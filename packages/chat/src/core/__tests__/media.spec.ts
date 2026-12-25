@@ -1,9 +1,16 @@
-import type { TAttachment } from 'librechat-data-provider';
+import type { TAttachment, TMessage } from 'librechat-data-provider';
 import {
   attachmentRenderKey,
   buildAttachmentsByName,
+  buildFilesByName,
+  resolveSandboxLink,
+  stripSandboxScheme,
+  buildConversationFilesIndex,
+  buildConversationFilesByName,
+  findAttachmentByPath,
   resolveInlineMedia,
   toAbsoluteFilePath,
+  toAbsoluteLinkPath,
 } from '../media';
 import { attachmentIdentity } from '../attachments';
 
@@ -150,6 +157,41 @@ describe('resolveInlineMedia', () => {
   });
 });
 
+describe('findAttachmentByPath', () => {
+  const file = attachment({
+    filename: 'chart.png',
+    filepath: '/images/u1/chart.png',
+    width: 800,
+    height: 450,
+  } as Partial<TAttachment>);
+  const byName = buildAttachmentsByName([file]);
+
+  it('matches an explicit server path to the exact stored attachment', () => {
+    expect(findAttachmentByPath('/images/u1/chart.png', byName, '')).toBe(file);
+    expect(
+      findAttachmentByPath('/images/u1/chart.png', byName, 'https://chat.example.com/sub'),
+    ).toBe(file);
+    expect(
+      findAttachmentByPath(
+        'https://chat.example.com/sub/images/u1/chart.png',
+        byName,
+        'https://chat.example.com/sub',
+      ),
+    ).toBe(file);
+  });
+
+  it('does not match a different path that merely shares the same basename', () => {
+    expect(findAttachmentByPath('/images/other/chart.png', byName, '')).toBeUndefined();
+    expect(findAttachmentByPath('https://cdn.example.com/chart.png', byName, '')).toBeUndefined();
+  });
+
+  it('returns undefined when source or map is empty', () => {
+    expect(findAttachmentByPath(undefined, byName, '')).toBeUndefined();
+    expect(findAttachmentByPath('/images/u1/chart.png', undefined, '')).toBeUndefined();
+    expect(findAttachmentByPath('/images/u1/chart.png', new Map(), '')).toBeUndefined();
+  });
+});
+
 describe('attachmentIdentity', () => {
   it('prefers file_id over filepath', () => {
     expect(attachmentIdentity(attachment({ file_id: 'f1' } as Partial<TAttachment>))).toBe('f1');
@@ -213,6 +255,9 @@ describe('toAbsoluteFilePath', () => {
   it.each([
     ['a code-execution download', '/api/files/code/download/sess/abc/5_dti.png'],
     ['a share route', '/api/share/abc/img.png'],
+    ['a project-shared chat file', '/api/projects/proj-1/chats/chat-1/files/file-1'],
+    ['an artifact file', '/api/artifacts/art-1/versions/1/files/chart.png'],
+    ['a skill file', '/api/skills/abc/files/img.png'],
     ['an uploaded image', '/images/user/pic.png'],
   ])('prefixes the API base onto %s', (_label, path) => {
     // Without this every generated chart 404s against the origin root on a
@@ -225,22 +270,34 @@ describe('toAbsoluteFilePath', () => {
     ['a data URI', 'data:image/png;base64,AAAA'],
     ['a bare relative name', '5_dti.png'],
     ['an unserved root path', '/static/a.png'],
+    ['another app API path', '/api/ping'],
     ['an empty path', ''],
   ])('leaves %s alone', (_label, path) => {
     expect(toAbsoluteFilePath(path, base)).toBe(path);
   });
 
-  it('serves exactly the paths resolution declines to look up', () => {
-    // Both read SERVED_PATH_PATTERN. If they ever disagree, an explicitly
-    // addressed file either loses its base URL or gets swapped for another
-    // attachment sharing its basename.
-    for (const path of ['/images/user/a.png', '/api/files/x/a.png']) {
-      expect(toAbsoluteFilePath(path, base)).toBe(`${base}${path}`);
+  it.each([
+    '/librechat/images/chart.png',
+    '/librechat/api/files/code/download/a/b?route=x',
+    '/librechat/api/projects/proj-1/chats/chat-1/files/file-1',
+  ])('uses the backend origin for %s without duplicating the prefix', (path) => {
+    expect(toAbsoluteFilePath(path, base)).toBe(`https://chat.example.com${path}`);
+  });
+
+  it.each(['/api/chat', '/images/chat'])('resolves a stored path just once under %s', (prefix) => {
+    const path = '/images/user/pic.png?v=2';
+    expect(toAbsoluteFilePath(path, prefix)).toBe(`${prefix}${path}`);
+    expect(toAbsoluteFilePath(`${prefix}${path}`, prefix)).toBe(`${prefix}${path}`);
+  });
+
+  it.each(['/images/user/a.png', '/api/files/x/a.png', '/api/other/a.png'])(
+    'does not replace %s with an attachment sharing its basename',
+    (path) => {
       expect(
         resolveInlineMedia(path, buildAttachmentsByName([attachment({ filename: 'a.png' })])),
       ).toBeUndefined();
-    }
-  });
+    },
+  );
 });
 
 describe('attachmentRenderKey', () => {
@@ -277,4 +334,295 @@ describe('attachmentRenderKey', () => {
       attachmentRenderKey(attachment({ file_id: undefined, filepath: undefined })),
     ).toBeUndefined();
   });
+});
+
+describe('buildFilesByName', () => {
+  const deck = attachment({
+    filename: 'deck.pptx',
+    filepath: '/api/files/code/download/s/d/deck.pptx',
+  });
+
+  it('indexes non-image files that the image map leaves out', () => {
+    expect(buildFilesByName([deck]).get('deck.pptx')).toBe(deck);
+    expect(buildAttachmentsByName([deck]).size).toBe(0);
+  });
+
+  it('keeps a basename two stored files claim as unresolved, unlike the image map', () => {
+    const other = attachment({ filename: 'deck.pptx', filepath: '/api/files/other/deck.pptx' });
+    const files = buildFilesByName([deck, other]);
+    expect(files.has('deck.pptx')).toBe(true);
+    expect(files.get('deck.pptx')).toBeUndefined();
+    const a = attachment({ filename: 'a.png', filepath: '/api/files/1/a.png', file_id: '1' });
+    const b = attachment({ filename: 'a.png', filepath: '/api/files/2/a.png', file_id: '2' });
+    expect(buildAttachmentsByName([a, b]).has('a.png')).toBe(false);
+  });
+});
+
+describe('resolveSandboxLink', () => {
+  const deck = attachment({
+    filename: 'deck.pptx',
+    filepath: '/api/files/code/download/s/d/deck.pptx',
+  });
+  const byName = buildFilesByName([deck]);
+
+  it('resolves a sandbox path by case-insensitive basename', () => {
+    expect(resolveSandboxLink('/mnt/data/sub/Deck.PPTX', byName)).toEqual({
+      isSandboxPath: true,
+      attachment: deck,
+    });
+  });
+
+  it('resolves sandbox: scheme and query/fragment suffixes', () => {
+    expect(resolveSandboxLink('sandbox:/mnt/data/deck.pptx?download=1#page=2', byName)).toEqual({
+      isSandboxPath: true,
+      attachment: deck,
+    });
+    expect(resolveSandboxLink('SANDBOX:///mnt/data/deck.pptx', byName)).toEqual({
+      isSandboxPath: true,
+      attachment: deck,
+    });
+  });
+
+  it('preserves percent-encoded query and fragment characters in the filename', () => {
+    const qFile = attachment({
+      filename: 'what?.txt',
+      filepath: '/api/files/code/download/s/q/what.txt',
+    });
+    expect(
+      resolveSandboxLink('/mnt/data/what%3F.txt?download=1', buildFilesByName([qFile])),
+    ).toEqual({
+      isSandboxPath: true,
+      attachment: qFile,
+    });
+  });
+
+  it.each([
+    '/api/files/x/deck.pptx',
+    'https://example.com/mnt/data/deck.pptx',
+    'deck.pptx',
+    undefined,
+  ])('does not treat %s as a sandbox path', (href) => {
+    expect(resolveSandboxLink(href, byName)).toEqual({ isSandboxPath: false });
+  });
+
+  it('reports an unmatched sandbox path without an attachment', () => {
+    expect(resolveSandboxLink('/mnt/data/missing.pptx', byName)).toEqual({
+      isSandboxPath: true,
+      attachment: undefined,
+    });
+  });
+});
+
+describe('resolveSandboxLink fallback', () => {
+  const mk = (file_id: string) =>
+    ({
+      filename: 'deck.pptx',
+      filepath: `/p/${file_id}/deck.pptx`,
+      file_id,
+    }) as unknown as TAttachment;
+  const own = buildFilesByName([mk('own')]);
+  const other = buildConversationFilesByName([
+    { attachments: [mk('other')] } as unknown as TMessage,
+  ]);
+
+  it('prefers the turn own map over the fallback', () => {
+    expect(resolveSandboxLink('/mnt/data/deck.pptx', own, other).attachment).toBe(
+      own.get('deck.pptx'),
+    );
+  });
+
+  it('uses the fallback when the own map misses', () => {
+    expect(resolveSandboxLink('/mnt/data/deck.pptx', undefined, other).attachment).toBe(
+      other.get('deck.pptx'),
+    );
+  });
+
+  it('does not consult the fallback for a name the turn holds ambiguously', () => {
+    const ambiguous = buildFilesByName([mk('x'), mk('y')]);
+    expect(resolveSandboxLink('/mnt/data/deck.pptx', ambiguous, other)).toEqual({
+      isSandboxPath: true,
+      attachment: undefined,
+    });
+  });
+
+  it('ignores the fallback for a non-sandbox href', () => {
+    expect(resolveSandboxLink('/api/files/deck.pptx', undefined, other)).toEqual({
+      isSandboxPath: false,
+    });
+  });
+});
+
+describe('buildConversationFilesByName', () => {
+  const file = (
+    filename: string,
+    file_id: string,
+    filepath = `/api/files/${file_id}/${filename}`,
+  ) => ({ filename, file_id, filepath }) as unknown as TAttachment;
+  const msg = (messageId: string, attachments?: TAttachment[]) =>
+    ({ messageId, attachments }) as unknown as TMessage;
+
+  it('finds a file from an earlier message', () => {
+    const deck = file('deck.pptx', 'a');
+    const map = buildConversationFilesByName([msg('1', [deck]), msg('2')]);
+    expect(map.get('deck.pptx')).toBe(deck);
+  });
+
+  it('lets the newest message win a basename', () => {
+    const map = buildConversationFilesByName([
+      msg('1', [file('report.csv', 'a', 'out/report.csv')]),
+      msg('3', [file('report.csv', 'b', 'b/report.csv')]),
+    ]);
+    expect((map.get('report.csv') as { file_id?: string }).file_id).toBe('b');
+  });
+
+  it('keeps the later record of the same stored file across messages', () => {
+    const later = file('r.csv', 'a', '/new/r.csv');
+    const map = buildConversationFilesByName([
+      msg('1', [file('r.csv', 'a', '/old/r.csv')]),
+      msg('2', [later]),
+    ]);
+    expect(map.get('r.csv')).toBe(later);
+  });
+
+  it('keeps the later record of the same stored file within one message', () => {
+    const later = file('r.csv', 'a', '/new/r.csv');
+    const map = buildConversationFilesByName([msg('1', [file('r.csv', 'a', '/old/r.csv'), later])]);
+    expect(map.get('r.csv')).toBe(later);
+  });
+
+  it('never holds an undefined value', () => {
+    const map = buildConversationFilesByName([
+      msg('1', [file('x.csv', 'a'), file('x.csv', 'b'), file('ok.csv', 'c')]),
+    ]);
+    expect(map.has('x.csv')).toBe(false);
+    expect([...map.values()].every((v) => v !== undefined)).toBe(true);
+  });
+
+  it('does not let an older message fill a name a newer one left ambiguous', () => {
+    const map = buildConversationFilesByName([
+      msg('1', [file('x.csv', 'a')]),
+      msg('2', [file('x.csv', 'b'), file('x.csv', 'c')]),
+    ]);
+    expect(map.get('x.csv')).toBeUndefined();
+  });
+
+  it('skips attachments without a filepath and shares the empty map', () => {
+    const map = buildConversationFilesByName([
+      msg('1', [{ filename: 'n.csv', file_id: 'a' } as unknown as TAttachment]),
+    ]);
+    expect(map.size).toBe(0);
+    expect(buildConversationFilesByName(undefined)).toBe(buildConversationFilesByName([]));
+    expect(map).toBe(buildConversationFilesByName([]));
+  });
+});
+
+describe('buildConversationFilesIndex ancestry resolution', () => {
+  const ROOT = '00000000-0000-0000-0000-000000000000';
+  const file = (filename: string, file_id: string) =>
+    ({
+      filename,
+      file_id,
+      filepath: `/api/files/${file_id}/${filename}`,
+    }) as unknown as TAttachment;
+  const msg = (messageId: string, parentMessageId: string, attachments?: TAttachment[]) =>
+    ({ messageId, parentMessageId, attachments }) as unknown as TMessage;
+
+  it('resolves from an earlier ancestor and ignores later descendants and sibling branches', () => {
+    const v1 = file('report.csv', 'v1');
+    const v2 = file('report.csv', 'v2');
+    const branchFile = file('report.csv', 'branch');
+    const siblingOnly = file('other.csv', 'sib');
+    const index = buildConversationFilesIndex([
+      msg('m1', ROOT, [v1]),
+      msg('m2', 'm1'),
+      msg('m3', 'm2', [v2]),
+      msg('m2-alt', 'm1', [branchFile, siblingOnly]),
+    ]);
+
+    expect(resolveSandboxLink('/mnt/data/report.csv', undefined, index, 'm2').attachment).toBe(v1);
+    expect(resolveSandboxLink('/mnt/data/other.csv', undefined, index, 'm2').attachment).toBe(
+      undefined,
+    );
+    expect(resolveSandboxLink('/mnt/data/report.csv', undefined, index, 'm3').attachment).toBe(v1);
+  });
+
+  it('stops at a nearer ancestor that left the basename ambiguous', () => {
+    const index = buildConversationFilesIndex([
+      msg('m1', ROOT, [file('x.csv', 'old')]),
+      msg('m2', 'm1', [file('x.csv', 'a'), file('x.csv', 'b')]),
+      msg('m3', 'm2'),
+    ]);
+
+    expect(resolveSandboxLink('/mnt/data/x.csv', undefined, index, 'm3')).toEqual({
+      isSandboxPath: true,
+      attachment: undefined,
+    });
+  });
+
+  it('guards against cycles in parentMessageId links', () => {
+    const index = buildConversationFilesIndex([msg('m1', 'm2'), msg('m2', 'm1')]);
+    expect(resolveSandboxLink('/mnt/data/missing.csv', undefined, index, 'm1')).toEqual({
+      isSandboxPath: true,
+      attachment: undefined,
+    });
+  });
+});
+
+describe('stripSandboxScheme', () => {
+  it.each([
+    ['sandbox:/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['sandbox:///mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['SANDBOX:/mnt/data/sub/deck.pptx', '/mnt/data/sub/deck.pptx'],
+    ['  sandbox:/mnt/data/deck.pptx  ', '/mnt/data/deck.pptx'],
+  ])('reduces %s to %s', (url, expected) => {
+    expect(stripSandboxScheme(url)).toBe(expected);
+  });
+
+  it.each([
+    'https://example.com/a',
+    '/mnt/data/deck.pptx',
+    'sandbox:/etc/passwd',
+    'sandbox://evil.com/mnt/data/deck.pptx',
+    'javascript:alert(1)',
+  ])('ignores non-sandbox URL %s', (url) => {
+    expect(stripSandboxScheme(url)).toBeUndefined();
+  });
+});
+
+describe('toAbsoluteLinkPath', () => {
+  const base = 'https://chat.example.com/sub';
+
+  it.each([
+    '/a/art-1',
+    '/c/new',
+    '/login?x=1',
+    '/share/abc',
+    '/images/u/a.png',
+    '/api/files/download/u/f',
+  ])('prefixes the base onto %s', (path) => {
+    expect(toAbsoluteLinkPath(path, base)).toBe(`${base}${path}`);
+  });
+
+  it.each(['/cookbook/c/new', '/api/ping', 'https://example.com/c/new', 'c/new', ''])(
+    'leaves %s alone',
+    (path) => {
+      expect(toAbsoluteLinkPath(path, base)).toBe(path);
+    },
+  );
+
+  it('leaves app pages unchanged when the app is served from the root', () => {
+    expect(toAbsoluteLinkPath('/c/new', '')).toBe('/c/new');
+  });
+
+  it.each([
+    ['/login', '/login', '/login/login'],
+    ['/forgot-password', '/forgot-password', '/forgot-password/forgot-password'],
+    ['/c/new', '/c', '/c/c/new'],
+  ])(
+    'prefixes %s once when the base path %s collides with an app route',
+    (path, prefix, expected) => {
+      expect(toAbsoluteLinkPath(path, prefix)).toBe(expected);
+      expect(toAbsoluteLinkPath(expected, prefix)).toBe(expected);
+    },
+  );
 });

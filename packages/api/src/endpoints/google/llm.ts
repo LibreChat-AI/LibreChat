@@ -2,16 +2,21 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
   googleSettings,
-  AuthKeys,
+  isGeminiHelium,
   removeNullishValues,
-  isGeminiHydrogen,
-  GEMINI_HYDROGEN_OUTPUT_TOKENS,
-  GEMINI_HYDROGEN_CONTEXT_TOKENS,
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
+  supportsGeminiXHighThinking,
+  GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS,
+  GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS,
 } from 'librechat-data-provider';
 import type { GoogleClientOptions, VertexAIClientOptions } from '@librechat/agents';
 import type { GoogleAIToolType } from '@librechat/agents/langchain/google-common';
 import type * as t from '~/types';
 import { mergeGoogleHeaders } from '~/utils/headers';
+import { warnUnsupportedSocks } from '~/utils/proxy';
+import { resolveGoogleAuth } from './auth';
 import { isEnabled } from '~/utils';
 
 type GoogleThinkingLevel =
@@ -37,8 +42,16 @@ type GeminiFlashThinkingRule = {
   blockedParams?: ReadonlyArray<string>;
 };
 
-/** Argon returns HTTP 400 for a candidate count; `n` is its OpenAI-compatible alias. */
+/** Argon and Carbon return HTTP 400 for a candidate count; `n` is its OpenAI-compatible alias. */
 const geminiArgonBlockedParams = ['candidateCount', 'candidate_count', 'n'] as const;
+
+/** Carbon also rejects explicit caching, and a thinking budget under any name. */
+const geminiCarbonBlockedParams = [
+  ...geminiArgonBlockedParams,
+  'cachedContent',
+  'cached_content',
+  'maxReasoningTokens',
+] as const;
 
 /**
  * Gemini Flash models (3.5+) that drop the deprecated sampling parameters
@@ -54,13 +67,42 @@ const geminiArgonBlockedParams = ['candidateCount', 'candidate_count', 'n'] as c
  * and error on `minimal`, so an explicit `minimal` is substituted with the
  * nearest supported level. Argon shares the Flash request shape (sampling
  * ignored, `thinkingBudget` rejected); its allowlisted `cyber-permissive`
- * variant defaults to `high`.
+ * variant defaults to `high`. Gemini 4 Neon defaults to `high`, adds `xhigh`, rejects
+ * `minimal` and `thinkingBudget` with HTTP 400, and supports implicit caching only.
+ * Gemini 4 Carbon takes `low`/`medium`/`high`, defaulting to `medium` (`high` on
+ * `cyber-permissive`), and supports implicit caching only.
  * @see https://ai.google.dev/gemini-api/docs/latest-model#api-changes-and-parameter-updates
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
+ * @see https://aistudio.google.com/docs/models/gemini-4-neon
+ * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-carbon
  */
 const geminiFlashThinkingRules: ReadonlyArray<GeminiFlashThinkingRule> = [
+  {
+    id: 'gemini-4-carbon-cyber-permissive',
+    default: 'HIGH',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: geminiCarbonBlockedParams,
+  },
+  {
+    id: 'gemini-4-carbon',
+    default: 'MEDIUM',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'MEDIUM' },
+    blockedParams: geminiCarbonBlockedParams,
+  },
+  {
+    id: 'gemini-4-neon',
+    default: 'HIGH',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: ['cachedContent', 'cached_content', 'maxReasoningTokens'],
+  },
+  {
+    id: 'gemini-helium',
+    default: 'HIGH',
+    substitutions: { THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: geminiCarbonBlockedParams,
+  },
   {
     id: 'gemini-4-hydrogen',
     default: 'HIGH',
@@ -115,14 +157,21 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
 ]);
 
 /**
- * Models served only from the `global`, `us` and `eu` multi-region endpoints.
+ * Models served from multi-region endpoints. Vertex determines availability in each geography.
  * With `GOOGLE_LOC` unset they use `global` instead of the `us-central1`
  * regional default, which does not serve them. A configured regional location
  * moves to the multi-region that contains it, so data stays in the same
  * geography; a region outside `us` and `eu` is kept rather than sent to `global`.
  * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon
+ * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon
  */
-const vertexMultiRegionOnlyModels = ['gemini-4-argon', 'gemini-4-hydrogen'] as const;
+const vertexMultiRegionOnlyModels = [
+  'gemini-4-carbon',
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-4-neon',
+] as const;
 
 const vertexRegionMultiRegions: ReadonlyArray<[prefix: string, multiRegion: string]> = [
   ['europe-', 'eu'],
@@ -235,19 +284,33 @@ function matchesGeminiModelId(model: string, id: string): boolean {
   return modelId === id || modelId.startsWith(`${id}-`);
 }
 
-/** Reserve the foreground response (including thinking) inside Hydrogen's shared window. */
+/** Reserve the first long-decode segment, shared by every provider using the model. */
+export function getGoogleOutputReserve(model: string, maxOutputTokens?: number): number {
+  if (!isGeminiLongDecodeModel(model)) {
+    return maxOutputTokens ?? 0;
+  }
+  return maxOutputTokens != null && maxOutputTokens > 0
+    ? Math.min(maxOutputTokens, GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS)
+    : GEMINI_LONG_DECODE_SEGMENT_OUTPUT_TOKENS;
+}
+
+/** Reserve input space for the foreground response within the shared context window. */
 export function getGoogleInputTokenLimit(
   model: string,
   maxOutputTokens?: number,
 ): number | undefined {
-  if (!isGeminiHydrogen(model)) {
+  if (isGeminiLongDecodeModel(model)) {
+    return GEMINI_LONG_DECODE_MAX_CONTEXT_TOKENS - getGoogleOutputReserve(model, maxOutputTokens);
+  }
+  const limits = getGeminiForegroundLimits(model);
+  if (!limits) {
     return undefined;
   }
   const output =
     maxOutputTokens != null && maxOutputTokens > 0
-      ? Math.min(maxOutputTokens, GEMINI_HYDROGEN_OUTPUT_TOKENS)
-      : GEMINI_HYDROGEN_OUTPUT_TOKENS;
-  return GEMINI_HYDROGEN_CONTEXT_TOKENS - output;
+      ? Math.min(maxOutputTokens, limits.output)
+      : limits.output;
+  return limits.context - output;
 }
 
 function getGeminiFlashThinkingRule(model: string): GeminiFlashThinkingRule | undefined {
@@ -271,6 +334,60 @@ function resolveVertexModelLocation(model: string, location: string): string {
 }
 
 /**
+ * Caps a numeric `maxOutputTokens` at the model's output limit so Google/Vertex AI
+ * does not reject requests with HTTP 400 (e.g. a Claude-sized 128000 kept when a
+ * conversation switches models). Gemini 4 long-decode models use their multi-segment
+ * limit. Legacy and unrecognized names (aliases like `gemini-flash-latest`) both
+ * resolve to the 8K legacy default, so cap those only at the API-wide maximum.
+ */
+export function capGoogleMaxOutputTokens(maxOutputTokens: number, model: string): number {
+  const modelLimit = googleSettings.maxOutputTokens.limit(model);
+  const limit =
+    modelLimit > googleSettings.maxOutputTokens.default
+      ? modelLimit
+      : googleSettings.maxOutputTokens.max;
+  return maxOutputTokens > limit ? limit : maxOutputTokens;
+}
+
+function removeBlockedParams(params: Record<string, unknown>, rule: GeminiFlashThinkingRule) {
+  geminiFlashLegacyParams.forEach((key) => delete params[key]);
+  rule.blockedParams?.forEach((key) => delete params[key]);
+  if (rule.id !== 'gemini-helium') {
+    return;
+  }
+
+  for (const key of ['thinkingConfig', 'thinking_config']) {
+    const value = params[key];
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+      continue;
+    }
+    const config: Record<string, unknown> = { ...value };
+    delete config.thinkingBudget;
+    delete config.thinking_budget;
+    if (Object.keys(config).length > 0) {
+      params[key] = config;
+    } else {
+      delete params[key];
+    }
+  }
+}
+
+/** Google-compatible endpoints can also send native parameters under extra_body.google. */
+function sanitizeGoogleParams(params: Record<string, unknown>, rule: GeminiFlashThinkingRule) {
+  removeBlockedParams(params, rule);
+  const extra = params.extra_body;
+  if (rule.id !== 'gemini-helium' || !extra || typeof extra !== 'object' || !('google' in extra)) {
+    return;
+  }
+  if (!extra.google || typeof extra.google !== 'object' || Array.isArray(extra.google)) {
+    return;
+  }
+  const google = { ...extra.google };
+  removeBlockedParams(google, rule);
+  params.extra_body = { ...extra, google };
+}
+
+/**
  * Removes the parameters a Gemini Flash model rejects (see
  * {@link geminiFlashLegacyParams}) from a params object. Used by the
  * Google-compatible custom-endpoint path (`getOpenAIConfig`), where `addParams`
@@ -288,8 +405,7 @@ export function stripGeminiFlashBlockedParams<T extends Record<string, unknown> 
     return params;
   }
   const sanitized = { ...params };
-  geminiFlashLegacyParams.forEach((key) => delete sanitized[key]);
-  rule.blockedParams?.forEach((key) => delete sanitized[key]);
+  sanitizeGoogleParams(sanitized, rule);
   return sanitized as T;
 }
 
@@ -307,6 +423,9 @@ function supportsUrlContext(model: string): boolean {
   const modelId = normalized.split('/').pop() ?? normalized;
   if (urlContextExcludedModalityRegex.test(modelId)) {
     return false;
+  }
+  if (isGeminiHelium(modelId)) {
+    return true;
   }
   const match = urlContextModelRegex.exec(modelId);
   if (!match) {
@@ -350,12 +469,7 @@ function applyGeminiFlashOverrides({
     return;
   }
 
-  geminiFlashLegacyParams.forEach((param) => {
-    delete mutableConfig[param];
-  });
-  thinkingRule.blockedParams?.forEach((param) => {
-    delete mutableConfig[param];
-  });
+  sanitizeGoogleParams(mutableConfig, thinkingRule);
 
   if (!thinking) {
     return;
@@ -547,33 +661,11 @@ export function getGoogleConfig(
    */
   reasoningEffort?: string;
 } {
-  let creds: t.GoogleCredentials = {};
-  if (acceptRawApiKey && typeof credentials === 'string') {
-    creds[AuthKeys.GOOGLE_API_KEY] = credentials;
-  } else if (typeof credentials === 'string') {
-    try {
-      creds = JSON.parse(credentials);
-    } catch (err: unknown) {
-      throw new Error(
-        `Error parsing string credentials: ${err instanceof Error ? err.message : 'Unknown error'}`,
-      );
-    }
-  } else if (credentials && typeof credentials === 'object') {
-    creds = credentials;
-  }
-
-  const serviceKeyRaw = creds[AuthKeys.GOOGLE_SERVICE_KEY] ?? {};
-  const serviceKey =
-    typeof serviceKeyRaw === 'string' ? JSON.parse(serviceKeyRaw) : (serviceKeyRaw ?? {});
-
-  const apiKey = creds[AuthKeys.GOOGLE_API_KEY] ?? null;
-  let project_id = null;
-  if (options.forceVertex === true) {
-    project_id = options.projectId ?? serviceKey?.project_id ?? null;
-  } else if (!apiKey) {
-    project_id = serviceKey?.project_id ?? null;
-  }
-
+  const { apiKey, serviceKey, projectId } = resolveGoogleAuth(
+    credentials,
+    options,
+    acceptRawApiKey,
+  );
   const reverseProxyUrl = options.reverseProxyUrl;
   const authHeader = options.authHeader;
 
@@ -615,7 +707,7 @@ export function getGoogleConfig(
 
   let provider;
 
-  if (options.forceVertex === true || project_id) {
+  if (options.forceVertex === true || projectId) {
     provider = Providers.VERTEXAI;
   } else {
     provider = Providers.GOOGLE;
@@ -623,10 +715,11 @@ export function getGoogleConfig(
 
   // If we have a GCP project => Vertex AI
   if (provider === Providers.VERTEXAI) {
+    warnUnsupportedSocks('Google Vertex AI sign-in', 'https://oauth2.googleapis.com/token');
     (llmConfig as VertexAIClientOptions).authOptions = removeNullishValues(
       {
         ...(hasServiceKeyCredentials(serviceKey) && { credentials: { ...serviceKey } }),
-        projectId: project_id,
+        projectId,
       },
       true,
     );
@@ -652,7 +745,7 @@ export function getGoogleConfig(
    * `@librechat/agents/langchain/google-common`'s `formatGenerationConfig` reads it separately
    * from `thinkingConfig` — they serve different purposes in the request pipeline.
    */
-  const supportsThinkingLevel = /gemini-([3-9]|\d{2,})|gemma-([4-9]|\d{2,})/i.test(modelName);
+  const supportsThinkingLevel = supportsGoogleThinkingLevel(modelName);
 
   if (supportsThinkingLevel && thinking) {
     const thinkingConfig: GoogleThinkingConfig = {
@@ -660,7 +753,7 @@ export function getGoogleConfig(
     };
     if (selectedThinkingLevel) {
       thinkingConfig.thinkingLevel =
-        selectedThinkingLevel === 'XHIGH' && !isGeminiHydrogen(modelName)
+        selectedThinkingLevel === 'XHIGH' && !supportsGeminiXHighThinking(modelName)
           ? 'HIGH'
           : selectedThinkingLevel;
     }
@@ -804,18 +897,22 @@ export function getGoogleConfig(
    */
   const maxOutputDropped =
     Array.isArray(options.dropParams) && options.dropParams.includes('maxOutputTokens');
+  const resolvedModel = (llmConfig as { model?: string }).model || modelName;
   if (
     !maxOutputDropped &&
     modelOptions?.maxOutputTokens == null &&
     (llmConfig as Record<string, unknown>).maxOutputTokens == null
   ) {
-    const resolvedModel = (llmConfig as { model?: string }).model || modelName;
     (llmConfig as GoogleClientOptions).maxOutputTokens =
       googleSettings.maxOutputTokens.reset(resolvedModel);
   }
 
-  if (isGeminiHydrogen(llmConfig.model) && typeof llmConfig.maxOutputTokens === 'number') {
-    llmConfig.maxOutputTokens = Math.min(llmConfig.maxOutputTokens, GEMINI_HYDROGEN_OUTPUT_TOKENS);
+  const maxOutputTokens = (llmConfig as GoogleClientOptions).maxOutputTokens;
+  if (typeof maxOutputTokens === 'number') {
+    (llmConfig as GoogleClientOptions).maxOutputTokens = capGoogleMaxOutputTokens(
+      maxOutputTokens,
+      resolvedModel,
+    );
   }
 
   applyGeminiFlashOverrides({

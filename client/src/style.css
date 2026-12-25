@@ -56,6 +56,9 @@ html {
 
 /* transitions-dev tokens: semantic names shared by every t-* class below. */
 :root {
+  /* Height of the top bar the sidebar rail's first row and every page header share, so the
+     divider under New chat and the one under the page header read as one line. */
+  --chrome-bar-h: 3.5rem;
   --resize-dur: 300ms;
   --resize-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --icon-swap-dur: 200ms;
@@ -81,7 +84,6 @@ html {
     opacity var(--icon-swap-dur) var(--icon-swap-ease),
     filter var(--icon-swap-dur) var(--icon-swap-ease),
     transform var(--icon-swap-dur) var(--icon-swap-ease);
-  will-change: opacity, filter, transform;
 }
 .t-icon-swap[data-state='a'] .t-icon[data-icon='a'],
 .t-icon-swap[data-state='b'] .t-icon[data-icon='b'] {
@@ -95,6 +97,10 @@ html {
   filter: blur(var(--icon-swap-blur));
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
+}
+/* Leave room for moving parts such as the magnifier pivoting around its handle. */
+[data-icon-motion-scope] svg[class*='lucide'] {
+  overflow: visible;
 }
 @media (prefers-reduced-motion: reduce) {
   .t-icon-swap .t-icon {
@@ -158,8 +164,8 @@ html.high-contrast * {
  * re-declaring the colour rather than resetting an opacity.
  *
  * Matched by the class the caller wrote, not by `*`: a control that names its own
- * ring colour means it, and `ring-current` on the toast close button is the ink
- * that contrasts with a status fill, where `--text-primary` would be black on
+ * ring colour means it, and `ring-current` on a control over a status fill is the
+ * ink that contrasts with it, where `--text-primary` would be black on
  * the light fills and white on the dark ones. The `:focus-visible` rule below
  * carries the mode's 3px perimeter for everything either way. */
 html.high-contrast [class*='ring-text-primary/'] {
@@ -214,8 +220,7 @@ html[data-input-modality='keyboard'].high-contrast
   outline: 3px solid rgb(var(--focus-control)) !important;
   outline-offset: 2px !important;
 }
-/* `.btn-neutral` (the Builder's Knowledge, Code Files and Assistant selectors
- * and the delete trigger) predates the token layer and hard-codes its edge,
+/* `.btn-neutral` predates the token layer and hard-codes its edge,
  * label and hover fill. On white, `rgba(0, 0, 0, 0.1)` and #ececf1 sit at 1.1:1
  * and 1.05:1; on black, #424242 sits at 2.09:1 for both the edge and the hover
  * fill. All four are under the 3:1 non-text floor, which leaves the control
@@ -291,22 +296,6 @@ html.high-contrast.dark .btn-neutral:hover {
   }
 }
 
-p > small {
-  opacity: 0;
-  animation: fadein 3s forwards;
-}
-
-@keyframes fadein {
-  from {
-    opacity: 0;
-    transform: translateY(-20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @layer base {
   blockquote,
   dd,
@@ -350,7 +339,12 @@ p > small {
   line-height: 1.25rem;
   padding: 0.5rem 0.75rem;
   pointer-events: auto;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 .custom-btn {
   align-items: center;
@@ -361,7 +355,12 @@ p > small {
   font-size: 0.875rem;
   line-height: 1.25rem;
   padding: 0.5rem 0.75rem;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 .btn:focus {
   outline: 2px solid transparent;
@@ -380,7 +379,12 @@ p > small {
   color: rgb(var(--button-neutral-text) / var(--tw-text-opacity));
   font-size: 0.875rem;
   line-height: 1.25rem;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 
 .btn-neutral:hover {
@@ -411,6 +415,14 @@ p > small {
 }
 .btn-small {
   padding: 0.25rem 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .custom-btn,
+  .btn-neutral {
+    transition: none;
+  }
 }
 
 /* Webkit scrollbar */
@@ -458,6 +470,26 @@ p > small {
 .scrollbar-hover:hover::-webkit-scrollbar-thumb {
   background-color: rgb(var(--border-medium) / var(--border-medium-alpha, 1));
   transition-delay: 0s;
+}
+
+/* Alpha mask on scrolling sidebar and page lists so both rows and native/overlay
+   scrollbars fade smoothly at the top (1.25rem) and bottom (1.75rem) edges without
+   intercepting wheel, touch, or thumb-drag input. */
+.scroll-edge-fade {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
 }
 
 body,
@@ -515,203 +547,146 @@ html {
   visibility: hidden;
 }
 
+/* The toast stack. `Toast.tsx` measures the cards and sets their place through the `--toast-*`
+ * values; everything that moves is here. The animations name only the far end, so a card always
+ * starts from or settles into its current place, even when the stack moves underneath it. */
 .toast-root {
-  align-items: center;
-  display: flex;
-  flex-direction: column;
-  height: 0;
-  transition: all 0.24s cubic-bezier(0, 0, 0.2, 1);
+  --toast-move: 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* Which way the stack grows: down from the top edge, or up from the bottom one. */
+  --toast-way: 1;
+  inset-inline: 0;
+  opacity: 1;
+  pointer-events: auto;
+  position: absolute;
+  top: 0;
+  transform: translateY(calc(var(--toast-y) * var(--toast-way))) scale(var(--toast-scale));
+  transform-origin: bottom;
+  transition:
+    transform var(--toast-move),
+    translate var(--toast-move),
+    opacity var(--toast-move),
+    visibility var(--toast-move);
+  z-index: calc(100 - var(--toast-index));
 }
-
-.toast-root[data-state='open'] {
-  -webkit-animation: toast-open 0.24s cubic-bezier(0.175, 0.885, 0.32, 1.175) both;
-  animation: toast-open 0.24s cubic-bezier(0.175, 0.885, 0.32, 1.175) both;
+.toast-root[data-side='bottom'] {
+  --toast-way: -1;
+  bottom: 0;
+  top: auto;
+  transform-origin: top;
 }
-.toast-root[data-state='closed'] {
-  -webkit-animation: toast-close 0.12s cubic-bezier(0.4, 0, 1, 1) both;
-  animation: toast-close 0.12s cubic-bezier(0.4, 0, 1, 1) both;
+/* Bridges the gap to the next card, so moving between them does not fold the stack. */
+.toast-root[data-fanned='true']::after {
+  content: '';
+  height: var(--toast-gap);
+  inset-inline: 0;
+  position: absolute;
+  top: 100%;
+}
+.toast-root[data-side='bottom'][data-fanned='true']::after {
+  bottom: 100%;
+  top: auto;
+}
+.toast-root[data-hidden='true'] {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
 }
 .toast-root .alert-root {
   box-shadow:
     0 0 1px rgb(var(--toast-edge) / 0.3),
-    0 5px 8px -4px rgb(var(--toast-edge) / 0.3);
-  flex-shrink: 0;
-  pointer-events: all;
+    0 8px 20px -8px rgb(var(--toast-edge) / 0.35);
+  height: var(--toast-height);
+  transition: height var(--toast-move);
+}
+.toast-root [data-toast='content'] {
+  transition: opacity 200ms ease;
+}
+.toast-root[data-front='false'][data-fanned='false'] [data-toast='content'] {
+  opacity: 0;
+}
+.toast-root [data-toast='message'] {
+  max-height: 50dvh;
+}
+.toast-root[data-fanned='true'] [data-toast='message'] {
+  max-height: 24dvh;
+}
+.toast-root[data-front='true']:only-child [data-toast='message'] {
+  max-height: 50dvh;
+}
+.toast-root [data-toast='icon'] {
+  animation: toast-icon 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@-webkit-keyframes toast-open {
-  0% {
-    opacity: 0;
-    -webkit-transform: translateY(-100%);
-    transform: translateY(-100%);
-  }
-  to {
-    -webkit-transform: translateY(0);
-    transform: translateY(0);
-  }
+.toast-root[data-state='open'] {
+  animation: toast-open 400ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+.toast-root[data-state='closed'] {
+  animation: toast-fade 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+  pointer-events: none;
+}
+.toast-root[data-state='closed'][data-front='true'] {
+  animation-name: toast-close;
+}
+.toast-root[data-swipe='move'] {
+  transition: none;
+  translate: var(--radix-toast-swipe-move-x) 0;
+}
+.toast-root[data-state='closed'][data-swipe='end'] {
+  animation-name: toast-swipe;
+}
+
 @keyframes toast-open {
   0% {
     opacity: 0;
-    -webkit-transform: translateY(-100%);
-    transform: translateY(-100%);
-  }
-  to {
-    -webkit-transform: translateY(0);
-    transform: translateY(0);
-  }
-}
-@-webkit-keyframes toast-close {
-  0% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
+    transform: translateY(calc(-100% * var(--toast-way))) scale(0.96);
   }
 }
 @keyframes toast-close {
+  to {
+    opacity: 0;
+    transform: translateY(calc(-100% * var(--toast-way))) scale(0.96);
+  }
+}
+@keyframes toast-fade {
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--toast-y) * var(--toast-way))) scale(0.9);
+  }
+}
+@keyframes toast-swipe {
   0% {
-    opacity: 1;
+    translate: var(--radix-toast-swipe-end-x) 0;
   }
   to {
     opacity: 0;
+    translate: calc(var(--radix-toast-swipe-end-x) * 4) 0;
+  }
+}
+@keyframes toast-icon {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
   }
 }
 
-.avatar-stroke {
-  position: relative;
-}
-.avatar-stroke:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--stroke-ink) / var(--stroke-ink-alpha));
-  --tw-shadow-colored: inset 0 0 0 1px var(--tw-shadow-color);
-  border-radius: 9999px;
-  bottom: 0;
-  content: '';
-  left: 0;
-  position: absolute;
-  right: 0;
-  top: 0;
-}
-.dark .avatar-stroke:after,
-.avatar-stroke:after {
-  box-shadow:
-    0 0 transparent,
-    0 0 transparent,
-    var(--tw-shadow);
-  box-shadow:
-    var(--tw-ring-offset-shadow, 0 0 transparent), var(--tw-ring-shadow, 0 0 transparent),
-    var(--tw-shadow);
-}
-.dark .avatar-stroke:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--stroke-ink) / var(--stroke-ink-alpha));
-  --tw-shadow-colored: inset 0 0 0 1px var(--tw-shadow-color);
+@media (prefers-reduced-motion: reduce) {
+  .toast-root,
+  .toast-root[data-state],
+  .toast-root .alert-root,
+  .toast-root [data-toast='content'],
+  .toast-root [data-toast='icon'] {
+    animation: none;
+    transition: none;
+  }
 }
 
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
- * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
+ * `Collapse`, `SignIn`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
 @utility resize-rows {
   transition-property: grid-template-rows;
   transition-duration: var(--resize-dur);
   transition-timing-function: var(--resize-ease);
-}
-
-.assistant-item {
-  position: relative;
-}
-
-.assistant-item:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
-  --tw-shadow-colored: inset 0 0 0 1px var(--tw-shadow-color);
-  border-radius: 9999px;
-  bottom: 0;
-  content: '';
-  left: 0;
-  position: absolute;
-  right: 0;
-  top: 0;
-  box-shadow:
-    0 0 transparent,
-    0 0 transparent,
-    var(--tw-shadow);
-  box-shadow:
-    var(--tw-ring-offset-shadow, 0 0 transparent), var(--tw-ring-shadow, 0 0 transparent),
-    var(--tw-shadow);
-}
-
-.dark .assistant-item:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
-  --tw-shadow-colored: inset 0 0 0 0 1px var(--tw-shadow-color);
-}
-
-/* Keyframes */
-
-@keyframes rotateAdjustAndBack {
-  0% {
-    transform: rotate(-33deg) scale(1);
-  }
-  5% {
-    transform: rotate(67deg) scale(1);
-  }
-  6%,
-  20% {
-    transform: rotate(57deg) scale(1);
-  }
-  22% {
-    transform: rotate(65deg) scale(1);
-  }
-  26%,
-  40% {
-    transform: rotate(-33deg) scale(1);
-  }
-  42% {
-    transform: rotate(-40deg) scale(1);
-  }
-  45%,
-  75% {
-    transform: rotate(30deg) scale(0.7);
-  }
-  77%,
-  85% {
-    transform: rotate(57deg) scale(1);
-  }
-  87% {
-    transform: rotate(65deg) scale(1);
-  }
-  90%,
-  100% {
-    transform: rotate(-33deg) scale(1);
-  }
-}
-
-.rotate-adjust-and-back {
-  animation: rotateAdjustAndBack 10s ease-in-out infinite;
-  transform-origin: 50% 50%;
-}
-
-/* The message editor reads as the message it edits does. `.message-content` carries the same three
- * declarations in @librechat/client (theme/prose.css), after the `.prose` and `.markdown` rules
- * it has to follow. */
-.message-editor-text {
-  font-size: var(--markdown-font-size, var(--font-size-base));
-  line-height: 1.6;
-  /* `.prose` sets max-width: 65ch; fill the chat-form column instead. */
-  max-width: none;
-}
-
-.message-content pre code {
-  font-size: calc(0.9 * var(--markdown-font-size, var(--font-size-base)));
-}
-
-/* iOS zooms into a focused field under 16px and the installed PWA never zooms back out. */
-@media (any-pointer: coarse) {
-  .message-editor-text {
-    font-size: max(16px, var(--markdown-font-size, var(--font-size-base)));
-  }
-}
-
-.message-content pre {
-  font-size: var(--markdown-font-size, var(--font-size-base));
 }
 
 .tooltip {
@@ -798,7 +773,7 @@ html[data-input-modality='keyboard']
 }
 
 /* A control that declares its own focus outline utility (`focus-visible:outline-hidden`,
- * `focus-visible:outline-2 focus-visible:outline-focus-subtle`) keeps it: this rule is unlayered,
+ * `focus-visible:outline-2 focus-visible:outline-focus-control`) keeps it: this rule is unlayered,
  * so it would otherwise outrank every outline utility and repaint the global role over them. */
 .dark :focus-visible:not([class*='focus-visible:outline-'], [class*='focus:outline-']) {
   outline: var(--theme-focus-ring-width, 2px) solid rgb(var(--focus-outline));
@@ -827,7 +802,7 @@ html[data-input-modality='keyboard']
   transform-origin: var(--popover-transform-origin, top);
   opacity: 0;
   transition-property: opacity, scale;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
   transition-duration: 150ms;
   scale: 0.95;
   margin-top: 4px;
@@ -835,15 +810,19 @@ html[data-input-modality='keyboard']
 }
 
 .popover-animate {
+  transform-origin: var(--popover-transform-origin, top);
   opacity: 0;
-  transform: scale(0.95) translateY(-0.5rem);
+  transform: scale(0.95);
   transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .popover-animate[data-enter] {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: scale(1);
+}
+.popover-animate[data-leave] {
+  transition-duration: 100ms;
 }
 
 .popover-ui:focus-visible,
@@ -887,83 +866,89 @@ html[data-input-modality='keyboard']
   scale: 1;
 }
 
-.popover-ui.popover-from-left {
-  transform-origin: left;
-  translate: -0.5rem 0;
-  margin-top: 0;
+.popover-ui[data-leave] {
+  transition-duration: 100ms;
 }
-.popover-ui.popover-from-left[data-enter] {
-  translate: 0 0;
+
+.popover-ui.popover-from-left {
+  transform-origin: var(--popover-transform-origin, left);
+  margin-top: 0;
 }
 [dir='rtl'] .popover-ui.popover-from-left,
 .popover-ui.popover-from-left:dir(rtl) {
-  transform-origin: right;
-  translate: 0.5rem 0;
-}
-[dir='rtl'] .popover-ui.popover-from-left[data-enter],
-.popover-ui.popover-from-left[data-enter]:dir(rtl) {
-  translate: 0 0;
+  transform-origin: var(--popover-transform-origin, right);
 }
 
 .animate-popover-top,
-.animate-popover {
-  transform-origin: top;
+.animate-popover,
+.animate-popover-left,
+.animate-popover-top-left {
   opacity: 0;
+  transform: scale(0.95);
   transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translateY(-0.5rem);
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.animate-popover-top,
+.animate-popover {
+  transform-origin: var(--popover-transform-origin, top);
+}
+.animate-popover-left {
+  transform-origin: var(--popover-transform-origin, left);
+}
+.animate-popover-top-left {
+  transform-origin: var(--popover-transform-origin, top left);
 }
 .animate-popover-top[data-enter],
-.animate-popover[data-enter] {
+.animate-popover[data-enter],
+.animate-popover-left[data-enter],
+.animate-popover-top-left[data-enter] {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: scale(1);
 }
-
-/* Left (existing) */
-.animate-popover-left {
-  transform-origin: left;
-  opacity: 0;
-  transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translateX(-0.5rem);
-}
-.animate-popover-left[data-enter] {
-  opacity: 1;
-  transform: scale(1) translateX(0);
+.animate-popover-top[data-leave],
+.animate-popover[data-leave],
+.animate-popover-left[data-leave],
+.animate-popover-top-left[data-leave] {
+  transition-duration: 100ms;
 }
 [dir='rtl'] .animate-popover-left,
 .animate-popover-left:dir(rtl) {
-  transform-origin: right;
-  transform: scale(0.95) translateX(0.5rem);
-}
-[dir='rtl'] .animate-popover-left[data-enter],
-.animate-popover-left[data-enter]:dir(rtl) {
-  transform: scale(1) translateX(0);
-}
-
-/* Corners */
-.animate-popover-top-left {
-  transform-origin: top left;
-  opacity: 0;
-  transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translate(-0.5rem, -0.5rem);
-}
-.animate-popover-top-left[data-enter] {
-  opacity: 1;
-  transform: scale(1) translate(0, 0);
+  transform-origin: var(--popover-transform-origin, right);
 }
 [dir='rtl'] .animate-popover-top-left,
 .animate-popover-top-left:dir(rtl) {
-  transform-origin: top right;
-  transform: scale(0.95) translate(0.5rem, -0.5rem);
+  transform-origin: var(--popover-transform-origin, top right);
 }
-[dir='rtl'] .animate-popover-top-left[data-enter],
-.animate-popover-top-left[data-enter]:dir(rtl) {
-  transform: scale(1) translate(0, 0);
+
+html[data-input-modality='keyboard'] .popover-ui,
+html[data-input-modality='keyboard'] .popover-animate,
+html[data-input-modality='keyboard'] .animate-popover-top,
+html[data-input-modality='keyboard'] .animate-popover,
+html[data-input-modality='keyboard'] .animate-popover-left,
+html[data-input-modality='keyboard'] .animate-popover-top-left {
+  transition: none;
+  scale: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-ui,
+  .popover-ui[data-leave],
+  .popover-animate,
+  .popover-animate[data-leave],
+  .animate-popover-top,
+  .animate-popover-top[data-leave],
+  .animate-popover,
+  .animate-popover[data-leave],
+  .animate-popover-left,
+  .animate-popover-left[data-leave],
+  .animate-popover-top-left,
+  .animate-popover-top-left[data-leave] {
+    transition: none;
+    scale: 1;
+    transform: none;
+  }
 }
 
 /** AnimatedSearchInput style */
@@ -997,39 +982,14 @@ html[data-input-modality='keyboard']
 }
 
 .animate-fadeIn {
-  animation: fadeIn 0.5s ease-out forwards;
+  animation: fadeIn 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
 }
 
-/* Chat Badges Animation */
-
-@keyframes ios-wiggle {
-  0% {
-    transform: rotate(-1deg);
+@media (prefers-reduced-motion: reduce) {
+  .animate-gradient-x,
+  .animate-fadeIn {
+    animation: none;
   }
-  50% {
-    transform: rotate(1deg);
-  }
-  100% {
-    transform: rotate(-1deg);
-  }
-}
-
-.ios-wiggle {
-  animation: ios-wiggle 0.2s ease-in-out infinite;
-}
-
-.ghost-badge {
-  transition:
-    left 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-    top 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-}
-
-.badge-icon {
-  transition: transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-}
-
-.sharepoint-picker-bg {
-  background-color: rgb(var(--surface-dialog));
 }
 
 /* ask_user_question popover <-> chat-card morph (view transition) */
@@ -1059,4 +1019,71 @@ html[data-input-modality='keyboard']
 /* react-virtualized writes an inline `direction: ltr` on its scroll container; only !important beats an inline style, and without it every virtualized list stays LTR in an RTL UI. */
 .ReactVirtualized__Grid {
   direction: inherit !important;
+}
+
+/* Narrow explicit transition utility for floating form labels (`translate`, `scale`, `color`),
+ * not covered by shared preset tokens. Pair with `motion-reduce:transition-none`. */
+@utility transition-float-label {
+  transition-property: translate, scale, color;
+  transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--tw-duration, var(--default-transition-duration));
+}
+
+/* Printing (Ctrl/Cmd+P, "Save as PDF"). The thread sits inside fixed-height scroll boxes, which
+   reach paper as the one screenful they show, so on paper the page is the thread alone in normal
+   flow. `data-print-thread` marks it, and a page without one prints as it always has.
+
+   Hand-written because no utility reaches every ancestor of an element and everything beside them.
+   In the base layer because `!important` in an earlier layer outranks the utilities it undoes. */
+@layer base {
+  @media print {
+    /* The sidebar, the header, the composer, the side panels and any dialog. */
+    :has([data-print-thread]) > :not([data-print-thread], :has([data-print-thread])) {
+      display: none !important;
+    }
+
+    :has([data-print-thread]) {
+      position: static !important;
+      display: block !important;
+      width: auto !important;
+      max-width: none !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: visible !important;
+      transform: none !important;
+    }
+
+    /* A theme or a row changing as the print starts must not be caught part way. */
+    :has([data-print-thread]),
+    [data-print-thread] * {
+      animation-duration: 0s !important;
+      animation-delay: 0s !important;
+      transition: none !important;
+    }
+
+    [data-print-thread] {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    [data-print-thread] pre {
+      max-height: none !important;
+      overflow: visible !important;
+    }
+
+    /* Anywhere, in cells too: a table wider than the page loses its last columns. */
+    [data-print-thread] :is(pre, pre code, th, td) {
+      white-space: pre-wrap !important;
+      overflow-wrap: anywhere !important;
+    }
+
+    [data-print-thread] img {
+      max-width: 100%;
+      object-fit: contain;
+      break-inside: avoid;
+    }
+  }
 }

@@ -24,24 +24,29 @@ import {
 } from '../SettingsTabs/Speech/STT';
 import { EngineSTTSetting, EngineTTSSetting, SpeechInputPresetSetting } from './SpeechControls';
 import EnableTwoFactorItem from '../SettingsTabs/Account/TwoFactorAuthentication';
-import LangfuseConnection from '../SettingsTabs/Integrations/LangfuseConnection';
+import NotificationPosition from '../SettingsTabs/General/NotificationPosition';
 import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
+import SavedMemories from '~/components/SidePanel/Memories/SavedMemories';
+import { autoScrollAtom, followResponseAtom } from '~/store/autoScroll';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
+import HandsFreeSwitch from '../SettingsTabs/Speech/HandsFreeSwitch';
+import Integrations from '../SettingsTabs/Integrations/Integrations';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
-import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
+import SidebarContent from '../SettingsTabs/General/SidebarContent';
+import { ArchivedChats } from '../SettingsTabs/Data/ArchivedChats';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
+import SidebarLabels from '../SettingsTabs/General/SidebarLabels';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
-import LinksSettings from '~/components/Channels/LinksSettings';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
 import { ManageFiles } from '../SettingsTabs/Data/ManageFiles';
@@ -53,22 +58,20 @@ import { TokenCredits, AutoRefill } from './BillingControls';
 import AdminPanel from '../SettingsTabs/General/AdminPanel';
 import SharedLinks from '../SettingsTabs/Data/SharedLinks';
 import ImageResize from '../SettingsTabs/Chat/ImageResize';
-import Workspaces from '~/components/Channels/Workspaces';
 import Passkeys from '../SettingsTabs/Account/Passkeys';
 import { showThinkingAtom } from '~/store/showThinking';
 import ProviderKeys from '../SettingsTabs/ProviderKeys';
 import { STTEndpoints, TTSEndpoints } from '~/common';
 import { showLiaAtom } from '~/components/Lia/store';
-import { autoScrollAtom } from '~/store/autoScroll';
 import Avatar from '../SettingsTabs/Account/Avatar';
-import ConnectedAccounts from './ConnectedAccounts';
 import CodeEnvironments from './CodeEnvironments';
 import About from '../SettingsTabs/About/About';
 import ApiKeys from '../SettingsTabs/ApiKeys';
 import MemoryToggle from './MemoryToggle';
+import DisplayName from './DisplayName';
 import store from '~/store';
 
-const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
+const { GENERAL, CHAT, SPEECH, INTEGRATIONS, DATA, MEMORIES, ACCOUNT, ABOUT } = SettingsTabValues;
 
 export const registry: SettingEntry[] = [
   // General · Appearance
@@ -137,6 +140,22 @@ export const registry: SettingEntry[] = [
     Component: WeekStartSelector,
   },
   // General · Layout
+  {
+    id: 'sidebarContent',
+    tab: GENERAL,
+    section: 'layout',
+    labelKey: 'com_nav_sidebar_content',
+    keywords: ['sidebar', 'workspace', 'pages', 'navigation', 'panels'],
+    Component: SidebarContent,
+  },
+  {
+    id: 'sidebarLabels',
+    tab: GENERAL,
+    section: 'layout',
+    labelKey: 'com_nav_sidebar_labels',
+    keywords: ['sidebar', 'navigation', 'icons', 'labels', 'compact'],
+    Component: SidebarLabels,
+  },
   {
     id: 'maximizeChatSpace',
     tab: GENERAL,
@@ -231,7 +250,6 @@ export const registry: SettingEntry[] = [
       stateAtom: unseenTabBadgeAtom,
       localizationKey: 'com_nav_unseen_tab_badge',
       switchId: 'unseenTabBadge',
-      hoverCardText: 'com_nav_info_unseen_tab_badge',
     }),
   },
   {
@@ -244,7 +262,6 @@ export const registry: SettingEntry[] = [
       stateAtom: replyNotificationsAtom,
       localizationKey: 'com_nav_reply_notifications',
       switchId: 'replyNotifications',
-      hoverCardText: 'com_nav_info_reply_notifications',
       /* The toggle click is the user gesture browsers require before asking for
          desktop-notification permission. */
       onCheckedChange: (value) => {
@@ -264,7 +281,6 @@ export const registry: SettingEntry[] = [
       stateAtom: replyNotificationSoundAtom,
       localizationKey: 'com_nav_reply_notification_sound',
       switchId: 'replyNotificationSound',
-      hoverCardText: 'com_nav_info_reply_notification_sound',
       /* Browsers only let an audio output open behind a user gesture, and alerts fire while
          the tab is unfocused; this click is the gesture that unlocks it. */
       onCheckedChange: (value) => {
@@ -273,6 +289,14 @@ export const registry: SettingEntry[] = [
         }
       },
     }),
+  },
+  {
+    id: 'notificationPosition',
+    tab: GENERAL,
+    section: 'notifications',
+    labelKey: 'com_nav_notification_position',
+    keywords: ['toast', 'corner', 'placement'],
+    Component: NotificationPosition,
   },
   // General · Accessibility
   {
@@ -446,7 +470,6 @@ export const registry: SettingEntry[] = [
       stateAtom: smoothStreamingAtom,
       localizationKey: 'com_nav_smooth_streaming',
       switchId: 'smoothStreaming',
-      hoverCardText: 'com_nav_info_smooth_streaming',
     }),
   },
   {
@@ -497,6 +520,17 @@ export const registry: SettingEntry[] = [
     }),
   },
   {
+    id: 'followResponse',
+    tab: CHAT,
+    section: 'conversations',
+    labelKey: 'com_nav_follow_response',
+    Component: toggleControl({
+      stateAtom: followResponseAtom,
+      localizationKey: 'com_nav_follow_response',
+      switchId: 'followResponse',
+    }),
+  },
+  {
     id: 'modularChat',
     tab: CHAT,
     section: 'conversations',
@@ -529,15 +563,6 @@ export const registry: SettingEntry[] = [
   },
   // Chat · Prompts
   {
-    id: 'advancedPrompts',
-    tab: CHAT,
-    section: 'prompts',
-    labelKey: 'com_nav_advanced_prompts',
-    keywords: ['prompt'],
-    show: (ctx) => ctx.hasPrompts,
-    Component: AdvancedPrompts,
-  },
-  {
     id: 'alwaysMakeProd',
     tab: CHAT,
     section: 'prompts',
@@ -559,7 +584,6 @@ export const registry: SettingEntry[] = [
       stateAtom: store.autoSendPrompts,
       localizationKey: 'com_nav_auto_send_prompts',
       switchId: 'autoSendPrompts',
-      hoverCardText: 'com_nav_auto_send_prompts_desc',
     }),
   },
 
@@ -614,6 +638,14 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_nav_speech_input_preset',
     keywords: ['conversation', 'voice', 'speech', 'input', 'preset'],
     Component: SpeechInputPresetSetting,
+  },
+  {
+    id: 'handsFreeConversation',
+    tab: SPEECH,
+    section: 'stt',
+    labelKey: 'com_nav_hands_free',
+    keywords: ['conversation mode', 'voice', 'microphone'],
+    Component: HandsFreeSwitch,
   },
 
   // Speech · Text-to-speech
@@ -670,15 +702,24 @@ export const registry: SettingEntry[] = [
     Component: CacheTTSSwitch,
   },
 
-  // Data controls · Memory
+  // Memories
   {
     id: 'referenceSavedMemories',
-    tab: DATA,
+    tab: MEMORIES,
     section: 'memory',
     labelKey: 'com_ui_reference_saved_memories',
     keywords: ['memory', 'personalization'],
     show: (ctx) => ctx.hasMemoryOptOut,
     Component: MemoryToggle,
+  },
+  {
+    id: 'savedMemories',
+    tab: MEMORIES,
+    section: 'saved',
+    labelKey: 'com_ui_memories',
+    keywords: ['memory', 'remember', 'saved', 'usage', 'personalization'],
+    show: (ctx) => ctx.hasMemoryAccess,
+    Component: SavedMemories,
   },
   // Data controls · Code execution
   {
@@ -723,6 +764,14 @@ export const registry: SettingEntry[] = [
     Component: ManageFiles,
   },
   {
+    id: 'archivedChats',
+    tab: DATA,
+    section: 'data',
+    labelKey: 'com_nav_archived_chats',
+    keywords: ['archive', 'archived', 'unarchive', 'restore', 'history', 'chats'],
+    Component: ArchivedChats,
+  },
+  {
     id: 'archiveAllChats',
     tab: DATA,
     section: 'data',
@@ -764,15 +813,37 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_settings_label_revoke_keys',
     Component: RevokeKeys,
   },
-  // Langfuse
+  // Integrations
   {
-    id: 'langfuseConnection',
-    tab: SettingsTabValues.LANGFUSE,
-    section: 'langfuse',
-    labelKey: 'com_ui_langfuse_title',
-    keywords: ['langfuse', 'observability', 'tracing', 'telemetry', 'traces'],
-    show: (ctx) => ctx.langfuseConnectionAccess || ctx.langfusePromptSyncAccess === true,
-    Component: LangfuseConnection,
+    id: 'integrations',
+    tab: INTEGRATIONS,
+    section: 'integrations',
+    labelKey: 'com_ui_integrations',
+    keywords: (ctx) => [
+      'github',
+      'gitlab',
+      'bitbucket',
+      'linear',
+      'slack',
+      'discord',
+      'webhook',
+      'pull request',
+      'automations',
+      'events',
+      'connections',
+      'connect',
+      'disconnect',
+      'channel',
+      'identity',
+      'link',
+      'unlink',
+      'revoke',
+      'account links',
+      ...(ctx.langfuseConnectionAccess || ctx.langfusePromptSyncAccess === true
+        ? ['langfuse', 'observability', 'tracing', 'telemetry', 'traces', 'prompt sync']
+        : []),
+    ],
+    Component: Integrations,
   },
   // Data controls · Danger zone
   {
@@ -797,6 +868,14 @@ export const registry: SettingEntry[] = [
     section: 'profile',
     labelKey: 'com_ui_settings_label_avatar',
     Component: Avatar,
+  },
+  {
+    id: 'displayName',
+    tab: ACCOUNT,
+    section: 'profile',
+    labelKey: 'com_ui_display_name',
+    show: (ctx) => ctx.allowNameChange,
+    Component: DisplayName,
   },
   {
     id: 'changeEmail',
@@ -832,32 +911,6 @@ export const registry: SettingEntry[] = [
     keywords: ['passkey', 'webauthn', 'fido', 'security key', 'passwordless'],
     show: (ctx) => ctx.passkeyLoginEnabled,
     Component: Passkeys,
-  },
-  // Account · Connected accounts
-  {
-    id: 'slackWorkspaces',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_slack_workspaces_title',
-    keywords: ['slack', 'workspace', 'organization', 'connect', 'disconnect'],
-    Component: Workspaces,
-  },
-  {
-    id: 'channelLinks',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_channel_link_personal',
-    keywords: ['slack', 'channel', 'identity', 'link', 'revoke'],
-    Component: LinksSettings,
-  },
-  {
-    id: 'pullRequestAccount',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_settings_label_pull_request_account',
-    keywords: ['github', 'gitlab', 'bitbucket', 'pull request', 'oauth', 'connect'],
-    show: (ctx) => ctx.hasPullRequestConnect,
-    Component: ConnectedAccounts,
   },
   // Account · Billing
   {

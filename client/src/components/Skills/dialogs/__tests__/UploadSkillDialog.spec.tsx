@@ -26,6 +26,7 @@ let mockFileConfigInput: FileConfigInput | undefined = {
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
+  useLocation: () => ({ search: '' }),
 }));
 
 jest.mock('@librechat/client', () => {
@@ -51,6 +52,8 @@ jest.mock('@librechat/client', () => {
     },
     OGDialogContent: ({ children }: { children: ReactNode }) =>
       React.createElement('div', { role: 'dialog', 'data-state': 'open' }, children),
+    OGDialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
     Spinner: () => React.createElement('div', { 'data-testid': 'spinner' }),
     useToastContext: () => ({
       showToast: mockShowToast,

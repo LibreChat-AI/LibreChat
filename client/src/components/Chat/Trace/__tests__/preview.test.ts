@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { TMessage, TTraceRecord } from 'librechat-data-provider';
 import { buildPreviews, buildPreviewIndex, buildMessagePreview } from '../preview';
 import { buildTraceModel } from '../model';
@@ -366,6 +366,19 @@ describe('buildPreviewIndex', () => {
     expect(buildPreviewIndex(two, unfinished).size).toBe(0);
     expect(unfinished.get('response-1')?.finalOnly).toBe(false);
     expect(buildPreviewIndex(two, unfinished).get('last')).toBeUndefined();
+  });
+
+  it('marks a complete answer as final with a note below it', () => {
+    const error = JSON.stringify({ type: ErrorTypes.A2A_ANSWER_REVISED });
+    const revised = buildPreviews([
+      message({
+        content: [
+          { type: ContentTypes.TEXT, text: 'All of it.' },
+          { type: ContentTypes.ERROR, error },
+        ],
+      } as Partial<TMessage>),
+    ]);
+    expect(revised.get('response-1')?.finalOnly).toBe(true);
   });
 
   it('recognizes a handoff whose new agent starts by reasoning', () => {

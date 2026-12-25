@@ -1,6 +1,6 @@
 import { Cron } from 'croner';
-import type { TScheduleCadence } from './types/schedules';
-import { isCronCadence, SCHEDULE_CRON_MAX_LENGTH } from './types/schedules';
+import type { TRepeatingCadence, TScheduleCadence } from './types/schedules';
+import { isCronCadence, isOnceCadence, SCHEDULE_CRON_MAX_LENGTH } from './types/schedules';
 
 /** Mirrors the server default when a weekly cadence omits `daysOfWeek`. */
 const WEEKLY_DEFAULT_DAY = 1;
@@ -47,7 +47,7 @@ const TRANSITION_PROBE_OCCURRENCES = 5;
  * client-side implementation would drift and either show run times the schedule
  * does not keep or accept a cadence the server then rejects.
  */
-export function cadenceToCron(cadence: TScheduleCadence): string {
+export function cadenceToCron(cadence: TRepeatingCadence): string {
   if (cadence.frequency === 'cron') {
     return cadence.expression;
   }
@@ -63,6 +63,27 @@ export function cadenceToCron(cadence: TScheduleCadence): string {
   }
   const days = cadence.daysOfWeek?.length ? cadence.daysOfWeek : [WEEKLY_DEFAULT_DAY];
   return `${minute} ${hour} * * ${[...days].sort((a, b) => a - b).join(',')}`;
+}
+
+/**
+ * An expression as the cadence the form offers for it, where one says the same, so that it can
+ * be read and edited without knowing cron. Any other expression stays as it is.
+ */
+export function simplifyCron(expression: string): TRepeatingCadence {
+  const cron = { frequency: 'cron' as const, expression: expression.trim() };
+  const fields = cron.expression.split(/\s+/);
+  const [minute, hour, day, month, weekday] = fields;
+  if (fields.length !== CRON_FIELD_COUNT || day !== '*' || month !== '*') return cron;
+  if (!/^\d{1,2}$/.test(minute)) return cron;
+  const at = { hour: Number(hour), minute: Number(minute) };
+  if (hour === '*') {
+    return weekday === '*' ? { frequency: 'hourly', hour: 0, minute: at.minute } : cron;
+  }
+  if (!/^\d{1,2}$/.test(hour)) return cron;
+  if (weekday === '*') return { frequency: 'daily', ...at };
+  if (weekday === '1-5') return { frequency: 'weekdays', ...at };
+  if (!/^[0-6](,[0-6])*$/.test(weekday)) return cron;
+  return { frequency: 'weekly', ...at, daysOfWeek: weekday.split(',').map(Number) };
 }
 
 /**
@@ -100,6 +121,10 @@ export function nextRunInstants(
   timezone: string,
   count: number,
 ): Date[] {
+  if (isOnceCadence(cadence)) {
+    const at = new Date(cadence.at);
+    return count > 0 && at.getTime() > Date.now() ? [at] : [];
+  }
   try {
     const runs = new Cron(cadenceToCron(cadence), { timezone, paused: true }).nextRuns(count);
     // At spring-forward croner folds the skipped wall-clock occurrences onto the
@@ -110,6 +135,25 @@ export function nextRunInstants(
     return runs.filter((run, index) => index === 0 || run.getTime() !== runs[index - 1].getTime());
   } catch {
     return [];
+  }
+}
+
+const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+
+/**
+ * The instant at which a zone's clock shows `local` (`YYYY-MM-DDTHH:MM`), or null for text
+ * that is no such time. A time that a clock change skips becomes the first one after it, and
+ * of a time that occurs twice the first counts, as for a repeating schedule.
+ */
+export function localInstant(local: string, timezone: string): Date | null {
+  // The parser would read 31 February as 3 March.
+  const plain = new Date(`${local}Z`);
+  if (!LOCAL_TIME.test(local) || Number.isNaN(plain.getTime())) return null;
+  if (!plain.toISOString().startsWith(local)) return null;
+  try {
+    return new Cron(`${local}:00`, { timezone, paused: true }).nextRun(new Date(0));
+  } catch {
+    return null;
   }
 }
 
@@ -321,6 +365,10 @@ function cronIntervalMinutes(expression: string, timezone?: string): number {
  * formulas already carry the worst-case allowance.
  */
 export function cadenceIntervalMinutes(cadence: TScheduleCadence, timezone?: string): number {
+  // One run has no interval, so no floor can be too high for it.
+  if (isOnceCadence(cadence)) {
+    return Number.POSITIVE_INFINITY;
+  }
   if (isCronCadence(cadence)) {
     return cronIntervalMinutes(cadence.expression, timezone);
   }

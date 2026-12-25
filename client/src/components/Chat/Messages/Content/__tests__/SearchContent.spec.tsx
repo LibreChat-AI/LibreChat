@@ -2,8 +2,8 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { render as rtlRender, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ContentTypes, ErrorTypes, ViolationTypes } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import { ErrorTypes, ContentTypes, ARTIFACT_GUIDE, ViolationTypes } from 'librechat-data-provider';
+import type { TAttachment, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import SearchContent, {
   rendersMarkdownLite,
 } from '~/components/Chat/Messages/Content/SearchContent';
@@ -18,10 +18,11 @@ jest.mock('@librechat/chat/components', () => ({
   Container: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 /**
- * Stands in for the dispatcher so this spec asserts routing; its copy is `Error.spec.tsx`'s. It
- * reports both identities it could render with: the row it was handed and the surrounding source.
+ * Stands in for the chat package's dispatcher so this spec asserts routing; its copy is
+ * `Error.spec.tsx`'s. It reports both identities it could render with: the row it was handed and
+ * the surrounding source.
  */
-jest.mock('~/components/Messages/Content/Error', () => {
+jest.mock('@librechat/chat/dist/components/errors/ErrorText.cjs', () => {
   const { useErrorSource } = jest.requireActual('~/components/Messages/Content/Error/source');
   return {
     __esModule: true,
@@ -41,10 +42,21 @@ jest.mock('~/components/Messages/Content/Error', () => {
   };
 });
 
-jest.mock('../MarkdownLite', () => ({
-  __esModule: true,
-  default: ({ content }: { content: string }) => <div data-testid="markdown-lite">{content}</div>,
-}));
+jest.mock('../MarkdownLite', () => {
+  const { useMediaContext } = jest.requireActual('~/Providers/MediaContext');
+  function MockMarkdownLite({ content }: { content: string }) {
+    const { filesByName } = useMediaContext();
+    return (
+      <div data-testid="markdown-lite" data-files={[...(filesByName?.keys() ?? [])].join(',')}>
+        {content}
+      </div>
+    );
+  }
+  return {
+    __esModule: true,
+    default: MockMarkdownLite,
+  };
+});
 
 const message = (overrides: Partial<TMessage> = {}): TMessage =>
   ({ messageId: 'm', text: 'hi', ...overrides }) as TMessage;
@@ -119,6 +131,50 @@ describe('SearchContent', () => {
     expect(dispatcher).toHaveAttribute('data-source-endpoint', 'anthropic');
   });
 
+  it('leaves out the artifact guide unless it failed, and keeps the place of what follows', () => {
+    const guide = (output: string, runStepStatus?: string) =>
+      ({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'guide',
+          name: ARTIFACT_GUIDE,
+          args: '{}',
+          progress: 1,
+          output,
+          runStepStatus,
+        },
+      }) as TMessageContentParts;
+    const text = JSON.stringify({ type: ViolationTypes.MESSAGE_LIMIT });
+    const draw = (first: TMessageContentParts) =>
+      render(
+        <RecoilRoot>
+          <SearchContent
+            message={message({
+              endpoint: 'agents',
+              model: 'agent_root',
+              content: [
+                first,
+                {
+                  type: ContentTypes.AGENT_UPDATE,
+                  agent_update: { agentId: 'agent_writer', index: 1 },
+                } as TMessageContentParts,
+                { type: ContentTypes.ERROR, error: text } as TMessageContentParts,
+              ],
+            })}
+          />
+        </RecoilRoot>,
+      );
+    const { unmount } = draw(guide('# How to write artifacts'));
+    expect(screen.queryByText(/artifact_guide/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('error-dispatcher')).toHaveAttribute(
+      'data-source-agent',
+      'agent_writer',
+    );
+    unmount();
+    draw(guide('Error processing tool artifact_guide: unavailable', 'failed'));
+    expect(screen.getAllByText(/artifact_guide/i).length).toBeGreaterThan(0);
+  });
+
   it('resolves an error part after a handoff to the agent the run was handed to', () => {
     const text = JSON.stringify({ type: ViolationTypes.MESSAGE_LIMIT });
     render(
@@ -144,5 +200,23 @@ describe('SearchContent', () => {
       'data-source-agent',
       'agent_writer',
     );
+  });
+
+  it('publishes MediaContext filesByName for message attachments', () => {
+    const deck = {
+      filename: 'deck.pptx',
+      filepath: '/api/share/s1/files/f1',
+      file_id: 'f1',
+    } as unknown as TAttachment;
+    render(
+      <RecoilRoot>
+        <SearchContent
+          message={message({ text: 'See [deck](/mnt/data/deck.pptx)' })}
+          attachments={[deck]}
+        />
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByTestId('markdown-lite')).toHaveAttribute('data-files', 'deck.pptx');
   });
 });

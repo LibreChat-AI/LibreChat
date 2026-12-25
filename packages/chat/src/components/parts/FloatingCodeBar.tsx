@@ -5,7 +5,9 @@ import type { CodeBarProps } from './CodeBar';
 import useDownloadCode from './useDownloadCode';
 import DownloadButton from './DownloadButton';
 import useCopyCode from './useCopyCode';
+import { NAV_CLEARANCE } from './rows';
 import CopyButton from './CopyButton';
+import WrapButton from './WrapButton';
 
 interface FloatingCodeBarProps extends CodeBarProps {
   isVisible: boolean;
@@ -19,6 +21,8 @@ const FloatingCodeBar: React.NamedExoticComponent<FloatingCodeBarProps> = React.
     blockIndex,
     renderRun,
     isVisible,
+    onWrap,
+    isWrapped = false,
     plugin = null,
     allowExecution = true,
   }: FloatingCodeBarProps) => {
@@ -32,7 +36,8 @@ const FloatingCodeBar: React.NamedExoticComponent<FloatingCodeBarProps> = React.
     return (
       <div
         className={cn(
-          'text-text-secondary absolute inset-e-2 bottom-2 flex items-center gap-2 font-sans text-xs transition-opacity duration-150',
+          'text-text-secondary absolute inset-e-2 bottom-2 flex items-center gap-2 font-sans text-xs transition-opacity duration-150 print:hidden',
+          NAV_CLEARANCE.edge,
           isVisible ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
       >
@@ -41,6 +46,9 @@ const FloatingCodeBar: React.NamedExoticComponent<FloatingCodeBarProps> = React.
         ) : (
           <>
             {allowExecution === true && renderRun?.({ lang, codeRef, blockIndex, iconOnly: true })}
+            {error !== true && onWrap && (
+              <WrapButton isWrapped={isWrapped} tabIndex={isVisible ? 0 : -1} onClick={onWrap} />
+            )}
             {error !== true && (
               <DownloadButton
                 ref={downloadButtonRef}

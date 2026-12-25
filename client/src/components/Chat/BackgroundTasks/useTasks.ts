@@ -65,11 +65,13 @@ export default function useBackgroundTasks({
   isSubmitting,
   now,
   details = true,
+  foreground,
 }: {
   conversationId: string;
   isSubmitting: boolean;
   now: number;
   details?: boolean;
+  foreground?: readonly TaskRow[];
 }): BackgroundTasksView {
   const parent = useParentSubagents();
   // The URL can advance before the host conversation context during navigation.
@@ -178,12 +180,13 @@ export default function useBackgroundTasks({
       buildTaskRows({
         tools: data?.tasks ?? [],
         subagents: [...byThreadId.values()],
+        foreground,
         stoppingThreads,
         now,
         args,
         describe: describeToolCall,
       }),
-    [data?.tasks, byThreadId, stoppingThreads, now, args],
+    [data?.tasks, byThreadId, foreground, stoppingThreads, now, args],
   );
 
   const toolsCancellable = data?.cancellable === true;

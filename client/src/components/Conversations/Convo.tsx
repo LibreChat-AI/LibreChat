@@ -1,6 +1,7 @@
 import React, { memo, useId, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useDrag } from 'react-dnd';
 import { Link2 } from 'lucide-react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { Spinner, useToastContext, useMediaQuery } from '@librechat/client';
@@ -17,19 +18,24 @@ import {
   useUpdateConversationMutation,
 } from '~/data-provider';
 import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from '~/utils';
+import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
-import { useNavigateToConvo, useLocalize, useShiftKey } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
 import { areConversationRenderPropsEqual } from './utils';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { CONVERSATION_DRAG_TYPE } from './dnd';
+import ActivityDate from './ActivityDate';
 import ProjectBadge from './ProjectBadge';
 import ConvoActions from './ConvoActions';
 import UnpinButton from './UnpinButton';
 import RenameForm from './RenameForm';
+import SlackMark from './SlackMark';
 import ConvoLink from './ConvoLink';
 import store from '~/store';
 
@@ -49,6 +55,8 @@ interface ConversationProps {
   keyShortcuts?: string;
   /** Names the chat's project on rows listed outside that project. */
   showProjectBadge?: boolean;
+  /** The date a workspace page row shows at its end, already formatted by the list. */
+  date?: { raw: string; label: string };
 }
 
 function Conversation({
@@ -60,8 +68,11 @@ function Conversation({
   onRenamingChange,
   keyShortcuts,
   showProjectBadge = false,
+  date,
 }: ConversationProps) {
   const params = useParams();
+  const workspace = useWorkspace();
+  const guard = useAtomValue(leaveGuardAtom);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { navigateToConvo } = useNavigateToConvo();
@@ -74,10 +85,12 @@ function Conversation({
      serving them, so the row must not advertise one that no longer resolves. */
   const { data: startupConfig } = useGetStartupConfig();
   const sharedLinksEnabled = startupConfig?.sharedLinksEnabled === true;
+  /* Show per-conversation icons consistently across the sidebar and Chats workspace. */
   const showIcon = startupConfig?.interface?.conversationIcons !== false;
   const isSharedBadgeVisible = conversation.isShared === true && sharedLinksEnabled;
   const projectLabelId = useId();
   const pullRequestLabelId = useId();
+  const slackLabelId = useId();
   /** The mark owns the description text; the row points at it only while it is in the page. */
   const [pullRequestDescribed, setPullRequestDescribed] = useState(false);
   const showPullRequest =
@@ -88,12 +101,15 @@ function Conversation({
        told apart from an ordinary chat and keeps asking, as before. */
     (conversation.codeDecisionListed !== true || isCodeConversation(conversation)) &&
     !isGenerating;
-  const projectBadgeProjectId = showProjectBadge ? conversation.chatProjectId : undefined;
+  const { canUse: canUseProjects } = useProjectsAccess();
+  const projectBadgeProjectId =
+    showProjectBadge && canUseProjects ? conversation.chatProjectId : undefined;
   const isUnseen = isConversationUnseen(conversation);
   const { conversationId, title = '' } = conversation;
+  const hasTitle = conversation.titleSetByUser === true || hasRealTitle(title);
   const canRename =
-    supportsConversationTitleOwnership(startupConfig) ||
-    (!isGenerating && (conversation.titleSetByUser === true || hasRealTitle(title)));
+    supportsConversationTitleOwnership(startupConfig) || (!isGenerating && hasTitle);
+  const displayTitle = title && !hasTitle ? localize('com_ui_new_chat') : title;
 
   const [titleInput, setTitleInput] = useState(title || '');
   const [renaming, setRenamingState] = useState(false);
@@ -271,7 +287,7 @@ function Conversation({
     if (ctrlOrMetaKey && !isGenerating) {
       toggleNav();
       const baseUrl = window.location.origin;
-      const path = `/c/${conversationId}`;
+      const path = withBasePath(`/c/${conversationId}`);
       window.open(baseUrl + path, '_blank');
       return;
     }
@@ -290,13 +306,20 @@ function Conversation({
     /** The navigation rides `afterSlide`: run synchronously it flushes the
      * conversation-switch commit in the tap's task, stalling the drawer's
      * first frame — the exact delay the animated toggle exists to avoid. */
-    toggleNav(() => {
-      setDocumentTitle(title);
-
-      navigateToConvo(conversation, {
-        currentConvoId,
+    const go = () =>
+      toggleNav(() => {
+        setDocumentTitle(title);
+        navigateToConvo(conversation, {
+          currentConvoId,
+        });
       });
-    });
+    /* A page with unsaved edits, such as a schedule beside this list, asks before it is left,
+     * and before the drawer closes, so that staying leaves the drawer open. */
+    if (guard) {
+      guard(go);
+    } else {
+      go();
+    }
   };
 
   const convoOptionsProps = {
@@ -319,34 +342,75 @@ function Conversation({
     isShiftHeld: isActiveConvo && !isGenerating ? isShiftHeld : false,
   };
 
-  /* The slot takes its width from the row's hover, not from its content. The
-   * overflow menu mounts a tick after the pointer arrives (see `ConvoActions`),
-   * and a content-sized slot grew at that moment, pulling the unpin badge a
-   * button's width leftwards out from under the pointer: the badge's fill,
-   * already fading in, handed off to whichever control had slid into its place.
-   * Reserving the width up front leaves every control where it was drawn. */
-  let actionVisibilityClassName =
-    'pointer-events-none w-0 scale-x-0 opacity-0 group-focus-within:pointer-events-auto group-focus-within:scale-x-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:scale-x-100 group-hover:opacity-100';
-  let actionWidthClassName = isSmallScreen
-    ? 'group-focus-within:w-9 group-hover:w-9'
-    : 'group-focus-within:w-7 group-hover:w-7';
-  if (isGenerating) {
-    actionVisibilityClassName = 'pointer-events-auto scale-x-100 opacity-100';
-    actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
-  } else if (isPopoverActive || isActiveConvo || isSmallScreen) {
-    /** Touch has no hover, so a reveal-on-hover menu is unreachable there. */
-    actionVisibilityClassName = 'pointer-events-auto scale-x-100 opacity-100';
-    /** Shift over the active row swaps the menu for archive and delete. */
-    if (!isPopoverActive && isActiveConvo && isShiftHeld) {
-      actionWidthClassName = 'w-[3.75rem]';
-    } else {
-      actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
-    }
+  /* Reserve the trailing action slot width at rest so hovering or focusing a row
+   * reveals controls via compositor opacity without shifting the title, unpin
+   * badge, or pull-request mark. Where any pointer is coarse, keep the slot
+   * visible and tappable without waiting for hover. */
+  const shiftWide = !isPopoverActive && isActiveConvo && isShiftHeld && !isGenerating;
+  let actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
+  if (shiftWide) {
+    actionWidthClassName = 'w-[3.75rem]';
   }
+  const alwaysVisibleAction = isGenerating || isPopoverActive || isActiveConvo || isSmallScreen;
+  const actionTransitionClassName = workspace
+    ? 'transition-none'
+    : 'no-touch:transition-opacity no-touch:duration-150 no-touch:ease-out motion-reduce:transition-none';
+  const actionVisibilityClassName = alwaysVisibleAction
+    ? 'pointer-events-auto opacity-100'
+    : cn(
+        'pointer-events-auto opacity-100 no-touch:pointer-events-none no-touch:opacity-0 no-touch:group-focus-within:pointer-events-auto no-touch:group-focus-within:opacity-100 no-touch:group-hover:pointer-events-auto no-touch:group-hover:opacity-100',
+        actionTransitionClassName,
+      );
 
-  const actionContent = !renaming ? (
-    <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
+  const actions = (
+    <div
+      className={cn(
+        'relative z-10 me-1 flex shrink-0 items-center justify-center self-stretch',
+        actionWidthClassName,
+        actionVisibilityClassName,
+      )}
+    >
+      {!renaming && <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />}
+    </div>
+  );
+
+  const pullRequest = showPullRequest ? (
+    <PullRequestRowMark
+      conversationId={conversationId ?? ''}
+      labelId={pullRequestLabelId}
+      onDescribed={setPullRequestDescribed}
+      rowRef={containerRef}
+      selected={isActiveConvo || isPopoverActive}
+    />
   ) : null;
+
+  const sharedBadge = isSharedBadgeVisible ? (
+    <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
+  ) : null;
+
+  const leading = (
+    <span
+      className={cn(
+        'flex shrink-0 items-center',
+        !workspace && projectBadgeProjectId && 'ps-2',
+        workspace && 'me-1.5 gap-1 empty:me-0',
+      )}
+    >
+      {projectBadgeProjectId && (
+        <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
+      )}
+      {workspace && pullRequest}
+    </span>
+  );
+
+  const unpinProps = {
+    testId: 'convo-unpin-button',
+    keepVisible: isPopoverActive,
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      unpinConvo();
+    },
+  };
 
   return (
     <div
@@ -354,13 +418,19 @@ function Conversation({
       data-conversation-id={conversationId}
       className={cn(
         'group focus-visible:ring-text-primary relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
-        isActiveConvo || isPopoverActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
-          : 'hover:bg-surface-nav-hover',
+        workspace && 'h-11 md:h-11',
+        workspace &&
+          (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
+        /* The bar takes a layer of its own: the link after it is positioned and has its own fill. */
+        !workspace &&
+          (isActiveConvo || isPopoverActive
+            ? 'bg-surface-nav-selected before:bg-text-primary before:pointer-events-none before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:z-10 before:w-0.5 before:rounded-full'
+            : 'hover:bg-surface-nav-hover'),
       )}
       onPointerEnter={(event) => {
         if (event.pointerType === 'mouse') {
           setIsHovered(true);
+          setHasInteracted(true);
         }
       }}
       onPointerLeave={() => setIsHovered(false)}
@@ -392,25 +462,7 @@ function Conversation({
       style={{ cursor: renaming ? 'default' : 'pointer' }}
       data-testid="convo-item"
     >
-      <span
-        className={cn(
-          'flex shrink-0 items-center',
-          (projectBadgeProjectId || (showPullRequest && pullRequestDescribed)) && 'ps-2',
-        )}
-      >
-        {projectBadgeProjectId && (
-          <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
-        )}
-        {showPullRequest && (
-          <PullRequestRowMark
-            conversationId={conversationId ?? ''}
-            labelId={pullRequestLabelId}
-            onDescribed={setPullRequestDescribed}
-            rowRef={containerRef}
-            selected={isActiveConvo || isPopoverActive}
-          />
-        )}
-      </span>
+      {!workspace && leading}
       {renaming ? (
         <RenameForm
           titleInput={titleInput}
@@ -421,38 +473,41 @@ function Conversation({
         />
       ) : (
         <ConvoLink
+          href={withBasePath(`/c/${conversationId ?? Constants.NEW_CONVO}`)}
           isActiveConvo={isActiveConvo}
           isPopoverActive={isPopoverActive}
           isHovered={isHovered}
           isSharedBadgeVisible={isSharedBadgeVisible}
           isUnseen={isUnseen}
           isGenerating={isGenerating}
-          title={title}
+          title={displayTitle}
+          tile={workspace}
+          reserveStatusGutter={!showIcon}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
           localize={localize}
           keyShortcuts={keyShortcuts}
+          caption={
+            workspace && conversation.channel ? (
+              <SlackMark channel={conversation.channel} labelId={slackLabelId} caption />
+            ) : undefined
+          }
           describedBy={
             [
               projectBadgeProjectId ? projectLabelId : null,
+              conversation.channel ? slackLabelId : null,
               showPullRequest && pullRequestDescribed ? pullRequestLabelId : null,
             ]
               .filter(Boolean)
               .join(' ') || undefined
           }
         >
-          {/* Status sits on the avatar so the row's trailing edge stays free for its badges
-              and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
-              difference. Both are rem so the ring follows the icon box at any UI scale. */}
-          {(showIcon || isGenerating || isUnseen) && (
+          {/* Status sits on the avatar when icons are enabled, or in a reserved leading gutter
+              when icons are disabled, so read, unread, and running titles stay aligned on one x.
+              The ring is 2.125rem around the 1.25rem icon: offset by half the difference. */}
+          {showIcon && (
             <span className="relative flex size-5 shrink-0 items-center justify-center">
-              {showIcon && (
-                <ConversationEndpointIcon
-                  conversation={conversation}
-                  size={20}
-                  context="menu-item"
-                />
-              )}
+              <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
               {isGenerating && (
                 <Spinner
                   size={34}
@@ -466,45 +521,69 @@ function Conversation({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'bg-status-info pointer-events-none absolute size-2 rounded-full ring-2',
-                    showIcon ? '-inset-e-0.5 -bottom-0.5' : 'inset-0 m-auto',
-                    isActiveConvo || isPopoverActive
-                      ? 'ring-surface-nav-selected'
-                      : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
+                    'bg-status-info pointer-events-none absolute -inset-e-0.5 -bottom-0.5 size-2 rounded-full ring-2',
+                    workspace &&
+                      (isActiveConvo || isPopoverActive
+                        ? 'ring-surface-hover'
+                        : 'ring-surface-primary-alt group-hover:ring-surface-hover'),
+                    !workspace &&
+                      (isActiveConvo || isPopoverActive
+                        ? 'ring-surface-nav-selected'
+                        : 'ring-surface-sidebar group-hover:ring-surface-nav-hover'),
                   )}
                 />
               )}
             </span>
           )}
+          {!showIcon && isGenerating && (
+            <Spinner
+              size={12}
+              strokeWidth={3.3}
+              bgOpacity={0.14}
+              className="pointer-events-none absolute inset-s-0.5 top-1/2 size-3 -translate-y-1/2"
+            />
+          )}
+          {!showIcon && isUnseen && !isGenerating && (
+            /* `ConvoLink`'s aria-label carries the text equivalent of the dot. */
+            <span
+              aria-hidden="true"
+              className="bg-status-info pointer-events-none absolute inset-s-1 top-1/2 size-2 -translate-y-1/2 rounded-full"
+            />
+          )}
         </ConvoLink>
       )}
-      {isSharedBadgeVisible && (
-        <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
+      {workspace && leading}
+      {!workspace && sharedBadge}
+      {!workspace && conversation.channel && (
+        <span className="me-1 flex shrink-0 items-center">
+          <SlackMark channel={conversation.channel} labelId={slackLabelId} />
+        </span>
       )}
-      {conversation.pinned === true && (
-        <UnpinButton
-          testId="convo-unpin-button"
-          className="me-1"
-          keepVisible={isPopoverActive}
-          onClick={(e) => {
-            e.stopPropagation();
-            unpinConvo();
-          }}
-        />
+      {conversation.pinned === true && !workspace && (
+        <UnpinButton {...unpinProps} className="me-1" />
       )}
-      <div
-        className={cn(
-          'me-1 flex shrink-0 origin-left items-center justify-center rtl:origin-right',
-          actionVisibilityClassName,
-          actionWidthClassName,
-        )}
-        // Removing aria-hidden to fix accessibility issue: ARIA hidden element must not be focusable or contain focusable elements
-        // but not sure what its original purpose was, so leaving the property commented out until it can be cleared safe to delete.
-        // aria-hidden={!(isPopoverActive || isActiveConvo)}
-      >
-        {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
-        {actionContent}
-      </div>
+      {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
+      {workspace ? (
+        /* The date and the row's menu share the end of the row. Where a pointer can hover, the
+           menu takes the date's place immediately while the row is hovered or focused, so neither
+           moves the title; on touch both stay, side by side. The date stays non-interactive so
+           its hidden stacking context never intercepts clicks on the overflow menu button. */
+        <div className="no-touch:grid flex shrink-0 items-center justify-items-end gap-1 self-stretch *:[grid-area:1/1]">
+          {date != null && (
+            <ActivityDate
+              date={date}
+              className={cn(
+                'no-touch:pe-3 pointer-events-none transition-none',
+                'no-touch:group-focus-within:opacity-0 no-touch:group-hover:opacity-0',
+                alwaysVisibleAction && 'no-touch:opacity-0',
+              )}
+            />
+          )}
+          {actions}
+        </div>
+      ) : (
+        actions
+      )}
     </div>
   );
 }

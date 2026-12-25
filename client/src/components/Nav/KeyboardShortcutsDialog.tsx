@@ -375,12 +375,10 @@ function KeyboardShortcutsDialog() {
     >
       <OGDialogContent
         showCloseButton={false}
-        className="flex max-h-[85vh] w-11/12 max-w-3xl flex-col overflow-hidden p-0 lg:max-w-5xl"
+        className="flex max-h-[85vh] w-11/12 max-w-3xl flex-col overflow-hidden lg:max-w-5xl"
       >
-        <header className="flex shrink-0 items-center justify-between gap-4 px-7 pt-6">
-          <OGDialogTitle className="text-[16px] font-semibold">
-            {localize('com_shortcut_keyboard_shortcuts')}
-          </OGDialogTitle>
+        <header className="flex shrink-0 items-center justify-between gap-4">
+          <OGDialogTitle>{localize('com_shortcut_keyboard_shortcuts')}</OGDialogTitle>
           <OGDialogClose
             focusOutline="hidden"
             className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-text-primary dark:hover:bg-surface-secondary-alt inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2"
@@ -390,7 +388,7 @@ function KeyboardShortcutsDialog() {
           </OGDialogClose>
         </header>
 
-        <div className="border-border-light mt-4 flex items-center justify-between gap-4 border-b px-7 pb-3">
+        <div className="border-border-light mt-4 flex items-center justify-between gap-4 border-b pb-3">
           <div className="min-w-0">
             <Label
               htmlFor={enableSwitchId}
@@ -417,7 +415,7 @@ function KeyboardShortcutsDialog() {
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          <div className="grid grid-cols-1 gap-x-10 px-5 pt-5 pb-2 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-x-10 pt-5 pb-2 md:grid-cols-2 lg:grid-cols-3">
             <div>
               {leftColumn.map(([groupKey, items]) => (
                 <ShortcutGroup
@@ -469,7 +467,7 @@ function KeyboardShortcutsDialog() {
         </div>
 
         {hasAnyCustom && (
-          <footer className="border-border-light flex shrink-0 justify-end border-t px-7 py-3">
+          <footer className="border-border-light flex shrink-0 justify-end border-t pt-3">
             <button
               type="button"
               onClick={resetAll}

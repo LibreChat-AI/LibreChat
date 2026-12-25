@@ -10,6 +10,7 @@ import TermsAndConditionsModal from '~/components/ui/TermsAndConditionsModal';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { getResponseStatus } from '~/utils/errors';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 const statusKeys: Record<CodeSetupStatus, TranslationKeys> = {
@@ -48,7 +49,7 @@ function Page({ children }: { children: ReactNode }) {
 function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
   const localize = useLocalize();
   const { logout } = useAuthContext();
-  const [controlPlaneId, setControlPlaneId] = useState('');
+  const [chosenPlaneId, setChosenPlaneId] = useState('');
   const [deadlinePassed, setDeadlinePassed] = useState(false);
   const configQuery = useGetStartupConfig();
   const termsConfig = configQuery.data?.interface?.termsOfService;
@@ -95,6 +96,12 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
   const expired =
     canDecide && (deadlinePassed || (expiresAt != null && Date.parse(expiresAt) <= Date.now()));
   const status = expired ? 'expired' : attempt?.status;
+  /** One option is no choice. A choice already made is kept, so approval never moves to another. */
+  const onlyPlane =
+    chosenPlaneId === '' && attempt?.controlPlanes.length === 1
+      ? attempt.controlPlanes[0]
+      : undefined;
+  const controlPlaneId = onlyPlane?.id ?? chosenPlaneId;
   const selectedPlaneExists = attempt?.controlPlanes.some((plane) => plane.id === controlPlaneId);
   const mutationError = approve.error ?? deny.error;
   const unavailable = [400, 403, 404, 410].includes(getResponseStatus(query.error) ?? 0);
@@ -103,21 +110,19 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
   let content: ReactNode;
   if (configQuery.isError || (requiresTerms && termsQuery.isError)) {
     content = (
-      <Alert variant="error">
-        <p>{localize('com_ui_code_setup_load_failed')}</p>
-        <Button
-          variant="outline"
-          onClick={() => {
+      <ErrorCard
+        message={localize('com_ui_code_setup_load_failed')}
+        action={{
+          label: localize('com_ui_retry'),
+          onClick: () => {
             if (configQuery.isError) {
               void configQuery.refetch();
             } else {
               void termsQuery.refetch();
             }
-          }}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
+          },
+        }}
+      />
     );
   } else if (!termsReady) {
     content =
@@ -128,22 +133,20 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
       );
   } else if (query.isError) {
     content = (
-      <Alert variant="error">
-        <p>
-          {localize(
-            unavailable ? 'com_ui_code_setup_unavailable' : 'com_ui_code_setup_load_failed',
-          )}
-        </p>
-        {!unavailable && (
-          <Button
-            variant="outline"
-            onClick={() => void query.refetch()}
-            disabled={query.isFetching}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+      <ErrorCard
+        message={localize(
+          unavailable ? 'com_ui_code_setup_unavailable' : 'com_ui_code_setup_load_failed',
         )}
-      </Alert>
+        action={
+          unavailable
+            ? undefined
+            : {
+                label: localize('com_ui_retry'),
+                onClick: () => void query.refetch(),
+                disabled: query.isFetching,
+              }
+        }
+      />
     );
   } else if (attempt == null || status == null) {
     content = <Loading />;
@@ -243,25 +246,29 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
             }}
             className="space-y-4"
           >
-            <fieldset disabled={isDeciding} className="space-y-3">
-              <legend className="mb-3 font-medium">{localize('com_ui_code_setup_plane')}</legend>
-              {attempt.controlPlanes.map((plane) => (
-                <div key={plane.id} className="flex items-center gap-3">
-                  <input
-                    id={`plane-${plane.id}`}
-                    type="radio"
-                    name="controlPlaneId"
-                    value={plane.id}
-                    checked={controlPlaneId === plane.id}
-                    onChange={() => setControlPlaneId(plane.id)}
-                  />
-                  <Label htmlFor={`plane-${plane.id}`}>{plane.name}</Label>
-                </div>
-              ))}
-              {attempt.controlPlanes.length === 0 && (
-                <p>{localize('com_ui_code_setup_no_planes')}</p>
-              )}
-            </fieldset>
+            {onlyPlane != null ? (
+              <p>{localize('com_ui_code_setup_only_plane', { 0: onlyPlane.name })}</p>
+            ) : (
+              <fieldset disabled={isDeciding} className="space-y-3">
+                <legend className="mb-3 font-medium">{localize('com_ui_code_setup_plane')}</legend>
+                {attempt.controlPlanes.map((plane) => (
+                  <div key={plane.id} className="flex items-center gap-3">
+                    <input
+                      id={`plane-${plane.id}`}
+                      type="radio"
+                      name="controlPlaneId"
+                      value={plane.id}
+                      checked={controlPlaneId === plane.id}
+                      onChange={() => setChosenPlaneId(plane.id)}
+                    />
+                    <Label htmlFor={`plane-${plane.id}`}>{plane.name}</Label>
+                  </div>
+                ))}
+                {attempt.controlPlanes.length === 0 && (
+                  <p>{localize('com_ui_code_setup_no_planes')}</p>
+                )}
+              </fieldset>
+            )}
             <div className="flex flex-wrap gap-3">
               <Button
                 type="submit"

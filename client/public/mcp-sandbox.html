@@ -39,10 +39,13 @@
       const SANDBOX_PREFIX = 'ui/notifications/sandbox-';
       const ATTEST_METHOD = 'ui/notifications/sandbox-frame-attest';
       const CHALLENGE_METHOD = 'ui/notifications/sandbox-frame-challenge';
+      const LOAD_METHOD = 'ui/notifications/sandbox-check-load';
       const DETACH_METHOD = 'ui/notifications/sandbox-frame-detach';
+      const LIVE_METHOD = 'ui/notifications/sandbox-check-view';
+      const LIVE_RESULT_METHOD = 'ui/notifications/sandbox-view-checked';
+      const ENDED_METHOD = 'ui/notifications/sandbox-view-ended';
       const RESOURCE_READY_METHOD = 'ui/notifications/sandbox-resource-ready';
       const PROXY_READY_METHOD = 'ui/notifications/sandbox-proxy-ready';
-      const ATTEST_INTERVAL_MS = 400;
       const ATTEST_TTL_MS = 1200;
       const READY_RETRY_MS = 500;
       const MAX_PENDING_MESSAGES = 50;
@@ -57,6 +60,14 @@
       let attestNonce = null;
       let pendingChallenge = null;
       let attestedAt = 0;
+      let challenged = [];
+      let pendingChecks = [];
+      let challengedChecks = [];
+      let viewPort = null;
+      let challengedAt = 0;
+      let loaded = false;
+      let loadProof = null;
+      let loadTimer = null;
       let pendingToInner = [];
       let pendingToParent = [];
 
@@ -86,11 +97,8 @@
         return hex;
       }
 
-      // A document that stops attesting is a document that is gone: the heartbeat's interval and the
-      // pagehide listener both die with the realm that owns them, so neither survives a top-level
-      // navigation of the inner frame. That liveness signal, not the nonce, is what invalidates the
-      // bridge; the nonce only excludes a document that never ran our bootstrap. An app that leaks
-      // its own nonce to a document it navigates to gains nothing it could not already proxy itself.
+      // Each injected document owns a MessagePort. Its WindowProxy survives navigation,
+      // but the port ends with the old document. The nonce authenticates the initial transfer.
       function frameUsable() {
         return !!innerFrame && !!innerFrame.contentWindow;
       }
@@ -99,10 +107,8 @@
         return Date.now() - attestedAt < ATTEST_TTL_MS;
       }
 
-      // Hidden pages have their timers throttled to about once a minute, so a backgrounded app goes
-      // stale while it is perfectly alive. Hold its traffic instead of dropping it and release it on
-      // the next attestation: a navigated document cannot produce the nonce, so it can never trigger
-      // a flush, and the queue is discarded the moment the frame detaches or loads again.
+      // Hold bounded batches while a document proves liveness. Every outgoing message
+      // stays on its original document's port, even across navigation.
       function enqueue(queue, msg) {
         if (queue.length >= MAX_PENDING_MESSAGES) {
           queue.shift();
@@ -110,22 +116,85 @@
         queue.push(msg);
       }
 
-      function flushPending() {
-        const toInner = pendingToInner;
-        const toParent = pendingToParent;
-        pendingToInner = [];
-        pendingToParent = [];
-        for (const msg of toInner) {
-          innerFrame.contentWindow.postMessage(msg, '*');
+      function challenge() {
+        if (!viewPort || pendingChallenge) {
+          return;
         }
-        for (const msg of toParent) {
+        // Freeze the batch before sending its challenge. Requests arriving during the round trip
+        // require a separate proof, including messages sent by a replacement document.
+        challenged = pendingToParent;
+        challengedChecks = pendingChecks;
+        pendingToParent = [];
+        pendingChecks = [];
+        requestProof();
+      }
+
+      function requestProof() {
+        challengedAt = Date.now();
+        pendingChallenge = mintNonce();
+        viewPort.postMessage({ method: CHALLENGE_METHOD, challenge: pendingChallenge });
+      }
+
+      function receiveProof(event) {
+        if (loadProof != null && event.data === loadProof) {
+          clearTimeout(loadTimer);
+          loadProof = null;
+          return;
+        }
+        if (!pendingChallenge || event.data !== pendingChallenge) {
+          return;
+        }
+        if (Date.now() - challengedAt >= ATTEST_TTL_MS) {
+          requestProof();
+          return;
+        }
+        pendingChallenge = null;
+        attestedAt = Date.now();
+        for (const msg of challenged) {
           postToParent(msg);
+        }
+        for (const id of challengedChecks) {
+          postToParent({ jsonrpc: '2.0', method: LIVE_RESULT_METHOD, params: { id } });
+        }
+        challenged = [];
+        challengedChecks = [];
+        const toInner = pendingToInner;
+        pendingToInner = [];
+        for (const msg of toInner) {
+          viewPort.postMessage({ message: msg });
+        }
+        if (pendingToParent.length || pendingChecks.length) {
+          challenge();
         }
       }
 
-      function discardPending() {
+      function isBestEffortNotification(message) {
+        return (
+          !Object.prototype.hasOwnProperty.call(message, 'id') &&
+          (message.method === 'notifications/message' ||
+            message.method === 'notifications/tools/list_changed' ||
+            message.method === 'ui/notifications/size-changed')
+        );
+      }
+
+      function endView(reason) {
+        if (!innerFrame) return;
+        const frame = innerFrame;
+        innerFrame = null;
+        attestNonce = null;
+        frame.remove();
+        clearTimeout(loadTimer);
+        loadProof = null;
+        attestedAt = 0;
+        pendingChallenge = null;
+        challenged = [];
+        challengedChecks = [];
+        pendingChecks = [];
         pendingToInner = [];
         pendingToParent = [];
+        viewPort?.close();
+        viewPort = null;
+        postToParent({ jsonrpc: '2.0', method: ENDED_METHOD, params: { reason } });
       }
 
       function stopReadyInterval() {
@@ -135,27 +204,27 @@
         }
       }
 
-      function releaseInnerFrame() {
-        discardPending();
-        if (innerFrame) {
-          innerFrame.remove();
-          innerFrame = null;
-        }
-      }
-
       function notifyReady() {
         if (!trustedOrigin) {
           console.error('[MCP Sandbox] Missing parentOrigin: refusing to bridge');
           return;
         }
-        postToParent({ jsonrpc: '2.0', method: PROXY_READY_METHOD, params: {} });
+        postToParent({
+          jsonrpc: '2.0',
+          method: PROXY_READY_METHOD,
+          params: { documentPort: true },
+        });
         readyInterval = setInterval(() => {
           if (innerFrame || readyRetries >= READY_MAX_RETRIES) {
             stopReadyInterval();
             return;
           }
           readyRetries += 1;
-          postToParent({ jsonrpc: '2.0', method: PROXY_READY_METHOD, params: {} });
+          postToParent({
+            jsonrpc: '2.0',
+            method: PROXY_READY_METHOD,
+            params: { documentPort: true },
+          });
         }, READY_RETRY_MS);
       }
 
@@ -177,73 +246,136 @@
             createInnerFrame(msg.params);
             return;
           }
+          if (msg.method === LIVE_METHOD) {
+            if (viewPort && typeof msg.params?.id === 'string') {
+              enqueue(pendingChecks, msg.params.id);
+              challenge();
+            }
+            return;
+          }
           if (!frameUsable()) {
             return;
           }
-          if (!attestFresh()) {
+          if (!viewPort || !attestFresh()) {
             enqueue(pendingToInner, msg);
+            challenge();
             return;
           }
-          innerFrame.contentWindow.postMessage(msg, '*');
+          viewPort.postMessage({ message: msg });
           return;
         }
 
-        if (!innerFrame || event.source !== innerFrame.contentWindow) {
+        const attested = !!attestNonce && msg.params?.nonce === attestNonce;
+        // Navigation can change the event source before a queued pagehide is delivered.
+        if (msg.method === DETACH_METHOD && attested) {
+          attestNonce = null;
+          endView();
           return;
         }
-
-        const attested = !!attestNonce && !!msg.params && msg.params.nonce === attestNonce;
-        if (msg.method === ATTEST_METHOD) {
-          if (
-            attested &&
-            frameUsable() &&
-            (pendingChallenge === null || msg.params.challenge === pendingChallenge)
-          ) {
-            pendingChallenge = null;
-            attestedAt = Date.now();
-            flushPending();
-          }
+        if (!frameUsable() || event.source !== innerFrame.contentWindow) {
           return;
         }
-        if (msg.method === DETACH_METHOD) {
-          if (attested) {
-            attestedAt = 0;
-            releaseInnerFrame();
-          }
+        if (msg.method === ATTEST_METHOD && attested && !viewPort && event.ports.length === 1) {
+          viewPort = event.ports[0];
+          viewPort.onmessage = receiveProof;
+          challenge();
           return;
         }
         if (typeof msg.method === 'string' && msg.method.startsWith(SANDBOX_PREFIX)) {
           return;
         }
-        if (!frameUsable()) {
-          return;
+        if (viewPort) {
+          if (pendingToParent.length >= MAX_PENDING_MESSAGES) {
+            if (isBestEffortNotification(msg)) return;
+            const notification = pendingToParent.findIndex(isBestEffortNotification);
+            if (notification >= 0) {
+              pendingToParent.splice(notification, 1);
+            } else {
+              endView('overloaded');
+              return;
+            }
+          }
+          pendingToParent.push(msg);
+          challenge();
         }
-        if (!attestFresh()) {
-          enqueue(pendingToParent, msg);
-          return;
-        }
-        postToParent(msg);
       });
 
       function buildBootstrap(nonce) {
         return (
-          '<script>(function(){var N=' +
-          JSON.stringify(nonce) +
-          ';var post=function(m){parent.postMessage({jsonrpc:"2.0",method:m,params:{nonce:N}},"*")};' +
-          'addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.method===' +
+          '<script>(function(){var C=new MessageChannel(),P=parent;' +
+          'C.port1.onmessage=function(e){var d=e.data;if(d.method===' +
           JSON.stringify(CHALLENGE_METHOD) +
-          '){parent.postMessage({jsonrpc:"2.0",method:' +
+          '){C.port1.postMessage(d.challenge)}else if(d.message){' +
+          'dispatchEvent(new MessageEvent("message",{data:d.message,source:P,origin:' +
+          JSON.stringify(window.location.origin) +
+          '}))}};' +
+          'addEventListener("message",function(e){if(e.source===P&&e.data&&e.data.method===' +
+          JSON.stringify(LOAD_METHOD) +
+          ')C.port1.postMessage(e.data.challenge)});' +
+          'P.postMessage({jsonrpc:"2.0",method:' +
           JSON.stringify(ATTEST_METHOD) +
-          ',params:{nonce:N,challenge:e.data.params.challenge}},"*")}});' +
-          'post(' +
-          JSON.stringify(ATTEST_METHOD) +
-          ');setInterval(function(){post(' +
-          JSON.stringify(ATTEST_METHOD) +
-          ')},' +
-          ATTEST_INTERVAL_MS +
-          ');addEventListener("pagehide",function(){post(' +
+          ',params:{nonce:' +
+          JSON.stringify(nonce) +
+          '}}, "*", [C.port2]);' +
+          'addEventListener("pagehide",function(){C.port1.close();P.postMessage({jsonrpc:"2.0",method:' +
           JSON.stringify(DETACH_METHOD) +
-          ')},{capture:true});})();<\/script>'
+          ',params:{nonce:' +
+          JSON.stringify(nonce) +
+          '}}, "*")},{capture:true});})();<\/script>'
+        );
+      }
+
+      // An opaque View has no origin to keep anything for, so reading document.cookie, localStorage
+      // or sessionStorage throws a SecurityError inside it, and an App that touches them without a
+      // guard crashes before it renders. Give each View in-memory stand-ins, but only for what
+      // actually throws, so a View that is ever granted real storage keeps it. Nothing is shared
+      // between Views or persisted, and the frame stays opaque: isolation is unchanged. indexedDB is
+      // left alone, since it has no small synchronous stand-in. The View policy allows inline
+      // scripts, and this runs right after the bootstrap, ahead of any App script.
+      function buildStorageStandIns() {
+        return (
+          '<script>(function(){' +
+          'function blocked(read){try{read();return false}catch(e){return true}}' +
+          'function memoryStorage(){var items=Object.create(null);' +
+          'var api={getItem:function(k){k=String(k);return k in items?items[k]:null},' +
+          'setItem:function(k,v){items[String(k)]=String(v)},' +
+          'removeItem:function(k){delete items[String(k)]},' +
+          'clear:function(){items=Object.create(null)},' +
+          'key:function(i){var keys=Object.keys(items);var n=Math.trunc(Number(i));' +
+          'return n>=0&&n<keys.length?keys[n]:null}};' +
+          'return new Proxy({},{get:function(t,p){if(p==="length")return Object.keys(items).length;' +
+          'if(Object.prototype.hasOwnProperty.call(api,p))return api[p];' +
+          'if(typeof p==="string"&&p in items)return items[p];' +
+          'if(p===Symbol.toStringTag)return"Storage";return t[p]},' +
+          'set:function(t,p,v){if(typeof p==="string")items[p]=String(v);return true},' +
+          'deleteProperty:function(t,p){if(typeof p==="string")delete items[p];return true},' +
+          'has:function(t,p){return p==="length"||Object.prototype.hasOwnProperty.call(api,p)||' +
+          '(typeof p==="string"&&p in items)||p in t},' +
+          'ownKeys:function(){return Object.keys(items)},' +
+          'getOwnPropertyDescriptor:function(t,p){if(typeof p==="string"&&p in items)' +
+          'return{value:items[p],enumerable:true,configurable:true,writable:true};return undefined}})}' +
+          '["localStorage","sessionStorage"].forEach(function(name){' +
+          'if(blocked(function(){return window[name]})){' +
+          'try{Object.defineProperty(window,name,{value:memoryStorage(),configurable:true,enumerable:true})}' +
+          'catch(e){}}});' +
+          'if(blocked(function(){return document.cookie})){var jar=Object.create(null);' +
+          'function prune(now){Object.keys(jar).forEach(function(k){' +
+          'var e=jar[k];if(e.exp!==null&&e.exp<=now)delete jar[k]})}' +
+          'try{Object.defineProperty(Document.prototype,"cookie",{configurable:true,enumerable:true,' +
+          'get:function(){prune(Date.now());' +
+          'return Object.keys(jar).map(function(k){return k+"="+jar[k].val}).join("; ")},' +
+          'set:function(v){var parts=String(v).split(";");var pair=parts[0];' +
+          'var i=pair.indexOf("=");if(i<1)return;' +
+          'var k=pair.slice(0,i).trim();if(!k)return;var val=pair.slice(i+1).trim();' +
+          'var maxAge=null,expires=null;' +
+          'for(var j=1;j<parts.length;j+=1){var a=parts[j];var eq=a.indexOf("=");' +
+          'var n=(eq===-1?a:a.slice(0,eq)).trim().toLowerCase();' +
+          'var x=eq===-1?"":a.slice(eq+1).trim();' +
+          'if(n==="max-age"&&/^-?\\d+$/.test(x))maxAge=Number(x);' +
+          'else if(n==="expires"&&x){var t=Date.parse(x);if(!isNaN(t))expires=t}}' +
+          'var now=Date.now();var exp=maxAge!==null?now+maxAge*1000:expires;' +
+          'if(exp!==null&&exp<=now)delete jar[k];else jar[k]={val:val,exp:exp}}})}catch(e){}}' +
+          '})();<\/script>'
         );
       }
 
@@ -251,7 +383,7 @@
         const meta = document.createElement('meta');
         meta.httpEquiv = 'Content-Security-Policy';
         meta.content = window.__MCP_VIEW_CSP;
-        return meta.outerHTML + buildBootstrap(nonce);
+        return meta.outerHTML + buildBootstrap(nonce) + buildStorageStandIns();
       }
 
       function createInnerFrame(params) {
@@ -307,18 +439,22 @@
         // location (Blob URL pathnames are not hierarchical URLs).
         innerFrame.srcdoc = injectIntoHead(html, buildViewInjection(attestNonce));
         innerFrame.style.cssText = 'width:100%;height:100%;border:none;display:block';
-        // WindowProxy identity survives navigation. Every document load invalidates liveness;
-        // only the injected bootstrap in the loaded realm can answer this fresh challenge.
-        // Unlike load counting, this also tolerates an initial about:blank or duplicate load.
         frame.addEventListener('load', () => {
           if (innerFrame !== frame) return;
-          attestedAt = 0;
-          discardPending();
-          pendingChallenge = mintNonce();
-          frame.contentWindow.postMessage(
-            { jsonrpc: '2.0', method: CHALLENGE_METHOD, params: { challenge: pendingChallenge } },
-            '*',
-          );
+          if (loaded) {
+            attestNonce = null;
+            endView();
+            return;
+          }
+          loaded = true;
+          // A successor may be the first document to reach load. Challenge
+          // the document currently in the WindowProxy and require its port.
+          loadProof = mintNonce();
+          frame.contentWindow.postMessage({ method: LOAD_METHOD, challenge: loadProof }, '*');
+          loadTimer = setTimeout(() => {
+            attestNonce = null;
+            endView();
+          }, 5000);
         });
 
         document.body.appendChild(innerFrame);

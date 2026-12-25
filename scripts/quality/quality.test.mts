@@ -400,6 +400,21 @@ test('risk report hides coverage and CRAP for an incomplete file and fences mult
     riskMarkdown(measured),
     /L2-4:\n\n```ts\n {2}return call\(\n {4}a,\n {2}\);\n```\n/u,
   );
+
+  // The reporter cannot attribute an inverted range, so clean run evidence does not make it measured.
+  const inverted = {
+    ...entry,
+    statementMap: { '0': { start: { line: 4, column: 4 }, end: { line: 2, column: 2 } } },
+  };
+  writeFileSync(coverage, JSON.stringify({ [file]: inverted }));
+  const unplaced = riskReport(coverage, files, {
+    coverageResults: [{ ...result, entry: inverted, state: 'measured' }],
+  });
+  assert.equal(unplaced.functions[0].coverageState, 'unavailable');
+  assert.deepEqual(
+    unplaced.testGaps.map(({ state, reasons, gaps }) => ({ state, reasons, gaps })),
+    [{ state: 'unavailable', reasons: ['invalid statement range 0'], gaps: [] }],
+  );
 });
 
 test('risk markdown lists files that share an incomplete reason once, after measured files', (t) => {

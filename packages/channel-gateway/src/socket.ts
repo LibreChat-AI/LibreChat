@@ -6,6 +6,7 @@ import type { GatewayRuntimeConfig } from './config';
 import type { GatewayConfig } from './config';
 import type { GatewayApp } from './app';
 import type { Logger } from './types';
+import { recorded } from './record';
 
 const quiet = {
   debug() {},
@@ -17,7 +18,7 @@ const quiet = {
   getLevel: () => LogLevel.ERROR,
 };
 const event = z.object({
-  type: z.enum(['events_api', 'interactive']),
+  type: z.enum(['events_api', 'interactive', 'slash_commands']),
   body: z.unknown(),
   envelope_id: z.string().min(1),
   ack: z.custom<(value?: object) => Promise<void>>((value) => typeof value === 'function'),
@@ -115,7 +116,7 @@ export class BoundSocket extends SocketModeClient {
             .success
         )
           return;
-      } else if (value.type !== 'interactive') return;
+      } else if (value.type !== 'interactive' && value.type !== 'slash_commands') return;
     }
     try {
       await super.onWebSocketMessage(data, binary);
@@ -172,6 +173,13 @@ export async function connectSocket(
       app.connected = false;
     });
   socket.on('error', () => log.warn('slack_socket_transport_error'));
+  const command = recorded(log, async (record, body: unknown) => {
+    record.installation(appId);
+    record.describe('command');
+    const reply = await app.dispatchCommand('', undefined, signal, body);
+    record.decide('handled');
+    return reply;
+  });
   socket.on('slack_event', (input: unknown) => {
     if (!app.connected || signal.aborted) return;
     const delivery = event.safeParse(input);
@@ -182,8 +190,11 @@ export async function connectSocket(
         .safeParse(delivery.data.body).success
     )
       log.info('slack_native_stop_received');
-    void app
-      .dispatch(delivery.data.body, delivery.data.type === 'interactive', signal)
+    const work =
+      delivery.data.type === 'slash_commands'
+        ? command(delivery.data.body)
+        : app.dispatch(delivery.data.body, delivery.data.type === 'interactive', signal);
+    void work
       .then((payload) => delivery.data.ack(payload))
       .catch(() => log.warn('slack_socket_delivery_not_accepted'));
   });

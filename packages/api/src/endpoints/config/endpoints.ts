@@ -4,21 +4,28 @@ import {
   DEFAULT_AGENT_CODE_ENVIRONMENT_CHOICES,
   EModelEndpoint,
   isAgentsEndpoint,
+  AgentCapabilities,
   orderEndpointsConfig,
   defaultAgentCapabilities,
+  resolveSkillLearningConfig,
 } from 'librechat-data-provider';
 import type {
   TConfig,
+  TAzureConfig,
   TAzureGroupMap,
   TEndpointsConfig,
-  AgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest, TCustomEndpointsConfig } from '~/types';
+import type { RequestBody, TCustomEndpointsConfig } from '~/types';
 import type { GetAppConfigOptions } from '~/app/service';
+import type { TurnCaller } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
+import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
+import { areSchedulesConfigured } from '~/schedules/configured';
+import { getServingConfig } from '~/agents/a2a/server/config';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { listA2AAgents } from '~/agents/a2a/context';
 import { getResponsesApiRouting } from './responses';
 
 type PartialEndpointEntry = Partial<TConfig> & Record<string, unknown>;
@@ -27,8 +34,14 @@ type MutableEndpointsConfig = Record<string, PartialEndpointEntry | false | null
 
 export interface EndpointsConfigDeps {
   getAppConfig: (params: GetAppConfigOptions) => Promise<AppConfig>;
-  loadDefaultEndpointsConfig: (appConfig: AppConfig) => Promise<DefaultEndpointsResult>;
-  loadCustomEndpointsConfig?: (custom: unknown) => TCustomEndpointsConfig | undefined;
+  loadDefaultEndpointsConfig: (
+    appConfig: AppConfig,
+    endpoint?: string,
+  ) => Promise<DefaultEndpointsResult>;
+  loadCustomEndpointsConfig?: (
+    custom: unknown,
+    endpoint?: string,
+  ) => TCustomEndpointsConfig | undefined;
 }
 
 /** Only the model names and efforts reach the client; deployment details stay server-side. */
@@ -45,9 +58,49 @@ function getAzureModelReasoningEfforts(
   return declared.length > 0 ? { modelReasoningEfforts: Object.fromEntries(declared) } : {};
 }
 
+/** Only the model names and booleans reach the client; raw `addParams` stay server-side. */
+function getAzureNativeWebSearch(
+  azure?: Partial<Pick<TAzureConfig, 'groupMap' | 'modelGroupMap'>>,
+): Pick<TConfig, 'nativeWebSearch'> {
+  const groupMap = azure?.groupMap ?? {};
+  const resolveGroup = (group?: TAzureGroupMap[string]): boolean | undefined => {
+    if (group?.dropParams?.includes('web_search')) {
+      return false;
+    }
+    return typeof group?.addParams?.web_search === 'boolean'
+      ? group.addParams.web_search
+      : undefined;
+  };
+  const entries: Array<[string, boolean]> = [];
+  const modelGroupMap = azure?.modelGroupMap;
+  if (modelGroupMap && Object.keys(modelGroupMap).length > 0) {
+    for (const [model, mapping] of Object.entries(modelGroupMap)) {
+      const resolved = resolveGroup(mapping?.group ? groupMap[mapping.group] : undefined);
+      if (resolved !== undefined) {
+        entries.push([model, resolved]);
+      }
+    }
+  } else {
+    for (const group of Object.values(groupMap)) {
+      const resolved = resolveGroup(group);
+      if (resolved === undefined) {
+        continue;
+      }
+      for (const model of Object.keys(group?.models ?? {})) {
+        entries.push([model, resolved]);
+      }
+    }
+  }
+  return entries.length > 0 ? { nativeWebSearch: Object.fromEntries(entries) } : {};
+}
+
+/** A capability check also reads which endpoint the body names. */
+type CapabilityCaller = TurnCaller & { body?: Pick<RequestBody, 'endpoint' | 'endpointType'> };
+
 export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
-  getEndpointsConfig: (req: ServerRequest) => Promise<TEndpointsConfig>;
-  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
+  /** Return the catalog, or just the entry for an exact catalog key when supplied. */
+  getEndpointsConfig: (req: TurnCaller, endpoint?: string) => Promise<TEndpointsConfig>;
+  checkCapability: (req: CapabilityCaller, capability: AgentCapabilities) => Promise<boolean>;
 } {
   const {
     getAppConfig,
@@ -55,20 +108,24 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
     loadCustomEndpointsConfig = defaultLoadCustomEndpoints,
   } = deps;
 
-  async function getEndpointsConfig(req: ServerRequest): Promise<TEndpointsConfig> {
+  async function getEndpointsConfig(req: TurnCaller, selected?: string): Promise<TEndpointsConfig> {
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
-    const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig);
-    const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom);
+    const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig, selected);
+    const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom, selected);
 
     const mergedConfig: MutableEndpointsConfig = {
       ...defaultEndpointsConfig,
       ...customEndpointsConfig,
     };
 
-    if (appConfig.endpoints?.[EModelEndpoint.azureOpenAI]) {
+    if (
+      (selected == null || selected === EModelEndpoint.azureOpenAI) &&
+      appConfig.endpoints?.[EModelEndpoint.azureOpenAI]
+    ) {
       mergedConfig[EModelEndpoint.azureOpenAI] = {
         userProvide: false,
         ...getAzureModelReasoningEfforts(appConfig.endpoints[EModelEndpoint.azureOpenAI].groupMap),
+        ...getAzureNativeWebSearch(appConfig.endpoints[EModelEndpoint.azureOpenAI]),
       };
     }
 
@@ -81,27 +138,11 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         };
     }
 
-    if (appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig?.enabled) {
-      mergedConfig[EModelEndpoint.anthropic] = { userProvide: false };
-    }
-
-    if (appConfig.endpoints?.[EModelEndpoint.azureOpenAI]?.assistants) {
-      mergedConfig[EModelEndpoint.azureAssistants] = { userProvide: false };
-    }
-
     if (
-      mergedConfig[EModelEndpoint.assistants] &&
-      appConfig?.endpoints?.[EModelEndpoint.assistants]
+      (selected == null || selected === EModelEndpoint.anthropic) &&
+      appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig?.enabled
     ) {
-      const { disableBuilder, retrievalModels, capabilities, version } =
-        appConfig.endpoints[EModelEndpoint.assistants];
-      mergedConfig[EModelEndpoint.assistants] = {
-        ...mergedConfig[EModelEndpoint.assistants],
-        version: version != null ? String(version) : undefined,
-        retrievalModels,
-        disableBuilder,
-        capabilities,
-      };
+      mergedConfig[EModelEndpoint.anthropic] = { userProvide: false };
     }
 
     if (mergedConfig[EModelEndpoint.agents] && appConfig?.endpoints?.[EModelEndpoint.agents]) {
@@ -109,12 +150,18 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         channels,
         disableBuilder,
         capabilities,
+        defaultDeferLoading,
         allowedProviders,
         statefulCodeSessions,
         maxSubagents,
         fileSharing,
         linkedInstructions,
+        promptCache,
+        schedule,
+        skills,
       } = appConfig.endpoints[EModelEndpoint.agents];
+      const a2aAgents = listA2AAgents(appConfig.endpoints[EModelEndpoint.agents], req.user?.role);
+      const learning = resolveSkillLearningConfig(skills?.learning);
       const toolApproval = appConfig.endpoints[EModelEndpoint.agents].toolApproval;
       /** Only advertise Accept edits when the endpoint fallback cannot force every
        * unmatched tool back to Ask/Deny. Explicit rules and hooks remain free to
@@ -159,10 +206,26 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         : undefined;
       mergedConfig[EModelEndpoint.agents] = {
         ...mergedConfig[EModelEndpoint.agents],
-        channels: { enabled: channels?.enabled === true },
+        channels: {
+          enabled: channels?.enabled === true,
+          ...(channels?.enabled === true &&
+            channels.discord?.enabled === true && { discord: { enabled: true } }),
+        },
         allowedProviders,
         disableBuilder,
-        capabilities,
+        /** Advertised only where it works, so nobody is offered a switch without effect. */
+        capabilities: capabilities?.filter(
+          (name) =>
+            (name !== ARTIFACT_TOOLS_MARKER || isArtifactToolsConfigured(appConfig)) &&
+            (name !== AgentCapabilities.schedule || areSchedulesConfigured(appConfig)),
+        ),
+        /** The operator's limits, which an agent's own cannot loosen. */
+        ...(schedule && {
+          schedule: {
+            maxPerChat: schedule.maxPerChat,
+            minIntervalMinutes: schedule.minIntervalMinutes,
+          },
+        }),
         statefulCodeSessions: clientStatefulCodeSessions,
         maxSubagents,
         fileSharing,
@@ -170,6 +233,12 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
         linkedInstructions: {
           langfuse: { enabled: linkedInstructions?.langfuse?.enabled === true },
         },
+        /** Only the switch and ceiling reach the client; the limits stay server-side. */
+        skills: { learning: { enabled: learning.enabled, maxMode: learning.maxMode } },
+        ...(promptCache?.stableContext === true && { stableContext: true }),
+        ...(defaultDeferLoading === true && { defaultDeferLoading: true }),
+        ...(a2aAgents.length > 0 && { a2aAgents }),
+        ...(getServingConfig(appConfig) && { a2aServing: true }),
         toolApproval: {
           enabled: toolApproval?.enabled === true,
           agentModes: toolApproval?.enabled === true && toolApproval.agentModes === true,
@@ -178,21 +247,6 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
           deny: toolApproval?.deny,
           ask: toolApproval?.ask,
         },
-      };
-    }
-
-    if (
-      mergedConfig[EModelEndpoint.azureAssistants] &&
-      appConfig?.endpoints?.[EModelEndpoint.azureAssistants]
-    ) {
-      const { disableBuilder, retrievalModels, capabilities, version } =
-        appConfig.endpoints[EModelEndpoint.azureAssistants];
-      mergedConfig[EModelEndpoint.azureAssistants] = {
-        ...mergedConfig[EModelEndpoint.azureAssistants],
-        version: version != null ? String(version) : undefined,
-        retrievalModels,
-        disableBuilder,
-        capabilities,
       };
     }
 
@@ -221,7 +275,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
   }
 
   async function checkCapability(
-    req: ServerRequest,
+    req: CapabilityCaller,
     capability: AgentCapabilities,
   ): Promise<boolean> {
     const isAgents = isAgentsEndpoint(req.body?.endpointType || req.body?.endpoint);

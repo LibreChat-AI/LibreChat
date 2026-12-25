@@ -15,11 +15,27 @@ import {
   isSvgArtifactType,
   languageForFilename,
   normalizeArtifactType,
+  toolArtifactKey,
   TOOL_ARTIFACT_TYPES,
   TAILWIND_ORDER,
 } from '../artifacts';
 
 const TAILWIND_CDN = 'https://cdn.tailwindcss.com/3.4.17#tailwind.js';
+
+describe('Babel versions for react-ts previews', () => {
+  /* The hosted bundler resolves its own floating Babel range to the newest
+   * release, which times out the preview until CodeSandbox's packager has built
+   * it. An exact version here skips that resolution. */
+  it.each(['application/vnd.react', 'react', 'application/vnd.mermaid'])(
+    'pins @babel/core and @babel/runtime to an exact version for %s',
+    (type) => {
+      expect(getTemplate(type)).toBe('react-ts');
+      const dependencies = getDependencies(type);
+      expect(dependencies['@babel/core']).toBe('7.29.17');
+      expect(dependencies['@babel/runtime']).toBe('7.29.17');
+    },
+  );
+});
 
 describe('SVG artifact template mapping (#16087)', () => {
   /* Bare `<svg>` handed to the static template as `index.html` renders
@@ -224,7 +240,9 @@ describe('detectArtifactTypeFromFile', () => {
     ['report.docx', TOOL_ARTIFACT_TYPES.DOCX],
     ['data.csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['workbook.xlsx', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['macros.xlsm', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['legacy.xls', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['workbook.xlsb', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['sheet.ods', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['slides.pptx', TOOL_ARTIFACT_TYPES.PRESENTATION],
     ['template.potx', TOOL_ARTIFACT_TYPES.PRESENTATION],
@@ -259,6 +277,7 @@ describe('detectArtifactTypeFromFile', () => {
     ['report.docx', TOOL_ARTIFACT_TYPES.DOCX, 'html' as const],
     ['data.csv', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
     ['workbook.xlsx', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
+    ['macros.xlsm', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
     ['slides.pptx', TOOL_ARTIFACT_TYPES.PRESENTATION, 'html' as const],
   ])(
     'returns null when %s has no text (renderer needs real content)',
@@ -291,7 +310,10 @@ describe('detectArtifactTypeFromFile', () => {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       TOOL_ARTIFACT_TYPES.SPREADSHEET,
     ],
+    ['application/vnd.ms-excel.sheet.macroEnabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['application/vnd.ms-excel.sheet.macroenabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/vnd.ms-excel', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['application/vnd.ms-excel.sheet.binary.macroenabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/vnd.oasis.opendocument.spreadsheet', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['text/csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],
@@ -729,6 +751,35 @@ describe('languageForFilename', () => {
   });
 });
 
+describe('toolArtifactKey', () => {
+  it('prefers file_id over filepath and filename', () => {
+    expect(
+      toolArtifactKey({
+        file_id: 'fid-1',
+        filepath: '/uploads/session-a/index.html',
+        filename: 'index.html',
+      }),
+    ).toBe('tool-artifact-fid-1');
+  });
+
+  it('falls back to filepath before filename when file_id is missing', () => {
+    /* Id-less attachments are download fallbacks with a unique per-session
+     * filepath; keying by filename would merge genuinely different files
+     * that happen to share a display name. */
+    expect(
+      toolArtifactKey({ filepath: '/uploads/session-a/index.html', filename: 'index.html' }),
+    ).toBe('tool-artifact-/uploads/session-a/index.html');
+  });
+
+  it('falls back to filename when neither file_id nor filepath is present', () => {
+    expect(toolArtifactKey({ filename: 'index.html' })).toBe('tool-artifact-index.html');
+  });
+
+  it("falls back to 'unknown' when nothing identifies the file", () => {
+    expect(toolArtifactKey({})).toBe('tool-artifact-unknown');
+  });
+});
+
 describe('fileToArtifact', () => {
   const baseFile = {
     file_id: 'fid-1',
@@ -1142,6 +1193,7 @@ describe('getArtifactDownloadFilename', () => {
   it.each([
     ['# Migration Plan', 'Migration Plan.md'],
     ['# ~~Deprecated~~ Plan', 'Deprecated Plan.md'],
+    ['# Range 20~60 and 50~150', 'Range 20~60 and 50~150.md'],
     ['# migrate_users.py', 'migrate_users.py.md'],
     ['# The **Q3** [report](https://example.com)', 'The Q3 report.md'],
     ['# Hello &amp; goodbye', 'Hello & goodbye.md'],

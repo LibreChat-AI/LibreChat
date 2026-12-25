@@ -17,6 +17,16 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     (theme) => localStorage.setItem('color-theme', theme),
     process.env.E2E_COLOR_THEME ?? 'light',
   );
+  /** The first tool list connects to the server by itself, so it ends before the test counts. */
+  let allowTools = () => {};
+  const toolsAllowed = new Promise<void>((resolve) => {
+    allowTools = resolve;
+  });
+  await page.route('**/api/mcp/tools', async (route) => {
+    await toolsAllowed;
+    await route.continue();
+  });
+  const firstTools = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/mcp/tools');
   await page.goto('/c/new');
   const token = await getAccessToken(page);
   const user = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).id;
@@ -36,8 +46,16 @@ test('Connect survives cold-replica status; tools survive the connecting replica
   });
   try {
     await page.request.post(control, { data: { mode: 'success' } });
-    await page.getByRole('button', { name: 'MCP Settings', exact: true }).click();
-    const card = page.getByLabel(/^E2E Connection State(?: - |$)/);
+    allowTools();
+    expect((await firstTools).ok()).toBe(true);
+    const { initializations: listed } = await state();
+    const connections = async () => (await state()).initializations - listed;
+    evidence.push({ stage: 'first-tool-list', fixture: await state() });
+    await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
+    /* The composer's active-server pill is also a listitem with this title once connected. */
+    const card = page
+      .locator('[role="listitem"]:not([data-testid="composer-active-mcp"])')
+      .filter({ hasText: 'E2E Connection State' });
     await expect(card).toBeVisible();
     const response = page.waitForResponse((r) =>
       r.url().endsWith('/api/mcp/e2e-status/reinitialize'),
@@ -45,9 +63,9 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await card.hover();
     await card.getByRole('button', { name: 'Connect', exact: true }).click();
     expect(await (await response).json()).toMatchObject({ success: true });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State - Connected');
+    await expect(card).toContainText(/\bConnected\b/);
     await expect(
-      page.getByText("MCP server 'e2e-status' initialized successfully", { exact: true }),
+      page.getByText('E2E Connection State is connected', { exact: true }),
     ).toBeVisible();
     evidence.push({ stage: 'connect-on-A', fixture: await state() });
     const agentName = uniqueAgentName('Replica MCP');
@@ -82,7 +100,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
       connectionStateSource: 'unobserved',
     });
     evidence.push({ stage: 'cold-B-status', status: coldStatus, fixture: await state() });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State');
+    await expect(card).not.toContainText(/Connected|Not connected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Reconnect', exact: true })).toBeVisible();
     await expect(card.getByRole('status')).toHaveCount(0);
@@ -91,22 +109,22 @@ test('Connect survives cold-replica status; tools survive the connecting replica
 
     // Reload before B has ever created a transport: operation evidence is session-local.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const settings = page.getByRole('button', { name: 'MCP Settings', exact: true });
+    const settings = page.getByRole('button', { name: 'MCP Servers', exact: true });
     await expect(settings).toBeVisible();
     if ((await settings.getAttribute('aria-pressed')) !== 'true') await settings.click();
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State');
+    await expect(card).not.toContainText(/Connected|Not connected/);
     await card.hover();
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
-    expect((await state()).initializations).toBe(1);
+    expect(await connections()).toBe(1);
     evidence.push({ stage: 'reload-on-still-cold-B', fixture: await state() });
 
     const form = await openAgentBuilder(page, { navigate: false });
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agentName }).click();
     await form.getByRole('button', { name: 'Select Agent' }).click();
-    expect((await state()).initializations).toBe(1);
+    expect(await connections()).toBe(1);
     await sendMessageAndWaitForCompletion(page, 'E2E_REPLICA_TOOL: cold B');
-    expect((await state()).initializations).toBe(2);
+    expect(await connections()).toBe(2);
     await expect.poll(async () => (await state()).calls).toBe(1);
     evidence.push({ stage: 'tool-on-cold-B', fixture: await state() });
     const stopped = await page.request.post('/__e2e/replica', {
@@ -116,7 +134,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await sendMessageAndWaitForCompletion(page, 'E2E_REPLICA_TOOL: after A exits');
     await expect.poll(async () => (await state()).calls).toBe(2);
     evidence.push({ stage: 'B-tool-after-A-exits', fixture: await state() });
-    await page.getByRole('button', { name: 'MCP Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'MCP Servers', exact: true }).click();
     await page.request.post(control, { data: { mode: 'fail' } });
     const failed = page.waitForResponse((r) =>
       r.url().endsWith('/api/mcp/e2e-status/reinitialize'),
@@ -124,7 +142,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     await card.hover();
     await card.getByRole('button', { name: 'Reconnect', exact: true }).click();
     expect(await (await failed).json()).toMatchObject({ success: false });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State - Error');
+    await expect(card).toContainText("Couldn't connect");
     await expect(card.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('failed-reconnect-retry.png') });
     evidence.push({ stage: 'failed-reconnect', fixture: await state() });
@@ -134,7 +152,7 @@ test('Connect survives cold-replica status; tools survive the connecting replica
     );
     await card.getByRole('button', { name: 'Connect', exact: true }).click();
     expect(await (await retried).json()).toMatchObject({ success: true });
-    await expect(card).toHaveAttribute('aria-label', 'E2E Connection State - Connected');
+    await expect(card).toContainText(/\bConnected\b/);
     evidence.push({ stage: 'retry-recovered', fixture: await state() });
   } finally {
     fs.writeFileSync(

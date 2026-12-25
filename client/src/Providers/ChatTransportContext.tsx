@@ -1,7 +1,7 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { createSSETransport } from '@librechat/chat';
-import { EndpointURLs } from 'librechat-data-provider';
 import type { Transport } from '~/hooks/Chat/contract';
+import { useAuthContext } from '~/hooks/AuthContext';
 import * as requests from '~/data-provider';
 
 /**
@@ -14,15 +14,6 @@ export const defaultChatTransport: Transport = {
   start: ({ server, payload }, options) =>
     requests.postGenerationRequest<unknown>(server, payload, options),
   abort: (params) => requests.abortStream(params),
-  abortRun: ({ endpoint, abortKey }, { token }) =>
-    fetch(`${EndpointURLs[endpoint]}/abort`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ abortKey, endpoint }),
-    }),
   steer: (params) => requests.steerMessage(params),
   cancelSteer: (params) => requests.cancelSteerMessage(params),
   armSteer: (params) => requests.armSteerMessage(params),
@@ -35,3 +26,13 @@ export const defaultChatTransport: Transport = {
 export const ChatTransportContext = createContext<Transport>(defaultChatTransport);
 
 export const useChatTransport = () => useContext(ChatTransportContext);
+
+/** The chat transport signed in as the current user, or `null` while signed out. */
+export function useSignedInTransport() {
+  const { token, isAuthenticated } = useAuthContext();
+  const transport = useChatTransport();
+  return useMemo(
+    () => (isAuthenticated && token != null ? transport.stream({ token }) : null),
+    [isAuthenticated, token, transport],
+  );
+}

@@ -1,16 +1,19 @@
 import { useState, useId } from 'react';
 import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import { DropdownPopup, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import { Button, DropdownPopup, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import type { MenuItemProps } from '~/common';
 import useChatOptions from '~/hooks/Sharing/useChatOptions';
 import { useLocalize } from '~/hooks';
 
 export default function ExportAndShareMenu({
   isSharedButtonEnabled,
   readOnly = false,
+  handoffItem,
 }: {
   isSharedButtonEnabled: boolean;
   readOnly?: boolean;
+  handoffItem?: MenuItemProps;
 }) {
   const localize = useLocalize();
   const menuId = useId();
@@ -23,7 +26,7 @@ export default function ExportAndShareMenu({
     closeMenu: () => setIsPopoverActive(false),
   });
 
-  if (!show) {
+  if (!show && !handoffItem) {
     return null;
   }
 
@@ -34,6 +37,7 @@ export default function ExportAndShareMenu({
   return (
     <>
       <DropdownPopup
+        data-icon-motion="off"
         portal={true}
         menuId={menuId}
         focusLoop={true}
@@ -45,12 +49,13 @@ export default function ExportAndShareMenu({
             description={description}
             render={
               <Ariakit.MenuButton
+                render={<Button type="button" size="icon" variant="header-action" />}
                 id="export-menu-button"
                 aria-label={description}
-                className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control relative inline-flex size-9 shrink-0 items-center justify-center border transition-all ease-in-out disabled:pointer-events-none disabled:opacity-50"
+                className="relative size-9 shrink-0"
               >
                 <Ellipsis
-                  className="icon-md text-text-primary"
+                  className="text-text-primary size-4"
                   aria-hidden="true"
                   focusable="false"
                 />
@@ -65,7 +70,7 @@ export default function ExportAndShareMenu({
             }
           />
         }
-        items={items}
+        items={handoffItem ? [...(show ? items : []), handoffItem] : items}
         className={isSmallScreen ? '' : 'absolute inset-e-0 top-0 mt-2'}
       />
       {dialogs}

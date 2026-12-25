@@ -1,13 +1,12 @@
 import { memo, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Ellipsis, Trash2 } from 'lucide-react';
-import { DropdownPopup, buttonVariants } from '@librechat/client';
+import { Button, DropdownPopup } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common';
 import DeleteButton from '~/components/Conversations/ConvoOptions/DeleteButton';
 import useProjectMenuItem from '~/hooks/Chat/useProjectMenuItem';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 type ProjectChatOptionsProps = {
   conversation: TConversation;
@@ -52,6 +51,7 @@ function ProjectChatOptions({ conversation, isMenuOpen, setIsMenuOpen }: Project
   return (
     <>
       <DropdownPopup
+        data-icon-motion="off"
         portal={true}
         focusLoop={true}
         unmountOnHide={true}
@@ -65,13 +65,10 @@ function ProjectChatOptions({ conversation, isMenuOpen, setIsMenuOpen }: Project
           <Ariakit.MenuButton
             ref={menuButtonRef}
             aria-label={localize('com_nav_convo_menu_options')}
-            className={cn(
-              buttonVariants({ variant: 'row-action', size: 'icon-sm' }),
-              'text-text-secondary rounded-lg',
-              isMenuOpen && 'bg-surface-hover-alt text-text-primary',
-            )}
+            data-open={isMenuOpen ? '' : undefined}
+            render={<Button type="button" variant="row-action-reveal" size="icon-sm" />}
           >
-            <Ellipsis className="h-4 w-4" aria-hidden="true" />
+            <Ellipsis className="size-4" aria-hidden="true" />
           </Ariakit.MenuButton>
         }
         items={menuItems}

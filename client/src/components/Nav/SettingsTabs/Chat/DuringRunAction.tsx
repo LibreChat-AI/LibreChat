@@ -1,6 +1,7 @@
 import { useAtom } from 'jotai';
-import { Dropdown, InfoHoverCard, ESide } from '@librechat/client';
+import { Dropdown } from '@librechat/client';
 import { duringRunActionAtom } from '~/store/duringRun';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export default function DuringRunAction() {
@@ -9,11 +10,11 @@ export default function DuringRunAction() {
   const labelId = 'during-run-action-label';
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center space-x-2">
-        <span id={labelId}>{localize('com_nav_during_run_action')}</span>
-        <InfoHoverCard side={ESide.Bottom} text={localize('com_nav_info_during_run_action')} />
-      </div>
+    <Row
+      id={labelId}
+      label={localize('com_nav_during_run_action')}
+      info={localize('com_nav_info_during_run_action')}
+    >
       <Dropdown
         value={action}
         options={[
@@ -28,6 +29,6 @@ export default function DuringRunAction() {
         testId="duringRunAction"
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
 }

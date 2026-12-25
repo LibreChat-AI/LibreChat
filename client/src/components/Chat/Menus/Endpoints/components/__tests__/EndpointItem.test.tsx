@@ -16,7 +16,6 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/components/Chat/Menus/Endpoints/ModelSelectorContext', () => ({
   useModelSelectorContext: () => ({
     agentsMap: undefined,
-    assistantsMap: undefined,
     modelSpecs: [],
     selectedValues: mockSelectedValues,
     endpointSearchValues: {},
@@ -67,6 +66,16 @@ describe('EndpointItem', () => {
     render(<EndpointItem endpoint={disabledAgentsEndpoint} endpointIndex={0} />);
 
     expect(screen.queryByText('My Agents')).not.toBeInTheDocument();
+    expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
+  });
+
+  it('explains an endpoint whose address the server refuses, and does not select it', () => {
+    render(<EndpointItem endpoint={{ ...customEndpoint, isBlocked: true }} endpointIndex={0} />);
+
+    const row = screen.getByRole('button', { name: /Custom/ });
+    expect(row).toHaveTextContent('com_error_endpoint_address_blocked');
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(row);
     expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
   });
 

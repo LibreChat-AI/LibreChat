@@ -6,12 +6,15 @@ import type { ChatHost, ChatMessageCache, ChatMessagesQuery } from '@librechat/c
 import type { TMessage, TAgentQueuedTurnReceipt } from 'librechat-data-provider';
 import type { QueryClient, QueryCacheNotifyEvent } from '@tanstack/react-query';
 import {
+  fetchConversationMessages,
+  getStableMessages,
   refetchMessagesOnMount,
   useAbortStreamMutation,
   useGetMessagesByConvoId,
 } from '~/data-provider';
 import { agentQueuedTurnsQueryKey } from '~/data-provider/SSE/queuedTurns';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { staleEventRuns } from '~/data-provider/Events';
 import useTurnServices from '~/hooks/Chat/services';
 import useNewConvo from '~/hooks/useNewConvo';
 
@@ -70,14 +73,26 @@ export function createMessageCache(queryClient: QueryClient): ChatMessageCache {
     },
     invalidateMessages: (conversationId) => {
       queryClient.invalidateQueries({ queryKey: [QueryKeys.messages, conversationId] });
+      // A history read again here is a run this pane did not start: an event's turn among them.
+      staleEventRuns(queryClient);
     },
     messagesUpdatedAt: (conversationId) =>
       queryClient.getQueryCache().get(messagesHash(conversationId))?.state.dataUpdatedAt,
     reloadMessages: async (conversationId) => {
-      await queryClient.refetchQueries(
-        { queryKey: [QueryKeys.messages, conversationId], exact: true },
-        { throwOnError: true },
-      );
+      const key = [QueryKeys.messages, conversationId];
+      const before = queryClient.getQueryState<TMessage[]>(key);
+      const rows = await fetchConversationMessages(conversationId);
+      if (before?.data && before === queryClient.getQueryState(key)) {
+        const active = queryClient.getQueryData<{ activeJobIds: string[] }>([QueryKeys.activeJobs]);
+        const display = getStableMessages({
+          pathname: window.location.pathname,
+          result: rows,
+          currentMessages: before.data,
+          isStreaming: active?.activeJobIds.includes(conversationId),
+        });
+        if (display !== before.data) queryClient.setQueryData(key, display);
+      }
+      return rows;
     },
     readQueuedTurns: (conversationId) =>
       queryClient.getQueryData<TAgentQueuedTurnReceipt[]>(agentQueuedTurnsQueryKey(conversationId)),

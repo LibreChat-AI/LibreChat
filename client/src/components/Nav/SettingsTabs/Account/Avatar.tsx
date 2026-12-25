@@ -21,6 +21,7 @@ import { useUploadAvatarMutation, useGetFileConfig } from '~/data-provider';
 import { cn } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
+import Row from '~/components/Nav/Settings/Row';
 
 const AVATAR_FILE_EXTENSIONS = ['.jpeg', '.jpg', '.png'];
 const AVATAR_MIME_TYPES = new Set(['image/jpeg', 'image/png']);
@@ -187,19 +188,18 @@ function Avatar() {
         }
       }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span>{localize('com_nav_profile_picture')}</span>
+      <Row label={localize('com_nav_profile_picture')}>
         <OGDialogTrigger asChild>
           <Button variant="outline">
             <FileImage className="me-2 flex w-[1.375rem] items-center" aria-hidden="true" />
             <span>{localize('com_nav_change_picture')}</span>
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-md">
         <OGDialogHeader>
-          <OGDialogTitle className="text-lg leading-6 font-medium">
+          <OGDialogTitle>
             {image != null ? localize('com_ui_preview') : localize('com_ui_upload_image')}
           </OGDialogTitle>
         </OGDialogHeader>
@@ -208,7 +208,7 @@ function Avatar() {
             <>
               <div
                 className={cn(
-                  'ring-border-light relative w-full max-w-[17.5rem] overflow-hidden rounded-full ring-4 transition-all',
+                  'ring-border-light duration-theme-fast relative w-full max-w-[17.5rem] overflow-hidden rounded-full ring-4 transition-shadow ease-out motion-reduce:transition-none',
                   isDragging && 'ring-ring-primary cursor-move',
                 )}
                 onMouseDown={() => setIsDragging(true)}
@@ -332,6 +332,7 @@ function Avatar() {
                   type="button"
                   className={cn('flex-1', isUploading ? 'cursor-not-allowed opacity-90' : '')}
                   onClick={handleUpload}
+                  aria-busy={isUploading}
                   disabled={isUploading}
                 >
                   {isUploading ? (

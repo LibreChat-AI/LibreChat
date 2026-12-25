@@ -4,6 +4,8 @@ import {
   AgentCapabilities,
   EModelEndpoint,
   PrincipalType,
+  agentsEndpointSchema,
+  exhibitsConfigSchema,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig, IConfig } from '@librechat/data-schemas';
@@ -61,6 +63,80 @@ function fakeReq(overrides: TestRequestOverrides = {}): ServerRequest {
 }
 
 describe('createEndpointsConfigService', () => {
+  it('keeps scoped results identical to the catalog and reuses request config', async () => {
+    const enabled = process.env.ENDPOINTS;
+    process.env.ENDPOINTS = 'openAI,google,agents,azureOpenAI,custom';
+    try {
+      const defaults = { google: { userProvide: true }, openAI: { userProvide: false } };
+      const deps = createMockDeps({
+        loadCustomEndpointsConfig: undefined,
+        loadDefaultEndpointsConfig: async (_config, selected) =>
+          Object.fromEntries(
+            Object.entries(defaults).filter(([key]) => !selected || key === selected),
+          ),
+      });
+      const req = fakeReq({
+        config: appConfig({
+          endpoints: {
+            azureOpenAI: {
+              groupMap: { first: { models: { sample: { reasoningEfforts: ['low'] } } } },
+            },
+            anthropic: { vertexConfig: { enabled: true } },
+            custom: [
+              {
+                name: 'Ollama',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { default: ['sample'] },
+              },
+              {
+                name: 'ollama',
+                apiKey: 'placeholder',
+                baseURL: 'user_provided',
+                models: { default: ['sample'] },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+              { name: 'Ollama' },
+              {
+                name: 'vertexai',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { fetch: true },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+            ],
+          },
+        }),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const catalog = (await getEndpointsConfig(req)) ?? {};
+      for (const key of [
+        'openAI',
+        'google',
+        'vertexai',
+        'ollama',
+        'Ollama',
+        'azureOpenAI',
+        'anthropic',
+        'missing',
+      ]) {
+        expect(await getEndpointsConfig(req, key)).toEqual(
+          catalog[key] ? { [key]: catalog[key] } : {},
+        );
+      }
+      expect(catalog.ollama).toMatchObject({
+        userProvide: true,
+        userProvideURL: true,
+        customParams: { defaultParamsEndpoint: 'google' },
+      });
+      expect(catalog.azureOpenAI?.modelReasoningEfforts).toEqual({ sample: ['low'] });
+      expect(deps.getAppConfig).not.toHaveBeenCalled();
+    } finally {
+      if (enabled == null) delete process.env.ENDPOINTS;
+      else process.env.ENDPOINTS = enabled;
+    }
+  });
+
   describe('getEndpointsConfig', () => {
     it('merges default and custom endpoints', async () => {
       const deps = createMockDeps({
@@ -148,20 +224,52 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.azureOpenAI]).not.toHaveProperty('modelReasoningEfforts');
     });
 
-    it('adds azureAssistants when azure has assistants config', async () => {
+    it('exposes only per-model Azure nativeWebSearch booleans without raw addParams', async () => {
       const deps = createMockDeps({
         getAppConfig: jest.fn().mockResolvedValue(
           appConfig({
-            endpoints: { [EModelEndpoint.azureOpenAI]: { assistants: true } },
+            endpoints: {
+              [EModelEndpoint.azureOpenAI]: {
+                groupMap: {
+                  searchOn: {
+                    apiKey: 'secret-azure-key',
+                    addParams: { web_search: true, extraSecret: 'do-not-leak' },
+                    models: { 'gpt-4o': true },
+                  },
+                  searchOff: {
+                    addParams: { web_search: false },
+                    models: { 'gpt-4o-mini': true },
+                  },
+                  dropped: {
+                    addParams: { web_search: true },
+                    dropParams: ['web_search'],
+                    models: { 'gpt-4.1': true },
+                  },
+                  plain: {
+                    models: { 'gpt-4': true },
+                  },
+                },
+                modelGroupMap: {
+                  'gpt-4o': { group: 'searchOn' },
+                  'gpt-4o-mini': { group: 'searchOff' },
+                  'gpt-4.1': { group: 'dropped' },
+                  'gpt-4': { group: 'plain' },
+                },
+              },
+            },
           }),
         ),
       });
       const { getEndpointsConfig } = createEndpointsConfigService(deps);
       const result = await getEndpointsConfig(fakeReq());
 
-      expect(result?.[EModelEndpoint.azureAssistants]).toEqual(
-        expect.objectContaining({ userProvide: false }),
-      );
+      expect(result?.[EModelEndpoint.azureOpenAI]?.nativeWebSearch).toEqual({
+        'gpt-4o': true,
+        'gpt-4o-mini': false,
+        'gpt-4.1': false,
+      });
+      expect(JSON.stringify(result)).not.toContain('do-not-leak');
+      expect(JSON.stringify(result)).not.toContain('secret-azure-key');
     });
 
     it('enables anthropic when vertex AI is configured', async () => {
@@ -178,32 +286,6 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.anthropic]).toEqual(
         expect.objectContaining({ userProvide: false }),
       );
-    });
-
-    it('merges assistants config with version coercion', async () => {
-      const deps = createMockDeps({
-        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
-          [EModelEndpoint.assistants]: { userProvide: false, order: 0 },
-        }),
-        getAppConfig: jest.fn().mockResolvedValue(
-          appConfig({
-            endpoints: {
-              [EModelEndpoint.assistants]: {
-                disableBuilder: true,
-                capabilities: [AgentCapabilities.execute_code],
-                version: 2,
-              },
-            },
-          }),
-        ),
-      });
-      const { getEndpointsConfig } = createEndpointsConfigService(deps);
-      const result = await getEndpointsConfig(fakeReq());
-      const assistants = result?.[EModelEndpoint.assistants];
-
-      expect(assistants?.version).toBe('2');
-      expect(assistants?.disableBuilder).toBe(true);
-      expect(assistants?.capabilities).toEqual([AgentCapabilities.execute_code]);
     });
 
     it('merges agents config with allowedProviders', async () => {
@@ -235,6 +317,76 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.agents]?.allowedProviders).toEqual(['openAI', 'anthropic']);
       expect(result?.[EModelEndpoint.agents]?.maxSubagents).toBe(20);
       expect(result?.[EModelEndpoint.agents]).not.toHaveProperty('sdkRuntimes');
+    });
+
+    it('tells the client that agents are served over A2A only with both switches on', async () => {
+      const read = async (a2a: boolean, background: boolean) => {
+        const remoteApi = {
+          background: { enabled: background },
+          a2a: { enabled: a2a, provider: { organization: 'Acme', url: 'https://acme.example' } },
+        };
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest.fn().mockResolvedValue(
+            appConfig({
+              endpoints: { [EModelEndpoint.agents]: agentsEndpointSchema.parse({ remoteApi }) },
+            }),
+          ),
+        });
+        const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+        expect(JSON.stringify(result)).not.toMatch(/remoteApi|acme/i);
+        return result?.[EModelEndpoint.agents];
+      };
+
+      expect((await read(true, true))?.a2aServing).toBe(true);
+      expect(await read(true, false)).not.toHaveProperty('a2aServing');
+      expect(await read(false, true)).not.toHaveProperty('a2aServing');
+    });
+
+    it('lists the remote agents that the role may pick, by name only', async () => {
+      const a2a = {
+        card: 'https://travel.example/card.json',
+        auth: { type: 'bearer', secret: 'private-agent-secret' },
+      };
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: agentsEndpointSchema.parse({
+                sdkRuntimes: {
+                  travel: { a2a, roles: ['USER'], label: 'Travel desk' },
+                  plain: { a2a, roles: ['USER', 'ADMIN'] },
+                  hidden: { a2a, roles: ['ADMIN'] },
+                  module: { module: './runtime.js', roles: ['USER'] },
+                },
+              }),
+            },
+          }),
+        ),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const list = async (role: string) => {
+        const req = fakeReq();
+        Object.assign(req, { user: { id: 'u', role } });
+        const result = await getEndpointsConfig(req);
+        const agents = result?.[EModelEndpoint.agents];
+        expect(JSON.stringify(agents)).not.toMatch(
+          /travel\.example|private-agent-secret|sdkRuntimes/,
+        );
+        return agents;
+      };
+
+      expect((await list('USER'))?.a2aAgents).toEqual([
+        { id: 'travel', label: 'Travel desk' },
+        { id: 'plain', label: 'plain' },
+      ]);
+      expect((await list('ADMIN'))?.a2aAgents?.map(({ id }) => id)).toEqual(['plain', 'hidden']);
+      expect(await list('GUEST')).not.toHaveProperty('a2aAgents');
     });
 
     it.each([true, false, undefined])(
@@ -275,6 +427,51 @@ describe('createEndpointsConfigService', () => {
         expect(JSON.stringify(result)).not.toContain('private-slack');
       },
     );
+
+    it('tells the client the server resolves prompt variables only with stableContext', async () => {
+      const getConfig = async (promptCache?: { stableContext: boolean }) => {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(
+              appConfig({ endpoints: { [EModelEndpoint.agents]: { promptCache } } }),
+            ),
+        });
+        const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents];
+      };
+
+      expect((await getConfig({ stableContext: true }))?.stableContext).toBe(true);
+      expect(await getConfig({ stableContext: false })).not.toHaveProperty('stableContext');
+    });
+
+    it('projects only the enabled Discord switch for Settings', async () => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest
+          .fn()
+          .mockResolvedValue({ [EModelEndpoint.agents]: { userProvide: false } }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                channels: {
+                  enabled: true,
+                  discord: { enabled: true, personalLookupConcurrency: 8 },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+      expect(result?.[EModelEndpoint.agents]).toMatchObject({
+        channels: { enabled: true, discord: { enabled: true } },
+      });
+      expect(JSON.stringify(result)).not.toContain('personalLookupConcurrency');
+    });
 
     it.each([true, false])(
       'exposes file sharing policy to the agent builder when enabled=%s',
@@ -351,6 +548,42 @@ describe('createEndpointsConfigService', () => {
       );
     });
 
+    describe('skills.learning', () => {
+      async function learningFor(agents: Record<string, unknown>) {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(appConfig({ endpoints: { [EModelEndpoint.agents]: agents } })),
+        });
+        const { getEndpointsConfig } = createEndpointsConfigService(deps);
+        const result = await getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents]?.skills?.learning;
+      }
+
+      it('reports learning as off when the agents config does not mention it', async () => {
+        expect(await learningFor({})).toEqual({ enabled: false, maxMode: 'review' });
+      });
+
+      it('sends the switch and the ceiling, and keeps the limits server-side', async () => {
+        expect(
+          await learningFor({
+            skills: {
+              learning: {
+                enabled: true,
+                maxMode: 'review',
+                maxAutomaticEditsPerTurn: 1,
+                trustedTools: ['internal_search'],
+                revisions: { retentionDays: 30 },
+              },
+            },
+          }),
+        ).toEqual({ enabled: true, maxMode: 'review' });
+      });
+    });
+
     it('exposes the deployment stateful environment allowlist', async () => {
       const deps = createMockDeps({
         loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
@@ -412,6 +645,60 @@ describe('createEndpointsConfigService', () => {
           },
         ],
       });
+    });
+
+    it.each([
+      ['an artifact library', { enabled: true, origin: { url: 'https://artifacts.test' } }, true],
+      ['no artifact library', {}, false],
+    ])('with %s, artifact_tools is advertised: %s', async (_case, exhibits, isAdvertised) => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            exhibits: exhibitsConfigSchema.parse(exhibits),
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                capabilities: [AgentCapabilities.artifacts, AgentCapabilities.artifact_tools],
+              },
+            },
+          }),
+        ),
+      });
+      const service = createEndpointsConfigService(deps);
+      const capabilities = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents]
+        ?.capabilities;
+      expect(capabilities?.includes(AgentCapabilities.artifact_tools)).toBe(isAdvertised);
+      expect(capabilities).toContain(AgentCapabilities.artifacts);
+    });
+
+    it.each([
+      ['schedules', { schedules: true }, true],
+      ['no schedules', {}, false],
+      ['schedules that nobody may use', { schedules: { use: false } }, false],
+    ])('with %s, schedule is advertised: %s', async (_case, interfaceConfig, isAdvertised) => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            interfaceConfig,
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                capabilities: [AgentCapabilities.schedule],
+                schedule: { maxPerChat: 3, unattended: true },
+              },
+            },
+          }),
+        ),
+      });
+      const service = createEndpointsConfigService(deps);
+      const agents = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents];
+      expect(agents?.capabilities?.includes(AgentCapabilities.schedule)).toBe(isAdvertised);
+      /** The Agent Builder shows the limits; who may run unattended is the operator's matter. */
+      expect(agents?.schedule).toEqual({ maxPerChat: 3 });
     });
 
     it.each([undefined, false, true])(

@@ -9,6 +9,7 @@ import { geminiToolkit } from '~/tools/toolkits/gemini';
 import { oaiToolkit } from '~/tools/toolkits/oai';
 
 export type { ExtendedJsonSchema } from './schema';
+export { MAX_TOOL_SCHEMA_STRING_LENGTH } from './schema';
 
 export interface ToolRegistryDefinition {
   name: string;

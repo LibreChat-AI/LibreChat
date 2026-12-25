@@ -1,6 +1,9 @@
 import React from 'react';
+import { LiveStatus } from '@librechat/client';
 import type { ReactNode } from 'react';
-import { useLocalize, useScrollFade } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import EdgeFades, { fadeInset } from './EdgeFades';
+import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 /**
@@ -10,7 +13,8 @@ import { cn } from '~/utils';
  * replacing them with a skeleton.
  *
  * Forwards a ref to the scroll container so panels that fetch on scroll can
- * attach their listener.
+ * attach their listener. It never scrolls sideways: content wider than the panel scrolls
+ * inside its own region instead of sliding the whole column.
  */
 const PanelContent = React.forwardRef<
   HTMLDivElement,
@@ -25,32 +29,11 @@ const PanelContent = React.forwardRef<
   }
 >(({ isLoading, isEmpty, skeleton, empty, children, className }, ref) => {
   const localize = useLocalize();
-  const { attach, hasMore } = useScrollFade<HTMLDivElement>();
-
-  /** The caller's ref and the fade's both need the same node. */
-  const setNode = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      attach(node);
-      if (typeof ref === 'function') {
-        ref(node);
-      } else if (ref) {
-        ref.current = node;
-      }
-    },
-    [attach, ref],
-  );
+  const workspace = useWorkspace();
 
   const renderContent = () => {
     if (isLoading) {
-      /** Skeleton rows are decorative, so a live region carries the announcement */
-      return (
-        <>
-          <span className="sr-only" aria-live="polite" aria-atomic="true">
-            {localize('com_ui_loading')}
-          </span>
-          {skeleton}
-        </>
-      );
+      return skeleton;
     }
     if (isEmpty === true && empty != null) {
       return empty;
@@ -61,21 +44,23 @@ const PanelContent = React.forwardRef<
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        ref={setNode}
+        ref={ref}
         aria-busy={isLoading}
-        className={cn('min-h-0 flex-1 overflow-y-auto', className)}
+        className={cn(
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto has-[>[data-empty-state]]:flex has-[>[data-empty-state]]:flex-col',
+          className,
+          /* After the caller's classes: a panel's own `pb-3` must not leave its last row under
+             the bottom fade. */
+          fadeInset,
+          /* The page column already sets the inset a narrow sidebar adds per panel. */
+          workspace && 'px-0',
+        )}
       >
         {renderContent()}
       </div>
-      {/* The last row fades rather than being cut off, so a list that continues
-          below the fold says so without a scrollbar having to appear. */}
-      <div
-        aria-hidden="true"
-        className={cn(
-          'from-surface-sidebar pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
-          hasMore ? 'opacity-100' : 'opacity-0',
-        )}
-      />
+      {/* Skeleton rows are decorative, so a live region carries the announcement */}
+      <LiveStatus message={isLoading ? localize('com_ui_loading') : ''} />
+      <EdgeFades surface={workspace ? 'page' : 'sidebar'} />
     </div>
   );
 });

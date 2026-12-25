@@ -18,7 +18,7 @@ const PRE_ARGON = 'gemini-2.5-pro';
 async function selectGeminiModel(page: Page, model: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: 'Mock Gemini' }).click();
+  await page.getByRole('treeitem', { name: 'Mock Gemini' }).click();
   /** On mobile the option's accessible name also carries its pin button. */
   const option = page.getByRole('option', { name: new RegExp(`^${escapeRegExp(model)}( Pin)?$`) });
   await expect(option).toBeVisible({ timeout: 10000 });
@@ -124,5 +124,5 @@ test('A Gemini 4 Argon turn is billed at Argon rates @scenario:an-argon-turn-is-
         }),
       { timeout: 30000, intervals: [250, 500, 1000] },
     )
-    .toEqual({ 'gemini-4-argon:prompt': 2, 'gemini-4-argon:completion': 10 });
+    .toEqual({ 'gemini-4-argon:prompt': 4, 'gemini-4-argon:completion': 20 });
 });

@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { useAtom } from 'jotai';
 import { Minus, Plus } from 'lucide-react';
-import { Button, clampUiScale } from '@librechat/client';
+import { Button, clampUiScale, TooltipAnchor } from '@librechat/client';
+import Row from '~/components/Nav/Settings/Row';
 import { uiScaleAtom } from '~/store/uiScale';
 import { useLocalize } from '~/hooks';
 
@@ -71,42 +72,47 @@ export default function UiScaleSelector() {
   };
 
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_ui_scale')}</div>
-      <div
-        className="flex max-w-full flex-wrap items-center gap-2"
-        role="group"
-        aria-labelledby={labelId}
-      >
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-9"
-          onClick={() => step(nextDown)}
-          disabled={nextDown == null}
-          aria-label={localize('com_nav_ui_scale_decrease')}
-          data-testid="ui-scale-decrease"
-        >
-          <Minus className="size-4" aria-hidden="true" />
-        </Button>
+    <Row id={labelId} label={localize('com_nav_ui_scale')}>
+      <div className="flex items-center gap-2" role="group" aria-labelledby={labelId}>
+        <TooltipAnchor
+          description={localize('com_nav_ui_scale_decrease')}
+          render={
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-9"
+              onClick={() => step(nextDown)}
+              disabled={nextDown == null}
+              aria-label={localize('com_nav_ui_scale_decrease')}
+              data-testid="ui-scale-decrease"
+            >
+              <Minus className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
         <span
           className="text-text-primary w-12 text-center text-sm tabular-nums"
           aria-live="polite"
         >
           {percent}%
         </span>
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-9"
-          onClick={() => step(nextUp)}
-          disabled={nextUp == null}
-          aria-label={localize('com_nav_ui_scale_increase')}
-          data-testid="ui-scale-increase"
-        >
-          <Plus className="size-4" aria-hidden="true" />
-        </Button>
+        <TooltipAnchor
+          description={localize('com_nav_ui_scale_increase')}
+          render={
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-9"
+              onClick={() => step(nextUp)}
+              disabled={nextUp == null}
+              aria-label={localize('com_nav_ui_scale_increase')}
+              data-testid="ui-scale-increase"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
       </div>
-    </div>
+    </Row>
   );
 }

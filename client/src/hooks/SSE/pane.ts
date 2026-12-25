@@ -5,6 +5,9 @@ import { Constants } from 'librechat-data-provider';
 import { isStoppedRun, resolveDetachedRunEnd, clearMatchingDrainAfterAbort } from '@librechat/chat';
 import {
   abortScrollFamily,
+  detachFirstQueue,
+  settleFirstQueue,
+  requestDetachedResume,
   showStopButtonByIndex,
   submissionByIndex,
   runEndByIndex,
@@ -21,15 +24,31 @@ import type { EventHandlerParams } from '@librechat/chat/react';
 import { clearComposerDrafts, resolveRunEndTarget } from '~/utils';
 import { activeRunFamily } from './atoms';
 
-const replaceNewConversationUrl = (conversationId: string) => {
-  if (window.location.pathname !== `/c/${Constants.NEW_CONVO}`) {
+const basePathname = () => {
+  if (typeof document === 'undefined') {
+    return '';
+  }
+  const href = document.querySelector('base')?.getAttribute('href');
+  if (!href) {
+    return '';
+  }
+  try {
+    return new URL(href, window.location.origin).pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+};
+
+export const replaceNewConversationUrl = (conversationId: string) => {
+  const base = basePathname();
+  if (window.location.pathname !== `${base}/c/${Constants.NEW_CONVO}`) {
     return;
   }
 
   window.history.replaceState(
     window.history.state,
     '',
-    `/c/${conversationId}${window.location.search}`,
+    `${base}/c/${conversationId}${window.location.search}`,
   );
 };
 
@@ -108,6 +127,7 @@ export default function useResumablePane({
       publishRunEnd: setRunEnd,
       setAbortScroll,
       setConversation,
+      ownsSubmission: (submission) => jotaiStore.get(submissionByIndex(runIndex)) === submission,
       startNewConversation: newConversation
         ? () => newConversation({ template: { conversationId: String(Constants.NEW_CONVO) } })
         : undefined,
@@ -117,15 +137,15 @@ export default function useResumablePane({
       clearDrainAfterAbort,
       refreshBalance,
       updateConversation: isAddedRequest ? undefined : setConversation,
-      resolveDetachedEnd: (conversationId, messages) => {
+      resolveDetachedEnd: (conversationId, messages, terminal) => {
         const detachedRun = jotaiStore.get(detachedRunByConvoId(conversationId));
         const resolvable =
           detachedRun != null && !isDetachedRunManual(jotaiStore.get, conversationId, detachedRun);
         return {
           resolvable,
           end:
-            resolvable && messages != null
-              ? resolveDetachedRunEnd(conversationId, detachedRun, messages)
+            resolvable && (messages != null || terminal != null)
+              ? resolveDetachedRunEnd(conversationId, detachedRun, messages, terminal)
               : null,
         };
       },
@@ -152,6 +172,26 @@ export default function useResumablePane({
     () => ({
       clearSupersededMarkers: (conversationId, isSameGeneration) =>
         clearSupersededRunMarkers(jotaiStore, conversationId, isSameGeneration),
+      detachFirstQueue: (submission, conversationId) =>
+        detachFirstQueue(
+          jotaiStore,
+          submission.clientRequestId ?? submission.userMessage.messageId,
+          conversationId,
+        ),
+      settleFirstQueue: (submission, conversationId, generationCreatedAt, responseMessageId) => {
+        const request = submission.clientRequestId ?? submission.userMessage.messageId;
+        /* The reply's id, not the user message's: a repeated regenerate leaves only the reply. */
+        const replyId = submission.initialResponse?.messageId;
+        if (settleFirstQueue(jotaiStore, request, conversationId, replyId) && conversationId) {
+          jotaiStore.set(detachedRunByConvoId(conversationId), {
+            generationCreatedAt,
+            clientRequestId: submission.clientRequestId,
+            userMessageId: submission.userMessage.messageId,
+            confirmedResponseMessageId: responseMessageId,
+          });
+          requestDetachedResume(jotaiStore, conversationId);
+        }
+      },
       isStopped: (conversationId, generationCreatedAt) =>
         isStoppedRun(jotaiStore.get(stopRequestedByConvoId(conversationId)), generationCreatedAt),
       rememberDetachedRun: (conversationId, detachedRun) =>

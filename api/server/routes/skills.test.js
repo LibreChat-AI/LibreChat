@@ -1652,6 +1652,51 @@ describe('Skill routes', () => {
     });
   });
 
+  describe('Revisions and suggestions', () => {
+    it('serve the author only while the author still holds a grant on the skill', async () => {
+      const created = await createSkillAsOwner();
+      const id = created.body._id;
+      const revisionId = new mongoose.Types.ObjectId().toString();
+
+      const listed = await request(app).get(`/api/skills/${id}/revisions`);
+      expect(listed.status).toBe(200);
+      expect(listed.body.revisions).toEqual([]);
+
+      /** A co-owner removed the author's grant. */
+      await AclEntry.deleteMany({ resourceId: created.body._id, principalId: testUsers.owner._id });
+
+      const routes = [
+        request(app).get(`/api/skills/${id}/revisions`),
+        request(app).get(`/api/skills/${id}/suggestions`),
+        request(app)
+          .post(`/api/skills/${id}/revisions/${revisionId}/restore`)
+          .send({ expectedVersion: 1 }),
+        request(app).post(`/api/skills/${id}/suggestions/${revisionId}/approve`),
+        request(app).delete(`/api/skills/${id}/revisions/${revisionId}`),
+      ];
+      for (const response of await Promise.all(routes)) {
+        expect(response.status).toBe(403);
+      }
+      const skill = await Skill.findById(id).lean();
+      expect(skill.version).toBe(1);
+    });
+
+    it('answer an editor who is not the author as for a missing skill', async () => {
+      const created = await createSkillAsOwner();
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: testUsers.editor._id,
+        resourceType: ResourceType.SKILL,
+        resourceId: created.body._id,
+        accessRoleId: AccessRoleIds.SKILL_EDITOR,
+        grantedBy: testUsers.owner._id,
+      });
+      setTestUser(testUsers.editor);
+      const res = await request(app).get(`/api/skills/${created.body._id}/revisions`);
+      expect(res.status).toBe(404);
+    });
+  });
+
   describe('Sharing via ACL (editor grant)', () => {
     it('allows an editor to patch a shared skill', async () => {
       const created = await createSkillAsOwner();
@@ -1673,6 +1718,95 @@ describe('Skill routes', () => {
       // Editor should NOT be able to delete
       const del = await request(app).delete(`/api/skills/${created.body._id}`);
       expect(del.status).toBe(403);
+    });
+
+    it('requires SKILLS.CREATE on skill file mutation routes while allowing editors with SKILLS.CREATE', async () => {
+      const created = await createSkillAsOwner({ name: 'shared-file-role-skill' });
+      const skillId = created.body._id;
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: testUsers.editor._id,
+        resourceType: ResourceType.SKILL,
+        resourceId: skillId,
+        accessRoleId: AccessRoleIds.SKILL_EDITOR,
+        grantedBy: testUsers.owner._id,
+      });
+
+      const { getRoleByName } = require('~/models');
+      const useOnlyRole = 'SKILL_USE_ONLY_TEST';
+      const defaultImpl = getRoleByName.getMockImplementation();
+      getRoleByName.mockImplementation((roleName) => {
+        if (roleName === useOnlyRole) {
+          return {
+            permissions: {
+              SKILLS: { USE: true, CREATE: false, SHARE: false, SHARE_PUBLIC: false },
+            },
+          };
+        }
+        return defaultImpl(roleName);
+      });
+
+      try {
+        const useOnlyEditor = {
+          ...testUsers.editor.toObject(),
+          _id: testUsers.editor._id,
+          role: useOnlyRole,
+        };
+        setTestUser(useOnlyEditor);
+
+        const addDenied = await request(app)
+          .post(`/api/skills/${skillId}/files`)
+          .field('relativePath', 'references/note.md')
+          .attach('file', Buffer.from('note'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(addDenied.status).toBe(403);
+
+        setTestUser(testUsers.editor);
+        const added = await request(app)
+          .post(`/api/skills/${skillId}/files`)
+          .field('relativePath', 'references/note.md')
+          .attach('file', Buffer.from('note'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(added.status).toBe(200);
+
+        setTestUser(useOnlyEditor);
+        const replaceDenied = await request(app)
+          .post(`/api/skills/${skillId}/files/references%2Fnote.md`)
+          .field('relativePath', 'references/note.md')
+          .field('expectedFileId', added.body.file_id)
+          .attach('file', Buffer.from('updated'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(replaceDenied.status).toBe(403);
+
+        const deleteDenied = await request(app).delete(
+          `/api/skills/${skillId}/files/references%2Fnote.md`,
+        );
+        expect(deleteDenied.status).toBe(403);
+
+        setTestUser(testUsers.editor);
+        const replaced = await request(app)
+          .post(`/api/skills/${skillId}/files/references%2Fnote.md`)
+          .field('relativePath', 'references/note.md')
+          .field('expectedFileId', added.body.file_id)
+          .attach('file', Buffer.from('updated'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(replaced.status).toBe(200);
+
+        const deleted = await request(app).delete(
+          `/api/skills/${skillId}/files/references%2Fnote.md`,
+        );
+        expect(deleted.status).toBe(200);
+      } finally {
+        getRoleByName.mockImplementation(defaultImpl);
+      }
     });
   });
 });

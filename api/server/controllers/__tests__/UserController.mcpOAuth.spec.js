@@ -538,12 +538,17 @@ describe('updateUserPluginsController MCP OAuth cleanup', () => {
         serverUrl: 'https://example.com/mcp',
         clientId: 'client-1',
         clientSecret: 'secret-1',
+        clientSource: storedOAuthBinding.client_source,
+        tokenEndpoint: storedOAuthBinding.token_endpoint,
+        configuredTokenEndpoint: undefined,
+        configuredRevocationEndpoint: undefined,
         revocationEndpoint: 'https://example.com/revoke',
         revocationEndpointAuthMethodsSupported: undefined,
       },
       {},
       [],
       null,
+      undefined,
     );
     expect(MCPOAuthHandler.revokeOAuthToken).toHaveBeenCalledWith(
       'test-server',
@@ -553,12 +558,17 @@ describe('updateUserPluginsController MCP OAuth cleanup', () => {
         serverUrl: 'https://example.com/mcp',
         clientId: 'client-1',
         clientSecret: 'secret-1',
+        clientSource: storedOAuthBinding.client_source,
+        tokenEndpoint: storedOAuthBinding.token_endpoint,
+        configuredTokenEndpoint: undefined,
+        configuredRevocationEndpoint: undefined,
         revocationEndpoint: 'https://example.com/revoke',
         revocationEndpointAuthMethodsSupported: undefined,
       },
       {},
       [],
       null,
+      undefined,
     );
     expect(MCPTokenStorage.deleteUserTokens).toHaveBeenCalledWith({
       userId: 'user-1',
@@ -592,6 +602,7 @@ describe('updateUserPluginsController MCP OAuth cleanup', () => {
       {},
       [],
       null,
+      undefined,
     );
     expect(MCPTokenStorage.deleteUserTokens).toHaveBeenCalledWith({
       userId: 'user-1',
@@ -625,6 +636,7 @@ describe('updateUserPluginsController MCP OAuth cleanup', () => {
       {},
       [],
       null,
+      undefined,
     );
     expect(MCPTokenStorage.deleteUserTokens).toHaveBeenCalledWith({
       userId: 'user-1',

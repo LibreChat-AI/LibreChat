@@ -1,5 +1,5 @@
 import { Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-import type { TMessageContentParts, Agents } from 'librechat-data-provider';
+import type { StoredContentPart, Agents } from 'librechat-data-provider';
 import type { PartWithIndex } from '../content';
 import { getActivityLabelText, getBatchActivityLabelPart } from './activityLabels';
 import { partAgentId, partToolCallId } from './owners';
@@ -9,7 +9,7 @@ export type GroupedPart =
   | { type: 'single'; part: PartWithIndex }
   | { type: 'tool-group'; parts: PartWithIndex[]; labelPart?: PartWithIndex };
 
-function isGroupableToolCall(part: TMessageContentParts): boolean {
+function isGroupableToolCall(part: StoredContentPart): boolean {
   if (part.type !== ContentTypes.TOOL_CALL) {
     return false;
   }
@@ -33,7 +33,7 @@ function isGroupableToolCall(part: TMessageContentParts): boolean {
  *  (a skill invocation, say) still gets the grouped chrome with its thoughts
  *  folded in. A run of pure reasoning (no tool call) keeps rendering as its own
  *  standalone card. */
-function isReasoningPart(part: TMessageContentParts): boolean {
+function isReasoningPart(part: StoredContentPart): boolean {
   return part.type === ContentTypes.THINK;
 }
 
@@ -41,7 +41,7 @@ function isReasoningPart(part: TMessageContentParts): boolean {
  *  labeled batch can still claim the tools around it, but an UNLABELED group
  *  must never swallow it: that group auto-collapses once complete, which would
  *  hide the prose behind a generic action header. */
-function isCommentaryPart(part: TMessageContentParts): boolean {
+function isCommentaryPart(part: StoredContentPart): boolean {
   return part.type === ContentTypes.TEXT && (part as { phase?: string }).phase === 'commentary';
 }
 
@@ -64,7 +64,7 @@ function countToolCalls(parts: PartWithIndex[]): number {
  * before the server stopped claiming labels for handoff batches still
  * carries these; they are dropped at render.
  */
-function coversTransferCall(labelPart: TMessageContentParts, allParts: PartWithIndex[]): boolean {
+function coversTransferCall(labelPart: StoredContentPart, allParts: PartWithIndex[]): boolean {
   const ids = (labelPart as { tool_call_ids?: unknown }).tool_call_ids;
   if (!Array.isArray(ids) || ids.length === 0) {
     return false;

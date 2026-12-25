@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { MessagesSquare } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
 import MultiMessage from './MultiMessage';
 import { useLocalize } from '~/hooks';
@@ -18,12 +20,10 @@ export default function MessagesView({
         <div className="h-full w-full overflow-y-auto">
           <div className="flex flex-col pb-16 text-sm">
             {(_messagesTree && _messagesTree.length === 0) || _messagesTree === null ? (
-              <div className="bg-surface-secondary text-text-tertiary flex w-full items-center justify-center gap-1 p-3 text-sm">
-                {localize('com_ui_nothing_found')}
-              </div>
+              <EmptyState icon={MessagesSquare} title={localize('com_ui_nothing_found')} />
             ) : (
               <>
-                <div>
+                <div data-print-thread="">
                   <MultiMessage
                     key={conversationId} // avoid internal state mixture
                     messagesTree={_messagesTree}

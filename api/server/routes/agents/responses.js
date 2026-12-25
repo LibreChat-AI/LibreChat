@@ -25,7 +25,6 @@ const {
   getResponse,
   listModels,
 } = require('~/server/controllers/agents/responses');
-const { configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
 const {
   createBackgroundResponseHandlers,
   authenticateBackgroundResponses,
@@ -34,8 +33,8 @@ const {
   checkAgentPermission,
   preAuthTenantMiddleware,
   requireRemoteAgentAuth,
-  checkRemoteAgentsFeature,
 } = require('./middleware');
+const { admitRun, callerAccess } = require('./run');
 
 const router = express.Router();
 const background = createBackgroundResponseHandlers({
@@ -45,9 +44,7 @@ const background = createBackgroundResponseHandlers({
 
 router.use(preAuthTenantMiddleware);
 router.use(authenticateBackgroundResponses(requireRemoteAgentAuth));
-router.use(requireTermsAcceptance);
-router.use(configMiddleware);
-router.use(checkRemoteAgentsFeature);
+router.use(callerAccess);
 
 /**
  * @route POST /v1/responses
@@ -90,7 +87,7 @@ router.use(checkRemoteAgentsFeature);
  *   "usage": { ... }
  * }
  */
-router.post('/', checkAgentPermission, background.create);
+router.post('/', ...admitRun(background.create, [checkAgentPermission]));
 router.post('/:id/cancel', background.cancel);
 
 /**

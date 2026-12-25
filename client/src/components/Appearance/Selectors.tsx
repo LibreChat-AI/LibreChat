@@ -1,10 +1,39 @@
 import { useRecoilValue } from 'recoil';
 import { Dropdown, Spinner } from '@librechat/client';
+import type { ReactNode } from 'react';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 import store from '~/store';
 
 type PortalElement = ((element: HTMLElement) => HTMLElement | null) | HTMLElement | null;
+
+/** Settings lays a selector out as one of its rows; other hosts keep the plain label line. */
+function Field({
+  row,
+  labelId,
+  label,
+  children,
+}: {
+  row: boolean;
+  labelId: string;
+  label: string;
+  children: ReactNode;
+}) {
+  if (row) {
+    return (
+      <Row id={labelId} label={label}>
+        {children}
+      </Row>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div id={labelId}>{label}</div>
+      {children}
+    </div>
+  );
+}
 
 export const ThemeSelector = ({
   theme,
@@ -12,12 +41,15 @@ export const ThemeSelector = ({
   portal = true,
   portalElement,
   popoverClassName,
+  row = false,
 }: {
   theme: string;
   onChange: (value: string) => void;
   portal?: boolean;
   portalElement?: PortalElement;
   popoverClassName?: string;
+  /** Lay the selector out as a Settings row. */
+  row?: boolean;
 }) => {
   const localize = useLocalize();
 
@@ -32,9 +64,7 @@ export const ThemeSelector = ({
   const labelId = 'theme-selector-label';
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_theme')}</div>
-
+    <Field row={row} labelId={labelId} label={localize('com_nav_theme')}>
       <Dropdown
         value={theme}
         onChange={onChange}
@@ -45,7 +75,7 @@ export const ThemeSelector = ({
         portal={portal}
         portalElement={portalElement}
       />
-    </div>
+    </Field>
   );
 };
 
@@ -55,12 +85,15 @@ export const LangSelector = ({
   portal = true,
   portalElement,
   popoverClassName,
+  row = false,
 }: {
   langcode: string;
   onChange: (value: string) => void;
   portal?: boolean;
   portalElement?: PortalElement;
   popoverClassName?: string;
+  /** Lay the selector out as a Settings row. */
+  row?: boolean;
 }) => {
   const localize = useLocalize();
   const isLanguageLoading = useRecoilValue(store.languageLoading);
@@ -74,6 +107,7 @@ export const LangSelector = ({
     { value: 'bs', label: localize('com_nav_lang_bosnian') },
     { value: 'da-DK', label: localize('com_nav_lang_danish') },
     { value: 'de-DE', label: localize('com_nav_lang_german') },
+    { value: 'el', label: localize('com_nav_lang_greek') },
     { value: 'es-ES', label: localize('com_nav_lang_spanish') },
     { value: 'ca-ES', label: localize('com_nav_lang_catalan') },
     { value: 'et-EE', label: localize('com_nav_lang_estonian') },
@@ -116,9 +150,7 @@ export const LangSelector = ({
   const labelId = 'language-selector-label';
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_language')}</div>
-
+    <Field row={row} labelId={labelId} label={localize('com_nav_language')}>
       <div className="flex max-w-full min-w-0 items-center gap-2">
         {isLanguageLoading && (
           <span
@@ -142,6 +174,6 @@ export const LangSelector = ({
           searchEmptyText={localize('com_ui_no_results_found')}
         />
       </div>
-    </div>
+    </Field>
   );
 };

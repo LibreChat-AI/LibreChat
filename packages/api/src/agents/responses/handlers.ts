@@ -5,10 +5,12 @@
  * Events follow the Open Responses spec with proper lifecycle management.
  */
 import type { Response as ServerResponse } from 'express';
+import type { TFile } from 'librechat-data-provider';
 import type {
   Response,
   ResponseAccounting,
   ResponseContext,
+  ResponseError,
   ResponseEvent,
   OutputItem,
   MessageItem,
@@ -21,6 +23,10 @@ import type {
   ResponseStatus,
   Usage,
 } from './types';
+import type { McpServerNameResolveContext } from '../mcpIdentity';
+import type { SubagentBuffers } from '../aggregation';
+import { getRemoteAgentFileUrl } from '~/files/remote';
+import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import { writeGuarded } from '~/utils/events';
 
 /* =============================================================================
@@ -54,6 +60,10 @@ export interface ResponseTracker {
   accumulatedReasoningText: string;
   /** Accumulated function call arguments by call_id */
   accumulatedArguments: Map<string, string>;
+  /** Server-resolved MCP server names by call_id for canonical persistence */
+  mcpServerNames: Map<string, string>;
+  /** What the run's subagents did, by the call_id that started each, for canonical persistence */
+  subagents: SubagentBuffers;
   /** Token usage */
   usage: {
     inputTokens: number;
@@ -83,6 +93,8 @@ export function createResponseTracker(): ResponseTracker {
     accumulatedText: '',
     accumulatedReasoningText: '',
     accumulatedArguments: new Map(),
+    mcpServerNames: new Map(),
+    subagents: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,
@@ -147,16 +159,13 @@ export function buildResponse(
     output: tracker.items,
     error: null,
     tools: context.tools ?? [],
+    ...(context.mcp != null && { mcp: context.mcp }),
     tool_choice: 'auto',
     truncation: 'disabled',
     parallel_tool_calls: true,
     text: { format: { type: 'text' } },
-    temperature: 1,
-    top_p: 1,
-    presence_penalty: 0,
-    frequency_penalty: 0,
+    ...(context.settings ?? DEFAULT_RESPONSE_SETTINGS),
     top_logprobs: 0,
-    reasoning: null,
     user: null,
     usage: isCompleted
       ? (usageOverride ?? {
@@ -167,7 +176,6 @@ export function buildResponse(
           output_tokens_details: { reasoning_tokens: tracker.usage.reasoningTokens },
         })
       : null,
-    max_output_tokens: null,
     max_tool_calls: null,
     store: context.stored === true,
     background: false,
@@ -289,6 +297,10 @@ export interface StreamHandlerConfig {
    * which leaves that request's event stream untouched.
    */
   clientToolNames?: ReadonlySet<string>;
+  /** Per-agent tool contexts used to resolve live MCP server identities for persistence. */
+  agentToolContexts?: Map<string, McpServerNameResolveContext | undefined>;
+  /** Primary agent ID fallback when run-step metadata omits an explicit agent ID. */
+  defaultAgentId?: string;
 }
 
 /**
@@ -319,7 +331,7 @@ export function emitResponseInProgress(config: StreamHandlerConfig): void {
 }
 
 /**
- * Emit response.completed event
+ * Emit the event that ends a stream whose run did not fail
  */
 export function emitResponseCompleted(
   config: StreamHandlerConfig,
@@ -328,11 +340,11 @@ export function emitResponseCompleted(
   preparedResponse?: Response,
 ): void {
   const { res, context, tracker } = config;
-  tracker.status = 'completed';
   const response =
     preparedResponse ?? buildResponse(context, tracker, 'completed', usage, accounting);
+  tracker.status = response.status;
   writeEvent(res, {
-    type: 'response.completed',
+    type: response.status === 'incomplete' ? 'response.incomplete' : 'response.completed',
     sequence_number: tracker.nextSequence(),
     response,
   });
@@ -362,13 +374,16 @@ export function emitMessageItemAdded(config: StreamHandlerConfig): MessageItem {
 /**
  * Emit response.output_item.done event for a message
  */
-export function emitMessageItemDone(config: StreamHandlerConfig): void {
+export function emitMessageItemDone(
+  config: StreamHandlerConfig,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   if (!tracker.currentMessage) {
     return;
   }
 
-  tracker.currentMessage.status = 'completed';
+  tracker.currentMessage.status = status;
   const outputIndex = tracker.items.indexOf(tracker.currentMessage);
 
   writeEvent(res, {
@@ -567,14 +582,18 @@ export function emitFunctionCallArgumentsDone(config: StreamHandlerConfig, callI
 /**
  * Emit response.output_item.done for a function call
  */
-export function emitFunctionCallItemDone(config: StreamHandlerConfig, callId: string): void {
+export function emitFunctionCallItemDone(
+  config: StreamHandlerConfig,
+  callId: string,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   const item = tracker.functionCalls.get(callId);
   if (!item) {
     return;
   }
 
-  item.status = 'completed';
+  item.status = status;
   const outputIndex = tracker.items.indexOf(item);
 
   writeEvent(res, {
@@ -746,13 +765,16 @@ export function emitReasoningContentPartDone(config: StreamHandlerConfig): void 
 /**
  * Emit response.output_item.done for reasoning
  */
-export function emitReasoningItemDone(config: StreamHandlerConfig): void {
+export function emitReasoningItemDone(
+  config: StreamHandlerConfig,
+  status: ItemStatus = 'completed',
+): void {
   const { res, tracker } = config;
   if (!tracker.currentReasoning) {
     return;
   }
 
-  tracker.currentReasoning.status = 'completed';
+  tracker.currentReasoning.status = status;
   const outputIndex = tracker.items.indexOf(tracker.currentReasoning);
 
   writeEvent(res, {
@@ -770,22 +792,19 @@ export function emitReasoningItemDone(config: StreamHandlerConfig): void {
  * ============================================================================= */
 
 /**
- * Emit error event
+ * Emit response.failed event, the end of a stream whose run failed. The response keeps what the
+ * caller has already received; items that were still open are incomplete.
  */
-export function emitError(
-  config: StreamHandlerConfig,
-  error: { type: string; message: string; code?: string },
-): void {
-  const { res, tracker } = config;
-
+export function emitResponseFailed(config: StreamHandlerConfig, error: ResponseError): void {
+  const { res, context, tracker } = config;
+  tracker.status = 'failed';
+  const reasoning = tracker.currentReasoning?.content?.[tracker.currentReasoningContentIndex];
+  if (reasoning?.type === 'reasoning_text') reasoning.text = tracker.accumulatedReasoningText;
+  for (const item of tracker.items) if (item.status === 'in_progress') item.status = 'incomplete';
   writeEvent(res, {
-    type: 'error',
+    type: 'response.failed',
     sequence_number: tracker.nextSequence(),
-    error: {
-      type: error.type as 'server_error',
-      message: error.message,
-      code: error.code,
-    },
+    response: { ...buildResponse(context, tracker, 'failed'), error },
   });
 }
 
@@ -836,6 +855,43 @@ export interface AttachmentData {
   textFormat?: 'html' | 'text' | null;
   /** Additional metadata */
   [key: string]: unknown;
+}
+
+/**
+ * A stored file as a `librechat:attachment` event carries it. Its `url` accepts the credential the
+ * run was made with; `filepath` is a browser route or a storage address. A code output that could
+ * not be stored has no record, only the browser's download route.
+ */
+export function toAttachmentData(
+  file: Pick<
+    TFile,
+    | 'file_id'
+    | 'filename'
+    | 'type'
+    | 'filepath'
+    | 'width'
+    | 'height'
+    | 'text'
+    | 'textFormat'
+    | 'status'
+    | 'previewError'
+  > & { workspaceChange?: unknown; toolCallId?: string },
+  toolCallId: string | undefined = file.toolCallId,
+): AttachmentData {
+  return {
+    file_id: file.file_id,
+    filename: file.filename,
+    type: file.type,
+    url: file.file_id ? getRemoteAgentFileUrl(file.file_id) : file.filepath,
+    width: file.width,
+    height: file.height,
+    tool_call_id: toolCallId,
+    text: file.text ?? null,
+    textFormat: file.textFormat ?? null,
+    status: file.status,
+    previewError: file.previewError,
+    workspaceChange: file.workspaceChange,
+  };
 }
 
 /**

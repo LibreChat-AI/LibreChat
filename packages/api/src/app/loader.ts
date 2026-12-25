@@ -1,7 +1,7 @@
 import axios from 'axios';
 import yaml from 'js-yaml';
 import { createHash } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
+import { logger, normalizeLoadedConfig } from '@librechat/data-schemas';
 import {
   configSchema,
   persistenceConfigSchema,
@@ -184,7 +184,26 @@ function reportUngrantableKeyRuns(configPath: string, config: unknown): void {
       'endpoints.agents.remoteApi.integrations.mode is "delegated", so a key may use only the ' +
       'servers and tools its owner granted it, and no server is declared under ' +
       'endpoints.agents.remoteApi.integrations.resources. Declare the servers keys may be ' +
-      'granted, or remove the mode to let a key use every server its owner can.',
+      'granted, or set the mode to owner to let a key use every server its owner can.',
+  );
+}
+
+/** Every A2A task is a background response, so A2A alone answers 404 to everybody. */
+function reportUnservedA2A(configPath: string, config: unknown): void {
+  const root = config as {
+    endpoints?: {
+      agents?: {
+        remoteApi?: { a2a?: { enabled?: unknown }; background?: { enabled?: unknown } } | null;
+      } | null;
+    };
+  } | null;
+  const remote = root?.endpoints?.agents?.remoteApi;
+  if (remote?.a2a?.enabled !== true || remote.background?.enabled === true) {
+    return;
+  }
+  logger.warn(
+    `A2A is turned on in ${configPath} but not offered: it also needs ` +
+      'endpoints.agents.remoteApi.background.enabled.',
   );
 }
 
@@ -344,6 +363,7 @@ export function createCustomConfigLoader({
       reportPolicyLinkCheck(configPath, linkCheck.dropped);
       reportRetiredScheduleToolPolicy(configPath, loadedConfig);
       reportUngrantableKeyRuns(configPath, loadedConfig);
+      reportUnservedA2A(configPath, loadedConfig);
 
       setMaxSubagents(getConfiguredMaxSubagents(loadedConfig));
       /* `filters` PII patterns are sized by RE2, which the shared schema cannot carry. Every
@@ -416,11 +436,12 @@ export function createCustomConfigLoader({
       }
 
       const digest = hashCustomConfig(parsedConfig);
-      const customConfig = loadedConfig as TCustomConfig;
+      const input = loadedConfig as TCustomConfig;
       /** Expanded copies are discarded: AppService serves them, and the config stays as written. */
-      for (const endpoint of (customConfig.endpoints?.custom ?? []) as TEndpoint[]) {
+      for (const endpoint of (input.endpoints?.custom ?? []) as TEndpoint[]) {
         expandCustomEndpoint(endpoint);
       }
+      const customConfig = normalizeLoadedConfig(input, result.data);
       if (result.data.modelSpecs) {
         customConfig.modelSpecs = result.data.modelSpecs;
       }

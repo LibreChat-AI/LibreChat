@@ -6,7 +6,6 @@ import { sideChatAvailableAtom } from '@librechat/chat/react';
 import { Ellipsis, Archive, ArchiveRestore, Mail, PanelRight, Pen, Pin, Trash } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { ConvoMenuHandlers, ConvoMenuLoading } from './Controller';
-import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { cn, rowActionClasses } from '~/utils';
 import ConvoMenuController from './Controller';
 import DeleteButton from './DeleteButton';
@@ -40,7 +39,7 @@ function ConvoOptions({
   setIsPopoverActive,
   isActiveConvo,
   isShiftHeld = false,
-  isGenerating = false,
+  isGenerating: _isGenerating = false,
   contextMenuPosition,
 }: {
   conversationId: string | null;
@@ -66,7 +65,6 @@ function ConvoOptions({
   contextMenuPosition?: { x: number; y: number };
 }) {
   const localize = useLocalize();
-  const isSmallScreen = useDrawerViewport();
 
   const menuId = useId();
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -182,9 +180,16 @@ function ConvoOptions({
     ],
   );
 
-  const buttonClassName = rowActionClasses({
-    visible: isActiveConvo === true || isPopoverActive || isSmallScreen || isGenerating,
-  });
+  /* The owning row slot controls hover/focus/open visibility in one layer; keep the
+     trigger itself opaque and non-transitioning so lazy mounting never double-fades or
+     flickers against the row slot. */
+  const buttonClassName = cn(
+    rowActionClasses({
+      open: isPopoverActive,
+      visible: true,
+    }),
+    'transition-none',
+  );
 
   if (showQuickActions) {
     /* The controller sits first in a fragment in both branches, so letting go of shift keeps
@@ -199,7 +204,7 @@ function ConvoOptions({
             onClick={handleArchiveClick}
             disabled={isArchiveLoading}
           >
-            {renderArchiveIcon(isArchiveLoading, isArchived, 'icon-md text-text-secondary')}
+            {renderArchiveIcon(isArchiveLoading, isArchived, 'size-4 text-text-secondary')}
           </button>
           <button
             aria-label={localize('com_ui_delete')}
@@ -210,7 +215,7 @@ function ConvoOptions({
             {isDeleteLoading ? (
               <Spinner className="size-4" />
             ) : (
-              <Trash className="icon-md text-text-secondary" aria-hidden={true} />
+              <Trash className="text-text-secondary size-4" aria-hidden={true} />
             )}
           </button>
         </div>
@@ -222,6 +227,7 @@ function ConvoOptions({
     <>
       {controller}
       <DropdownPopup
+        data-icon-motion="off"
         /**
          * Must portal: the row sits inside the nav's `overflow-hidden` and a
          * virtualized list, and on mobile inside a transformed drawer that
@@ -265,7 +271,7 @@ function ConvoOptions({
               }
             }}
           >
-            <Ellipsis className="icon-md" aria-hidden={true} />
+            <Ellipsis className="size-4" aria-hidden={true} />
           </Ariakit.MenuButton>
         }
         items={dropdownItems}

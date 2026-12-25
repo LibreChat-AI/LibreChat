@@ -1,9 +1,10 @@
 const { logger } = require('@librechat/data-schemas');
 const {
   getSafeErrorMetadata,
-  loadStrictAppConfig,
+  createStrictConfigMiddleware,
   getAppConfigOptionsFromUser,
   createStreamKeepaliveLoader,
+  createReplayConfigLoader,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -29,21 +30,7 @@ const configMiddleware = async (req, res, next) => {
   }
 };
 
-/** Fail closed and reuse only a successful strict read for this request identity. */
-const strictConfigMiddleware = async (req, res, next) => {
-  try {
-    req.config = await loadStrictAppConfig(req, getAppConfig);
-    next();
-  } catch (error) {
-    logger.error('Strict config middleware error:', {
-      error: getSafeErrorMetadata(error),
-      userRole: req.user?.role,
-      path: req.path,
-    });
-    next(error);
-  }
-};
-
 module.exports = configMiddleware;
-module.exports.strictConfigMiddleware = strictConfigMiddleware;
+module.exports.strictConfigMiddleware = createStrictConfigMiddleware(getAppConfig);
 module.exports.loadStreamKeepaliveMs = createStreamKeepaliveLoader(getAppConfig);
+module.exports.loadReplayConfig = createReplayConfigLoader(getAppConfig);

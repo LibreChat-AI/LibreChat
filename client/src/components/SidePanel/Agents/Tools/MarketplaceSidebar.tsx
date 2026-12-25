@@ -1,8 +1,8 @@
 import { useState, useMemo } from 'react';
 import * as Ariakit from '@ariakit/react/menu';
-import { Button, DropdownPopup } from '@librechat/client';
+import { Button, DropdownPopup, VerifiedIcon } from '@librechat/client';
+import { LayoutGrid, Wrench, Server, Workflow, Star, User, Plus } from 'lucide-react';
 import { Permissions, PermissionTypes, AgentCapabilities } from 'librechat-data-provider';
-import { LayoutGrid, ListFilter, Wrench, Server, Workflow, Star, User, Plus } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AgentItemKind, ItemFilter } from './items/types';
 import { useLocalize, useHasAccess } from '~/hooks';
@@ -61,7 +61,7 @@ function useMarketplaceNav({
     },
     {
       id: 'builtin',
-      icon: <ListFilter className="size-4" />,
+      icon: <VerifiedIcon monochrome className="size-4" />,
       label: localize('com_ui_tools_kind_official'),
       active: activeKind === 'builtin' && activeView === 'marketplace',
       onClick: () => selectKind('builtin'),
@@ -201,7 +201,7 @@ export default function MarketplaceSidebar(props: MarketplaceSidebarProps) {
 
   return (
     <aside className="border-border-light bg-surface-primary-alt flex w-[min(14rem,35%)] shrink-0 flex-col gap-0.5 border-e p-3">
-      <h2 className="text-text-primary px-2.5 pt-1 pb-1 text-base font-bold">
+      <h2 className="text-text-primary px-2.5 pt-1 pb-1 text-lg leading-6 font-semibold">
         {localize('com_ui_tools_marketplace')}
       </h2>
 

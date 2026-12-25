@@ -2,6 +2,7 @@ const mockGetRetentionExpiry = jest.fn();
 const mockGetAgentFileRetentionExpiry = jest.fn();
 
 jest.mock('@librechat/api', () => ({
+  readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
   getRetentionExpiry: (...args) => mockGetRetentionExpiry(...args),
   getAgentFileRetentionExpiry: (...args) => mockGetAgentFileRetentionExpiry(...args),
 }));
@@ -12,10 +13,11 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('~/models', () => ({ getConvo: jest.fn() }));
 
 const { getRetentionExpiry, getAgentFileRetentionExpiry } = require('./retention');
+const { asTurn } = require('../../../test/helpers/turn');
 
 describe('event-bound file retention', () => {
   const expiredAt = new Date('2026-08-22T12:00:00.000Z');
-  const req = { _agentEventBindingRetention: { isTemporary: false, expiredAt } };
+  const req = { ...asTurn({ retention: { isTemporary: false, expiredAt } }) };
 
   beforeEach(() => jest.clearAllMocks());
 

@@ -103,11 +103,18 @@
             }
           },
           "409": {
-            "description": "The bound account is being deleted",
+            "description": "A referenced code environment is being removed, or the bound account is being deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionConflict"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionConflict"
+                    }
+                  ]
                 }
               }
             }
@@ -511,11 +518,18 @@
             }
           },
           "409": {
-            "description": "The bound account is being deleted",
+            "description": "The agent changed during the write, a referenced code environment is being removed, or the bound account is being deleted",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionConflict"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionConflict"
+                    }
+                  ]
                 }
               }
             }
@@ -2783,11 +2797,40 @@
               "none"
             ]
           },
+          "text_only": {
+            "type": "boolean"
+          },
+          "allow_parameter_overrides": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
@@ -2893,6 +2936,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -3038,6 +3089,22 @@
                   "type": "string",
                   "format": "uuid",
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "limits": {
+                  "type": "object",
+                  "properties": {
+                    "maxPerChat": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100
+                    },
+                    "minIntervalMinutes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 525600
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
             }
@@ -3188,10 +3255,12 @@
             "type": "string"
           },
           "provider": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "model": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -3273,11 +3342,40 @@
               "none"
             ]
           },
+          "text_only": {
+            "type": "boolean"
+          },
+          "allow_parameter_overrides": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
@@ -3390,6 +3488,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -3542,6 +3648,22 @@
                   "type": "string",
                   "format": "uuid",
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "limits": {
+                  "type": "object",
+                  "properties": {
+                    "maxPerChat": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100
+                    },
+                    "minIntervalMinutes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 525600
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
             }
@@ -3692,10 +3814,12 @@
             "type": "string"
           },
           "provider": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "model": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -3801,11 +3925,40 @@
               "none"
             ]
           },
+          "text_only": {
+            "type": "boolean"
+          },
+          "allow_parameter_overrides": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allow_caller_instructions": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "memory_scope": {
             "type": "string",
             "enum": [
               "user",
               "agent"
+            ]
+          },
+          "memory_access": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "agent_ids": {
@@ -3918,6 +4071,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -4070,6 +4231,22 @@
                   "type": "string",
                   "format": "uuid",
                   "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "limits": {
+                  "type": "object",
+                  "properties": {
+                    "maxPerChat": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100
+                    },
+                    "minIntervalMinutes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 525600
+                    }
+                  },
+                  "additionalProperties": false
                 }
               }
             }
@@ -4974,6 +5151,10 @@
           },
           "cleanupComplete": {
             "type": "boolean"
+          },
+          "cleanupDeferred": {
+            "type": "boolean",
+            "const": true
           }
         },
         "required": [

@@ -1,7 +1,4 @@
 import React from 'react';
-import type { UIActionResult } from '@mcp-ui/client';
-import type { TAskFunction } from '~/common';
-import logger from './logger';
 
 export * from './map';
 export * from './ttscache';
@@ -41,6 +38,7 @@ export * from './viewport';
 export * from './tokens';
 export * from './balance';
 export * from './redirect';
+export * from './logout';
 export * from './links';
 export * from './languages';
 export * from './conversation';
@@ -50,6 +48,7 @@ export * from './configHtml';
 export * from './downloadFile';
 export * from './scaleImage';
 export * from './timestamps';
+export * from './relative';
 export * from './localStorage';
 export * from './promptGroups';
 export * from './previewCache';
@@ -79,6 +78,7 @@ export { getChatPane, getFocusedChatPane, isFocusedChatPane } from '@librechat/c
 export * from './agentModelSelection';
 export * from './runStepDuration';
 export * from './documentTitle';
+export * from './overflow';
 export * from './numbers';
 export { default as cn } from './cn';
 export { default as logger } from './logger';
@@ -146,51 +146,4 @@ export const extractContent = (
     return children.map(extractContent).join('');
   }
   return '';
-};
-
-/** Converts supported legacy MCP-UI actions into the existing conversation submission path. */
-export const handleUIAction = async (result: UIActionResult, ask: TAskFunction) => {
-  const { type, payload } = result;
-  let messageText = '';
-
-  if (type === 'intent') {
-    const { intent, params } = payload;
-    messageText = `The user clicked a button in an embedded UI Resource, and we got a message of type \`intent\`.
-The intent is \`${intent}\` and the params are:
-
-\`\`\`json
-${JSON.stringify(params, null, 2)}
-\`\`\`
-
-Execute the intent that is mentioned in the message using the tools available to you.
-    `;
-  } else if (type === 'tool') {
-    const { toolName, params } = payload;
-    messageText = `The user clicked a button in an embedded UI Resource, and we got a message of type \`tool\`.
-The tool name is \`${toolName}\` and the params are:
-
-\`\`\`json
-${JSON.stringify(params, null, 2)}
-\`\`\`
-
-Execute the tool that is mentioned in the message using the tools available to you.
-    `;
-  } else if (type === 'prompt') {
-    const { prompt } = payload;
-    messageText = `The user clicked a button in an embedded UI Resource, and we got a message of type \`prompt\`.
-The prompt is:
-
-\`\`\`
-${prompt}
-\`\`\`
-
-Execute the intention of the prompt that is mentioned in the message using the tools available to you.
-    `;
-  } else {
-    return;
-  }
-
-  logger.debug('MCP-UI', 'About to submit message:', messageText);
-  ask({ text: messageText });
-  logger.debug('MCP-UI', 'Message submitted successfully');
 };

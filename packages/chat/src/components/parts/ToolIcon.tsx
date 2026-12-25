@@ -1,7 +1,15 @@
 import { memo } from 'react';
 import { cn, CustomIcon } from '@librechat/client';
-import { Constants, isActionTool, splitToolCallName } from 'librechat-data-provider';
 import {
+  Constants,
+  isActionTool,
+  LIST_SCHEDULES,
+  CREATE_SCHEDULE,
+  CANCEL_SCHEDULE,
+  splitToolCallName,
+} from 'librechat-data-provider';
+import {
+  Shapes,
   Terminal,
   Users,
   Globe,
@@ -17,6 +25,7 @@ import {
   Zap,
   Wrench,
   ListChecks,
+  CalendarClock,
 } from 'lucide-react';
 import type { ComponentType, NamedExoticComponent } from 'react';
 import LangIcon from './LangIcon';
@@ -41,6 +50,8 @@ export type ToolIconType =
   | 'background_tasks'
   | 'ask_user_question'
   | 'memory'
+  | 'artifact'
+  | 'schedule'
   | 'action'
   | 'generic';
 
@@ -60,9 +71,26 @@ const ICON_MAP: Record<ToolIconType, ComponentType<{ className?: string }>> = {
   background_tasks: ListChecks,
   ask_user_question: MessageCircleQuestion,
   memory: Brain,
+  artifact: Shapes,
+  schedule: CalendarClock,
   action: Zap,
   generic: Wrench,
 };
+
+const ARTIFACT_TOOLS: ReadonlySet<string> = new Set([
+  'create_artifact',
+  'update_artifact',
+  'read_artifact',
+  'list_artifacts',
+  'inspect_artifact',
+  'artifact_guide',
+]);
+
+const SCHEDULE_TOOLS: ReadonlySet<string> = new Set([
+  CREATE_SCHEDULE,
+  LIST_SCHEDULES,
+  CANCEL_SCHEDULE,
+]);
 
 export function getToolIconType(name: string): ToolIconType {
   if (!name) {
@@ -104,11 +132,17 @@ export function getToolIconType(name: string): ToolIconType {
   if (name === Constants.SUBAGENT) {
     return 'subagent';
   }
+  if (SCHEDULE_TOOLS.has(name)) {
+    return 'schedule';
+  }
   if (name === 'ask_user_question') {
     return 'ask_user_question';
   }
   if (name === 'set_memory' || name === 'delete_memory') {
     return 'memory';
+  }
+  if (ARTIFACT_TOOLS.has(name)) {
+    return 'artifact';
   }
   if (name.startsWith(Constants.LC_TRANSFER_TO_)) {
     return 'agent_handoff';

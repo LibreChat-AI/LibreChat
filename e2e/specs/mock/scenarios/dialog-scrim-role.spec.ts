@@ -107,7 +107,7 @@ async function openConversationDeleteDialog(page: Page, title: string) {
    * mounted button, so the focus is repeated until the button holds it. */
   const menuButton = row.getByRole('button', { name: 'Conversation Menu Options' });
   await expect(async () => {
-    await row.getByRole('button', { name: `${title} conversation` }).focus();
+    await row.getByRole('link', { name: `${title} conversation` }).focus();
     await menuButton.focus({ timeout: 2000 });
     await expect(menuButton).toBeFocused({ timeout: 1000 });
   }).toPass({ timeout: 20000 });

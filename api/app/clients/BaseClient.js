@@ -3,12 +3,12 @@ const fetch = require('node-fetch');
 const { logger } = require('@librechat/data-schemas');
 const {
   countTokens,
-  checkBalance,
   getBalanceConfig,
   buildMessageFiles,
   sanitizeFileForTransmit,
   extractFileContext,
   getReferencedQuotes,
+  imageAreaMessageFields,
   applyTurnDelivery,
   encodeAndFormatAudios,
   encodeAndFormatVideos,
@@ -25,6 +25,7 @@ const {
   withoutUnsentFiles,
   isModelBoundAttachmentFile,
   isToolOwnedAttachment,
+  partitionRequestAttachments,
   withBalanceReservations,
   findCheckpointSummaryPart,
   getSummaryPartText,
@@ -34,8 +35,10 @@ const {
   seedTurnConversation,
   announceReply,
   needsRetentionConversation,
-  getConversationWriteContext,
+  saveTurnMessageAfterConversation,
   savePrivateTextMessage,
+  getTurnSaveMetadata,
+  withInputModel,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -45,7 +48,11 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  isStableContextEnabled,
+  orderHistory,
+  selectReusedUserMessage,
   stampMessageTrigger,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   Constants,
@@ -65,7 +72,7 @@ const {
   resolveUseResponsesApi,
 } = require('librechat-data-provider');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { logViolation } = require('~/cache');
+const runBalance = require('~/server/services/Agents/balance');
 const db = require('~/models');
 
 const mergeUserSubmittedPaths = (...pathLists) => [
@@ -462,8 +469,17 @@ class BaseClient {
     let responseMessageId =
       opts.responseMessageId ?? opts.preallocatedResponseMessageId ?? crypto.randomUUID();
     let head = isEdited ? responseMessageId : parentMessageId;
-    this.currentMessages = (await this.loadHistory(conversationId, head)) ?? [];
+    const reusedUserMessage = selectReusedUserMessage(
+      this.options?.req?.config,
+      user,
+      userMessageId,
+      overrideUserMessageId,
+      opts,
+      this.skipSaveUserMessage,
+    );
+    this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
     this.conversationId = conversationId;
+    this.reusedUserMessage = reusedUserMessage;
 
     if (isEdited && !isContinued) {
       responseMessageId = opts.preallocatedResponseMessageId ?? crypto.randomUUID();
@@ -485,6 +501,7 @@ class BaseClient {
       head,
       saveOptions,
       userMessageId,
+      reusedUserMessage,
       requestConvoId,
       conversationId,
       parentMessageId,
@@ -492,17 +509,17 @@ class BaseClient {
     };
   }
 
-  createUserMessage({ messageId, parentMessageId, conversationId, text }) {
+  createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
+    const { projection } = readChatTurnState(this.options?.req);
     return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
       conversationId,
       sender: 'User',
       text,
+      ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
-      ...(this.options?.req?._agentEventTriggerProjection != null && {
-        subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
-      }),
+      ...(projection != null && { subagentTriggerProjection: projection }),
     });
   }
 
@@ -549,7 +566,14 @@ class BaseClient {
    * already in history, or (for a compaction) the branch's leaf.
    * @returns {TMessage}
    */
-  resolveStartUserMessage({ opts, message, userMessageId, parentMessageId, conversationId }) {
+  resolveStartUserMessage({
+    opts,
+    message,
+    userMessageId,
+    parentMessageId,
+    conversationId,
+    reusedUserMessage,
+  }) {
     if (opts.isCompaction) {
       return this.getCompactionAnchor(parentMessageId);
     }
@@ -561,6 +585,7 @@ class BaseClient {
       parentMessageId,
       conversationId,
       text: message,
+      createdAt: reusedUserMessage?.createdAt,
     });
   }
 
@@ -570,6 +595,7 @@ class BaseClient {
       head,
       saveOptions,
       userMessageId,
+      reusedUserMessage,
       requestConvoId,
       conversationId,
       parentMessageId,
@@ -583,6 +609,7 @@ class BaseClient {
         opts,
         message,
         userMessageId,
+        reusedUserMessage,
         parentMessageId,
         conversationId,
       }),
@@ -612,12 +639,15 @@ class BaseClient {
         isCompaction: opts.isCompaction,
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
+      imageAreaMessageFields(this.options.req, opts),
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,
         isCompaction: opts.isCompaction,
       }),
     );
+
+    opts?.beforeTurnStart?.(userMessage, responseMessageId, this.currentMessages.at(-1)?.messageId);
 
     if (typeof opts?.getReqData === 'function') {
       opts.getReqData({
@@ -976,32 +1006,21 @@ class BaseClient {
     let completionResult;
     try {
       if (
-        balanceConfig?.enabled &&
-        supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint]
+        supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint] &&
+        this.isUnbilled?.() !== true
       ) {
-        const balanceAdmission = checkBalance(
-          {
+        await balanceReservations.track(
+          runBalance.admitTurn({
             req: this.options.req,
             res: this.options.res,
-            txData: {
-              user: this.user,
-              tokenType: 'prompt',
-              amount: promptTokens,
-              endpoint: this.options.endpoint,
-              model: this.modelOptions?.model ?? this.model,
-              endpointTokenConfig: this.options.endpointTokenConfig,
-            },
-          },
-          {
-            logViolation,
-            getMultiplier: db.getMultiplier,
-            reserveBalance: db.reserveBalance,
-            renewBalanceReservation: db.renewBalanceReservation,
-            releaseBalanceReservation: db.releaseBalanceReservation,
-            balanceConfig,
-          },
+            user: this.user,
+            appConfig,
+            tokens: promptTokens,
+            endpoint: this.options.endpoint,
+            model: this.modelOptions?.model ?? this.model,
+            endpointTokenConfig: this.options.endpointTokenConfig,
+          }),
         );
-        await balanceReservations.track(balanceAdmission);
       }
 
       completionResult = await this.sendCompletion(payload, opts);
@@ -1034,6 +1053,7 @@ class BaseClient {
     const langfuseTraceFields = isAgentResponse
       ? await getLangfuseTraceMessageFields(appConfig, responseMessageId, {
           isTemporary: isTemporaryTurn(this.options.req),
+          agentId: this.options.agent?.id,
         })
       : undefined;
 
@@ -1235,13 +1255,8 @@ class BaseClient {
     return responseMessage;
   }
 
-  async loadHistory(conversationId, parentMessageId = null) {
+  async loadHistory(conversationId, parentMessageId = null, reusedUserMessage) {
     logger.debug('[BaseClient] Loading history:', { conversationId, parentMessageId });
-
-    /** No message has the root sentinel as its id, so the chain walk from it is empty. */
-    if (parentMessageId === Constants.NO_PARENT) {
-      return [];
-    }
 
     const messages = await loadHistoryRows({
       getMessages: db.getMessages,
@@ -1249,6 +1264,8 @@ class BaseClient {
       conversationId,
       parentMessageId,
       request: this.options?.req,
+      reusedUserMessage,
+      turnContext: isStableContextEnabled(this.options?.req?.config),
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */
@@ -1267,6 +1284,7 @@ class BaseClient {
       messages,
       parentMessageId,
       mapMethod,
+      reusedUserMessage,
     });
     if (this.shouldSummarize) {
       for (let i = _messages.length - 1; i >= 0; i--) {
@@ -1332,24 +1350,39 @@ class BaseClient {
       throw new Error('User mismatch.');
     }
 
+    const row = withInputModel(message, this.getResponseModel());
     const hasAddedConvo = options?.req?.body?.addedConvo != null;
     const req = options?.req;
     if (needsRetentionConversation(req)) {
       req.resolvedConversation = await db.getConvo(req.user.id, message.conversationId);
     }
-    const reqCtx = getConversationWriteContext(req);
-    const savedMessage = await savePrivateTextMessage(
-      db.saveMessage,
-      req,
-      reqCtx,
-      {
-        ...message,
-        endpoint: options.endpoint,
-        unfinished: false,
-        user,
-        ...(hasAddedConvo && { addedConvo: true }),
-      },
-      { context: 'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage' },
+    const conversationFields = this.getTurnConversationFields(
+      options,
+      message.conversationId,
+      endpointOptions,
+      'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
+    );
+    const { ctx: reqCtx, message: savedMessage } = await saveTurnMessageAfterConversation(
+      db,
+      conversationFields,
+      (context) =>
+        savePrivateTextMessage(
+          db.saveMessage,
+          req,
+          context,
+          {
+            ...row,
+            endpoint: options.endpoint,
+            unfinished: false,
+            user,
+            ...(hasAddedConvo && { addedConvo: true }),
+          },
+          getTurnSaveMetadata(
+            req,
+            'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+            message,
+          ),
+        ),
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write
@@ -1381,16 +1414,13 @@ class BaseClient {
       return { message: savedMessage };
     }
 
-    const { conversation, initialized } = await saveTurnConversation(db, {
-      ...this.getTurnConversationFields(
-        options,
-        message.conversationId,
-        endpointOptions,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
-      ),
+    const { conversation, initialized, pendingContextAnchor } = await saveTurnConversation(db, {
+      ...conversationFields,
       ctx: reqCtx,
       initialized: this.fetchedConvo === true,
       savedMessageId: savedMessage?._id,
+      pendingContextAnchor: this.pendingContextAnchor,
+      anchorUserId: typeof user === 'string' ? user : undefined,
       reply: persistedReply
         ? {
             messageId: savedMessage.messageId,
@@ -1403,6 +1433,7 @@ class BaseClient {
     if (initialized) {
       this.fetchedConvo = true;
     }
+    this.pendingContextAnchor = pendingContextAnchor;
 
     return { message: savedMessage, conversation };
   }
@@ -1456,59 +1487,15 @@ class BaseClient {
    * @param {string} options.parentMessageId - The ID of the parent message to start the traversal from.
    * @param {Function} [options.mapMethod] - An optional function to map over the ordered messages. Applied conditionally based on mapCondition.
    * @param {(message: TMessage) => boolean} [options.mapCondition] - An optional function to determine whether mapMethod should be applied to a given message. If not provided and mapMethod is set, mapMethod applies to all messages.
+   * @param {(message: TMessage) => boolean} [options.omit] - Skip a row without cutting its ancestry.
    * @param {boolean} [options.summary=false] - If set to true, the traversal modifies messages with 'summary' and 'summaryTokenCount' properties and stops at the message with a 'summary' property.
    * @returns {TMessage[]} An array containing the messages in the order they should be displayed, starting with the most recent message with a 'summary' property if the 'summary' option is true, and ending with the message identified by 'parentMessageId'.
    */
-  static getMessagesForConversation({
-    messages,
-    parentMessageId,
-    mapMethod = null,
-    mapCondition = null,
-    summary = false,
-  }) {
-    if (!messages || messages.length === 0) {
-      return [];
-    }
-
-    const orderedMessages = [];
-    let currentMessageId = parentMessageId;
-    const visitedMessageIds = new Set();
-    const messagesById = new Map();
-    for (const msg of messages) {
-      const messageId = msg.messageId ?? msg.id;
-      if (!messagesById.has(messageId)) {
-        messagesById.set(messageId, msg);
-      }
-    }
-
-    while (currentMessageId) {
-      if (visitedMessageIds.has(currentMessageId)) {
-        break;
-      }
-      const message = messagesById.get(currentMessageId);
-
-      visitedMessageIds.add(currentMessageId);
-
-      if (!message) {
-        break;
-      }
-
-      const checkpoint = summary ? resolveCheckpointMessage(message) : null;
-      const resolved = checkpoint ?? message;
-      const shouldMap = mapMethod != null && (mapCondition != null ? mapCondition(resolved) : true);
-      const processedMessage = shouldMap ? mapMethod(resolved) : resolved;
-      orderedMessages.push(processedMessage);
-
-      if (checkpoint) {
-        break;
-      }
-
-      currentMessageId =
-        message.parentMessageId === Constants.NO_PARENT ? null : message.parentMessageId;
-    }
-
-    orderedMessages.reverse();
-    return orderedMessages;
+  static getMessagesForConversation(options) {
+    return orderHistory({
+      ...options,
+      checkpointFor: options.summary ? resolveCheckpointMessage : undefined,
+    });
   }
 
   /**
@@ -1710,6 +1697,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         useResponsesApi: this.usesResponsesApi(),
         model: this.modelOptions?.model ?? this.model,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1728,6 +1716,7 @@ class BaseClient {
       {
         provider: this.options.agent?.provider ?? this.options.endpoint,
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1744,6 +1733,7 @@ class BaseClient {
       {
         provider: this.options.agent?.provider ?? this.options.endpoint,
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+        recipients: this.agentConfigs?.values(),
         onMissingFile,
       },
       getStrategyFunctions,
@@ -1905,7 +1895,13 @@ class BaseClient {
     const attachmentsProcessed =
       this.options.attachments && !(this.options.attachments instanceof Promise);
     if (attachmentsProcessed) {
-      for (const attachment of this.options.attachments) {
+      /* A file the code environment primes again keeps its context in the message that carries
+       * it; only files this request names move to the current message. */
+      const { named } = partitionRequestAttachments(
+        this.options.attachments,
+        this.options.currentRequestAttachments,
+      );
+      for (const attachment of named) {
         if (attachment?.file_id) {
           contextSeen.add(attachment.file_id);
         }

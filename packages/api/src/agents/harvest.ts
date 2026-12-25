@@ -1,8 +1,9 @@
 import { logger } from '@librechat/data-schemas';
 import type { PreparedCodeOutputEntry } from '~/files/code/preflight';
 import type { GenerationSettledWaitOptions } from '../stream/settled';
+import type { RetentionExpiry } from '~/files/retention';
 import type { CodeExecutionContext } from './execution';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from './scope';
 
 /**
  * Leading sub-second retries cover the common case of a fast background task
@@ -16,6 +17,8 @@ const BACKGROUND_PATCH_RETRY_DELAYS_MS = [
 /** Bounded final attempts after the dispatch epoch has finished or disappeared.
  * Live terminal persistence is waited for explicitly, not inferred from this delay. */
 const SETTLED_PATCH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
+/** Marks the SDK's run id for a background subagent task (`<parent>:subagent-task:<id>`). */
+const SUBAGENT_TASK_RUN_ID = ':subagent-task:';
 interface HarvestFileRef {
   id: string;
   name: string;
@@ -60,7 +63,9 @@ export interface CodeHarvestDeps {
   generationCreatedAt?: number;
   /** The stream owning that epoch; nested child conversations must observe their own. */
   generationStreamId?: string | null;
-  req: ServerRequest;
+  req: TurnCaller;
+  /** When the run's files expire. Asked only when a file is saved. */
+  getExpiry: () => Promise<RetentionExpiry>;
   /** Data-schemas method: idempotent tool-call part patch + attachment append. */
   updateToolCallResult: (params: {
     userId: string;
@@ -76,13 +81,14 @@ export interface CodeHarvestDeps {
   }) => Promise<{ matched: boolean; unfinished: boolean }>;
   /** Host preflight: inspects the entire generated-file batch before any write. */
   preflightCodeOutputBatch: (params: {
-    req: ServerRequest;
+    req: TurnCaller;
     artifact: HarvestArtifact;
     codeExecutionContext?: CodeExecutionContext;
   }) => Promise<PreparedCodeOutputEntry[]>;
   /** Host file service: downloads and persists one code output file. */
   processCodeOutput: (params: {
-    req: ServerRequest;
+    req: TurnCaller;
+    getExpiry: CodeHarvestDeps['getExpiry'];
     id: string;
     name: string;
     messageId: string;
@@ -209,6 +215,11 @@ async function persistBackgroundToolResultRow(
   waitForGenerationSettled?: CodeHarvestDeps['waitForGenerationSettled'],
   generationCreatedAt?: number,
 ): Promise<boolean> {
+  /** No message row is ever saved under a subagent task's run id: retrying for
+   *  minutes could only end in the same miss. */
+  if (params.messageId.includes(SUBAGENT_TASK_RUN_ID)) {
+    return false;
+  }
   if (waitForGenerationSettled == null) {
     return anchorBackgroundToolResultRow(
       updateToolCallResult,
@@ -306,6 +317,7 @@ export function createBackgroundToolResultHandler(
 export function createBackgroundCodeResultHandler(deps: CodeHarvestDeps): CodeHarvestHandler {
   const {
     req,
+    getExpiry,
     updateToolCallResult,
     preflightCodeOutputBatch,
     processCodeOutput,
@@ -374,6 +386,7 @@ export function createBackgroundCodeResultHandler(deps: CodeHarvestDeps): CodeHa
       try {
         const result = await processCodeOutput({
           req,
+          getExpiry,
           id: file.id,
           name: file.name,
           messageId,

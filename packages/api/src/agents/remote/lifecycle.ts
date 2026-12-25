@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPauseOptions } from '~/stream/ApprovalLifecycle';
 import type { GenerationJobManagerClass } from '~/stream';
 import type { GenerationJob } from '~/types/stream';
 import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
 const REMOTE_EXECUTION_ERROR = 'Remote agent execution failed';
+/** Interval between liveness touches while a remote execution is running (stale timeout is 20m). */
+const HEARTBEAT_INTERVAL_MS = 60_000;
 
 export class AgentExecutionAdmissionError extends Error {
   readonly code: 'ACCOUNT_DELETION_IN_PROGRESS' | 'RUN_REPLACED' | 'RUN_ALREADY_ADMITTED';
@@ -62,12 +66,18 @@ export class AgentExecutionEnrollment {
   private readonly retainTerminalPersistence?: true;
   private readonly captureTerminalOutcome?: true;
   private readonly trailingWrites: Promise<unknown>[] = [];
+  private completionWrite?: () => Promise<void>;
   private providerStarted = false;
   private providerStartRejected = false;
   private settlement?: Promise<AgentExecutionSettlement>;
   private pendingPause?: string;
   private paused = false;
   private settledTerminalOutcome?: 'complete' | 'error' | 'aborted';
+  private heartbeatTimer?: ReturnType<typeof setInterval>;
+  private heartbeatInFlight = false;
+  private readonly onAbort = (): void => {
+    this.stopHeartbeat();
+  };
 
   /** Rendering outcome only; this is not durable cleanup or journal authority. */
   get terminalOutcome(): 'complete' | 'error' | 'aborted' | undefined {
@@ -117,6 +127,7 @@ export class AgentExecutionEnrollment {
   }
 
   abort(reason?: unknown): void {
+    this.stopHeartbeat();
     if (this.attemptController) {
       this.attemptController.abort(reason);
       if (!this.providerStarted) return;
@@ -181,6 +192,7 @@ export class AgentExecutionEnrollment {
         'RUN_REPLACED',
       );
     }
+    this.startHeartbeat();
   }
 
   /** The SDK checkpoint must already be durable; persist its unfinished turn behind the shared barrier. */
@@ -235,6 +247,7 @@ export class AgentExecutionEnrollment {
     }
     if (!published) return false;
     this.pendingPause = action.actionId;
+    this.stopHeartbeat();
     try {
       if (
         !(await this.manager.approvals.ownsPausePersistence(
@@ -260,8 +273,71 @@ export class AgentExecutionEnrollment {
   }
 
   settle(error?: unknown): Promise<AgentExecutionSettlement> {
+    this.stopHeartbeat();
     this.settlement ??= this.settleInternal(error);
     return this.settlement;
+  }
+
+  private startHeartbeat(): void {
+    if (
+      this.heartbeatTimer != null ||
+      this.settlement != null ||
+      this.pendingPause != null ||
+      this.signal.aborted ||
+      typeof this.manager.touchJob !== 'function'
+    ) {
+      return;
+    }
+    this.signal.addEventListener('abort', this.onAbort, { once: true });
+    this.heartbeatTimer = setInterval(() => {
+      this.tickHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer != null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
+    }
+    this.signal.removeEventListener('abort', this.onAbort);
+  }
+
+  private tickHeartbeat(): void {
+    if (
+      this.heartbeatInFlight ||
+      this.heartbeatTimer == null ||
+      this.settlement != null ||
+      this.pendingPause != null ||
+      this.signal.aborted
+    ) {
+      return;
+    }
+    this.heartbeatInFlight = true;
+    void Promise.resolve()
+      .then(() => this.manager.touchJob(this.runId, this.createdAt))
+      .then(
+        (touched) => {
+          if (touched === false) {
+            this.stopHeartbeat();
+          }
+        },
+        (error) => {
+          if (this.settlement == null && !this.signal.aborted) {
+            logger.warn(
+              '[AgentExecutionEnrollment] Failed to refresh job liveness:',
+              getSafeErrorMetadata(error),
+            );
+          }
+        },
+      )
+      .finally(() => {
+        this.heartbeatInFlight = false;
+      });
+  }
+
+  trackCompletionWrite(write: () => Promise<void>): void {
+    this.completionWrite = write;
   }
 
   /** Bind tracked persistence to this attempt; this witness is not terminal or drain authority. */
@@ -316,11 +392,15 @@ export class AgentExecutionEnrollment {
       error == null ? undefined : this.failureMessage,
       this.createdAt,
     ] as const;
+    const beforeTerminalCleanup = error == null ? this.completionWrite : undefined;
     if (this.manager.getJobStore().providerGuardedStatusTransitions !== true)
-      return this.manager.completeJob(...args);
+      return beforeTerminalCleanup
+        ? this.manager.completeJob(...args, { beforeTerminalCleanup })
+        : this.manager.completeJob(...args);
     return this.manager.completeJob(...args, {
       expectedProviderExecutionId: this.providerExecutionId,
       persistencePending: this.retainTerminalPersistence,
+      ...(beforeTerminalCleanup && { beforeTerminalCleanup }),
     });
   }
 

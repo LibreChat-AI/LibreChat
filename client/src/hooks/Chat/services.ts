@@ -2,6 +2,7 @@ import { useRef, useEffect } from 'react';
 import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { useLocalize, useToastContext } from '@librechat/client';
 import { launchedConversationFamily } from '@librechat/chat/react';
 import { QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
@@ -16,6 +17,7 @@ import {
 } from '~/utils';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
+import { activePlayground } from '~/components/Chat/Playground/state';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
@@ -32,6 +34,8 @@ export default function useTurnServices({
   conversation,
 }: Pick<ChatTurnsParams, 'index' | 'conversation'>): TurnServices {
   const navigate = useNavigate();
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
   const queryClient = useQueryClient();
   const discardFiles = useDiscardPastedFiles(index, conversation?.conversationId);
   const setFilesToDelete = useSetFilesToDelete();
@@ -96,6 +100,8 @@ export default function useTurnServices({
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,
     canSubmit: (submitted) => {
+      const active = store.get(activePlayground);
+      if (active && active === submitted?.conversationId) return false;
       const { config, addedConversation } = readiness.current;
       return (
         config.loaded !== false &&
@@ -113,6 +119,8 @@ export default function useTurnServices({
       navigate(path);
     },
     cancelUploads,
+    notifyPasteTooLarge: () =>
+      showToast({ message: localize('com_ui_pasted_text_exceeds_send_limit'), status: 'warning' }),
     discardFiles,
     releaseFiles: (fileIds) => markPasteSubmitted(...fileIds),
     clearFilesToDelete: () => setFilesToDelete({}),

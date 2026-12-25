@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useAtom } from 'jotai';
 import copy from 'copy-to-clipboard';
 import { ChevronDown, Lightbulb } from 'lucide-react';
 import { ContentTypes, readableReasoning } from 'librechat-data-provider';
@@ -12,11 +11,11 @@ import {
   ThinkingLabel,
   useInViewport,
 } from './Thinking';
-import { toolPanelSpacingClassName, useReasoningDisclosure } from '../../react/parts/disclosure';
+import { toolPanelSpacingClassName, useReasoningExpansion } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { useMessagePartsHost } from '../../react/host';
+import { NAV_CLEARANCE, ROW_GLYPH_SLOT } from './rows';
 import useExpandCollapse from './useExpandCollapse';
-import { ROW_GLYPH_SLOT } from './rows';
 import CopyButton from './CopyButton';
 import { classes } from './classes';
 
@@ -122,7 +121,7 @@ type ReasoningProps = {
  *
  * Used by:
  * - ContentParts.tsx → Part.tsx for structured messages
- * - Agent/Assistant responses (OpenAI Assistants, custom agents)
+ * - Agent responses
  * - O-series models (o1, o3) with reasoning capabilities
  * - Modern Claude responses with thinking blocks
  *
@@ -162,9 +161,7 @@ const Reasoning: NamedExoticComponent<ReasoningProps> = memo((props: ReasoningPr
   const { useShowThinking, useMessage, useSmoothStreaming } = useMessagePartsHost();
   const showThinking = useShowThinking();
   const smoothStreaming = useSmoothStreaming();
-  const [expansionOverride, setIsExpanded] = useAtom(useReasoningDisclosure(partKeyIndex));
-  const [defaultExpanded] = useState(showThinking);
-  const isExpanded = expansionOverride ?? defaultExpanded;
+  const [isExpanded, setIsExpanded] = useReasoningExpansion(partKeyIndex, showThinking);
   const [isBarVisible, setIsBarVisible] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const {
@@ -259,14 +256,11 @@ const Reasoning: NamedExoticComponent<ReasoningProps> = memo((props: ReasoningPr
           role="group"
           aria-label={label}
           aria-hidden={!isExpanded || undefined}
-          className="part-expand"
+          className={classes('part-expand', nextType !== ContentTypes.THINK && 'pb-4')}
           data-expanded={isExpanded ? 'true' : 'false'}
           onTransitionEnd={handleTransitionEnd}
         >
-          <div
-            className={classes('overflow-hidden', nextType !== ContentTypes.THINK && 'pb-4')}
-            ref={expandRef}
-          >
+          <div className="overflow-hidden" ref={expandRef}>
             {shouldRenderBody && (
               <div className="relative">
                 <ThinkingContent
@@ -324,9 +318,7 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
     const localize = useLocalize();
     const { useFontSize } = useMessagePartsHost();
     const fontSize = useFontSize();
-    const [expansionOverride, setIsExpanded] = useAtom(useReasoningDisclosure(partKeyIndex));
-    const [defaultExpanded] = useState(showThinking);
-    const isExpanded = expansionOverride ?? defaultExpanded;
+    const [isExpanded, setIsExpanded] = useReasoningExpansion(partKeyIndex, showThinking);
     const [isBarVisible, setIsBarVisible] = useState(false);
     const [isCopied, setIsCopied] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -392,7 +384,13 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
         onFocus={revealBar}
         onBlur={handleBlur}
       >
-        <div ref={headerRef} className="relative my-1.5 flex h-5 shrink-0 items-center gap-1.5">
+        <div
+          ref={headerRef}
+          className={classes(
+            'relative my-1.5 flex h-5 shrink-0 items-center gap-1.5',
+            NAV_CLEARANCE.pad,
+          )}
+        >
           <Button
             variant="disclosure"
             onClick={handleToggle}
@@ -424,6 +422,7 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
                *  lines up with every tool row's instead of moving left of it. */
               className={classes(
                 'absolute end-6 shrink-0 opacity-0 transition-opacity',
+                NAV_CLEARANCE.edge,
                 'group-focus-within/reasoning-compact:opacity-100 group-hover/reasoning-compact:opacity-100',
                 'focus-visible:opacity-100',
               )}

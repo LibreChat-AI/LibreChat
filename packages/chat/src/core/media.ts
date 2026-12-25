@@ -1,19 +1,26 @@
-import { imageExtRegex } from 'librechat-data-provider';
-import type { TAttachment } from 'librechat-data-provider';
+import { imageExtRegex, isAppPagePath } from 'librechat-data-provider';
+import type { TAttachment, TMessage, UIResource } from 'librechat-data-provider';
 import { attachmentIdentity, attachmentFileKey } from './attachments';
+import { addResources } from './apps';
 
 /** Sources the browser already resolves on its own. */
 const ABSOLUTE_SOURCE_PATTERN = /^(?:[a-z][a-z\d+\-.]*:|\/\/)/i;
 
-/**
- * Root-relative paths this app serves itself. One constant because two
- * questions depend on the same answer: which paths need the API base
- * (`toAbsoluteFilePath`), and which markdown sources are already an explicit
- * address rather than a name to look up (`mediaKeyFromSource`). Letting those
- * drift apart is how a source the author addressed exactly gets reduced to its
- * basename and resolved to a different attachment that shares the leaf.
- */
-const SERVED_PATH_PATTERN = /^\/(?:images|api)\//i;
+/** Other `/api/` paths can belong to a different app, but still name an explicit address. */
+const FILE_PATH_PATTERN = /^\/(?:images|api\/(?:files|share|skills|projects|artifacts))\//i;
+const ADDRESSED_PATH_PATTERN = /^\/(?:images|api)\//i;
+
+/** Only owner-scoped local image paths may carry host authentication headers. */
+export function isLocalImagePath(path: string): boolean {
+  const filename = /^\/images\/[a-f0-9]{24}\/([^/?#\\]+)(?:\?[^#]*)?$/i.exec(path)?.[1];
+  if (!filename || /[\r\n\t]/.test(path)) return false;
+  try {
+    const name = decodeURIComponent(filename);
+    return name !== '.' && name !== '..' && !name.includes('\0') && !/[/\\]/.test(name);
+  } catch {
+    return false;
+  }
+}
 
 /** Shared instance so the overwhelmingly common "no attachments" turn keeps a
  *  referentially stable map, and every consumer memoized on it stays put. */
@@ -89,10 +96,170 @@ export function attachmentRenderKey(attachment: TAttachment): string | undefined
 export function buildAttachmentsByName(
   attachments: ReadonlyArray<TAttachment> | undefined,
 ): ReadonlyMap<string, TAttachment> {
+  return indexByName(attachments, (attachment) => imageExtRegex.test(attachment.filename ?? ''));
+}
+
+/**
+ * Same index and ambiguity rule as `buildAttachmentsByName`, for every
+ * attachment with a fetchable path whatever its extension. A markdown link
+ * names a `.pptx` the way an image names a `.png`; the image map cannot hold
+ * it because `<img>` cannot display it.
+ *
+ * Unlike the image map, an ambiguous name stays here with an `undefined` value,
+ * so a caller can tell "this turn names the file ambiguously" from "this turn
+ * does not name it" and never lets a wider lookup answer the former.
+ */
+export function buildFilesByName(
+  attachments: ReadonlyArray<TAttachment> | undefined,
+): ReadonlyMap<string, TAttachment | undefined> {
+  return indexByName(attachments, () => true, true);
+}
+
+export type ConversationFilesIndex = {
+  /** Conversation-wide fallback map (newest message wins), used when no parent chain is present. */
+  byName: ReadonlyMap<string, TAttachment>;
+  /** Parent message id for each message carrying a parent link, for walking active ancestry. */
+  parentById: ReadonlyMap<string, string>;
+  /** Per-message file maps (only for messages carrying file attachments). */
+  filesByMessageId: ReadonlyMap<string, ReadonlyMap<string, TAttachment | undefined>>;
+};
+
+const EMPTY_CONVERSATION_FILES_INDEX: ConversationFilesIndex = {
+  byName: EMPTY_ATTACHMENTS_BY_NAME,
+  parentById: new Map<string, string>(),
+  filesByMessageId: new Map<string, ReadonlyMap<string, TAttachment | undefined>>(),
+};
+
+/**
+ * Conversation-wide counterpart of `buildFilesByName`, for a link that names a
+ * file an earlier turn produced. The newest message that attached a file under
+ * a basename decides it; within that message the per-turn rule holds: the same
+ * stored file seen again keeps the later record, two different stored files
+ * leave the name unresolved. An older message never fills in a name a newer
+ * one left ambiguous.
+ */
+export function buildConversationFilesByName(
+  messages: ReadonlyArray<TMessage> | null | undefined,
+): ReadonlyMap<string, TAttachment> {
   const byName = new Map<string, TAttachment>();
+  const decided = new Set<string>();
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const attachments = messages?.[i]?.attachments;
+    if (!attachments?.length) {
+      continue;
+    }
+    const own = buildFilesByName(attachments);
+    for (const [key, resolved] of own) {
+      if (decided.has(key)) {
+        continue;
+      }
+      decided.add(key);
+      if (resolved) {
+        byName.set(key, resolved);
+      }
+    }
+  }
+  return byName.size === 0 ? EMPTY_ATTACHMENTS_BY_NAME : byName;
+}
+
+/**
+ * Builds an ancestry-aware conversation file index from the messages cache.
+ * When a referencing message carries a `parentMessageId` chain, lookups walk
+ * only its ancestors (nearest first) so later messages and inactive sibling
+ * branches cannot replace its target. Falls back to `byName` when no parent
+ * chain is present.
+ *
+ * `resources` is filled with the UI resources of every message, by id, in the same pass: this runs
+ * over the whole conversation each time a reply grows. An id is derived from the resource, so two
+ * branches that share one share the resource, and ancestry does not matter.
+ */
+export function buildConversationFilesIndex(
+  messages: ReadonlyArray<TMessage> | null | undefined,
+  resources?: Map<string, UIResource>,
+): ConversationFilesIndex {
+  if (!messages?.length) {
+    return EMPTY_CONVERSATION_FILES_INDEX;
+  }
+  const byName = buildConversationFilesByName(messages);
+  const parentById = new Map<string, string>();
+  const filesByMessageId = new Map<string, ReadonlyMap<string, TAttachment | undefined>>();
+
+  for (const message of messages) {
+    if (!message?.messageId) {
+      continue;
+    }
+    if (typeof message.parentMessageId === 'string' && message.parentMessageId.length > 0) {
+      parentById.set(message.messageId, message.parentMessageId);
+    }
+    if (message.attachments?.length) {
+      const own = buildFilesByName(message.attachments);
+      if (own.size > 0) {
+        filesByMessageId.set(message.messageId, own);
+      }
+      if (resources) {
+        addResources(resources, message.attachments);
+      }
+    }
+  }
+
+  if (byName.size === 0 && parentById.size === 0 && filesByMessageId.size === 0) {
+    return EMPTY_CONVERSATION_FILES_INDEX;
+  }
+
+  return { byName, parentById, filesByMessageId };
+}
+
+function isConversationFilesIndex(
+  fallback: ConversationFilesIndex | ReadonlyMap<string, TAttachment>,
+): fallback is ConversationFilesIndex {
+  return 'byName' in fallback && 'parentById' in fallback && 'filesByMessageId' in fallback;
+}
+
+function resolveFromFallback(
+  fallback: ConversationFilesIndex | ReadonlyMap<string, TAttachment> | undefined,
+  key: string,
+  messageId?: string,
+): TAttachment | undefined {
+  if (!fallback || !key) {
+    return undefined;
+  }
+  if (!isConversationFilesIndex(fallback)) {
+    return fallback.get(key);
+  }
+  if (messageId && fallback.parentById.has(messageId)) {
+    let cursor: string | undefined = fallback.parentById.get(messageId);
+    const visited = new Set<string>([messageId]);
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const files = fallback.filesByMessageId.get(cursor);
+      if (files?.has(key)) {
+        return files.get(key);
+      }
+      cursor = fallback.parentById.get(cursor);
+    }
+    return undefined;
+  }
+  return fallback.byName.get(key);
+}
+
+function indexByName(
+  attachments: ReadonlyArray<TAttachment> | undefined,
+  include: (attachment: TAttachment) => boolean,
+): ReadonlyMap<string, TAttachment>;
+function indexByName(
+  attachments: ReadonlyArray<TAttachment> | undefined,
+  include: (attachment: TAttachment) => boolean,
+  keepAmbiguous: true,
+): ReadonlyMap<string, TAttachment | undefined>;
+function indexByName(
+  attachments: ReadonlyArray<TAttachment> | undefined,
+  include: (attachment: TAttachment) => boolean,
+  keepAmbiguous?: boolean,
+): ReadonlyMap<string, TAttachment | undefined> {
+  const byName = new Map<string, TAttachment | undefined>();
   const ambiguous = new Set<string>();
   for (const attachment of attachments ?? []) {
-    if (!attachment?.filepath || !imageExtRegex.test(attachment.filename ?? '')) {
+    if (!attachment?.filepath || !include(attachment)) {
       continue;
     }
     const key = mediaNameKey(attachment.filename ?? '');
@@ -102,7 +269,11 @@ export function buildAttachmentsByName(
     const claimed = byName.get(key);
     if (claimed != null && attachmentFileKey(claimed) !== attachmentFileKey(attachment)) {
       ambiguous.add(key);
-      byName.delete(key);
+      if (keepAmbiguous) {
+        byName.set(key, undefined);
+      } else {
+        byName.delete(key);
+      }
       continue;
     }
     /** New, or a fresher record of the SAME file — a tool rewriting one path
@@ -112,6 +283,31 @@ export function buildAttachmentsByName(
     byName.set(key, attachment);
   }
   return byName.size === 0 ? EMPTY_ATTACHMENTS_BY_NAME : byName;
+}
+
+function prefixMatchingPath(
+  path: string,
+  baseUrl: string,
+  matches: (candidate: string) => boolean,
+): string {
+  if (!baseUrl || !path.startsWith('/') || path.startsWith('//')) {
+    return path;
+  }
+  let prefix = baseUrl.replace(/\/+$/, '');
+  let origin = '';
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      const base = new URL(baseUrl);
+      prefix = base.pathname.replace(/\/+$/, '');
+      origin = base.origin;
+    } catch {
+      return path;
+    }
+  }
+  if (prefix && path.startsWith(prefix) && matches(path.slice(prefix.length))) {
+    return `${origin}${path}`;
+  }
+  return matches(path) ? `${origin}${prefix}${path}` : path;
 }
 
 /**
@@ -125,10 +321,20 @@ export function buildAttachmentsByName(
  * about which paths need the prefix.
  */
 export function toAbsoluteFilePath(path: string, baseUrl: string): string {
-  if (!path || path.startsWith('http') || path.startsWith('data:')) {
-    return path;
-  }
-  return SERVED_PATH_PATTERN.test(path) ? `${baseUrl}${path}` : path;
+  return prefixMatchingPath(path, baseUrl, (candidate) => FILE_PATH_PATTERN.test(candidate));
+}
+
+/**
+ * Absolute URL for a link destination: the file routes of `toAbsoluteFilePath` plus the pages
+ * the client router serves (`/c/new`, `/login`, ...). Other root paths may belong to another
+ * app on the same origin, so they are left alone.
+ */
+export function toAbsoluteLinkPath(path: string, baseUrl: string): string {
+  return prefixMatchingPath(
+    path,
+    baseUrl,
+    (candidate) => FILE_PATH_PATTERN.test(candidate) || isAppPagePath(candidate),
+  );
 }
 
 /**
@@ -136,17 +342,15 @@ export function toAbsoluteFilePath(path: string, baseUrl: string): string {
  * already an address rather than a name — anything carrying a scheme, or a
  * root-relative path this app serves.
  *
- * A scheme is never looked up, `sandbox:` included. react-markdown's default
- * `urlTransform` allows only http/https/irc/mailto/xmpp, so a `sandbox:`
- * source is blanked before the image component ever sees it; treating it as a
- * name here would claim a file the renderer cannot display. Supporting that
- * form needs a `urlTransform` on the markdown pipeline first. The last case matters: an author writing
+ * A scheme is never looked up. A `sandbox:/mnt/data/…` source never arrives
+ * with its scheme: `sandboxUrlTransform` reduces it to the bare path, which
+ * resolves by name like any other reference. The last case matters: an author writing
  * `/api/files/…/chart.png` addressed one specific file, and reducing that to
  * `chart.png` could resolve it to a different attachment sharing the leaf and
  * display the wrong image.
  */
 function mediaKeyFromSource(src: string): string {
-  if (ABSOLUTE_SOURCE_PATTERN.test(src) || SERVED_PATH_PATTERN.test(src)) {
+  if (ABSOLUTE_SOURCE_PATTERN.test(src) || ADDRESSED_PATH_PATTERN.test(src)) {
     return '';
   }
   let decoded = src;
@@ -172,4 +376,79 @@ export function resolveInlineMedia(
   }
   const key = mediaKeyFromSource(src);
   return key ? byName.get(key) : undefined;
+}
+
+/**
+ * Matches a markdown image source against a turn's attachments by exact resolved
+ * filepath when `resolveInlineMedia` intentionally skipped basename lookup (e.g.
+ * an explicit `/images/...` or `/api/files/...` address). Used only to recover
+ * stored dimensions without changing the URL the author addressed.
+ */
+export function findAttachmentByPath(
+  src: string | undefined,
+  byName: ReadonlyMap<string, TAttachment> | undefined,
+  baseUrl: string,
+): TAttachment | undefined {
+  if (!src || byName == null || byName.size === 0) {
+    return undefined;
+  }
+  const target = toAbsoluteFilePath(src, baseUrl);
+  for (const attachment of byName.values()) {
+    if (attachment.filepath && toAbsoluteFilePath(attachment.filepath, baseUrl) === target) {
+      return attachment;
+    }
+  }
+  return undefined;
+}
+
+const SANDBOX_PATH_PREFIX = '/mnt/data/';
+const SANDBOX_SCHEME_PATTERN = /^sandbox:(?:\/\/)?(?=\/mnt\/data\/)/i;
+
+/**
+ * Strips the `sandbox:` scheme (and optional empty `//` authority) when it
+ * wraps a `/mnt/data/...` path, returning the bare path, or `undefined` for
+ * any other URL. Kept pure here so the core entry stays free of `react-markdown`.
+ */
+export function stripSandboxScheme(url: string): string | undefined {
+  const trimmed = url.trim();
+  return SANDBOX_SCHEME_PATTERN.test(trimmed)
+    ? trimmed.replace(SANDBOX_SCHEME_PATTERN, '')
+    : undefined;
+}
+
+/**
+ * Classifies a markdown link destination against the code sandbox. A
+ * `/mnt/data/...` path is where the interpreter wrote the file, never an address
+ * the browser can load, so `isSandboxPath` tells the caller not to emit a raw
+ * anchor; `attachment` is the file it names, when there is one: the turn's own
+ * first, then the conversation's (`fallback`), which is not consulted when the
+ * turn names the file ambiguously. Other hrefs are not this function's business
+ * and report `isSandboxPath: false`.
+ */
+export function resolveSandboxLink(
+  href: string | undefined,
+  byName: ReadonlyMap<string, TAttachment | undefined> | undefined,
+  fallback?: ConversationFilesIndex | ReadonlyMap<string, TAttachment>,
+  messageId?: string,
+): { isSandboxPath: boolean; attachment?: TAttachment } {
+  const trimmed = href?.trim() ?? '';
+  const normalized = stripSandboxScheme(trimmed) ?? trimmed;
+  const pathOnly = normalized.split(/[?#]/, 1)[0];
+  let decoded = pathOnly;
+  try {
+    decoded = decodeURIComponent(pathOnly);
+  } catch {
+    /* Match the raw form, as `mediaKeyFromSource` does. */
+  }
+  if (!decoded.startsWith(SANDBOX_PATH_PREFIX)) {
+    return { isSandboxPath: false };
+  }
+  const key = mediaNameKey(decoded);
+  if (!key) {
+    return { isSandboxPath: true };
+  }
+  return {
+    isSandboxPath: true,
+    attachment: byName?.has(key) ? byName.get(key) : resolveFromFallback(fallback, key, messageId),
+  };
 }

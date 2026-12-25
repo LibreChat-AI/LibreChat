@@ -271,7 +271,7 @@ async function fixture(
     jobs: manager,
     projects: {
       getConvo: async () => null,
-      getChatProject: async () => null,
+      getChatProjectGrant: async () => null,
       getProjectFiles: async () => [],
     },
     content: {

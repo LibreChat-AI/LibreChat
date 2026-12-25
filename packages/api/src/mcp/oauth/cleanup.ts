@@ -3,11 +3,14 @@ import { Constants, PrincipalType, type MCPOptions } from 'librechat-data-provid
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { FlowStateManager } from '~/flow/manager';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { MCPServerProxy } from '~/mcp/proxy';
 import type { MCPOAuthTokens } from './types';
 import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
-import { MCPOAuthHandler } from './handler';
+import { assertCredentialHosts } from '~/mcp/hosts';
+import { resolveServerProxy } from '~/mcp/proxy';
 import { isOAuthServer } from '~/mcp/utils';
+import { MCPOAuthHandler } from './handler';
 
 export function getMCPServerGeneration(config: ParsedServerConfig): string {
   const definitionGeneration = getMCPAppToolsPublicationGeneration(config);
@@ -23,6 +26,8 @@ interface CleanupConfig {
     allowedAddresses?: string[] | null;
   };
   mcpServers?: Record<string, MCPOptions>;
+  /** The caller's merged servers, where an admin override of a librechat.yaml server shows. */
+  mcpConfig?: Record<string, MCPOptions> | null;
 }
 
 export interface OAuthAclSubject {
@@ -111,11 +116,13 @@ export interface MCPOAuthRetainedFence {
 }
 
 interface CleanupDeletedUsersParams {
-  ownerUserId: string;
+  /** Omitted when the caller cleans one page of a larger audience and the owner separately. */
+  ownerUserId?: string;
   serverName: string;
   serverConfig?: MCPOptions;
   snapshot: MCPServerOAuthDeletionSnapshot;
-  getTokenUserIds: () => Promise<Array<{ toString(): string } | string>>;
+  /** Omitted when the caller pages the remaining token holders itself. */
+  getTokenUserIds?: () => Promise<Array<{ toString(): string } | string>>;
   getUserPrincipals: (userId: string) => Promise<OAuthAclSubject[]>;
   resolveAllowlists: (
     userId: string,
@@ -152,15 +159,16 @@ export async function cleanupDeletedMCPServerOAuthUsers({
   strictRevocation,
   retainFence,
 }: CleanupDeletedUsersParams): Promise<MCPOAuthRevocationFailure[]> {
-  const tokenUserIdsAfterDelete = (await getTokenUserIds()).map(String);
+  const tokenUserIdsAfterDelete = ((await getTokenUserIds?.()) ?? []).map(String);
+  const owners = ownerUserId ? [ownerUserId] : [];
   const candidateUserIds = [
-    ...new Set([ownerUserId, ...snapshot.tokenUserIds, ...tokenUserIdsAfterDelete]),
+    ...new Set([...owners, ...snapshot.tokenUserIds, ...tokenUserIdsAfterDelete]),
   ];
   /** Named by the view ACL itself, so they had access without a principal lookup. */
   const viewerUserIds = new Set(
     (snapshot.viewerUserIds ?? []).filter((userId) => userId !== ownerUserId),
   );
-  const affectedUserIds = [ownerUserId, ...viewerUserIds];
+  const affectedUserIds = [...owners, ...viewerUserIds];
   const sharedCandidates = candidateUserIds.filter(
     (userId) => userId !== ownerUserId && !viewerUserIds.has(userId),
   );
@@ -254,7 +262,14 @@ export interface MCPOAuthCleanupDependencies {
     Partial<Pick<typeof MCPTokenStorage, 'beginRefreshTeardown'>>;
   findToken: TokenMethods['findToken'];
   deleteTokens: TokenMethods['deleteTokens'];
-  getServerConfig: (serverName: string, userId: string) => Promise<MCPOptions | undefined>;
+  getServerConfig: (
+    serverName: string,
+    userId: string,
+    configServers?: Record<string, ParsedServerConfig>,
+  ) => Promise<ParsedServerConfig | undefined>;
+  ensureConfigServers: (
+    mcpConfig: Record<string, MCPOptions>,
+  ) => Promise<Record<string, ParsedServerConfig>>;
   isRegisteredOAuthServer: (serverName: string, userId: string) => Promise<boolean>;
 }
 
@@ -426,6 +441,30 @@ export async function cleanupMCPServerOAuth(params: UninstallParams): Promise<vo
   }
 }
 
+/**
+ * The proxy sign-in uses. Where an admin override changes it, the registry decides which applies:
+ * an override that failed inspection leaves the working librechat.yaml server in place.
+ */
+async function resolveRegisteredProxy({
+  serverName,
+  userId,
+  registered,
+  appConfig,
+  dependencies,
+}: Pick<UninstallParams, 'userId' | 'appConfig' | 'dependencies'> & {
+  serverName: string;
+  registered: ParsedServerConfig;
+}): Promise<MCPServerProxy | undefined> {
+  const proxy = resolveServerProxy(registered);
+  const merged = appConfig?.mcpConfig?.[serverName];
+  if (!merged || resolveServerProxy(merged)?.proxyUrl === proxy?.proxyUrl) {
+    return proxy;
+  }
+  const configServers = await dependencies.ensureConfigServers({ [serverName]: merged });
+  const effective = await dependencies.getServerConfig(serverName, userId, configServers);
+  return effective ? resolveServerProxy(effective) : proxy;
+}
+
 async function cleanupMCPServerOAuthWithFenceHeld({
   userId,
   pluginKey,
@@ -510,10 +549,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     }
     return tokenRecords.get(`${query.type}:${query.identifier}`) ?? null;
   };
-  const serverConfig =
-    serverConfigOverride ??
-    (await dependencies.getServerConfig(serverName, userId)) ??
-    appConfig?.mcpServers?.[serverName];
+  const registered = serverConfigOverride
+    ? undefined
+    : await dependencies.getServerConfig(serverName, userId);
+  const serverConfig = serverConfigOverride ?? registered ?? appConfig?.mcpServers?.[serverName];
   const oauthServer = serverConfigOverride
     ? isOAuthServer(serverConfigOverride)
     : await dependencies.isRegisteredOAuthServer(serverName, userId);
@@ -630,10 +669,14 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     return;
   }
 
-  const revocationMetadata = {
+  const revocationMetadata: Parameters<typeof MCPOAuthHandler.revokeOAuthToken>[3] = {
     serverUrl: storedServerUrl,
     clientId: clientInfo.client_id,
     clientSecret: clientInfo.client_secret ?? '',
+    clientSource: storedClientSource,
+    tokenEndpoint: clientMetadata.token_endpoint,
+    configuredTokenEndpoint: serverConfig.oauth?.token_url,
+    configuredRevocationEndpoint: serverConfig.oauth?.revocation_endpoint,
     revocationEndpoint: clientMetadata.revocation_endpoint,
     revocationEndpointAuthMethodsSupported: Array.isArray(
       clientMetadata.revocation_endpoint_auth_methods_supported,
@@ -644,6 +687,10 @@ async function cleanupMCPServerOAuthWithFenceHeld({
       : undefined,
   };
   const oauthHeaders = serverConfig.oauth_headers ?? {};
+  /** A configured client pins its endpoints; a dynamic one found them through the server's URL. */
+  const oauth = storedClientSource === 'configured' ? serverConfig.oauth : undefined;
+  const serverUrl = 'url' in serverConfig ? serverConfig.url : undefined;
+  const revocationTemplate = oauth?.revocation_endpoint ?? oauth?.token_url ?? serverUrl;
   const allowedDomains = appConfig?.mcpSettings?.allowedDomains;
   const allowedAddresses = appConfig?.mcpSettings?.allowedAddresses;
   const revocationFailures: string[] = [];
@@ -655,6 +702,19 @@ async function cleanupMCPServerOAuthWithFenceHeld({
       continue;
     }
     try {
+      assertCredentialHosts({
+        serverName,
+        allowedDomains,
+        definition: {
+          oauth_headers: oauthHeaders,
+          oauth: { client_secret: oauth?.client_secret, revocation_endpoint: revocationTemplate },
+        },
+        destinations: { oauth: { revocation_endpoint: clientMetadata.revocation_endpoint } },
+      });
+      /** A removed server's config is a stored one, and can come as a raw row without its tags. */
+      const proxy = registered
+        ? await resolveRegisteredProxy({ serverName, userId, registered, appConfig, dependencies })
+        : resolveServerProxy({ ...serverConfig, storedProxy: true });
       await dependencies.oauthHandler.revokeOAuthToken(
         serverName,
         token,
@@ -663,6 +723,7 @@ async function cleanupMCPServerOAuthWithFenceHeld({
         oauthHeaders,
         allowedDomains,
         allowedAddresses,
+        proxy,
       );
     } catch (error) {
       revocationFailures.push(tokenType);

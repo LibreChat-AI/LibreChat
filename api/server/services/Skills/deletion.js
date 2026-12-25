@@ -3,7 +3,7 @@ const {
   runAsSystem,
   createSkillDeletionPersistenceAdapter,
 } = require('@librechat/data-schemas');
-const { createSkillDeletionService } = require('@librechat/api');
+const { createSkillDeletionService, isShutdownInProgress } = require('@librechat/api');
 const db = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -14,6 +14,7 @@ const service = createSkillDeletionService({
   getStrategyFunctions,
   runAsSystem,
   logger,
+  isShuttingDown: isShutdownInProgress,
 });
 
 module.exports = service;

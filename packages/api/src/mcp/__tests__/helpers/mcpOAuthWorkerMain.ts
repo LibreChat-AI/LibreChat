@@ -13,15 +13,18 @@
 import mongoose from 'mongoose';
 import { createHash } from 'crypto';
 import { createMethods, createModels, decryptV2 } from '@librechat/data-schemas';
-import type { TokenMethods } from '@librechat/data-schemas';
+import type { IUser, TokenMethods } from '@librechat/data-schemas';
 import type {
   MCPOAuthTokens,
+  MCPOAuthFlowMetadata,
   OAuthClientInformation,
   OAuthStoredClientMetadata,
 } from '~/mcp/oauth';
+import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPOAuthHandler, MCPTokenStorage } from '~/mcp/oauth';
 import { standardCache } from '~/cache/cacheFactory';
 import { FlowStateManager } from '~/flow/manager';
+import { createMCPSignIns } from '~/mcp/signin';
 
 interface WorkerRequest {
   id: number;
@@ -48,7 +51,7 @@ const allowedAddresses = [new URL(providerUrl).host];
 const identifier = `mcp:${serverName}`;
 
 let tokenMethods: TokenMethods;
-let flowManager: FlowStateManager<MCPOAuthTokens | null>;
+let flowManager: FlowStateManager<MCPOAuthTokens>;
 
 /** Digest so the parent can compare rotation without a credential crossing the IPC channel. */
 const digest = (value: string): string =>
@@ -78,8 +81,10 @@ async function init(): Promise<void> {
   createModels(mongoose);
   tokenMethods = createMethods(mongoose) as unknown as TokenMethods;
   await mongoose.connect(env('MCP_TEST_MONGO_URI'), { autoIndex: false });
-  flowManager = new FlowStateManager<MCPOAuthTokens | null>(standardCache(flowNamespace, 60_000), {
+  flowManager = new FlowStateManager<MCPOAuthTokens>(standardCache(flowNamespace, 60_000), {
     ttl: 60_000,
+    /** As the app's own manager: a refusal stays readable for the replica that waits. */
+    retainedFailureTypes: ['mcp_oauth'],
   });
 }
 
@@ -271,6 +276,92 @@ const commands: Record<string, (payload: Record<string, unknown>) => Promise<unk
       resourceStatus: await probeResource(tokens.access_token),
       refreshDigest: await storedRefreshDigest(),
     };
+  },
+
+  /** A model's call to the sign-in tool, which waits here for whoever answers the prompt. */
+  async signIn() {
+    const [signIn] = createMCPSignIns({
+      servers: [serverName],
+      attended: true,
+      oauthServers: new Set([serverName]),
+      prompted: new Set(),
+      context: {},
+      userId,
+      flowManager,
+      transport: {
+        res: { writableEnded: false } as never,
+        sendEvent: () => undefined,
+        jobs: {
+          emitChunk: async (_streamId, event) => {
+            if (JSON.stringify(event).includes('"auth"')) {
+              process.send?.({ progress: 'asked-the-user' });
+            }
+          },
+        },
+        streamId: 'signin-stream',
+        jobCreatedAt: 1,
+      },
+      findPending: async () => undefined,
+      connect: async (_server, { signal, oauthStart, oauthEnd }) => {
+        const connection = await MCPConnectionFactory.create(
+          {
+            serverName,
+            serverConfig: { type: 'streamable-http', url: providerUrl, requiresOAuth: true },
+            allowedAddresses,
+          },
+          {
+            useOAuth: true,
+            user: { id: userId } as IUser,
+            flowManager,
+            tokenMethods,
+            signal,
+            oauthStart,
+            oauthEnd,
+            returnOnOAuth: false,
+          },
+        );
+        const tools = await connection.fetchTools();
+        await connection.disconnect();
+        return { success: tools.length > 0 };
+      },
+      reload: async () => ({ toolDefinitions: [], toolRegistry: new Map() }),
+    });
+    return { outcome: await signIn.attended?.signIn({ toolCallId: 'call-1' }) };
+  },
+
+  /** The OAuth callback, landing on a replica that knows nothing of the run that asked. */
+  async answerSignIn({ accept }) {
+    const flowId = MCPOAuthHandler.generateFlowId(userId, serverName);
+    const flow = await flowManager.getFlowState(flowId, 'mcp_oauth');
+    if (!flow) throw new Error('No sign-in is waiting');
+    if (accept !== true) {
+      await MCPOAuthHandler.failFlowAndDeleteStateMapping(
+        flowId,
+        flow,
+        flowManager,
+        'access_denied',
+      );
+      return {};
+    }
+    const metadata = flow.metadata as MCPOAuthFlowMetadata;
+    const page = await fetch(metadata.authorizationUrl ?? '', { redirect: 'manual' });
+    const code = new URL(page.headers.get('location') ?? '').searchParams.get('code') ?? '';
+    await MCPOAuthHandler.completeOAuthFlow(flowId, code, flowManager, {}, (tokens) =>
+      MCPTokenStorage.storeTokens({
+        ...tokenMethods,
+        userId,
+        serverName,
+        tokens,
+        clientInfo: metadata.clientInfo,
+        metadata: MCPOAuthHandler.buildStoredClientMetadata(
+          metadata.metadata,
+          metadata.resourceMetadata,
+          metadata.serverUrl,
+          metadata.clientSource,
+        ),
+      }),
+    );
+    return {};
   },
 
   /** Persisted-state digests, so the parent can assert rotation and survival. */

@@ -4,7 +4,7 @@ import type { RunGrant, SubscriptionIdentity, Subscription } from 'librechat-dat
 import type { Model } from 'mongoose';
 import type { SubscriptionDraft, Subscriptions } from './subscription';
 import type { SubscriptionRecord } from '~/models/subscription';
-import type { RunGrantStorage } from './runGrant';
+import type { SubscriptionGrantStorage } from './runGrant';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSubscriptionGrantStorage } from './runGrant';
 import { createSubscriptions } from './subscription';
@@ -26,7 +26,7 @@ const other = new mongoose.Types.ObjectId().toString();
 let server: MongoMemoryServer;
 let Rows: Model<SubscriptionRecord>;
 let subscriptions: Subscriptions;
-let grants: RunGrantStorage<SubscriptionIdentity>;
+let grants: SubscriptionGrantStorage;
 
 const as = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
   tenantStorage.run({ tenantId }, fn);
@@ -61,7 +61,7 @@ const identityOf = (
 /** A grant of the whole agent, made for one revision of the subscription. */
 const whole = (
   revision: number,
-  overrides: Partial<RunGrant<SubscriptionIdentity>> = {},
+  overrides: Partial<Extract<RunGrant<SubscriptionIdentity>, { version: 1 }>> = {},
 ): RunGrant<SubscriptionIdentity> => ({
   version: 1,
   scheduleRevision: revision,
@@ -108,6 +108,10 @@ beforeEach(async () => {
   subscriptions = createSubscriptions(mongoose);
   grants = createSubscriptionGrantStorage(mongoose, { now: () => NOW });
   Rows = mongoose.models.AgentEventSubscription as Model<SubscriptionRecord>;
+  /** Every registered model builds its indexes in the background, the watch model that
+   * `createSubscriptions` registers included; finish them all before any test records the
+   * exact commands it sends. */
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   await runAsSystem(async () => Rows.deleteMany({}));
 });
 
@@ -147,6 +151,50 @@ describe('reading a subscription for its grant', () => {
       enrollment: null,
       compatible: false,
     });
+  });
+});
+
+describe("reading every grant of an owner's subscriptions", () => {
+  const owned = (ownerId = owner, tenantId: string | null = TENANT_A, scope = TENANT_A) =>
+    as(scope, async () => grants.readOwnedRunGrants({ ownerId, tenantId }));
+
+  it('reads each as `readRunGrant` reads it alone, in one query', async () => {
+    const bare = await made();
+    const granted = await made(owner, { agentId: 'agent_2' });
+    await confirm(identityOf(granted), whole(0));
+    const broken = await made();
+    await runAsSystem(async () =>
+      Rows.collection.updateOne({ id: broken.id }, { $set: { grant: { version: 2 } } }),
+    );
+    const queries: string[] = [];
+    mongoose.set('debug', (collection: string, method: string) => {
+      queries.push(`${collection}.${method}`);
+    });
+    let read: Awaited<ReturnType<SubscriptionGrantStorage['readOwnedRunGrants']>>;
+    try {
+      read = await owned();
+    } finally {
+      mongoose.set('debug', false);
+    }
+    expect(queries).toEqual(['agenteventsubscriptions.find']);
+    const byId = new Map(read.map((entry) => [entry.identity.subscriptionId, entry]));
+    expect([...byId.keys()].sort()).toEqual([bare.id, granted.id, broken.id].sort());
+    for (const subscription of [bare, granted, broken]) {
+      const identity = identityOf(subscription);
+      expect(byId.get(subscription.id)).toEqual({
+        identity,
+        snapshot: await snapshot(identity),
+      });
+    }
+  });
+
+  it("never reads another owner's or another tenant's", async () => {
+    await made(other);
+    await made(owner, {}, TENANT_B);
+    expect(await owned()).toEqual([]);
+    // Nor where no tenant is in scope to narrow the read: the owner names their own.
+    expect(await grants.readOwnedRunGrants({ ownerId: owner, tenantId: TENANT_A })).toEqual([]);
+    expect(await owned(owner, TENANT_B, TENANT_B)).toHaveLength(1);
   });
 });
 
@@ -354,6 +402,28 @@ describe('an edit and the grant', () => {
     });
   });
 
+  it.each([
+    ['sets', undefined, { ms: 30_000 }],
+    ['changes', { ms: 30_000 }, { ms: 1500 }],
+    ['clears', { ms: 30_000 }, null],
+  ] as const)(
+    'leaves it behind when the edit %s the window events are gathered for',
+    async (_what, stored, window) => {
+      // How many events one run is given is part of what the owner allowed tools against.
+      const subscription = await made(owner, { ...(stored && { window: stored }) });
+      const identity = identityOf(subscription);
+      await confirm(identity, whole(0));
+      expect(await edit(subscription.id, { window })).toMatchObject({
+        ok: true,
+        value: { revision: 1 },
+      });
+      expect(await snapshot(identity)).toMatchObject({
+        configRevision: 1,
+        enrollment: { scheduleRevision: 0 },
+      });
+    },
+  );
+
   it('keeps a grant already left behind as far behind when turned off and on', async () => {
     const subscription = await made();
     const identity = identityOf(subscription);
@@ -394,5 +464,44 @@ describe('an edit and the grant', () => {
       configRevision: 1,
       enrollment: { scheduleRevision: 1 },
     });
+  });
+});
+
+describe('an edit that carries a renewed grant', () => {
+  const renewed = (revision: number) => whole(revision, { revision: 'grant-2' });
+
+  it('stores both in one write, and only over the grant the renewal was decided against', async () => {
+    const subscription = await made();
+    const basis = whole(0);
+    await confirm(identityOf(subscription), basis);
+    const edit = (renewal: { enrollment: typeof basis; basis: typeof basis }, expected: number) =>
+      as(TENANT_A, async () =>
+        subscriptions.update(subscription.id, owner, { enabled: true }, expected, renewal),
+      );
+    await expect(
+      edit({ enrollment: renewed(1), basis: whole(0, { revision: 'another' }) }, 0),
+    ).resolves.toEqual({ ok: false, error: { code: 'conflict' } });
+    await expect(edit({ enrollment: renewed(1), basis }, 0)).resolves.toMatchObject({
+      ok: true,
+      value: { revision: 1 },
+    });
+    const row = await runAsSystem(async () => Rows.findOne({ id: subscription.id }).lean());
+    expect(row?.grant).toMatchObject({ revision: 'grant-2', scheduleRevision: 1 });
+    // A grant for another revision than the edit makes would be stored already stale, or early.
+    await expect(edit({ enrollment: renewed(5), basis: renewed(1) }, 1)).rejects.toThrow(
+      'revision its edit makes',
+    );
+  });
+
+  it('is never taken from the edit itself', async () => {
+    const subscription = await made();
+    await as(TENANT_A, async () =>
+      subscriptions.update(subscription.id, owner, {
+        prompt: 'Read it again.',
+        ...({ grant: whole(1), authorization: whole(1) } as object),
+      }),
+    );
+    const row = await runAsSystem(async () => Rows.findOne({ id: subscription.id }).lean());
+    expect(row).not.toHaveProperty('grant');
   });
 });

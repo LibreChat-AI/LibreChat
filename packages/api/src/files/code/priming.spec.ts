@@ -575,6 +575,20 @@ describe('openCodeFileSource', () => {
     expect(stream.destroyed).toBe(true);
   });
 
+  it('keeps the cancellation when the file is gone and still opening', async () => {
+    const controller = new AbortController();
+    let closed: Promise<unknown> | undefined;
+    const opened = openCodeFileSource(async () => {
+      const stream = createReadStream('/nonexistent/librechat-missing.csv');
+      closed = new Promise((resolve) => stream.once('close', () => resolve(undefined)));
+      controller.abort();
+      return stream;
+    }, controller.signal);
+
+    await expect(opened).rejects.toMatchObject({ name: 'AbortError' });
+    await closed;
+  });
+
   it('passes other storage failures through unchanged', async () => {
     const denied = { code: 'AccessDenied', status: 403 };
     await expect(openCodeFileSource(() => Promise.reject(denied))).rejects.toBe(denied);
@@ -614,6 +628,21 @@ describe('createCodeReuploadFailures', () => {
     expect(failures.requiresRecovery(2, 0)).toBe(true);
     expect(failures.recoveryCategory()).toBe('resource_access_denied');
     expect(failures.requiresRecovery(3, 1)).toBe(false);
+  });
+
+  it('names files rejected with HTTP 413 without requiring recovery', () => {
+    const failures = createCodeReuploadFailures();
+    failures.add({ response: { status: 413 } }, 'reupload_failed', {
+      file_id: 'big',
+      filename: 'scan.pdf',
+      bytes: 60 * 1024 * 1024,
+    });
+
+    expect(failures.count).toBe(1);
+    expect(failures.oversizedCount).toBe(1);
+    expect(failures.requiresRecovery(1, 0)).toBe(false);
+    expect(failures.missingFilesContext()).toContain('"scan.pdf" (60 MB)');
+    expect(failures.missingFilesContext()).toContain('upload size limit');
   });
 
   it('reports mixed categories and stays quiet with no failures', () => {

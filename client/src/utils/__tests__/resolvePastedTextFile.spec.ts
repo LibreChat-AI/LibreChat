@@ -40,7 +40,6 @@ const realOptions =
 const baseCtx = (over: Partial<PasteAsFileContext> = {}): PasteAsFileContext => ({
   enabled: true,
   uploadsDisabled: false,
-  isAssistants: false,
   attachedFilenames: new Set<string>(),
   configPending: false,
   getOptions: realOptions(),
@@ -145,15 +144,6 @@ describe('resolvePastedTextFile', () => {
     expect(
       resolvePastedTextFile(longText, baseCtx({ configPending: false, getOptions })),
     ).toBeNull();
-  });
-
-  it('skips option resolution for assistants, which route their own uploads', () => {
-    const getOptions = jest.fn(() => []);
-    const attachment = resolvePastedTextFile(longText, baseCtx({ isAssistants: true, getOptions }));
-
-    expect(attachment?.file).toBeInstanceOf(File);
-    expect(attachment?.toolResource).toBeUndefined();
-    expect(getOptions).not.toHaveBeenCalled();
   });
 
   describe('naming successive pastes', () => {

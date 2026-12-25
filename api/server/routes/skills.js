@@ -1,8 +1,10 @@
 const path = require('path');
+const axios = require('axios');
 const multer = require('multer');
 const express = require('express');
 const {
   createImportHandler,
+  createSkillRepoDownload,
   createSkillUploadHandler,
   createSkillBlobReserver,
   createSkillBufferWriter,
@@ -125,7 +127,7 @@ const resolveSkillStorage = (req, options) => resolveSkillStorageForConfig(req.c
 // ---------------------------------------------------------------------------
 // Import handler (zip/md/skill → create skill + files)
 // ---------------------------------------------------------------------------
-const importHandler = createImportHandler({
+const importDeps = {
   limits: (req) => ({
     maxZipBytes: getSkillImportSizeLimit(req),
   }),
@@ -144,7 +146,7 @@ const importHandler = createImportHandler({
     return deleteFile(req, file);
   },
   grantPermission,
-});
+};
 
 // ---------------------------------------------------------------------------
 // Per-file upload handler (add a single file to an existing skill)
@@ -179,7 +181,15 @@ router.post(
   fileUploadUserLimiter,
   skillUpload,
   restoreTenantContextFromReq,
-  importHandler,
+  createImportHandler(importDeps),
+);
+
+router.post(
+  '/import/github',
+  checkSkillCreate,
+  fileUploadIpLimiter,
+  fileUploadUserLimiter,
+  createImportHandler({ ...importDeps, download: createSkillRepoDownload(axios) }),
 );
 
 router.get('/', maybeStartRequestSkillSync, handlers.list);
@@ -211,9 +221,46 @@ router.get(
   handlers.listFiles,
 );
 
+// Revisions belong to the skill's author: the handlers answer anyone else as for a missing skill
+// (`canManageSkills` must not grant them). The author still needs live access, so an author whose
+// grant was removed loses them like the skill itself.
+const canViewSkill = canAccessSkillResource({ requiredPermission: PermissionBits.VIEW });
+const canEditSkill = canAccessSkillResource({ requiredPermission: PermissionBits.EDIT });
+router.get('/:id/revisions', canViewSkill, handlers.listRevisions);
+router.get('/:id/revisions/:revisionId', canViewSkill, handlers.getRevision);
+router.post(
+  '/:id/revisions/:revisionId/restore',
+  checkSkillCreate,
+  canEditSkill,
+  handlers.restoreRevision,
+);
+router.delete(
+  '/:id/revisions/:revisionId',
+  checkSkillCreate,
+  canEditSkill,
+  handlers.deleteRevision,
+);
+
+// Suggestions are edits an agent queued in automatic mode; they are the author's like revisions.
+router.get('/:id/suggestions', canViewSkill, handlers.listSuggestions);
+router.get('/:id/suggestions/:suggestionId', canViewSkill, handlers.getSuggestion);
+router.post(
+  '/:id/suggestions/:suggestionId/approve',
+  checkSkillCreate,
+  canEditSkill,
+  handlers.approveSuggestion,
+);
+router.delete(
+  '/:id/suggestions/:suggestionId',
+  checkSkillCreate,
+  canEditSkill,
+  handlers.dismissSuggestion,
+);
+
 // Legacy upload and revision-checked editing. Older servers have no POST wildcard route.
 router.post(
   ['/:id/files', '/:id/files/*relativePath'],
+  checkSkillCreate,
   canAccessSkillResource({ requiredPermission: PermissionBits.EDIT }),
   fileUploadIpLimiter,
   fileUploadUserLimiter,
@@ -234,6 +281,7 @@ router.get(
 
 router.delete(
   '/:id/files/*relativePath',
+  checkSkillCreate,
   canAccessSkillResource({ requiredPermission: PermissionBits.EDIT }),
   handlers.deleteFile,
 );

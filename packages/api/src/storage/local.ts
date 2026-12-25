@@ -23,6 +23,7 @@ interface LocalDeleteRequest {
 }
 
 interface LocalFileDeleteDependencies {
+  hasOtherImageReference?: (userId: string, path: string, fileId: string) => Promise<boolean>;
   deleteRagFile: (args: {
     userId: string;
     file: LocalFile;
@@ -33,7 +34,11 @@ interface LocalFileDeleteDependencies {
 }
 
 /** Deletes only within the request owner's namespace, and reports storage failures to callers. */
-export function createLocalFileDeleter({ deleteRagFile, logger }: LocalFileDeleteDependencies) {
+export function createLocalFileDeleter({
+  deleteRagFile,
+  hasOtherImageReference,
+  logger,
+}: LocalFileDeleteDependencies) {
   const unlinkStoredFile = async (filepath: string) => {
     try {
       await unlink(filepath);
@@ -93,6 +98,12 @@ export function createLocalFileDeleter({ deleteRagFile, logger }: LocalFileDelet
     }
     if ((await deleteRagFile(ragParams)) === false) {
       throw new Error('Vector deletion was not confirmed');
+    }
+    if (
+      cleanFilepath.startsWith(`/images/${ownerId}/`) &&
+      (await hasOtherImageReference?.(ownerId, cleanFilepath, file.file_id))
+    ) {
+      return;
     }
     await unlinkStoredFile(filePath);
   };

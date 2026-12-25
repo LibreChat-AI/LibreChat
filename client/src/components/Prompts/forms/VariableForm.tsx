@@ -1,8 +1,6 @@
 import { useMemo } from 'react';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import supersub from 'remark-supersub';
 import ReactMarkdown from 'react-markdown';
+import { MATH_REMARK } from '@librechat/chat/components';
 import { replaceSpecialVars } from 'librechat-data-provider';
 import { TextareaAutosize, InputCombobox, Button } from '@librechat/client';
 import { useForm, useFieldArray, Controller, useWatch } from 'react-hook-form';
@@ -15,6 +13,7 @@ import {
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
 import { cn, wrapVariable, defaultTextProps, extractVariableInfo } from '~/utils';
 import { useAuthContext, useLocalize, useSubmitMessage } from '~/hooks';
+import useEnterSubmit from '~/hooks/Input/useEnterSubmit';
 import { useRecordPromptUsage } from '~/data-provider';
 import { PromptVariableGfm } from '../editor/Markdown';
 
@@ -69,11 +68,13 @@ export default function VariableForm({
   group,
   onClose,
   promptText,
+  enterToSend,
 }: {
   group: TPromptGroup;
   onClose: () => void;
   /** Resolved prompt text; falls back to the production prompt when absent. */
   promptText?: string;
+  enterToSend: boolean;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -90,6 +91,7 @@ export default function VariableForm({
 
   const { submitPrompt } = useSubmitMessage();
   const recordUsage = useRecordPromptUsage();
+  const handleKeyDown = useEnterSubmit(enterToSend);
   const { control, handleSubmit } = useForm<FormValues>({
     defaultValues: {
       fields: uniqueVariables.map((variable) => ({
@@ -154,7 +156,7 @@ export default function VariableForm({
         <div className="bg-surface-tertiary text-text-secondary mb-6 max-h-screen max-w-[80vw] overflow-auto rounded-md p-4 sm:max-w-full md:max-h-96">
           <ReactMarkdown
             /** @ts-ignore */
-            remarkPlugins={[supersub, remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+            remarkPlugins={MATH_REMARK}
             /** @ts-ignore */
             rehypePlugins={toRehypePlugins(rehypeModules, PROMPT_HIGHLIGHT)}
             /** @ts-ignore */
@@ -195,6 +197,7 @@ export default function VariableForm({
                         value={value}
                         onChange={onChange}
                         onBlur={onBlur}
+                        onKeyDown={handleKeyDown}
                         id={`fields.${index}.value`}
                         className={cn(
                           defaultTextProps,
@@ -206,7 +209,7 @@ export default function VariableForm({
                       />
                       <label
                         htmlFor={`fields.${index}.value`}
-                        className="text-text-secondary peer-focus:text-text-primary absolute inset-s-3 top-0 text-sm transition-all duration-200 peer-focus:inset-s-1 peer-focus:-top-6 peer-focus:text-xs peer-[:not(:placeholder-shown)]:inset-s-1 peer-[:not(:placeholder-shown)]:-top-6 peer-[:not(:placeholder-shown)]:text-xs"
+                        className="text-text-secondary peer-focus:text-text-primary dir-rtl:origin-top-right dir-rtl:peer-focus:translate-x-2 dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-2 duration-theme-normal transition-float-label absolute inset-s-3 top-0 origin-top-left text-sm ease-out peer-focus:-translate-x-2 peer-focus:-translate-y-6 peer-focus:scale-85 peer-[:not(:placeholder-shown)]:-translate-x-2 peer-[:not(:placeholder-shown)]:-translate-y-6 peer-[:not(:placeholder-shown)]:scale-85 motion-reduce:transition-none"
                       >
                         {field.config.variable}
                       </label>

@@ -8,10 +8,141 @@ import {
   selectResponseHistory,
   buildResponseInputChain,
   projectResponseMessage,
+  projectResponseInputContent,
   resolveResponseContinuation,
 } from './persistence';
+import { buildRunToolSet } from '../tools';
 
 describe('Responses assistant history projection', () => {
+  it('distinguishes a completed client handoff from completed, failed and cancelled execution', () => {
+    const call = {
+      type: 'function_call' as const,
+      id: 'fc_client',
+      call_id: 'call_client',
+      name: 'lookup',
+      arguments: '{}',
+      status: 'completed' as const,
+    };
+    const tools = [{ type: 'function' as const, name: 'lookup' }];
+    const pending = projectResponseMessage({ status: 'completed', tools, output: [call] });
+    expect(pending.content).toEqual([
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id: call.call_id, name: call.name, args: '{}', clientToolCall: true },
+      },
+    ]);
+    for (const status of ['failed', 'cancelled'] as const) {
+      const terminal = projectResponseMessage({ status, tools, output: [call] });
+      expect(terminal.content[0]).toMatchObject({ tool_call: { runStepStatus: status } });
+      expect(terminal.content[0]).not.toHaveProperty('tool_call.clientToolCall');
+    }
+    const completed = projectResponseMessage({
+      status: 'completed',
+      tools,
+      output: [
+        call,
+        {
+          type: 'function_call_output',
+          call_id: call.call_id,
+          id: 'fco',
+          output: '',
+          status: 'completed',
+        },
+      ],
+    });
+    expect(completed.content[0]).toMatchObject({
+      tool_call: { output: '', runStepStatus: 'completed', clientToolCall: true },
+    });
+  });
+
+  it('adds lifecycle metadata to stored replay pairs without changing provider input or text', () => {
+    const pair = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id: 'call', name: 'lookup', args: '{}', output: '' },
+    } as const;
+    const content = [pair];
+    expect(projectResponseInputContent(content)).toBe(content);
+    expect(
+      projectResponseInputContent(content, { responseId: 'resp_parent', callIds: ['call'] }),
+    ).toEqual([
+      {
+        ...pair,
+        tool_call: { ...pair.tool_call, clientToolCall: true, runStepStatus: 'completed' },
+      },
+    ]);
+    expect(pair.tool_call).not.toHaveProperty('runStepStatus');
+    expect(projectResponseInputContent([{ type: 'text', text: 'hello' }])).toEqual([
+      { type: 'text', text: 'hello' },
+    ]);
+    expect(projectResponseInputContent(content, undefined, { call: 'Connector: Company' })).toEqual(
+      [
+        {
+          ...pair,
+          tool_call: { ...pair.tool_call, mcpServerName: 'Connector__Company' },
+        },
+      ],
+    );
+    expect(
+      projectResponseInputContent(
+        content,
+        { responseId: 'resp_parent', callIds: ['call'] },
+        { call: 'bar' },
+      )[0],
+    ).not.toHaveProperty('tool_call.mcpServerName');
+  });
+
+  it('stamps mcpServerName on projected server MCP calls so chat continuation preserves them', () => {
+    const toolName = 'gitlab-get_mcp_server_version_mcp_bar';
+    const projected = projectResponseMessage(
+      {
+        status: 'completed',
+        tools: [{ type: 'function', name: 'caller_mcp_bar' }],
+        output: [
+          {
+            type: 'function_call',
+            id: 'fc_mcp',
+            call_id: 'call_mcp',
+            name: toolName,
+            arguments: '{}',
+            status: 'completed',
+          },
+          {
+            type: 'function_call_output',
+            id: 'fco_mcp',
+            call_id: 'call_mcp',
+            output: '17.0',
+            status: 'completed',
+          },
+          {
+            type: 'function_call',
+            id: 'fc_client',
+            call_id: 'call_client',
+            name: 'caller_mcp_bar',
+            arguments: '{}',
+            status: 'completed',
+          },
+        ],
+      },
+      { call_mcp: 'bar', call_client: 'bar' },
+    );
+
+    expect(projected.content[0]).toMatchObject({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id: 'call_mcp', name: toolName, mcpServerName: 'bar', output: '17.0' },
+    });
+    expect(projected.content[1]).not.toHaveProperty('tool_call.mcpServerName');
+
+    const agent = {
+      id: 'primary',
+      accessibleMcpServerNames: ['bar'],
+      toolDefinitions: [{ name: `${Constants.mcp_all}${Constants.mcp_delimiter}bar` }],
+    };
+    const history = [{ role: 'assistant', content: [projected.content[0]] }];
+    const toolSet = buildRunToolSet(agent, null, null, history);
+    expect(toolSet.has(toolName)).toBe(true);
+    const formatted = formatAgentMessages(history, {}, toolSet);
+    expect(formatted.messages.some((message) => message instanceof ToolMessage)).toBe(true);
+  });
   it('marks paused output unfinished and explicitly clears that flag on terminal publication', () => {
     expect(projectResponseMessage({ output: [], status: 'in_progress' }).unfinished).toBe(true);
     expect(projectResponseMessage({ output: [], status: 'completed' }).unfinished).toBe(false);

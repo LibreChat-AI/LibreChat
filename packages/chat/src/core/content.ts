@@ -9,9 +9,10 @@ import type {
   Agents,
   TMessage,
   TConversation,
-  TEndpointsConfig,
-  TMessageContentParts,
   TEditedContent,
+  LocalizedString,
+  TEndpointsConfig,
+  StoredContentPart,
 } from 'librechat-data-provider';
 
 /**
@@ -22,7 +23,7 @@ import type {
  * identity for the rerun. Returns the input untouched when nothing is
  * stamped.
  */
-export function stripStreamedIndexStamps(content: TMessageContentParts[]): TMessageContentParts[];
+export function stripStreamedIndexStamps(content: StoredContentPart[]): StoredContentPart[];
 export function stripStreamedIndexStamps(content: TMessage['content']): TMessage['content'];
 export function stripStreamedIndexStamps(content: TMessage['content']): TMessage['content'] {
   if (!content?.length) {
@@ -35,7 +36,7 @@ export function stripStreamedIndexStamps(content: TMessage['content']): TMessage
     }
     changed = true;
     const { streamedIndex: _streamedIndex, ...rest } = part;
-    return rest as TMessageContentParts;
+    return rest as StoredContentPart;
   });
   return changed ? next : content;
 }
@@ -54,8 +55,8 @@ export const createDualMessageContent = (
   primaryConvo: TConversation,
   addedConvo: TConversation,
   endpointsConfig?: TEndpointsConfig,
-  modelSpecs?: { name: string; label?: string }[],
-): TMessageContentParts[] => {
+  modelSpecs?: { name: string; label?: LocalizedString }[],
+): StoredContentPart[] => {
   // For real agents (agent_id starts with "agent_"), use agent_id directly
   // Otherwise create ephemeral ID from endpoint/model
   let primaryAgentId: string;
@@ -133,7 +134,7 @@ export const createDualMessageContent = (
 
   // Cast through unknown since these are placeholder objects with empty type
   // that will be replaced by real content with proper types from the server
-  return [primaryContent, addedContent] as unknown as TMessageContentParts[];
+  return [primaryContent, addedContent] as unknown as StoredContentPart[];
 };
 
 const getPartTextValue = (value?: string | { value?: string }): string =>
@@ -142,7 +143,7 @@ const getPartTextValue = (value?: string | { value?: string }): string =>
 /** Slots the persistence compaction leaves nothing behind for: the
  * dual-message `type: ''` placeholders, text/think parts that never received a
  * delta, and tool calls missing their `tool_call` payload. */
-export const isEmptyContentPart = (part: TMessageContentParts): boolean => {
+export const isEmptyContentPart = (part: StoredContentPart): boolean => {
   if (!part.type) {
     return true;
   }
@@ -158,7 +159,7 @@ export const isEmptyContentPart = (part: TMessageContentParts): boolean => {
   return false;
 };
 
-const getPartToolCall = (part: TMessageContentParts): Agents.ToolCall | undefined =>
+const getPartToolCall = (part: StoredContentPart): Agents.ToolCall | undefined =>
   part.type === ContentTypes.TOOL_CALL
     ? (part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined)
     : undefined;
@@ -175,10 +176,7 @@ const isMutualPrefix = (streamed: string, final: string): boolean =>
  * an extension of what streamed: a filtered run (`hide_sequential_outputs`)
  * omits intermediate parts from the final array, and a type-only match would
  * hand the retained output an omitted intermediate's identity. */
-const isSameStreamedPart = (
-  streamed: TMessageContentParts,
-  final: TMessageContentParts,
-): boolean => {
+const isSameStreamedPart = (streamed: StoredContentPart, final: StoredContentPart): boolean => {
   if (streamed.type !== final.type) {
     return false;
   }
@@ -236,7 +234,7 @@ const isSameStreamedPart = (
  * re-keys as before.
  */
 export const preserveStreamedContentIdentity = (
-  streamedContent: Array<TMessageContentParts | undefined> | undefined,
+  streamedContent: Array<StoredContentPart | undefined> | undefined,
   finalContent: TMessage['content'],
 ): TMessage['content'] => {
   if (!streamedContent?.length || !finalContent?.length) {
@@ -244,14 +242,14 @@ export const preserveStreamedContentIdentity = (
   }
 
   let cursor = 0;
-  let stamped: TMessageContentParts[] | null = null;
+  let stamped: StoredContentPart[] | null = null;
   for (let index = 0; index < finalContent.length; index++) {
-    const finalPart = finalContent[index] as TMessageContentParts | undefined;
+    const finalPart = finalContent[index] as StoredContentPart | undefined;
     if (finalPart == null) {
       return finalContent;
     }
     let matchedIndex = -1;
-    let matchedPart: TMessageContentParts | null = null;
+    let matchedPart: StoredContentPart | null = null;
     while (cursor < streamedContent.length) {
       const streamedPart = streamedContent[cursor];
       if (streamedPart == null) {
@@ -276,7 +274,7 @@ export const preserveStreamedContentIdentity = (
       return finalContent;
     }
     /** A settled message can be re-delivered by a LATER final event (e.g. an
-     *  Assistants run resyncing prior turns): both sides arrive compact, but
+     *  a replay of prior turns): both sides arrive compact, but
      *  the current parts already carry stamps from their own settle. Carrying
      *  them forward keeps their keys stable forever, instead of silently
      *  reverting the identity this stamp exists to preserve. */
@@ -303,17 +301,17 @@ export const preserveStreamedContentIdentity = (
 
 /** An empty TEXT part: the placeholder some endpoints seed in a response's content before the
  * model produces anything. */
-export const isEmptyTextPart = (part: TMessageContentParts | undefined): boolean =>
+export const isEmptyTextPart = (part: StoredContentPart | undefined): boolean =>
   part != null && part.type === ContentTypes.TEXT && getPartTextValue(part.text).length === 0;
 
 /** A content part with its position in the message's content array. */
-export type PartWithIndex = { part: TMessageContentParts; idx: number };
+export type PartWithIndex = { part: StoredContentPart; idx: number };
 
 /** Render-identity index for content-part keys: the streamed position stamped
  * by the final handler survives the sparse→compact swap; everything else keys
  * by the live index. Coordinate logic (edit indexes, phase bounds, cursor)
  * must keep using the live index. */
-export const getPartKeyIndex = (part: TMessageContentParts | undefined, idx: number): number =>
+export const getPartKeyIndex = (part: StoredContentPart | undefined, idx: number): number =>
   part?.streamedIndex ?? idx;
 
 /** The plain text of a message: its `text`, else its text parts joined by line. */
@@ -348,9 +346,9 @@ export const getAllContentText = (message?: TMessage | null): string => {
  * edited thought also loses the title generated for the text it no longer holds.
  */
 export function withEditedPart(
-  content: TMessageContentParts[],
+  content: StoredContentPart[],
   edited: TEditedContent,
-): TMessageContentParts[] {
+): StoredContentPart[] {
   const next = [...stripStreamedIndexStamps(content)];
   const { index } = edited;
   if (index < 0 || index >= next.length) {

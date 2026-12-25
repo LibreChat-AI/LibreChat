@@ -1,4 +1,5 @@
 import type {
+  TImageEdit,
   TFeedbackRating,
   TFeedbackTag,
   TReasoningOverride,
@@ -6,6 +7,7 @@ import type {
 } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 import type { IAgentEventActorContextMeta } from './convo';
+import type { IContextEntry } from './context';
 
 export type SubagentTaskControlAction =
   | 'steer'
@@ -31,11 +33,36 @@ export type SubagentTriggerProjection = {
 
 type MessageTriggerEvent = { type: string; occurredAt: Date };
 
+type MessageTriggerFields = {
+  actor: string;
+  bot?: boolean;
+  url?: string;
+  title?: string;
+  state?: string;
+  text?: string;
+  sha?: string;
+  branch?: string;
+  labels?: string[];
+};
+
+type MessageTriggerItem = { repo?: string; number?: number; kind?: 'issue'; item?: string };
+
+/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
+export type MessageTriggerDetail = MessageTriggerFields &
+  MessageTriggerItem & {
+    more?: Array<MessageTriggerEvent & MessageTriggerFields & MessageTriggerItem>;
+  };
+
+/** What a sender posted, for an event about no item. See `tTriggerNoticeSchema`. */
+export type MessageTriggerNotice = { kind?: string; text?: string; bytes?: number };
+
 /** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
 export type MessageTrigger = {
   event: MessageTriggerEvent;
   subject?: { kind: string; id: string };
   origin?: { event: MessageTriggerEvent };
+  detail?: MessageTriggerDetail;
+  notice?: MessageTriggerNotice;
 };
 
 /** Server-private durable receipt for one parent-to-child control invocation. */
@@ -55,6 +82,7 @@ export interface ISubagentTaskControlReceipt {
 
 // @ts-ignore
 export interface IMessage extends Document {
+  generationWriteEpoch?: number;
   /** Public content capture version and expected terminal watermark; never a transcript. */
   subagentContent?: { version: 1; throughSequence?: number; deleted?: boolean };
   messageId: string;
@@ -71,19 +99,35 @@ export interface IMessage extends Document {
   sender?: string;
   text?: string;
   summary?: string;
+  /** Owner-history projection only. */
+  hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
+  chatCompletionReceipt?: Record<string, unknown>;
   privateText?: string;
+  /** Authenticated source envelope for owner-scoped Responses document continuations. */
+  responseFileReplay?: string;
   privacyRevision?: string;
   privateTextTokens?: string[];
+  /** Server-written context changes announced with this user message. */
+  contextUpdates?: IContextEntry[];
+  /** Server-written anchor of the segment that starts after this message's summary. */
+  contextAnchor?: IContextEntry[];
   isCreatedByUser: boolean;
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted?: boolean;
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions?: Record<string, number>;
   userSubmittedPaths?: string[];
   /** Exact HITL message fields stored at caller-authored paths in a mixed response. */
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  playgroundEdge?: string;
+  playgroundSequence?: number;
+  playgroundTurn?: string;
+  playgroundOrigin?: boolean;
+  checkpointReservation?: { token: string; scope: string; until: Date };
+  snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;
   feedback?: {
@@ -105,7 +149,13 @@ export interface IMessage extends Document {
   };
   plugins?: unknown[];
   content?: unknown[];
-  thread_id?: string;
+  /**
+   * Provider output items of this response, written by `saveMessage` and read only to replay
+   * the response as it was sent: the items of its tool rounds by tool call id (OpenAI Responses
+   * ids, status and encrypted reasoning), and the signed reasoning of its `think` parts by
+   * `think:<content index>` with a hash of the part's text.
+   */
+  providerItems?: Record<string, unknown>;
   iconURL?: string;
   addedConvo?: boolean;
   metadata?: Record<string, unknown>;
@@ -153,6 +203,8 @@ export interface IMessage extends Document {
   alwaysAppliedSkills?: string[];
   /** Verbatim excerpts the user quoted to reference on this turn. UI-only metadata for `MessageQuotes`. */
   quotes?: string[];
+  /** The area of an image this user turn asks to change. */
+  imageEdit?: TImageEdit;
   /** Request-scoped reasoning selection that produced this user turn. */
   reasoningOverride?: TReasoningOverride;
   expiredAt?: Date | null;

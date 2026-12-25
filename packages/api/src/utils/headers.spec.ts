@@ -1,11 +1,13 @@
 import type { RunLLMConfig } from '~/types';
 import {
   mergeHeaders,
+  addConfiguredHeaders,
   mergeGoogleHeaders,
   mediaTypeEssence,
   resolveModelHeaders,
   resolveConfigHeaders,
 } from './headers';
+import { getOpenAIConfig } from '~/endpoints/openai/config';
 
 describe('mediaTypeEssence', () => {
   it('returns the bare type for a header with no parameters', () => {
@@ -104,6 +106,105 @@ describe('mergeHeaders', () => {
     );
     expect(merged).toEqual({ 'Anthropic-Beta': 'custom-beta,managed-beta' });
   });
+
+  it('deduplicates case-variant keys inside base and unions anthropic-beta across base variants', () => {
+    const merged = mergeHeaders(
+      {
+        AUTHORIZATION: 'first',
+        authorization: 'second',
+        'anthropic-beta': 'beta-a',
+        'Anthropic-Beta': 'beta-b',
+      },
+      { Authorization: 'Bearer managed' },
+    );
+    expect(merged).toEqual({
+      Authorization: 'Bearer managed',
+      'Anthropic-Beta': 'beta-a,beta-b',
+    });
+  });
+});
+
+describe('addConfiguredHeaders', () => {
+  const user = { id: 'u1', email: 'user@example.com' };
+  const providerHeaders = { Authorization: 'Bearer key', 'Content-Type': 'application/json' };
+
+  it('returns the provider headers unchanged when none are configured', () => {
+    expect(addConfiguredHeaders(providerHeaders, undefined, user)).toBe(providerHeaders);
+    expect(addConfiguredHeaders(providerHeaders, {}, user)).toBe(providerHeaders);
+  });
+
+  it('adds configured headers with user placeholders and env vars resolved', () => {
+    const originalEnv = process.env.TEST_SPEECH_HEADER_ENV;
+    process.env.TEST_SPEECH_HEADER_ENV = 'gateway-tag';
+    try {
+      expect(
+        addConfiguredHeaders(
+          providerHeaders,
+          {
+            'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            'x-gateway': '${TEST_SPEECH_HEADER_ENV}',
+          },
+          user,
+        ),
+      ).toEqual({
+        ...providerHeaders,
+        'x-end-user': 'user@example.com',
+        'x-gateway': 'gateway-tag',
+      });
+    } finally {
+      if (originalEnv === undefined) {
+        delete process.env.TEST_SPEECH_HEADER_ENV;
+      } else {
+        process.env.TEST_SPEECH_HEADER_ENV = originalEnv;
+      }
+    }
+  });
+
+  it('keeps provider headers over configured headers of any case variant', () => {
+    expect(
+      addConfiguredHeaders(
+        providerHeaders,
+        {
+          AUTHORIZATION: 'Bearer config-key-1',
+          authorization: 'Bearer config-key-2',
+          'content-type': 'text/plain',
+        },
+        user,
+      ),
+    ).toEqual(providerHeaders);
+  });
+
+  it('skips resolving shadowed credential placeholders when provider headers already supply that key', () => {
+    const expiredOpenIdUser = {
+      id: 'u1',
+      provider: 'openid',
+      federatedTokens: {
+        access_token: 'expired-token',
+        expires_at: Math.floor(Date.now() / 1000) - 60,
+      },
+    };
+    expect(
+      addConfiguredHeaders(
+        providerHeaders,
+        {
+          authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+          'x-end-user': '{{LIBRECHAT_USER_ID}}',
+        },
+        expiredOpenIdUser,
+      ),
+    ).toEqual({
+      ...providerHeaders,
+      'x-end-user': 'u1',
+    });
+  });
+
+  it('forwards no placeholder the user cannot resolve', () => {
+    expect(
+      addConfiguredHeaders({}, { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' }, { id: 'u1' }),
+    ).toEqual({
+      'x-end-user': '',
+    });
+  });
 });
 
 describe('resolveConfigHeaders', () => {
@@ -113,6 +214,52 @@ describe('resolveConfigHeaders', () => {
   it('is a no-op when llmConfig is null/undefined', () => {
     expect(() => resolveConfigHeaders({ llmConfig: null, user, body })).not.toThrow();
     expect(() => resolveConfigHeaders({ llmConfig: undefined, user, body })).not.toThrow();
+  });
+
+  it('keeps a credential header literal while resolving adjacent admin templates', () => {
+    const key = '${HEADERS_SPEC_GATEWAY_KEY}';
+    process.env.HEADERS_SPEC_GATEWAY_KEY = 'server-value';
+    const { configOptions } = getOpenAIConfig(key, {
+      azure: {
+        azureOpenAIApiKey: key,
+        azureOpenAIApiInstanceName: 'instance',
+        azureOpenAIApiDeploymentName: 'deployment',
+        azureOpenAIApiVersion: '2024-10-21',
+      },
+      modelOptions: { model: 'gpt-4o', useResponsesApi: true },
+      headers: { 'X-Admin': '${HEADERS_SPEC_GATEWAY_KEY}' },
+    });
+    const llmConfig = { configuration: configOptions } as RunLLMConfig;
+
+    resolveConfigHeaders({ llmConfig });
+    resolveConfigHeaders({ llmConfig });
+
+    expect(llmConfig.configuration?.defaultHeaders).toMatchObject({
+      'api-key': key,
+      'X-Admin': 'server-value',
+    });
+    delete process.env.HEADERS_SPEC_GATEWAY_KEY;
+  });
+
+  it('resolves a mapped Azure header once, after admin env expansion', () => {
+    process.env.HEADERS_SPEC_GATEWAY_KEY = 'server-value';
+    const llmConfig = {
+      configuration: {
+        defaultHeaders: {
+          'X-Name': '{{LIBRECHAT_USER_NAME}}',
+          'X-Admin': '${HEADERS_SPEC_GATEWAY_KEY}',
+        },
+      },
+    } as unknown as RunLLMConfig;
+
+    resolveConfigHeaders({ llmConfig, user: { name: '${HEADERS_SPEC_GATEWAY_KEY}' } });
+    resolveConfigHeaders({ llmConfig, user: { name: '${HEADERS_SPEC_GATEWAY_KEY}' } });
+
+    expect(llmConfig.configuration?.defaultHeaders).toEqual({
+      'X-Name': '${HEADERS_SPEC_GATEWAY_KEY}',
+      'X-Admin': 'server-value',
+    });
+    delete process.env.HEADERS_SPEC_GATEWAY_KEY;
   });
 
   it('resolves OpenAI-style configuration.defaultHeaders', () => {
@@ -224,6 +371,25 @@ describe('resolveConfigHeaders', () => {
       'X-Canonical-Tenant-ID': 'request-tenant',
     });
   });
+
+  it.each(['tenant$$one', 'A$&B', 'x$`y', "x$'y", '$1'])(
+    'keeps literal dollar sequences in the model tenant %j',
+    (tenantId) => {
+      const llmConfig = {
+        configuration: {
+          defaultHeaders: {
+            'X-Tenant-ID': 'pre-{{LIBRECHAT_USER_TENANT_ID}}-{{LIBRECHAT_USER_TENANTID}}-post',
+          },
+        },
+      } as unknown as RunLLMConfig;
+
+      resolveConfigHeaders({ llmConfig, user, tenantId, body });
+
+      expect(llmConfig.configuration?.defaultHeaders).toEqual({
+        'X-Tenant-ID': `pre-${tenantId}-${tenantId}-post`,
+      });
+    },
+  );
 
   it('blanks model tenant placeholders when the run has no tenant', () => {
     const llmConfig = {

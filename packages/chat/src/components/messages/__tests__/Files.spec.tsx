@@ -4,6 +4,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import type { MessagePartsImageProps, MessagePartsFilePreviewProps } from '../../../react/host';
+import { cachePreview, removePreviewEntry } from '../../../core/previewCache';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
@@ -62,6 +63,55 @@ describe('MessageFiles', () => {
       altText: image.filename,
     });
   });
+
+  describe('with the sender’s own copy of the picture at hand', () => {
+    const sent = { ...image, preview: undefined };
+    beforeEach(() => cachePreview('image', 'blob:local'));
+    afterEach(() => removePreviewEntry('image'));
+
+    it('draws that copy, through every address the server gives the file', () => {
+      const { renderImage } = renderFiles([sent]);
+      expect(renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: 'blob:local', fallbackPath: image.filepath }),
+      );
+      const renewed = renderFiles([{ ...sent, filepath: 'https://files.test/a.png?sig=2' }]);
+      expect(renewed.renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: 'blob:local' }),
+      );
+    });
+
+    it('draws the stored file on a shared page and once the copy is gone', () => {
+      expect(renderFiles([sent], undefined, 'share-1').renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: image.filepath }),
+      );
+      removePreviewEntry('image');
+      expect(renderFiles([sent]).renderImage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ imagePath: image.filepath }),
+      );
+    });
+  });
+
+  it.each([
+    ['missing dimensions', { width: undefined, height: undefined }],
+    ['partial width only', { width: 800, height: undefined }],
+    ['partial height only', { width: undefined, height: 600 }],
+    ['zero dimensions', { width: 0, height: 600 }],
+    ['negative dimensions', { width: -100, height: 400 }],
+    ['NaN dimensions', { width: Number.NaN, height: 400 }],
+  ])(
+    'leaves width and height undefined instead of fabricating 1080x1920 for %s',
+    (_label, dims) => {
+      const { renderImage } = renderFiles([{ ...image, ...dims }]);
+      expect(renderImage).toHaveBeenCalledWith({
+        alignRight: true,
+        className: 'border-surface-user-message mt-0 shadow-none',
+        imagePath: image.preview,
+        width: undefined,
+        height: undefined,
+        altText: image.filename,
+      });
+    },
+  );
 
   it('opens and closes extracted-image previews hydrated from the owner cache', () => {
     const { renderImage } = renderFiles([image], {

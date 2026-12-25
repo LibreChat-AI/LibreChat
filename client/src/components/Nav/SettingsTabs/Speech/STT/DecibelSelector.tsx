@@ -1,47 +1,50 @@
-import React from 'react';
+import { useAtom } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import { Slider, InputNumber } from '@librechat/client';
-import { useRecoilState, useRecoilValue } from 'recoil';
+import { decibelValueAtom } from '~/store/speech';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
 export default function DecibelSelector() {
   const localize = useLocalize();
   const speechToText = useRecoilValue(store.speechToText);
-  const [decibelValue, setDecibelValue] = useRecoilState(store.decibelValue);
+  const [decibelValue, setDecibelValue] = useAtom(decibelValueAtom);
+  const value = decibelValue ?? -45;
 
   return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center justify-between">
-        <div id="decibel-selector-label">{localize('com_nav_db_sensitivity')}</div>
-        <div className="w-2" />
-        <small className="high-contrast:opacity-100 opacity-40">
-          ({localize('com_endpoint_default_with_num', { 0: '-45' })})
-        </small>
-      </div>
-      <div className="flex items-center justify-between">
+    <Row
+      id="decibel-selector-label"
+      label={localize('com_nav_db_sensitivity')}
+      info={localize('com_nav_info_slider_default', { 0: '-45 dB' })}
+      slider={
         <Slider
-          value={[decibelValue ?? -45]}
-          onValueChange={(value) => setDecibelValue(value[0])}
+          value={[value]}
+          onValueChange={(next) => setDecibelValue(next[0])}
           onDoubleClick={() => setDecibelValue(-45)}
           min={-100}
           max={-30}
           step={1}
-          className="ms-4 flex h-4 w-24"
           disabled={!speechToText}
           aria-labelledby="decibel-selector-label"
         />
-        <div className="w-2" />
-        <InputNumber
-          value={decibelValue}
-          disabled={!speechToText}
-          onChange={(value) => setDecibelValue(value ? value[0] : 0)}
-          min={-100}
-          max={-30}
-          aria-labelledby="decibel-selector-label"
-          variant="option"
-          className="w-12"
-        />
-      </div>
-    </div>
+      }
+    >
+      <InputNumber
+        value={decibelValue}
+        disabled={!speechToText}
+        onChange={(next) => {
+          /* Empty or a lone minus sign: storing a stand-in would overwrite what is being typed. */
+          if (next !== null) {
+            setDecibelValue(Number(next));
+          }
+        }}
+        min={-100}
+        max={-30}
+        aria-labelledby="decibel-selector-label"
+        variant="option"
+        className="w-12"
+      />
+    </Row>
   );
 }

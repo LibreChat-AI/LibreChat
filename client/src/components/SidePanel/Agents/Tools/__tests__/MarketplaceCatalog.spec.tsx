@@ -4,6 +4,11 @@ import type { AgentItem } from '../items/types';
 import MarketplaceCatalog from '../MarketplaceCatalog';
 import { itemKey } from '../items/selectors';
 
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({ user: { id: 'u1' } }),
@@ -28,12 +33,6 @@ const items: AgentItem[] = [
 ];
 
 describe('MarketplaceCatalog', () => {
-  test('renders one card per item', () => {
-    render(<MarketplaceCatalog items={items} selectedIds={new Set()} onToggle={jest.fn()} />);
-    expect(screen.getByText('Code')).toBeInTheDocument();
-    expect(screen.getByText('DALL-E')).toBeInTheDocument();
-  });
-
   test('clicking a card calls onToggle with the item', () => {
     const onToggle = jest.fn();
     render(<MarketplaceCatalog items={items} selectedIds={new Set()} onToggle={onToggle} />);

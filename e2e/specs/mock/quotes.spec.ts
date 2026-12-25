@@ -17,7 +17,7 @@ type SelectionTarget = {
   to?: string;
   /** Place the range on the document selection rather than only measuring it. */
   select?: boolean;
-  /** Dispatch the `mouseup` `QuoteButton` listens for once the range is placed. */
+  /** Dispatch the `mouseup` `SelectionMenu` listens for once the range is placed. */
   emitMouseUp?: boolean;
 };
 
@@ -123,11 +123,44 @@ function resolveSelection(page: Page, target: SelectionTarget) {
   }, target);
 }
 
+/** A word of the last reply under the message navigation and left of its marks, brought level
+ *  with it, or null when no line wraps that way. */
+function wordBesideMarks(page: Page) {
+  return page.evaluate(() => {
+    const column = document.querySelector('[data-message-nav-column]');
+    const reply = [...document.querySelectorAll('.message-render')].pop();
+    if (!column || !reply) {
+      return null;
+    }
+    const { left, right } = column.getBoundingClientRect();
+    const walker = document.createTreeWalker(reply, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of (node.nodeValue ?? '').matchAll(/[a-z0-9]{3,}/gi)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const at = range.getBoundingClientRect();
+        const x = at.x + at.width / 2;
+        if (at.height === 0 || x < left + 4 || x > right - 28) {
+          continue;
+        }
+        node.parentElement?.scrollIntoView({ block: 'center' });
+        const now = range.getBoundingClientRect();
+        const rail = column.getBoundingClientRect();
+        if (now.top > rail.top && now.bottom < rail.bottom) {
+          return { x, y: now.y + now.height / 2, text: match[0] };
+        }
+      }
+    }
+    return null;
+  });
+}
+
 /**
  * Place a real DOM Selection over `needle` inside the most recent
  * `.message-render` that contains it, then dispatch `mouseup` so the
- * `QuoteButton` listener fires — the deterministic equivalent of a user
- * drag-selecting that text to summon the "Add to chat" popup.
+ * `SelectionMenu` listener fires — the deterministic equivalent of a user
+ * drag-selecting that text to summon the menu.
  *
  * Pass `emitMouseUp: false` to model a touch selection instead: phones deliver
  * a long-press (and every native handle drag) as a bare `selectionchange` with
@@ -162,30 +195,22 @@ async function doubleClickWord(page: Page, needle: string) {
 }
 
 /**
- * Wait for the reply to stop re-rendering before selecting text inside it.
+ * Wait for the turn to settle before selecting text inside its reply.
  *
- * Distinct from the settle window `QuoteButton` applies to a *selection*: this
- * is the reply itself still streaming. A markdown re-render swaps out the text
- * node the selection points at, which collapses it — so a double-click landing
- * mid-stream loses its selection before the popup can be clicked, and every
- * `toPass` retry loses the same race rather than recovering from it.
+ * Distinct from the settle window `SelectionMenu` applies to a *selection*: this
+ * is the reply itself still streaming. It streams as per-word `<span>`s, and the
+ * commit that ends the turn re-renders its blocks unwrapped, replacing every text
+ * node a range could point at. The popup selects the same words again, but a script that
+ * straddles that commit can place its own range on nodes that are already gone.
  *
- * `sendMessage` resolves on the stream *response*, not on the final render, so
- * the wait has to be explicit.
+ * `sendMessage` resolves on the stream *response*, and the reply's words being
+ * visible (or its text holding still, which it does before the commit) says
+ * nothing about that commit. The stop control leaving does: it goes in the same one.
  */
-async function waitForReplyToSettle(page: Page, needle: string) {
-  const readReply = () =>
-    page.evaluate((text) => {
-      const renders = Array.from(document.querySelectorAll('.message-render'));
-      const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(text));
-      return host?.textContent ?? '';
-    }, needle);
-
-  await expect(async () => {
-    const before = await readReply();
-    await page.waitForTimeout(250);
-    expect(await readReply()).toBe(before);
-  }).toPass({ timeout: 20000 });
+async function waitForReplyToSettle(page: Page) {
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
+    timeout: 20000,
+  });
 }
 
 /**
@@ -290,7 +315,18 @@ function scrollSelectionTo(page: Page, needle: string, fraction: number) {
   );
 }
 
-const addToChat = (page: Page) => page.getByTestId('add-to-chat-button');
+const selectionMenu = (page: Page) => page.getByTestId('selection-menu');
+const quoteButton = (page: Page) =>
+  selectionMenu(page).getByRole('button', { name: 'Quote', exact: true });
+/**
+ * Bound for pressing the popup inside a `toPass` retry. A press has no timeout of its own, so
+ * when the selection clears between the visibility check and the press (the commit that settles
+ * the reply does it, see `waitForReplyToSettle`), the press waits for a popup that is gone and
+ * spends the whole retry budget in one attempt. Failing it lets the next attempt select again.
+ */
+const POPUP_PRESS_TIMEOUT = 3000;
+/** Where a reply to the quoted passage is typed. Enter adds the passage, with a reply or without. */
+const replyField = (page: Page) => page.getByRole('textbox', { name: 'Write a reply' });
 const pendingChips = (page: Page) => page.getByTestId('composer-chip-quote');
 const messageQuotes = (page: Page) => messagesView(page).getByTestId('message-quotes');
 
@@ -309,6 +345,8 @@ const PIXEL_5 = {
  *  the message's *closing* block and can scroll a reply taller than a phone. */
 const PARAGRAPHS_PROMPT = 'E2E_PARAGRAPHS_REPLY';
 const OPENING_PARAGRAPH = 'E2E opening paragraph';
+const STREAMING_PROMPT = 'E2E_STREAMING_MARKDOWN_REPLY';
+const STREAMING_OPENING = 'E2E streaming opening';
 const CLOSING_PARAGRAPH = 'E2E closing paragraph';
 /** Sits inside `.markdown-table-wrapper`, a scroll container nested in the message. */
 const TABLE_CELL = 'E2E table cell text';
@@ -322,6 +360,7 @@ async function seedParagraphReply(page: Page) {
   const response = await sendMessage(page, PARAGRAPHS_PROMPT);
   expect(response.ok()).toBeTruthy();
   await expect(messagesView(page).getByText(CLOSING_PARAGRAPH)).toBeVisible({ timeout: 20000 });
+  await waitForReplyToSettle(page);
 }
 
 /** The mock model echoes this when a blockquote containing the token reached the prompt. */
@@ -329,17 +368,20 @@ const QUOTE_ASSERTION_PASSED = 'E2E quote assertion passed: reply';
 
 /**
  * Select `needle` inside a message and add it as a quote, asserting the pending
- * chip count reaches `expectedCount`. Retried as a unit: a pending selection is
- * dismissed on any scroll/layout shift (e.g. auto-scroll after a new message),
+ * chip count reaches `expectedCount`. The turn settles first, so the select never
+ * straddles the commit that replaces the reply's text nodes. Retried as a unit
+ * after that: a pending selection is still dismissed on a scroll or layout shift,
  * which is correct UX but races with a scripted select+click — `toPass` re-runs
  * the select+click until the chip commits. Dedup keeps re-runs idempotent.
  */
 async function addQuote(page: Page, needle: string, expectedCount: number) {
+  await waitForReplyToSettle(page);
   await expect(async () => {
     await selectMessageText(page, needle);
-    const button = addToChat(page);
+    const button = quoteButton(page);
     await expect(button).toBeVisible({ timeout: 3000 });
-    await button.click();
+    await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+    await replyField(page).press('Enter', { timeout: POPUP_PRESS_TIMEOUT });
     await expect(pendingChips(page)).toHaveCount(expectedCount);
   }).toPass({ timeout: 30000 });
 }
@@ -389,7 +431,7 @@ test.describe('quote references', () => {
     const response = await sendMessage(page, 'seed for dblclick');
     expect(response.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
-    await waitForReplyToSettle(page, MOCK_REPLY_TEXT);
+    await waitForReplyToSettle(page);
 
     // A real double-click selects the word under the cursor. Chromium commits
     // that selection on `dblclick`, AFTER `mouseup` fires, so only a `dblclick`
@@ -398,9 +440,10 @@ test.describe('quote references', () => {
     // selection, which races the scripted double-click.
     await expect(async () => {
       await doubleClickWord(page, MOCK_REPLY_TEXT);
-      const button = addToChat(page);
+      const button = quoteButton(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+      await replyField(page).press('Enter', { timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -422,14 +465,151 @@ test.describe('quote references', () => {
     await messagesView(page).getByText(CLOSING_PARAGRAPH).scrollIntoViewIfNeeded();
     await expect(async () => {
       await tripleClickText(page, CLOSING_PARAGRAPH);
-      const button = addToChat(page);
+      const button = quoteButton(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+      await replyField(page).press('Enter', { timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
     // The excerpt is the closing paragraph itself, not the overhang.
     await expect(pendingChips(page)).toContainText(CLOSING_PARAGRAPH);
+  });
+
+  test('stays when a one-paragraph message is triple-clicked', async ({ page }) => {
+    test.setTimeout(120000);
+    await seedParagraphReply(page);
+
+    // The selection ends inside the *next* message, past the author line every message
+    // starts with. That line is text nobody can select, and counting it as selected made
+    // the popup come with the second click and go again with the third.
+    await scrollSelectionTo(page, PARAGRAPHS_PROMPT, 0.5);
+    const point = await measureNeedle(page, PARAGRAPHS_PROMPT);
+    await page.mouse.click(point.x, point.y, { clickCount: 3, delay: 40 });
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    await expect(quoteButton(page)).toBeVisible();
+    await quoteButton(page).click({ timeout: POPUP_PRESS_TIMEOUT });
+    await replyField(page).press('Enter');
+    await expect(pendingChips(page)).toHaveCount(1);
+    await expect(pendingChips(page)).toContainText(PARAGRAPHS_PROMPT);
+  });
+
+  test('stays on a word double-clicked while the answer is still being written', async ({
+    page,
+  }) => {
+    test.setTimeout(120000);
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    const response = await sendMessage(page, STREAMING_PROMPT);
+    expect(response.ok()).toBeTruthy();
+    const stop = page.getByRole('button', { name: 'Stop generating' });
+    await expect(messagesView(page).getByText(STREAMING_OPENING).last()).toBeVisible({
+      timeout: 20000,
+    });
+    await doubleClickWord(page, STREAMING_OPENING);
+    await expect(quoteButton(page)).toBeVisible();
+    await expect(stop, 'the word must be selected before the answer ends').toBeVisible();
+    const selected = await page.evaluate(() => window.getSelection()?.toString().trim());
+    expect(selected).toBeTruthy();
+
+    // The end of the turn draws the reply's blocks again, which takes the selected text away
+    // from under the selection. The reader did nothing, so neither the word nor the popup goes.
+    await waitForReplyToSettle(page);
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(selected);
+    await expect(quoteButton(page)).toBeVisible();
+    await quoteButton(page).click({ timeout: POPUP_PRESS_TIMEOUT });
+    await replyField(page).press('Enter');
+    await expect(pendingChips(page)).toContainText(selected ?? '');
+  });
+
+  test('comes back with a selection that was scrolled out of view', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 900, height: 500 });
+    await seedParagraphReply(page);
+    await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.5);
+    await selectMessageText(page, OPENING_PARAGRAPH);
+    await expect(quoteButton(page)).toBeVisible();
+    await scrollSelectionTo(page, OPENING_PARAGRAPH, -0.4);
+    await expect(quoteButton(page)).toBeHidden();
+    await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.5);
+    await expect(quoteButton(page)).toBeVisible();
+  });
+
+  test('leaves the reader where they are when a passage is quoted', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 900, height: 500 });
+    await seedParagraphReply(page);
+    await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.5);
+    await selectMessageText(page, OPENING_PARAGRAPH);
+    await expect(quoteButton(page)).toBeVisible();
+    const before = await measureNeedle(page, OPENING_PARAGRAPH);
+    await quoteButton(page).click();
+    await expect(replyField(page)).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(pendingChips(page)).toHaveCount(1);
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeFocused();
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    const after = await measureNeedle(page, OPENING_PARAGRAPH);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+  });
+
+  test('selects a word that lies beside the marks of the message navigation', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await seedParagraphReply(page);
+    await sendMessage(page, PARAGRAPHS_PROMPT);
+    await waitForReplyToSettle(page);
+    const rail = page.getByRole('navigation', { name: 'Message navigation' });
+    await expect(rail).toBeVisible();
+
+    // The rail lies over the end of the lines. Find a width that wraps a word to where the rail
+    // is and its marks, which take the last 24 px of it, are not.
+    let word: { x: number; y: number; text: string } | null = null;
+    for (let width = 1000; width > 780 && !word; width -= 12) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.waitForTimeout(150);
+      word = await wordBesideMarks(page);
+    }
+    expect(word, 'some width must put a word under the rail').not.toBeNull();
+    if (!word) {
+      return;
+    }
+    await page.mouse.dblclick(word.x, word.y);
+    await expect(quoteButton(page)).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(word.text);
+
+    // The marks still answer the pointer.
+    await quoteButton(page).click();
+    await replyField(page).press('Enter');
+    await expect(quoteButton(page)).toBeHidden();
+    const top = await messagesView(page).getByText(PARAGRAPHS_PROMPT).first().boundingBox();
+    await rail.locator('[data-msg-id]').nth(1).click();
+    await expect
+      .poll(async () => {
+        const box = await messagesView(page).getByText(PARAGRAPHS_PROMPT).first().boundingBox();
+        return Math.round(box?.y ?? 0) - Math.round(top?.y ?? 0);
+      })
+      .not.toBe(0);
+  });
+
+  test('is entered and left by keyboard with the text still selected', async ({ page }) => {
+    test.setTimeout(120000);
+    await seedParagraphReply(page);
+    await selectMessageText(page, OPENING_PARAGRAPH);
+    await expect(quoteButton(page)).toBeVisible();
+    const selected = () => page.evaluate(() => window.getSelection()?.toString());
+
+    await page.keyboard.press('Alt+F10');
+    await expect(selectionMenu(page).getByRole('button').first()).toBeFocused();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Home');
+    expect(await selected()).toBe(OPENING_PARAGRAPH);
+    await page.keyboard.press('Escape');
+    await expect(selectionMenu(page)).toBeHidden();
+    expect(await selected()).toBe(OPENING_PARAGRAPH);
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    await expect(selectionMenu(page)).toBeHidden();
   });
 
   test('still refuses a selection that really spans two messages', async ({ page }) => {
@@ -455,7 +635,7 @@ test.describe('quote references', () => {
         await selectedMessageCount(page),
         'the selection must outlive the settle wait, still crossing two messages',
       ).toBeGreaterThan(1);
-      await expect(addToChat(page)).toBeHidden();
+      await expect(quoteButton(page)).toBeHidden();
       await expect(pendingChips(page)).toHaveCount(0);
     }).toPass({ timeout: 30000 });
   });
@@ -465,15 +645,13 @@ test.describe('quote references', () => {
     // A short viewport guarantees the reply overflows and can actually scroll.
     await page.setViewportSize({ width: 900, height: 500 });
     await seedParagraphReply(page);
-    await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden();
-    await waitForReplyToSettle(page, CLOSING_PARAGRAPH);
 
     let beforeY = 0;
     await expect(async () => {
       await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.75);
       await selectMessageText(page, OPENING_PARAGRAPH);
-      await expect(addToChat(page)).toBeVisible({ timeout: 3000 });
-      const before = await addToChat(page).boundingBox();
+      await expect(quoteButton(page)).toBeVisible({ timeout: 3000 });
+      const before = await quoteButton(page).boundingBox();
       expect(before).not.toBeNull();
       beforeY = before!.y;
     }).toPass({ timeout: 30000 });
@@ -483,15 +661,16 @@ test.describe('quote references', () => {
     const moved = await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.25);
     expect(Math.abs(moved)).toBeGreaterThan(0);
 
-    await expect(addToChat(page)).toBeVisible();
+    await expect(quoteButton(page)).toBeVisible();
     await expect(async () => {
-      const after = await addToChat(page).boundingBox();
+      const after = await quoteButton(page).boundingBox();
       expect(after).not.toBeNull();
       expect(Math.abs(after!.y - beforeY)).toBeGreaterThan(Math.abs(moved) / 2);
     }).toPass({ timeout: 5000 });
 
     // Still the right excerpt after travelling with the text.
-    await addToChat(page).click();
+    await quoteButton(page).click();
+    await replyField(page).press('Enter');
     await expect(pendingChips(page)).toContainText(OPENING_PARAGRAPH);
   });
 
@@ -509,7 +688,7 @@ test.describe('quote references', () => {
     await expect(async () => {
       await scrollSelectionTo(page, TABLE_CELL, 0.5);
       await selectMessageText(page, TABLE_CELL);
-      await expect(addToChat(page)).toBeVisible({ timeout: 3000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 3000 });
     }).toPass({ timeout: 30000 });
 
     const scrolledAway = await page.evaluate(() => {
@@ -524,7 +703,7 @@ test.describe('quote references', () => {
     });
     expect(Math.abs(scrolledAway)).toBeGreaterThan(0);
 
-    await expect(addToChat(page)).toBeHidden({ timeout: 5000 });
+    await expect(quoteButton(page)).toBeHidden({ timeout: 5000 });
   });
 
   test('hides the popup when a table is scrolled sideways past the selection', async ({ page }) => {
@@ -539,7 +718,7 @@ test.describe('quote references', () => {
     await expect(async () => {
       await scrollSelectionTo(page, TABLE_CELL, 0.5);
       await selectMessageText(page, TABLE_CELL);
-      await expect(addToChat(page)).toBeVisible({ timeout: 3000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 3000 });
     }).toPass({ timeout: 30000 });
 
     const scrolledSideways = await page.evaluate(() => {
@@ -558,7 +737,7 @@ test.describe('quote references', () => {
     });
     expect(scrolledSideways).toBeGreaterThan(0);
 
-    await expect(addToChat(page)).toBeHidden({ timeout: 5000 });
+    await expect(quoteButton(page)).toBeHidden({ timeout: 5000 });
   });
 
   test('hides the popup when the selection collapses without a mouse event', async ({ page }) => {
@@ -572,14 +751,14 @@ test.describe('quote references', () => {
 
     await expect(async () => {
       await doubleClickWord(page, MOCK_REPLY_TEXT);
-      await expect(addToChat(page)).toBeVisible({ timeout: 3000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 3000 });
     }).toPass({ timeout: 30000 });
 
     // Collapse the selection the way a streaming markdown re-render does —
     // dropping the selected text node fires only `selectionchange`, not a
     // mouse/key event. The popup must not linger over the now-empty caret.
     await page.evaluate(() => window.getSelection()?.collapseToEnd());
-    await expect(addToChat(page)).toBeHidden({ timeout: 5000 });
+    await expect(quoteButton(page)).toBeHidden({ timeout: 5000 });
   });
 
   test('stages each selection as its own chip in the tray, and removes one @scenario:staged-quotes-show-as-chips-and-remove-one', async ({
@@ -718,12 +897,12 @@ test.describe('quote references on touch devices', () => {
 
     await expect(async () => {
       await touchSelect(page, CLOSING_PARAGRAPH);
-      await expect(addToChat(page)).toBeVisible({ timeout: 5000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 5000 });
     }).toPass({ timeout: 30000 });
 
     // The OS callout (Copy/Share/Look Up) claims the space directly above a
     // touch selection, so the popup takes the space below it.
-    const popup = await addToChat(page).boundingBox();
+    const popup = await quoteButton(page).boundingBox();
     const bottom = await selectionBottom(page);
     expect(popup).not.toBeNull();
     expect(bottom).not.toBeNull();
@@ -734,7 +913,14 @@ test.describe('quote references on touch devices', () => {
 
     // Tapping has to commit before the tap dismisses the selection out from
     // under the click, the second reason this was unusable on a phone.
-    await addToChat(page).tap();
+    await quoteButton(page).tap();
+    // The caret is in the field for the reply, which is what opens a phone's keyboard, and stays
+    // there: the click a browser sends after a tap must not land on what has just opened.
+    await expect(replyField(page)).toBeFocused();
+    await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+    await expect(replyField(page)).toBeFocused();
+    await expect(pendingChips(page)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Add to message' }).tap();
     await expect(pendingChips(page)).toHaveCount(1);
     await expect(pendingChips(page)).toContainText(CLOSING_PARAGRAPH);
   });
@@ -747,12 +933,16 @@ test.describe('quote references on touch devices', () => {
     const seeded = await sendMessage(page, 'seed for touch quote');
     expect(seeded.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
+    await waitForReplyToSettle(page);
 
     await expect(async () => {
       await touchSelect(page, MOCK_REPLY_TEXT);
-      const button = addToChat(page);
+      const button = quoteButton(page);
       await expect(button).toBeVisible({ timeout: 5000 });
-      await button.tap();
+      await button.tap({ timeout: POPUP_PRESS_TIMEOUT });
+      await page
+        .getByRole('button', { name: 'Add to message' })
+        .tap({ timeout: POPUP_PRESS_TIMEOUT });
       await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
@@ -771,18 +961,20 @@ test.describe('quote references on touch devices', () => {
 
     await expect(async () => {
       await touchSelect(page, CLOSING_PARAGRAPH);
-      await expect(addToChat(page)).toBeVisible({ timeout: 5000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 5000 });
     }).toPass({ timeout: 30000 });
 
     // Committing on the press would make this gesture — starting a scroll on
     // the button, or touching it and thinking better of it — add the quote
     // anyway. A button has to stay cancellable.
-    const popup = await addToChat(page).boundingBox();
+    const popup = await quoteButton(page).boundingBox();
     expect(popup).not.toBeNull();
     const centre = { x: popup!.x + popup!.width / 2, y: popup!.y + popup!.height / 2 };
     await page.evaluate(
       ({ x, y }) => {
-        const button = document.querySelector('[data-testid="add-to-chat-button"]');
+        const button = document.querySelector(
+          '[data-testid="selection-menu"] [data-action="quote"]',
+        );
         if (!button) {
           throw new Error('Popup is not mounted');
         }
@@ -809,10 +1001,10 @@ test.describe('quote references on touch devices', () => {
 
     await expect(async () => {
       await touchSelect(page, CLOSING_PARAGRAPH);
-      await expect(addToChat(page)).toBeVisible({ timeout: 5000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 5000 });
     }).toPass({ timeout: 30000 });
 
-    const popup = await addToChat(page).boundingBox();
+    const popup = await quoteButton(page).boundingBox();
     expect(popup).not.toBeNull();
 
     // A press keeps the button alive through a collapsing selection so the
@@ -828,7 +1020,7 @@ test.describe('quote references on touch devices', () => {
     // the press is still masking it.
     const press = { x: popup!.x + popup!.width / 2, y: popup!.y + popup!.height / 2 };
     await page.evaluate(({ x, y }) => {
-      const button = document.querySelector('[data-testid="add-to-chat-button"]');
+      const button = document.querySelector('[data-testid="selection-menu"] [data-action="quote"]');
       if (!button) {
         throw new Error('Popup is not mounted');
       }
@@ -862,7 +1054,7 @@ test.describe('quote references on touch devices', () => {
     expect(collapseDelivered, 'the masked collapse must reach the component').toBe(true);
 
     await page.evaluate(() => {
-      const button = document.querySelector('[data-testid="add-to-chat-button"]');
+      const button = document.querySelector('[data-testid="selection-menu"] [data-action="quote"]');
       if (!button) {
         throw new Error('Popup was dismissed before the press ended');
       }
@@ -876,7 +1068,7 @@ test.describe('quote references on touch devices', () => {
       );
     });
 
-    await expect(addToChat(page)).toBeHidden({ timeout: 5000 });
+    await expect(quoteButton(page)).toBeHidden({ timeout: 5000 });
     await expect(pendingChips(page)).toHaveCount(0);
   });
 
@@ -885,8 +1077,6 @@ test.describe('quote references on touch devices', () => {
   }) => {
     test.setTimeout(120000);
     await seedParagraphReply(page);
-    await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden();
-    await waitForReplyToSettle(page, CLOSING_PARAGRAPH);
 
     // A mouse-less selection is only published once it has been quiet for the
     // settle interval, and nothing is tracked until then — so a scroll inside
@@ -912,7 +1102,7 @@ test.describe('quote references on touch devices', () => {
     // an element that has not been created *yet*, so checking straight away
     // would pass before the timer had a chance to publish anything.
     await page.waitForTimeout(SETTLE_OBSERVATION_MS);
-    await expect(addToChat(page)).toBeHidden();
+    await expect(quoteButton(page)).toBeHidden();
     await expect(pendingChips(page)).toHaveCount(0);
   });
 
@@ -923,7 +1113,7 @@ test.describe('quote references on touch devices', () => {
     await expect(async () => {
       await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.75);
       await touchSelect(page, OPENING_PARAGRAPH);
-      await expect(addToChat(page)).toBeVisible({ timeout: 5000 });
+      await expect(quoteButton(page)).toBeVisible({ timeout: 5000 });
     }).toPass({ timeout: 30000 });
 
     // Nudging the list (the URL bar collapsing does the same via `resize`) used
@@ -931,8 +1121,9 @@ test.describe('quote references on touch devices', () => {
     const moved = await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.25);
     expect(Math.abs(moved)).toBeGreaterThan(0);
 
-    await expect(addToChat(page)).toBeVisible();
-    await addToChat(page).tap();
+    await expect(quoteButton(page)).toBeVisible();
+    await quoteButton(page).tap();
+    await replyField(page).press('Enter');
     await expect(pendingChips(page)).toContainText(OPENING_PARAGRAPH);
   });
 });

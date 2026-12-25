@@ -2,7 +2,7 @@ import { useId, useCallback, useEffect, useMemo, useRef, useState, useContext } 
 import { cn, useLocalize } from '@librechat/client';
 import { Lightbulb, ChevronDown } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import type { RailHover } from './rail';
 import {
@@ -19,12 +19,12 @@ import {
   revealFoldHeader,
   FoldHeaderContext,
 } from './rail';
+import { DisclosureReportContext, GeneratedToolLabelContext } from '../../react/parts/disclosure';
+import { NAV_CLEARANCE, FOLD_RAIL_CLASSES, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import { scheduleMessageContentLayoutReconcile } from '../../react/messages/messageLayout';
 import { FailedRevealContext, FailedRevealPill, useFailedRevealTrigger } from './reveal';
 import { getOutcomeStatus, isSpanFailed, summarizeSpan } from '../../core/parts/outcome';
-import { FOLD_RAIL_CLASSES, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import useExpandCollapse, { EXPAND_TRANSITION } from './useExpandCollapse';
-import { GeneratedToolLabelContext } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { getActivityLabelText } from '../../core/parts/activityLabels';
 import { MessageSurfaceContext } from '../../react/messages/surface';
@@ -42,7 +42,7 @@ import SearchVerticals from './verticals';
 import PhaseLabel from './PhaseLabel';
 import { useFoldParts } from './fold';
 
-type ActivityPhasePart = Extract<TMessageContentParts, { type: ContentTypes.ACTIVITY_LABEL }> & {
+type ActivityPhasePart = Extract<StoredContentPart, { type: ContentTypes.ACTIVITY_LABEL }> & {
   activity_label_type?: 'phase';
   activity_start_index?: number;
   activity_end_index?: number;
@@ -88,7 +88,7 @@ function SpanGlyph({
   parts,
   attachments,
 }: {
-  parts: ReadonlyArray<TMessageContentParts | undefined>;
+  parts: ReadonlyArray<StoredContentPart | undefined>;
   attachments?: TAttachment[];
 }): React.JSX.Element {
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
@@ -135,7 +135,7 @@ function LivePhaseHeader({
   onAnnounce,
   railHover,
 }: {
-  parts: ReadonlyArray<TMessageContentParts | undefined>;
+  parts: ReadonlyArray<StoredContentPart | undefined>;
   animate: boolean;
   /** The rows are on screen: title the span by its newest label rather than
    *  repeat a line the reader can see below. */
@@ -276,9 +276,9 @@ export interface ActivityPhaseGroupProps {
   /** The span's parts while the run is still writing it. Present, the header
    *  reads the newest activity out of them — throttled — instead of a
    *  generated label, and renders as a live row rather than a settled one. */
-  liveParts?: ReadonlyArray<TMessageContentParts | undefined>;
+  liveParts?: ReadonlyArray<StoredContentPart | undefined>;
   /** The span's parts once settled, for the header's icon stack. */
-  spanParts?: ReadonlyArray<TMessageContentParts | undefined>;
+  spanParts?: ReadonlyArray<StoredContentPart | undefined>;
   onExpansionChange?: (expanded: boolean) => void;
   /** The app's embedded views for the phase's attachments, drawn under its files. */
   renderAppViews?: (attachments: TAttachment[]) => ReactNode;
@@ -420,6 +420,9 @@ export default function ActivityPhaseGroup({
     [],
   );
 
+  const report = useContext(DisclosureReportContext);
+  const held = useRef(outcomeParts);
+  held.current = outcomeParts;
   const handleToggle = useCallback(() => {
     userOverrideRef.current = true;
     cancelEntranceRef.current?.();
@@ -428,7 +431,8 @@ export default function ActivityPhaseGroup({
     setIsSettled(true);
     onExpansionChange?.(!isExpanded);
     setIsExpanded(!isExpanded);
-  }, [mountBody, isExpanded, onExpansionChange]);
+    report?.({ kind: 'group', open: !isExpanded, parts: held.current ?? [] });
+  }, [mountBody, isExpanded, onExpansionChange, report]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */
@@ -451,9 +455,10 @@ export default function ActivityPhaseGroup({
     if (!isExpanded) {
       onExpansionChange?.(true);
       setIsExpanded(true);
+      report?.({ kind: 'group', open: true, parts: held.current ?? [] });
     }
     requestReveal();
-  }, [mountBody, isExpanded, onExpansionChange, requestReveal]);
+  }, [mountBody, isExpanded, onExpansionChange, requestReveal, report]);
 
   /** An open card is titled by its stable label: the rows themselves carry
    *  the live line now, and a header that kept tickering above them would
@@ -538,6 +543,7 @@ export default function ActivityPhaseGroup({
          *  at the top of the viewport. The containing block is this card, so
          *  the header stops pinning where its own rows end. */
         className={cn(
+          NAV_CLEARANCE.pad,
           foldsIn && 'tool-call-expand',
           isExpanded && 'sticky top-0 z-[1]',
           isExpanded && messageSurface,

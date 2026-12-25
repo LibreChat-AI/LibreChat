@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { Tools } from 'librechat-data-provider';
 import { ToolCall } from '@librechat/chat/components';
+import { Tools, Constants } from 'librechat-data-provider';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
@@ -12,13 +12,14 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
     const subject = values?.[0];
     const translations: Record<string, string> = {
-      com_assistants_completed_function: `Completed ${subject}`,
+      com_ui_completed_function: `Completed ${subject}`,
       com_ui_tool_calling: `Calling ${subject}`,
       com_ui_tool_preparing: `Preparing ${subject}`,
-      com_assistants_running_var: `Running ${subject}`,
-      com_assistants_running_action: 'Running action',
+      com_ui_running_var: `Running ${subject}`,
+      com_ui_running_action: 'Running action',
       com_ui_cancelled: 'Cancelled',
       com_ui_tool_failed: 'failed',
+      com_ui_failed_subject: `Failed: ${subject}`,
     };
     return translations[key] || key;
   },
@@ -28,6 +29,7 @@ jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPAppFrame: jest.requireActual('~/hooks/MCP/useMCPAppFrame').useMCPAppFrame,
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 
 jest.mock('~/hooks/MCP/useAppBridge', () => ({ useAppBridge: jest.fn() }));
@@ -77,6 +79,23 @@ function renderWithPolicy(
     </RecoilRoot>,
   );
 }
+
+describe('a failed MCP call', () => {
+  it('says failed once on its row, and still announces the failure', () => {
+    renderWithPolicy(
+      <ToolCall
+        {...mockProps}
+        name={`search_handbook${Constants.mcp_delimiter}handbook`}
+        output="Down for maintenance"
+        runStepStatus="failed"
+      />,
+    );
+
+    const row = screen.getByRole('button', { name: /search_handbook/ });
+    expect(row.textContent?.match(/failed/gi)).toHaveLength(1);
+    expect(screen.getByText('Failed: search_handbook')).toBeInTheDocument();
+  });
+});
 
 describe('ToolCall MCP apps', () => {
   const originalSandboxUrl = process.env.VITE_MCP_SANDBOX_URL;

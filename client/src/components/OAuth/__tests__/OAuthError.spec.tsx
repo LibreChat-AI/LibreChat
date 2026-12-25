@@ -7,6 +7,7 @@ const mockAnnounce = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   announceOAuthSettled: (settlement: unknown) => mockAnnounce(settlement),
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -39,4 +40,28 @@ describe('OAuthError', () => {
     expect(screen.getByRole('heading', { name: 'com_ui_oauth_error_title' })).toBeInTheDocument();
     expect(screen.getByText('com_ui_oauth_error_invalid_state')).toBeInTheDocument();
   });
+
+  it.each([
+    ['access_denied', 'com_ui_oauth_error_access_denied'],
+    ['invalid_scope', 'com_ui_oauth_error_invalid_scope'],
+    ['invalid_client', 'com_ui_oauth_error_invalid_client'],
+    ['unauthorized_client', 'com_ui_oauth_error_unauthorized_client'],
+    ['invalid_grant', 'com_ui_oauth_error_invalid_grant'],
+    ['invalid_request', 'com_ui_oauth_error_invalid_request'],
+    ['invalid_target', 'com_ui_oauth_error_invalid_target'],
+    ['unsupported_grant_type', 'com_ui_oauth_error_unsupported_grant_type'],
+    ['server_error', 'com_ui_oauth_error_server_error'],
+    ['temporarily_unavailable', 'com_ui_oauth_error_temporarily_unavailable'],
+  ])('maps standard OAuth error code %s to %s', (code, expectedKey) => {
+    renderAt(`/oauth/error?error=${code}`);
+    expect(screen.getByText(expectedKey)).toBeInTheDocument();
+  });
+
+  it.each(['unknown_error', 'custom_provider_error'])(
+    'falls back to the generic message for unknown code %s',
+    (code) => {
+      renderAt(`/oauth/error?error=${code}`);
+      expect(screen.getByText('com_ui_oauth_error_generic')).toBeInTheDocument();
+    },
+  );
 });

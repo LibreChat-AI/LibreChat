@@ -166,22 +166,6 @@ const SECRET_FIELD_CASES: SecretFieldCase[] = [
     siblingPath: 'webSearch.rerankerType',
     siblingValue: 'cohere',
   },
-  {
-    path: 'endpoints.assistants.apiKey',
-    previewPath: 'endpoints.assistants.apiKeyPreview',
-    section: 'endpoints',
-    object: { assistants: { apiKey: SECRET, disableBuilder: true } },
-    siblingPath: 'endpoints.assistants.disableBuilder',
-    siblingValue: false,
-  },
-  {
-    path: 'endpoints.azureAssistants.apiKey',
-    previewPath: 'endpoints.azureAssistants.apiKeyPreview',
-    section: 'endpoints',
-    object: { azureAssistants: { apiKey: SECRET, disableBuilder: true } },
-    siblingPath: 'endpoints.azureAssistants.disableBuilder',
-    siblingValue: false,
-  },
 ];
 
 /** Fields whose values conventionally hold `${ENV_VAR}` placeholder references. */
@@ -190,7 +174,6 @@ const PLACEHOLDER_CASES = [
   { path: 'speech.tts.openai.apiKey', placeholder: '${TTS_API_KEY}' },
   { path: 'webSearch.serperApiKey', placeholder: '${SERPER_API_KEY}' },
   { path: 'webSearch.keenableApiKey', placeholder: '${KEENABLE_API_KEY}' },
-  { path: 'endpoints.assistants.apiKey', placeholder: '${ASSISTANTS_API_KEY}' },
 ];
 
 function mockReq(overrides: Record<string, unknown> = {}): ServerRequest {
@@ -307,7 +290,7 @@ function createRealHandlers(
     toggleConfigActiveTracked: configMethods.toggleConfigActiveTracked,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     overrideEnvAllowlist: ENV_ALLOWLIST,
     ...overrides,
   });
@@ -2315,10 +2298,13 @@ describe('env reference allowlist on admin writes', () => {
     expect(await mongoose.models.Config.findOne({ principalId })).toBeNull();
   });
 
-  it('accepts names librechat.yaml references and names the operator lists', async () => {
+  it('accepts names librechat.yaml references and names the operator lists with an address', async () => {
+    process.env.YAML_OCR_URL = 'https://ocr.yaml.example/v1';
+    const ocr = { baseURL: '${YAML_OCR_URL}' };
+    const envDestinations = { EXTRA_GATEWAY_KEY: ['${YAML_OCR_URL}'] };
     const yamlHandlers = createRealHandlers({
-      overrideEnvAllowlist: 'EXTRA_GATEWAY_KEY',
-      getAppConfig: async () => ({ config: { ocr: { baseURL: '${YAML_OCR_URL}' } } }) as never,
+      getAppConfig: async () =>
+        ({ config: { ocr, envDestinations }, ocr: loadOCRConfig(ocr as never) }) as never,
     });
     const principalId = nextPrincipalId();
 
@@ -2327,11 +2313,21 @@ describe('env reference allowlist on admin writes', () => {
       [
         { fieldPath: 'ocr.baseURL', value: '${YAML_OCR_URL}' },
         { fieldPath: 'ocr.apiKey', value: '${EXTRA_GATEWAY_KEY}' },
-        { fieldPath: 'webSearch.serperApiKey', value: '${OPENAI_API_KEY}' },
+        {
+          fieldPath: 'summarization',
+          value: {
+            provider: 'anthropic',
+            parameters: {
+              apiKey: '${ANTHROPIC_API_KEY}',
+              anthropicApiUrl: 'https://api.anthropic.com',
+            },
+          },
+        },
       ],
       {},
       yamlHandlers,
     );
+    delete process.env.YAML_OCR_URL;
     expect(res.statusCode).toBe(200);
   });
 

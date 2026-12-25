@@ -31,3 +31,23 @@ it('retains the agent workspace preference and explicit reset through serializat
   agent.code_workspace_id = '';
   expect(new Agent(agent.toObject()).toObject().code_workspace_id).toBe('');
 });
+
+it('stores additional workspace defaults as strings and distinguishes an empty list from absence', () => {
+  // Evaluate the schema while the test runs so mutation coverage can observe its initializer.
+  jest.isolateModules(() => {
+    const { model } = jest.requireActual<typeof import('mongoose')>('mongoose');
+    const { default: schema } = jest.requireActual<typeof import('./agent')>('./agent');
+    const Agent = model('AdditionalWorkspaceDefaults', schema);
+    const agent = new Agent({});
+    expect(agent.toObject().code_additional_workspace_ids).toBeUndefined();
+
+    agent.set('code_additional_workspace_ids', ['librechat', 42]);
+    expect(Agent.hydrate(agent.toObject()).code_additional_workspace_ids).toEqual([
+      'librechat',
+      '42',
+    ]);
+
+    agent.code_additional_workspace_ids = [];
+    expect(Agent.hydrate(agent.toObject()).code_additional_workspace_ids).toEqual([]);
+  });
+});

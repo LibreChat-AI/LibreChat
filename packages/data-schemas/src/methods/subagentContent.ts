@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { IConversation, IMessage } from '~/types';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
@@ -33,7 +33,7 @@ const scopeFilter = (scope: SubagentContentScope) => ({
 /** Preserve source/topology records when erasure fails, and fence admitted appends first. */
 export async function prepareSubagentContentDeletion(
   mongoose: typeof import('mongoose'),
-  filter: Pick<FilterQuery<IMessage>, 'user' | 'tenantId' | 'conversationId'>,
+  filter: Pick<QueryFilter<IMessage>, 'user' | 'tenantId' | 'conversationId'>,
 ): Promise<void> {
   const Content = mongoose.models.SubagentContent as Model<ISubagentContentChunk> | undefined;
   if (Content == null) return;
@@ -225,7 +225,7 @@ export function createSubagentContentMethods(mongoose: typeof import('mongoose')
         ...scopeFilter(scope),
         fragment: -1,
         ...(throughRevision == null ? {} : { revision: { $lte: throughRevision } }),
-        ...activeExpirationFilter(),
+        ...activeExpirationFilter<ISubagentContentChunk>(),
       })
       .sort({ revision: -1 })
       .select('revision throughSequence -_id')
@@ -247,7 +247,7 @@ export function createSubagentContentMethods(mongoose: typeof import('mongoose')
         ...scopeFilter(scope),
         fragment: -1,
         throughSequence: { $gt: afterSequence },
-        ...activeExpirationFilter(),
+        ...activeExpirationFilter<ISubagentContentChunk>(),
       })
         .sort({ throughSequence: 1 })
         .select('revision -_id')
@@ -258,7 +258,7 @@ export function createSubagentContentMethods(mongoose: typeof import('mongoose')
     const cursor = Model.find({
       ...scopeFilter(scope),
       revision: { $gte: fromRevision, $lte: throughRevision },
-      ...activeExpirationFilter(),
+      ...activeExpirationFilter<ISubagentContentChunk>(),
     })
       .sort({ revision: 1, fragment: 1 })
       .lean()

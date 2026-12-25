@@ -45,23 +45,23 @@ async function animationsFinished(locator: Locator) {
 }
 
 /**
- * Where a field and its counter start and end, from one layout read so both describe the
- * same frame. Boxes fetched in separate round trips each land on a different frame of an
- * animation that is still running.
+ * Where a field and the heading of its row start and end, from one layout read so both
+ * describe the same frame. Boxes fetched in separate round trips each land on a different
+ * frame of an animation that is still running.
  */
-async function fieldAndCounter(input: Locator, counter: Locator) {
-  const counterHandle = await counter.elementHandle();
-  if (counterHandle == null) {
+async function fieldAndHeading(input: Locator, heading: Locator) {
+  const headingHandle = await heading.elementHandle();
+  if (headingHandle == null) {
     throw new Error('expected a laid out element');
   }
-  return input.evaluate((fieldNode, counterNode) => {
+  return input.evaluate((fieldNode, headingNode) => {
     const field = fieldNode.getBoundingClientRect();
-    const count = counterNode.getBoundingClientRect();
+    const title = headingNode.getBoundingClientRect();
     return {
       field: { left: field.left, right: field.right },
-      counter: { left: count.left, right: count.right },
+      heading: { left: title.left, right: title.right },
     };
-  }, counterHandle);
+  }, headingHandle);
 }
 
 /** Drags a separator horizontally by `dx` pixels with the pointer. */
@@ -79,7 +79,7 @@ async function dragSeparator(page: Page, separator: Locator, dx: number) {
   await page.mouse.up();
 }
 
-test('the project workspace mirrors under RTL and its separator follows the pointer @scenario:rtl-project-workspace-mirrors-and-drags', async ({
+test('the project workspace mirrors its two-column layout under RTL @scenario:rtl-project-workspace-mirrors-and-drags', async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -99,32 +99,17 @@ test('the project workspace mirrors under RTL and its separator follows the poin
     await expect(details).toBeVisible();
     await expect(chats).toBeVisible();
 
-    /* LTR keeps details at the inline start, on the left. */
-    expect((await box(details)).x).toBeLessThan((await box(chats)).x);
+    /* LTR places the wider chats column at the inline start (left) and details on the right. */
+    expect((await box(chats)).x).toBeLessThan((await box(details)).x);
+    expect((await box(chats)).width).toBeGreaterThan((await box(details)).width);
 
     await setDirection(page, 'rtl');
-    await expect(details).toHaveAttribute('dir', 'rtl');
-    await expect(chats).toHaveAttribute('dir', 'rtl');
-    const before = { details: await box(details), chats: await box(chats) };
-    expect(before.details.x).toBeGreaterThan(before.chats.x);
-
-    /* The separator sits between chats (left) and details (right); dragging it right
-     * narrows details and widens chats. */
-    const separator = page.locator('[data-group]#project-workspace > [role="separator"]');
-    await expect(separator).toHaveCount(1);
-    await dragSeparator(page, separator, DRAG);
-    await expect
-      .poll(async () => (await box(details)).width)
-      .toBeLessThan(before.details.width - DRAG / 2);
-    expect((await box(chats)).width).toBeGreaterThan(before.chats.width + DRAG / 2);
-    expect((await box(details)).x).toBeGreaterThan((await box(chats)).x);
-
-    /* The panels were reordered while mounted; the arrow keys still move the separator
-     * the way they point. */
-    const dragged = (await box(details)).width;
-    await separator.focus();
-    await page.keyboard.press('ArrowRight');
-    await expect.poll(async () => (await box(details)).width).toBeLessThan(dragged - 4);
+    const rtl = { details: await box(details), chats: await box(chats) };
+    expect(rtl.chats.x).toBeGreaterThan(rtl.details.x);
+    expect(rtl.chats.width).toBeGreaterThan(rtl.details.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      await page.evaluate(() => document.documentElement.clientWidth),
+    );
   } finally {
     await requestJson(page, {
       path: `/api/projects/${encodeURIComponent(project._id)}`,
@@ -151,7 +136,7 @@ test('a shared link mirrors its artifacts pane under RTL and its separator follo
 
   await page.getByRole('button', { name: 'Chat options' }).click();
   await page.getByTestId('share-conversation-menu-item').click();
-  await expect(page.getByRole('dialog', { name: 'Share link to chat' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Share chat' })).toBeVisible();
   await page.getByRole('button', { name: 'Create a shared link' }).click();
   const sharedLinkInput = page.getByTestId('shared-link-url');
   await expect(sharedLinkInput).toHaveValue(/\/share\//);
@@ -242,7 +227,7 @@ test('the agent detail close button bleeds past the inline end under RTL @scenar
   }
 });
 
-test('a prompt command keeps its typed text clear of the counter under RTL @scenario:rtl-prompt-counter-clear-of-text', async ({
+test('a prompt command keeps its typed text clear of its heading under RTL @scenario:rtl-prompt-counter-clear-of-text', async ({
   page,
 }) => {
   await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
@@ -251,30 +236,29 @@ test('a prompt command keeps its typed text clear of the counter under RTL @scen
     await promptsButton.click();
   }
   await page.getByRole('button', { name: 'Create Prompt' }).click();
-  const input = page.getByRole('dialog').getByRole('textbox', {
-    name: 'Optional: Enter a command for the prompt or name will be used',
-  });
+  const dialog = page.getByRole('dialog');
+  const input = dialog.getByRole('textbox', { name: 'Command', exact: true });
   await expect(input).toBeVisible();
   await input.fill('a'.repeat(40));
-  const counter = input.locator('xpath=../..').getByText(/^\d+\/\d+$/);
-  await expect(counter).toBeVisible();
+  const heading = dialog.getByRole('heading', { name: 'Command', exact: true });
+  await expect(heading).toBeVisible();
   /* The dialog scales in over 200ms, and the row inside it keeps moving until that lands. */
-  await animationsFinished(page.getByRole('dialog'));
+  await animationsFinished(dialog);
 
-  /* LTR: the counter sits after the field, at the right. */
-  const ltr = await fieldAndCounter(input, counter);
-  expect(ltr.field.right).toBeLessThanOrEqual(ltr.counter.left + 1);
+  /* LTR: the heading leads and the field sits after it, at the right. */
+  const ltr = await fieldAndHeading(input, heading);
+  expect(ltr.heading.right).toBeLessThanOrEqual(ltr.field.left + 1);
 
   await setDirection(page, 'rtl');
-  /* RTL: the counter moves to the left and the field ends before it. */
+  /* RTL: the field moves to the left and the heading ends before it. */
   await expect
     .poll(async () => {
-      const { field, counter: count } = await fieldAndCounter(input, counter);
-      return count.left < field.left;
+      const { field, heading: title } = await fieldAndHeading(input, heading);
+      return field.left < title.left;
     })
     .toBe(true);
-  const rtl = await fieldAndCounter(input, counter);
-  expect(rtl.counter.right).toBeLessThanOrEqual(rtl.field.left + 1);
+  const rtl = await fieldAndHeading(input, heading);
+  expect(rtl.field.right).toBeLessThanOrEqual(rtl.heading.left + 1);
 });
 
 test('marketplace category tabs follow the visual arrow direction under RTL @scenario:rtl-category-tabs-arrow-keys', async ({

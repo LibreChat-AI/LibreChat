@@ -11,10 +11,10 @@ const TEXTAREA_VARIANTS: Record<
   'default' | 'transparent' | 'document' | 'code' | 'note' | 'flush' | 'embedded',
   string
 > = {
-  default: 'bg-surface-secondary',
+  default: 'bg-transparent',
   transparent: fieldFillTransparent,
   document: `${fieldFillTransparent} text-base leading-relaxed`,
-  code: 'bg-surface-secondary font-mono text-xs',
+  code: 'bg-transparent font-mono text-xs',
   /** A short free-text note inside a dialog, such as a rating's extra feedback: the larger corner
    *  and an even, tighter pad. */
   note: 'bg-surface-secondary rounded-xl p-2',

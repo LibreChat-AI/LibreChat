@@ -6,6 +6,7 @@ import type { MCPServerInfo } from '~/common';
 import { makeSkill, makePlugin, makeMcpServer } from 'test/itemFactories';
 import ToolsSection from '../ToolsSection';
 
+let mockCatalog: AgentItem[] = [];
 let mockSelected: AgentItem[] = [];
 let mockAgentTools: string[] = [];
 let mockMcpServers = new Map<string, MCPServerInfo>();
@@ -51,7 +52,7 @@ jest.mock('~/hooks/MCP', () => ({
 }));
 
 jest.mock('../hooks', () => ({
-  useAgentItems: () => ({ catalog: [], selected: mockSelected, tools: mockAgentTools }),
+  useAgentItems: () => ({ catalog: mockCatalog, selected: mockSelected, tools: mockAgentTools }),
   useResolvedSkills: (skills?: unknown[]) => skills,
   useAgentFileEntries: () => mockFileEntries,
   useUninstallToolCredentials: () => jest.fn(),
@@ -59,14 +60,16 @@ jest.mock('../hooks', () => ({
 
 jest.mock('../ToolRow', () => ({
   __esModule: true,
-  default: ({ item, onRemove }: { item: AgentItem; onRemove: (item: AgentItem) => void }) => (
+  default: ({ item, onRemove }: { item: AgentItem; onRemove?: (item: AgentItem) => void }) => (
     <button
       type="button"
       aria-label={`remove-${item.id}`}
       data-status={item.status}
-      onClick={() => onRemove(item)}
+      disabled={!onRemove}
+      onClick={() => onRemove?.(item)}
     >
       {item.id}
+      {item.kind === 'builtin' && item.detail}
       {item.kind === 'mcp' ? <span>{item.toolCount}</span> : null}
     </button>
   ),
@@ -109,6 +112,8 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
+  InfoHoverCard: jest.requireActual('@librechat/client').InfoHoverCard,
   useToastContext: () => ({ showToast: jest.fn() }),
   Button: ({
     children,
@@ -162,7 +167,7 @@ jest.mock('../ToolsMarketplaceDialog', () => ({
 const fileSearchItem: AgentItem = {
   kind: 'builtin',
   id: 'file_search',
-  name: 'com_assistants_file_search',
+  name: 'com_ui_tool_name_file_search',
   description: '',
   iconKey: 'file_search',
 };
@@ -176,6 +181,7 @@ const skillItem: AgentItem = {
 };
 
 beforeEach(() => {
+  mockCatalog = [];
   mockSelected = [];
   mockAgentTools = [];
   mockMcpServers = new Map();
@@ -185,9 +191,10 @@ beforeEach(() => {
 });
 
 describe('ToolsSection', () => {
-  test('renders Tools header', () => {
-    render(<ToolsSection agentId="a" />);
-    expect(screen.getByText('com_ui_tools_section_title')).toBeInTheDocument();
+  test('renders Tools header as a semantic section heading without an unassociated label', () => {
+    const { container } = render(<ToolsSection agentId="a" />);
+    expect(screen.getByRole('heading', { name: 'com_ui_tools_section_title' })).toBeInTheDocument();
+    expect(container.querySelector('label')).toBeNull();
   });
 
   test('renders the SkillsSection component', () => {
@@ -199,6 +206,39 @@ describe('ToolsSection', () => {
     const addButton = screen.getByRole('button', { name: 'com_ui_add_tools' });
     fireEvent.click(addButton);
     expect(screen.getByTestId('marketplace-open')).toBeInTheDocument();
+  });
+
+  test.each([
+    ['unset', undefined, undefined],
+    ['read', false, 'read'],
+    ['none', true, 'none'],
+    ['update', true, undefined],
+  ])('always lists memory, without a remove button, as %s', (label, memory, memory_access) => {
+    const memoryItem: AgentItem = {
+      kind: 'builtin',
+      id: 'memory',
+      name: 'com_ui_memory',
+      description: '',
+      iconKey: 'memory',
+    };
+    mockCatalog = [fileSearchItem, memoryItem];
+    mockSelected = label === 'update' ? [fileSearchItem, memoryItem] : [fileSearchItem];
+    mockFormValues = { memory, memory_access };
+    render(<ToolsSection agentId="a" />);
+
+    const rows = screen.getAllByRole('button', { name: /^remove-/ });
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual([
+      'remove-file_search',
+      'remove-memory',
+    ]);
+    expect(rows[1]).toHaveTextContent(`com_agents_memory_access_${label}`);
+    expect(rows[1]).toBeDisabled();
+    expect(rows[0]).toBeEnabled();
+  });
+
+  test('does not list memory where the deployment or the person has it off', () => {
+    render(<ToolsSection agentId="a" />);
+    expect(screen.queryByRole('button', { name: 'remove-memory' })).toBeNull();
   });
 
   test('wires SkillsSection add and remove callbacks', () => {
@@ -233,9 +273,11 @@ describe('ToolsSection', () => {
     );
   });
 
-  test('renders the Tools empty state when nothing is selected', () => {
+  test('renders the Tools empty state without inline explanation and puts the hint in the heading info button', () => {
     render(<ToolsSection agentId="a" />);
     expect(screen.getByText('com_ui_tools_empty')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_tools_empty_hint')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_tools_empty_hint' })).toBeInTheDocument();
   });
 
   test.each([
@@ -284,6 +326,45 @@ describe('ToolsSection', () => {
       'data-status',
       'needs_setup',
     );
+  });
+
+  test('merges attached unlisted MCP servers into the sorted MCP group by display name', () => {
+    mockAgentTools = ['search_mcp_shared-alpha', 'search_mcp_zebra'];
+    mockMcpServers.set(
+      'shared-alpha',
+      makeMcpServer({
+        serverName: 'shared-alpha',
+        consumeOnly: true,
+        isConfigured: true,
+        metadata: makePlugin({ name: 'Alpha Shared', pluginKey: 'shared-alpha' }),
+      }),
+    );
+    mockSelected = [
+      {
+        kind: 'mcp',
+        id: 'zebra',
+        name: 'Zebra',
+        description: '',
+        iconKey: 'mcp',
+        toolCount: 1,
+        server: makeMcpServer({ serverName: 'zebra' }),
+      },
+      {
+        kind: 'tool',
+        id: 'dalle',
+        name: 'DALL-E',
+        description: '',
+        iconKey: 'tool',
+        plugin: makePlugin({ pluginKey: 'dalle', name: 'DALL-E' }),
+      },
+    ];
+
+    render(<ToolsSection agentId="a" />);
+
+    const rows = screen
+      .getAllByRole('button', { name: /^remove-/ })
+      .map((button) => button.getAttribute('aria-label'));
+    expect(rows).toEqual(['remove-shared-alpha', 'remove-zebra', 'remove-dalle']);
   });
 
   test('counts every enumerable MCP tool when the server is attached by wildcard', () => {

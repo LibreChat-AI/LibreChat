@@ -1,5 +1,6 @@
 import type { TModelReasoning, TReasoningCapabilityMap } from './types';
 import type { SettingDefinition } from './generate';
+import type { ResponsesApiRouting } from './types';
 import {
   paramSettings,
   agentParamSettings,
@@ -28,13 +29,68 @@ const thinkingBudget = (params: SettingDefinition[]) =>
 const hasSetting = (params: SettingDefinition[], key: string) =>
   params.some((param) => param.key === key);
 
+describe('Responses API settings routing', () => {
+  it.each([
+    [EModelEndpoint.openAI, 'gpt-6-cyber'],
+    [EModelEndpoint.openAI, 'gpt-6.2-cyber'],
+    [EModelEndpoint.openAI, 'gpt-6-sol'],
+    [EModelEndpoint.openAI, 'gpt-6.2-sol'],
+    [EModelEndpoint.openAI, 'gpt-6-terra'],
+    [EModelEndpoint.azureOpenAI, 'gpt-6-luna'],
+  ])('selects the web-search policy for %s %s only when enabled', (endpoint, model) => {
+    const base = { default: false, on: true, off: false };
+    const search = { default: true, on: false, off: true };
+    const routing = { [model]: { ...base, withWebSearch: search } };
+    const setting = (webSearch?: boolean, policy: ResponsesApiRouting = routing) =>
+      applyModelAwareDefaults(
+        paramSettings[endpoint]!,
+        endpoint,
+        model,
+        policy,
+        undefined,
+        webSearch,
+      ).find(({ key }) => key === 'useResponsesApi');
+
+    expect(setting(true)).toMatchObject({
+      default: search.default,
+      enumMappings: { true: search.on, false: search.off },
+    });
+    for (const webSearch of [false, undefined]) {
+      expect(setting(webSearch)).toMatchObject({
+        default: base.default,
+        enumMappings: { true: base.on, false: base.off },
+      });
+    }
+    expect(setting(true, { [model]: base })).toEqual(setting(false));
+  });
+
+  it.each([
+    [EModelEndpoint.openAI, 'gpt-5.6'],
+    [EModelEndpoint.azureOpenAI, 'gpt-6-cyber'],
+    [EModelEndpoint.custom, 'gpt-6-sol'],
+  ])('does not enable routing for unsupported %s %s settings', (endpoint, model) => {
+    const routing = {
+      '*': {
+        default: false,
+        on: true,
+        off: false,
+        withWebSearch: { default: true, on: true, off: true },
+      },
+    };
+    const settings = paramSettings[EModelEndpoint.openAI]!;
+    expect(applyModelAwareDefaults(settings, endpoint, model, routing, undefined, true)).toEqual(
+      applyModelAwareDefaults(settings, endpoint, model),
+    );
+  });
+});
+
 describe('applyModelAwareDefaults', () => {
   it.each([[googleParams], [agentParamSettings[EModelEndpoint.google] as SettingDefinition[]]])(
     'offers Hydrogen controls in chat and Agents',
     (settings) => {
       const result = applyModelAwareDefaults(settings, EModelEndpoint.google, 'gemini-4-hydrogen');
       expect(maxOut(result)?.default).toBe(65536);
-      expect(maxOut(result)?.range?.max).toBe(65536);
+      expect(maxOut(result)?.range?.max).toBe(524288);
       expect(result.find((setting) => setting.key === 'thinkingLevel')?.options).toEqual([
         '',
         'low',
@@ -47,9 +103,57 @@ describe('applyModelAwareDefaults', () => {
       }
     },
   );
+  it.each([[googleParams], [agentParamSettings[EModelEndpoint.google] as SettingDefinition[]]])(
+    'offers Neon thinking levels without budget and sampling controls in chat and Agents',
+    (settings) => {
+      const result = applyModelAwareDefaults(settings, EModelEndpoint.google, 'gemini-4-neon');
+      expect(maxOut(result)).toMatchObject({ default: 65536, range: { max: 524288 } });
+      expect(result.find((setting) => setting.key === 'thinkingLevel')?.options).toEqual([
+        '',
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+      ]);
+      for (const key of ['temperature', 'topP', 'topK', 'thinkingBudget']) {
+        expect(hasSetting(result, key)).toBe(false);
+      }
+    },
+  );
+
+  it.each([[googleParams], [agentParamSettings[EModelEndpoint.google] as SettingDefinition[]]])(
+    'offers Carbon thinking levels without budget and sampling controls in chat and Agents',
+    (settings) => {
+      const result = applyModelAwareDefaults(settings, EModelEndpoint.google, 'gemini-4-carbon');
+      expect(result.find((setting) => setting.key === 'thinkingLevel')?.options).toEqual([
+        '',
+        'low',
+        'medium',
+        'high',
+      ]);
+      for (const key of ['temperature', 'topP', 'topK', 'thinkingBudget']) {
+        expect(hasSetting(result, key)).toBe(false);
+      }
+    },
+  );
+
   it('resolves the Google maxOutputTokens default for current Gemini models', () => {
     const result = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-2.5-pro');
     expect(maxOut(result)?.default).toBe(65535);
+  });
+
+  it('allows the eight-segment maximum for Gemini long-decode models', () => {
+    const result = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-4-carbon');
+    expect(maxOut(result)?.default).toBe(65535);
+    expect(maxOut(result)?.range).toMatchObject({ max: 524288, modelSpecific: true });
+
+    const neon = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-4-neon');
+    expect(maxOut(neon)?.default).toBe(65536);
+    expect(maxOut(neon)?.range).toMatchObject({ max: 524288, modelSpecific: true });
+
+    const helium = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-helium');
+    expect(maxOut(helium)?.default).toBe(65536);
+    expect(maxOut(helium)?.range).toMatchObject({ max: 65536, modelSpecific: true });
   });
 
   it('resolves the legacy default for older Gemini models', () => {
@@ -94,12 +198,13 @@ describe('applyModelAwareDefaults', () => {
     expect(hasSetting(result, 'temperature')).toBe(true);
   });
 
-  it('hides unsupported thinking and sampling controls for Opus 5.5', () => {
-    const result = applyModelAwareDefaults(
-      anthropicParams,
-      EModelEndpoint.anthropic,
-      'claude-opus-5-5',
-    );
+  it.each([
+    'claude-opus-5-5',
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'global.anthropic.claude-sonnet-5-6',
+  ])('hides unsupported thinking and sampling controls for %s', (model) => {
+    const result = applyModelAwareDefaults(anthropicParams, EModelEndpoint.anthropic, model);
 
     expect(hasSetting(result, 'thinking')).toBe(false);
     expect(hasSetting(result, 'thinkingBudget')).toBe(false);

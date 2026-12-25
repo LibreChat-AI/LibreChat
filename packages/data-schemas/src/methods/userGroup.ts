@@ -1,7 +1,13 @@
 import { Types } from 'mongoose';
 import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
+import type {
+  Model,
+  ClientSession,
+  QueryFilter,
+  QueryOptions,
+  UpdateWithAggregationPipeline,
+} from 'mongoose';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
-import type { Model, ClientSession, FilterQuery } from 'mongoose';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
 import {
   scoreSearchMatch,
@@ -11,9 +17,10 @@ import {
   buildUserSearchFilter,
   buildGroupSearchFilter,
 } from '~/utils/search';
+import { scopedCacheKey, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { runAfterTransaction } from '~/utils/postCommit';
-import { scopedCacheKey } from '~/config/tenantContext';
+import { currentTenantScope } from '~/tenant/policy';
 import { escapeRegExp } from '~/utils/string';
 
 export interface UserGroupDeps {
@@ -39,8 +46,14 @@ const DEFAULT_STALE_EVICTION_DELAY_MS = 3000;
 const isCachedGroupId = (value: unknown): value is string =>
   typeof value === 'string' && isValidObjectIdString(value);
 
+const TENANTLESS_GROUP_FILTER: QueryFilter<IGroup> = {
+  $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }],
+};
+
+type GroupUpdate = Record<string, unknown> | UpdateWithAggregationPipeline;
+
 /** Extracts member ids referenced by a group update; indeterminate when they cannot be enumerated. */
-function collectMemberIdsFromGroupUpdate(update: Record<string, unknown>): {
+function collectMemberIdsFromGroupUpdate(update: GroupUpdate): {
   memberIds: string[];
   indeterminate: boolean;
 } {
@@ -118,13 +131,18 @@ export function createUserGroupMethods(
     source?: 'entra' | 'local',
     session?: ClientSession,
   ) => Promise<IGroup[]>;
+  findGroupsByMemberId: (
+    memberId: string,
+    source?: 'entra' | 'local',
+    session?: ClientSession,
+  ) => Promise<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>>;
   findGroupsByNamePattern: (
     namePattern: string,
     source?: 'entra' | 'local' | null,
     limit?: number,
     session?: ClientSession,
   ) => Promise<IGroup[]>;
-  invalidatePrincipalMemberships: (memberIds: string[]) => Promise<void>;
+  invalidatePrincipalMemberships: (memberIds: string[], tenantId?: string) => Promise<void>;
   createGroup: (groupData: Partial<IGroup>, session?: ClientSession) => Promise<IGroup>;
   upsertGroupByExternalId: (
     idOnTheSource: string,
@@ -142,7 +160,7 @@ export function createUserGroupMethods(
     groupId: string | Types.ObjectId,
     session?: ClientSession,
   ) => Promise<{ user: IUser; group: IGroup | null; changed: boolean }>;
-  removeUserFromAllGroups: (userId: string | Types.ObjectId) => Promise<void>;
+  removeUserFromAllGroups: (userId: string | Types.ObjectId, tenantId?: string) => Promise<void>;
   findGroupByQuery: (
     filter: Record<string, unknown>,
     session?: ClientSession,
@@ -159,7 +177,7 @@ export function createUserGroupMethods(
   ) => Promise<IGroup | null>;
   bulkUpdateGroups: (
     filter: Record<string, unknown>,
-    update: Record<string, unknown>,
+    update: GroupUpdate,
     options?: { session?: ClientSession },
   ) => Promise<import('mongoose').UpdateWriteOpResult>;
   getUserPrincipals: (
@@ -421,8 +439,13 @@ export function createUserGroupMethods(
     }
   };
 
+  /**
+   * `tenantId` names the members' tenant explicitly, so a caller running under `runAsSystem`
+   * still evicts the `<memberId>:<tenantId>` keys that tenant-scoped reads cached.
+   */
   async function invalidateMemberGroupsCache(
     memberIds: Array<string | Types.ObjectId | undefined | null>,
+    tenantId?: string,
   ): Promise<void> {
     const cache = getPrincipalsCache();
     if (!cache?.delete) {
@@ -437,6 +460,9 @@ export function createUserGroupMethods(
       const baseKey = memberId.toString();
       cacheKeys.add(baseKey);
       cacheKeys.add(scopedCacheKey(baseKey));
+      if (tenantId && tenantId !== SYSTEM_TENANT_ID) {
+        cacheKeys.add(`${baseKey}:${tenantId}`);
+      }
     }
     if (cacheKeys.size === 0) {
       return;
@@ -518,7 +544,8 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Find multiple groups by their external IDs (e.g., Entra IDs) in a single query
+   * Find multiple groups by their external IDs (e.g., Entra IDs) in a single query.
+   * Reads from primary outside explicit sessions so sync checks see recently created groups.
    * @param idsOnTheSource - Array of external IDs
    * @param source - The source ('entra' or 'local')
    * @param session - Optional MongoDB session for transactions
@@ -529,6 +556,9 @@ export function createUserGroupMethods(
     source: 'entra' | 'local' = 'entra',
     session?: ClientSession,
   ): Promise<IGroup[]> {
+    if (idsOnTheSource.length === 0) {
+      return [];
+    }
     const Group = mongoose.models.Group as Model<IGroup>;
     const query = Group.find(
       { idOnTheSource: { $in: idsOnTheSource }, source },
@@ -536,8 +566,36 @@ export function createUserGroupMethods(
     );
     if (session) {
       query.session(session);
+    } else {
+      query.read('primary');
     }
     return await query.lean<IGroup[]>();
+  }
+
+  /**
+   * Find groups that currently include a member for a given source.
+   * Reads from primary outside explicit sessions so membership diffs see recent writes.
+   * @param memberId - The member identifier stored in `memberIds`
+   * @param source - The group source ('entra' or 'local')
+   * @param session - Optional MongoDB session for transactions
+   * @returns Array of group stubs containing `_id` and `idOnTheSource`
+   */
+  async function findGroupsByMemberId(
+    memberId: string,
+    source: 'entra' | 'local' = 'entra',
+    session?: ClientSession,
+  ): Promise<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>> {
+    if (!memberId) {
+      return [];
+    }
+    const Group = mongoose.models.Group as Model<IGroup>;
+    const query = Group.find({ memberIds: memberId, source }, { _id: 1, idOnTheSource: 1 });
+    if (session) {
+      query.session(session);
+    } else {
+      query.read('primary');
+    }
+    return await query.lean<Array<Pick<IGroup, '_id' | 'idOnTheSource'>>>();
   }
 
   /**
@@ -608,19 +666,19 @@ export function createUserGroupMethods(
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const options = {
-      new: true,
+      returnDocument: 'after',
       upsert: true,
       ...(session ? { session } : {}),
-    };
+    } satisfies QueryOptions;
 
     if (updateData.memberIds === undefined) {
       return await Group.findOneAndUpdate({ idOnTheSource, source }, { $set: updateData }, options);
     }
-    /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
+    /** Atomic pre-image (`returnDocument: 'before'`) so members added concurrently before the $set are invalidated too. */
     const previous = await Group.findOneAndUpdate(
       { idOnTheSource, source },
       { $set: updateData },
-      { ...options, new: false },
+      { ...options, returnDocument: 'before' },
     ).lean<IGroup>();
     await runAfterTransaction(session, () =>
       invalidateMemberGroupsCache([
@@ -649,7 +707,10 @@ export function createUserGroupMethods(
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
 
     const user = await User.findById(userId, 'idOnTheSource', options).lean<{
       idOnTheSource?: string;
@@ -676,9 +737,51 @@ export function createUserGroupMethods(
   }
 
   /**
+   * Collect every identifier that may appear in Group.memberIds for a user.
+   * memberIds historically mixes idOnTheSource, ObjectId strings, and emails.
+   */
+  function collectMemberIdsForUser(user: {
+    _id: Types.ObjectId;
+    idOnTheSource?: string;
+    email?: string;
+  }): string[] {
+    const identifiers: string[] = [];
+    const seen = new Set<string>();
+
+    const add = (value?: string | null) => {
+      if (typeof value !== 'string') {
+        return;
+      }
+
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return;
+      }
+
+      if (!seen.has(value)) {
+        seen.add(value);
+        identifiers.push(value);
+      }
+
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        identifiers.push(trimmed);
+      }
+    };
+
+    add(user._id.toString());
+    add(user.idOnTheSource);
+    add(user.email);
+    add(user.email ? user.email.trim().toLowerCase() : null);
+
+    return identifiers;
+  }
+
+  /**
    * Remove a user from a group
    * Only updates Group.memberIds (one-way relationship)
-   * Note: memberIds stores idOnTheSource values, not ObjectIds
+   * Pulls all known identifiers (_id, idOnTheSource, email) so mixed membership
+   * representations cannot leave the user as a member after a successful remove.
    *
    * @param userId - The user ID
    * @param groupId - The group ID to remove
@@ -693,26 +796,30 @@ export function createUserGroupMethods(
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
 
-    const user = await User.findById(userId, 'idOnTheSource', options).lean<{
+    const user = await User.findById(userId, 'idOnTheSource email', options).lean<{
       idOnTheSource?: string;
+      email?: string;
       _id: Types.ObjectId;
     }>();
     if (!user) {
       throw new Error(`User not found: ${userId}`);
     }
 
-    const userIdOnTheSource = user.idOnTheSource || userId.toString();
+    const memberIds = collectMemberIdsForUser(user);
     const changedGroup = await Group.findOneAndUpdate(
-      { _id: groupId, memberIds: userIdOnTheSource },
-      { $pullAll: { memberIds: [userIdOnTheSource] } },
+      { _id: groupId, memberIds: { $in: memberIds } },
+      { $pullAll: { memberIds } },
       options,
     ).lean<IGroup>();
     const updatedGroup =
       changedGroup ??
       (await Group.findById(groupId, null, session ? { session } : {}).lean<IGroup>());
-    await runAfterTransaction(session, () => invalidateMemberGroupsCache([userIdOnTheSource]));
+    await runAfterTransaction(session, () => invalidateMemberGroupsCache(memberIds));
 
     return { user: user as IUser, group: updatedGroup, changed: changedGroup != null };
   }
@@ -987,12 +1094,85 @@ export function createUserGroupMethods(
 
   /**
    * Removes a user from all groups they belong to.
+   * Resolves the same member keys the write path may have stored
+   * (`idOnTheSource`, ObjectId string, or email) before the user document is deleted.
    * @param userId - The user ID (or ObjectId) of the member to remove
+   * @param tenantId - The member's tenant, for cache eviction outside its tenant context
    */
-  async function removeUserFromAllGroups(userId: string | Types.ObjectId): Promise<void> {
+  async function removeUserFromAllGroups(
+    userId: string | Types.ObjectId,
+    tenantId?: string,
+  ): Promise<void> {
+    const User = mongoose.models.User as Model<IUser> | undefined;
     const Group = mongoose.models.Group as Model<IGroup>;
-    await Group.updateMany({ memberIds: userId }, { $pullAll: { memberIds: [userId] } });
-    await invalidateMemberGroupsCache([userId]);
+    const userIdStr = userId.toString();
+    const isObjectId = userId instanceof Types.ObjectId || isValidObjectIdString(userIdStr);
+
+    const user =
+      User && isObjectId
+        ? await User.findById(userId, 'idOnTheSource email tenantId').lean<{
+            idOnTheSource?: string;
+            email?: string;
+            tenantId?: string;
+            _id: Types.ObjectId;
+          }>()
+        : null;
+
+    const memberIds = user ? collectMemberIdsForUser(user) : [userIdStr];
+    const scope = currentTenantScope();
+    const argTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : undefined;
+    const userTenantId =
+      user?.tenantId && user.tenantId !== SYSTEM_TENANT_ID ? user.tenantId : undefined;
+    const effectiveTenantId = userTenantId ?? argTenantId;
+
+    if (scope.kind === 'scoped') {
+      await Group.updateMany({ memberIds: { $in: memberIds } }, { $pullAll: { memberIds } });
+    } else if (isObjectId && memberIds.length === 1 && memberIds[0] === userIdStr) {
+      await Group.updateMany({ memberIds: userIdStr }, { $pullAll: { memberIds: [userIdStr] } });
+    } else if (effectiveTenantId != null) {
+      /**
+       * Outside a tenant-scoped ALS context (e.g. `runAsSystem` or non-strict unscoped),
+       * `idOnTheSource` and `email` are only unique within a tenant, so pull all identifiers
+       * from the user's tenant and restrict cross-partition cleanup to the globally unique ObjectId string.
+       */
+      const writes: Array<Promise<unknown>> = [
+        Group.updateMany(
+          { tenantId: effectiveTenantId, memberIds: { $in: memberIds } },
+          { $pullAll: { memberIds } },
+        ),
+      ];
+      if (isObjectId) {
+        writes.push(
+          Group.updateMany(
+            { tenantId: { $ne: effectiveTenantId }, memberIds: userIdStr },
+            { $pullAll: { memberIds: [userIdStr] } },
+          ),
+        );
+      }
+      await Promise.all(writes);
+    } else {
+      /**
+       * System or unscoped deletion of a tenantless user: pull non-unique identifiers only from
+       * tenantless groups so tenant-stamped groups with colliding external IDs or emails stay intact.
+       */
+      const writes: Array<Promise<unknown>> = [
+        Group.updateMany(
+          { ...TENANTLESS_GROUP_FILTER, memberIds: { $in: memberIds } },
+          { $pullAll: { memberIds } },
+        ),
+      ];
+      if (isObjectId) {
+        writes.push(
+          Group.updateMany(
+            { tenantId: { $exists: true, $nin: [null, ''] }, memberIds: userIdStr },
+            { $pullAll: { memberIds: [userIdStr] } },
+          ),
+        );
+      }
+      await Promise.all(writes);
+    }
+
+    await invalidateMemberGroupsCache(memberIds, effectiveTenantId);
   }
 
   /**
@@ -1034,7 +1214,7 @@ export function createUserGroupMethods(
     const previous = await Group.findOneAndUpdate(
       { _id: groupId, $or: entries.map(([key, value]) => ({ [key]: { $ne: value } })) },
       { $set: data },
-      { new: false },
+      { returnDocument: 'before' },
     ).lean<IGroup>();
     if (!previous) {
       return unchanged();
@@ -1052,17 +1232,20 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
     if (data.memberIds === undefined) {
       return Group.findByIdAndUpdate(groupId, { $set: data }, options).lean<IGroup>();
     }
-    /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
+    /** Atomic pre-image (`returnDocument: 'before'`) so members added concurrently before the $set are invalidated too. */
     const previous = await Group.findByIdAndUpdate(
       groupId,
       { $set: data },
       {
         ...options,
-        new: false,
+        returnDocument: 'before',
       },
     ).lean<IGroup>();
     const nextMemberIds = Array.isArray(data.memberIds)
@@ -1085,11 +1268,15 @@ export function createUserGroupMethods(
    */
   async function bulkUpdateGroups(
     filter: Record<string, unknown>,
-    update: Record<string, unknown>,
+    update: GroupUpdate,
     options?: { session?: ClientSession },
   ): Promise<import('mongoose').UpdateWriteOpResult> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const result = await Group.updateMany(filter, update, options || {});
+    const result = await Group.updateMany(
+      filter,
+      update,
+      Array.isArray(update) ? { ...options, updatePipeline: true } : options,
+    );
     if (result.modifiedCount === 0 && result.upsertedCount === 0) {
       return result;
     }
@@ -1105,8 +1292,8 @@ export function createUserGroupMethods(
   function buildGroupQuery(filter: {
     source?: 'local' | 'entra';
     search?: string;
-  }): FilterQuery<IGroup> {
-    const query: FilterQuery<IGroup> = {};
+  }): QueryFilter<IGroup> {
+    const query: QueryFilter<IGroup> = {};
     if (filter.source) {
       query.source = filter.source;
     }
@@ -1187,7 +1374,10 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<{ group: IGroup | null; changed: boolean }> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
     const changedGroup = await Group.findOneAndUpdate(
       { _id: groupId, memberIds: memberId },
       { $pull: { memberIds: memberId } },
@@ -1213,6 +1403,7 @@ export function createUserGroupMethods(
     findGroupById,
     findGroupByExternalId,
     findGroupsByExternalIds,
+    findGroupsByMemberId,
     findGroupsByNamePattern,
     createGroup,
     upsertGroupByExternalId,

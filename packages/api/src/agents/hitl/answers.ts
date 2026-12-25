@@ -72,6 +72,7 @@ interface AskToolCallPart {
     args?: unknown;
     output?: unknown;
     inputValidationError?: unknown;
+    runStepStatus?: unknown;
   };
 }
 
@@ -171,15 +172,17 @@ function readAnswers(output: unknown, request: AskedRequest): RetainedAnswer[] {
   });
 }
 
-/** A call whose input failed schema validation persisted the validation error
- *  as its `output`; that text is not an answer. */
+/** A call that failed persisted its error as its `output`; that text is not an
+ *  answer. Web chat marks a call whose input was refused, and a reply of the
+ *  agent API keeps only that the call failed. */
 function readAskToolCall(part: unknown): RetainedAnswerSet | undefined {
   const candidate = part as AskToolCallPart | null | undefined;
   const toolCall = candidate?.tool_call;
   if (
     candidate?.type !== ContentTypes.TOOL_CALL ||
     toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME ||
-    toolCall.inputValidationError === true
+    toolCall.inputValidationError === true ||
+    toolCall.runStepStatus === 'failed'
   ) {
     return undefined;
   }
@@ -407,7 +410,7 @@ function resolveRowLoad(
   return () => loadBranchRows(getMessages, conversationId, userId);
 }
 
-export interface RetainedAnswersContextInput {
+interface BranchInput {
   /** The rows in memory, which may stop short of the branch root. */
   messages: readonly RetainedAnswerSource[];
   parentMessageId: string | null | undefined;
@@ -427,26 +430,24 @@ export interface RetainedAnswersContextInput {
   getMessages?: RetainedAnswerRowQuery;
   conversationId?: string | null;
   userId?: string | null;
-  config: TAskUserQuestionConfig | null | undefined;
-  countTokens: RetainedAnswerTokenCounter;
 }
 
-async function buildContext({
+type RetainedAnswersInput = (
+  | BranchInput
+  /** The branch itself, oldest first, from a caller that has walked it to its root. */
+  | { branch: readonly RetainedAnswerSource[] }
+) & { config: TAskUserQuestionConfig | null | undefined };
+
+async function readBranch({
   messages,
   parentMessageId,
   storedRows,
   getMessages,
   conversationId,
   userId,
-  config,
-  countTokens,
-}: RetainedAnswersContextInput): Promise<string | undefined> {
-  const resolved = resolveRetainedAnswersConfig(config);
-  if (!resolved.enabled) {
-    return undefined;
-  }
+}: BranchInput): Promise<readonly RetainedAnswerSource[]> {
   if (parentMessageId == null || parentMessageId === Constants.NO_PARENT) {
-    return undefined;
+    return [];
   }
   let branch = orderConversationBranch(
     storedRows == null ? messages : [...storedRows, ...messages],
@@ -459,8 +460,18 @@ async function buildContext({
       branch = orderConversationBranch([...stored, ...messages], parentMessageId);
     }
   }
-  const sets = collectRetainedAnswers(branch);
-  return renderRetainedAnswers(sets, resolved.maxTokens, countTokens);
+  return branch;
+}
+
+async function buildContext(
+  input: RetainedAnswersInput & { countTokens: RetainedAnswerTokenCounter },
+): Promise<string | undefined> {
+  const { enabled, maxTokens } = resolveRetainedAnswersConfig(input.config);
+  if (!enabled) {
+    return undefined;
+  }
+  const branch = 'branch' in input ? input.branch : await readBranch(input);
+  return renderRetainedAnswers(collectRetainedAnswers(branch), maxTokens, input.countTokens);
 }
 
 /** Bytes' worth of merge work one retained-answer text may cost to count exactly
@@ -567,7 +578,7 @@ export function withRetainedAnswerTokenCounter(
 
 /** The early admission count and the block share the final prompt's exact counter. */
 export async function prepareRetainedAnswers(
-  input: Omit<RetainedAnswersContextInput, 'countTokens'> & {
+  input: RetainedAnswersInput & {
     countTokens?: RetainedAnswerTokenCounter;
     encoding?: EncodingName;
   },

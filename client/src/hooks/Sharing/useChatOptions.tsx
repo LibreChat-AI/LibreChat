@@ -1,10 +1,20 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useToastContext } from '@librechat/client';
-import { Constants } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Pen, Pin, Info, Trash, Archive, CopyPlus, ArchiveRestore } from 'lucide-react';
+import { Constants, isRetiredEndpoint } from 'librechat-data-provider';
+import {
+  Pen,
+  Pin,
+  Info,
+  Trash,
+  Archive,
+  CopyPlus,
+  FlaskConical,
+  ArchiveRestore,
+} from 'lucide-react';
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type * as t from '~/common';
@@ -16,9 +26,12 @@ import {
   usePinConversationMutation,
   useDuplicateConversationMutation,
 } from '~/data-provider';
+import { useLocalize, useNavigateToConvo, useNewConvo, useProjectsAccess } from '~/hooks';
 import { findConvoInAllQueries, isTemporaryConversation, hasRealTitle } from '~/utils';
+import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import DeleteButton from '~/components/Conversations/ConvoOptions/DeleteButton';
-import { useLocalize, useNavigateToConvo, useNewConvo } from '~/hooks';
+import { usePlayground } from '~/components/Chat/Playground/usePlayground';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useProjectMenuItem from '~/hooks/Chat/useProjectMenuItem';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
@@ -72,10 +85,9 @@ export default function useChatOptions({
   const { data: startupConfig } = useGetStartupConfig();
   const { data: activeJobs } = useActiveJobs();
   const { conversationId: routeConversationId } = useParams();
-  /** A request outlives the click: the route that matters is the one open when it resolves. */
-  const openConvoIdRef = useRef(routeConversationId);
-  openConvoIdRef.current = routeConversationId;
-  const exportShare = useExportShare({ isSharedButtonEnabled });
+  /** A request outlives the click: the chat that matters is the one open when it resolves. */
+  const getOpenConversationId = useOpenConversationId();
+  const exportShare = useExportShare({ isSharedButtonEnabled, isMenuOpen });
   const conversation = useRecoilValue(store.conversationByIndex(0));
 
   const conversationId = conversation?.conversationId ?? '';
@@ -93,6 +105,14 @@ export default function useChatOptions({
   const title = current?.title ?? '';
   const isTemporary = isTemporaryConversation(current);
   const isGenerating = activeJobs?.activeJobIds?.includes(conversationId) === true;
+  const canOfferPlayground =
+    exportShare.show &&
+    conversationId === routeConversationId &&
+    !readOnly &&
+    startupConfig?.interface?.playground === true &&
+    !isRetiredEndpoint(current?.endpointType) &&
+    !isRetiredEndpoint(current?.endpoint);
+  const playground = usePlayground(conversationId, canOfferPlayground, isMenuOpen);
   /** The sidebar's rule: a running chat can only be renamed where the deployment can protect
    *  the manual title from the pending generated one. */
   const canRename =
@@ -149,16 +169,30 @@ export default function useChatOptions({
 
   const pinMutation = usePinConversationMutation();
   const archiveMutation = useArchiveConvoMutation();
+  const run = useSetAtom(runPlaygroundAction);
   const duplicateMutation = useDuplicateConversationMutation({
-    onSuccess: (data) => {
+    onSuccess: (data, { conversationId: id }) => {
       navigateToConvo(data.conversation);
-      showToast({ message: localize('com_ui_duplication_success'), status: 'success' });
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_success'),
+        status: 'success',
+      });
     },
-    onMutate: () => {
-      showToast({ message: localize('com_ui_duplication_processing'), status: 'info' });
+    onMutate: ({ conversationId: id }) => {
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_processing'),
+        status: 'loading',
+        duration: 60000,
+      });
     },
-    onError: () => {
-      showToast({ message: localize('com_ui_duplication_error'), status: 'error' });
+    onError: (_error, { conversationId: id }) => {
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_error'),
+        status: 'error',
+      });
     },
   });
 
@@ -185,35 +219,38 @@ export default function useChatOptions({
     );
   };
 
+  const { canUse: canUseProjects } = useProjectsAccess();
   const projectItem = useProjectMenuItem({
     conversationId,
     chatProjectId,
     /** The header omits this whole group for a conversation that is not saved yet. */
-    enabled: isMenuOpen && exportShare.show && !readOnly && !isTemporary,
+    enabled: isMenuOpen && exportShare.show && !readOnly && !isTemporary && canUseProjects,
     onAssigned: (projectId) => mirrorToOpenChat({ chatProjectId: projectId }),
   });
 
   const toggleArchive = () => {
-    archiveMutation.mutate(
-      { conversationId, isArchived: !isArchived },
-      {
-        onSuccess: () => {
-          mirrorToOpenChat({ isArchived: !isArchived });
-          announcePolite({
-            message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
-            isStatus: true,
-          });
-          /** An archived chat leaves the list, so the open one is replaced; a restored one stays.
-           *  Another chat opened since the click is left alone. */
-          const openConvoId = openConvoIdRef.current;
-          if (!isArchived && (openConvoId === conversationId || openConvoId === 'new')) {
-            newConversation();
-            navigate('/c/new', { replace: true });
-          }
+    const submit = () =>
+      archiveMutation.mutate(
+        { conversationId, isArchived: !isArchived },
+        {
+          onSuccess: () => {
+            mirrorToOpenChat({ isArchived: !isArchived });
+            announcePolite({
+              message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
+              isStatus: true,
+            });
+            /** An archived chat leaves the list, so the open one is replaced; a restored one stays.
+             *  Another chat opened since the click, an unsent one included, is left alone. */
+            if (!isArchived && getOpenConversationId() === conversationId) {
+              newConversation();
+              navigate('/c/new', { replace: true });
+            }
+          },
+          onError: () => showError(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
         },
-        onError: () => showError(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
-      },
-    );
+      );
+    if (isArchived) submit();
+    else run(submit, conversationId);
   };
 
   /** A temporary chat is excluded from the history, pinned, archived and project lists, so
@@ -237,6 +274,17 @@ export default function useChatOptions({
 
   const items: t.MenuItemProps[] = [
     ...sharedItems,
+    {
+      id: 'conversation-playground',
+      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
+      label: localize('com_ui_playground'),
+      show: canOfferPlayground,
+      ariaChecked: playground.active,
+      // Keep the menu geometry fixed when eligibility resolves after opening.
+      className: playground.offered ? undefined : 'invisible',
+      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
+      onClick: playground.toggle,
+    },
     { separate: true },
     {
       label: localize('com_ui_rename'),
@@ -256,10 +304,10 @@ export default function useChatOptions({
       show: canOrganize,
       icon: <Pin className={iconClass} aria-hidden="true" />,
     },
-    { ...projectItem, show: canOrganize },
+    { ...projectItem, show: canOrganize && canUseProjects },
     {
       label: localize('com_ui_duplicate'),
-      onClick: () => duplicateMutation.mutate({ conversationId }),
+      onClick: () => run(() => duplicateMutation.mutate({ conversationId })),
       icon: <CopyPlus className={iconClass} aria-hidden="true" />,
     },
     { separate: true },
@@ -321,10 +369,10 @@ export default function useChatOptions({
             title={title}
             retainView={noop}
             triggerRef={deleteRef}
-            getCurrentConversationId={() => openConvoIdRef.current}
+            getCurrentConversationId={getOpenConversationId}
             setMenuOpen={() => {
               /** A delete that settles after another chat opened must not close that chat's menu. */
-              if (openConvoIdRef.current === conversationId) {
+              if (getOpenConversationId() === conversationId) {
                 closeMenu();
               }
             }}

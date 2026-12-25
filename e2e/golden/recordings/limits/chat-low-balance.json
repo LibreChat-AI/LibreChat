@@ -1,0 +1,121 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "created": true,
+          "message": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": true,
+            "messageId": "<id:2>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "sender": "User",
+            "text": "More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. "
+          },
+          "streamId": "<id:1>",
+          "turn": {
+            "responseMessageId": "<id:3>"
+          }
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "conversation": {
+            "conversationId": "<id:1>",
+            "lastResponseAt": "<time>",
+            "lastResponseMessageId": "<id:4>",
+            "updatedAt": "<time>"
+          },
+          "error": "{\"type\":\"token_balance\",\"balance\":100,\"tokenCost\":\"<estimate>\",\"promptTokens\":\"<estimate>\",\"prev_count\":0,\"violation_count\":0,\"date\":\"<time>\"}",
+          "generationProtocolVersion": 2
+        },
+        "event": "error"
+      }
+    ],
+    "started": {
+      "body": {
+        "conversationId": "<id:1>",
+        "generationCreatedAt": "<time>",
+        "generationProtocolVersion": 2,
+        "responseMessageId": "<id:3>",
+        "status": "started",
+        "streamId": "<id:1>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:4>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "<agent main>",
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:2>",
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": true,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "messageId": "<id:4>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Golden main",
+        "text": "{\"type\":\"token_balance\",\"balance\":100,\"tokenCost\":\"<estimate>\",\"promptTokens\":\"<estimate>\",\"prev_count\":0,\"violation_count\":0,\"date\":\"<time>\"}",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": []
+  }
+}

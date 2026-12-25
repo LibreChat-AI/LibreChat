@@ -1,12 +1,21 @@
-import type { Page } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
   escapeRegExp,
+  getAccessToken,
+  messagesView,
   mockReply,
+  requestJson,
   selectMockEndpoint,
   sendMessage,
 } from './helpers';
-import { expect, test } from './fixtures';
+import { closeContext, expect, test } from './fixtures';
+import { getSecondaryE2EUser } from '../../setup/users.mock';
+import cleanupUser from '../../setup/cleanupUser';
+import { deleteProjects } from './db';
+
+/** Projects this file created, deleted after each test so later specs start without them. */
+const created: string[] = [];
 
 /**
  * Creates a project from the all-projects page and returns its id.
@@ -14,21 +23,26 @@ import { expect, test } from './fixtures';
  */
 async function createProject(page: Page, name: string): Promise<string> {
   await page.goto('/projects', { timeout: 10000 });
-  await page.getByRole('button', { name: 'New project' }).first().click();
+  await page.getByRole('button', { name: 'New Project' }).first().click();
 
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('textbox', { name: 'Project name' }).fill(name);
-  await dialog.getByRole('button', { name: 'Create project' }).click();
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: new RegExp(escapeRegExp(name)) })).toBeVisible();
   const projectId = new URL(page.url()).pathname.split('/projects/')[1];
   expect(projectId).toBeTruthy();
+  created.push(projectId);
   return projectId;
 }
 
 const uniqueName = (prefix: string) => `${prefix} ${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 
 test.describe('chat projects', () => {
+  test.afterEach(async () => {
+    await deleteProjects(created.splice(0));
+  });
+
   test('creates a project with full-width instructions when RAG is disabled', async ({ page }) => {
     test.setTimeout(60000);
     const name = uniqueName('E2E Project');
@@ -63,11 +77,11 @@ test.describe('chat projects', () => {
 
     const header = page.getByRole('main').locator('header');
     const newChat = await header.getByRole('button', { name: /^New chat in / }).boundingBox();
-    const options = await header
-      .getByRole('button', { name: 'Project options', exact: true })
+    const settings = await header
+      .getByRole('button', { name: 'Project settings', exact: true })
       .boundingBox();
-    expect(newChat!.x + newChat!.width).toBeLessThan(options!.x);
-    expect(newChat!.y + newChat!.height / 2).toBeCloseTo(options!.y + options!.height / 2, 0);
+    expect(newChat!.x + newChat!.width).toBeLessThan(settings!.x);
+    expect(newChat!.y + newChat!.height / 2).toBeCloseTo(settings!.y + settings!.height / 2, 0);
 
     await page.goto('/projects', { timeout: 10000 });
     await expect(page.getByRole('button', { name }).first()).toBeVisible();
@@ -103,36 +117,29 @@ test.describe('chat projects', () => {
     await expect(addFiles).toBeFocused();
   });
 
-  test('edits long project metadata inline without overflowing mobile layouts', async ({
+  test('edits long project metadata in settings without overflowing mobile layouts', async ({
     page,
   }) => {
-    const initialName = uniqueName('Inline project');
+    const initialName = uniqueName('Settings project');
     await createProject(page, initialName);
     await page.setViewportSize({ width: 320, height: 844 });
-    /** The workspace edits metadata in place: its title is the control that opens the
-     *  editor, and the options menu carries only destructive actions. */
-    await page
-      .getByRole('main')
-      .getByRole('heading', { name: new RegExp(escapeRegExp(initialName)) })
-      .getByRole('button', { name: new RegExp(escapeRegExp(initialName)) })
-      .click();
-
-    const nameInput = page.getByRole('textbox', { name: 'Project name', exact: true });
+    /** Rename and description edits live in the Project settings dialog rather than inline on the heading. */
+    await page.getByRole('button', { name: 'Project settings', exact: true }).click();
+    const settingsDialog = page.getByRole('dialog', { name: 'Project settings' });
+    const nameInput = settingsDialog.getByRole('textbox', { name: 'Name', exact: true });
     await expect(nameInput).toBeFocused();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    const longName = uniqueName('Inline').padEnd(100, 'x');
+    const longName = uniqueName('Settings').padEnd(100, 'x');
     const longDescription = 'd'.repeat(1000);
     await nameInput.fill(longName);
-    await page.getByRole('textbox', { name: /^Description/ }).fill(longDescription);
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await settingsDialog.getByRole('textbox', { name: /^Description/ }).fill(longDescription);
+    await settingsDialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(settingsDialog).toBeHidden();
     await expect(
       page.getByRole('heading', { name: new RegExp(escapeRegExp(longName)) }),
     ).toBeVisible();
     await page.reload();
 
-    const title = page
-      .getByRole('heading', { name: new RegExp(escapeRegExp(longName)) })
-      .getByText(longName);
+    const title = page.getByRole('heading', { name: new RegExp(escapeRegExp(longName)) });
     await expect(title).toBeVisible();
     const mobileTitle = await title.evaluate((element) => ({
       height: element.getBoundingClientRect().height,
@@ -143,10 +150,13 @@ test.describe('chat projects', () => {
       320,
     );
 
-    await page.getByRole('button', { name: new RegExp(escapeRegExp(longDescription)) }).click();
-    await expect(page.getByRole('textbox', { name: /^Description/ })).toHaveValue(longDescription);
-    await page.getByRole('textbox', { name: 'Project name', exact: true }).fill('Unsaved change');
+    await page.getByRole('button', { name: 'Project settings', exact: true }).click();
+    await expect(settingsDialog.getByRole('textbox', { name: /^Description/ })).toHaveValue(
+      longDescription,
+    );
+    await settingsDialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Unsaved change');
     await page.keyboard.press('Escape');
+    await expect(settingsDialog).toBeHidden();
     await expect(
       page.getByRole('heading', { name: new RegExp(escapeRegExp(longName)) }),
     ).toBeVisible();
@@ -169,7 +179,9 @@ test.describe('chat projects', () => {
      *  crossing back from desktop without a reload leaves it on the desktop toggle path. */
     await page.reload();
     await page.getByRole('main').getByRole('button', { name: 'All projects', exact: true }).click();
-    await expect(page.locator('article').filter({ hasText: longName })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"][aria-posinset]').filter({ hasText: longName }),
+    ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
@@ -184,7 +196,8 @@ test.describe('chat projects', () => {
       .filter({ has: page.getByRole('button', { name: longName, exact: true }) })
       .getByRole('button', { name: 'More options', exact: true })
       .click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    await expect(settingsDialog).toBeVisible();
     await expect(nameInput).toBeFocused();
     await expect(nameInput).toHaveValue(longName);
   });
@@ -200,7 +213,7 @@ test.describe('chat projects', () => {
     await page.getByRole('button', { name: 'Edit instructions' }).click();
     const instructionsDialog = page.getByRole('dialog');
     await instructionsDialog
-      .getByRole('textbox', { name: 'Workspace instructions' })
+      .getByRole('textbox', { name: 'Instructions' })
       .fill(`Always follow ${guidance} when answering.`);
     await instructionsDialog.getByRole('button', { name: 'Save' }).click();
     await expect(instructionsDialog).toBeHidden();
@@ -222,7 +235,7 @@ test.describe('chat projects', () => {
     const updatedDialog = page.getByRole('dialog');
     const updatedGuidance = 'project-updated-guidance-token';
     await updatedDialog
-      .getByRole('textbox', { name: 'Workspace instructions' })
+      .getByRole('textbox', { name: 'Instructions' })
       .fill(`Use ${updatedGuidance} for future turns.`);
     await updatedDialog.getByRole('button', { name: 'Save' }).click();
     await expect(updatedDialog).toBeHidden();
@@ -234,7 +247,7 @@ test.describe('chat projects', () => {
     await page.goto(`/projects/${projectId}`, { timeout: 10000 });
     await page.getByRole('button', { name: 'Edit instructions' }).click();
     const clearDialog = page.getByRole('dialog');
-    await clearDialog.getByRole('textbox', { name: 'Workspace instructions' }).fill('');
+    await clearDialog.getByRole('textbox', { name: 'Instructions' }).fill('');
     await clearDialog.getByRole('button', { name: 'Save' }).click();
     await expect(clearDialog).toBeHidden();
     await page.goto(conversationUrl, { timeout: 10000 });
@@ -326,7 +339,7 @@ test.describe('chat projects', () => {
     await item.hover();
     await item.getByRole('button', { name: 'More options' }).click();
     await page.getByRole('menuitem', { name: 'Delete' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
 
     // The stale chip is gone, the URL drops the now-dead project scope, and the
     // composer reverts to an unscoped chat (placeholder no longer names the project).
@@ -336,6 +349,236 @@ test.describe('chat projects', () => {
       'placeholder',
       new RegExp(name),
     );
+  });
+
+  test('a member uses a shared project until it is taken back, and chats stay private', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(150_000);
+    const name = uniqueName('E2E Shared');
+    const projectId = await createProject(page, name);
+    const address = `/workspace/projects/${projectId}`;
+    const token = await getAccessToken(page);
+    const instructions = 'Answer in one sentence.';
+    await requestJson(page, {
+      path: `/api/projects/${projectId}`,
+      token,
+      method: 'PATCH',
+      body: { instructions },
+    });
+
+    const member = getSecondaryE2EUser();
+    await cleanupUser(member);
+    const context = await browser.newContext({
+      baseURL,
+      locale: 'en-US',
+      storageState: { cookies: [], origins: [] },
+    });
+    try {
+      const { email, password } = member;
+      const registered = await context.request.post('/api/auth/register', {
+        data: { name: member.name, email, password, confirm_password: password },
+      });
+      expect(registered.ok()).toBe(true);
+      const { user } = await (
+        await context.request.post('/api/auth/login', { data: { email, password } })
+      ).json();
+      const principal = { type: 'user', id: user.id, name: member.name, email, source: 'local' };
+      const share = (updated: object[], removed: object[] = []) =>
+        requestJson(page, {
+          path: `/api/permissions/project/${projectId}`,
+          token,
+          method: 'PUT',
+          body: { updated, removed },
+        });
+
+      const visitor = await context.newPage();
+      await visitor.goto(address);
+      await expect(visitor.getByText('Project not found')).toBeVisible();
+
+      await share([{ ...principal, accessRoleId: 'project_viewer' }]);
+      await visitor.goto(address);
+      await expect(visitor.getByRole('heading', { name })).toBeVisible();
+      await expect(visitor.getByText(/^Shared by .+ · Viewer$/)).toBeVisible();
+      await expect(visitor.getByText(instructions)).toBeVisible();
+      await expect(visitor.getByRole('button', { name: 'Project settings' })).toHaveCount(0);
+      await expect(visitor.getByRole('button', { name: 'Edit instructions' })).toHaveCount(0);
+
+      await share([{ ...principal, accessRoleId: 'project_editor' }]);
+      await visitor.reload();
+      await expect(visitor.getByText(/^Shared by .+ · Editor$/)).toBeVisible();
+      await expect(visitor.getByRole('button', { name: 'Edit instructions' })).toBeVisible();
+
+      /** A chat of the member is in the project for them, and for nobody else. */
+      await visitor.goto(`/c/new?projectId=${projectId}`);
+      await selectMockEndpoint(visitor, MOCK_ENDPOINTS[0]);
+      const sent = await sendMessage(visitor, 'A private question');
+      expect(sent.ok()).toBe(true);
+      await expect(mockReply(visitor)).toBeVisible();
+      await expect(visitor).toHaveURL(/\/c\/(?!new)/);
+      const chat = visitor.url();
+      const badge = visitor.getByRole('link', { name: new RegExp(escapeRegExp(name)) });
+      await expect(badge.first()).toBeVisible();
+
+      await page.goto(address);
+      await expect(page.getByRole('heading', { name })).toBeVisible();
+      await expect(page.getByText('A private question')).toHaveCount(0);
+      const chatId = new URL(chat).pathname.split('/c/')[1];
+      const seen = await page.request.get(`/api/convos/${chatId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(seen.ok()).toBe(false);
+
+      await share([], [principal]);
+      await visitor.goto(address);
+      await expect(visitor.getByText('Project not found')).toBeVisible();
+      await visitor.goto(chat);
+      await expect(mockReply(visitor)).toBeVisible();
+      await expect(badge).toHaveCount(0);
+    } finally {
+      await closeContext(context);
+      await cleanupUser(member);
+    }
+  });
+
+  test('a member reads a chat shared with the project, as it was, until that ends', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(150_000);
+    const name = uniqueName('E2E Shared Chat');
+    const projectId = await createProject(page, name);
+    const address = `/workspace/projects/${projectId}`;
+    const token = await getAccessToken(page);
+
+    const signUp = async (user: ReturnType<typeof getSecondaryE2EUser>) => {
+      await cleanupUser(user);
+      const context = await browser.newContext({
+        baseURL,
+        locale: 'en-US',
+        storageState: { cookies: [], origins: [] },
+      });
+      const { email, password } = user;
+      const registered = await context.request.post('/api/auth/register', {
+        data: { name: user.name, email, password, confirm_password: password },
+      });
+      expect(registered.ok()).toBe(true);
+      const signedIn = await context.request.post('/api/auth/login', { data: { email, password } });
+      return { context, id: (await signedIn.json()).user.id };
+    };
+    const member = getSecondaryE2EUser();
+    const outsider = { ...member, name: 'E2E Outsider', email: `outsider-${member.email}` };
+    const [ana, cem] = [await signUp(member), await signUp(outsider)];
+    try {
+      const principal = {
+        type: 'user',
+        id: ana.id,
+        name: member.name,
+        email: member.email,
+        source: 'local',
+        accessRoleId: 'project_viewer',
+      };
+      await requestJson(page, {
+        path: `/api/permissions/project/${projectId}`,
+        token,
+        method: 'PUT',
+        body: { updated: [principal], removed: [] },
+      });
+
+      /** The chat starts outside the project, with an image. */
+      await page.goto('/c/new');
+      await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+      await page.getByRole('button', { name: 'Attach and tools' }).click();
+      const chooser = page.waitForEvent('filechooser');
+      const uploaded = page.waitForResponse(
+        (response) =>
+          response.url().includes('/api/files') && response.request().method() === 'POST',
+      );
+      await page.getByRole('button', { name: 'Upload to Provider', exact: true }).click();
+      await (
+        await chooser
+      ).setFiles({
+        name: 'shared.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAHUlEQVQ4jWNwaDjwnxLMMGrA/9EwODAaBg3DIgwACY9/HwbtciYAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      });
+      expect((await uploaded).ok()).toBe(true);
+      expect((await sendMessage(page, 'The first question')).ok()).toBe(true);
+      await expect(mockReply(page)).toBeVisible();
+      await expect(page).toHaveURL(/\/c\/(?!new)/);
+      const chat = page.url();
+
+      const openShare = async () => {
+        await page.getByRole('button', { name: 'Chat options' }).click();
+        await page.getByTestId('share-conversation-menu-item').click();
+        return page
+          .getByRole('dialog', { name: 'Share chat' })
+          .getByRole('region', { name: 'Share with project' });
+      };
+      let dialog = await openShare();
+      await expect(page.getByRole('dialog', { name: 'Share chat' })).toBeFocused();
+      await dialog.getByRole('combobox', { name: 'Project' }).click();
+      await page.getByRole('option', { name }).click();
+      await expect(
+        dialog.getByText(/can read this chat, also people who join later/),
+      ).toBeVisible();
+      await expect(dialog.getByRole('switch', { name: 'Include 1 file' })).toBeChecked();
+      await dialog.getByRole('button', { name: 'Add and share' }).click();
+      await expect(dialog.getByText(/can read this chat as it was on/)).toBeVisible();
+
+      await page.goto(chat);
+      expect((await sendMessage(page, 'A later question')).ok()).toBe(true);
+      await expect(mockReply(page)).toHaveCount(2);
+
+      /** The member finds it on the project page, with the image and without what came later. */
+      const reader = await ana.context.newPage();
+      await reader.goto(address);
+      await reader.getByRole('region', { name: 'Shared chats' }).getByRole('link').first().click();
+      await expect(reader).toHaveURL(new RegExp(`${address}/chats/[0-9a-f]{24}$`));
+      const shared = reader.url();
+      await expect(reader.getByText('The first question')).toBeVisible();
+      await expect(reader.getByText('A later question')).toHaveCount(0);
+      await expect(reader.getByText(/^Shared by /)).toBeVisible();
+      const image = reader.locator('img[src*="/api/projects/"]').first();
+      await expect
+        .poll(() => image.evaluate((node) => node instanceof HTMLImageElement && node.naturalWidth))
+        .toBe(16);
+
+      const visitor = await cem.context.newPage();
+      await visitor.goto(shared);
+      await expect(visitor.getByText(/This chat is no longer shared/)).toBeVisible();
+
+      /** A copy of their own, in the project, that the author never sees. */
+      await reader.getByRole('button', { name: 'Continue in my own chat' }).click();
+      await expect(reader).toHaveURL(/\/c\/(?!new)/);
+      await expect(reader.getByText('The first question')).toBeVisible();
+      expect(reader.url()).not.toBe(chat);
+
+      dialog = await openShare();
+      await expect(dialog.getByText('2 newer messages are not included.')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Update' }).click();
+      await expect(dialog.getByText(/newer message/)).toHaveCount(0);
+      await reader.goto(shared);
+      await expect(reader.getByText('A later question')).toBeVisible();
+
+      await dialog.getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(dialog.getByRole('button', { name: 'Share with project' })).toBeVisible();
+      await reader.reload();
+      await expect(reader.getByText(/This chat is no longer shared/)).toBeVisible();
+      await page.goto(chat);
+      await expect(mockReply(page)).toHaveCount(2);
+    } finally {
+      await closeContext(ana.context);
+      await closeContext(cem.context);
+      await cleanupUser(member);
+      await cleanupUser(outsider);
+    }
   });
 
   test('switches the project via the chip combobox', async ({ page }) => {
@@ -359,5 +602,299 @@ test.describe('chat projects', () => {
       'placeholder',
       new RegExp(nameB),
     );
+  });
+
+  /** Ways a first send from a project can be refused. `deleted` is the server's own refusal of a
+   *  project that is gone; the others refuse the send while the project is fine. */
+  const refusals = [
+    { name: 'the project is gone', deleted: true, lookupFails: false },
+    { name: 'the project is gone and cannot be looked up', deleted: true, lookupFails: true },
+    { name: 'the send is refused for another reason', deleted: false, lookupFails: false },
+    {
+      name: 'it is refused while the project cannot be looked up',
+      deleted: false,
+      lookupFails: true,
+    },
+  ];
+
+  for (const { name, deleted, lookupFails } of refusals) {
+    test(`keeps a refused first message and its attachment when ${name}`, async ({ page }) => {
+      test.setTimeout(90_000);
+      const projectId = await createProject(page, uniqueName('E2E Refused'));
+      await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+      await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+      await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+
+      const input = page.getByRole('textbox', { name: 'Message input' });
+      const typed = `typed before the refusal ${projectId}`;
+      await input.fill(typed);
+      await input.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }, 'A pasted line long enough to become a file.\n'.repeat(120));
+      const attachment = page.getByText('pasted-text.txt').first();
+      await expect(attachment).toBeVisible();
+      await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 30000 });
+
+      if (lookupFails) {
+        await page.route(
+          (url) => url.pathname === `/api/projects/${projectId}`,
+          (route) => route.fulfill({ status: 500, json: { error: 'lookup failed' } }),
+        );
+      }
+      if (deleted) {
+        await deleteProjects([projectId]);
+      } else {
+        await page.route(
+          (url) => url.pathname.startsWith('/api/agents/chat/'),
+          (route) => route.fulfill({ status: 403, json: { error: 'refused' } }),
+          { times: 1 },
+        );
+      }
+      await input.press('Enter');
+
+      const messages = messagesView(page);
+      /* A sent message shows a paste by its file name, or by its text once that has loaded. */
+      const pasted = messages
+        .getByText('pasted-text.txt')
+        .or(messages.getByText(/A pasted line long enough/))
+        .first();
+      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(pasted).toBeVisible();
+      await expect(
+        messages.getByText(deleted ? 'Project not found' : 'refused', { exact: true }),
+      ).toBeVisible();
+      /* Only a project the server says is gone leaves the address, and nothing is sent again. */
+      const dropsScope = deleted && !lookupFails;
+      await expect(page).toHaveURL(
+        (url) => url.searchParams.get('projectId') === (dropsScope ? null : projectId),
+      );
+      await expect(messages.getByText(typed)).toBeVisible();
+
+      const retried = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' && response.url().includes('/api/agents/chat/'),
+      );
+      await page.getByRole('button', { name: 'Regenerate' }).click();
+      const response = await retried;
+      const body = response.request().postDataJSON() as {
+        files?: unknown[];
+        chatProjectId?: string;
+      };
+      expect(body.files).toHaveLength(1);
+      expect(body.chatProjectId).toBe(dropsScope ? undefined : projectId);
+      /* Accepted, the message is saved with its chat; refused again, it stays where it is. */
+      if (response.ok()) {
+        await expect(page).toHaveURL(/\/c\/(?!new)[0-9a-f-]+/);
+        await page.reload();
+      } else {
+        await expect(messages.getByText('Project not found', { exact: true })).toBeVisible();
+      }
+      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(pasted).toBeVisible();
+    });
+  }
+});
+
+test.describe('a refused message and the project in the address', () => {
+  const isSend = (url: URL) => url.pathname.startsWith('/api/agents/chat/');
+  const refuse = async (route: Route) => route.fulfill({ status: 403, json: { error: 'refused' } });
+
+  async function deleteFromSidebar(page: Page, name: string) {
+    const item = page.getByRole('button', { name, exact: true }).first().locator('..');
+    await item.hover();
+    await item.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  }
+
+  async function compose(page: Page, typed: string) {
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    await page.getByRole('textbox', { name: 'Message input' }).fill(typed);
+    await expect(page.getByTestId('send-button')).toBeEnabled();
+  }
+
+  /** The message is still on screen, the address names no other project, and a rerun goes where
+   *  the screen says. */
+  async function expectKept(page: Page, typed: string, projectId?: string) {
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get('projectId') === (projectId ?? null),
+    );
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
+    await page.getByRole('button', { name: 'Regenerate' }).click();
+    const body = (await sent).postDataJSON() as { chatProjectId?: string };
+    expect(body.chatProjectId).toBe(projectId);
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+  }
+
+  test('stays through Back and Forward and is not sent into the other project', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const other = await createProject(page, uniqueName('E2E Other'));
+    await page.goto(`/c/new?projectId=${other}`, { timeout: 10000 });
+    await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+    await page.getByTestId('new-chat-button').click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+    const typed = `kept through history ${other}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await page.goBack();
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await page.goForward();
+    await expectKept(page, typed);
+  });
+
+  test('stays when its project is deleted from the sidebar afterwards', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept after deletion ${projectId}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await deleteFromSidebar(page, name);
+    await expectKept(page, typed);
+  });
+
+  test('stays when its project is deleted while the send is still running', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept during deletion ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      isSend,
+      async (route) => {
+        await held;
+        await refuse(route);
+      },
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await deleteFromSidebar(page, name);
+    release();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expectKept(page, typed);
+  });
+
+  test('stays when it is rerun before the project lookup has answered', async ({ page }) => {
+    test.setTimeout(90_000);
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept while looking up ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === `/api/projects/${projectId}`,
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+    await deleteProjects([projectId]);
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('Project not found')).toBeVisible();
+    await page.getByRole('button', { name: 'Regenerate' }).click();
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    release();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+    await expect(messagesView(page).getByText(typed)).toBeVisible();
+  });
+
+  test('does not follow the person into a new chat they open', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.addInitScript(() => localStorage.setItem('duringRunDefaultAction', '"queue"'));
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `left behind ${projectId}`;
+    const followUp = `for a new chat ${projectId}`;
+    await compose(page, typed);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      isSend,
+      async (route) => {
+        await held;
+        await refuse(route);
+      },
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await page.getByRole('textbox', { name: 'Message input' }).fill(followUp);
+    await expect(page.getByTestId('during-run-send-button')).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message input' }).press('Enter');
+    const row = page.getByTestId('queued-message-row').filter({ hasText: followUp });
+    await expect(row).toBeVisible();
+    release();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
+    await row.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menuitem', { name: 'Start in a new chat' }).click();
+    const body = (await sent).postDataJSON() as { text: string; chatProjectId?: string };
+    expect(body).toMatchObject({ text: followUp });
+    expect(body.chatProjectId).toBeUndefined();
+    await expect(messagesView(page).getByText(typed)).toHaveCount(0);
+  });
+
+  test('stays when another model is picked for the retry', async ({ page }) => {
+    test.setTimeout(90_000);
+    const projectId = await createProject(page, uniqueName('E2E Refused'));
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    const typed = `kept across models ${projectId}`;
+    await compose(page, typed);
+    await page.route(isSend, refuse, { times: 1 });
+    await page.getByTestId('send-button').click();
+    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
+    await expectKept(page, typed, projectId);
+  });
+
+  test('opens a project again once access to it is back', async ({ page }) => {
+    test.setTimeout(90_000);
+    const name = uniqueName('E2E Refused');
+    const projectId = await createProject(page, name);
+    await page.goto(`/c/new?projectId=${projectId}`, { timeout: 10000 });
+    await compose(page, `refused once ${projectId}`);
+    let away = true;
+    await page.route(
+      (url) => url.pathname === `/api/projects/${projectId}`,
+      (route) =>
+        away
+          ? route.fulfill({ status: 404, json: { error: 'Project not found' } })
+          : route.continue(),
+    );
+    await page.route(
+      isSend,
+      (route) =>
+        route.fulfill({ status: 404, json: { error: 'Conversation context unavailable' } }),
+      { times: 1 },
+    );
+    await page.getByTestId('send-button').click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
+
+    away = false;
+    await page
+      .getByRole('link', { name: `New chat in ${name}` })
+      .first()
+      .click();
+    await expect(page.getByRole('button', { name: 'Remove from project' })).toBeVisible();
+    await expect(page).toHaveURL((url) => url.searchParams.get('projectId') === projectId);
   });
 });

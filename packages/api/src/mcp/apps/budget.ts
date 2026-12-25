@@ -16,16 +16,25 @@ export class MCPAppBudgetError extends Error {
   }
 }
 
+/** The user an operation runs for. */
+export interface MCPAppOperationOwner {
+  id: string;
+  tenantId?: string | null;
+}
+
 /** Count admitted operations, not just HTTP responses: aborted work holds its slot until it settles. */
 export class MCPAppOperationBudget {
   private active = 0;
+  /** Holds only owners with work in progress. */
+  private readonly activeByOwner = new Map<string, number>();
 
   async run<T>(
     callerSignal: AbortSignal,
     operation: (signal: AbortSignal) => Promise<T>,
     limits: TMCPAppOperationLimits = DEFAULT_MCP_APP_OPERATION_LIMITS,
+    owner?: MCPAppOperationOwner,
   ): Promise<T> {
-    const { timeoutMs, maxActive } = limits;
+    const { timeoutMs, maxActive, maxActivePerUser = Math.ceil(maxActive / 2) } = limits;
     callerSignal.throwIfAborted();
     if (this.active >= maxActive) {
       throw new MCPAppBudgetError(
@@ -34,20 +43,26 @@ export class MCPAppOperationBudget {
         'MCP App capacity is temporarily exhausted',
       );
     }
+    const ownerKey = owner && JSON.stringify([owner.tenantId ?? null, owner.id]);
+    const owned = ownerKey === undefined ? 0 : (this.activeByOwner.get(ownerKey) ?? 0);
+    if (owned >= maxActivePerUser) {
+      throw new MCPAppBudgetError(
+        503,
+        'mcp_app_capacity',
+        'Too many MCP App operations are already running for this user',
+      );
+    }
     this.active++;
+    if (ownerKey !== undefined) {
+      this.activeByOwner.set(ownerKey, owned + 1);
+    }
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([callerSignal, timeout]);
     const work = Promise.resolve().then(() => operation(signal));
     // Work may ignore abort. Keep its slot occupied, and observe a later rejection, even after the
     // HTTP request has been answered. Never release a slot while an MCP operation can still run.
-    void work.then(
-      () => {
-        this.active--;
-      },
-      () => {
-        this.active--;
-      },
-    );
+    const release = () => this.release(ownerKey);
+    void work.then(release, release);
     let onAbort: (() => void) | undefined;
     const interrupted = new Promise<never>((_resolve, reject) => {
       onAbort = () =>
@@ -70,6 +85,19 @@ export class MCPAppOperationBudget {
       return result;
     } finally {
       signal.removeEventListener('abort', onAbort!);
+    }
+  }
+
+  private release(ownerKey?: string): void {
+    this.active--;
+    if (ownerKey === undefined) {
+      return;
+    }
+    const remaining = (this.activeByOwner.get(ownerKey) ?? 1) - 1;
+    if (remaining > 0) {
+      this.activeByOwner.set(ownerKey, remaining);
+    } else {
+      this.activeByOwner.delete(ownerKey);
     }
   }
 }

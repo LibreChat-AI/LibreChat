@@ -11,9 +11,11 @@ import {
 import type { IAclEntry } from '@librechat/data-schemas';
 import {
   AccessControlService,
+  permissionErrorBody,
   permissionErrorCode,
   ResourcePermissionsBusyError,
 } from './accessControlService';
+import { InvalidPrincipalError } from './principals';
 
 // Mock the logger
 jest.mock('@librechat/data-schemas', () => ({
@@ -659,8 +661,11 @@ describe('AccessControlService', () => {
         updatedPrincipals: [],
         grantedBy: grantedById,
         leaseTtlMs: 12_345,
+        leaseIndexBuildWaitMs: 4_000,
       });
-      expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 12_345 }));
+      expect(acquire).toHaveBeenCalledWith(
+        expect.objectContaining({ ttlMs: 12_345, indexBuildWaitMs: 4_000 }),
+      );
       acquire.mockRestore();
     });
 
@@ -679,6 +684,18 @@ describe('AccessControlService', () => {
         permissionErrorCode(Object.assign(new Error('x'), { code: 'EOTHER' })),
       ).toBeUndefined();
       expect(permissionErrorCode(new Error('x'))).toBeUndefined();
+    });
+
+    test('tells the client only fixed messages about a failed update', () => {
+      expect(permissionErrorBody(new ResourcePermissionsBusyError())).toEqual({
+        code: 'RESOURCE_PERMISSIONS_BUSY',
+        details: 'Permissions for this resource are being updated, try again',
+      });
+      expect(permissionErrorBody(new InvalidPrincipalError('User principal not found'))).toEqual({
+        details: 'User principal not found',
+      });
+      expect(permissionErrorBody(new Error('connect ECONNREFUSED 10.0.0.5:27017'))).toEqual({});
+      expect(permissionErrorBody(null)).toEqual({});
     });
 
     test('keys the lease on the canonical resource id', async () => {

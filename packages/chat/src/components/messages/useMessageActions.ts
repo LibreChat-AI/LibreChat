@@ -5,18 +5,17 @@ import {
   isAgentsEndpoint,
   isConfiguredSender,
   toMinimalFeedback,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type {
   AgentDisplay,
   TFeedback,
-  Assistant,
   TConversation,
   SearchResultData,
   TUpdateFeedbackRequest,
 } from 'librechat-data-provider';
 import type { TMessageChatContext, TMessageProps } from '../../react/messages/types';
 import type { MessageCopy } from '../../react/messages/host';
+import type { FeedbackHandler } from './Feedback';
 import type { TAskFunction } from '../../core';
 import { useMessagesHost } from '../../react/messages/host';
 import { useMessagePartsHost } from '../../react/host';
@@ -42,7 +41,6 @@ export type MessageActions = {
   agent: AgentDisplay | undefined;
   feedback: TFeedback | undefined;
   getCanCopy: () => boolean;
-  assistant: Assistant | undefined;
   enterEdit: (cancel?: boolean) => void;
   conversation: TConversation | null;
   messageLabel: string | undefined;
@@ -51,7 +49,7 @@ export type MessageActions = {
   hasConfiguredSender: boolean;
   /** Withholding the handler removes the controls: `HoverButtons` renders feedback
    *  only when it has somewhere to send it. */
-  handleFeedback: ((input: { feedback: TFeedback | undefined }) => void) | undefined;
+  handleFeedback: FeedbackHandler | undefined;
   handleContinue: TMessageChatContext['handleContinue'];
   copyToClipboard: MessageCopy['copyToClipboard'];
   regenerateMessage: () => void;
@@ -99,9 +97,6 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     [messageId, setCurrentEditId],
   );
 
-  const assistantLookup = messagesHost.useAssistant(conversation?.endpoint, message?.model);
-  const assistant = isAssistantsEndpoint(conversation?.endpoint) ? assistantLookup : undefined;
-
   const agentLookup = partsHost.useAgent(message?.model || conversation?.agent_id || '');
   const agent = isAgentsEndpoint(conversation?.endpoint) ? agentLookup : undefined;
 
@@ -127,26 +122,25 @@ export default function useMessageActions(props: TMessageActions): MessageAction
       return usernameDisplay ? (user?.name ?? '') || user?.username : localize('com_user_message');
     } else if (agent) {
       return agent.name ?? 'Assistant';
-    } else if (assistant) {
-      return assistant.name ?? 'Assistant';
     } else {
       return message?.sender;
     }
-  }, [message, agent, assistant, usernameDisplay, user, localize]);
+  }, [message, agent, usernameDisplay, user, localize]);
 
   const writeFeedback = messagesHost.useMessageFeedback(
     conversation?.conversationId || '',
     message?.messageId || '',
   );
 
-  const handleFeedback = useCallback(
-    ({ feedback: newFeedback }: { feedback: TFeedback | undefined }) => {
+  const handleFeedback = useCallback<FeedbackHandler>(
+    ({ feedback: newFeedback, onSettled }) => {
       const payload: TUpdateFeedbackRequest = {
         feedback: newFeedback ? toMinimalFeedback(newFeedback) : undefined,
       };
 
       writeFeedback(payload, {
         onSuccess: (data) => {
+          onSettled?.(true);
           if (!data.feedback) {
             setFeedback(undefined);
           } else {
@@ -159,6 +153,7 @@ export default function useMessageActions(props: TMessageActions): MessageAction
           }
         },
         onError: (error) => {
+          onSettled?.(false);
           console.error('Failed to update feedback:', error);
         },
       });
@@ -173,7 +168,6 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     agent,
     feedback,
     getCanCopy,
-    assistant,
     enterEdit,
     conversation,
     messageLabel,

@@ -26,10 +26,6 @@ export const ENDPOINT_CREDENTIAL_ENV_NAMES: readonly string[] = [
   'OPENAI_REVERSE_PROXY',
   'AZURE_API_KEY',
   'AZURE_OPENAI_BASEURL',
-  'ASSISTANTS_API_KEY',
-  'ASSISTANTS_BASE_URL',
-  'AZURE_ASSISTANTS_API_KEY',
-  'AZURE_ASSISTANTS_BASE_URL',
   'ANTHROPIC_API_KEY',
   'GOOGLE_KEY',
   'BEDROCK_AWS_BEARER_TOKEN',
@@ -62,8 +58,6 @@ const NAMED_ENDPOINTS: readonly string[] = [
   EModelEndpoint.google,
   EModelEndpoint.anthropic,
   EModelEndpoint.azureOpenAI,
-  EModelEndpoint.azureAssistants,
-  EModelEndpoint.assistants,
   EModelEndpoint.agents,
   EModelEndpoint.bedrock,
 ];
@@ -191,7 +185,7 @@ export function parseEnvAllowlist(value?: string | null): string[] {
 }
 
 /** The env names the string at `segments` references (an Azure base URL template is none). */
-function referencedNames(text: string, segments: readonly string[]): string[] {
+export function referencedNames(text: string, segments: readonly string[]): string[] {
   return Array.from(text.matchAll(ENV_REFERENCE), (match) => match[1]).filter(
     (name) => !isAzureURLTemplate(name, segments),
   );
@@ -201,7 +195,7 @@ function referencedNames(text: string, segments: readonly string[]): string[] {
  * Visits every string under `value` (object values and array items, not keys) outside literal
  * text, with its location.
  */
-function visitExpandedStrings(
+export function visitExpandedStrings(
   value: unknown,
   visit: (text: string, segments: readonly string[]) => void,
   segments: readonly string[] = [],
@@ -337,8 +331,9 @@ export function collectDefaultEnvReferenceSections(config: unknown): Map<string,
 }
 
 /**
- * The allowlist: names librechat.yaml references (`config` is the raw YAML config), the
- * built-in endpoints' credential names and the operator's extra names, anywhere; and each
+ * The allowlist: names librechat.yaml references (`config` is the raw YAML config) or lists under
+ * `envDestinations`, the built-in endpoints' credential names and the operator's extra names,
+ * anywhere (where the merged config sends each is `destinations.ts`'s to decide); and each
  * reference loading librechat.yaml introduces, at its own location
  * ({@link collectLoadedReferences}). Vertex AI's settings ({@link ENV_VERTEX_SETTINGS_PATH})
  * allow only the names librechat.yaml's own Vertex AI settings reference, its key file's only in
@@ -348,15 +343,26 @@ export function collectDefaultEnvReferenceSections(config: unknown): Map<string,
 export function createEnvReferencePolicy(options: {
   config?: unknown;
   allowlist?: readonly string[];
+  sections?: ReadonlySet<string>;
 }): EnvReferencePolicy {
-  const names = collectEnvReferenceNames(options.config);
-  for (const name of [...ENDPOINT_CREDENTIAL_ENV_NAMES, ...(options.allowlist ?? [])]) {
-    names.add(name);
+  const names = new Set<string>();
+  for (const [name, sections] of collectEnvReferenceSections(options.config)) {
+    if (!options.sections || [...sections].some((section) => options.sections?.has(section))) {
+      names.add(name);
+    }
   }
+  if (!options.sections || options.sections.has('endpoints')) {
+    ENDPOINT_CREDENTIAL_ENV_NAMES.forEach((name) => names.add(name));
+  }
+  (options.allowlist ?? []).forEach((name) => names.add(name));
+  Object.keys(getAtPath(options.config, ['envDestinations']) ?? {}).forEach((name) =>
+    names.add(name),
+  );
   const loaded = collectLoadedReferences(options.config);
   const vertex = collectVertexReferences(options.config);
   const allowsAt = (name: string, segments: readonly string[]): boolean => {
     if (isVertexSettingsPath(segments)) {
+      if (options.sections && !options.sections.has('endpoints')) return false;
       return (
         vertex.settings.has(name) || (isVertexKeyFilePath(segments) && vertex.keyFile.has(name))
       );

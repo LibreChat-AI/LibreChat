@@ -1,4 +1,4 @@
-import type { AzureOptions } from '~/types';
+import type { AzureOptions } from '~/types/azure';
 
 /**
  * Sanitizes the model name to be used in the URL by removing or replacing disallowed characters.
@@ -68,20 +68,37 @@ export function constructAzureURL({
 
   // Replace INSTANCE_NAME and DEPLOYMENT_NAME placeholders with actual values if available
   if (azureOptions) {
-    finalURL = finalURL.replace('${INSTANCE_NAME}', azureOptions.azureOpenAIApiInstanceName ?? '');
-    finalURL = finalURL.replace(
+    finalURL = finalURL.replaceAll(
+      '${INSTANCE_NAME}',
+      () => azureOptions.azureOpenAIApiInstanceName ?? '',
+    );
+    finalURL = finalURL.replaceAll(
       '${DEPLOYMENT_NAME}',
-      azureOptions.azureOpenAIApiDeploymentName ?? '',
+      () => azureOptions.azureOpenAIApiDeploymentName ?? '',
     );
   }
 
   return finalURL;
 }
 
+const canonicalAzureHost = /\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn)$/i;
+
 export function isCanonicalAzureURL(baseURL: string): boolean {
   try {
-    return /\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn)$/i.test(
-      new URL(baseURL).hostname,
+    return canonicalAzureHost.test(new URL(baseURL).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Serverless resource URLs use the OpenAI-compatible transport, not Azure deployments. */
+export function isCanonicalAzureV1URL(baseURL: string): boolean {
+  try {
+    const url = new URL(baseURL);
+    return (
+      url.protocol === 'https:' &&
+      canonicalAzureHost.test(url.hostname) &&
+      (url.pathname === '/openai/v1' || url.pathname === '/openai/v1/')
     );
   } catch {
     return false;
@@ -104,6 +121,23 @@ function getAzureInstanceHost(instanceName?: string): string | undefined {
 export function constructAzureInstanceBasePath(azureOptions: AzureOptions): string | undefined {
   const host = getAzureInstanceHost(azureOptions.azureOpenAIApiInstanceName);
   return host ? `https://${host}/openai/deployments` : undefined;
+}
+
+/** Where an Azure client sends its requests: its base URL, or the host its instance name stands for. */
+export function getAzureTargetURL(
+  baseURL: string | null | undefined,
+  azureOptions: AzureOptions,
+): string {
+  if (baseURL) {
+    return constructAzureURL({ baseURL, azureOptions });
+  }
+  return (
+    constructAzureInstanceBasePath(azureOptions) ??
+    genAzureEndpoint({
+      azureOpenAIApiInstanceName: azureOptions.azureOpenAIApiInstanceName ?? '',
+      azureOpenAIApiDeploymentName: azureOptions.azureOpenAIApiDeploymentName ?? '',
+    })
+  );
 }
 
 export function constructAzureChatBasePath(baseURL: string, azureOptions: AzureOptions): string {

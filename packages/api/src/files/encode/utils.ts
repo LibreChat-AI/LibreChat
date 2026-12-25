@@ -9,11 +9,13 @@ import {
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
-import type { ServerRequest, StrategyFunctions, ProcessedFile } from '~/types';
+import type { StrategyFunctions, ProcessedFile } from '~/types';
 import type { outboundRequestBudget } from '~/utils/timeouts';
 import type { StoredFileRef } from '~/storage/path';
+import type { TurnCaller } from '~/agents/scope';
 import { getOutboundTimeout } from '~/utils/timeouts';
 import { resolveDownloadPath } from '~/storage/path';
+import { isProviderEndpoint } from '~/files/route';
 
 export class AttachmentObjectNotFoundError extends Error {
   readonly code = 'ATTACHMENT_OBJECT_NOT_FOUND';
@@ -178,29 +180,33 @@ export function isStorageNotFoundError(error: unknown): boolean {
  * @param params.endpoint - Optional endpoint name for lookup
  * @param params.explicit - Return a limit only when the operator set one. Merging fills every
  * endpoint with the built-in default, so without this any `fileConfig` section yields a limit and
- * a caller that prefers it over a provider's own limit never applies the provider's. A limit set
- * to exactly the built-in default reads as inherited.
+ * a caller that prefers it over a provider's own limit never applies the provider's. Always so on a
+ * provider's own endpoint; a custom endpoint otherwise inherits the default, its real limit unknown.
  * @returns The configured file size limit in bytes, or undefined if not configured
  */
 export const getConfiguredFileSizeLimit = (
-  req: ServerRequest,
+  req: TurnCaller,
   params: {
     provider: Providers;
     endpoint?: string;
     explicit?: boolean;
   },
 ): number | undefined => {
-  if (!req.config?.fileConfig) {
+  const configured = req.config?.fileConfig;
+  if (!configured) {
     return undefined;
   }
   const { provider, endpoint, explicit } = params;
-  const fileConfig = mergeFileConfig(req.config.fileConfig);
-  const endpointConfig = getEndpointFileConfig({
-    fileConfig,
-    endpoint: endpoint ?? provider,
-  });
-  const limit = endpointConfig?.fileSizeLimit;
-  if (explicit && limit === getEndpointFileConfig({}).fileSizeLimit) {
+  const name = endpoint ?? provider;
+  const fileConfig = mergeFileConfig(configured);
+  const limit = getEndpointFileConfig({ fileConfig, endpoint: name })?.fileSizeLimit;
+  if (!explicit && !isProviderEndpoint(name)) {
+    return limit;
+  }
+  /** The built-in default written by the operator is their limit, not an inherited one. */
+  const written =
+    configured.endpoints?.[name]?.fileSizeLimit ?? configured.endpoints?.default?.fileSizeLimit;
+  if (written === undefined && limit === getEndpointFileConfig({}).fileSizeLimit) {
     return undefined;
   }
   return limit;
@@ -219,7 +225,7 @@ export const getConfiguredFileSizeLimit = (
  * @returns True when the endpoint config explicitly matches the MIME type
  */
 export const isConfiguredProviderMediaType = (
-  req: ServerRequest,
+  req: TurnCaller,
   params: {
     provider: Providers;
     endpoint?: string;
@@ -344,7 +350,7 @@ async function readUpTo(
 }
 
 export async function getFileStream<T extends ProcessedFile['metadata'] & StoredFileRef>(
-  req: ServerRequest,
+  req: TurnCaller,
   file: T,
   encodingMethods: Record<string, StrategyFunctions>,
   getStrategyFunctions: (source: string) => StrategyFunctions,

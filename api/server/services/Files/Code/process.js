@@ -61,8 +61,8 @@ const { getFiles, updateFile, claimCodeFile, commitCodeFile } = require('~/model
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { convertImage } = require('~/server/services/Files/images/convert');
-const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { determineFileType } = require('~/server/utils');
+const { uploadRegistry } = require('./uploads');
 
 const axios = createAxiosInstance();
 
@@ -165,7 +165,7 @@ const prepareCodeOutputForInspection = async ({
   bridgeWorkerId,
   executionRouteKey,
 }) => {
-  const { fileSizeLimit } = getCodeOutputFileSettings(req);
+  const { endpointFileConfig, fileSizeLimit } = getCodeOutputFileSettings(req);
   const transportLimit =
     Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.min(maxBytes, fileSizeLimit) : fileSizeLimit;
   const buffer = await downloadCodeOutputBuffer({
@@ -183,6 +183,7 @@ const prepareCodeOutputForInspection = async ({
     name,
     session_id,
     buffer,
+    maxCount: endpointFileConfig.fileLimit,
     codeApiBaseUrl,
     executionProfile,
     executionRouteKey,
@@ -196,6 +197,7 @@ const prepareCodeOutputForInspection = async ({
     classify: classifyCodeArtifact,
     extractRawText: extractCodeArtifactRawText,
     extractInspectionText: extractCodeArtifactInspectionText,
+    metafileLimits: req.config?.fileConfig?.pptxMetafile,
   });
 };
 
@@ -306,12 +308,13 @@ const finalizePreview = async ({
   category,
   file_id,
   previewRevision,
+  officeHtmlOptions,
 }) => {
   let text = null;
   let previewError;
   try {
     text = await withTimeout(
-      extractCodeArtifactText(buffer, leafName, mimeType, category),
+      extractCodeArtifactText(buffer, leafName, mimeType, category, officeHtmlOptions),
       PREVIEW_FINALIZE_TIMEOUT_MS,
       `Preview extraction exceeded ${PREVIEW_FINALIZE_TIMEOUT_MS}ms`,
     );
@@ -463,7 +466,6 @@ const processCodeOutput = (params) =>
     getCodeOutputFileSettings,
     downloadCodeOutputBuffer,
     createDownloadFallback,
-    getRetentionExpiry,
     convertImage,
     getStrategyFunctions,
     determineFileType,
@@ -708,6 +710,7 @@ const primeFiles = async (options) => {
             sourceRef.kind === 'skill' ? sourceRef.version : null,
             sandboxName,
           ]),
+          uniqueRemote: true,
           operation: async (_claim, onUploadStart) => {
             const { getDownloadStream } = getStrategyFunctions(file.source);
             const { handleFileUpload: uploadCodeEnvFile } = getStrategyFunctions(
@@ -719,7 +722,7 @@ const primeFiles = async (options) => {
              * skill-cache-miss reupload would land in the user bucket
              * and never re-shareable cross-user. */
             const uploaded = await withCodeApiUploadRecovery({
-              registry: req.app?.locals?.codeApiUploadRegistry,
+              registry: uploadRegistry,
               scope: uploadOptions.scope,
               concurrency: uploadOptions.concurrency,
               label: `re-uploading file ${file.file_id} to the code environment`,

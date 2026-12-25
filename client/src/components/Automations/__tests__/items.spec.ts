@@ -1,0 +1,182 @@
+import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
+import { eventItem, filterItems, groupItems, scheduleItem, subscriptionTitle } from '../items';
+
+const localize = ((key: string, values?: Record<string, string | number>) => {
+  if (values == null) {
+    return key;
+  }
+  return `${key}:${JSON.stringify(values)}`;
+}) as unknown as LocalizeFunction;
+
+const baseSchedule: TSchedule = {
+  id: 'sched-1',
+  user: 'user-1',
+  name: 'Morning briefing',
+  prompt: 'Summarize overnight updates',
+  agent_id: 'agent-1',
+  cadence: { frequency: 'weekdays', hour: 8, minute: 0 },
+  timezone: 'UTC',
+  target: 'new',
+  enabled: true,
+  configRevision: 1,
+  runCount: 2,
+  failureCount: 0,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+
+const baseSubscription: Subscription = {
+  id: 'sub-1',
+  user: 'user-1',
+  connection: 'conn-1',
+  agentId: 'agent-2',
+  events: ['github.issues.opened'],
+  target: 'new',
+  prompt: 'Triage new issues',
+  actors: 'write',
+  bots: false,
+  watch: false,
+  enabled: true,
+  revision: 1,
+};
+
+const connections: ConnectionChoice[] = [
+  {
+    id: 'conn-1',
+    provider: 'github',
+    account: 'acme-org',
+    status: 'active',
+  },
+];
+
+describe('Automations items', () => {
+  it('derives subscription titles from event labels', () => {
+    expect(
+      subscriptionTitle(
+        { events: ['github.issues.opened', 'github.pull_request_review.submitted'] },
+        localize,
+      ),
+    ).toBe('com_ui_events_type_github_issue_opened, com_ui_events_type_review');
+  });
+
+  it('keeps a failed schedule under Needs attention while its next run waits', () => {
+    const waiting: TSchedule = {
+      ...baseSchedule,
+      waiting: true,
+      nextRunAt: '2026-12-01T08:00:00Z',
+    };
+    const failed = scheduleItem(
+      { ...waiting, lastRun: { status: 'error', firedAt: '2026-11-30T08:00:00Z' } },
+      localize,
+      'en',
+      true,
+      0,
+    );
+
+    expect(groupItems([failed]).attention).toHaveLength(1);
+    expect(failed.attention?.label).toBe('com_ui_automations_result_failed');
+    expect(scheduleItem(waiting, localize, 'en', true, 0)).toMatchObject({
+      attention: undefined,
+      next: 'com_ui_automations_result_waiting',
+    });
+  });
+
+  it('places failed schedules and suspended subscriptions into Needs attention', () => {
+    const healthySchedule = scheduleItem(baseSchedule, localize, 'en', true, 0);
+    const failedSchedule = scheduleItem(
+      {
+        ...baseSchedule,
+        id: 'sched-2',
+        lastRun: { status: 'error', firedAt: '2026-12-01T08:00:00Z' },
+      },
+      localize,
+      'en',
+      true,
+      0,
+    );
+    const healthyEvent = eventItem(
+      baseSubscription,
+      connections,
+      ['write', 'any'],
+      (c) => `${c.provider} · ${c.account}`,
+      localize,
+    );
+    const suspendedEvent = eventItem(
+      {
+        ...baseSubscription,
+        id: 'sub-2',
+        enabled: false,
+        suspended: { reason: 'failures', at: '2026-12-01T09:00:00Z', failures: 5 },
+      },
+      connections,
+      ['write', 'any'],
+      (c) => `${c.provider} · ${c.account}`,
+      localize,
+    );
+
+    const grouped = groupItems([healthySchedule, failedSchedule, healthyEvent, suspendedEvent]);
+    expect(grouped.attention.map((i) => i.id)).toEqual(['sched-2', 'sub-2']);
+    expect(grouped.schedules.map((i) => i.id)).toEqual(['sched-1']);
+    expect(grouped.events.map((i) => i.id)).toEqual(['sub-1']);
+    expect(suspendedEvent.enabled).toBe(false);
+    expect(suspendedEvent.attention?.tone).toBe('error');
+  });
+
+  it('shows a finished schedule as done and a missed one as needing attention', () => {
+    const at = '2026-12-01T08:00:00Z';
+    const once: TSchedule = {
+      ...baseSchedule,
+      cadence: { frequency: 'once', at },
+      enabled: false,
+      finishedAt: at,
+    };
+    const done = scheduleItem(
+      { ...once, lastRun: { status: 'success', firedAt: at } },
+      localize,
+      'en',
+      true,
+      0,
+    );
+    const missed = scheduleItem({ ...once, disabledReason: 'missed' }, localize, 'en', true, 0);
+    expect(done.when).toContain('com_ui_schedule_runs_once');
+    expect(done).toMatchObject({ finished: true, next: 'com_ui_schedule_finished' });
+    expect(done.attention).toBeUndefined();
+    expect(missed.attention).toMatchObject({
+      tone: 'error',
+      label: 'com_ui_automations_result_missed',
+    });
+  });
+
+  it('filters by query across name, agent name, and source, plus optional agent filter', () => {
+    const s = scheduleItem(baseSchedule, localize, 'en', true, 0);
+    const e = eventItem(
+      baseSubscription,
+      connections,
+      ['write', 'any'],
+      (c) => `${c.provider} · ${c.account}`,
+      localize,
+    );
+    const nameOf = (id: string) => (id === 'agent-1' ? 'Daily Digest' : 'PR Reviewer');
+
+    expect(filterItems([s, e], 'digest', nameOf).map((i) => i.id)).toEqual(['sched-1']);
+    expect(filterItems([s, e], 'acme-org', nameOf).map((i) => i.id)).toEqual(['sub-1']);
+    expect(filterItems([s, e], '', nameOf, 'agent-2').map((i) => i.id)).toEqual(['sub-1']);
+    expect(filterItems([s, e], 'nonexistent', nameOf)).toEqual([]);
+  });
+
+  it.each([
+    ['missed', 'com_ui_automations_result_missed'],
+    ['skipped_balance', 'com_ui_automations_result_skipped'],
+    ['requires_action', 'com_ui_automations_state_attention'],
+  ] as const)('names a last run that was %s on its row', (status, label) => {
+    const item = scheduleItem(
+      { ...baseSchedule, lastRun: { status, firedAt: '2026-12-02T08:00:00Z' } },
+      localize,
+      'en',
+      true,
+      0,
+    );
+    expect(item.attention).toMatchObject({ tone: 'warning', label });
+  });
+});

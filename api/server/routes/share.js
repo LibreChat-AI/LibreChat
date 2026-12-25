@@ -2,6 +2,11 @@ const express = require('express');
 const {
   assertModelBoundContent,
   createShareContentPreflight,
+  withConversationHistory,
+  createShareUnderLease,
+  updateShareUnderLease,
+  createFileResponder,
+  createSharedFileResolver,
   reportLocatorTraversalFailure,
   isEnabled,
   isContentFilterError,
@@ -16,7 +21,6 @@ const {
   updateSharedLinkPermissionsExpiration,
   isActiveExpirationDate,
   getSharedLinkExpiration,
-  buildShareFileEtag,
   parseSharedLinksPageSize,
   isValidSharedLinksCursor,
   MAX_SHARED_LINK_SEARCH_LENGTH,
@@ -24,8 +28,11 @@ const {
   createSharedLangfuseSessionResolver,
   recordShareLinkRejection,
   traceIdForMessage,
-  resolveDownloadPath,
   prepareResultToolCallPreviews,
+  createBaseConfigMiddleware,
+  createSlotLimiter,
+  limiterCache,
+  removePorts,
 } = require('@librechat/api');
 const {
   logger,
@@ -33,7 +40,8 @@ const {
   tenantStorage,
   createChatExpirationDate,
 } = require('@librechat/data-schemas');
-const { FileSources, PermissionTypes, Permissions } = require('librechat-data-provider');
+const { PermissionTypes, Permissions } = require('librechat-data-provider');
+const db = require('~/models');
 const {
   getFiles,
   updateFile,
@@ -48,7 +56,8 @@ const {
   backfillSharedLinkFiles,
   getMessages,
   getRoleByName,
-} = require('~/models');
+} = db;
+const { slotHandlers, chatArtifacts, chatArtifactHandlers } = require('~/server/services/Exhibits');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const canAccessSharedLink = require('~/server/middleware/canAccessSharedLink');
@@ -79,6 +88,7 @@ const SHARE_SERVICE_ERROR_STATUS = {
   CONVERSATION_NOT_FOUND: 404,
   SHARE_NOT_FOUND: 404,
   SHARE_EXISTS: 409,
+  RESOURCE_PERMISSIONS_BUSY: 409,
   SHARE_REVISION_MISMATCH: 409,
 };
 
@@ -154,193 +164,35 @@ const enforceSharedFileContentPolicy = (req, res, next) => {
   }
 };
 
-/**
- * MIME types that are safe to render inline. Everything else (text/html, SVG,
- * and other active content) is served as an `attachment` so a public viewer
- * can't execute uploaded bytes under the app origin by opening the URL directly.
- */
-const SAFE_INLINE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/gif',
-  'image/webp',
-  'image/bmp',
-  'image/avif',
-  'image/x-icon',
-  'application/pdf',
-]);
+const resolveShareFile = createSharedFileResolver({
+  isFileSnapshotKillSwitchActive,
+  getSharedLinkFile,
+  backfillSharedLinkFiles,
+  getFiles,
+});
+
+const serveFile = createFileResponder({
+  cleanFileName,
+  getStrategyFunctions,
+  getContentDisposition,
+});
 
 /**
- * Resolve a snapshotted file for a shared link. A file_id absent from the
- * share's snapshot is denied (404) — this prevents a viewer from reaching files
- * outside the shared-link snapshot. Only legacy shares (no `fileSnapshots` field
- * at all) trigger a lazy backfill; an ordinary miss does not rebuild. The live
- * file record is also required: if the original was deleted/expired, return a
- * clean 404 instead of letting the stream error after headers are sent.
+ * An update keeps the shareId, so these URLs are stable across re-publishes: without the
+ * revalidation `serveFile` asks for, a viewer's cached copy would outlive a revoked "share files"
+ * choice or a replaced snapshot.
  */
-const resolveShareFile = async (req, res, next) => {
-  try {
-    // Global kill switch only (env-based, viewer-independent): disabling stops
-    // serving for every link. The viewer's own config must NOT affect serving.
-    if (isFileSnapshotKillSwitchActive()) {
-      return res.status(404).json({ message: 'Shared file access is disabled' });
-    }
-
-    const { shareId, file_id } = req.params;
-    const { file, hasSnapshots, optedOut } = await getSharedLinkFile(shareId, file_id);
-    // Per-link opt-out: never serve and never backfill an opted-out link.
-    if (optedOut) {
-      return res.status(404).json({ message: 'File not found in shared link' });
-    }
-    let snapshot = file;
-    if (!snapshot && !hasSnapshots) {
-      snapshot = await backfillSharedLinkFiles(shareId, file_id);
-    }
-    if (!snapshot) {
-      logger.warn(
-        `[shareFileAccess] File ${file_id} not in snapshot for share ${shareId} (route ${req.originalUrl})`,
-      );
-      return res.status(404).json({ message: 'File not found in shared link' });
-    }
-
-    const [liveFile] = await getFiles({ file_id }, null, {});
-    if (!liveFile) {
-      logger.warn(
-        `[shareFileAccess] Snapshotted file ${file_id} no longer available for share ${shareId}`,
-      );
-      return res.status(404).json({ message: 'File no longer available' });
-    }
-
-    // Pin to the snapshotted version so an old link can't surface post-share content
-    // after a reused file_id (e.g. code-exec same-filename outputs) is overwritten.
-    // sourceDispatchedAt changes for every source artifact emit; previewRevision
-    // covers deferred/office generations, while `bytes` covers legacy records
-    // without either marker and stays stable across URL refresh/preview updates.
-    const revisionChanged =
-      (snapshot.previewRevision ?? null) !== (liveFile.previewRevision ?? null);
-    const sourceGenerationChanged =
-      snapshot.sourceDispatchedAt != null &&
-      snapshot.sourceDispatchedAt !== (liveFile.metadata?.sourceDispatchedAt ?? null);
-    const bytesChanged =
-      snapshot.bytes != null && liveFile.bytes != null && snapshot.bytes !== liveFile.bytes;
-    if (revisionChanged || sourceGenerationChanged || bytesChanged) {
-      logger.warn(
-        `[shareFileAccess] Snapshot version mismatch for file ${file_id} (share ${shareId})`,
-      );
-      return res.status(404).json({ message: 'File no longer available' });
-    }
-
-    req.shareFile = snapshot;
-    req.liveFile = liveFile;
-    return next();
-  } catch (error) {
-    logger.error('[shareFileAccess] Error resolving shared file:', error);
-    return res.status(500).json({ message: 'Error resolving shared file' });
-  }
-};
-
-/** Stream (or redirect to) a snapshotted file from its original stored object. */
-const streamSharedFile = async (req, res, file, requestedDisposition) => {
-  const source = file.source || FileSources.local;
-
-  // An update keeps the shareId, so these URLs are stable across re-publishes. Without
-  // revalidation a viewer's cached copy would outlive a revoked "share files" choice or a
-  // replaced snapshot by the max-age.
-  const etag = buildShareFileEtag(file);
-  res.setHeader('ETag', etag);
-  res.setHeader('Cache-Control', 'private, no-cache');
-  if (req.headers['if-none-match'] === etag) {
-    return res.status(304).end();
-  }
-
-  if (source === FileSources.text) {
-    if (req.liveFile?.text == null) {
-      return res.status(404).send('No file content found');
-    }
-    const textFilename = file.filename?.toLowerCase().endsWith('.txt')
-      ? file.filename
-      : `${file.filename || file.file_id}.txt`;
-    const disposition = requestedDisposition === 'inline' ? 'inline' : 'attachment';
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', getContentDisposition(textFilename, disposition));
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    return res.send(req.liveFile.text);
-  }
-
-  const { getDownloadStream, getDownloadURL } = getStrategyFunctions(source);
-
-  // Inline only safe preview types; anything else is forced to attachment.
-  const disposition =
-    requestedDisposition === 'inline' && SAFE_INLINE_TYPES.has(file.type) ? 'inline' : 'attachment';
-
-  // Redirect to a signed storage URL only when explicitly requested (?direct=true);
-  // by default stream through the server so blob (XHR) callers work without bucket CORS.
-  const isDirectSource = source === FileSources.s3 || source === FileSources.cloudfront;
-  if (req.query.direct === 'true' && getDownloadURL && isDirectSource) {
-    try {
-      const url = await getDownloadURL({
-        req,
-        file,
-        customFilename: cleanFileName(file.filename),
-        contentType: file.type || 'application/octet-stream',
-      });
-      if (url) {
-        res.setHeader('Cache-Control', 'no-store');
-        return res.redirect(302, url);
-      }
-    } catch (error) {
-      logger.warn('[shareFileAccess] download URL generation failed, streaming instead:', error);
-    }
-  }
-
-  if (!getDownloadStream) {
-    return res.status(501).send('Not Implemented');
-  }
-
-  // Strip any cache-busting query string (e.g. code-output images add `?v=...`) so
-  // the local stream resolves the real filename, not a literal `*.png?v=...` path.
-  const streamPath = (resolveDownloadPath(file) || '').split('?')[0];
-  const fileStream = await getDownloadStream(req, streamPath);
-
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Disposition', getContentDisposition(file.filename, disposition));
-  res.setHeader(
-    'Content-Type',
-    disposition === 'inline' ? file.type || 'application/octet-stream' : 'application/octet-stream',
-  );
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      fileStream.removeListener('error', onError);
-      res.removeListener('finish', onFinish);
-      res.removeListener('close', onClose);
-    };
-    const onError = (error) => {
-      cleanup();
-      reject(error);
-    };
-    const onFinish = () => {
-      cleanup();
-      resolve();
-    };
-    const onClose = () => {
-      cleanup();
-      if (!fileStream.destroyed) {
-        fileStream.destroy();
-      }
-      resolve();
-    };
-
-    fileStream.once('error', onError);
-    res.once('finish', onFinish);
-    res.once('close', onClose);
-    fileStream.pipe(res);
+const streamSharedFile = (req, res, disposition) =>
+  serveFile(req, res, req.shareFile, {
+    disposition,
+    text: req.liveFile?.text,
+    direct: req.query.direct === 'true',
   });
-};
 
 if (allowSharedLinks) {
   const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
   const { shareIpLimiter, shareUserLimiter } = createShareLimiters();
+  const limitSlots = createSlotLimiter({ limiterCache, removePorts });
 
   router.get(
     '/:shareId/config',
@@ -378,6 +230,11 @@ if (allowSharedLinks) {
           // file inclusion; only a global env kill switch can force it off here.
           snapshotFiles: !isFileSnapshotKillSwitchActive(),
           preflight: contentPreflight,
+          showArtifacts: () =>
+            chatArtifacts.mayShow(
+              { id: req.shareOwnerId, tenantId: req.shareTenantId },
+              { isSignedIn: req.user != null },
+            ),
         });
         const langfuseSessionPromise = getSharedLangfuseSessionUrl({
           viewer: req.user,
@@ -409,6 +266,23 @@ if (allowSharedLinks) {
         res.status(500).json({ message: 'Error getting shared messages' });
       }
     },
+  );
+
+  router.get(
+    '/:shareId/artifacts/:artifactId/versions/:version',
+    optionalJwtAuth,
+    shareIpLimiter,
+    shareUserLimiter,
+    createBaseConfigMiddleware(() => getAppConfig({ baseOnly: true }), logger),
+    chatArtifactHandlers.view,
+  );
+
+  router.post(
+    '/:shareId/artifacts/embeds',
+    optionalJwtAuth,
+    createBaseConfigMiddleware(() => getAppConfig({ baseOnly: true }), logger),
+    limitSlots,
+    slotHandlers.forReader,
   );
 
   router.post(
@@ -517,9 +391,7 @@ if (allowSharedLinks) {
     enforceSharedFileContentPolicy,
     async (req, res) => {
       try {
-        await runWithTenant(req.shareFile.tenantId, () =>
-          streamSharedFile(req, res, req.shareFile, 'attachment'),
-        );
+        await runWithTenant(req.shareFile.tenantId, () => streamSharedFile(req, res, 'attachment'));
       } catch (error) {
         logger.error('[shareFileAccess] Error downloading shared file:', error);
         if (!res.headersSent) {
@@ -541,9 +413,7 @@ if (allowSharedLinks) {
     enforceSharedFileContentPolicy,
     async (req, res) => {
       try {
-        await runWithTenant(req.shareFile.tenantId, () =>
-          streamSharedFile(req, res, req.shareFile, 'inline'),
-        );
+        await runWithTenant(req.shareFile.tenantId, () => streamSharedFile(req, res, 'inline'));
       } catch (error) {
         logger.error('[shareFileAccess] Error serving shared file:', error);
         if (!res.headersSent) {
@@ -621,6 +491,7 @@ router.get('/link/:conversationId', requireJwtAuth, async (req, res) => {
       shareId: share.shareId,
       targetMessageId: share.targetMessageId,
       snapshotFiles: share.snapshotFiles,
+      includeArtifacts: share.includeArtifacts,
       conversationId: req.params.conversationId,
     });
   } catch (error) {
@@ -628,6 +499,13 @@ router.get('/link/:conversationId', requireJwtAuth, async (req, res) => {
     res.status(500).json({ message: 'Error getting shared link' });
   }
 });
+
+router.get(
+  '/link/:conversationId/artifacts',
+  requireJwtAuth,
+  checkSharedLinksAccess,
+  chatArtifactHandlers.offer,
+);
 
 router.post(
   '/:conversationId',
@@ -668,16 +546,26 @@ router.post(
         legacyPii: req.config?.messageFilter?.pii,
       });
 
-      const created = await createSharedLink(
-        req.user.id,
+      const created = await withConversationHistory(
+        db,
+        req.user,
         req.params.conversationId,
-        targetMessageId,
-        expiredAt,
-        snapshotFiles,
-        ...(contentPreflight == null ? [] : [contentPreflight]),
+        createShareUnderLease(
+          () =>
+            createSharedLink(
+              req.user.id,
+              req.params.conversationId,
+              targetMessageId,
+              expiredAt,
+              snapshotFiles,
+              contentPreflight,
+              chatArtifactHandlers.chosen(req),
+            ),
+          (link, fence) =>
+            grantCreationPermissions(link._id, req.user.id, grantPublic, expiredAt, fence),
+        ),
       );
       if (created) {
-        await grantCreationPermissions(created._id, req.user.id, grantPublic, expiredAt);
         res.status(200).json(created);
       } else {
         res.status(404).end();
@@ -738,14 +626,24 @@ router.patch(
         existing?._id && expiredAt !== undefined
           ? () => updateSharedLinkPermissionsExpiration(existing._id, expiredAt)
           : undefined;
-      const updatedShare = await updateSharedLink(
-        req.user.id,
-        req.params.shareId,
-        targetMessageId,
-        expiredAt,
-        snapshotFiles,
-        contentPreflight,
-        beforePublish,
+      const updatedShare = await withConversationHistory(
+        db,
+        req.user,
+        existing?.conversationId,
+        updateShareUnderLease(
+          (publish) =>
+            updateSharedLink(
+              req.user.id,
+              req.params.shareId,
+              targetMessageId,
+              expiredAt,
+              snapshotFiles,
+              contentPreflight,
+              publish,
+              chatArtifactHandlers.chosen(req, existing?._id),
+            ),
+          beforePublish,
+        ),
       );
       if (!updatedShare) {
         return res.status(404).end();

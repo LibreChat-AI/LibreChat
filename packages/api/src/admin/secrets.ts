@@ -67,7 +67,7 @@ const CONFIG_SECRET_FIELDS: readonly ConfigSecretField[] = (
     { path: 'webSearch.keenableApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.jinaApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.cohereApiKey', allowEnvPlaceholder: true, opaque: true },
-    /** No runtime reader yet (`secrets.runtime.spec.ts`), so not known to be read as is. */
+    /** Redact credentials in historical config documents. Neither path has a runtime reader. */
     { path: 'endpoints.assistants.apiKey', allowEnvPlaceholder: true },
     { path: 'endpoints.azureAssistants.apiKey', allowEnvPlaceholder: true },
   ] satisfies ConfigSecretFieldInput[]
@@ -228,6 +228,7 @@ interface ResolvedSecretField {
  */
 const RESOLVED_SECRET_FIELDS: readonly ResolvedSecretField[] = [
   { path: 'endpoints.agents.sdkRuntimes.*.remote.secret', isPassthroughValue: isEnvPlaceholder },
+  { path: 'endpoints.agents.sdkRuntimes.*.a2a.auth.secret', isPassthroughValue: isEnvPlaceholder },
   { path: 'endpoints.azureOpenAI.groups.*.apiKey', isPassthroughValue: isCredentialReference },
   { path: 'endpoints.azureOpenAI.groupMap.*.apiKey', isPassthroughValue: isCredentialReference },
   { path: 'endpoints.anthropic.vertex.serviceKeyFile', isPassthroughValue: isEnvPlaceholder },
@@ -1829,7 +1830,11 @@ export function preserveConfigSecrets<T>(next: T, existing?: unknown, basePath =
  * These are yaml-only (admin writes are rejected), which is what makes masking
  * safe: a masked read can never be round-tripped back over the real values.
  */
-const CONFIG_SECRET_MAP_FIELDS: readonly string[] = ['langfuse.headers'];
+const CONFIG_SECRET_MAP_FIELDS: readonly string[] = [
+  'langfuse.headers',
+  'speech.tts.openai.headers',
+  'speech.stt.openai.headers',
+];
 const MASKED_MAP_VALUE = '***';
 
 /**

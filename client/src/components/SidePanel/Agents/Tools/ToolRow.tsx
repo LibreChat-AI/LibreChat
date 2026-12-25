@@ -1,8 +1,10 @@
-import { memo, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { Info, Settings, X } from 'lucide-react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { Button, TooltipAnchor } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
+import { isTextTruncated } from '~/components/MCP/mcpServerUtils';
 import { hasConfigurableSettings } from './items/configurable';
 import { getIconForItem } from './items/icons';
 import { useLocalize } from '~/hooks';
@@ -11,12 +13,19 @@ import { cn } from '~/utils';
 interface Props {
   item: AgentItem;
   onInfo: (item: AgentItem) => void;
-  onRemove: (item: AgentItem) => void;
+  /** Left out for an item that is always listed. */
+  onRemove?: (item: AgentItem) => void;
 }
 
 function getSuffix(item: AgentItem): string | null {
   if (item.kind === 'action' && item.endpointCount > 0) return `· ${item.endpointCount}`;
   return null;
+}
+
+function getDescription(item: AgentItem, localize: (key: TranslationKeys) => string): string {
+  if (item.kind === 'mcp') return item.description.trim();
+  if (item.kind === 'builtin' && item.detail) return localize(item.detail);
+  return '';
 }
 
 function RowIcon({ item }: { item: AgentItem }) {
@@ -30,7 +39,7 @@ function RowIcon({ item }: { item: AgentItem }) {
         aria-hidden="true"
       >
         <img
-          src={iconUrl}
+          src={resolveAppUrl(iconUrl)}
           alt=""
           className="h-full w-full object-cover"
           loading="lazy"
@@ -52,19 +61,78 @@ function RowIcon({ item }: { item: AgentItem }) {
 
 function ToolRowImpl({ item, onInfo, onRemove }: Props) {
   const localize = useLocalize();
+  const descriptionRef = useRef<HTMLParagraphElement>(null);
+  const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
   const suffix = getSuffix(item);
   const displayName = item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name;
+  const description = getDescription(item, localize);
   const configurable = hasConfigurableSettings(item);
   const DetailIcon = configurable ? Settings : Info;
 
+  useLayoutEffect(() => {
+    const element = descriptionRef.current;
+    if (!element || !description) {
+      setIsDescriptionTruncated(false);
+      return;
+    }
+    const update = () => {
+      setIsDescriptionTruncated(isTextTruncated(element));
+    };
+    update();
+
+    let cancelled = false;
+    document.fonts?.ready?.then(() => {
+      if (!cancelled) {
+        update();
+      }
+    });
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [description]);
+
   return (
     <div className="group hover:bg-surface-secondary relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5">
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div
+        className={cn('flex min-w-0 flex-1 gap-2.5', description ? 'items-start' : 'items-center')}
+      >
         <RowIcon item={item} />
-        <span className="text-text-primary flex min-w-0 items-center gap-1 truncate text-sm">
-          <span className="truncate font-medium">{displayName}</span>
-          {suffix && <span className="text-text-secondary">{suffix}</span>}
-        </span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="text-text-primary flex min-w-0 items-center gap-1 truncate text-sm">
+            <span className="truncate font-medium">{displayName}</span>
+            {suffix && <span className="text-text-secondary">{suffix}</span>}
+          </span>
+          {description && (
+            <TooltipAnchor
+              description={description}
+              side="bottom"
+              role={isDescriptionTruncated ? 'note' : undefined}
+              focusable={isDescriptionTruncated}
+              tabIndex={isDescriptionTruncated ? 0 : undefined}
+              showOnHover={isDescriptionTruncated}
+              enabled={isDescriptionTruncated}
+              className="cursor-default"
+              render={
+                <p
+                  ref={descriptionRef}
+                  className="text-text-secondary text-xs max-sm:line-clamp-2 sm:truncate"
+                >
+                  {description}
+                </p>
+              }
+            />
+          )}
+        </div>
       </div>
       {item.status === 'needs_setup' && (
         <span role="status" className="flex shrink-0 items-center">
@@ -99,23 +167,25 @@ function ToolRowImpl({ item, onInfo, onRemove }: Props) {
             </Button>
           }
         />
-        <TooltipAnchor
-          description={localize('com_ui_tools_remove')}
-          render={
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => onRemove(item)}
-              aria-label={localize('com_ui_tools_remove')}
-              className={cn(
-                'text-text-secondary rounded-md',
-                'hover:text-text-secondary focus-visible:opacity-100',
-              )}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </Button>
-          }
-        />
+        {onRemove && (
+          <TooltipAnchor
+            description={localize('com_ui_tools_remove')}
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => onRemove(item)}
+                aria-label={localize('com_ui_tools_remove')}
+                className={cn(
+                  'text-text-secondary rounded-md',
+                  'hover:text-text-secondary focus-visible:opacity-100',
+                )}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          />
+        )}
       </div>
     </div>
   );

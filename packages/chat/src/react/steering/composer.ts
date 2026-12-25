@@ -9,10 +9,12 @@ import type { ComposerFile, ComposerFileSetter } from './types';
 import type { QueuedMessageContext } from '../../core';
 import {
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
 } from '../composer';
 import { markComposerFilesTaken, partitionComposerFiles } from '../../core';
+import { mergeReplies } from '../../core/turns/replies';
 import { useSteerHost } from '../steer/host';
 
 export interface ComposerTake {
@@ -48,7 +50,7 @@ export default function useComposerTake<File extends ComposerFile>({
 
   /** Prepares refs and inline text without side effects; consumes only after
    * the submission accepts them. Removal by identity preserves newer uploads. */
-  const takeComposerFiles = useCallback(
+  const takeFiles = useCallback(
     (text: string, submit: (text: string, files: TMessage['files']) => boolean): boolean => {
       if (files == null || files.size === 0 || setFiles == null) {
         return text.length > 0 && submit(text, undefined);
@@ -91,6 +93,20 @@ export default function useComposerTake<File extends ComposerFile>({
       return true;
     },
     [files, setFiles, discardFiles, clearFilesToDelete, host, localize, notify],
+  );
+
+  /** The staged replies are part of the text, and are spent once the submission takes it. */
+  const takeComposerFiles = useCallback<ComposerTake['takeComposerFiles']>(
+    (text, submit) => {
+      const atom = pendingRepliesByConvoId(conversationId);
+      const replies = reasoningStore.get(atom);
+      const taken = takeFiles(mergeReplies(text, replies), submit);
+      if (taken && replies.length > 0) {
+        reasoningStore.set(atom, []);
+      }
+      return taken;
+    },
+    [conversationId, reasoningStore, takeFiles],
   );
 
   /** Consumes staged quote chips + manual skill picks (mirroring `ask()`'s

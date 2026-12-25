@@ -1,6 +1,6 @@
 const express = require('express');
 const request = require('supertest');
-const { ErrorTypes } = require('librechat-data-provider');
+const { EMAIL_LOGIN_DISABLED_CODE, ErrorTypes } = require('librechat-data-provider');
 
 const mockLoginLimiter = jest.fn((req, res, next) => next());
 const mockRequireLocalAuth = jest.fn((req, res, next) => next());
@@ -25,6 +25,7 @@ jest.mock('~/server/controllers/AuthController', () => ({
   resetPasswordController: jest.fn((req, res) => res.status(204).end()),
   resetPasswordRequestController: jest.fn((req, res) => res.status(204).end()),
   graphTokenController: jest.fn((req, res) => res.status(204).end()),
+  sharePointDownloadController: jest.fn((req, res) => res.status(204).end()),
 }));
 
 jest.mock('~/server/controllers/TwoFactorController', () => ({
@@ -270,11 +271,15 @@ describe('local login endpoints reject cross-site submissions', () => {
     });
 
     it('still rejects the password login', async () => {
-      await request(app)
+      const response = await request(app)
         .post('/api/auth/login')
         .send({ email: 'user@example.com', password: 'password' })
         .expect(403);
 
+      expect(response.body).toEqual({
+        code: EMAIL_LOGIN_DISABLED_CODE,
+        message: 'Email login is not allowed.',
+      });
       expect(mockLoginController).not.toHaveBeenCalled();
     });
 

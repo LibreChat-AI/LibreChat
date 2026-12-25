@@ -1,7 +1,7 @@
 import { Tools, ContentTypes } from 'librechat-data-provider';
 import type {
   SubagentAttachmentFile,
-  TMessageContentParts,
+  StoredContentPart,
   TAttachment,
   Agents,
 } from 'librechat-data-provider';
@@ -9,7 +9,7 @@ import { filterAttachmentsForPart } from '../files';
 import { attachmentRenderKey } from '../media';
 import { hasAppResource } from '../apps';
 
-type Content = ReadonlyArray<TMessageContentParts | undefined> | undefined;
+type Content = ReadonlyArray<StoredContentPart | undefined> | undefined;
 
 /** A message's attachments by the tool call they were saved under; see `mapAttachments`. */
 export type AttachmentsByToolCall = Record<string, TAttachment[] | undefined>;
@@ -23,19 +23,19 @@ export type ToolCallStepOwners = ReadonlyMap<string, readonly ToolCallStepOwner[
 type ToolCallHolder = { agentId?: string; tool_call?: Agents.ToolCall & { agentId?: string } };
 
 /** Read without narrowing on `type`: a part is trusted to hold a call wherever it carries one. */
-const holder = (part: TMessageContentParts): ToolCallHolder | undefined =>
+const holder = (part: StoredContentPart): ToolCallHolder | undefined =>
   part as ToolCallHolder | undefined;
 
 /** Provider id of the tool call a part holds, or `''`. */
-export const partToolCallId = (part: TMessageContentParts): string =>
+export const partToolCallId = (part: StoredContentPart): string =>
   holder(part)?.tool_call?.id ?? '';
 
 /** The agent a part ran for, read from the part or the tool call it holds. */
-export const partAgentId = (part: TMessageContentParts): string | undefined =>
+export const partAgentId = (part: StoredContentPart): string | undefined =>
   holder(part)?.agentId ?? holder(part)?.tool_call?.agentId;
 
 /** The run step of the tool call a part holds; stamped only once the call finishes. */
-export const partStepId = (part: TMessageContentParts): string | undefined =>
+export const partStepId = (part: StoredContentPart): string | undefined =>
   holder(part)?.tool_call?.stepId;
 
 /** Every finished step in `content`, by the provider id of the tool call it ran. */
@@ -62,7 +62,7 @@ export function toolCallStepOwners(content: Content): ToolCallStepOwners {
  * part leaves their files alone. Nothing for a part that has its own step.
  */
 export function siblingStepIds(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   owners: ToolCallStepOwners,
 ): ReadonlySet<string> | undefined {
   if (partStepId(part) != null) {
@@ -85,7 +85,7 @@ export function siblingStepIds(
 
 /** The attachments saved under a part's tool call that the part's agent and step scope accepts. */
 export function acceptedAttachments(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   byToolCall: AttachmentsByToolCall,
   owners: ToolCallStepOwners,
 ): TAttachment[] | undefined {
@@ -98,7 +98,7 @@ export function acceptedAttachments(
 }
 
 /** Whether the part carries every agent and step scope the attachment does. */
-export function carriesScopeOf(part: TMessageContentParts, attachment: TAttachment): boolean {
+export function carriesScopeOf(part: StoredContentPart, attachment: TAttachment): boolean {
   const { agentId, stepId } = attachment as { agentId?: string; stepId?: string };
   return (
     (agentId == null || partAgentId(part) === agentId) &&
@@ -159,7 +159,7 @@ export function collectMessageContent(
   content: Content,
   byToolCall: AttachmentsByToolCall,
   owners: ToolCallStepOwners,
-  nested: Pick<ReadonlyMap<TMessageContentParts, TAttachment[]>, 'get'>,
+  nested: Pick<ReadonlyMap<StoredContentPart, TAttachment[]>, 'get'>,
   contentIndexOffset = 0,
   contentIndices?: ReadonlyArray<number>,
 ): MessageContentScan {
@@ -202,8 +202,8 @@ export function collectMessageContent(
  * kept rather than collapsed onto whichever arrived first.
  */
 export function collectPartAttachments(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
-  attachmentsFor: (part: TMessageContentParts) => TAttachment[] | undefined,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
+  attachmentsFor: (part: StoredContentPart) => TAttachment[] | undefined,
 ): TAttachment[] | undefined {
   const collected: TAttachment[] = [];
   const positionOf = new Map<string, number>();

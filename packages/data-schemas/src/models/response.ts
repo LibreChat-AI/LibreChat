@@ -2,6 +2,9 @@ import { Schema } from 'mongoose';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
+/** What the request key of every response starts with that an A2A client asked for. */
+export const A2A_TASK_PREFIX = 'a2a:';
+
 export interface ResponseOwner {
   userId: string;
   tenantId?: string;
@@ -24,6 +27,10 @@ export interface ResponseReviewCheckpoint {
   expiresAt: number;
   /** Private seed for the resumed output; never part of the public response view. */
   partialResponseJSON: string;
+  /** Optional private reasoning and tool-round state for the same checkpoint. */
+  projectionJSON?: string;
+  /** The turn as it is saved if the run is stopped while it waits; its questions are stored. */
+  stoppedTurnJSON?: string;
   /** Visible assistant token counter, separate from billed multi-model usage. */
   visibleOutputTokens?: number;
   /** Private reviewed graph/tool/checkpoint bindings retained after the job consumes its action. */
@@ -67,7 +74,9 @@ export interface ResponseTerminalReceipt {
 export interface ResponseDispatchOutbox {
   kind: 'create' | 'resume';
   id: string;
-  state: 'pending' | 'settled';
+  /** `reserved` until the run is admitted and gets its delivery key. Servers that do not know this
+   * state leave such a row alone, so they cannot start a run that is then refused. */
+  state: 'reserved' | 'pending' | 'settled';
 }
 
 export interface StoredResponseRecord {
@@ -79,12 +88,16 @@ export interface StoredResponseRecord {
   userId: string;
   responseId: string;
   requestKey: string;
+  /** An A2A client asked for it. Set from the request key when it is stored, for the index below. */
+  a2a?: true;
   fingerprint: string;
   agentId: string;
   sourceKeyId?: string;
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
+  /** The run goes on from its parent's own branch, whatever kind of id the caller gave. */
+  ownBranch?: true;
   status: StoredResponseStatus;
   revision: number;
   deliveryKey?: string;
@@ -128,12 +141,14 @@ export function createStoredResponseModel(
       userId: { type: String, required: true },
       responseId: { type: String, required: true },
       requestKey: { type: String, required: true },
+      a2a: { type: Boolean },
       fingerprint: { type: String, required: true },
       agentId: { type: String, required: true },
       sourceKeyId: String,
       requestJSON: { type: String, required: true },
       conversationId: { type: String, required: true },
       parentMessageId: { type: String, required: true },
+      ownBranch: { type: Boolean },
       status: {
         type: String,
         required: true,
@@ -154,7 +169,7 @@ export function createStoredResponseModel(
           {
             kind: { type: String, required: true, enum: ['create', 'resume'] },
             id: { type: String, required: true, maxlength: 256 },
-            state: { type: String, required: true, enum: ['pending', 'settled'] },
+            state: { type: String, required: true, enum: ['reserved', 'pending', 'settled'] },
           },
           { _id: false },
         ),
@@ -179,6 +194,8 @@ export function createStoredResponseModel(
             providerExecutionId: { type: String, required: true, maxlength: 128 },
             expiresAt: { type: Number, required: true, min: 1 },
             partialResponseJSON: { type: String, required: true },
+            projectionJSON: String,
+            stoppedTurnJSON: String,
             visibleOutputTokens: {
               type: Number,
               min: 0,
@@ -224,6 +241,13 @@ export function createStoredResponseModel(
   schema.index({ tenantId: 1, userId: 1, requestKey: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1, conversationId: 1, createdAt: 1 });
   schema.index({ userId: 1, conversationId: 1, tenantId: 1 });
+  // Holds the tasks of A2A clients only, so no other response pays for it. The filter is an
+  // equality because Amazon DocumentDB does not document a range on one field in a partial index,
+  // and an index that cannot be built stops every background response.
+  schema.index(
+    { tenantId: 1, userId: 1, sourceKeyId: 1, agentId: 1, updatedAt: -1, responseId: -1 },
+    { partialFilterExpression: { a2a: true } },
+  );
   applyTenantIsolation(schema);
   return (
     mongoose.models.StoredResponse ?? mongoose.model<StoredResponseRecord>('StoredResponse', schema)

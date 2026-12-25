@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type {
   AdminAuditLogEntry,
   AuditChainVerification,
@@ -16,8 +16,8 @@ import type {
 } from '~/types';
 import type { IndexBuildOptions } from '~/utils/retry';
 import { GENESIS_HASH, PLATFORM_CHAIN_KEY } from '~/schema/auditLog';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { AUDIT_ACTION_CATEGORY } from '~/types/admin';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 const DEFAULT_LIMIT = 100;
@@ -53,6 +53,8 @@ function sleep(ms: number): Promise<void> {
 }
 
 export interface AuditLogMethods {
+  /** Append one chain in order. True confirms a write, false permits retry, null means the outcome is unknown. */
+  recordAuditEntries: (inputs: readonly RecordAuditEntryInput[]) => Promise<(boolean | null)[]>;
   recordAuditEntry: (
     input: RecordAuditEntryInput,
     options?: RecordAuditEntryOptions,
@@ -243,8 +245,8 @@ function clampLimit(limit?: number): number {
  * they degrade to a partition scan. The primary listing combines `chainKey` with
  * `seq`/`createdAt` pagination, so the scan stays bounded by the date window.
  */
-function buildFilter(chainKey: string, filters: AuditLogFilters): FilterQuery<IAuditLog> {
-  const query: FilterQuery<IAuditLog> = { chainKey };
+function buildFilter(chainKey: string, filters: AuditLogFilters): QueryFilter<IAuditLog> {
+  const query: QueryFilter<IAuditLog> = { chainKey };
 
   if (filters.category && filters.category.length > 0) {
     query.category = oneOrIn(filters.category);
@@ -292,12 +294,57 @@ function buildFilter(chainKey: string, filters: AuditLogFilters): FilterQuery<IA
   return query;
 }
 
-/** Longest wait on the request path for a peer's index build before an append fails open. */
-const AUDIT_INDEX_BUILD_DEADLINE_MS = 10_000;
-
 export interface AuditLogMethodOptions {
   /** Overrides for the append index build; tests shorten its polling and deadline. */
   indexBuild?: IndexBuildOptions;
+}
+
+function auditFields(input: RecordAuditEntryInput) {
+  const tenantId = normalizeTenantId(input.tenantId);
+  const chainKey = auditChainKey(input.tenantId);
+  const category = input.category ?? AUDIT_ACTION_CATEGORY[input.action];
+  const outcome = input.outcome ?? 'success';
+  const severity =
+    input.severity ?? (outcome === 'failure' || outcome === 'denied' ? 'warning' : 'info');
+  const actor = {
+    type: input.actor.type,
+    name: input.actor.name,
+    ...(input.actor.id != null ? { id: idToString(input.actor.id) } : {}),
+  };
+  const target = {
+    type: input.target.type,
+    ...(input.target.id != null ? { id: idToString(input.target.id) } : {}),
+    ...(input.target.name != null ? { name: input.target.name } : {}),
+  };
+  const metadata = normalizeMetadata(input.metadata);
+  const context = normalizeContext(input.context);
+
+  return {
+    schemaVersion: AUDIT_SCHEMA_VERSION,
+    category,
+    action: input.action,
+    outcome,
+    severity,
+    actor,
+    target,
+    metadata,
+    context,
+    tenantId,
+    chainKey,
+  };
+}
+
+function linkEntry(
+  fields: ReturnType<typeof auditFields>,
+  tail: { seq: number; hash: string } | null,
+) {
+  const entry = {
+    ...fields,
+    seq: (tail?.seq ?? 0) + 1,
+    prevHash: tail?.hash ?? GENESIS_HASH,
+    createdAt: new Date(),
+  };
+  return { ...entry, hash: computeEntryHash(entry) };
 }
 
 export function createAuditLogMethods(
@@ -316,47 +363,18 @@ export function createAuditLogMethods(
    * the chain. Build the indexes once before the first append so serialization
    * never depends on a background build — letting Mongoose's own background
    * build settle first, so the two never overlap on a single-build engine. The
-   * wait for a peer's build is bounded, because this runs on the request path:
-   * past the deadline the append fails open below instead of holding the
-   * request. Memoized; reset on failure so a later write retries.
+   * wait is bounded, because this runs on the request path: past the deadline
+   * the append fails open below instead of holding the request.
    */
-  let indexPromise: Promise<unknown> | null = null;
-  function ensureIndexes(): Promise<unknown> {
-    if (!indexPromise) {
-      indexPromise = createIndexesWithRetry(model(), {
-        peerBuildDeadlineMs: AUDIT_INDEX_BUILD_DEADLINE_MS,
-        ...options.indexBuild,
-      }).catch((err) => {
-        indexPromise = null;
-        throw err;
-      });
-    }
-    return indexPromise;
-  }
+  const ensureIndexes = createIndexGate(model, options.indexBuild);
 
   async function recordAuditEntry(
     input: RecordAuditEntryInput,
     options?: RecordAuditEntryOptions,
   ): Promise<IAuditLog | null> {
     const AuditLog = model();
-    const tenantId = normalizeTenantId(input.tenantId);
-    const chainKey = auditChainKey(input.tenantId);
-    const category = input.category ?? AUDIT_ACTION_CATEGORY[input.action];
-    const outcome = input.outcome ?? 'success';
-    const severity =
-      input.severity ?? (outcome === 'failure' || outcome === 'denied' ? 'warning' : 'info');
-    const actor = {
-      type: input.actor.type,
-      name: input.actor.name,
-      ...(input.actor.id != null ? { id: idToString(input.actor.id) } : {}),
-    };
-    const target = {
-      type: input.target.type,
-      ...(input.target.id != null ? { id: idToString(input.target.id) } : {}),
-      ...(input.target.name != null ? { name: input.target.name } : {}),
-    };
-    const metadata = normalizeMetadata(input.metadata);
-    const context = normalizeContext(input.context);
+    const fields = auditFields(input);
+    const { chainKey, category, outcome, tenantId, actor, target } = fields;
 
     for (let attempt = 0; attempt < MAX_APPEND_RETRIES; attempt++) {
       try {
@@ -366,43 +384,7 @@ export function createAuditLogMethods(
           .sort({ seq: -1 })
           .select('seq hash')
           .lean<{ seq: number; hash: string }>();
-        const prevSeq = last?.seq ?? 0;
-        const prevHash = last?.hash ?? GENESIS_HASH;
-        const seq = prevSeq + 1;
-        const createdAt = new Date();
-        const hash = computeEntryHash({
-          schemaVersion: AUDIT_SCHEMA_VERSION,
-          category,
-          action: input.action,
-          outcome,
-          severity,
-          actor,
-          target,
-          metadata,
-          context,
-          tenantId,
-          chainKey,
-          seq,
-          prevHash,
-          createdAt,
-        });
-        const doc = await AuditLog.create({
-          schemaVersion: AUDIT_SCHEMA_VERSION,
-          category,
-          action: input.action,
-          outcome,
-          severity,
-          actor,
-          target,
-          ...(metadata !== undefined && { metadata }),
-          ...(context !== undefined && { context }),
-          ...(tenantId !== undefined && { tenantId }),
-          chainKey,
-          seq,
-          prevHash,
-          hash,
-          createdAt,
-        });
+        const doc = await AuditLog.create(linkEntry(fields, last));
         return doc;
       } catch (err) {
         if (isDuplicateKeyError(err) && attempt < MAX_APPEND_RETRIES - 1) {
@@ -440,6 +422,61 @@ export function createAuditLogMethods(
     return null;
   }
 
+  async function recordAuditEntries(
+    inputs: readonly RecordAuditEntryInput[],
+  ): Promise<(boolean | null)[]> {
+    if (!inputs.length) {
+      return [];
+    }
+    const AuditLog = model();
+    const fields = inputs.map(auditFields);
+    const { chainKey } = fields[0];
+    if (fields.some((entry) => entry.chainKey !== chainKey)) {
+      throw new Error('An audit batch must belong to one chain');
+    }
+    await ensureIndexes();
+    let tail = await AuditLog.findOne({ chainKey })
+      .sort({ seq: -1 })
+      .select('seq hash')
+      .read('primary')
+      .lean<{ seq: number; hash: string }>();
+    const rows = fields.map((entry) => {
+      const row = linkEntry(entry, tail);
+      tail = row;
+      const doc = new AuditLog(row);
+      const error = doc.validateSync();
+      if (error) {
+        throw error;
+      }
+      return doc.toObject();
+    });
+    try {
+      // eslint-disable-next-line no-restricted-syntax -- AuditLog rejects public bulk writes. These rows are model-validated and hash-linked to one explicit tenant chain.
+      const result = await AuditLog.collection.insertMany(rows, { ordered: true });
+      return rows.map(() => (result.acknowledged ? true : null));
+    } catch (error) {
+      if (
+        error instanceof mongoose.mongo.MongoBulkWriteError &&
+        error.result.hasWriteErrors() &&
+        !error.result.getWriteConcernError()
+      ) {
+        return rows.map((_, index) => index < error.result.insertedCount);
+      }
+      // An interrupted write may still finish. Only positive primary reads
+      // establish persistence. Retrying an unknown row could duplicate it.
+      try {
+        const persisted = await AuditLog.distinct('_id', {
+          chainKey,
+          _id: { $in: rows.map((row) => row._id) },
+        }).read('primary');
+        const ids = new Set(persisted.map(String));
+        return rows.map((row) => (ids.has(String(row._id)) ? true : null));
+      } catch {
+        return rows.map(() => null);
+      }
+    }
+  }
+
   async function listAuditLogPage(
     tenantId: string | undefined,
     filters: AuditLogFilters,
@@ -453,7 +490,7 @@ export function createAuditLogMethods(
       typeof filters.cursor === 'number' && Number.isFinite(filters.cursor)
         ? filters.cursor
         : undefined;
-    const paged: FilterQuery<IAuditLog> =
+    const paged: QueryFilter<IAuditLog> =
       cursorSeq !== undefined ? { ...base, seq: { $lt: cursorSeq } } : base;
     const offset =
       cursorSeq === undefined && filters.offset && filters.offset > 0
@@ -483,7 +520,7 @@ export function createAuditLogMethods(
   ): Promise<AdminAuditLogEntry | null> {
     if (!OBJECT_ID_RE.test(id)) return null;
     const AuditLog = model();
-    const query: FilterQuery<IAuditLog> = { _id: id, chainKey: auditChainKey(tenantId) };
+    const query: QueryFilter<IAuditLog> = { _id: id, chainKey: auditChainKey(tenantId) };
     const doc = await AuditLog.findOne(query).lean<IAuditLog>();
     return doc ? toWire(doc) : null;
   }
@@ -789,6 +826,7 @@ export function createAuditLogMethods(
   }
 
   return {
+    recordAuditEntries,
     recordAuditEntry,
     listAuditLogPage,
     findAuditLogEntry,

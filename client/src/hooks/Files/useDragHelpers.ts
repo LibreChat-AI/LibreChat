@@ -1,8 +1,8 @@
-import { useRef, useMemo, useCallback } from 'react';
+import { useRef, useCallback } from 'react';
 import { useDrop } from 'react-dnd';
 import { useToastContext } from '@librechat/client';
 import { NativeTypes } from 'react-dnd-html5-backend';
-import { isAssistantsEndpoint } from 'librechat-data-provider';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { DropTargetMonitor } from 'react-dnd';
 import { useChatContext } from '~/Providers/ChatContext';
 import useFileUploadRouter from './useFileUploadRouter';
@@ -14,34 +14,27 @@ export default function useDragHelpers() {
   const { showToast } = useToastContext();
   const localize = useLocalize();
   const { conversation } = useChatContext();
-
-  const isAssistants = useMemo(
-    () => isAssistantsEndpoint(conversation?.endpoint),
-    [conversation?.endpoint],
-  );
+  const readOnly =
+    isRetiredEndpoint(conversation?.endpoint) || isRetiredEndpoint(conversation?.endpointType);
 
   const { getOptions, isConfigResolved, isUnifiedMode, uploadsDisabled } = useUploadOptions();
   const routeFiles = useFileUploadRouter();
   const { openModal } = useUploadModalContext();
 
   /** Use refs to avoid re-creating the drop handler */
-  const conversationRef = useRef(conversation);
   const getOptionsRef = useRef(getOptions);
   const isConfigResolvedRef = useRef(isConfigResolved);
   const isUnifiedModeRef = useRef(isUnifiedMode);
   const uploadsDisabledRef = useRef(uploadsDisabled);
   const routeFilesRef = useRef(routeFiles);
   const openModalRef = useRef(openModal);
-  const isAssistantsRef = useRef(isAssistants);
 
-  conversationRef.current = conversation;
   getOptionsRef.current = getOptions;
   isConfigResolvedRef.current = isConfigResolved;
   isUnifiedModeRef.current = isUnifiedMode;
   uploadsDisabledRef.current = uploadsDisabled;
   routeFilesRef.current = routeFiles;
   openModalRef.current = openModal;
-  isAssistantsRef.current = isAssistants;
 
   const handleDrop = useCallback(
     (item: { files: File[] }) => {
@@ -57,12 +50,6 @@ export default function useDragHelpers() {
        * legacy one, which the server refuses. Say so instead of guessing. */
       if (!isConfigResolvedRef.current) {
         showToast({ message: localize('com_ui_attach_error_pending'), status: 'warning' });
-        return;
-      }
-
-      /** Assistants do not use the upload-option flow */
-      if (isAssistantsRef.current) {
-        routeFilesRef.current(item.files);
         return;
       }
 
@@ -97,17 +84,17 @@ export default function useDragHelpers() {
        * up for it.
        */
       drop: (item: { files: File[] }, monitor: DropTargetMonitor) => {
-        if (!monitor.didDrop()) {
+        if (!readOnly && !monitor.didDrop()) {
           handleDrop(item);
         }
       },
-      canDrop: () => true,
+      canDrop: () => !readOnly,
       collect: (monitor: DropTargetMonitor) => ({
         isOver: monitor.isOver({ shallow: true }),
         canDrop: monitor.canDrop(),
       }),
     }),
-    [handleDrop],
+    [handleDrop, readOnly],
   );
 
   return { canDrop, isOver, drop };

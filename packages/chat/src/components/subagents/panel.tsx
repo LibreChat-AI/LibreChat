@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 } from 'uuid';
 import { ArrowUpRight, Clock, OctagonPause, X, Zap } from 'lucide-react';
 import {
+  DIALOG_FRAME_CLASSES,
   cn,
   Alert,
   Button,
@@ -58,6 +59,7 @@ import {
   resolveSubagentAgentId,
   resolvePendingSubagentAgentId,
 } from '../../react/subagents/identity';
+import { subagentProgressKey, subagentSelectionProgressKey } from '../../react/subagents/state';
 import { useFollowedThread, useThreadFollows } from '../../react/subagents/follows';
 import { SubagentActivity, SubagentActivityScrollSurface } from './transcript';
 import { eventSubagentSelection } from '../../react/subagents/eventSelection';
@@ -67,7 +69,6 @@ import { isLiveSubagentStatus } from '../../react/subagents/status';
 import { useParentSubagents } from '../../react/subagents/parents';
 import { getSubagentPrompt } from '../../react/subagents/prompt';
 import { useSubagentsHost } from '../../react/subagents/host';
-import { subagentProgressKey } from '../../core/stream/state';
 import { useMessagePartsHost } from '../../react/host';
 import SubagentConversation from './conversation';
 import PendingFace from '../parts/PendingFace';
@@ -181,12 +182,11 @@ export default function SubagentThreadPanel({
   const resetSelection = useCallback(() => setSelection(null), [setSelection]);
   const agentsMap = host.useAgentsMap();
   const { byMessageId, byThreadId, refresh } = useParentSubagents();
-  const progress = panelStore.useProgress(
-    subagentProgressKey(
-      selection.parentMessageId,
-      selection.event?.progressKey ?? selection.toolCallId,
-      selection.partIndex,
-    ),
+  const progress = panelStore.useProgress(subagentSelectionProgressKey(selection));
+  const activityId = subagentProgressKey(
+    selection.parentMessageId,
+    selection.toolCallId,
+    selection.progressPartIndex ?? selection.partIndex,
   );
   const dispatchAuthor = useParentAuthor(
     selection.parentConversationId,
@@ -1701,8 +1701,8 @@ export default function SubagentThreadPanel({
   } else {
     activityPanel = (
       <SubagentActivity
-        key={`${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${selection.partIndex}`}
-        activityId={`${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${selection.partIndex}`}
+        key={activityId}
+        activityId={activityId}
         activity={activity}
         state={panelState}
         showPrompt={false}
@@ -1724,13 +1724,16 @@ export default function SubagentThreadPanel({
       role={isMobile ? 'dialog' : 'region'}
       aria-modal={isMobile || undefined}
       aria-label={localize('com_ui_subagent_thread_panel')}
-      className="bg-surface-primary-alt text-text-primary relative flex h-full w-full flex-col overflow-hidden"
+      className={cn(
+        'text-text-primary relative flex h-full w-full flex-col overflow-hidden',
+        isMobile ? DIALOG_FRAME_CLASSES : 'bg-surface-primary-alt',
+      )}
     >
       {/* The main chat header's own shape: a 3.25rem bar that floats over the
           thread and fades into it, so the conversation scrolls under it and
           more of it is on screen. Gradient stops track THIS surface rather
           than the chat's, since the panel sits on its own background. */}
-      <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute top-0 z-10 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
+      <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute inset-x-0 top-0 z-10 flex h-[3.25rem] items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
         {actorOptions.length > 1 ? (
           /* The agent builder's picker, so switching actors here reads as the
              same control as every other agent selection in the app — avatar,
@@ -1807,7 +1810,7 @@ export default function SubagentThreadPanel({
           coordinated within this invocation. Detached activity projections
           never include approval payloads. */}
       {host.renderApprovalScope({
-        scopeKey: `${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${selection.partIndex}`,
+        scopeKey: activityId,
         children: (
           <TaskContentScopeContext.Provider value={receiptScope}>
             {follows && followed != null ? (

@@ -4,6 +4,8 @@ import { ChevronDown } from 'lucide-react';
 import { DropdownPopup, buttonVariants } from '@librechat/client';
 import type { NavLink } from '~/common';
 import type * as t from '~/common';
+import { useAskBeforePanelSwitch } from '~/components/Workspace/Page/guard';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useActivePanel, resolveActivePanel } from '~/Providers';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -29,7 +31,9 @@ function Switcher({
   const [isOpen, setIsOpen] = useState(false);
   const { active, setActive } = useActivePanel();
 
-  const activeId = routeActiveId ?? resolveActivePanel(active, links);
+  const askBeforeSwitch = useAskBeforePanelSwitch();
+  const panelId = resolveActivePanel(active, links);
+  const activeId = routeActiveId ?? panelId;
   const activeLink = links.find((link) => link.id === activeId);
 
   const items = useMemo<t.MenuItemProps[]>(
@@ -39,20 +43,41 @@ function Switcher({
         label: localize(link.title),
         ariaChecked: link.id === activeId,
         className: link.id === activeId ? 'bg-surface-nav-selected' : undefined,
-        icon: <link.icon className="text-text-primary size-5" aria-hidden="true" />,
+        icon: (
+          <span className="text-text-primary flex" aria-hidden="true">
+            <SidebarIcon icon={link.icon} className="size-5" />
+          </span>
+        ),
         onClick: () => {
           if (link.onClick) {
             link.onClick();
             onNavigate?.();
             return;
           }
-          setActive(link.id);
-          if (routeActiveId) {
-            onLeaveInsights?.();
+          const open = () => {
+            setActive(link.id);
+            if (routeActiveId) {
+              onLeaveInsights?.();
+            }
+          };
+          if (link.id === panelId) {
+            open();
+          } else {
+            askBeforeSwitch(open);
           }
         },
       })),
-    [links, activeId, localize, onLeaveInsights, onNavigate, routeActiveId, setActive],
+    [
+      links,
+      panelId,
+      activeId,
+      localize,
+      setActive,
+      onNavigate,
+      routeActiveId,
+      onLeaveInsights,
+      askBeforeSwitch,
+    ],
   );
 
   if (!activeLink) {
@@ -69,6 +94,7 @@ function Switcher({
        * stacking context, while this lands on `document.body` outside it.
        */
       portal={true}
+      data-icon-motion-scope="sidebar"
       menuId={menuId}
       focusLoop={true}
       unmountOnHide={true}
@@ -93,12 +119,14 @@ function Switcher({
             'text-text-primary h-10 min-w-0 flex-1 justify-start px-2',
           )}
         >
-          <activeLink.icon className="size-5 shrink-0" aria-hidden="true" />
+          <SidebarIcon icon={activeLink.icon} className="size-5 shrink-0" />
           {/* Grows so the chevron settles on the trailing edge rather than trailing the label. */}
           <span className="flex-1 truncate text-start text-sm font-medium">
             {localize(activeLink.title)}
           </span>
-          <ChevronDown className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+          <span className="text-text-secondary flex shrink-0" aria-hidden="true">
+            <SidebarIcon icon={ChevronDown} className="size-4" enabled={false} />
+          </span>
         </Ariakit.MenuButton>
       }
     />

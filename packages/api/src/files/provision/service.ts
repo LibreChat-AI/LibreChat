@@ -14,10 +14,11 @@ import {
 } from 'librechat-data-provider';
 import type { CodeEnvRef, CodeEnvRefContent, CodeEnvRefMap, TFile } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
+import type { CodeApiRateLimitBudget, CodeApiUploadRegistry } from '~/utils';
 import type { FileStorageUploadObserver } from '../operations';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { CodeEnvIdentity } from '~/files/code/identity';
-import type { CodeApiRateLimitBudget } from '~/utils';
+import type { TurnCaller } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
   logAxiosError,
@@ -26,6 +27,8 @@ import {
   codeServerHttpAgent,
   codeServerHttpsAgent,
   getCodeApiUploadOptions,
+  disposeCodeApiUploadSource,
+  isCodeApiPayloadTooLargeError,
   withCodeApiUploadRecovery,
 } from '~/utils';
 import {
@@ -39,11 +42,15 @@ import { CODE_UPLOAD_BATCH_MAX_BYTES, uploadCodeEnvBatch } from '~/files/code/ba
 import { getCodeEnvUploadFilename, getUploadedCodeEnvFilename } from '../code/form';
 import { codeExecutionHeaders } from '~/agents/execution';
 import { getCodeApiAuthHeaders } from '~/auth/codeapi';
+import { getCodeUploadBaseUrl } from '../code/upload';
 import { resolveDownloadPath } from '~/storage/path';
 import { dispatchCodeApiUpload } from '../dispatch';
 
 /** Storage strategy lookup, injected so this module stays free of the api workspace. */
 export interface ProvisionDeps {
+  env?: NodeJS.ProcessEnv;
+  /** Limits concurrent uploads. Every uploader of the process has to share one. */
+  uploadRegistry: CodeApiUploadRegistry;
   getStrategyFunctions: (source: string) => {
     getDownloadStream?: (
       req: ServerRequest,
@@ -181,7 +188,7 @@ export interface ProvisionService {
   checkSessionsAlive: (params: {
     files: TFile[];
     apiKey?: string;
-    req?: ServerRequest;
+    req?: TurnCaller;
     staleSafeWindowMs?: number;
     /** Deployment this turn runs on. Refs are deployment-local, so a ref is probed
      *  against the Code API that issued it, not against the default one. */
@@ -207,6 +214,8 @@ const codeEnvRefForRoute = (file: TFile, routeKey: string): CodeEnvRef | undefin
   getCodeEnvRefs(file.metadata).find(([key]) => key === routeKey)?.[1];
 
 export function createProvisionService({
+  env = {},
+  uploadRegistry,
   getStrategyFunctions,
   uploadVectors,
   loadAuthValues,
@@ -249,7 +258,7 @@ export function createProvisionService({
     signal?.throwIfAborted();
     const stream = await getDownloadStream(req, resolveDownloadPath(file), { signal });
     if (signal?.aborted) {
-      stream.destroy(signal.reason instanceof Error ? signal.reason : undefined);
+      disposeCodeApiUploadSource(stream);
       signal.throwIfAborted();
     }
     return stream;
@@ -271,7 +280,7 @@ export function createProvisionService({
     bridgeWorkerId,
   }: {
     apiKey?: string;
-    req?: ServerRequest;
+    req?: TurnCaller;
     routeKey?: string;
     executionProfile?: CodeExecutionContext['executionProfile'];
     bridgeWorkerId?: string;
@@ -364,7 +373,7 @@ export function createProvisionService({
       route?.executionRouteKey ?? route?.baseUrl ?? executionProfile,
     );
     const uploaded = await withCodeApiUploadRecovery({
-      registry: req.app.locals.codeApiUploadRegistry,
+      registry: uploadRegistry,
       scope: uploadOptions.scope,
       concurrency: uploadOptions.concurrency,
       label: `uploading "${file.filename}" to the code environment`,
@@ -545,7 +554,7 @@ export function createProvisionService({
     );
     try {
       const uploaded = await withCodeApiUploadRecovery({
-        registry: req.app.locals.codeApiUploadRegistry,
+        registry: uploadRegistry,
         scope: uploadOptions.scope,
         concurrency: uploadOptions.concurrency,
         label: `uploading ${files.length} file(s) to the code environment`,
@@ -560,6 +569,7 @@ export function createProvisionService({
           if (batch.length === 0) {
             return null;
           }
+          const baseUrl = getCodeUploadBaseUrl(route?.baseUrl ?? getCodeBaseURL(), env);
           const authHeaders = await getCodeApiAuthHeaders(req);
           signal?.throwIfAborted();
           const response = await dispatchCodeApiUpload(
@@ -567,7 +577,7 @@ export function createProvisionService({
             () =>
               uploadCodeEnvBatch({
                 request: getAxios(),
-                baseUrl: route?.baseUrl ?? getCodeBaseURL(),
+                baseUrl,
                 headers: {
                   'User-Agent': 'LibreChat/1.0',
                   'User-Id': req.user?.id as string,
@@ -637,6 +647,22 @@ export function createProvisionService({
         );
       }
     } catch (error) {
+      /* A multi-file batch can exceed the Code API or proxy body limit even when smaller
+       * files in it fit on their own. Fall back to single-file streaming uploads so each
+       * file is judged individually instead of rejecting the entire batch with 413. */
+      if (
+        isCodeApiPayloadTooLargeError(error) &&
+        !signal?.aborted &&
+        prepared != null &&
+        prepared.length > 1
+      ) {
+        for (const item of prepared) {
+          if (!overflowed.includes(item.index)) {
+            overflowed.push(item.index);
+          }
+        }
+        prepared = undefined;
+      }
       for (let index = 0; index < files.length; index++) {
         if (settled[index] === undefined && !overflowed.includes(index)) {
           settled[index] = { status: 'rejected', reason: error };
@@ -788,7 +814,7 @@ export function createProvisionService({
   }: {
     files: TFile[];
     apiKey?: string;
-    req?: ServerRequest;
+    req?: TurnCaller;
     staleSafeWindowMs?: number;
     baseURL?: string;
     routeKey?: string;

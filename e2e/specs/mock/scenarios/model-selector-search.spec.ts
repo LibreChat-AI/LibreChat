@@ -43,6 +43,18 @@ test.describe('model selector search', () => {
     expect(await announcement.textContent()).not.toBe(initialAnnouncement);
   });
 
+  /** Needs a real browser: the search was only kept when the list's closing transition ran. */
+  test('Escape leaves no search behind for the next opening @scenario:model-selector-search-escape-clears-the-query', async ({
+    page,
+  }) => {
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    const search = await openModelSearch(page, 'mock');
+    await search.press('Escape');
+    await expect(search).toBeHidden();
+    await modelTrigger(page).click();
+    await expect(page.locator('#model-search')).toHaveValue('');
+  });
+
   test('pinning a search result is keyboard reachable @scenario:model-selector-search-result-pin-is-keyboard-reachable', async ({
     page,
   }) => {

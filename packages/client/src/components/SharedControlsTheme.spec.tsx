@@ -221,7 +221,7 @@ describe('the new shared controls under a reference theme', () => {
       'text-text-secondary',
       'hover:bg-surface-secondary',
       'hover:text-text-primary',
-      'focus-visible:ring-ring-primary',
+      'focus-visible:ring-focus-control',
     ]) {
       expect(utilities).toContain(utility);
     }
@@ -230,6 +230,6 @@ describe('the new shared controls under a reference theme', () => {
     const button = screen.getByRole('button', { name: 'Add' });
     expect(button).toHaveClass('h-theme-button-xs');
     const css = await generate(['h-theme-button-xs']);
-    expect(paint(css, 'h-theme-button-xs', 'height')).toBe('2.25rem');
+    expect(paint(css, 'h-theme-button-xs', 'height')).toBe('max(2.25rem, 24px)');
   });
 });

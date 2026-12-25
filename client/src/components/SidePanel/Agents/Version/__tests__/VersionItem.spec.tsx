@@ -28,8 +28,12 @@ jest.mock('@librechat/client', () => {
   const React = jest.requireActual('react');
   return {
     Label: ({ children, ...rest }: any) => React.createElement('label', rest, children),
-    Button: ({ children, variant: _variant, size: _size, ...rest }: any) =>
-      React.createElement('button', rest, children),
+    Button: ({ children, variant, size, ...rest }: any) =>
+      React.createElement(
+        'button',
+        { ...rest, 'data-variant': variant, 'data-size': size },
+        children,
+      ),
     TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
     OGDialog: ({ children }: any) => React.createElement(React.Fragment, null, children),
     OGDialogTrigger: ({ children }: any) => children,
@@ -76,10 +80,15 @@ describe('VersionItem', () => {
     expect(screen.queryByRole('button', { name: 'Restore' })).not.toBeInTheDocument();
   });
 
-  test('inactive version renders restore trigger and no current badge', () => {
+  test('inactive version uses canonical row-action-reveal Button without transition-all restyle', () => {
     render(<VersionItem {...defaultProps} isActive={false} />);
     expect(screen.queryByText('Current')).not.toBeInTheDocument();
-    expect(screen.getAllByLabelText('Restore').length).toBeGreaterThan(0);
+    const restoreTriggers = screen.getAllByLabelText('Restore');
+    expect(restoreTriggers.length).toBeGreaterThan(0);
+    const trigger = restoreTriggers[0];
+    expect(trigger).toHaveAttribute('data-variant', 'row-action-reveal');
+    expect(trigger).toHaveAttribute('data-size', 'icon-xs');
+    expect(trigger.className).not.toContain('transition-all');
   });
 
   test('restoring through dialog confirmation invokes onRestore with index', () => {

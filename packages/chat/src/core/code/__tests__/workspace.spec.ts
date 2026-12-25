@@ -17,7 +17,11 @@ import type {
   CodeEnvironmentStatusSnapshot,
   CodeWorkspaceEnvironmentResult,
 } from '../workspace';
-import { aggregateState, resolveCodeWorkspace } from '../workspace';
+import {
+  aggregateState,
+  resolveCodeWorkspace,
+  reconcileDraftWorkspaceCheckout,
+} from '../workspace';
 
 const agent = (overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent => ({
   name: null,
@@ -92,6 +96,38 @@ const inputs = (overrides: Partial<CodeWorkspaceInputs> = {}): CodeWorkspaceInpu
 });
 
 const projectA: CodeWorkspaceSelection = { environmentId: 'personal-vm', workspaceId: 'project-a' };
+
+describe('reconcileDraftWorkspaceCheckout', () => {
+  it.each([false, true])(
+    'filters inherited attachments when one is isolated-capable: %s',
+    (capable) => {
+      const selected = { ...projectA, additionalWorkspaceIds: ['project-b', 'project-c'] };
+      const target: CodeWorkspaceEnvironmentResult = {
+        environment: {
+          id: 'personal-vm',
+          name: 'Personal VM',
+          type: 'attached',
+          configSchema: { workspaces: { allowCheckoutSelection: true } },
+        },
+        state: 'ready',
+        selected,
+        workspaces: [
+          { id: 'project-a', workspaceInstances: ['git_worktree'] },
+          { id: 'project-b', ...(capable ? { workspaceInstances: ['git_worktree'] } : {}) },
+          { id: 'project-c' },
+        ],
+      };
+
+      expect(
+        reconcileDraftWorkspaceCheckout({ ...selected, checkout: 'isolated' }, target),
+      ).toEqual({
+        ...projectA,
+        checkout: 'isolated',
+        ...(capable ? { additionalWorkspaceIds: ['project-b'] } : {}),
+      });
+    },
+  );
+});
 
 describe('resolveCodeWorkspace', () => {
   it('returns an empty submission when no workspace is required', () => {

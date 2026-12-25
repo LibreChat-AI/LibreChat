@@ -2,7 +2,7 @@ import { ASK_USER_QUESTION } from 'librechat-data-provider';
 import type {
   Agents,
   TMessage,
-  TMessageContentParts,
+  StoredContentPart,
   AskUserQuestionContentPart,
 } from 'librechat-data-provider';
 
@@ -18,16 +18,10 @@ export { ASK_USER_QUESTION };
 /** Shape of the synthetic content part carrying an ask-user pending action. */
 export type AskUserQuestionPart = AskUserQuestionContentPart;
 
-/**
- * The synthetic type isn't in the `ContentTypes` union, so this reads the
- * `type` field through a cast rather than a type-predicate (which TS rejects
- * because `AskUserQuestionPart` isn't assignable to the strict
- * `TMessageContentParts` union).
- */
-export const isAskUserQuestionPart = (part: Partial<TMessageContentParts> | undefined): boolean =>
-  (part as { type?: string } | undefined)?.type === ASK_USER_QUESTION &&
-  part != null &&
-  ASK_USER_QUESTION in part;
+/** Identifies the synthetic pause in message content. */
+export const isAskUserQuestionPart = (
+  part: Partial<StoredContentPart> | undefined,
+): part is AskUserQuestionPart => part?.type === ASK_USER_QUESTION && ASK_USER_QUESTION in part;
 
 /**
  * Ask actions the user has answered this session. The SSE step handler evolves
@@ -46,10 +40,9 @@ export function markAskUserQuestionAnswered(actionId: string): void {
 
 /** Whether `part` is an ask card whose question the user already answered. */
 export const isAnsweredAskUserQuestionPart = (
-  part: Partial<TMessageContentParts> | undefined,
+  part: Partial<StoredContentPart> | undefined,
 ): boolean =>
-  isAskUserQuestionPart(part) &&
-  answeredAskActionIds.has((part as unknown as AskUserQuestionPart)[ASK_USER_QUESTION].actionId);
+  isAskUserQuestionPart(part) && answeredAskActionIds.has(part[ASK_USER_QUESTION].actionId);
 
 /**
  * Finds the live (unanswered) ask-user-question pause across a conversation's
@@ -80,7 +73,7 @@ export function findLiveAskUserQuestion(messages: TMessage[] | null | undefined)
     for (let j = content.length - 1; j >= 0; j--) {
       const part = content[j];
       if (isAskUserQuestionPart(part) && !isAnsweredAskUserQuestionPart(part)) {
-        const ask = (part as unknown as AskUserQuestionPart)[ASK_USER_QUESTION];
+        const ask = part[ASK_USER_QUESTION];
         return {
           actionId: ask.actionId,
           question: ask.question,

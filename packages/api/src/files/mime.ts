@@ -1,3 +1,4 @@
+import { EToolResources, isSvgMimeType } from 'librechat-data-provider';
 import type { Metadata } from 'sharp';
 
 /**
@@ -130,4 +131,68 @@ export function getInlineImageType(fileName: string, reported?: string | null): 
     return undefined;
   }
   return INLINE_IMAGE_TYPES.get(fileName.slice(dot + 1).toLowerCase());
+}
+
+/**
+ * Whether an SVG upload should keep its original bytes instead of being rasterized.
+ * Only an explicit code-interpreter choice skips conversion: an inferred destination is
+ * re-routed per turn and may still reach a vision provider, which cannot read SVG.
+ */
+export function shouldStoreOriginalSvg(
+  mimeType?: string | null,
+  toolResource?: string | null,
+): boolean {
+  return toolResource === EToolResources.execute_code && isSvgMimeType(mimeType);
+}
+
+/**
+ * Whether an agent upload should go through the raster image conversion pipeline.
+ * Explicit code-interpreter SVGs bypass conversion so the sandbox receives the original `.svg`.
+ */
+export function shouldConvertAgentUploadImage(
+  mimeType?: string | null,
+  toolResource?: string | null,
+): boolean {
+  return Boolean(mimeType?.startsWith('image')) && !shouldStoreOriginalSvg(mimeType, toolResource);
+}
+
+/**
+ * Storage base folder for an agent upload. Unconverted SVGs stay under `uploads` rather
+ * than `images` so object stores and CDNs never place active SVG documents on an inline image path.
+ */
+export function resolveAgentUploadBasePath(
+  inferredMimeType?: string | null,
+  mimeType?: string | null,
+  toolResource?: string | null,
+): 'images' | 'uploads' {
+  if (shouldStoreOriginalSvg(mimeType, toolResource)) {
+    return 'uploads';
+  }
+  return inferredMimeType?.startsWith('image') ? 'images' : 'uploads';
+}
+
+const MARKDOWN_MIME_TYPES = new Set([
+  'text/markdown',
+  'text/x-markdown',
+  'text/md',
+  'application/markdown',
+  'application/x-markdown',
+]);
+
+const MARKDOWN_EXTENSIONS_RE = /\.(md|markdown|mdown|mkdn|mkd|mdwn)$/i;
+
+function normalizeMimeType(mimetype: string): string {
+  if (!mimetype) {
+    return '';
+  }
+  const semi = mimetype.indexOf(';');
+  const base = semi === -1 ? mimetype : mimetype.slice(0, semi);
+  return base.trim().toLowerCase();
+}
+
+export function isMarkdownFile(file: { mimetype?: string; originalname?: string }): boolean {
+  if (MARKDOWN_MIME_TYPES.has(normalizeMimeType(file.mimetype ?? ''))) {
+    return true;
+  }
+  return MARKDOWN_EXTENSIONS_RE.test(file.originalname ?? '');
 }

@@ -110,7 +110,7 @@ const connect = require('./connect');
           isPublic,
           persistable,
         },
-        { new: true },
+        { returnDocument: 'after' },
       );
     } else {
       result = await Banner.create({

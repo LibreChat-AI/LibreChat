@@ -1,7 +1,17 @@
-const { parentPort } = require('node:worker_threads');
+const v8 = require('node:v8');
 
-parentPort.on('message', ({ content }) => {
+const MAX_HEAP = 512 * 1024 * 1024;
+
+process.on('message', ({ content }) => {
   if (content === 'wait') return;
   if (content === 'crash') throw new Error('PRIVATE-WORKER-DIAGNOSTIC');
-  parentPort.postMessage({ ok: true, result: { content, strategies: [] } });
+  if (content === 'memory') {
+    /** Answers instead of taking everything when nothing stops it. */
+    const held = [];
+    while (v8.getHeapStatistics().used_heap_size < MAX_HEAP) {
+      for (let i = 0; i < 100; i++) held.push(new Array(1000).fill(content));
+    }
+  }
+  const strategies = content === 'env' ? Object.keys(process.env) : [];
+  process.send({ ok: true, result: { content, strategies } });
 });

@@ -6,15 +6,20 @@ import type { TMessageProps, TMessageChatContext } from '../../react/messages/ty
 import type { MessageIconData } from '../../react/messages/host';
 import { areMessageFieldsEqual, isSameTailRelation } from '../../react/messages/equal';
 import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from './labels';
-import { MessageIconSlot, useMessagesHost } from '../../react/messages/host';
 import useContentMetadata from '../../react/messages/useContentMetadata';
 import { useUserTurnAuthor } from '../../react/messages/author';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
+import { useMessagesHost } from '../../react/messages/host';
+import { hasEventOrigin } from '../../core/parts/origin';
+import { renderMessageIcon } from '../icons/MessageIcon';
+import { resolveHeaderHoverLabel } from './HeaderLabel';
 import { MessageContext } from '../../react/message';
-import { getHeaderHoverLabel } from './HeaderLabel';
 import useMessageActions from './useMessageActions';
+import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
 import HoverButtons from './HoverButtons';
+import EventOrigin from './EventOrigin';
+import { renderWakeup } from './Wakeup';
 import MessageRow from './MessageRow';
 import WakeupRow from './WakeupRow';
 
@@ -67,6 +72,8 @@ function areMessageRenderPropsEqual(prev: MessageRenderProps, next: MessageRende
   return areMessageFieldsEqual(prev.message, next.message) && isSameTailRelation(prev, next);
 }
 
+const noEndpointsConfig = () => undefined;
+
 const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function MessageRender({
   message: msg,
   siblingIdx,
@@ -82,12 +89,13 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
   const localize = useLocalize();
   const host = useMessagesHost();
   const agentsMap = host.useAgentsMap();
+  const { useEndpointsConfig = noEndpointsConfig } = host;
+  const endpointsConfig = useEndpointsConfig() ?? undefined;
   const {
     ask,
     edit,
     index,
     agent,
-    assistant,
     enterEdit,
     conversation,
     messageLabel,
@@ -156,10 +164,22 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
   const subagentWakeup =
     !edit && wakeupDisplay?.kind === 'subagent' ? wakeupDisplay.tasks[0] : undefined;
   const Row = subagentWakeup == null ? MessageRow : WakeupRow;
+  /** A turn an event subscription started reads as the event, not as a message sent. Read off
+   *  the message alone, so an ordinary row adds no hook and no element for it. */
+  const event = !edit && wakeupDisplay == null && hasEventOrigin(msg);
   const isUserSide =
-    msg.isCreatedByUser === true && (edit || wakeupDisplay == null || subagentWakeup != null);
+    msg.isCreatedByUser === true &&
+    !event &&
+    (edit || wakeupDisplay == null || subagentWakeup != null);
   /** A user-side turn someone other than the reader wrote is drawn as that author's. */
-  const authored = msg.isCreatedByUser === true && wakeupDisplay == null ? userAuthor : undefined;
+  const authored =
+    msg.isCreatedByUser === true && wakeupDisplay == null && !event ? userAuthor : undefined;
+  let systemLabel: string | undefined;
+  if (event) {
+    systemLabel = localize('com_ui_events_turn');
+  } else if (wakeupDisplay != null && subagentWakeup == null && !edit) {
+    systemLabel = localize('com_ui_system_event');
+  }
 
   return (
     <Row
@@ -169,11 +189,9 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       message={wakeupDisplay != null ? undefined : msg}
       id={msg.messageId}
       icon={
-        authored != null ? (
-          authored.icon
-        ) : (
-          <MessageIconSlot iconData={iconData} assistant={assistant} agent={agent} />
-        )
+        authored != null
+          ? authored.icon
+          : (host.renderMessageIcon ?? renderMessageIcon)({ iconData, agent })
       }
       label={authored != null ? authored.label : (messageLabel ?? '')}
       showAuthor={authored != null}
@@ -181,10 +199,11 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
         /** The model is the conversation's agent's, not this author's, so it is not shown. */
         authored != null
           ? undefined
-          : getHeaderHoverLabel(
+          : resolveHeaderHoverLabel(
+              endpointsConfig,
+              msg.endpoint ?? conversation?.endpoint,
               hasConfiguredSender,
               agent?.model,
-              assistant?.model,
               msg.model,
               conversation?.model,
             )
@@ -196,11 +215,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       hasParallelContent={hasParallelContent}
       fullWidth={maximizeChatSpace}
       isEditing={edit}
-      systemLabel={
-        wakeupDisplay != null && subagentWakeup == null && !edit
-          ? localize('com_ui_system_event')
-          : undefined
-      }
+      systemLabel={systemLabel}
       footer={
         <MessageFooter
           index={index}
@@ -233,14 +248,16 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       }
     >
       <MessageContext.Provider value={messageContextValue}>
-        {showOwnerText && host.renderPrivateText({ message: msg })}
-        {!showOwnerText &&
+        {event && <EventOrigin message={msg} agentId={conversation?.agent_id} />}
+        {!event && showOwnerText && host.renderPrivateText({ message: msg })}
+        {!event &&
+          !showOwnerText &&
           (wakeupDisplay != null && !edit
-            ? host.renderWakeup({
+            ? (host.renderWakeup ?? renderWakeup)({
                 display: wakeupDisplay,
                 conversationId: conversation?.conversationId,
               })
-            : host.renderMessageBody({
+            : (host.renderMessageBody ?? renderMessageBody)({
                 ask,
                 edit,
                 isLast,

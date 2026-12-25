@@ -1,14 +1,16 @@
 const mongoose = require('mongoose');
 const {
+  ErrorTypes,
   ResourceType,
   SystemRoles,
   PrincipalType,
   PrincipalModel,
 } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { loadAgent, loadPrimaryAgent } = require('@librechat/api');
 const { canAccessAgentFromBody } = require('./canAccessAgentFromBody');
-const { User, Role, AclEntry } = require('~/db/models');
-const { createAgent } = require('~/models');
+const { Agent, User, Role, AclEntry } = require('~/db/models');
+const { createAgent, getAgentWithVersionCount } = require('~/models');
 
 describe('canAccessAgentFromBody middleware', () => {
   let mongoServer;
@@ -130,6 +132,66 @@ describe('canAccessAgentFromBody middleware', () => {
       expect(next).toHaveBeenCalled();
     });
 
+    test('names a refused primary agent with the agent access code', async () => {
+      const privateAgent = await createAgent({
+        id: 'agent_private',
+        name: 'Private Agent',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: otherUser._id,
+      });
+      await AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: otherUser._id,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: privateAgent._id,
+        permBits: 15,
+        grantedBy: otherUser._id,
+      });
+      req.body.agent_id = privateAgent.id;
+
+      const middleware = canAccessAgentFromBody({ requiredPermission: 1 });
+      await middleware(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Forbidden',
+        message: 'Insufficient permissions to access this agent',
+        type: ErrorTypes.AGENT_ACCESS,
+      });
+    });
+
+    test.each([
+      { label: 'selected', setup: () => (req.body.agent_id = 'agent_deleted') },
+      {
+        label: 'enforced model spec',
+        setup: () => {
+          req.body.spec = 'retired-agent';
+          req.config = {
+            modelSpecs: {
+              enforce: true,
+              list: [{ name: 'retired-agent', preset: { agent_id: 'agent_retired' } }],
+            },
+          };
+        },
+      },
+    ])('names a missing $label agent with the agent not found code', async ({ setup }) => {
+      setup();
+
+      const middleware = canAccessAgentFromBody({ requiredPermission: 1 });
+      await middleware(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Not Found',
+        message: 'agent not found',
+        type: ErrorTypes.AGENT_NOT_FOUND,
+      });
+    });
+
     test.each([
       {
         label: 'inferred agents endpoint',
@@ -171,6 +233,48 @@ describe('canAccessAgentFromBody middleware', () => {
 
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(403);
+    });
+
+    test('removes one real agent aggregate without changing the loaded document', async () => {
+      const agent = await createAgent({
+        id: 'agent_query_count',
+        name: 'Query count',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: otherUser._id,
+      });
+      await AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: testUser._id,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: 1,
+        grantedBy: otherUser._id,
+      });
+      // Match the production JWT principal shape.
+      req.user.id = testUser._id.toString();
+      req.body.agent_id = agent.id;
+      const middleware = canAccessAgentFromBody({ requiredPermission: 1 });
+      const deps = { getAgent: getAgentWithVersionCount };
+      const params = { req, agent_id: agent.id, endpoint: 'agents' };
+      const aggregate = jest.spyOn(Agent, 'aggregate');
+      try {
+        await middleware(req, res, next);
+        const baseline = await loadAgent(params, deps);
+        expect(aggregate).toHaveBeenCalledTimes(2);
+        expect(baseline).toMatchObject({ id: agent.id, version: expect.any(Number) });
+        expect(baseline).not.toHaveProperty('versions');
+
+        aggregate.mockClear();
+        await middleware(req, res, next);
+        const loaded = await loadPrimaryAgent(params, deps);
+        expect(loaded).toEqual(baseline);
+        expect(aggregate).toHaveBeenCalledTimes(1);
+        expect(next).toHaveBeenCalledTimes(2);
+      } finally {
+        aggregate.mockRestore();
+      }
     });
 
     test('permits an enforced model spec agent when the requester has access', async () => {
@@ -331,11 +435,11 @@ describe('canAccessAgentFromBody middleware', () => {
 
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: 'Insufficient permissions to access this agent',
-        }),
-      );
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Forbidden',
+        message: 'Insufficient permissions to access this agent',
+        type: ErrorTypes.AGENT_ACCESS,
+      });
     });
 
     test('returns 404 when added agent does not exist', async () => {
@@ -350,6 +454,11 @@ describe('canAccessAgentFromBody middleware', () => {
 
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Not Found',
+        message: 'agent not found',
+        type: ErrorTypes.AGENT_NOT_FOUND,
+      });
     });
 
     test('proceeds when requester has ACL for the added agent', async () => {

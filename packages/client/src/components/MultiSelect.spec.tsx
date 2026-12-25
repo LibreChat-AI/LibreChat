@@ -1,37 +1,46 @@
-import '@testing-library/jest-dom';
-import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
 import MultiSelect from './MultiSelect';
+import { Input } from './Input';
+import { Label } from './Label';
 
-function Picker({ surface }: { surface?: 'default' | 'widget' }) {
-  return (
-    <MultiSelect
-      label="Agents"
-      items={['alpha', 'beta']}
-      selectedValues={[]}
-      setSelectedValues={() => undefined}
-      surface={surface}
-    />
+const renderSelect = (variant?: 'default' | 'field') =>
+  render(
+    <>
+      <Label htmlFor="name" variant="secondary">
+        Name
+      </Label>
+      <Input id="name" />
+      <MultiSelect
+        items={['alpha', 'beta']}
+        label="Events"
+        variant={variant}
+        selectedValues={[]}
+        setSelectedValues={() => undefined}
+      />
+    </>,
   );
-}
 
-async function openPopover() {
-  await userEvent.click(screen.getByRole('combobox'));
-  return screen.findByRole('dialog', { name: 'Agents' });
-}
+describe('MultiSelect', () => {
+  it('wears the field border, height and fill beside an Input in the field variant', () => {
+    renderSelect('field');
+    const trigger = screen.getByRole('combobox', { name: 'Events' });
+    const input = screen.getByRole('textbox', { name: 'Name' });
 
-describe('MultiSelect surface', () => {
-  it('paints the popover with the shared menu surface by default', async () => {
-    render(<Picker />);
-    const popover = await openPopover();
-    expect(popover).toHaveClass('bg-surface-secondary');
-    expect(popover).not.toHaveClass('bg-chart-widget-surface');
+    for (const control of [trigger, input]) {
+      expect(control).toHaveClass('border-border-control', 'h-theme-field', 'rounded-lg', 'w-full');
+    }
+    expect(trigger).not.toHaveClass('bg-surface-tertiary');
+    expect(trigger).not.toHaveClass('rounded-xl');
+    expect(trigger).not.toHaveClass('shadow-xs');
+    expect(screen.getByText('Events')).toHaveClass('text-text-secondary');
   });
 
-  it('paints the popover with the dashboard widget surface when asked', async () => {
-    render(<Picker surface="widget" />);
-    const popover = await openPopover();
-    expect(popover).toHaveClass('bg-chart-widget-surface');
-    expect(popover).not.toHaveClass('bg-surface-secondary');
+  it('keeps the filled trigger by default', () => {
+    renderSelect();
+    const trigger = screen.getByRole('combobox', { name: 'Events' });
+
+    expect(trigger).toHaveClass('bg-surface-tertiary', 'rounded-xl', 'shadow-xs');
+    expect(trigger).not.toHaveClass('h-theme-field');
+    expect(screen.getByText('Events')).toHaveClass('text-text-primary');
   });
 });

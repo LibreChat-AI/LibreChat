@@ -1,5 +1,7 @@
 import { useId, useState } from 'react';
+import { ScrollText } from 'lucide-react';
 import {
+  EmptyState,
   Button,
   Input,
   Label,
@@ -203,7 +205,9 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
           <form onSubmit={handleListSubmit} className="flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listNameId}>{localize('com_ui_langfuse_prompts_list_name')}</Label>
+                <Label variant="field" htmlFor={listNameId}>
+                  {localize('com_ui_langfuse_prompts_list_name')}
+                </Label>
                 <Input
                   id={listNameId}
                   value={listName}
@@ -211,7 +215,7 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listLabelId}>
+                <Label variant="field" htmlFor={listLabelId}>
                   {localize('com_ui_langfuse_prompts_list_label')}
                 </Label>
                 <Input
@@ -221,7 +225,9 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listTagId}>{localize('com_ui_langfuse_prompts_list_tag')}</Label>
+                <Label variant="field" htmlFor={listTagId}>
+                  {localize('com_ui_langfuse_prompts_list_tag')}
+                </Label>
                 <Input
                   id={listTagId}
                   value={listTag}
@@ -229,7 +235,9 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listPageId}>{localize('com_ui_langfuse_prompts_list_page')}</Label>
+                <Label variant="field" htmlFor={listPageId}>
+                  {localize('com_ui_langfuse_prompts_list_page')}
+                </Label>
                 <Input
                   id={listPageId}
                   type="number"
@@ -239,7 +247,7 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listLimitId}>
+                <Label variant="field" htmlFor={listLimitId}>
                   {localize('com_ui_langfuse_prompts_list_limit')}
                 </Label>
                 <Input
@@ -252,7 +260,9 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listFromId}>{localize('com_ui_langfuse_prompts_list_from')}</Label>
+                <Label variant="field" htmlFor={listFromId}>
+                  {localize('com_ui_langfuse_prompts_list_from')}
+                </Label>
                 <Input
                   id={listFromId}
                   type="datetime-local"
@@ -261,7 +271,9 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={listToId}>{localize('com_ui_langfuse_prompts_list_to')}</Label>
+                <Label variant="field" htmlFor={listToId}>
+                  {localize('com_ui_langfuse_prompts_list_to')}
+                </Label>
                 <Input
                   id={listToId}
                   type="datetime-local"
@@ -282,28 +294,29 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
               <p className="text-text-destructive text-sm">{listErrorMessage}</p>
             )}
             {listErrorMessage == null && listQuery.isFetched && listItems.length === 0 && (
-              <p className="text-text-secondary text-sm">
-                {localize('com_ui_langfuse_prompts_list_empty')}
-              </p>
+              <EmptyState
+                icon={ScrollText}
+                title={localize('com_ui_langfuse_prompts_list_empty')}
+              />
             )}
             {listErrorMessage == null && listItems.length > 0 && (
               <>
                 <Table>
-                  <TableHeader>
+                  <TableHeader filled={false}>
                     <TableRow>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_name')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_type')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_versions')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_labels')}
                       </TableHead>
-                      <TableHead scope="col">
+                      <TableHead scope="col" size="compact">
                         {localize('com_ui_langfuse_prompts_column_tags')}
                       </TableHead>
                     </TableRow>
@@ -343,11 +356,15 @@ export default function LangfusePromptsDialog({ open, onOpenChange }: LangfusePr
           </h3>
           <form onSubmit={handleGetSubmit} className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor={getNameId}>{localize('com_ui_langfuse_prompts_get_name')}</Label>
+              <Label variant="field" htmlFor={getNameId}>
+                {localize('com_ui_langfuse_prompts_get_name')}
+              </Label>
               <Input id={getNameId} value={getName} onChange={(e) => setGetName(e.target.value)} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label id={getModeLabelId}>{localize('com_ui_langfuse_prompts_get_resolve')}</Label>
+              <Label variant="field" id={getModeLabelId}>
+                {localize('com_ui_langfuse_prompts_get_resolve')}
+              </Label>
               <div className="flex flex-wrap items-center gap-3">
                 <Radio
                   aria-labelledby={getModeLabelId}

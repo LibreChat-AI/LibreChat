@@ -1,6 +1,7 @@
 const express = require('express');
 const request = require('supertest');
 
+const api = jest.requireActual('@librechat/api');
 const originalEnv = process.env;
 
 const createApp = () => {
@@ -13,7 +14,7 @@ const createApp = () => {
   };
 
   jest.doMock('@librechat/api', () => ({
-    ...jest.requireActual('@librechat/api'),
+    ...api,
     limiterCache: jest.fn(() => undefined),
     removePorts: (req) => req?.['ip'],
   }));
@@ -42,7 +43,7 @@ describe('loginLimiter', () => {
     process.env = originalEnv;
   });
 
-  it('answers API login requests with JSON', async () => {
+  it('answers API login requests with JSON @scenario:login', async () => {
     const { app, logViolation } = createApp();
 
     await request(app).post('/api/auth/login').set('x-forwarded-for', '198.51.100.4').expect(204);

@@ -1,6 +1,8 @@
 export * from './binary';
+export * from './codeEnv';
 export * from './handlers';
 export * from './import';
+export { createSkillRepoDownload } from './githubImport';
 export * from './path';
 export * from './protection';
 export * from './limits';
@@ -17,3 +19,5 @@ export * from './deletion';
 export * from './deletionService';
 export * from './recoveryCli';
 export * from './reservation';
+export * from './revisions';
+export * from './learning';

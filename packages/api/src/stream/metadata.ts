@@ -1,11 +1,66 @@
 import {
+  Constants,
+  CHANNEL_RUN_TASK_STATUSES,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
 } from 'librechat-data-provider';
+import type { ChannelRunLiveTask, ChannelRunTaskStatus } from 'librechat-data-provider';
 import type { JobMetadataPatch, SerializableJobData } from './interfaces/IJobStore';
 import type { GenerationJobMetadata } from '~/types';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { parseRunTrigger } from '~/agents/authority/trigger';
+
+/**
+ * Whether a job read from the store is the generation a caller recorded: same owner, same tenant
+ * (an empty tenant is none) and the same `createdAt`, so a replaced stream is never taken for it.
+ */
+export function ownsGeneration(
+  job: { createdAt: number; metadata: Pick<GenerationJobMetadata, 'userId' | 'tenantId'> },
+  owner: { userId: string; tenantId?: string | null; createdAt: number },
+): boolean {
+  return (
+    job.createdAt === owner.createdAt &&
+    job.metadata.userId === owner.userId &&
+    (job.metadata.tenantId || undefined) === (owner.tenantId || undefined)
+  );
+}
+
+const validTaskStatuses = new Set<string>(CHANNEL_RUN_TASK_STATUSES);
+
+/** Validates and bounds live preview task metadata read from memory or Redis. */
+export function parsePreviewTasks(raw: unknown): ChannelRunLiveTask[] | undefined {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const tasks: ChannelRunLiveTask[] = [];
+  for (const item of parsed.slice(-20)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record.id !== 'string' ||
+      !record.id ||
+      record.id.length > 64 ||
+      typeof record.name !== 'string' ||
+      !record.name ||
+      record.name.length > 160 ||
+      typeof record.status !== 'string' ||
+      !validTaskStatuses.has(record.status)
+    )
+      continue;
+    tasks.push({
+      id: record.id,
+      name: record.name,
+      status: record.status as ChannelRunTaskStatus,
+    });
+  }
+  return tasks.length ? tasks : undefined;
+}
 
 /** Trusted persisted capability, not an endpoint or caller-body inference. */
 export function parseTerminalPersistenceOwner(value: unknown): 'external' | undefined {
@@ -46,18 +101,42 @@ export function buildGenerationStartedResponse(input: {
   conversationId: string;
   generationCreatedAt: number;
   responseMessageId: string;
+  parentMessageId?: string;
 }): typeof input & { status: 'started' } {
   return { ...input, status: 'started' };
 }
 
+export function partialAssistantFields(
+  job: Pick<SerializableJobData, 'assistantBatch'> | null | undefined,
+): { finish_reason?: string } {
+  return job?.assistantBatch === true
+    ? { finish_reason: String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON) }
+    : {};
+}
+
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
+  if (metadata.assistantProtected === true) patch.assistantProtected = true;
+  if (metadata.sessionBudgetExecutionId)
+    patch.sessionBudgetExecutionId = metadata.sessionBudgetExecutionId;
+  if (metadata.sessionMessageCapable === true) patch.sessionMessageCapable = true;
+  if (metadata.assistantBatch === true) patch.assistantBatch = true;
+  if (metadata.assistantPolicyDigest != null)
+    patch.assistantPolicyDigest = metadata.assistantPolicyDigest;
   if (metadata.terminalPersistenceOwner !== undefined)
     patch.terminalPersistenceOwner = parseTerminalPersistenceOwner(
       metadata.terminalPersistenceOwner,
     );
   if (metadata.responseCheckpointConfigJSON !== undefined)
     patch.responseCheckpointConfigJSON = metadata.responseCheckpointConfigJSON;
+  if (metadata.preview !== undefined) patch.preview = metadata.preview;
+  if (metadata.previewLength !== undefined) patch.previewLength = metadata.previewLength;
+  if (metadata.previewActivity !== undefined) patch.previewActivity = metadata.previewActivity;
+  if (metadata.a2aAnswers !== undefined) patch.a2aAnswers = metadata.a2aAnswers;
+  if (metadata.previewTasks !== undefined) {
+    const valid = parsePreviewTasks(metadata.previewTasks);
+    if (valid) patch.previewTasks = valid;
+  }
   if (metadata.responseMessageId) {
     patch.responseMessageId = metadata.responseMessageId;
   }
@@ -70,6 +149,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.mcpRequestBody) {
     patch.mcpRequestBody = metadata.mcpRequestBody;
   }
+  if (metadata.eventProject) patch.eventProject = metadata.eventProject;
+  if (metadata.ephemeralRun) patch.ephemeralRun = metadata.ephemeralRun;
+  if (metadata.codeApprovalMode) patch.codeApprovalMode = metadata.codeApprovalMode;
   if (metadata.sender) {
     patch.sender = metadata.sender;
   }
@@ -96,6 +178,11 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   }
   if (metadata.isTemporary !== undefined) {
     patch.isTemporary = metadata.isTemporary;
+  }
+  if (metadata.messageHistoryRevision)
+    patch.messageHistoryRevision = metadata.messageHistoryRevision;
+  if (metadata.conversationCreatedAt) {
+    patch.conversationCreatedAt = metadata.conversationCreatedAt;
   }
   if (metadata.retentionExpiresAt !== undefined) {
     patch.retentionExpiresAt = metadata.retentionExpiresAt;
@@ -147,6 +234,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   }
   if (metadata.scheduledFor) {
     patch.scheduledFor = metadata.scheduledFor;
+  }
+  if (metadata.fixedScheduleToken && metadata.scheduleId && metadata.scheduledFor) {
+    patch.fixedScheduleToken = metadata.fixedScheduleToken;
   }
   if (metadata.scheduleConfigRevision !== undefined) {
     patch.scheduleConfigRevision = metadata.scheduleConfigRevision;

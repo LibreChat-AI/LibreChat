@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
 import { Constants, getCodeBaseURL } from '@librechat/agents';
+import { logger, conversationWorkspaceInstanceId } from '@librechat/data-schemas';
 import { stripAgentIdSuffix, resolveCodeEnvironmentSelection } from 'librechat-data-provider';
 import type {
   Agents,
@@ -13,8 +13,8 @@ import type {
   TAgentsEndpoint,
 } from 'librechat-data-provider';
 import type { WorkspaceEditFileFeature } from '~/code/edits';
+import { createRefusedCodeEnvironmentError, CodeWorkspaceSelectionError } from '~/code/errors';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
-import { CodeWorkspaceSelectionError } from '~/code/errors';
 
 export const CODE_API_EXPECTED_PROFILE_HEADER = 'X-CodeAPI-Expected-Profile';
 export const CODE_API_BRIDGE_WORKER_HEADER = 'X-LibreChat-Code-Worker-ID';
@@ -37,6 +37,8 @@ export type CodeEnvironmentConfig = NonNullable<
 >[number] & {
   /** Server-resolved control plane for a principal-owned attached environment. */
   controlPlaneId?: string;
+  /** Written by the config merge for every entry: its stored address may not be used. */
+  refused?: boolean;
 };
 
 export interface CodeExecutionContext {
@@ -56,6 +58,7 @@ export interface CodeExecutionContext {
   codeEnvironmentSettings?: CodeEnvironmentUserSettings;
   /** Server-derived conversation identity, activated only after worker capability negotiation. */
   conversationWorkspaceInstanceId?: string;
+  additionalCodeWorkspaces?: NonNullable<CodeExecutionContext['codeWorkspace']>[];
   /** Live, server-validated directory selection. Never derive session reuse from this field. */
   codeWorkspace?: CodeWorkspaceSelection & {
     operations: CodeWorkspaceOperation[];
@@ -130,12 +133,18 @@ export function captureCodeExecutionApprovalBinding(
     const agentId = agent?.id ?? null;
     const routeHashes = [agent?.codeExecutionContext, ...(agent?.codeExecutionChoices ?? [])]
       .filter((context): context is CodeExecutionContext => context?.statefulSessions === true)
-      .map((context) => hashCodeExecutionTarget(agentId, context));
-    if (routeHashes.length === 0) {
-      continue;
-    }
-    /** An agent with per-call choices folds its default and every choice into one
-     * target, so each agent contributes at most one entry to the bounded binding. */
+      .map((context) => {
+        const primary = hashCodeExecutionTarget(agentId, context);
+        if (!context.additionalCodeWorkspaces?.length) return primary;
+        const additional = context.additionalCodeWorkspaces.map((codeWorkspace) =>
+          hashCodeExecutionTarget(agentId, { ...context, codeWorkspace }),
+        );
+        return createHash('sha256')
+          .update(JSON.stringify(['workspaces', primary, [...new Set(additional)].sort()]))
+          .digest('hex');
+      });
+    if (routeHashes.length === 0) continue;
+    /** Each agent contributes at most one entry to the bounded binding. */
     addTarget({
       agentId,
       targetHash:
@@ -274,6 +283,9 @@ export function getCodeExecutionBaseUrl(
 ): string {
   if (profile === 'default') {
     return getCodeBaseURL().replace(/\/+$/, '');
+  }
+  if (environment?.refused) {
+    throw createRefusedCodeEnvironmentError();
   }
   if (environment) {
     return environment.baseURL.trim().replace(/\/+$/, '');
@@ -446,12 +458,13 @@ export function resolveCodeExecutionContext(params: {
     conversationId: params.conversationId,
   });
   const executionRouteKey = createCodeExecutionRouteKey('stateful', configuredEnvironment);
-  const conversationWorkspaceInstanceId =
+  const instanceId =
     configuredEnvironment?.type === 'attached' && params.conversationId
-      ? createHash('sha256')
-          .update('librechat-conversation-workspace-v1\0')
-          .update(JSON.stringify([params.userId, params.conversationId, configuredEnvironment.id]))
-          .digest('hex')
+      ? conversationWorkspaceInstanceId(
+          params.userId,
+          params.conversationId,
+          configuredEnvironment.id,
+        )
       : undefined;
   return {
     baseUrl: getCodeExecutionBaseUrl('stateful', configuredEnvironment),
@@ -465,7 +478,7 @@ export function resolveCodeExecutionContext(params: {
     bridgeWorkerId: configuredEnvironment?.workerId ?? configuredEnvironment?.pairing?.workerId,
     codeEnvironmentConfigSchema: configuredEnvironment?.configSchema,
     codeEnvironmentSettings: configuredEnvironment?.settings,
-    ...(conversationWorkspaceInstanceId ? { conversationWorkspaceInstanceId } : {}),
+    ...(instanceId ? { conversationWorkspaceInstanceId: instanceId } : {}),
   };
 }
 

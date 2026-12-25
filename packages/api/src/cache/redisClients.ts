@@ -6,7 +6,7 @@ import type { ScanOptions } from '@redis/client/dist/lib/commands/SCAN';
 import type { RedisClientType, RedisClusterType } from '@redis/client';
 import type { Redis, Cluster } from 'ioredis';
 import type { ReadonlyRecoveryHandler } from './recovery';
-import { createReadonlyRecovery, isReadonlyReplicaError } from './recovery';
+import { createReadonlyRecovery, reconnectOnReadonly } from './recovery';
 import { createRedisRetryStrategy } from './retry';
 import { startRedisHeartbeat } from './heartbeat';
 import { cacheConfig } from './cacheConfig';
@@ -47,6 +47,15 @@ if (cacheConfig.USE_REDIS) {
     username: username,
     password: password,
     tls: useTls ? { ca: ca ?? undefined } : undefined,
+    /**
+     * ioredis defaults to IPv4 (`family: 4`), so on IPv6 single-stack clusters
+     * the Redis hostname has no A record and connections fail with `ENOTFOUND`.
+     * `family: 0` accepts either family: Node resolves both records and connects
+     * via Happy Eyeballs (`autoSelectFamily`, default since Node 20), attempting
+     * them in resolver order rather than always trying IPv4 first, so dual-stack
+     * hosts may now connect over IPv6. See #15290.
+     */
+    family: 0,
     keyPrefix: `${cacheConfig.REDIS_KEY_PREFIX}${cacheConfig.GLOBAL_PREFIX_SEPARATOR}`,
     maxListeners: cacheConfig.REDIS_MAX_LISTENERS,
     retryStrategy: createRedisRetryStrategy({
@@ -56,13 +65,7 @@ if (cacheConfig.USE_REDIS) {
       initialDelay: 50,
       log: (message) => logger.error(message),
     }),
-    reconnectOnError: (err: Error) => {
-      if (isReadonlyReplicaError(err)) {
-        logger.warn('ioredis reconnecting due to READONLY error');
-        return 2; // Return retry delay instead of boolean
-      }
-      return false;
-    },
+    reconnectOnError: reconnectOnReadonly,
     enableOfflineQueue: cacheConfig.REDIS_ENABLE_OFFLINE_QUEUE,
     connectTimeout: cacheConfig.REDIS_CONNECT_TIMEOUT,
     // A lost reply does not prove a write failed. Reconnect without replaying it.
@@ -124,6 +127,7 @@ if (cacheConfig.USE_REDIS) {
       client: ioredisClient,
       intervalMs: cacheConfig.REDIS_PING_INTERVAL * 1000,
       timeoutMs: cacheConfig.REDIS_PING_TIMEOUT,
+      connectTimeoutMs: cacheConfig.REDIS_CONNECT_TIMEOUT,
       label: 'ioredis client',
     });
   }

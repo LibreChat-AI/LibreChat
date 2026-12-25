@@ -1,9 +1,11 @@
 import { DndProvider } from 'react-dnd';
+import { getDefaultStore } from 'jotai';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 
 let mockIsSmallScreen = true;
+let mockHasCoarsePointer = false;
 let mockRouteConversationId = 'other-convo';
 let mockActiveConversationId: string | null = null;
 const mockNavigate = jest.fn();
@@ -16,7 +18,8 @@ const mockConvoOptionsProps: { isPopoverActive: boolean }[] = [];
 let mockCloseMenu: () => void = () => undefined;
 
 jest.mock('@librechat/client', () => ({
-  useMediaQuery: () => mockIsSmallScreen,
+  useMediaQuery: (query?: string) =>
+    query === '(any-pointer: coarse)' ? mockHasCoarsePointer : mockIsSmallScreen,
   useRemScale: () => 1,
   useToastContext: () => ({ showToast: jest.fn() }),
   Spinner: () => <div data-testid="spinner" />,
@@ -26,6 +29,7 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
   useLocalize: () => (key: string) => key,
   useNavigateToConvo: () => ({ navigateToConvo: mockNavigate }),
   useShiftKey: () => false,
@@ -90,7 +94,9 @@ jest.mock('../ConversationEndpointIcon', () => ({
 
 jest.mock('../ConvoLink', () => ({
   __esModule: true,
-  default: ({ title }: { title: string }) => <span>{title}</span>,
+  default: ({ title, href }: { title: string; href: string }) => (
+    <span data-href={href}>{title}</span>
+  ),
 }));
 
 jest.mock('../RenameForm', () => ({
@@ -108,6 +114,7 @@ jest.mock('../RenameForm', () => ({
   ),
 }));
 
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import Conversation from '../Convo';
 
 const conversation = {
@@ -115,22 +122,25 @@ const conversation = {
   title: 'Mobile UI redesign',
 } as TConversation;
 
+const conversationRow = (isGenerating: boolean, row: TConversation) => (
+  <DndProvider backend={HTML5Backend}>
+    <Conversation
+      conversation={row}
+      isGenerating={isGenerating}
+      retainView={jest.fn()}
+      toggleNav={mockToggleNav}
+    />
+  </DndProvider>
+);
+
 const renderRow = (isGenerating = false, row = conversation) =>
-  render(
-    <DndProvider backend={HTML5Backend}>
-      <Conversation
-        conversation={row}
-        isGenerating={isGenerating}
-        retainView={jest.fn()}
-        toggleNav={mockToggleNav}
-      />
-    </DndProvider>,
-  );
+  render(conversationRow(isGenerating, row));
 
 describe('Conversation row on touch', () => {
   beforeEach(() => {
     mockConvoOptionsProps.length = 0;
     mockIsSmallScreen = true;
+    mockHasCoarsePointer = false;
   });
 
   it('offers a reachable overflow trigger without hover', () => {
@@ -195,9 +205,38 @@ describe('Conversation row on touch', () => {
 
   it('leaves the desktop hover reveal alone', () => {
     mockIsSmallScreen = false;
+    mockHasCoarsePointer = false;
     renderRow();
 
     expect(screen.queryByTestId('convo-options-trigger')).not.toBeInTheDocument();
+  });
+
+  it('reserves trailing action width at rest with opacity-only hover reveal and no width/scale collapse', () => {
+    mockIsSmallScreen = false;
+    mockHasCoarsePointer = false;
+    renderRow();
+
+    const row = screen.getByTestId('convo-item');
+    const actionSlot = row.lastElementChild as HTMLElement;
+    expect(actionSlot.className).toContain('w-7');
+    expect(actionSlot.className).not.toContain('w-0');
+    expect(actionSlot.className).not.toContain('scale-x-0');
+    expect(actionSlot.className).toContain('no-touch:opacity-0');
+    expect(actionSlot.className).toContain('no-touch:group-hover:opacity-100');
+    expect(actionSlot.className).toContain('no-touch:group-focus-within:opacity-100');
+    expect(actionSlot.className).toContain('motion-reduce:transition-none');
+  });
+
+  it('keeps a tappable overflow trigger on wide coarse-pointer devices without hover', () => {
+    mockIsSmallScreen = false;
+    mockHasCoarsePointer = true;
+    renderRow();
+
+    const trigger = screen.getByTestId('convo-options-trigger');
+    expect(trigger).toBeInTheDocument();
+    expect(trigger.className).toContain('size-7');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('convo-options')).toHaveAttribute('data-open', 'true');
   });
 });
 
@@ -266,6 +305,15 @@ describe('Conversation title ownership rollout', () => {
     fireEvent.contextMenu(screen.getByTestId('convo-item'));
     expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
   });
+  it('localizes a placeholder until the user claims the same title', () => {
+    const row = { ...conversation, title: 'New Chat' };
+    const { rerender } = renderRow(true, row);
+    expect(screen.getByText('com_ui_new_chat')).toBeInTheDocument();
+
+    rerender(conversationRow(true, { ...row, titleSetByUser: true }));
+    expect(screen.getByText('New Chat')).toBeInTheDocument();
+  });
+
   it('also fences an unowned placeholder after a final-timing stream ends', () => {
     mockOwnershipEnabled = false;
     renderRow(false, { ...conversation, title: 'New Chat' });
@@ -358,6 +406,23 @@ describe('Conversation row activation', () => {
     expect(mockNavigate).toHaveBeenCalledWith(conversation, { currentConvoId: 'other-convo' });
   });
 
+  it('asks an open editor with unsaved edits before another chat replaces it', () => {
+    mockRouteConversationId = 'other-convo';
+    const asked: Array<() => void> = [];
+    getDefaultStore().set(leaveGuardAtom, () => (go) => asked.push(go));
+    try {
+      renderRow();
+      fireEvent.click(screen.getByText(conversation.title!));
+      expect(asked).toHaveLength(1);
+      expect(mockToggleNav).not.toHaveBeenCalled();
+      asked[0]();
+      mockToggleNav.mock.calls[0][0]();
+      expect(mockNavigate).toHaveBeenCalledWith(conversation, { currentConvoId: 'other-convo' });
+    } finally {
+      getDefaultStore().set(leaveGuardAtom, null);
+    }
+  });
+
   it.each(['ctrlKey', 'metaKey'])(
     'preserves opening the current chat in a new tab with %s',
     (modifier) => {
@@ -370,4 +435,21 @@ describe('Conversation row activation', () => {
       expect(mockNavigate).not.toHaveBeenCalled();
     },
   );
+
+  /** The new tab loads this URL from the host, so a bare `/c/<id>` leaves a sub-path deployment. */
+  it('opens the chat in a new tab inside the deployment base path', () => {
+    const base = document.createElement('base');
+    base.setAttribute('href', '/chat/');
+    document.head.appendChild(base);
+    const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      renderRow();
+      fireEvent.click(screen.getByText(conversation.title!), { ctrlKey: true });
+
+      expect(open).toHaveBeenCalledWith(`${window.location.origin}/chat/c/convo-1`, '_blank');
+      expect(screen.getByText(conversation.title!)).toHaveAttribute('data-href', '/chat/c/convo-1');
+    } finally {
+      base.remove();
+    }
+  });
 });

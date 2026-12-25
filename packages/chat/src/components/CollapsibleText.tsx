@@ -1,6 +1,6 @@
 import { useLayoutEffect, memo, useId, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
-import { cn, Button, useLocalize, useRemScale } from '@librechat/client';
+import { ChevronDown, ChevronUp } from 'lucide';
+import { cn, Button, MorphIcon, useLocalize, useRemScale } from '@librechat/client';
 import type { ReactNode, NamedExoticComponent } from 'react';
 
 type CollapsibleTextProps = {
@@ -117,7 +117,10 @@ const CollapsibleText: NamedExoticComponent<CollapsibleTextProps> = memo(functio
     <div className="w-full min-w-0">
       <div
         id={contentId}
-        className={cn('relative w-full', maxHeight != null && 'overflow-hidden')}
+        className={cn(
+          'relative w-full',
+          maxHeight != null && 'overflow-hidden print:max-h-none! print:overflow-visible',
+        )}
         style={maxHeight != null ? { maxHeight } : undefined}
         onFocus={revealIfClipped}
       >
@@ -126,7 +129,7 @@ const CollapsibleText: NamedExoticComponent<CollapsibleTextProps> = memo(functio
         </div>
         {clamped && (
           <div
-            className="from-surface-tertiary pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent"
+            className="from-surface-tertiary pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent print:hidden"
             aria-hidden="true"
           />
         )}
@@ -142,13 +145,9 @@ const CollapsibleText: NamedExoticComponent<CollapsibleTextProps> = memo(functio
           }}
           aria-expanded={expanded}
           aria-controls={contentId}
-          className="mt-1"
+          className="mt-1 print:hidden"
         >
-          {expanded ? (
-            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
+          <MorphIcon icon={expanded ? ChevronUp : ChevronDown} className="h-3.5 w-3.5" />
           {localize(expanded ? 'com_ui_show_less' : 'com_ui_show_more')}
         </Button>
       )}

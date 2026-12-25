@@ -4,6 +4,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import type { GetAppConfigOptions } from '~/app/service';
+import { MAX_KEY_NAME_LENGTH, isValidExpiry } from './request';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { resolveRemoteIntegrations } from './grants';
 
@@ -12,6 +13,8 @@ export interface ApiKeyHandlerDependencies {
     userId: string | Types.ObjectId;
     name: string;
     expiresAt?: Date | null;
+    mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   }) => Promise<{
     id: string;
     name: string;
@@ -19,6 +22,8 @@ export interface ApiKeyHandlerDependencies {
     keyPrefix: string;
     createdAt: Date;
     expiresAt?: Date;
+    mcpStrict?: boolean;
+    ownChatsOnly?: boolean;
   }>;
   listAgentApiKeys: (userId: string | Types.ObjectId) => Promise<
     Array<{
@@ -29,6 +34,8 @@ export interface ApiKeyHandlerDependencies {
       expiresAt?: Date;
       createdAt: Date;
       bound?: boolean;
+      mcpStrict?: boolean;
+      ownChatsOnly?: boolean;
     }>
   >;
   deleteAgentApiKey: (
@@ -82,18 +89,34 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
     res: Response,
   ): Promise<Response | undefined> {
     try {
-      const { name, expiresAt } = req.body;
+      const { name, expiresAt, mcpStrict, ownChatsOnly } = req.body;
 
       if (!name || typeof name !== 'string' || name.trim() === '') {
         return res.status(400).json({
           error: 'API key name is required',
         });
       }
+      if (name.trim().length > MAX_KEY_NAME_LENGTH) {
+        return res.status(400).json({
+          error: `API key name must be at most ${MAX_KEY_NAME_LENGTH} characters`,
+        });
+      }
+      if (!isValidExpiry(expiresAt)) {
+        return res.status(400).json({ error: 'expiresAt must be a valid date' });
+      }
+      if (mcpStrict != null && typeof mcpStrict !== 'boolean') {
+        return res.status(400).json({ error: 'mcpStrict must be a boolean' });
+      }
+      if (ownChatsOnly != null && typeof ownChatsOnly !== 'boolean') {
+        return res.status(400).json({ error: 'ownChatsOnly must be a boolean' });
+      }
 
       const result = await deps.createAgentApiKey({
         userId: req.user?.id || '',
         name: name.trim(),
         expiresAt: expiresAt ? new Date(expiresAt) : null,
+        ...(mcpStrict != null && { mcpStrict }),
+        ...(ownChatsOnly && { ownChatsOnly }),
       });
 
       res.status(201).json({
@@ -103,6 +126,8 @@ export function createApiKeyHandlers(deps: ApiKeyHandlerDependencies): {
         keyPrefix: result.keyPrefix,
         createdAt: result.createdAt,
         expiresAt: result.expiresAt,
+        ...(result.mcpStrict != null && { mcpStrict: result.mcpStrict }),
+        ...(result.ownChatsOnly && { ownChatsOnly: true }),
       });
     } catch (error) {
       logger.error('[createApiKey] Error creating API key:', error);

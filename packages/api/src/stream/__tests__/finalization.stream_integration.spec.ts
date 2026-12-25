@@ -138,7 +138,7 @@ test('recovers a lost terminal CAS acknowledgement without stealing another clai
       !dropped &&
       typeof args[0] === 'string' &&
       args[0].includes('__terminalAttemptSteers') &&
-      args[1] === 10 &&
+      args[0].includes('local currentCreatedAt') &&
       typeof result === 'string'
     ) {
       dropped = true;
@@ -279,4 +279,37 @@ test('a later provider drain does not get a fresh retry window', async () => {
   );
   expect(reads).toHaveBeenCalledTimes(1);
   expect(await transport.hasProviderDrain(id, job.createdAt, provider)).toBe(false);
+});
+
+test('a persisted error delivers its reply stamp to live and late subscribers through Redis', async () => {
+  const id = 'persisted-error-stamp';
+  const { job, provider, options } = await start(id);
+  const conversation = {
+    conversationId: id,
+    lastResponseAt: new Date().toISOString(),
+    lastResponseMessageId: 'persisted-row',
+  };
+  const live = jest.fn();
+  const late = jest.fn();
+  const sub = await manager.subscribe(id, () => undefined, undefined, live);
+  try {
+    await manager.completeJob(id, 'provider failed', job.createdAt, {
+      ...options,
+      beforeErrorPublication: async () => conversation,
+    });
+    await waitUntil(() => live.mock.calls.length > 0);
+    expect(live).toHaveBeenCalledWith('provider failed', conversation);
+    const retained = await store.getJob(id);
+    expect(JSON.parse(retained!.finalEvent!)).toMatchObject({ conversation });
+    const replay = await manager.subscribe(id, () => undefined, undefined, late);
+    try {
+      await waitUntil(() => late.mock.calls.length > 0);
+      expect(late).toHaveBeenCalledWith('provider failed', conversation);
+    } finally {
+      replay?.unsubscribe();
+    }
+  } finally {
+    sub?.unsubscribe();
+    await manager.markProviderExecutionDrained(id, job.createdAt, provider);
+  }
 });

@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
-import { Folder } from 'lucide-react';
-import type { TChatProject } from 'librechat-data-provider';
+import { QueryKeys } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
 import type { OptionWithIcon } from '~/common';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import { useProjectsInfiniteQuery } from '~/data-provider';
+import { ProjectIcon } from '~/components/Projects/icon';
 
 /** Shared with `useProjectMenuItem`, so every project surface reads one cached page set
  *  instead of each card and menu opening its own list. */
@@ -13,16 +15,30 @@ const PROJECT_LIST_PARAMS = {
 } as const;
 
 function useLoadedProjects(enabled: boolean) {
-  const { data, fetchNextPage, isFetchingNextPage, isLoading } = useProjectsInfiniteQuery(
-    PROJECT_LIST_PARAMS,
-    { enabled },
-  );
-  const projects = useMemo<TChatProject[]>(
-    () => data?.pages.flatMap((page) => page.projects) ?? [],
-    [data?.pages],
-  );
+  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, refetch } =
+    useProjectsInfiniteQuery(PROJECT_LIST_PARAMS, { enabled });
+  const projects = useMemo(() => listedProjects(data), [data]);
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
-  return { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading };
+  const queryClient = useQueryClient();
+  /** Asks again for what failed: the next page, or the pages already shown when it was a
+   *  refresh of them that failed. */
+  const retry = () => {
+    const meta: { fetchMore?: { direction?: string } } | undefined = queryClient.getQueryState([
+      QueryKeys.projects,
+      PROJECT_LIST_PARAMS,
+    ])?.fetchMeta;
+    void (meta?.fetchMore?.direction === 'forward' ? fetchNextPage() : refetch());
+  };
+  return {
+    projects,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    refetch,
+    retry,
+  };
 }
 
 /**
@@ -53,11 +69,14 @@ export interface ChatProjectPicker {
   fetchNextPage: () => void;
   isFetchingNextPage: boolean;
   isLoading: boolean;
+  isError: boolean;
+  /** Asks again for the request that failed, a refresh or the next page. */
+  retry: () => void;
 }
 
 /** Picker-shaped projects for the schedule dialog's single combobox. */
 export function useChatProjectPicker(enabled = true): ChatProjectPicker {
-  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading } =
+  const { projects, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading, isError, retry } =
     useLoadedProjects(enabled);
 
   /** One pass builds both the option list and the name lookup the display value reads. */
@@ -69,11 +88,20 @@ export function useChatProjectPicker(enabled = true): ChatProjectPicker {
       options.push({
         label: project.name,
         value: project._id,
-        icon: <Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />,
+        icon: <ProjectIcon className="text-text-secondary h-4 w-4" aria-hidden="true" />,
       });
     }
     return { items: options, namesById: names };
   }, [projects]);
 
-  return { items, namesById, hasNextPage, fetchNextPage, isFetchingNextPage, isLoading };
+  return {
+    items,
+    namesById,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoading,
+    isError,
+    retry,
+  };
 }

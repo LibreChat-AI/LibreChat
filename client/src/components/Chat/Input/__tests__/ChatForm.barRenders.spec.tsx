@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { getDefaultStore, useAtom } from 'jotai';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import '@testing-library/jest-dom';
-import axios from 'axios';
 import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
@@ -19,6 +18,7 @@ import type BarComponent from '../Composer/Bar';
 import type { ChatFormValues } from '~/common';
 import { createMessageCache } from '~/Providers/ChatHostContext';
 import { ChatContext, ChatFormProvider } from '~/Providers';
+import { startupConfig, stubRequests } from 'test/requests';
 import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
@@ -45,21 +45,7 @@ jest.mock('react-i18next', () => {
   };
 });
 
-const startupConfig = { interface: { contextUsage: true }, modelSpecs: { list: [] } };
-const originalAdapter = axios.defaults.adapter;
-
-beforeEach(() => {
-  axios.defaults.adapter = async (config) => {
-    if (config.url === '/api/config') {
-      return { data: startupConfig, status: 200, statusText: 'OK', headers: {}, config };
-    }
-    throw new Error('Composer fixture blocks external API requests');
-  };
-});
-
-afterEach(() => {
-  axios.defaults.adapter = originalAdapter;
-});
+stubRequests();
 
 /** Props of every render of the bar, in order. Written by the probe below. */
 const mockBarRenders: BarProps[] = [];
@@ -191,7 +177,14 @@ function Harness({ conversationId }: { conversationId: string }) {
     <ChatFormProvider {...methods}>
       <ChatContext.Provider value={chatHelpers}>
         <TargetContext.Provider
-          value={{ ready: true, pending: false, failed: false, retry: () => {} }}
+          value={{
+            ready: true,
+            pending: false,
+            failed: false,
+            denied: false,
+            missing: false,
+            retry: () => {},
+          }}
         >
           <ChatForm
             index={0}
@@ -287,6 +280,27 @@ describe('ChatForm action bar', () => {
       expect(textarea).toHaveValue('hello');
       expect(rendersAfter(rendersBefore)).toEqual([]);
       expect(mockBarBody.runs).toBe(runsBefore);
+    },
+    20000,
+  );
+
+  test.each([
+    { name: 'a new chat', conversationId: 'new', submitting: false },
+    { name: 'a saved chat with a run in flight', conversationId: 'saved-chat', submitting: true },
+  ])(
+    'the form body does not re-run while the draft is typed in $name',
+    async (scenario) => {
+      renderComposer(scenario);
+      const textarea = await screen.findByTestId('text-input');
+      await userEvent.click(textarea);
+      await userEvent.keyboard('h');
+      const runsBefore = mockFormBody.runs;
+      expect(runsBefore).toBeGreaterThan(0);
+
+      await userEvent.keyboard('ello');
+
+      expect(textarea).toHaveValue('hello');
+      expect(mockFormBody.runs).toBe(runsBefore);
     },
     20000,
   );

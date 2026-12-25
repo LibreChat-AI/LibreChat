@@ -32,7 +32,7 @@ refuse promotion. There is no bypass or "ignore failures" input.
 The CI gate accepts only the latest full `push` or `workflow_dispatch` run on `dev`
 for the exact input SHA, from the repository's existing backend and frontend workflow
 IDs and paths. All build, typecheck, test-shard and circular-dependency jobs must be
-present and successful. Only the PR-only **Codegraph select** job may be skipped.
+present and successful, and no job may be skipped.
 An older successful run cannot conceal a newer failed or pending full run. PR checks
 and checks from a different commit do not qualify. This gate does not read Lighthouse,
 Playwright or integration lanes. Lighthouse and integration lanes run only on PRs.

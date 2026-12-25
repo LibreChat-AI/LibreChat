@@ -1,16 +1,23 @@
 import { Constants } from '@librechat/agents';
 import { FileSources, FileContext, EToolResources } from 'librechat-data-provider';
 import type { FileProvisionCommit, FileStorageClaim } from '@librechat/data-schemas';
+import type { SubagentExecutionContext } from '@librechat/agents';
 import type { CodeEnvRef, TFile } from 'librechat-data-provider';
 import type { ProvisionCallbackDeps, ProvisionToolContext } from './callback';
 import type { ProvisionState } from '~/agents/resources';
 import type { CodeFileAgent } from '../code/queued';
 import type { ServerRequest } from '~/types';
+import {
+  createProvisionFilesCallback,
+  createGeneratedFileQueue,
+  getProvisionedCodeFileNotice,
+} from './callback';
 import { createFileProvisionRecovery, withFileProvisioning } from '../operations';
 import { mergeCodeFilesIntoContext } from '~/agents/codeFilesSession';
+import { getProjectFileOwner, markProjectFile } from '../rag/owner';
 import { prepareQueuedCodeFileContext } from '../code/queued';
 import { createSubagentCodeRouting } from '~/code/targets';
-import { createProvisionFilesCallback } from './callback';
+import { createCodeApiUploadRegistry } from '~/utils';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() },
@@ -408,6 +415,17 @@ describe('createProvisionFilesCallback', () => {
         'Failed to provision',
       );
       expect(harness.fileStorage.releaseFileProvision).not.toHaveBeenCalled();
+      const [unknownClaim] = harness.fileStorage.acquireFileProvision.mock.calls[0];
+      if (destination === 'code') {
+        /* Each Code API upload opens its own session, so the next call uploads again beside
+         * the unknown attempt instead of waiting on it, and that attempt's claim stays stored. */
+        await expect(harness.provisionFiles(toolNames, 'agent-a')).resolves.toHaveLength(1);
+        expect(harness.upload).toHaveBeenCalledTimes(2);
+        expect(harness.fileStorage.acquireFileProvision).toHaveBeenCalledTimes(2);
+        expect(harness.fileStorage.releaseFileProvision).toHaveBeenCalledTimes(1);
+        expect(harness.fileStorage.releaseFileProvision).not.toHaveBeenCalledWith(unknownClaim);
+        return;
+      }
       await expect(harness.provisionFiles(toolNames, 'agent-a')).rejects.toThrow(
         'Failed to provision',
       );
@@ -1465,6 +1483,33 @@ describe('createProvisionFilesCallback', () => {
     expect(agentToolContexts.get('agent-a')?.provisionState?.vectorDBFiles).toEqual([]);
   });
 
+  it.each([
+    ['the person who added it', 'user-2', 'user-2'],
+    ['nobody else when the caller added it', 'user-1', undefined],
+  ])('embeds a project file for %s', async (_label, adder, entity_id) => {
+    const file = markProjectFile(makeFile({ user: adder }));
+    const { provisionFiles, provisionToVectorDB, agentToolContexts, addEmbeddedEntity } =
+      buildHarness({ contexts: [['agent-a', { provisionState: state([], [file]) }]] });
+
+    await provisionFiles(['file_search'], 'agent-a');
+
+    expect(provisionToVectorDB).toHaveBeenCalledWith(expect.objectContaining({ entity_id }));
+    expect(addEmbeddedEntity).toHaveBeenCalledWith({ file_id: file.file_id, entityId: adder });
+    const search = agentToolContexts.get('agent-a')?.tool_resources?.[EToolResources.file_search];
+    expect(search).not.toHaveProperty('file_ids');
+    expect(search?.files?.map(getProjectFileOwner)).toEqual([adder]);
+  });
+
+  it('embeds a file of somebody else for the caller when no project brought it in', async () => {
+    const { provisionFiles, provisionToVectorDB } = buildHarness({
+      contexts: [['agent-a', { provisionState: state([], [makeFile({ user: 'user-2' })]) }]],
+    });
+    await provisionFiles(['file_search'], 'agent-a');
+    expect(provisionToVectorDB).toHaveBeenCalledWith(
+      expect.objectContaining({ entity_id: undefined }),
+    );
+  });
+
   it('treats a declined embedding as a failure rather than a result', async () => {
     /* The service resolves with embedded false when the vector store declines the file.
      * That means the vectors are absent just as a throw does, so the file has to stay
@@ -1779,5 +1824,359 @@ describe('createProvisionFilesCallback batched code uploads', () => {
       'remote-file-1',
       'remote-file-2',
     ]);
+  });
+});
+
+describe('files a tool generates during the run', () => {
+  const image = (fileId = 'generated-image') =>
+    makeFile({
+      file_id: fileId,
+      filename: `${fileId}-flux_img_abc.png`,
+      type: 'image/png',
+      context: FileContext.image_generation,
+    });
+
+  function harness(contexts: Array<[string, ProvisionToolContext]>) {
+    const h = buildHarness({ contexts });
+    return { ...h, queue: createGeneratedFileQueue({ agentToolContexts: h.agentToolContexts }) };
+  }
+
+  it('uploads an image generated earlier in the run on the next code call', async () => {
+    /* The agent had nothing queued when the turn started, so it has no provisioning state
+     * until the image arrives. */
+    const context: ProvisionToolContext = {};
+    const h = harness([['agent-a', context]]);
+    const file = image();
+    h.queue(Promise.resolve(file), { executingAgentId: 'agent-a' });
+
+    const provisioned = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+    expect(h.provisionToCodeEnv.mock.calls[0][0]).toMatchObject({
+      file: { file_id: 'generated-image' },
+      entity_id: undefined,
+    });
+    expect(provisioned.map((codeFile) => codeFile.id)).toEqual(['remote-1']);
+    /* Later code calls in the run reuse the upload instead of queueing it again. */
+    expect(context.provisionState?.codeEnvFiles).toEqual([]);
+    expect(context.tool_resources?.execute_code?.files?.map((f) => f.file_id)).toEqual([
+      'generated-image',
+    ]);
+    expect(context.generatedFiles).toBeUndefined();
+  });
+
+  it('waits for an image that is still being saved', async () => {
+    const h = harness([['agent-a', {}]]);
+    let finishSave: (file: TFile) => void = () => undefined;
+    h.queue(
+      new Promise<TFile>((resolve) => {
+        finishSave = resolve;
+      }),
+      { executingAgentId: 'agent-a' },
+    );
+
+    const provisioning = h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+
+    finishSave(image());
+    await provisioning;
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes a concurrent code call wait for the same image and uploads it once', async () => {
+    const h = harness([['agent-a', {}]]);
+    let finishSave: (file: TFile) => void = () => undefined;
+    h.queue(
+      new Promise<TFile>((resolve) => {
+        finishSave = resolve;
+      }),
+      { executingAgentId: 'agent-a' },
+    );
+
+    const first = h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    const second = h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    finishSave(image());
+    const results = await Promise.all([first, second]);
+
+    expect(results.map((files) => files.map((codeFile) => codeFile.id))).toEqual([
+      ['remote-1'],
+      ['remote-1'],
+    ]);
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops waiting for a save once the tool call is cancelled', async () => {
+    const h = harness([['agent-a', {}]]);
+    h.queue(new Promise<TFile>(() => undefined), { executingAgentId: 'agent-a' });
+    const controller = new AbortController();
+
+    const provisioning = h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a', controller.signal);
+    controller.abort(new Error('stopped'));
+
+    await expect(provisioning).rejects.toThrow('stopped');
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+  });
+
+  it('fails the next code call once for images that could not be saved', async () => {
+    /* The code may need the image, so the call says it is missing instead of running without
+     * it. The image never reached storage, so later calls run with what was saved. */
+    const h = harness([['agent-a', {}]]);
+    const outage = new Error('storage unavailable at s3://private-bucket');
+    const failed = Promise.reject(outage);
+    failed.catch(() => undefined);
+    h.queue(failed, { executingAgentId: 'agent-a' });
+    h.queue(Promise.resolve(null), { executingAgentId: 'agent-a' });
+    h.queue(Promise.resolve(image()), { executingAgentId: 'agent-a' });
+
+    const call = h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    await expect(call).rejects.toMatchObject({
+      message: expect.stringMatching(/^Failed to save 2 generated file\(s\)/),
+      cause: outage,
+    });
+    await expect(call).rejects.not.toThrow(/private-bucket/);
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+
+    const provisioned = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(provisioned.map((codeFile) => codeFile.id)).toEqual(['remote-1']);
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the image with the agent that generated it', async () => {
+    const h = harness([
+      ['agent-a', {}],
+      ['agent-b', {}],
+    ]);
+    h.queue(Promise.resolve(image()), { executingAgentId: 'agent-a' });
+
+    await expect(h.provisionFiles([Constants.EXECUTE_CODE], 'agent-b')).resolves.toEqual([]);
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+
+    await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the image until a code tool runs', async () => {
+    const context: ProvisionToolContext = { provisionState: state([], []) };
+    const h = harness([['agent-a', context]]);
+    h.queue(Promise.resolve(image()), { executingAgentId: 'agent-a' });
+
+    await h.provisionFiles([EToolResources.file_search], 'agent-a');
+    expect(h.provisionToVectorDB).not.toHaveBeenCalled();
+    expect(context.generatedFiles).toHaveLength(1);
+
+    await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues an image a routed child generated on that execution only', async () => {
+    const source: ProvisionToolContext = {};
+    const shared: ProvisionToolContext = {};
+    const routed: ProvisionToolContext = {};
+    const executionContext = { rootRunId: 'root', depth: 1 } as SubagentExecutionContext;
+    const queue = createGeneratedFileQueue({
+      agentToolContexts: new Map([['agent-a', source]]),
+      resolveExecutionContext: (_agentId, context) =>
+        context === executionContext ? routed : undefined,
+      resolveSharedContext: () => shared,
+    });
+
+    queue(Promise.resolve(image()), { executingAgentId: 'agent-a', executionContext });
+
+    expect(routed.generatedFiles).toHaveLength(1);
+    expect(shared.generatedFiles).toBeUndefined();
+    expect(source.generatedFiles).toBeUndefined();
+  });
+
+  it('queues an image a shared-file execution generated on that execution context', async () => {
+    /* With file sharing active, each execution provisions in a context of its own. */
+    const source: ProvisionToolContext = {};
+    const execution: ProvisionToolContext = {};
+    const queue = createGeneratedFileQueue({
+      agentToolContexts: new Map([['agent-a', source]]),
+      resolveExecutionContext: () => undefined,
+      resolveSharedContext: (agentId) => (agentId === 'agent-a' ? execution : undefined),
+    });
+
+    queue(Promise.resolve(image()), { executingAgentId: 'agent-a' });
+
+    expect(execution.generatedFiles).toHaveLength(1);
+    expect(source.generatedFiles).toBeUndefined();
+  });
+});
+
+describe('oversized Code API file rejections (HTTP 413)', () => {
+  const payloadTooLargeError = () =>
+    Object.assign(
+      new Error(
+        'Error uploading code environment file: Request failed with status code 413 The server responded with status 413: Request failed with status code 413',
+      ),
+      { isAxiosError: true, response: { status: 413 } },
+    );
+
+  it('skips a 413-rejected file instead of aborting the tool call and keeps other files provisioned', async () => {
+    const oversized = makeFile({
+      file_id: 'big-pdf',
+      filename: 'scan.pdf',
+      type: 'application/pdf',
+      bytes: 60 * 1024 * 1024,
+    });
+    const small = makeFile({
+      file_id: 'small-csv',
+      filename: 'notes.csv',
+      type: 'text/csv',
+      bytes: 1024,
+    });
+    const provisionState = state([oversized, small], []);
+    const registry = createCodeApiUploadRegistry();
+    const requestWithUser = {
+      user: { id: 'user-1' },
+    } as unknown as ServerRequest;
+    const h = buildHarness({
+      contexts: [['agent-a', { provisionState }]],
+      codeImpl: jest.fn(async ({ file, sandboxFilename, onUploadStart }) => {
+        onUploadStart?.();
+        if (file.file_id === 'big-pdf') {
+          onUploadStart?.('rejected');
+          throw payloadTooLargeError();
+        }
+        return {
+          referenceSet: {
+            codeEnvRefs: {
+              default: {
+                kind: 'user',
+                id: 'u1',
+                storage_session_id: 'sess-1',
+                file_id: `remote-${file.file_id}`,
+              },
+            },
+          },
+          refUpdate: {
+            file_id: file.file_id,
+            routeKey: 'default',
+            ref: {
+              kind: 'user',
+              id: 'u1',
+              storage_session_id: 'sess-1',
+              file_id: `remote-${file.file_id}`,
+            },
+          },
+          sandboxFilename: sandboxFilename ?? file.filename,
+        };
+      }),
+    });
+    const provisionFiles = createProvisionFilesCallback({
+      req: requestWithUser,
+      fileStorage: h.fileStorage,
+      uploadRegistry: registry,
+      agentToolContexts: h.agentToolContexts,
+      provisionToCodeEnv: h.provisionToCodeEnv as never,
+      provisionToVectorDB: h.provisionToVectorDB as never,
+      updateFile: h.updateFile,
+      updateCodeEnvRef: h.updateCodeEnvRef,
+      addEmbeddedEntity: h.addEmbeddedEntity,
+    });
+
+    const provisioned = await provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+
+    expect(provisioned).toEqual([
+      expect.objectContaining({ id: 'remote-small-csv', name: 'notes.csv' }),
+    ]);
+    expect(getProvisionedCodeFileNotice(provisioned)).toContain('"scan.pdf" (60 MB)');
+    expect(getProvisionedCodeFileNotice(provisioned)).toContain('upload size limit');
+    expect(provisionState.codeEnvFiles).toEqual([]);
+    expect(provisionState.tooLargeCodeFiles?.map((f) => f.file_id)).toEqual(['big-pdf']);
+
+    const second = await provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(second).toEqual([]);
+    expect(getProvisionedCodeFileNotice(second)).toBeUndefined();
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(2);
+  });
+
+  it('still aborts on transient errors alongside a 413 and delivers the oversized notice on retry', async () => {
+    const oversized = makeFile({
+      file_id: 'big-pdf',
+      filename: 'scan.pdf',
+      bytes: 30 * 1024 * 1024,
+    });
+    const flaky = makeFile({
+      file_id: 'flaky-csv',
+      filename: 'flaky.csv',
+      bytes: 1024,
+    });
+    const provisionState = state([oversized, flaky], []);
+    let failFlaky = true;
+    const h = buildHarness({
+      contexts: [['agent-a', { provisionState }]],
+      codeImpl: jest.fn(async ({ file, sandboxFilename, onUploadStart }) => {
+        onUploadStart?.();
+        if (file.file_id === 'big-pdf') {
+          onUploadStart?.('rejected');
+          throw payloadTooLargeError();
+        }
+        if (failFlaky) {
+          onUploadStart?.('rejected');
+          throw Object.assign(new Error('temporary outage'), { response: { status: 503 } });
+        }
+        return {
+          referenceSet: {
+            codeEnvRefs: {
+              default: {
+                kind: 'user',
+                id: 'u1',
+                storage_session_id: 'sess-1',
+                file_id: 'remote-flaky',
+              },
+            },
+          },
+          refUpdate: {
+            file_id: file.file_id,
+            routeKey: 'default',
+            ref: {
+              kind: 'user',
+              id: 'u1',
+              storage_session_id: 'sess-1',
+              file_id: 'remote-flaky',
+            },
+          },
+          sandboxFilename: sandboxFilename ?? file.filename,
+        };
+      }),
+    });
+
+    await expect(h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a')).rejects.toThrow(
+      'Failed to provision 1 file(s)',
+    );
+    expect(provisionState.codeEnvFiles.map((f) => f.file_id)).toEqual(['flaky-csv']);
+
+    failFlaky = false;
+    const recovered = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(recovered).toEqual([expect.objectContaining({ id: 'remote-flaky', name: 'flaky.csv' })]);
+    expect(getProvisionedCodeFileNotice(recovered)).toContain('"scan.pdf" (30 MB)');
+  });
+
+  it('clears stale oversized entries once a re-queued file provisions successfully', async () => {
+    const file = makeFile({
+      file_id: 'resized-pdf',
+      filename: 'report.pdf',
+      bytes: 2 * 1024 * 1024,
+    });
+    const provisionState = {
+      ...state([file], []),
+      tooLargeCodeFiles: [file],
+    };
+    const ctx: ProvisionToolContext = {
+      provisionState,
+      pendingOversizedCodeFiles: [file],
+    };
+    const h = buildHarness({
+      contexts: [['agent-a', ctx]],
+    });
+
+    const provisioned = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(provisioned).toHaveLength(1);
+    expect(provisionState.tooLargeCodeFiles).toBeUndefined();
+    expect(ctx.pendingOversizedCodeFiles).toBeUndefined();
+    expect(getProvisionedCodeFileNotice(provisioned)).toBeUndefined();
   });
 });

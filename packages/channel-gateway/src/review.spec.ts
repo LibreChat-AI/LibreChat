@@ -2,7 +2,15 @@ import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import type { ResponseReviewDecision } from 'librechat-data-provider';
 import type { ChannelBundle, Review } from './types';
 import type { ReviewInteraction } from './review';
-import { ReviewFlow, nativeDecision, reviewModal, simpleChoices } from './review';
+import {
+  ReviewFlow,
+  approvalCardMessage,
+  formatToolArguments,
+  nativeDecision,
+  reviewModal,
+  simpleChoices,
+  simpleToolApproval,
+} from './review';
 import { ChannelClient } from './client';
 import { loadConfig } from './config';
 import { SlackClient } from './slack';
@@ -277,6 +285,23 @@ describe('actor-bound review handling', () => {
     expect(reviewModal(ref(), pending)).toBeNull();
   });
 
+  test('a choice refused for an empty balance says so privately', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: question(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'token_balance' }), { status: 429 }),
+      );
+    await flow.choice(JSON.stringify({ ...reference, choice: 1 }), interaction(), bundle);
+    expect(slack).toHaveBeenCalledTimes(1);
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const text = new URLSearchParams(String(slack.mock.calls[0][1]?.body)).get('text');
+    expect(text).toContain('do not have enough balance');
+    expect(text).toContain('was not saved');
+  });
   test('a choice button cannot replace an already saved decision', async () => {
     const { backend, flow } = setup();
     const reference = ref();
@@ -341,7 +366,7 @@ describe('actor-bound review handling', () => {
     );
     slack.mockResolvedValueOnce(json({ ok: false, error: 'invalid_arguments' }));
     await flow.control(
-      'channel_run_review',
+      'channel_native_write',
       JSON.stringify({ runId: 'run', revision: 'r1' }),
       interaction(),
       bundle,
@@ -367,7 +392,7 @@ describe('actor-bound review handling', () => {
       }),
     );
     await flow.control(
-      'channel_run_review',
+      'channel_native_write',
       JSON.stringify({ runId: 'run', revision: 'r1' }),
       interaction(),
       bundle,
@@ -466,6 +491,24 @@ describe('actor-bound review handling', () => {
       .mockResolvedValueOnce(receipt());
     expect(await flow.submit(submission(reference), bundle)).toEqual({ response_action: 'clear' });
     expect(JSON.parse(String(backend.mock.calls[1][1]?.body)).decision).toEqual(saved);
+  });
+  test('a decision refused for an empty balance says so, and that it was not saved', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: action(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'token_balance' }), { status: 429 }),
+      );
+    const result = await flow.submit(submission(reference), bundle);
+    expect(result).toMatchObject({
+      response_action: 'update',
+      view: { title: { text: 'Not enough balance' } },
+    });
+    expect(JSON.stringify(result)).toContain('was not saved');
+    expect(slack).not.toHaveBeenCalled();
   });
   test('ambiguous submission failure reports uncertainty and no raw error', async () => {
     const { backend, flow } = setup();
@@ -610,7 +653,7 @@ describe('bounded recoverable review presentation', () => {
     );
     slack.mockResolvedValueOnce(json({ ok: false, error: 'invalid_arguments' }));
     await flow.control(
-      'channel_run_review',
+      'channel_native_write',
       JSON.stringify({ runId: 'run', revision: 'r1' }),
       interaction(),
       bundle,
@@ -623,5 +666,279 @@ describe('bounded recoverable review presentation', () => {
     expect(notification.get('user')).toBe('U1');
     expect(notification.get('blocks')).toContain('https://chat.example/review');
     expect(backend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('one-click key-value HITL approval cards', () => {
+  test('renders plain-text key-value fields, gates Approve for thread on allow_always, and never truncates oversized arguments', () => {
+    const reference = ref();
+    const pending = action(reference.expiresAt);
+    if (pending.payload.type !== 'tool_approval') throw new Error();
+    pending.payload.action_requests[0].arguments = {
+      table: 'public',
+      limit: 25,
+      note: '<https://evil.example|spoof>',
+    };
+    expect(formatToolArguments(pending.payload.action_requests[0].arguments).plainLines).toBe(
+      'table: public\nlimit: 25\nnote: <https://evil.example|spoof>',
+    );
+    expect(simpleToolApproval(pending)).toBe(true);
+    const card = approvalCardMessage(
+      reference,
+      pending,
+      'https://chat.example/review',
+      'LibreChat',
+    );
+    expect(card).not.toBeNull();
+    expect(JSON.stringify(card)).not.toContain('mrkdwn');
+    expect(JSON.stringify(card)).toContain('channel_native_approve_once');
+    expect(JSON.stringify(card)).not.toContain('channel_native_approve_session');
+    expect(JSON.stringify(card)).toContain('channel_native_decline');
+    expect(JSON.stringify(card)).toContain('channel_native_write');
+
+    // Allow-always unlocks Approve for thread on both inline card and modal.
+    pending.payload.review_configs[0].allow_always = true;
+    const withSession = approvalCardMessage(
+      reference,
+      pending,
+      'https://chat.example/review',
+      'LibreChat',
+    );
+    expect(JSON.stringify(withSession)).toContain('channel_native_approve_session');
+    expect(
+      nativeDecision(pending, {
+        tool_0: { decision: { selected_option: { value: 'approve_session' } } },
+      }),
+    ).toEqual({
+      actionId: 'action',
+      decisions: [{ tool_call_id: 'call', decision: 'approve', scope: 'session' }],
+    });
+
+    // Oversized arguments refuse inline truncation so the user uses modal or browser.
+    pending.payload.action_requests[0].arguments = { query: 'x'.repeat(450) };
+    expect(simpleToolApproval(pending)).toBe(false);
+    expect(approvalCardMessage(reference, pending, undefined, 'LibreChat')).toBeNull();
+    expect(reviewModal(reference, pending)).not.toBeNull();
+  });
+
+  test('Review request sends an actor-private ephemeral key-value card for simple tool approvals', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(
+      json({
+        url: 'https://chat.example/review',
+        actionId: 'action',
+        pendingAction: action(reference.expiresAt),
+      }),
+    );
+    await flow.control(
+      'channel_run_review',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      { ...interaction(), threadTs: '123.456' },
+      bundle,
+    );
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const body = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(body.get('user')).toBe('U1');
+    expect(body.get('thread_ts')).toBe('123.456');
+    expect(body.get('blocks')).toContain('table\\npublic');
+    expect(body.get('blocks')).toContain('channel_native_approve_once');
+  });
+
+  test('one-click approve/decline submits the authorized decision and replaces the ephemeral card in-place via response_url', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    const pending = action(reference.expiresAt);
+    if (pending.payload.type !== 'tool_approval') throw new Error();
+    pending.payload.review_configs[0].allow_always = true;
+    backend
+      .mockResolvedValueOnce(json({ actionId: 'action', pendingAction: pending }))
+      .mockResolvedValueOnce(receipt());
+    await flow.decideInline(
+      'channel_native_approve_session',
+      JSON.stringify({ ...reference, decision: 'approve', scope: 'session' }),
+      {
+        ...interaction(),
+        responseUrl: 'https://hooks.slack.com/actions/T1/123/secret',
+      },
+      bundle,
+    );
+    expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toMatchObject({
+      actor: { externalUserId: 'U1' },
+      decision: {
+        actionId: 'action',
+        decisions: [{ tool_call_id: 'call', decision: 'approve', scope: 'session' }],
+      },
+    });
+    expect(String(slack.mock.calls[0][0])).toBe('https://hooks.slack.com/actions/T1/123/secret');
+    const replaced = JSON.parse(String(slack.mock.calls[0][1]?.body));
+    expect(replaced.replace_original).toBe(true);
+    expect(replaced.text).toBe('Tool call approved for this thread. (read_data)');
+  });
+
+  test('an inline approval refused for an empty balance explains the failure privately', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: action(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'token_balance' }), { status: 429 }),
+      );
+    await flow.decideInline(
+      'channel_native_approve_once',
+      JSON.stringify({ ...reference, decision: 'approve', scope: 'once' }),
+      interaction(),
+      bundle,
+    );
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const text = new URLSearchParams(String(slack.mock.calls[0][1]?.body)).get('text');
+    expect(text).toContain('do not have enough balance');
+    expect(text).toContain('was not saved');
+  });
+
+  test.each([
+    ['the approval card', 'channel_run_review', action],
+    ['the choice buttons', 'channel_run_review', question],
+    ['the link to the review', 'channel_native_write', action],
+    ['the confirmation after a decision', 'channel_native_approve_once', action],
+  ])('keeps %s in a direct chat as a normal message', async (_name, pressed, pending) => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1' };
+    backend
+      .mockResolvedValueOnce(
+        json({
+          url: 'https://chat.example/review',
+          actionId: 'action',
+          pendingAction: pending(reference.expiresAt),
+        }),
+      )
+      .mockResolvedValueOnce(receipt());
+    slack.mockImplementation(async () => json({ ok: true, channel: 'D1', ts: '2.000002' }));
+    const press = { ...interaction(), channelId: 'D1', triggerId: undefined };
+    if (pressed === 'channel_native_approve_once')
+      await flow.decideInline(
+        pressed,
+        JSON.stringify({ ...reference, decision: 'approve', scope: 'once' }),
+        press,
+        bundle,
+      );
+    else
+      await flow.control(pressed, JSON.stringify({ runId: 'run', revision: 'r1' }), press, bundle);
+    expect(slack.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+      'chat.postMessage',
+    ]);
+  });
+
+  const sections = (...lines: string[]) =>
+    lines.map((text) => ({ type: 'section', text: { type: 'plain_text', text } }));
+  const closed = 'This request is no longer open: it was answered or it ran out.';
+  const pressed = () => ({
+    ...interaction(),
+    channelId: 'D1',
+    responseUrl: 'https://hooks.slack.com/actions/T1/123/secret',
+    blocks: [...sections('Which one?'), { type: 'actions', elements: [] }],
+  });
+  const open = (expiresAt: number) =>
+    json({ actionId: 'action', pendingAction: question(expiresAt) });
+  const gone = () => new Response('{"error":"run_action_unavailable"}', { status: 409 });
+  const saved = (expiresAt: number) =>
+    json({
+      actionId: 'action',
+      pendingAction: question(expiresAt),
+      pendingDecision: { intentId: 'intent', decision: { actionId: 'action', answer: 'first' } },
+    });
+
+  test.each([
+    ['answered here', 60000, [open, receipt], ['Which one?', 'Your answer: Two']],
+    ['answered elsewhere', 60000, [gone], ['Which one?', closed]],
+    ['already decided', 60000, [saved], ['Which one?', closed]],
+    ['answered in between', 60000, [open, gone], ['Which one?', closed]],
+    ['run out', -1, [], ['Which one?', closed]],
+  ])('leaves no button on a question that is %s', async (_name, left, replies, lines) => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1', expiresAt: Date.now() + left };
+    for (const reply of replies) backend.mockResolvedValueOnce(reply(reference.expiresAt));
+    await flow.choice(JSON.stringify({ ...reference, choice: 1 }), pressed(), bundle);
+    expect(slack).toHaveBeenCalledTimes(1);
+    const replaced = JSON.parse(String(slack.mock.calls[0][1]?.body));
+    expect(replaced).toMatchObject({ replace_original: true, blocks: sections(...lines) });
+    expect(replaced.blocks).toHaveLength(lines.length);
+  });
+
+  test('closes the question when its written answer is asked for too late', async () => {
+    const { backend, slack, flow } = setup();
+    backend.mockResolvedValueOnce(gone());
+    await flow.control(
+      'channel_native_write',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      pressed(),
+      bundle,
+    );
+    const replaced = JSON.parse(String(slack.mock.calls[0][1]?.body));
+    expect(replaced.blocks).toEqual(sections('Which one?', closed));
+  });
+
+  test('confirms a decision made in the window where the direct chat keeps it', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1' };
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: question(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(receipt());
+    slack.mockImplementation(async () => json({ ok: true, channel: 'D1', ts: '2.000002' }));
+    const sent = {
+      ...submission(reference),
+      channelId: 'D1',
+    };
+    sent.view!.values = { question_0: { choice: { selected_option: { value: '1' } } } };
+    expect(await flow.submit(sent, bundle)).toEqual({ response_action: 'clear' });
+    await new Promise(setImmediate);
+    expect(slack.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+      'chat.postMessage',
+    ]);
+  });
+
+  test('one-click session approval is rejected when live allow_always is absent', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(
+      json({ actionId: 'action', pendingAction: action(reference.expiresAt) }),
+    );
+    await flow.decideInline(
+      'channel_native_approve_session',
+      JSON.stringify({ ...reference, decision: 'approve', scope: 'session' }),
+      interaction(),
+      bundle,
+    );
+    expect(backend).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(slack.mock.calls)).toContain('unavailable');
+  });
+
+  test('falls back to opening the modal when posting an inline approval card fails', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(
+      json({
+        url: 'https://chat.example/review',
+        actionId: 'action',
+        pendingAction: action(reference.expiresAt),
+      }),
+    );
+    slack
+      .mockResolvedValueOnce(json({ ok: false, error: 'channel_not_found' }))
+      .mockResolvedValueOnce(json({ ok: true, view: { id: 'view' } }));
+    await flow.control(
+      'channel_run_review',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      interaction(),
+      bundle,
+    );
+    expect(slack.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+      'chat.postEphemeral',
+      'views.open',
+    ]);
   });
 });

@@ -17,7 +17,6 @@ import {
   getConfiguredMimeAccept,
   isExplicitMimeConfig,
   bedrockDocumentMimeTypes,
-  isAssistantsEndpoint,
   defaultAgentCapabilities,
   bedrockDocumentExtensions,
   isDocumentSupportedProvider,
@@ -36,8 +35,8 @@ import {
   useGetAgentsConfig,
 } from '~/hooks';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
+import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
 import { useFileHandlingNoChatContext } from '~/hooks/Files';
-import { useGetStartupConfig } from '~/data-provider';
 import { getUploadToolAllowances } from '~/utils';
 import { ephemeralAgentByConvoId } from '~/store';
 import useLocalize from '~/hooks/useLocalize';
@@ -88,9 +87,7 @@ export interface UseAttachItems {
   onFileChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
   isSharePointDialogOpen: boolean;
   setIsSharePointDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  onSharePointFilesSelected: (files: SharePointFile[]) => Promise<void>;
-  isProcessing: boolean;
-  downloadProgress: ReturnType<typeof useSharePointFileHandlingNoChatContext>['downloadProgress'];
+  onSharePointFilesSelected: (files: SharePointFile[]) => void;
   maxSelectionCount: number | undefined;
 }
 
@@ -142,7 +139,9 @@ export default function useAttachItems({
   const toolResourceRef = useRef<EToolResources | undefined>();
   const [sharePointResource, setSharePointResource] = useState<EToolResources | undefined>();
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
+  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const [, setEphemeralAgent] = useRecoilState(ephemeralAgentByConvoId(conversationId));
+  const executeCode = ephemeralAgent?.[EToolResources.execute_code] === true;
 
   const { handleFileChange } = useFileHandlingNoChatContext(undefined, {
     index,
@@ -150,17 +149,15 @@ export default function useAttachItems({
     setFiles,
     setFilesLoading,
     conversation,
+    executeCode,
   });
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
-    useSharePointFileHandlingNoChatContext(
-      { toolResource: sharePointResource },
-      { index, files, setFiles, setFilesLoading, conversation },
-    );
+  const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
+    { toolResource: sharePointResource },
+    { index, files, setFiles, setFilesLoading, conversation, executeCode },
+  );
 
-  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const { agentsConfig } = useGetAgentsConfig();
-  const { data: startupConfig } = useGetStartupConfig();
-  const sharePointEnabled = startupConfig?.sharePointFilePickerEnabled;
+  const sharePointEnabled = useSharePointEnabled();
 
   /** TODO: Ephemeral Agent Capabilities
    * Allow defining agent capabilities on a per-endpoint basis
@@ -237,9 +234,9 @@ export default function useAttachItems({
           primary: true,
           icon:
             prefix === 'local' ? (
-              <FileImageIcon className="icon-md" aria-hidden="true" />
+              <FileImageIcon className="size-4" aria-hidden="true" />
             ) : (
-              <SharePointIcon className="icon-md" aria-hidden="true" />
+              <SharePointIcon className="size-4" aria-hidden="true" />
             ),
           onSelect: () => {
             setToolResource(undefined);
@@ -250,28 +247,7 @@ export default function useAttachItems({
             }
           },
         });
-        if (isAssistantsEndpoint(endpoint)) {
-          return items;
-        }
       } else {
-        /* Assistants own their own file handling: whatever the assistant is
-           configured to accept goes up unfiltered, and none of the tool
-           destinations below apply. Scoping this to the image capability, as the
-           provider check would, silently dropped PDF support. */
-        if (isAssistantsEndpoint(endpoint)) {
-          items.push({
-            id: `${prefix}:assistants`,
-            label: localize('com_sidepanel_attach_files'),
-            primary: true,
-            icon: <FileImageIcon className="icon-md" aria-hidden="true" />,
-            onSelect: () => {
-              setToolResource(undefined);
-              onAction();
-            },
-          });
-          return items;
-        }
-
         let currentProvider = provider || endpoint;
 
         // This will be removed in a future PR to formally normalize Providers comparisons to be case insensitive
@@ -293,7 +269,7 @@ export default function useAttachItems({
             id: `${prefix}:provider`,
             label: localize('com_ui_upload_provider'),
             primary: true,
-            icon: <FileImageIcon className="icon-md" aria-hidden="true" />,
+            icon: <FileImageIcon className="size-4" aria-hidden="true" />,
             onSelect: () => {
               setToolResource(undefined);
               let fileType: Exclude<FileUploadType, 'image' | 'document'> = 'image_document';
@@ -321,7 +297,7 @@ export default function useAttachItems({
             id: `${prefix}:image`,
             label: localize('com_ui_upload_image_input'),
             primary: true,
-            icon: <ImageUpIcon className="icon-md" aria-hidden="true" />,
+            icon: <ImageUpIcon className="size-4" aria-hidden="true" />,
             onSelect: () => {
               setToolResource(undefined);
               onAction('image');
@@ -333,7 +309,7 @@ export default function useAttachItems({
           items.push({
             id: `${prefix}:context`,
             label: localize('com_ui_upload_ocr_text'),
-            icon: <FileType2Icon className="icon-md" aria-hidden="true" />,
+            icon: <FileType2Icon className="size-4" aria-hidden="true" />,
             onSelect: () => {
               setToolResource(EToolResources.context);
               onAction();
@@ -346,7 +322,7 @@ export default function useAttachItems({
         items.push({
           id: `${prefix}:file_search`,
           label: localize('com_ui_upload_file_search'),
-          icon: <FileSearch className="icon-md" aria-hidden="true" />,
+          icon: <FileSearch className="size-4" aria-hidden="true" />,
           onSelect: () => {
             setToolResource(EToolResources.file_search);
             onAction();
@@ -359,7 +335,7 @@ export default function useAttachItems({
         items.push({
           id: `${prefix}:execute_code`,
           label: localize('com_ui_upload_code_environment'),
-          icon: <TerminalSquareIcon className="icon-md" aria-hidden="true" />,
+          icon: <TerminalSquareIcon className="size-4" aria-hidden="true" />,
           onSelect: () => {
             setToolResource(EToolResources.execute_code);
             setEphemeralAgent((prev) => ({ ...prev, [EToolResources.execute_code]: true }));
@@ -387,7 +363,7 @@ export default function useAttachItems({
           isUnifiedMode && item.primary === true
             ? item.label
             : `${item.label} (${localize('com_files_upload_sharepoint')})`,
-        icon: <SharePointIcon className="icon-md" aria-hidden="true" />,
+        icon: <SharePointIcon className="size-4" aria-hidden="true" />,
       });
     }
     return local;
@@ -422,13 +398,8 @@ export default function useAttachItems({
   );
 
   const onSharePointFilesSelected = useCallback(
-    async (sharePointFiles: unknown[]) => {
-      try {
-        await handleSharePointFiles(sharePointFiles as Parameters<typeof handleSharePointFiles>[0]);
-        setIsSharePointDialogOpen(false);
-      } catch (error) {
-        console.error('SharePoint file processing error:', error);
-      }
+    (sharePointFiles: SharePointFile[]) => {
+      void handleSharePointFiles(sharePointFiles);
     },
     [handleSharePointFiles],
   );
@@ -440,8 +411,6 @@ export default function useAttachItems({
     isSharePointDialogOpen,
     setIsSharePointDialogOpen,
     onSharePointFilesSelected,
-    isProcessing,
-    downloadProgress,
     maxSelectionCount: endpointFileConfig?.fileLimit,
   };
 }

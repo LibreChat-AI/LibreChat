@@ -1,8 +1,8 @@
 import React from 'react';
 import { FilterInput } from '@librechat/client';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { CreateSkillMenu } from '~/components/Skills/buttons';
-import { useHasAccess, useLocalize } from '~/hooks';
+import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
+import { AdminSettings, CreateSkillMenu } from '~/components/Skills/buttons';
+import { useHasAccess, useLocalize, useAuthContext } from '~/hooks';
 import { PanelHeader } from '~/components/ui';
 
 /**
@@ -12,13 +12,18 @@ import { PanelHeader } from '~/components/ui';
 export default function FilterSkills({
   searchTerm,
   onSearchChange,
+  resultCount,
+  hasMoreResults,
   className = '',
 }: {
   searchTerm: string;
   onSearchChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  resultCount?: number;
+  hasMoreResults?: boolean;
   className?: string;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   const hasCreateAccess = useHasAccess({
     permissionType: PermissionTypes.SKILLS,
     permission: Permissions.CREATE,
@@ -29,6 +34,7 @@ export default function FilterSkills({
       className={className}
       title={localize('com_ui_skills')}
       action={hasCreateAccess && <CreateSkillMenu />}
+      admin={user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
       search={
         <div role="search">
           <FilterInput
@@ -36,6 +42,8 @@ export default function FilterSkills({
             label={localize('com_ui_filter_skills_name')}
             value={searchTerm}
             onChange={onSearchChange}
+            resultCount={resultCount}
+            hasMoreResults={hasMoreResults}
           />
         </div>
       }

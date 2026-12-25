@@ -1,5 +1,5 @@
 import { HatGlasses } from 'lucide-react';
-import { Chip, TooltipAnchor } from '@librechat/client';
+import { Button, Chip, TooltipAnchor } from '@librechat/client';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import useTemporaryChat from '~/hooks/Conversations/useTemporaryChat';
 import { useLocalize } from '~/hooks';
@@ -22,22 +22,24 @@ export function TemporaryChat() {
       <TooltipAnchor
         description={isEnforced ? label : tooltipDescription}
         render={
-          <button
+          <Button
+            type="button"
+            size="icon"
+            variant="header-action"
             onClick={toggle}
             aria-label={label}
             aria-pressed={isTemporary}
+            data-active={isTemporary || undefined}
             aria-disabled={isEnforced}
             aria-keyshortcuts={isEnforced ? undefined : ariaKey}
             className={cn(
-              'border-border-light text-text-primary rounded-theme-control inline-flex size-9 shrink-0 items-center justify-center border transition-all ease-in-out',
-              isTemporary
-                ? 'bg-surface-active'
-                : 'bg-presentation hover:bg-surface-active-alt shadow-xs',
+              'size-9 shrink-0',
+
               isEnforced && 'cursor-not-allowed',
             )}
           >
-            <HatGlasses className="icon-md" aria-hidden="true" />
-          </button>
+            <HatGlasses className="size-4" aria-hidden="true" />
+          </Button>
         }
       />
     </div>

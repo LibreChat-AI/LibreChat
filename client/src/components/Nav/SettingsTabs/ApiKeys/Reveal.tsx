@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { TriangleAlert } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
-import { Button, Label, SecretInput } from '@librechat/client';
+import { Alert, Button, Label, OGDialogFooter, SecretInput } from '@librechat/client';
 import type { TAgentApiKeyCreateResponse } from 'librechat-data-provider';
 import { useLocalize, useCopyToClipboard } from '~/hooks';
 
@@ -17,12 +16,13 @@ export default function Reveal({ createdKey, onDone }: RevealProps) {
 
   return (
     <div className="min-w-0 space-y-4">
-      <div className="border-status-warning-border bg-status-warning-subtle flex gap-2.5 rounded-lg border p-3">
-        <TriangleAlert className="text-text-warning mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-        <p className="text-text-warning text-sm">{localize('com_ui_api_key_warning')}</p>
-      </div>
+      <Alert variant="warning" role="note">
+        {localize('com_ui_api_key_warning')}
+      </Alert>
       <div className="space-y-2">
-        <Label htmlFor="reveal-api-key">{localize('com_ui_your_api_key')}</Label>
+        <Label variant="field" htmlFor="reveal-api-key">
+          {localize('com_ui_your_api_key')}
+        </Label>
         <SecretInput
           id="reveal-api-key"
           readOnly
@@ -34,9 +34,11 @@ export default function Reveal({ createdKey, onDone }: RevealProps) {
           }
         />
       </div>
-      <div className="flex justify-end">
-        <Button onClick={onDone}>{localize('com_ui_done')}</Button>
-      </div>
+      <OGDialogFooter>
+        <Button variant="submit" onClick={onDone}>
+          {localize('com_ui_done')}
+        </Button>
+      </OGDialogFooter>
     </div>
   );
 }

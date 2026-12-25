@@ -1,24 +1,36 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { promisify } = require('util');
 const express = require('express');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
+const { runGracefulShutdown } = require('@librechat/api');
+
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-index-test-'));
+const mockDistDir = path.join(mockTestRoot, 'dist');
+const mockFontsDir = path.join(mockTestRoot, 'fonts');
+const mockAssetsDir = path.join(mockTestRoot, 'assets');
 
 jest.mock('~/server/services/Config', () => ({
+  attachAuditPolicy: (_req, _res, next) => next(),
   syncStaticTools: jest.fn().mockResolvedValue(undefined),
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
-      uploads: '/tmp',
-      dist: '/tmp/dist',
-      fonts: '/tmp/fonts',
-      assets: '/tmp/assets',
+      uploads: mockTestRoot,
+      dist: mockDistDir,
+      fonts: mockFontsDir,
+      assets: mockAssetsDir,
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
+    interfaceConfig: {
+      sidebarPresentation: 'workspace',
+      sidebarLabels: true,
+    },
   }),
   setCachedTools: jest.fn(),
 }));
@@ -34,13 +46,27 @@ jest.mock('~/config', () => ({
   createMCPServersRegistry: jest.fn(),
   createMCPManager: jest.fn().mockResolvedValue({
     getAppToolFunctions: jest.fn().mockResolvedValue({}),
+    disconnectAppServers: jest.fn().mockResolvedValue(undefined),
   }),
 }));
 
 jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+  stopAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('~/server/services/Events/reconcile', () => ({
+  initialize: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/redeliver', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('~/server/services/Events/renew', () => ({
+  initialize: jest.fn().mockResolvedValue(undefined),
+  stop: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock('~/server/services/Schedules', () => ({
   initializeScheduleEngine: jest.fn().mockResolvedValue(undefined),
 }));
@@ -53,6 +79,9 @@ jest.mock(
       status: 'disabled',
       shutdown: jest.fn(),
     })),
+    protectChatReplayTelemetry: (_req, _res, next) => next(),
+    protectDetachedDispatchTelemetry: (_req, _res, next) => next(),
+    protectChatTelemetry: (loadConfig) => loadConfig,
     telemetryMiddleware: jest.fn((_req, _res, next) => next()),
     telemetryErrorMiddleware: jest.fn((err, _req, _res, next) => next(err)),
   }),
@@ -98,7 +127,7 @@ describe('Telemetry wiring', () => {
     expect(telemetryErrorMiddlewareIndex).toBeLessThan(errorControllerIndex);
   });
 
-  it('captures agent ingress before parsing and creates its recorder before auth routes', () => {
+  it('captures agent ingress before parsing but does not create a span before routing', () => {
     const ingressIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupIngressMiddleware);",
     );
@@ -108,15 +137,31 @@ describe('Telemetry wiring', () => {
     const recorderIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupTelemetryMiddleware);",
     );
-    const tracingIndex = source.indexOf('app.use(telemetry.telemetryMiddleware);');
-    const agentsRouteIndex = source.indexOf("app.use('/api/agents', routes.agents);");
 
     expect(ingressIndex).toBeGreaterThan(-1);
-    expect(recorderIndex).toBeGreaterThan(-1);
+    expect(recorderIndex).toBe(-1);
     expect(jsonParserIndex).toBeGreaterThan(-1);
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
-    expect(tracingIndex).toBeLessThan(recorderIndex);
-    expect(recorderIndex).toBeLessThan(agentsRouteIndex);
+  });
+});
+
+describe('Agent event ingress wiring', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+
+  it('mounts signed deliveries before every body parser and the session-guarded routes', () => {
+    const ingressIndex = source.indexOf("app.use('/api/agents/events/in', routes.ingress);");
+    const jsonParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
+    );
+    const formParserIndex = source.indexOf(
+      "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",
+    );
+    const eventsIndex = source.indexOf("app.use('/api/agents/events', routes.events);");
+
+    expect(ingressIndex).toBeGreaterThan(-1);
+    expect(ingressIndex).toBeLessThan(jsonParserIndex);
+    expect(ingressIndex).toBeLessThan(formParserIndex);
+    expect(ingressIndex).toBeLessThan(eventsIndex);
   });
 });
 
@@ -125,15 +170,38 @@ describe('Startup readiness wiring', () => {
 
   it('starts code-environment lifecycle reconciliation only after Mongo connects', () => {
     const connectIndex = source.indexOf('await connectDb();');
-    const reconcileIndex = source.indexOf('startCodeEnvironmentLifecycleReconciler({ mongoose });');
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
+    );
     const listenIndex = source.indexOf('const server = app.listen');
 
     expect(connectIndex).toBeGreaterThan(-1);
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose \}\);/g),
+      source.match(
+        /startCodeEnvironmentLifecycleReconciler\(\{ mongoose, getAppConfig, idleCeilingMs \}\);/g,
+      ),
     ).toHaveLength(1);
+  });
+
+  it('reads the deployment-wide idle ceiling from the base config before it starts an idle loop', () => {
+    const configIndex = source.indexOf('const appConfig = await getAppConfig({ baseOnly: true });');
+    const ceilingIndex = source.indexOf(
+      'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
+    );
+    const reconcileIndex = source.indexOf(
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
+    );
+    const triggerStart = source.indexOf('await initializeAgentTriggerService({');
+
+    expect(configIndex).toBeGreaterThan(-1);
+    expect(ceilingIndex).toBeGreaterThan(configIndex);
+    expect(reconcileIndex).toBeGreaterThan(ceilingIndex);
+    expect(source.slice(triggerStart, source.indexOf('});', triggerStart))).toContain(
+      'idleCeilingMs,',
+    );
+    expect(source).toContain('await initializeScheduleEngine({ idleCeilingMs })');
   });
 
   it('configures social logins with the app config loaded at startup in both server entries', () => {
@@ -144,10 +212,20 @@ describe('Startup readiness wiring', () => {
       ['experimental.js', experimental],
     ]) {
       const appConfigIndex = contents.indexOf('const appConfig = await getAppConfig(');
-      const socialLoginsIndex = contents.indexOf('await configureSocialLogins(app, appConfig);');
+      const socialLoginsIndex = contents.indexOf(
+        'await configureSocialLogins(app, appConfig, openIdReadiness);',
+      );
 
       expect([name, appConfigIndex > -1]).toEqual([name, true]);
       expect([name, socialLoginsIndex > appConfigIndex]).toEqual([name, true]);
+    }
+  });
+
+  it('delegates readiness settings to the TypeScript helper in both server entries', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+    for (const contents of [source, experimental]) {
+      expect(contents).toMatch(/createServerReadinessSettings\(\s*appConfig\?\.config,/);
     }
   });
 
@@ -162,7 +240,7 @@ describe('Startup readiness wiring', () => {
   });
 
   it('configures generation streams before the server accepts requests', () => {
-    const streamConfigIndex = source.indexOf('configureGenerationStreams();');
+    const streamConfigIndex = source.indexOf('configureGenerationStreams(appConfig);');
     const listenIndex = source.indexOf('const server = app.listen');
     const postListenMcpIndex = source.indexOf('await initializeMCPs();');
 
@@ -250,6 +328,16 @@ describe('Startup readiness wiring', () => {
     expect(triggerDeliveryIndex).toBeGreaterThan(-1);
     expect(readyIndex).toBeGreaterThan(triggerDeliveryIndex);
   });
+
+  it('warms the durable agent checkpointer before reporting readiness', () => {
+    const checkpointerIndex = source.indexOf(
+      'await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);',
+    );
+    const readyIndex = source.indexOf('serverReady = true;');
+
+    expect(checkpointerIndex).toBeGreaterThan(-1);
+    expect(readyIndex).toBeGreaterThan(checkpointerIndex);
+  });
 });
 
 // A narrowed CI shard boots this on a cold Jest cache: 24-34 s there, over 60 s on a busy host.
@@ -277,15 +365,13 @@ describe('Server Configuration', () => {
   afterAll(() => {
     // Restore original fs.readFileSync
     fs.readFileSync = originalReadFileSync;
+    fs.rmSync(mockTestRoot, { recursive: true, force: true });
   });
 
   beforeAll(async () => {
     const bootDeadline = Date.now() + BOOT_TIMEOUT_MS;
     // Create the required directories and files for the test
-    const fs = require('fs');
-    const path = require('path');
-
-    const dirs = ['/tmp/dist', '/tmp/fonts', '/tmp/assets'];
+    const dirs = [mockDistDir, mockFontsDir, mockAssetsDir];
     dirs.forEach((dir) => {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -293,7 +379,7 @@ describe('Server Configuration', () => {
     });
 
     fs.writeFileSync(
-      path.join('/tmp/dist', 'index.html'),
+      path.join(mockDistDir, 'index.html'),
       '<!DOCTYPE html><html><head><title>LibreChat</title></head><body><div id="root"></div></body></html>',
     );
 
@@ -314,9 +400,7 @@ describe('Server Configuration', () => {
   }, BOOT_TIMEOUT_MS);
 
   afterAll(async () => {
-    if (server) {
-      await promisify(server.close).call(server);
-    }
+    await runGracefulShutdown(server);
     await mongoServer?.stop();
     await mongoose.disconnect();
     delete process.env.CUSTOM_FOOTER;
@@ -327,6 +411,21 @@ describe('Server Configuration', () => {
     expect(response.status).toBe(200);
     expect(response.text).toBe('OK');
   });
+
+  it('warms durable checkpointer indexes before /readyz reports ready', async () => {
+    const readyTimeoutMs = 60_000;
+    await endpointPoll(app, '/readyz', Date.now() + readyTimeoutMs, readyTimeoutMs);
+    const db = mongoose.connection.db;
+    const [checkpointIndexes, writeIndexes] = await Promise.all([
+      db.collection('agent_checkpoints').indexes(),
+      db.collection('agent_checkpoint_writes').indexes(),
+    ]);
+
+    expect(checkpointIndexes.some((idx) => idx.name === 'thread_ns_checkpoint_idx')).toBe(true);
+    expect(checkpointIndexes.some((idx) => idx.expireAfterSeconds != null)).toBe(true);
+    expect(writeIndexes.some((idx) => idx.name === 'thread_ns_checkpoint_task_idx')).toBe(true);
+    expect(writeIndexes.some((idx) => idx.expireAfterSeconds != null)).toBe(true);
+  }, 65_000);
 
   it('should set baseline security headers on health checks', async () => {
     const response = await request(app).get('/health');
@@ -446,6 +545,20 @@ describe('Server Configuration', () => {
     }
   });
 
+  it('serves the configured sidebar settings with the shell', async () => {
+    const [fallbackResponse, indexResponse] = await Promise.all([
+      request(app).get('/this/does/not/exist'),
+      request(app).get('/index.html'),
+    ]);
+
+    for (const response of [fallbackResponse, indexResponse]) {
+      expect(response.status).toBe(200);
+      expect(response.text).toContain('data-librechat-sidebar-config="true"');
+      expect(response.text).toContain('"sidebarPresentation":"workspace"');
+      expect(response.text).toContain('"sidebarLabels":true');
+    }
+  });
+
   it('should return 500 for unknown errors via ErrorController', async () => {
     // Testing the error handling here on top of unit tests to ensure the middleware is correctly integrated
 
@@ -471,12 +584,12 @@ describe('Server Configuration', () => {
   });
 });
 
-// Polls the /health endpoint every 30ms until the server is healthy or the boot deadline passes
-async function healthCheckPoll(app, deadline) {
+// Polls an endpoint every 30ms until it returns 200 or the deadline passes
+async function endpointPoll(app, route, deadline, timeoutMs = BOOT_TIMEOUT_MS) {
   try {
-    const response = await request(app).get('/health');
+    const response = await request(app).get(route);
     if (response.status === 200) {
-      return; // App is healthy
+      return;
     }
   } catch {
     // Ignore connection errors during polling
@@ -484,8 +597,13 @@ async function healthCheckPoll(app, deadline) {
 
   if (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 30));
-    await healthCheckPoll(app, deadline);
+    await endpointPoll(app, route, deadline, timeoutMs);
   } else {
-    throw new Error(`App did not become healthy within ${BOOT_TIMEOUT_MS / 1000} seconds.`);
+    throw new Error(`App did not return 200 on ${route} within ${timeoutMs / 1000} seconds.`);
   }
+}
+
+// Polls the /health endpoint every 30ms until the server is healthy or the boot deadline passes
+async function healthCheckPoll(app, deadline) {
+  return endpointPoll(app, '/health', deadline);
 }

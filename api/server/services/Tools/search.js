@@ -1,7 +1,7 @@
 const { nanoid } = require('nanoid');
 const { Tools } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
-const { GenerationJobManager, writeGuarded } = require('@librechat/api');
+const { GenerationJobManager, writeStreaming, canSendAttachment } = require('@librechat/api');
 
 /**
  * Helper to write attachment events either to res or to job emitter.
@@ -18,13 +18,13 @@ function writeAttachment(res, streamId, attachment, jobCreatedAt) {
       { expectedCreatedAt: jobCreatedAt },
     );
   } else {
-    writeGuarded(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
+    writeStreaming(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
   }
 }
 
 /**
  * Creates a function to handle search results and stream them as attachments
- * @param {import('http').ServerResponse} res - The HTTP server response object
+ * @param {import('http').ServerResponse} [res] - The HTTP server response object; unused when there is a stream
  * @param {string | null} [streamId] - The stream ID for resumable mode, or null for standard mode
  * @param {number} [jobCreatedAt] - The generation epoch that owns emitted attachments
  * @returns {{ onSearchResults: function(SearchResult, GraphRunnableConfig): void; onGetHighlights: function(string): void}} - Function that takes search results and returns or streams an attachment
@@ -93,7 +93,7 @@ function createOnSearchResults(res, streamId = null, jobCreatedAt) {
 
     const attachment = buildAttachment(context);
 
-    if (!res.headersSent) {
+    if (!canSendAttachment({ streamId, res })) {
       return attachment;
     }
     writeAttachment(res, streamId, attachment, jobCreatedAt);

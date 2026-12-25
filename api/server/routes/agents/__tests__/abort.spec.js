@@ -42,10 +42,6 @@ jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   isEnabled: jest.fn().mockReturnValue(false),
   isAgentTriggerRequest: jest.fn(() => false),
-  captureScheduleFireContext: jest.fn((req) => {
-    req._isScheduledFire = false;
-    req._isManualScheduledFire = false;
-  }),
   GenerationJobManager: mockGenerationJobManager,
 }));
 
@@ -77,6 +73,8 @@ jest.mock('~/server/middleware', () => {
     },
     moderateText: (req, res, next) => next(),
     agentEventUserLimiter: (req, res, next) => next(),
+    agentRunLimiters: [],
+    agentRunConcurrency: { admit: (req, res, next) => next(), run: (handler) => handler },
     messageIpLimiter: (req, res, next) => next(),
     configMiddleware: (req, res, next) => next(),
     messageUserLimiter: (req, res, next) => next(),
@@ -494,7 +492,7 @@ describe('Agent Abort Endpoint', () => {
             unfinished: false,
             isCreatedByUser: false,
           }),
-          expect.objectContaining({ context: expect.stringContaining('abort endpoint') }),
+          expect.objectContaining({ requireParent: true }),
         );
       });
 

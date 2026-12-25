@@ -1,7 +1,7 @@
 import React from 'react';
 import '@testing-library/jest-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { Table, TableBody, TableCell, TableRow } from './Table';
 import { Tabs, TabsList, TabsTrigger } from './Tabs';
 import { InputCombobox } from './InputCombobox';
@@ -40,8 +40,8 @@ describe('shared control keyboard focus', () => {
     }
 
     const buttons = [
-      screen.getByRole('button', { name: 'Show secret' }),
-      screen.getByRole('button', { name: 'Copy to clipboard' }),
+      screen.getByRole('button', { name: 'com_ui_show_secret' }),
+      screen.getByRole('button', { name: 'com_ui_copy_to_clipboard' }),
     ];
     buttons.forEach((button) => {
       expect(reached).toContain(button);
@@ -70,7 +70,7 @@ describe('shared control keyboard focus', () => {
 
     await user.tab();
     expect(combobox).toHaveFocus();
-    expect(ringHost).toHaveClass('ring-2', 'ring-focus-control');
+    await waitFor(() => expect(ringHost).toHaveClass('ring-2', 'ring-focus-control'));
     expect(ringHost).not.toHaveClass('ring-ring-primary');
 
     await user.tab();
@@ -116,5 +116,22 @@ describe('shared control keyboard focus', () => {
       expect(node).not.toHaveClass('outline-hidden');
       expect(node).not.toHaveClass('outline-none');
     });
+  });
+
+  it('omits row hover and focus-outline classes when TableRow is non-interactive', () => {
+    render(
+      <Table>
+        <TableBody>
+          <TableRow interactive={false} data-testid="empty-row">
+            <TableCell>empty</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+
+    const row = screen.getByTestId('empty-row');
+    expect(row).not.toHaveClass('hover:bg-surface-hover');
+    expect(row).not.toHaveClass('focus-visible:outline-focus-outline');
+    expect(row.className).not.toMatch(/\bhover:/);
   });
 });

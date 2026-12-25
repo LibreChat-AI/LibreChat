@@ -7,15 +7,20 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
   const disconnectUserConnection = jest.fn().mockResolvedValue(undefined);
   const deps = {
     db: { deleteConvos: jest.fn() },
-    getAppConfig: jest
-      .fn()
-      .mockResolvedValue({ endpoints: { agents: { checkpointer: { ttl: 5 } } } }),
+    getAppConfig: jest.fn().mockResolvedValue({
+      endpoints: { agents: { checkpointer: { ttl: 5 } } },
+      fileConfig: { retainedFileCleanup: true },
+      config: { marketplace: { moderation: { reportRecountAttempts: 7 } } },
+    }),
+    isRagEnabled: jest.fn(() => true),
     processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
     invalidateCachedTools: jest.fn().mockResolvedValue(undefined),
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
+    getFileDeleter: jest.fn(),
     deleteSharedLinks: jest.fn(),
     deleteSubscriptions: jest.fn(),
+    withdrawTokenConnections: jest.fn(),
     withTenant: <T>(tenant: string | undefined, operation: () => Promise<T>) =>
       tenant ? tenantStorage.run({ tenantId: tenant }, operation) : runAsSystem(operation),
     ...overrides,
@@ -37,8 +42,27 @@ describe('createErasureResolver', () => {
       failClosed: true,
     });
     expect(result.checkpointer).toEqual({ ttl: 5 });
+    expect(result.reportRecountAttempts).toBe(7);
+    expect(result.ragEnabled).toBe(true);
+    expect(result.fileConfig).toEqual({ retainedFileCleanup: true });
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
     expect(result.deps.deleteSharedLinks).toBe(deps.deleteSharedLinks);
+    expect(result.deps.withdrawTokenConnections).toBe(deps.withdrawTokenConnections);
+  });
+
+  it('removes the avatar through the strategy the caller falls back to', async () => {
+    const deleteFile = jest.fn();
+    const getFileDeleter = jest.fn(() => deleteFile);
+    const { deps } = createDeps({ fallbackFileStrategy: 'firebase', getFileDeleter });
+    const { deps: erasure } = await createErasureResolver(deps)({
+      ...target,
+      profile: { avatar: 'https://storage.example.com/images/user-1/avatar-1.png' },
+    });
+
+    await erasure.deleteAvatar?.();
+
+    expect(getFileDeleter).toHaveBeenCalledWith('firebase');
+    expect(deleteFile).toHaveBeenCalled();
   });
 
   it('passes the loaded external identity so principal resolution does not re-read the user', async () => {
@@ -103,8 +127,11 @@ describe('createErasureResolver', () => {
     const { deps } = createDeps({
       db: {
         deleteUserAgents: jest.fn(record('agents')),
+        eraseOwnerListings: jest.fn(record('listings')),
+        deleteUserInstalls: jest.fn(record('installs')),
         deleteUserToolFavorites: jest.fn(record('favorites')),
         cancelUserToolFavoriteDeletion: jest.fn(record('cancelFavorites')),
+        deleteUserIntegrationAccounts: jest.fn(record('integrations')),
         findMCPServerOAuthTokenUserIds: jest.fn(record('tokens')),
         findMCPServerViewerEntries: jest.fn(record('viewers')),
         findMCPServerViewerUserIds: jest.fn(record('viewerUsers')),
@@ -121,8 +148,11 @@ describe('createErasureResolver', () => {
 
     await tenantStorage.run({ tenantId: 'admin-tenant' }, async () => {
       await erasure.deleteUserAgents('user-1');
+      await erasure.eraseOwnerListings?.('user-1');
+      await erasure.deleteUserInstalls?.('user-1');
       await erasure.deleteUserToolFavorites('user-1', 'attempt');
       await erasure.cancelUserToolFavoriteDeletion?.('user-1', 'attempt');
+      await erasure.deleteUserIntegrationAccounts?.('user-1');
       await erasure.findMCPServerOAuthTokenUserIds?.('srv');
       await erasure.findMCPServerViewerEntries?.('srv-id');
       await erasure.findMCPServerViewerUserIds?.([]);
@@ -135,7 +165,8 @@ describe('createErasureResolver', () => {
       await erasure.mcpOAuth?.disconnectUser?.('other', 'srv');
     });
 
-    expect(Object.keys(seen)).toHaveLength(12);
+    expect(seen).toMatchObject({ listings: 'tenant-1', installs: 'tenant-1' });
+    expect(Object.keys(seen)).toHaveLength(15);
     expect(Object.values(seen).every((tenant) => tenant === 'tenant-1')).toBe(true);
   });
 
@@ -172,9 +203,6 @@ describe('createErasureResolver', () => {
     expect(deps.processDeleteRequest).toHaveBeenCalledWith({
       req: expect.objectContaining({
         user: { id: 'user-1', _id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
-        body: {},
-        query: {},
-        baseUrl: '',
       }),
       files,
     });

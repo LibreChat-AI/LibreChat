@@ -26,24 +26,26 @@ describe('SecretInput', () => {
 
   it('shows eye icon when hidden and eye-off when visible', () => {
     render(<SecretInput value="secret" readOnly aria-label="token" />);
-    const toggle = screen.getByRole('button', { name: 'Show secret' });
+    const toggle = screen.getByRole('button', { name: 'com_ui_show_secret' });
     expect(toggle.querySelector('[data-icon="eye"]')).not.toBeNull();
 
     fireEvent.click(toggle);
     expect(
-      screen.getByRole('button', { name: 'Hide secret' }).querySelector('[data-icon="eye-off"]'),
+      screen
+        .getByRole('button', { name: 'com_ui_hide_secret' })
+        .querySelector('[data-icon="eye-off"]'),
     ).not.toBeNull();
   });
 
   it('morphs copy to check after a successful copy', async () => {
     render(<SecretInput value="secret-value" showCopy readOnly aria-label="token" />);
-    const copyButton = screen.getByRole('button', { name: 'Copy to clipboard' });
+    const copyButton = screen.getByRole('button', { name: 'com_ui_copy_to_clipboard' });
     expect(copyButton.querySelector('[data-icon="copy"]')).not.toBeNull();
 
     fireEvent.click(copyButton);
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: 'Copied' }).querySelector('[data-icon="check"]'),
+        screen.getByRole('button', { name: 'com_ui_copied' }).querySelector('[data-icon="check"]'),
       ).not.toBeNull();
     });
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('secret-value');
@@ -65,19 +67,16 @@ describe('SecretInput', () => {
     expect(field).not.toHaveClass('h-10');
   });
 
-  /** The sign-in form's field carries its edge, label and controls with it, so a form names the
-   *  variant rather than restating them. */
-  it('draws the floating variant with its label and show control', () => {
+  it('keeps the floating password label and value when revealing and hiding the password', () => {
     render(<SecretInput id="pw" variant="floating" label="Password" />);
-    const field = document.getElementById('pw');
+    const field = screen.getByLabelText('Password');
+    fireEvent.change(field, { target: { value: 'sample' } });
 
-    expect(field).toHaveClass('peer', 'rounded-theme-auth-control', 'pe-11');
-    expect(field).toHaveAttribute('placeholder', ' ');
-    expect(screen.getByText('Password')).toHaveClass('peer-placeholder-shown:top-1/2');
-    expect(screen.getByRole('button', { name: 'Show secret' })).toHaveClass(
-      'size-theme-auth-field-action',
-      'rounded-xl',
-    );
-    expect(screen.getByRole('button', { name: 'Show secret' })).not.toHaveClass('size-7');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_show_secret' }));
+    expect(screen.getByRole('textbox', { name: 'Password' })).toHaveValue('sample');
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_hide_secret' }));
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+    expect(field).toHaveValue('sample');
   });
 });

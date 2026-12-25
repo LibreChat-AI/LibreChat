@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentGenerationJob } from './http';
@@ -297,6 +298,65 @@ describe('code environment HTTP handlers', () => {
     );
     expect(listAccessible).not.toHaveBeenCalled();
     expect(listAccessibleConfigurations).not.toHaveBeenCalled();
+  });
+
+  describe('the address for approval in the browser', () => {
+    const plane = {
+      id: 'personal-computers',
+      name: 'Personal computers',
+      type: 'attached',
+      baseURL: 'https://code.example.com/v1',
+      owner: 'deployment',
+      pairing: { allowPrincipalWorkers: true, tokenEnv: 'CODE_BRIDGE_ADMIN_TOKEN' },
+    };
+    const browserSetup = { enabled: true, instance: 'https://chat.example.com' };
+    const policy = (principalWorkers: object, environments: object[] = [plane]) =>
+      ({
+        endpoints: {
+          [EModelEndpoint.agents]: { statefulCodeSessions: { environments, principalWorkers } },
+        },
+      }) as unknown as AppConfig;
+    const on = policy({ enabled: true, browserSetup });
+
+    test.each<[string, AppConfig, AppConfig, string | undefined]>([
+      ['is given when it is on', on, on, 'https://chat.example.com'],
+      [
+        'is left out when it is off',
+        policy({ enabled: true }),
+        policy({ enabled: true }),
+        undefined,
+      ],
+      [
+        'is left out when it is off for this user',
+        on,
+        policy({ enabled: true, browserSetup: { ...browserSetup, enabled: false } }),
+        undefined,
+      ],
+      ['is left out when this user has nowhere to connect', on, policy({}, []), undefined],
+      [
+        'is left out when connecting is off',
+        policy({ enabled: false, browserSetup }),
+        on,
+        undefined,
+      ],
+    ])('%s', async (_name, base, effective, expected) => {
+      const handlers = createCodeEnvironmentHttpHandlers({
+        getAppConfig: jest.fn(async ({ baseOnly }) => (baseOnly ? base : effective)),
+        registry: {
+          register: jest.fn(),
+          listAccessible: jest.fn().mockResolvedValue([]),
+          remove: jest.fn(),
+        },
+        principalAuthEnabled: () => true,
+      });
+      const res = response();
+      await handlers.list(
+        { user: { id: '68b2f0c498f24c1e78fa0001', role: 'USER' } } as never,
+        res as never,
+      );
+      expect(res.statusCode).toBe(200);
+      expect((res.body as { setupInstance?: string }).setupInstance).toBe(expected);
+    });
   });
 
   test('lists only principal control planes present in the caller effective policy', async () => {
@@ -1378,6 +1438,137 @@ describe('code environment HTTP handlers', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  describe('removing a user-bound worker', () => {
+    const removed = {
+      resourceId: '68b2f0c498f24c1e78fa0111',
+      id: 'code-generated',
+      name: 'Personal VM',
+      type: 'attached' as const,
+      canDelete: true,
+    };
+    const deployment = (
+      baseURL: string,
+      pairing: { tokenEnv: string } | undefined = { tokenEnv: 'CODE_ADMIN_TOKEN' },
+    ) =>
+      ({
+        endpoints: {
+          [EModelEndpoint.agents]: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'self-service',
+                  name: 'Self-service',
+                  type: 'attached',
+                  owner: 'deployment',
+                  baseURL,
+                  pairing,
+                },
+              ],
+            },
+          },
+        },
+      }) as AppConfig;
+
+    async function removeWith(
+      getAppConfig: (options: { baseOnly?: boolean }) => Promise<AppConfig>,
+      secrets: Record<string, string> = { CODE_ADMIN_TOKEN: 'administrator-token' },
+    ) {
+      const remove = jest.fn(async ({ beforeDelete }) => {
+        await beforeDelete({
+          ...removed,
+          baseURL: 'https://code.librechat.example/v1',
+          workerId: 'code-generated',
+          controlPlaneId: 'self-service',
+          revocationTokenEnv: 'CODE_ADMIN_TOKEN',
+          workerPrincipal: { type: 'user', id: '68b2f0c498f24c1e78fa0001' },
+        });
+        return removed;
+      });
+      const fetchImpl = jest.fn(async () => Response.json({ protocolVersion: 1, revoked: true }));
+      const res = response();
+      await createCodeEnvironmentHttpHandlers({
+        getAppConfig,
+        registry: { register: jest.fn(), listAccessible: jest.fn(), remove },
+        readSecret: (name) => secrets[name],
+        fetchImpl,
+      }).remove(
+        {
+          user: { id: '68b2f0c498f24c1e78fa0001', role: 'USER' },
+          params: { environmentId: 'code-generated' },
+        } as never,
+        res as never,
+      );
+      return { res, remove, fetchImpl };
+    }
+
+    test('asks librechat.yaml, not the merged config, where the bridge is', async () => {
+      const { res, fetchImpl } = await removeWith(async ({ baseOnly }) =>
+        deployment(
+          baseOnly ? 'https://new.librechat.example/v1' : 'https://code.librechat.example/v1',
+        ),
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['has another address', deployment('https://new.librechat.example/v1')],
+      ['is gone', {} as AppConfig],
+    ])('removes it here and logs that when its control plane %s', async (_case, config) => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      try {
+        const { res, fetchImpl } = await removeWith(async () => config);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toEqual({ environment: removed });
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('The bridge was not told'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('takes the same address written another way, and the token it has now', async () => {
+      const { res, fetchImpl } = await removeWith(
+        async () => deployment('https://CODE.librechat.example:443/v1/', { tokenEnv: 'NEW_TOKEN' }),
+        { CODE_ADMIN_TOKEN: 'administrator-token', NEW_TOKEN: 'new-token' },
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchImpl).toHaveBeenCalledWith(
+        expect.stringMatching(/\/bridge\/workers\/code-generated\/revoke$/),
+        expect.objectContaining({ headers: { Authorization: 'Bearer new-token' } }),
+      );
+    });
+
+    test('answers 503 when the token of a configured control plane is not set', async () => {
+      const { res, fetchImpl } = await removeWith(
+        async () => deployment('https://code.librechat.example/v1'),
+        {},
+      );
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toEqual({ error: 'Code environment revocation is not configured' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    test('removes nothing while librechat.yaml cannot be read', async () => {
+      const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      try {
+        const { res, remove } = await removeWith(async () => {
+          throw new Error('librechat.yaml is unavailable');
+        });
+
+        expect(res.statusCode).toBe(503);
+        expect(remove).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+      }
+    });
+  });
+
   test('revokes a user-bound worker before deleting its registry entry', async () => {
     const remove = jest.fn(async ({ beforeDelete }) => {
       await beforeDelete({
@@ -1547,6 +1738,7 @@ describe('moving a sealed conversation code-environment decision', () => {
   function setup({
     movesEnabled = true,
     checkoutEnabled = false,
+    additionalEnabled = false,
     allowAttachDetach = true,
     stored = {
       conversationId: 'conversation-1',
@@ -1559,6 +1751,7 @@ describe('moving a sealed conversation code-environment decision', () => {
   }: {
     movesEnabled?: boolean;
     checkoutEnabled?: boolean;
+    additionalEnabled?: boolean;
     allowAttachDetach?: boolean;
     stored?: StoredDecision;
     job?: CodeEnvironmentGenerationJob;
@@ -1612,7 +1805,12 @@ describe('moving a sealed conversation code-environment decision', () => {
               environments: [
                 {
                   ...controlPlane,
-                  configSchema: { workspaces: { allowCheckoutSelection: checkoutEnabled } },
+                  configSchema: {
+                    workspaces: {
+                      allowCheckoutSelection: checkoutEnabled,
+                      allowAdditionalWorkspaces: additionalEnabled,
+                    },
+                  },
                 },
               ],
               conversationMoves: { enabled: movesEnabled, allowAttachDetach },
@@ -1679,6 +1877,56 @@ describe('moving a sealed conversation code-environment decision', () => {
       fetchImpl,
     };
   }
+
+  test.each([
+    { enabled: true, advertised: true, status: 200 },
+    { enabled: true, advertised: false, status: 409 },
+    { enabled: false, advertised: true, status: 409 },
+  ])(
+    'validates secondary roots on the selected worker: %j',
+    async ({ enabled, advertised, status }) => {
+      const { move, replaceDecision, fetchImpl } = setup({
+        additionalEnabled: enabled,
+        stored: {
+          conversationId: 'conversation-1',
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [vm],
+        },
+        fetchImpl: jest.fn(async () =>
+          workerStatusResponse({
+            workspaces: [{ id: vm.workspaceId }, ...(advertised ? [{ id: 'second' }] : [])],
+          }),
+        ),
+      });
+      const to = [{ ...vm, additionalWorkspaceIds: ['second'] }];
+      const res = await move({ from: [vm], to });
+      expect(res.statusCode).toBe(status);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      if (status === 200) {
+        expect(replaceDecision).toHaveBeenCalledWith(
+          expect.objectContaining({ codeWorkspaces: to }),
+        );
+      } else {
+        expect(replaceDecision).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  test('lets the owner detach a missing root while other saved roots are missing', async () => {
+    const from = [{ ...vm, additionalWorkspaceIds: ['missing-a', 'missing-b'] }];
+    const to = [{ ...vm, additionalWorkspaceIds: ['missing-b'] }];
+    const { move, replaceDecision } = setup({
+      additionalEnabled: true,
+      stored: {
+        conversationId: 'conversation-1',
+        codeEnvironmentMode: 'attached',
+        codeWorkspaces: from,
+      },
+    });
+
+    expect((await move({ from, to })).statusCode).toBe(200);
+    expect(replaceDecision).toHaveBeenCalledWith(expect.objectContaining({ codeWorkspaces: to }));
+  });
 
   test.each([
     { checkout: 'source', enabled: false, capable: true, accepted: false },

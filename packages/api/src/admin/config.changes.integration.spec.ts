@@ -100,7 +100,7 @@ function createDeps(overrides: Partial<AdminConfigDeps> = {}): AdminConfigDeps {
     toggleConfigActiveTracked: methods.toggleConfigActiveTracked,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     getAppConfig: async () => ({ config: YAML }) as unknown as AppConfig,
     invalidateConfigCaches: jest.fn(async () => undefined),
     recordAuditEntry: jest.fn(async () => undefined),
@@ -894,6 +894,30 @@ describe('POST …/changes: env references and the credentials a write leaves el
       endpoint('first'),
       endpoint('second'),
     ]);
+  });
+
+  it('refuses a private address a change adds, and not one the document already held', async () => {
+    const params = nextParams();
+    const held = endpoint('held', { baseURL: 'http://10.0.0.5:11434/v1' });
+    await seedDocument(params.principalId, { endpoints: { custom: [held] } }, []);
+    const upsert = (entry: Record<string, unknown>) =>
+      send({ ops: [{ op: 'upsertEntry', fieldPath: 'endpoints.custom', entry }] }, params);
+
+    const refused = await upsert(endpoint('new', { baseURL: 'http://ollama:11434/v1' }));
+    expect(refused.status).toBe(400);
+    expect(refused.body).toMatchObject({
+      code: 'CONFIG_OVERRIDE_INVALID',
+      issues: [
+        {
+          segments: ['endpoints', 'custom', '1', 'baseURL'],
+          code: 'custom',
+          params: { reason: 'private_address', address: 'ollama:11434' },
+        },
+      ],
+    });
+
+    const saved = await upsert(endpoint('new', { baseURL: 'https://models.example.com/v1' }));
+    expect(saved.status).toBe(200);
   });
 
   it('names an upserted entry where the batch leaves it, after a later removal', async () => {

@@ -202,7 +202,9 @@ function applyRecoveredContent(
     snapshot: {
       ...identity,
       mode: 'snapshot',
-      content: message.content ?? [],
+      // Replay starts from a transport snapshot and applies only committed frames.
+      // It never applies pending actions, which are what insert client-only ask cards.
+      content: (message.content ?? []) as SubagentTaskContentSnapshot['content'],
       runSteps: materializeSteps ? Array.from(stream.steps.values()) : previous.snapshot.runSteps,
     },
   };

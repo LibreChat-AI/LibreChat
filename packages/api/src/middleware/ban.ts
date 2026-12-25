@@ -1,8 +1,28 @@
 import type { Request } from 'express';
+import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
+import { isTriggered } from '~/agents/chat/origin';
+import { removePorts } from '~/utils/ports';
 
-/** Only the router-verified trigger identity exempts the shared delivery transport from IP bans. */
-export function getBanIp(
-  req: Pick<Request, 'ip'> & { _isAgentTrigger?: boolean },
-): string | undefined {
-  return req._isAgentTrigger === true ? undefined : req.ip;
+/**
+ * The address an IP ban is stored and looked up under, without the port some proxies add: the
+ * next connection comes from another port. Express keeps `ip` read-only on the request, so the
+ * value is passed on. Only verified internal requests exempt shared transport addresses.
+ */
+export function getBanIp(req: Pick<Request, 'ip'>): string | undefined {
+  return isTriggered(req) || getBackgroundResponseWorkerRecord(req) != null
+    ? undefined
+    : removePorts(req);
+}
+
+interface ViolationRequest {
+  user?: { id?: string; _id?: { toString(): string } };
+}
+
+/**
+ * The user a violation counts against, or undefined when it counts against nobody. The trigger
+ * host retries a refused run on its own, so its refusals say nothing about how the owner behaves.
+ * Only its verified token makes a request one of these: no header or body field does.
+ */
+export function getViolationUser(req: ViolationRequest): string | undefined {
+  return isTriggered(req) ? undefined : (req.user?.id ?? req.user?._id?.toString());
 }

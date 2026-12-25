@@ -23,6 +23,27 @@ export function isMCPInitializationError(error: unknown, signal?: AbortSignal): 
   );
 }
 
+const OPENID_REAUTH_MESSAGE =
+  'Your sign-in session expired and could not be refreshed. Please sign in again.';
+
+/**
+ * A browser bearer can outlive the session that supplies OBO's upstream token. When that session
+ * cannot be refreshed, a 401 lets the client refresh it and retry instead of a 500 that leaves the
+ * server disconnected until a reload. A temporary refresh failure stays a server error.
+ */
+export function toOpenIDReauthError(error: unknown): OpenIDReauthRequiredError | undefined {
+  if (
+    !(error instanceof OboTokenResolutionError) ||
+    error.reason !== 'session_refresh_failed' ||
+    error.retryable
+  ) {
+    return undefined;
+  }
+  const reauthError = new OpenIDReauthRequiredError(OPENID_REAUTH_MESSAGE);
+  reauthError.cause = error;
+  return reauthError;
+}
+
 export const MCPErrorCodes = {
   DOMAIN_NOT_ALLOWED: 'MCP_DOMAIN_NOT_ALLOWED',
   INSPECTION_FAILED: 'MCP_INSPECTION_FAILED',
@@ -68,6 +89,49 @@ export class MCPTransportAuthenticationError extends Error {
   }
 }
 
+/** The SDK reports a failed SSE message only in its own prefix, ahead of what the server wrote. */
+const SSE_MESSAGE_STATUS_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\)/;
+
+/**
+ * The HTTP status the MCP server answered with, when the transport gives one. Never read from the
+ * server's text, and unset for LibreChat's own errors that carry a status.
+ */
+function getMCPServerStatus(error: unknown): number | undefined {
+  if (error instanceof StreamableHTTPError || error instanceof SseError) {
+    /** The SDK also uses `-1` here, for a reply it could not read. */
+    return error.code != null && error.code >= 400 ? error.code : undefined;
+  }
+  if (error instanceof MCPTransportAuthenticationError) {
+    return error.status;
+  }
+  const status =
+    error instanceof Error ? SSE_MESSAGE_STATUS_PATTERN.exec(error.message)?.[1] : null;
+  return status != null ? Number(status) : undefined;
+}
+
+/** Whether the MCP server itself answered 401 or 403. */
+export function isMCPServerRefusal(error: unknown): boolean {
+  const status = getMCPServerStatus(error);
+  return status === 401 || status === 403;
+}
+
+/**
+ * Whether a failure reads like a missing sign-in. The text only decides when the server's status
+ * allows it: a 500 that quotes an upstream 401 is a server failure. Another 4xx can still be the
+ * challenge of a server that signs in, but not of one known to have no sign-in.
+ */
+export function readsAsMCPSignIn(error: unknown, requiresOAuth?: boolean): boolean {
+  const status = getMCPServerStatus(error);
+  if (
+    status != null &&
+    (status >= 500 || (requiresOAuth === false && !isMCPServerRefusal(error)))
+  ) {
+    return false;
+  }
+  const message = (error as OAuthErrorLike | null | undefined)?.message;
+  return typeof message === 'string' && /OAuth|authentication|401/.test(message);
+}
+
 const OAUTH_HTTP_STATUS_PATTERN =
   /(?:\bhttp\s+(?:401|403)\b|\bnon-2\d\d\s+status\s+code\s*\((?:401|403)\)|^(?:error:\s*)?(?:401|403)\b|\bunauthorized\s*\(\s*401\s*\)|\bforbidden\s*\(\s*403\s*\))/i;
 const MISSING_AUTHORIZATION_PATTERN = /\bno authorization (?:headers?|values?)\b/i;
@@ -87,7 +151,8 @@ export function isOAuthAuthenticationError(error: unknown): boolean {
     return true;
   }
 
-  if (typeof candidate.message !== 'string') {
+  /** A server failure is not a rejected credential, whatever its text quotes. */
+  if ((getMCPServerStatus(error) ?? 0) >= 500 || typeof candidate.message !== 'string') {
     return false;
   }
 
@@ -138,6 +203,37 @@ export function isStandaloneSseConflict(error: unknown): boolean {
     error instanceof StreamableHTTPError &&
     error.code === 409 &&
     error.message.includes(SDK_SSE_OPEN_FAILED)
+  );
+}
+
+/** Rejections of the request that would have opened an SSE stream, before any response arrived. */
+const sseOpenRejections = new WeakSet<object>();
+
+/**
+ * Records that `error` is the network rejecting a Streamable HTTP `GET`. The error keeps its
+ * identity, so every other classifier still sees it as it was thrown.
+ */
+export function markSseOpenRejection(error: unknown): void {
+  if (error != null && typeof error === 'object') {
+    sseOpenRejections.add(error);
+  }
+}
+
+/**
+ * Whether a Streamable HTTP SSE stream could not be opened: the `GET` was rejected outright, or
+ * answered with a status the SDK reports as a failure to open the stream.
+ *
+ * The stream is optional — requests and their responses travel over `POST` — so this alone says
+ * nothing about the session. A status that does (`400`/`404` for a lost session, `409` for a
+ * stale stream, `401`/`403`) is the caller's to recognize first.
+ */
+export function isSseOpenFailure(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  return (
+    sseOpenRejections.has(error) ||
+    (error instanceof StreamableHTTPError && error.message.includes(SDK_SSE_OPEN_FAILED))
   );
 }
 
@@ -302,8 +398,8 @@ export class MCPDomainNotAllowedError extends Error {
   public readonly statusCode = 403;
   public readonly domain: string;
 
-  constructor(domain: string) {
-    super(`Domain "${domain}" is not allowed`);
+  constructor(domain: string, rule?: string) {
+    super(`Domain "${domain}" is not allowed${rule ? `. ${rule}` : ''}`);
     this.name = 'MCPDomainNotAllowedError';
     this.domain = domain;
     Object.setPrototypeOf(this, MCPDomainNotAllowedError.prototype);

@@ -48,7 +48,7 @@ export type MCPAppFrameState = {
   onSizeChanged: (params: { height?: number; width?: number }) => void;
   onLoaded: () => void;
   onTeardown: () => void;
-  onFailed: () => void;
+  onFailed: (terminal?: boolean) => void;
   onRetry: () => void;
 };
 
@@ -154,7 +154,8 @@ export function useMCPAppFrame(
   );
 
   const onFailed = useCallback(
-    () => setStatus((prev) => (prev === 'loading' ? 'failed' : prev)),
+    (terminal?: boolean) =>
+      setStatus((prev) => (prev === 'loading' || (terminal && prev === 'ready') ? 'failed' : prev)),
     [],
   );
 

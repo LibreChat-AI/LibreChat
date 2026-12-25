@@ -9,9 +9,16 @@ const {
   geminiToolkit,
   loadServiceKey,
   ToolInputError,
+  assertImagePrompt,
+  attachProviderImage,
+  planAreaEdit,
+  loadAreaParts,
+  readImageStream,
+  resolveDownloadPath,
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
+  warnUnsupportedSocks,
   getTransactionsConfig,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -117,6 +124,7 @@ async function initializeGeminiClient(options = {}) {
     );
   }
 
+  warnUnsupportedSocks('Google Vertex AI sign-in', 'https://oauth2.googleapis.com/token');
   return new GoogleGenAI({
     vertexai: true,
     project: serviceKey.project_id,
@@ -130,7 +138,7 @@ async function initializeGeminiClient(options = {}) {
  * @param {Object} params - Parameters
  * @returns {Promise<Array>} - Array of inline data objects
  */
-async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy }) {
+async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy, maxBytes }) {
   if (!image_ids || image_ids.length === 0) {
     return [];
   }
@@ -185,14 +193,10 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
       }
       if (!getDownloadStream) continue;
 
-      const stream = await getDownloadStream(req, imageFile.filepath);
+      const stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
       if (!stream) continue;
 
-      const chunks = [];
-      for await (const chunk of stream) {
-        chunks.push(chunk);
-      }
-      const buffer = Buffer.concat(chunks);
+      const buffer = await readImageStream(stream, maxBytes);
       const base64Data = buffer.toString('base64');
       const mimeType = imageFile.type || 'image/png';
 
@@ -200,6 +204,9 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
         inlineData: { mimeType, data: base64Data },
       });
     } catch (error) {
+      if (error instanceof ToolInputError) {
+        throw error;
+      }
       logger.error('[GeminiImageGen] Error processing image:', imageFile.file_id, error);
     }
   }
@@ -323,9 +330,7 @@ function createGeminiImageTool(fields = {}) {
 
   const geminiImageGenTool = tool(
     async ({ prompt, image_ids, aspectRatio, imageSize }, runnableConfig) => {
-      if (!prompt) {
-        throw new Error('Missing required field: prompt');
-      }
+      assertImagePrompt(prompt);
 
       logger.debug('[GeminiImageGen] Generating image', { aspectRatio, imageSize });
 
@@ -343,8 +348,18 @@ function createGeminiImageTool(fields = {}) {
       }
 
       const contents = [{ text: replaceUnwantedChars(prompt) }];
+      /** Set when this call edits the image the user selected an area of. */
+      const area = planAreaEdit(req, 'gemini_image_gen', image_ids);
 
-      if (image_ids?.length > 0) {
+      let attachArea = (artifact) => artifact;
+      if (area) {
+        const { parts, note, attach } = await loadAreaParts(area, (ids, maxBytes) =>
+          convertImagesToInlineData({ imageFiles, image_ids: ids, req, fileStrategy, maxBytes }),
+        );
+        contents[0] = { text: `${contents[0].text}${note}` };
+        contents.push(...parts);
+        attachArea = attach;
+      } else if (image_ids?.length > 0) {
         const contextImages = await convertImagesToInlineData({
           imageFiles,
           image_ids,
@@ -459,7 +474,16 @@ function createGeminiImageTool(fields = {}) {
         logger.error('[GeminiImageGen] Failed to record token usage:', error);
       });
 
-      return [textResponse, { content, file_ids }];
+      const signing = {
+        toolName: geminiImageGenTool.name,
+        setting: req?.config?.fileConfig?.imageGeneration,
+      };
+      const artifact = attachProviderImage(
+        attachArea({ content, file_ids }, signing),
+        { buffer: rawBuffer, contents },
+        signing,
+      );
+      return [textResponse, artifact];
     },
     {
       ...geminiToolkit.gemini_image_gen,

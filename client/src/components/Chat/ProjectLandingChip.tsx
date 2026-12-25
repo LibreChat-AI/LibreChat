@@ -1,10 +1,12 @@
 import { useCallback, useMemo } from 'react';
-import { Folder, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { ControlCombobox, TooltipAnchor } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { OptionWithIcon } from '~/common';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import { useProjectsInfiniteQuery } from '~/data-provider';
+import { ProjectIcon } from '~/components/Projects/icon';
 import { useChatContext } from '~/Providers';
 import { useLocalize } from '~/hooks';
 
@@ -23,13 +25,13 @@ export default function ProjectLandingChip({ project }: { project: TChatProject 
     { sortBy: 'lastConversationAt', sortDirection: 'desc', limit: 100 },
     { staleTime: 30000 },
   );
-  const projects = useMemo(() => data?.pages.flatMap((page) => page.projects) ?? [], [data?.pages]);
+  const projects = useMemo(() => listedProjects(data), [data]);
   const items = useMemo<OptionWithIcon[]>(
     () =>
       projects.map((item) => ({
         label: item.name,
         value: item._id,
-        icon: <Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />,
+        icon: <ProjectIcon className="text-text-secondary h-4 w-4" aria-hidden="true" />,
       })),
     [projects],
   );
@@ -64,7 +66,7 @@ export default function ProjectLandingChip({ project }: { project: TChatProject 
             applyProject(value);
           }
         }}
-        SelectIcon={<Folder className="text-text-secondary h-3.5 w-3.5" aria-hidden="true" />}
+        SelectIcon={<ProjectIcon className="text-text-secondary h-3.5 w-3.5" aria-hidden="true" />}
         ariaLabel={localize('com_ui_change_project')}
         searchPlaceholder={localize('com_ui_search_projects')}
         isCollapsed={false}

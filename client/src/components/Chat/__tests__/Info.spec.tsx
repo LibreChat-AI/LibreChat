@@ -111,6 +111,31 @@ it('mounts cache observers only while open, shows metadata, and restores focus o
   await waitFor(() => expect(screen.getByTestId('info-test-trigger')).toHaveFocus());
 });
 
+it.each([
+  ['a plain model chat', 'openAI__test-model', null],
+  ['a saved agent chat', 'agent_abc123', 'agent_abc123'],
+])('shows an agent ID only for a saved agent: %s', async (_name, agent_id, shown) => {
+  setup({ conversation: { ...conversation, agent_id } });
+  const dialog = await openInfo();
+  expect(within(dialog).queryByText('Agent ID')?.nextElementSibling?.textContent ?? null).toBe(
+    shown,
+  );
+});
+
+it('shows the context limit of the latest reply when the user set none', async () => {
+  const withLimit = (messageId: string, maxContextTokens: number): TMessage => ({
+    ...message,
+    messageId,
+    metadata: { contextUsage: { breakdown: { maxContextTokens } } },
+  });
+  setup({ conversation: { ...conversation, maxContextTokens: undefined } }, [
+    withLimit('reply-1', 995197),
+    withLimit('reply-2', 121125),
+  ]);
+  const dialog = await openInfo();
+  expect(within(dialog).getByText('Context limit').nextElementSibling).toHaveTextContent('121,125');
+});
+
 it('uses cached usage from every response when a read-only thread has no composer rollup', async () => {
   setup();
   await openInfo();

@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/extend-expect';
 import { useForm, FormProvider, useWatch } from 'react-hook-form';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryScope, ArtifactModes } from 'librechat-data-provider';
+import { MemoryScope, MemoryAccess, ArtifactModes } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { AgentForm } from '~/common';
 import BuiltinSection from '../sections/BuiltinSection';
@@ -11,7 +11,8 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: {} }),
   useGetAgentsConfig: () => ({
     agentsConfig: {
-      capabilities: ['stateful_code_sessions'],
+      capabilities: ['stateful_code_sessions', 'schedule'],
+      schedule: { maxPerChat: 3, minIntervalMinutes: 60 },
       statefulCodeSessions: {
         environments: [{ id: 'byom', name: 'My machine', type: 'attached', default: true }],
       },
@@ -30,7 +31,16 @@ jest.mock('../../../Code/Files', () => ({ __esModule: true, default: () => <div 
 
 function ScopeProbe() {
   const value = useWatch<AgentForm>({ name: 'memory_scope' });
-  return <span data-testid="scope">{String(value)}</span>;
+  const access = useWatch<AgentForm>({ name: 'memory_access' });
+  const tool = useWatch<AgentForm>({ name: 'memory' as never });
+  const options = useWatch<AgentForm>({ name: 'tool_options' });
+  return (
+    <>
+      <span data-testid="tool-options">{JSON.stringify(options)}</span>
+      <span data-testid="scope">{String(value)}</span>
+      <span data-testid="access">{`${String(tool)} ${String(access)}`}</span>
+    </>
+  );
 }
 
 function renderSection(builtinId: string, defaultValues: Partial<AgentForm> = {}) {
@@ -61,6 +71,17 @@ const sharedCard = () => screen.getByRole('radio', { name: 'com_agents_memory_sc
 const agentCard = () => screen.getByRole('radio', { name: 'com_agents_memory_scope_agent' });
 
 describe('BuiltinSection memory scope', () => {
+  test.each([
+    ['update', { memory: true }],
+    ['read', { memory_access: MemoryAccess.read }],
+    ['never', { memory_access: MemoryAccess.none }],
+    ['nothing', {}],
+  ])('explains memories without a promise the choice may break (%s)', (_choice, fields) => {
+    renderSection('memory', fields);
+    expect(screen.getByText('com_agents_memory_access_info')).toBeInTheDocument();
+    expect(screen.queryByText('com_agents_memory_info')).not.toBeInTheDocument();
+  });
+
   test('offers shared and this-agent-only memory as two described choices', () => {
     renderSection('memory', { memory: true, memory_scope: MemoryScope.user });
     expect(
@@ -98,6 +119,49 @@ describe('BuiltinSection memory scope', () => {
   test('other builtins do not render the scope control', () => {
     renderSection('execute_code', { memory: true, memory_scope: MemoryScope.agent });
     expect(screen.queryByRole('radiogroup', { name: 'com_agents_memory_scope_title' })).toBeNull();
+  });
+});
+
+describe('BuiltinSection memory use', () => {
+  const card = (choice: string) =>
+    screen.getByRole('radio', { name: `com_agents_memory_access_${choice}` });
+  const place = () => screen.queryByRole('radiogroup', { name: 'com_agents_memory_scope_title' });
+
+  test('says what holds until the owner chooses, and writes nothing by itself', () => {
+    renderSection('memory', { memory: false });
+
+    expect(screen.getByText('com_agents_memory_access_unset_info')).toBeInTheDocument();
+    for (const choice of ['update', 'read', 'none']) {
+      expect(card(choice)).not.toBeChecked();
+    }
+    expect(place()).toBeInTheDocument();
+    expect(screen.getByTestId('access')).toHaveTextContent('false undefined');
+  });
+
+  test('writes the tool and the field for each choice', () => {
+    renderSection('memory', { memory: false });
+
+    fireEvent.click(card('update'));
+    expect(card('update')).toBeChecked();
+    expect(screen.queryByText('com_agents_memory_access_unset_info')).toBeNull();
+    expect(screen.getByTestId('access')).toHaveTextContent('true read');
+
+    fireEvent.click(card('read'));
+    expect(card('read')).toBeChecked();
+    expect(screen.getByTestId('access')).toHaveTextContent('false read');
+
+    fireEvent.click(card('none'));
+    expect(card('none')).toBeChecked();
+    expect(screen.getByTestId('access')).toHaveTextContent('false none');
+  });
+
+  test('asks where memories are kept only while the agent uses them', () => {
+    renderSection('memory', { memory: true, memory_access: MemoryAccess.none });
+    expect(card('none')).toBeChecked();
+    expect(place()).toBeNull();
+
+    fireEvent.click(card('read'));
+    expect(place()).toBeInTheDocument();
   });
 });
 
@@ -148,5 +212,52 @@ describe('BuiltinSection artifacts mode docs link', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'com_ui_artifacts_mode_custom' }));
     expect(docsLink()).toBeInTheDocument();
+  });
+});
+
+describe('BuiltinSection schedule limits', () => {
+  const field = (name: string) => screen.getByLabelText(`com_agents_automation_${name}`);
+  const options = () => JSON.parse(screen.getByTestId('tool-options').textContent || 'null');
+
+  test("shows the administrator's limits where the agent has none", () => {
+    renderSection('schedule');
+    expect(field('max_per_chat')).toHaveAttribute('placeholder', '3');
+    expect(field('min_interval')).toHaveAttribute('placeholder', '60');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('keeps the limits beside what else the options hold', () => {
+    const other = { calculator: { defer_loading: true } };
+    renderSection('schedule', {
+      tool_options: {
+        ...other,
+        schedule: { defer_loading: false, limits: { minIntervalMinutes: 90 } },
+      },
+    });
+    fireEvent.change(field('max_per_chat'), { target: { value: '2' } });
+    expect(options()).toEqual({
+      ...other,
+      schedule: { defer_loading: false, limits: { minIntervalMinutes: 90, maxPerChat: 2 } },
+    });
+    fireEvent.change(field('max_per_chat'), { target: { value: '' } });
+    fireEvent.change(field('min_interval'), { target: { value: '' } });
+    expect(options()).toEqual({ ...other, schedule: { defer_loading: false } });
+  });
+
+  test('leaves nothing behind once every field is empty', () => {
+    renderSection('schedule', { tool_options: { schedule: { limits: { maxPerChat: 2 } } } });
+    fireEvent.change(field('max_per_chat'), { target: { value: '' } });
+    expect(options()).toEqual({});
+  });
+
+  test.each([
+    ['max_per_chat', '9', 'com_agents_automation_looser'],
+    ['min_interval', '5', 'com_agents_automation_looser'],
+    ['max_per_chat', '0', 'com_agents_automation_invalid'],
+  ])('says why %s may not be %s', (name, value, message) => {
+    renderSection('schedule');
+    fireEvent.change(field(name), { target: { value } });
+    expect(field(name)).toBeInvalid();
+    expect(field(name)).toHaveAccessibleDescription(message);
   });
 });

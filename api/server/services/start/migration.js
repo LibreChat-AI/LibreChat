@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
-const { runAsSystem, warnOnMissingSearchTokens } = require('@librechat/data-schemas');
+const {
+  runAsSystem,
+  warnOnMissingSearchTokens,
+  warnOnUnmigratedAgentMCPGrants,
+  warnOnUnbackfilledAgentFavoriteCounts,
+} = require('@librechat/data-schemas');
 const {
   checkStartupMigrations,
   checkAgentPermissionsMigration,
@@ -14,6 +19,8 @@ const { findRoleByIdentifier } = require('~/models');
 const checkMigrations = () =>
   checkStartupMigrations({
     probeSearchTokens: () => warnOnMissingSearchTokens(mongoose.connection),
+    probeAgentFavoriteCounts: () => warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection),
+    probeAgentMCPGrants: () => warnOnUnmigratedAgentMCPGrants(mongoose.connection),
     checkAgentPermissions: () =>
       checkAgentPermissionsMigration({
         mongoose,

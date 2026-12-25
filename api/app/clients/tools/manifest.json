@@ -8,7 +8,7 @@
       {
         "authField": "TRAVERSAAL_API_KEY",
         "label": "Traversaal API Key",
-        "description": "Get your API key here: <a href=\"https://api.traversaal.ai\" target=\"_blank\">https://api.traversaal.ai</a>"
+        "description": "Get your API key here: https://api.traversaal.ai"
       }
     ]
   },
@@ -21,12 +21,12 @@
       {
         "authField": "GOOGLE_CSE_ID",
         "label": "Google CSE ID",
-        "description": "This is your Google Custom Search Engine ID. For instructions on how to obtain this, see <a href='https://github.com/LibreChat-AI/LibreChat/blob/main/docs/features/plugins/google_search.md'>Our Docs</a>."
+        "description": "This is your Google Custom Search Engine ID. For instructions on how to obtain this, see our docs: https://www.librechat.ai/docs/configuration/tools/google_search"
       },
       {
         "authField": "GOOGLE_SEARCH_API_KEY",
         "label": "Google API Key",
-        "description": "This is your Google Custom Search API Key. For instructions on how to obtain this, see <a href='https://github.com/LibreChat-AI/LibreChat/blob/main/docs/features/plugins/google_search.md'>Our Docs</a>."
+        "description": "This is your Google Custom Search API Key. For instructions on how to obtain this, see our docs: https://www.librechat.ai/docs/configuration/tools/google_search"
       }
     ]
   },
@@ -53,7 +53,7 @@
       {
         "authField": "WOLFRAM_APP_ID",
         "label": "Wolfram App ID",
-        "description": "An AppID must be supplied in all calls to the Wolfram|Alpha API. You can get one by registering at <a href='http://products.wolframalpha.com/api/'>Wolfram|Alpha</a> and going to the <a href='https://developer.wolframalpha.com/portal/myapps/'>Developer Portal</a>."
+        "description": "An AppID must be supplied in all calls to the Wolfram|Alpha API. You can get one by registering at Wolfram|Alpha (https://products.wolframalpha.com/api) and going to the Developer Portal (https://developer.wolframalpha.com/access)."
       }
     ]
   },
@@ -74,7 +74,6 @@
     "name": "GitHub Compare",
     "pluginKey": "github_compare",
     "description": "Compare frozen commit ancestry in a public GitHub repository without a workspace.",
-    "agentsOnly": true,
     "authConfig": []
   },
   {
@@ -85,10 +84,21 @@
     "authConfig": []
   },
   {
+    "name": "Start Session",
+    "pluginKey": "start_session",
+    "description": "Start a chat with a saved agent after your one-time approval.",
+    "authConfig": []
+  },
+  {
+    "name": "Send Message",
+    "pluginKey": "send_message",
+    "description": "Send text to another of your agent chats after your one-time approval.",
+    "authConfig": []
+  },
+  {
     "name": "Ask User",
     "pluginKey": "ask_user_question",
     "description": "Let the agent pause mid-run to ask you a clarifying question and wait for your answer.",
-    "agentsOnly": true,
     "authConfig": []
   },
   {
@@ -100,7 +110,7 @@
       {
         "authField": "SD_WEBUI_URL",
         "label": "Your Stable Diffusion WebUI API URL",
-        "description": "You need to provide the URL of your Stable Diffusion WebUI API. For instructions on how to obtain this, see <a href='url'>Our Docs</a>."
+        "description": "You need to provide the URL of your Stable Diffusion WebUI API. For instructions on how to obtain this, see our docs: https://www.librechat.ai/docs/configuration/tools/stable_diffusion"
       }
     ]
   },
@@ -136,7 +146,7 @@
       {
         "authField": "OPENWEATHER_API_KEY",
         "label": "OpenWeather API Key",
-        "description": "Sign up at <a href=\"https://home.openweathermap.org/users/sign_up\" target=\"_blank\">OpenWeather</a>, then get your key at <a href=\"https://home.openweathermap.org/api_keys\" target=\"_blank\">API keys</a>."
+        "description": "Sign up at OpenWeather (https://home.openweathermap.org/users/sign_up), then get your key under API keys (https://home.openweathermap.org/api_keys). The account needs the One Call API subscription (https://openweathermap.org/price#one_call), and a new key can take up to 2 hours to work."
       }
     ]
   },
@@ -163,7 +173,7 @@
       {
         "authField": "GEMINI_API_KEY||GOOGLE_KEY||GOOGLE_SERVICE_KEY_FILE",
         "label": "Gemini API Key (optional)",
-        "description": "Your Google Gemini API Key from <a href='https://aistudio.google.com/app/apikey' target='_blank'>Google AI Studio</a>. Leave blank to use Vertex AI with a service account (GOOGLE_SERVICE_KEY_FILE or api/data/auth.json).",
+        "description": "Your Google Gemini API Key from Google AI Studio (https://aistudio.google.com/app/apikey). Leave blank to use Vertex AI with a service account (GOOGLE_SERVICE_KEY_FILE or api/data/auth.json).",
         "optional": true
       }
     ]

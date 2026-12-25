@@ -2,10 +2,11 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { ChannelRunSummary } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '~/models/channelRun';
+import { createChannelRunStorage, buildChannelResponseInput } from './channelRun';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
-import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { waitForPause } from './test-helpers';
+import { digest } from './channelProtocol';
 import { createUserMethods } from './user';
 import { createModels } from '~/models';
 
@@ -88,7 +89,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-it('admits concurrent retries as one event and one lane sequence', () =>
+it('admits concurrent retries as one event in one lane', () =>
   scope(async () => {
     const attempts = await Promise.all(
       Array.from({ length: 5 }, () => storage.admit(event(), 100)),
@@ -96,9 +97,85 @@ it('admits concurrent retries as one event and one lane sequence', () =>
     expect(new Set(attempts.map(({ run }) => run.runId)).size).toBe(1);
     expect(attempts.filter(({ duplicate }) => !duplicate)).toHaveLength(1);
     expect(await mongoose.models.ChannelRun.countDocuments({ tenantId })).toBe(1);
-    expect(await mongoose.models.ChannelLane.findOne({ tenantId }).lean()).toMatchObject({
-      nextSequence: 1,
-    });
+    const { sequence } = attempts[0].run;
+    expect(attempts.map(({ run }) => run.sequence)).toEqual(Array(5).fill(sequence));
+    expect(await mongoose.models.ChannelLane.countDocuments({ tenantId })).toBe(1);
+    expect((await storage.admit(event('next'), 101)).run.sequence).toBeGreaterThan(sequence);
+  }));
+
+/** One Slack message, admitted by the event with `eventId`. */
+const message = (
+  eventId: string,
+  changes: { input?: string; externalMessageKey?: string } = {},
+) => {
+  const base = event(eventId);
+  return { ...base, admission: { ...base.admission, externalMessageKey: 'C1:1', ...changes } };
+};
+
+it.each([
+  ['the same delivery again', 'Ev1', {}, 1],
+  ['another event of the message', 'Ev2', { input: 'hello again' }, 1],
+  ['the Retry button', 'retry:run', {}, 2],
+  ['a question from its menu', 'slack-shortcut-ask:hash', {}, 2],
+  ['a summary from its menu', 'slack-shortcut-summarize:hash', {}, 2],
+  ['another message', 'Ev3', { externalMessageKey: 'C1:2' }, 2],
+])('counts the runs of a taken message after %s', (_case, eventId, changes, count) =>
+  scope(async () => {
+    const first = await storage.admit(message('Ev1'), 100);
+    const second = await storage.admit(message(eventId, changes), 101);
+    expect(second.duplicate).toBe(count === 1);
+    expect(second.run.runId === first.run.runId).toBe(count === 1);
+    expect(await mongoose.models.ChannelRun.countDocuments({ tenantId })).toBe(count);
+    /** A server that does not derive run IDs finds the delivery by Slack's own ID. */
+    expect(first.run.admission.eventId).toBe('Ev1');
+  }),
+);
+
+it('knows a message that was taken before runs had the ID of their message', () =>
+  scope(async () => {
+    const { run } = await storage.admit(message('Ev1'), 100);
+    await mongoose.models.ChannelRun.updateOne(
+      { tenantId, runId: run.runId },
+      { runId: 'stored-before' },
+    );
+    const later = await storage.admit(message('Ev2', { input: 'hello again' }), 101);
+    expect(later).toMatchObject({ duplicate: true, run: { runId: 'stored-before' } });
+  }));
+
+it.each(['C1:', 'C1:not-a-time', '123.456'])(
+  'omits the earlier-run lookup when message key %s has no valid Slack time',
+  (externalMessageKey) =>
+    scope(async () => {
+      const { run } = await storage.admit(message('Ev1', { externalMessageKey }), 100);
+      await mongoose.models.ChannelRun.updateOne(
+        { tenantId, runId: run.runId },
+        { runId: 'stored-before' },
+      );
+      const next = await storage.admit(
+        message('Ev2', { externalMessageKey, input: 'hello again' }),
+        101,
+      );
+      expect(next.duplicate).toBe(false);
+      expect(next.run.runId).not.toBe('stored-before');
+      const again = await storage.admit(
+        message('Ev3', { externalMessageKey, input: 'third event' }),
+        102,
+      );
+      expect(again).toMatchObject({ duplicate: true, run: { runId: next.run.runId } });
+    }),
+);
+
+it('runs a message once, also after an event of it that started no run', () =>
+  scope(async () => {
+    const refused = message('Ev0');
+    refused.principal.channelRevision = 'replaced';
+    await expect(storage.admit(refused, 99)).rejects.toMatchObject({ code: 'invalid_transition' });
+    const attempts = await Promise.all(
+      ['Ev1', 'Ev2', 'Ev3', 'Ev4'].map((id) => storage.admit(message(id, { input: id }), 100)),
+    );
+    expect(new Set(attempts.map(({ run }) => run.runId)).size).toBe(1);
+    expect(attempts.filter(({ duplicate }) => !duplicate)).toHaveLength(1);
+    expect(await mongoose.models.ChannelRun.countDocuments({ tenantId })).toBe(1);
   }));
 
 it('rejects changed payloads that reuse an admitted event identity', () =>
@@ -709,7 +786,7 @@ it('erases channel request/output and owned lane identity before deleting its ac
     await expect(storage.admit(input, 101)).rejects.toMatchObject({ code: 'invalid_transition' });
   }));
 
-it('serializes account erasure with an already inserting channel event', () =>
+it('refuses a channel event whose account is erased while it inserts', () =>
   scope(async () => {
     const user = await mongoose.models.User.create({
       email: 'channel-erasure-race@example.com',
@@ -734,40 +811,36 @@ it('serializes account erasure with an already inserting channel event', () =>
     });
     const pending = storage.admit({ ...event(), principal: { ...event().principal, userId } }, 100);
     await waitForPause(started, pending);
-    let erased = false;
-    const deletion = createUserMethods(mongoose)
-      .deleteUserById(userId)
-      .then((result) => {
-        erased = true;
-        return result;
-      });
-    const drained = Promise.allSettled([pending, deletion]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(erased).toBe(false);
+      await createUserMethods(mongoose).deleteUserById(userId);
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    await pending;
-    await deletion;
+    await expect(pending).rejects.toMatchObject({ code: 'invalid_transition' });
     expect(await mongoose.models.ChannelRun.exists({ 'principal.userId': userId })).toBeNull();
     expect(await mongoose.models.ChannelLane.exists({ userId })).toBeNull();
   }));
 
 async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') {
+  const latest = (await storage.read(run.tenantId, run.channelId, run.runId)) ?? run;
+  const previous =
+    latest.execution?.parentMessageId &&
+    latest.execution.parentMessageId !== '00000000-0000-0000-0000-000000000000'
+      ? latest.execution.parentMessageId
+      : undefined;
   await mongoose.models.StoredResponse.create({
-    tenantId: run.tenantId === '_' ? undefined : run.tenantId,
-    sourceKeyId: (await storage.read(run.tenantId, run.channelId, run.runId))?.execution?.apiKeyId,
-    userId: run.principal.userId,
+    tenantId: latest.tenantId === '_' ? undefined : latest.tenantId,
+    sourceKeyId: latest.execution?.apiKeyId,
+    userId: latest.principal.userId,
     responseId,
-    requestKey: `channel:${run.runId}`,
+    requestKey: `channel:${latest.runId}`,
     fingerprint: 'request',
-    agentId: run.agentId,
+    agentId: latest.agentId,
     requestJSON: JSON.stringify({
-      model: run.agentId,
-      input: run.admission.input,
+      model: latest.agentId,
+      input: buildChannelResponseInput(latest),
+      ...(previous ? { previous_response_id: previous } : {}),
       background: true,
       store: true,
     }),
@@ -776,7 +849,7 @@ async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') 
     status: 'queued',
     revision: 0,
   });
-  return storage.bindResponse(run.tenantId, fence(run), responseId, 102);
+  return storage.bindResponse(latest.tenantId, fence(latest), responseId, 102);
 }
 
 it('renews the same fence idempotently without shortening a lease on reordered heartbeats', () =>
@@ -1303,6 +1376,71 @@ it.each(['completed', 'failed', 'cancelled'] as const)(
     }),
 );
 
+it.each([
+  { status: 'completed', text: 'answer', saved: 'stop', moves: true },
+  { status: 'cancelled', text: 'half an answer', saved: 'cancelled', moves: true },
+  { status: 'cancelled', text: '', saved: 'cancelled', moves: false },
+  { status: 'cancelled', text: 'half an answer', saved: undefined, moves: false },
+  { status: 'cancelled', text: 'half an answer', saved: 'in_progress', moves: false },
+  { status: 'failed', text: 'half an answer', saved: 'failed', moves: false },
+] as const)(
+  'continues a thread after a $status run with the text "$text" and a reply saved as $saved: $moves',
+  ({ status, text, saved, moves }) =>
+    scope(async () => {
+      await mongoose.models.Message.deleteMany({});
+      if (saved)
+        await mongoose.models.Message.create({
+          messageId: 'response',
+          conversationId: 'bound-conversation',
+          user: 'actor',
+          text,
+          finish_reason: saved,
+        });
+      await storage.admit(event(), 100);
+      const run = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
+      await storage.prepareExecution(tenantId, fence(run), 102);
+      await bindTestResponse(run);
+      await storage.saveSnapshot(
+        tenantId,
+        fence(run),
+        { status, responseId: 'response', text, elapsedMs: 1 },
+        103,
+      );
+      await storage.savePlan(
+        tenantId,
+        fence(run),
+        {
+          revision: 'p',
+          rendererVersion: 'test',
+          parts: [{ operationId: 'm', kind: 'message', required: true, text: 'shown' }],
+        },
+        104,
+      );
+      await storage.beginDelivery(tenantId, fence(run), 'm', 105);
+      await storage.settleDelivery(
+        tenantId,
+        fence(run),
+        { operationId: 'm', attempts: 1, outcome: 'confirmed', externalMessageKey: 'C1:reply' },
+        106,
+      );
+      await storage.commitDelivery(tenantId, fence(run), 107);
+
+      await storage.admit(event('next'), 108);
+      const next = (await storage.claim(tenantId, 'channel', 'worker', 109, 1000))!;
+      const prepared = await storage.prepareExecution(tenantId, fence(next), 110);
+
+      if (moves)
+        expect(prepared.execution).toMatchObject({
+          conversationId: 'bound-conversation',
+          parentMessageId: 'response',
+        });
+      else
+        expect(prepared.execution).toMatchObject({
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+        });
+    }),
+);
+
 it('retires credentials when authority is lost before execution starts', () =>
   scope(async () => {
     await storage.admit(event(), 100);
@@ -1537,7 +1675,7 @@ it('persists cancellation as language-neutral status without presentation copy',
     const run = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
     await storage.prepareExecution(tenantId, fence(run), 102);
     await storage.requestCancel(event(), run.runId);
-    const result = await storage.finishUnstartedResponseCancellation(tenantId, fence(run), 103);
+    const result = await storage.finishUnstartedResponse(tenantId, fence(run), 103);
     expect(result.snapshot).toMatchObject({ status: 'cancelled', text: '' });
   }));
 
@@ -1584,4 +1722,285 @@ it('returns one canonical conversation across racing preparation retries in the 
     expect(new Set(attempts.map((run) => run.execution!.requestId))).toEqual(
       new Set([claimed.runId]),
     );
+  }));
+
+it('pins and clears lastViewedChannelId across DM turns without repeating unchanged cues', () =>
+  scope(async () => {
+    const dm = (eventId: string) => ({
+      ...event(eventId),
+      admission: {
+        ...event(eventId).admission,
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1',
+        externalMessageKey: `D1:${eventId}`,
+      },
+    });
+    const runTurn = async (eventId: string, now: number, viewedChannelId?: string | null) => {
+      const responseId = `resp-${eventId}`;
+      await storage.admit(dm(eventId), now);
+      const claimed = (await storage.claim(tenantId, 'channel', 'worker', now + 1, 1000))!;
+      const prepared = await storage.prepareExecution(
+        tenantId,
+        fence(claimed),
+        now + 2,
+        viewedChannelId !== undefined ? { viewedChannelId } : undefined,
+      );
+      await bindTestResponse(prepared, responseId);
+      await storage.saveSnapshot(
+        tenantId,
+        fence(claimed),
+        { status: 'completed', text: 'ok', responseId, elapsedMs: 1 },
+        now + 3,
+      );
+      const plan = {
+        revision: 'v1',
+        rendererVersion: 'test',
+        parts: [
+          {
+            operationId: `op-${eventId}`,
+            kind: 'message' as const,
+            required: true,
+            text: 'ok',
+          },
+        ],
+      };
+      await storage.savePlan(tenantId, fence(claimed), plan, now + 4);
+      await storage.beginDelivery(tenantId, fence(claimed), `op-${eventId}`, now + 5);
+      await storage.settleDelivery(
+        tenantId,
+        fence(claimed),
+        {
+          operationId: `op-${eventId}`,
+          outcome: 'confirmed',
+          attempts: 1,
+          externalMessageKey: `D1:bot-${eventId}`,
+        },
+        now + 6,
+      );
+      await storage.commitDelivery(tenantId, fence(claimed), now + 7);
+      return prepared;
+    };
+
+    const first = await runTurn('t1', 100, 'C100');
+    expect(first.execution?.viewedChannelId).toBe('C100');
+
+    const unchangedTurn = await runTurn('t2', 200, 'C100');
+    expect(unchangedTurn.execution?.viewedChannelId).toBeUndefined();
+
+    const cleared = await runTurn('t3', 300, null);
+    expect(cleared.execution?.viewedChannelId).toBeNull();
+    const lane = await mongoose.models.ChannelLane.findOne({
+      tenantId,
+      laneId: cleared.laneId,
+    }).lean();
+    expect(lane?.lastViewedChannelId).toBeUndefined();
+
+    const stillCleared = await runTurn('t4', 400, null);
+    expect(stillCleared.execution?.viewedChannelId).toBeUndefined();
+
+    // Binding rejects a stored response whose input drops the pinned thread context.
+    await storage.admit(dm('t5'), 500);
+    const claimed5 = (await storage.claim(tenantId, 'channel', 'worker', 501, 1000))!;
+    const prepared5 = await storage.prepareExecution(tenantId, fence(claimed5), 502, {
+      threadContext: '<slack_thread_context>\n[Alice]: Check logs\n</slack_thread_context>',
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: prepared5.principal.userId,
+      responseId: 'resp-raw-mismatch',
+      requestKey: `channel:${prepared5.runId}`,
+      fingerprint: 'request',
+      agentId: prepared5.agentId,
+      requestJSON: JSON.stringify({
+        model: prepared5.agentId,
+        input: prepared5.admission.input,
+        previous_response_id: prepared5.execution?.parentMessageId,
+        background: true,
+        store: true,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimed5), 'resp-raw-mismatch', 503),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-raw-mismatch' });
+    await expect(bindTestResponse(prepared5, 'resp-hydrated-ok')).resolves.toMatchObject({
+      execution: { responseId: 'resp-hydrated-ok' },
+    });
+  }));
+
+it('preserves both outcomes when concurrent inbound file records race under the same fence', () =>
+  scope(async () => {
+    const input = {
+      ...event('inbound-race'),
+      admission: {
+        ...event('inbound-race').admission,
+        files: [
+          {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F1/a.png',
+          },
+          {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            mediaType: 'text/csv',
+            bytes: 200,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F2/b.csv',
+          },
+        ],
+      },
+    };
+    await storage.admit(input, 100);
+    const claimed = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
+    await Promise.all([
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimed),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            kind: 'image',
+            fileId: 'file-1',
+          },
+        },
+        102,
+      ),
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimed),
+        {
+          kind: 'skipped',
+          skipped: {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            reason: 'too_large',
+          },
+        },
+        102,
+      ),
+    ]);
+    const saved = await storage.read(tenantId, 'channel', claimed.runId);
+    expect(saved?.inboundFiles?.ingested.map((item) => item.externalFileId)).toEqual(['F1']);
+    expect(saved?.inboundFiles?.skipped.map((item) => item.externalFileId)).toEqual(['F2']);
+
+    // Concurrent uploads under a tighter endpoint fileLimit accept one and skip the second.
+    const limitedBase = event('inbound-limit-race', 'actor-2');
+    const limited = {
+      ...limitedBase,
+      admission: {
+        ...limitedBase.admission,
+        files: input.admission.files,
+      },
+    };
+    await storage.admit(limited, 200);
+    const claimedLimited = (await storage.claim(tenantId, 'channel', 'worker-2', 201, 1000))!;
+    await Promise.all([
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimedLimited),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            kind: 'image',
+            fileId: 'file-lim-1',
+          },
+          limits: { maxFiles: 1, maxTotalBytes: 1000 },
+        },
+        202,
+      ),
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimedLimited),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            mediaType: 'text/csv',
+            bytes: 200,
+            kind: 'document',
+            fileId: 'file-lim-2',
+          },
+          limits: { maxFiles: 1, maxTotalBytes: 1000 },
+        },
+        202,
+      ),
+    ]);
+    const savedLimited = await storage.read(tenantId, 'channel', claimedLimited.runId);
+    expect(savedLimited?.inboundFiles?.ingested).toHaveLength(1);
+    expect(savedLimited?.inboundFiles?.skipped).toEqual([
+      expect.objectContaining({ reason: 'total_limit' }),
+    ]);
+
+    // Sealed background file requests bind when fingerprint matches canonical assembled input.
+    const preparedMedia = await storage.prepareExecution(tenantId, fence(claimedLimited), 203);
+    const expectedMediaInput = buildChannelResponseInput(preparedMedia);
+    const expectedFingerprint = digest({
+      model: preparedMedia.agentId,
+      input: expectedMediaInput,
+      background: true,
+      store: true,
+      stream: false,
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: preparedMedia.principal.userId,
+      responseId: 'resp-sealed-bad',
+      requestKey: `channel:${preparedMedia.runId}`,
+      fingerprint: 'bad-fingerprint',
+      agentId: preparedMedia.agentId,
+      requestJSON: JSON.stringify({
+        model: preparedMedia.agentId,
+        input: { sealedFileInput: 'ciphertext' },
+        background: true,
+        store: true,
+        stream: false,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-bad', 204),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-sealed-bad' });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: preparedMedia.principal.userId,
+      responseId: 'resp-sealed-ok',
+      requestKey: `channel:${preparedMedia.runId}`,
+      fingerprint: expectedFingerprint,
+      agentId: preparedMedia.agentId,
+      requestJSON: JSON.stringify({
+        model: preparedMedia.agentId,
+        input: { sealedFileInput: 'ciphertext' },
+        background: true,
+        store: true,
+        stream: false,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-ok', 205),
+    ).resolves.toMatchObject({
+      execution: { responseId: 'resp-sealed-ok' },
+    });
   }));

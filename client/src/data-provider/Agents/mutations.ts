@@ -4,12 +4,14 @@ import {
   MutationKeys,
   PermissionBits,
   QueryKeys,
+  DynamicQueryKeys,
   hasSubagentReference,
   pruneSubagentReferences,
 } from 'librechat-data-provider';
 import type { QueryClient, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import { getAgentListQueryData, setAgentListQueryData } from './queries';
+import { refreshFileLists } from '~/utils/files';
 
 /**
  * AGENTS
@@ -235,6 +237,9 @@ export const useDeleteAgentMutation = (
 
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id]);
         queryClient.removeQueries([QueryKeys.agent, variables.agent_id, 'expanded']);
+        /** The server moved this agent's unused uploads to Trash. */
+        queryClient.removeQueries({ queryKey: DynamicQueryKeys.agentFiles(variables.agent_id) });
+        refreshFileLists(queryClient);
         /** Mirror server cleanup while affected agent details refetch. */
         queryClient.invalidateQueries({
           queryKey: [QueryKeys.agent],
@@ -529,4 +534,18 @@ export const useRevertAgentVersionMutation = (
 
 export const invalidateAgentMarketplaceQueries = (queryClient: QueryClient) => {
   queryClient.invalidateQueries([QueryKeys.marketplaceAgents]);
+  /* Paged lists, such as the workspace's, are keyed by their own page size and search, so
+     the exact keys the mutations patch never reach them; within their stale time they
+     would keep showing an edited or deleted agent. */
+  queryClient.invalidateQueries({
+    predicate: (query) => {
+      const [key, params] = query.queryKey;
+      return (
+        key === QueryKeys.agents &&
+        params != null &&
+        typeof params === 'object' &&
+        (params as t.AgentListParams).limit != null
+      );
+    },
+  });
 };

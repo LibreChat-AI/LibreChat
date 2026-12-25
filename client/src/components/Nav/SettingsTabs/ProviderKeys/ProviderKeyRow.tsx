@@ -1,39 +1,43 @@
-import { useMemo, useState } from 'react';
-import { Button } from '@librechat/client';
-import { alternateName, getEndpointField } from 'librechat-data-provider';
-import type { TEndpointsConfig } from 'librechat-data-provider';
+import { useState } from 'react';
+import { cn, Button } from '@librechat/client';
+import { getProviderName } from '@librechat/chat';
+import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
+import type { ArchiveFileKey, TEndpointsConfig } from 'librechat-data-provider';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
-import { formatKeyExpiryLabel } from '~/components/Input/SetKeyDialog/utils';
+import { getKeyStatus } from '~/components/Input/SetKeyDialog/utils';
 import { useUserKey, useLocalize, useClockFormat } from '~/hooks';
 import { SetKeyDialog } from '~/components/Input/SetKeyDialog';
 import { useProviderIcon } from '~/hooks/Endpoint';
 
 interface ProviderKeyRowProps {
   endpoint: string;
-  endpointsConfig: TEndpointsConfig;
+  endpointsConfig?: TEndpointsConfig;
+  archive?: ArchiveFileKey;
 }
 
-export default function ProviderKeyRow({ endpoint, endpointsConfig }: ProviderKeyRowProps) {
+export default function ProviderKeyRow({
+  endpoint,
+  endpointsConfig,
+  archive,
+}: ProviderKeyRowProps) {
   const localize = useLocalize();
   const [dialogOpen, setDialogOpen] = useState(false);
-  const { getExpiry, checkExpiry } = useUserKey(endpoint);
+  const { savedExpiry } = useUserKey(endpoint);
 
   const endpointType = getEndpointField(endpointsConfig, endpoint, 'type');
-  const { provider, imageURL } = useProviderIcon({ endpoint, endpointsConfig });
-
-  const label = useMemo(() => alternateName[endpoint] || endpoint, [endpoint]);
-  const expiry = getExpiry();
-  const hasKey = !!expiry && checkExpiry();
+  const archiveProvider =
+    archive?.name === 'assistants' ? EModelEndpoint.openAI : EModelEndpoint.azureOpenAI;
+  const { provider, imageURL } = useProviderIcon({
+    endpoint: archive ? archiveProvider : endpoint,
+    endpointsConfig,
+  });
+  const label = archive
+    ? localize(
+        archive.name === 'assistants' ? 'com_ui_openai_archive_key' : 'com_ui_azure_archive_key',
+      )
+    : getProviderName(endpoint, localize);
   const hour12 = useClockFormat();
-  const expiryLabel = useMemo(() => {
-    if (!expiry) {
-      return localize('com_ui_provider_api_keys_not_set');
-    }
-    if (expiry === 'never') {
-      return localize('com_endpoint_config_key_never_expires');
-    }
-    return formatKeyExpiryLabel(localize, expiry, hour12);
-  }, [expiry, localize, hour12]);
+  const status = getKeyStatus(localize, savedExpiry, hour12);
 
   return (
     <>
@@ -49,11 +53,22 @@ export default function ProviderKeyRow({ endpoint, endpointsConfig }: ProviderKe
           </div>
           <div className="min-w-0">
             <div className="text-text-primary truncate font-medium">{label}</div>
-            <div className="text-text-secondary truncate text-xs">{expiryLabel}</div>
+            {savedExpiry !== undefined && (
+              <div
+                className={cn(
+                  'text-xs',
+                  status?.expired ? 'text-text-destructive' : 'text-text-secondary',
+                )}
+              >
+                {status?.label ?? localize('com_ui_provider_api_keys_not_set')}
+              </div>
+            )}
           </div>
         </div>
         <Button variant="outline" onClick={() => setDialogOpen(true)}>
-          {hasKey ? localize('com_ui_update') : localize('com_endpoint_config_key')}
+          {status && !status.expired
+            ? localize('com_ui_update')
+            : localize('com_endpoint_config_key')}
         </Button>
       </div>
       {dialogOpen && (
@@ -62,7 +77,10 @@ export default function ProviderKeyRow({ endpoint, endpointsConfig }: ProviderKe
           onOpenChange={setDialogOpen}
           endpoint={endpoint}
           endpointType={endpointType}
-          userProvideURL={getEndpointField(endpointsConfig, endpoint, 'userProvideURL')}
+          archiveLabel={archive ? label : undefined}
+          userProvideURL={
+            archive?.userProvideURL ?? getEndpointField(endpointsConfig, endpoint, 'userProvideURL')
+          }
           userProvideAccessKeyId={getEndpointField(
             endpointsConfig,
             endpoint,

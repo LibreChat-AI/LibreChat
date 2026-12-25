@@ -1,18 +1,19 @@
-import { isAssistantsEndpoint } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { ThreadMessageProps } from '../../../react/messages/types';
+import { ArtifactRevisionsContext } from '../../../react/message';
 import MessageContent from '../MessageContent';
-import MessageParts from '../MessageParts';
 import Message from '../Message';
 
-/** One message row of the thread: assistants parts, content parts, or plain text. */
+/** One message row of the thread: structured content or plain text. */
 export default function ThreadMessage(props: ThreadMessageProps): ReactElement {
   const { message } = props;
-  if (isAssistantsEndpoint(message.endpoint) && message.content) {
-    return <MessageParts {...props} />;
-  }
+  let Component = Message;
   if (message.content) {
-    return <MessageContent {...props} />;
+    Component = MessageContent;
   }
-  return <Message {...props} />;
+  return (
+    <ArtifactRevisionsContext.Provider value={message.artifactRevisions}>
+      <Component {...props} />
+    </ArtifactRevisionsContext.Provider>
+  );
 }

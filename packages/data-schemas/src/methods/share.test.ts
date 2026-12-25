@@ -14,10 +14,14 @@ import {
   createShareMethods,
   anonymizeSharedContent,
   type ShareMethods,
+  type ChooseSharedArtifacts,
   type SharedLinkContentSnapshot,
 } from './share';
+import shareSchema, { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import logger from '~/config/winston';
+
+const NO_PARENT: string = Constants.NO_PARENT;
 
 describe('Share Methods', () => {
   let mongoServer: MongoMemoryServer;
@@ -45,6 +49,8 @@ describe('Share Methods', () => {
         expiredAt: { type: Date },
         snapshotFiles: { type: Boolean },
         fileSnapshots: { type: [mongoose.Schema.Types.Mixed], default: undefined },
+        artifacts: shareSchema.obj.artifacts,
+        claim: { type: String, select: false },
       },
       { timestamps: true },
     );
@@ -79,6 +85,8 @@ describe('Share Methods', () => {
         user: { type: String, required: true },
         text: String,
         privateTextTokens: { type: [String], select: false, default: undefined },
+        contextUpdates: { type: [mongoose.Schema.Types.Mixed], select: false, default: undefined },
+        contextAnchor: { type: [mongoose.Schema.Types.Mixed], select: false, default: undefined },
         isCreatedByUser: Boolean,
         isUserSubmitted: Boolean,
         trigger: { type: mongoose.Schema.Types.Mixed, select: false, default: undefined },
@@ -106,6 +114,7 @@ describe('Share Methods', () => {
         attachments: [mongoose.Schema.Types.Mixed],
         files: [mongoose.Schema.Types.Mixed],
         content: [mongoose.Schema.Types.Mixed],
+        providerItems: { type: mongoose.Schema.Types.Mixed, select: false },
       },
       { timestamps: true },
     );
@@ -256,6 +265,364 @@ describe('Share Methods', () => {
       expect(surviving).toHaveLength(1);
       const winner = fulfilled[0] as PromiseFulfilledResult<t.CreateShareResult>;
       expect(surviving[0].shareId).toBe(winner.value.shareId);
+    });
+
+    describe('creates that overlap', () => {
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      /** A conversation with one message, ready to share; returns the message id. */
+      const seedConversation = async (userId: string, conversationId: string) => {
+        const messageId = `msg_${nanoid()}`;
+        await Conversation.create({ conversationId, user: userId, title: 'Racing Conversation' });
+        await Message.create({
+          messageId,
+          conversationId,
+          user: userId,
+          text: 'Test message',
+          isCreatedByUser: true,
+        });
+        return messageId;
+      };
+
+      /**
+       * Holds the next shared-link insert after its create stamped `_id` and `createdAt`, so
+       * another create can run to completion before the held insert lands.
+       */
+      const holdNextInsert = () => {
+        const insertOne = SharedLink.collection.insertOne.bind(SharedLink.collection);
+        let release!: () => void;
+        let reach!: () => void;
+        let land!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const reached = new Promise<void>((resolve) => {
+          reach = resolve;
+        });
+        const landed = new Promise<void>((resolve) => {
+          land = resolve;
+        });
+        jest.spyOn(SharedLink.collection, 'insertOne').mockImplementationOnce(async (...args) => {
+          reach();
+          await held;
+          const result = await insertOne(...args);
+          land();
+          return result;
+        });
+        return { reached, release, landed };
+      };
+
+      /**
+       * Holds every rival check, the re-read a create makes after its insert, until released, and
+       * reports the first two arrivals.
+       */
+      const holdRivalChecks = () => {
+        const findOne = SharedLink.collection.findOne.bind(SharedLink.collection);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const arrivals: (() => void)[] = [];
+        const arrived = [0, 1].map(
+          () => new Promise<void>((resolve) => arrivals.push(() => resolve())),
+        );
+        jest.spyOn(SharedLink.collection, 'findOne').mockImplementation(async (...args) => {
+          const [filter] = args;
+          if (filter != null && '_id' in filter) {
+            arrivals.shift()?.();
+            await held;
+          }
+          return findOne(...args);
+        });
+        return { arrived, release };
+      };
+
+      const settle = async (promise: Promise<t.CreateShareResult>) =>
+        (await Promise.allSettled([promise]))[0];
+
+      /** One create won, every other one was told the share exists, and only its share is left. */
+      const expectOneShare = async (
+        results: PromiseSettledResult<t.CreateShareResult>[],
+        userId: string,
+        conversationId: string,
+      ) => {
+        const fulfilled = results.filter(
+          (result): result is PromiseFulfilledResult<t.CreateShareResult> =>
+            result.status === 'fulfilled',
+        );
+        expect(fulfilled).toHaveLength(1);
+        for (const result of results) {
+          if (result.status === 'rejected') {
+            expect(result.reason).toMatchObject({ code: 'SHARE_EXISTS' });
+          }
+        }
+        const surviving = await SharedLink.find({ conversationId, user: userId }).lean();
+        expect(surviving.map((share) => share.shareId)).toEqual([fulfilled[0].value.shareId]);
+      };
+
+      test('keep one share when an earlier-stamped insert lands after a later create finished', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        const { reached, release } = holdNextInsert();
+
+        const earlier = settle(shareMethods.createSharedLink(userId, conversationId));
+        await reached;
+        const later = await settle(shareMethods.createSharedLink(userId, conversationId));
+        release();
+
+        expect(later.status).toBe('fulfilled');
+        await expectOneShare([await earlier, later], userId, conversationId);
+      });
+
+      test('refuse a create whose insert lands while another create for the key decides', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        const first = holdNextInsert();
+        const second = holdNextInsert();
+
+        const deciding = settle(shareMethods.createSharedLink(userId, conversationId));
+        await first.reached;
+        const arriving = settle(shareMethods.createSharedLink(userId, conversationId));
+        await second.reached;
+        const checks = holdRivalChecks();
+        first.release();
+        await checks.arrived[0];
+        second.release();
+
+        expect(await arriving).toMatchObject({
+          status: 'rejected',
+          reason: { code: 'SHARE_EXISTS' },
+        });
+        checks.release();
+        await expectOneShare([await deciding, await arriving], userId, conversationId);
+      });
+
+      test('leave the next create free after one fails before its insert lands', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        jest.spyOn(logger, 'error').mockImplementation(() => logger);
+        jest
+          .spyOn(SharedLink.collection, 'insertOne')
+          .mockRejectedValueOnce(new Error('insert failed'));
+
+        await expect(shareMethods.createSharedLink(userId, conversationId)).rejects.toMatchObject({
+          code: 'SHARE_CREATE_ERROR',
+        });
+        expect(await SharedLink.countDocuments({ conversationId, user: userId })).toBe(0);
+
+        const result = await shareMethods.createSharedLink(userId, conversationId);
+        const surviving = await SharedLink.find({ conversationId, user: userId }).lean();
+        expect(surviving.map((share) => share.shareId)).toEqual([result.shareId]);
+      });
+
+      test('free a key once the link holding it expired', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+
+        const kept = await shareMethods.createSharedLink(userId, conversationId);
+        const held = await SharedLink.findOne({ shareId: kept.shareId }).select('+claim').lean();
+        expect(held?.claim).toBeDefined();
+        await expect(shareMethods.createSharedLink(userId, conversationId)).rejects.toMatchObject({
+          code: 'SHARE_EXISTS',
+        });
+
+        await SharedLink.updateOne(
+          { shareId: kept.shareId },
+          { $set: { expiredAt: new Date(Date.now() - 1000) } },
+        );
+        const result = await shareMethods.createSharedLink(userId, conversationId);
+        const active = await SharedLink.find({
+          conversationId,
+          user: userId,
+          expiredAt: { $exists: false },
+        }).lean();
+        expect(active.map((share) => share.shareId)).toEqual([result.shareId]);
+      });
+
+      test('free a message key once the link holding it moved to another message', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        const messageId = await seedConversation(userId, conversationId);
+        const laterId = `msg_${nanoid()}`;
+        await Message.create({
+          messageId: laterId,
+          conversationId,
+          user: userId,
+          text: 'Later message',
+          isCreatedByUser: true,
+          parentMessageId: messageId,
+        });
+
+        const moved = await shareMethods.createSharedLink(userId, conversationId, messageId);
+        await shareMethods.updateSharedLink(userId, moved.shareId, laterId);
+        const result = await shareMethods.createSharedLink(userId, conversationId, messageId);
+
+        const links = await SharedLink.find({ conversationId, user: userId })
+          .select('+claim')
+          .lean();
+        expect(
+          links.map(({ shareId, targetMessageId, claim }) => ({
+            shareId,
+            targetMessageId,
+            claimed: claim != null,
+          })),
+        ).toEqual(
+          expect.arrayContaining([
+            { shareId: moved.shareId, targetMessageId: laterId, claimed: false },
+            { shareId: result.shareId, targetMessageId: messageId, claimed: true },
+          ]),
+        );
+        expect(links).toHaveLength(2);
+      });
+
+      test('keep a link when a later-stamped link made without a claim lands during its create', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        const { reached, release } = holdNextInsert();
+
+        const current = settle(shareMethods.createSharedLink(userId, conversationId));
+        await reached;
+        const previous = await SharedLink.create({
+          shareId: `share_${nanoid()}`,
+          conversationId,
+          user: userId,
+          title: 'Created by the previous version',
+        });
+        release();
+
+        const result = await current;
+        expect(result.status).toBe('fulfilled');
+        const winner = result.status === 'fulfilled' ? result.value : undefined;
+        const kept = await SharedLink.findOne({ shareId: winner?.shareId }).lean();
+        expect(kept?.createdAt?.getTime()).toBeLessThanOrEqual(previous.createdAt?.getTime() ?? 0);
+        const links = await SharedLink.find({ conversationId, user: userId }).lean();
+        expect(links.map((share) => share.shareId).sort()).toEqual(
+          [winner?.shareId, previous.shareId].sort(),
+        );
+      });
+
+      test('refuse a create when an earlier-stamped link made without a claim lands during it', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        const { reached, release } = holdNextInsert();
+
+        const current = settle(shareMethods.createSharedLink(userId, conversationId));
+        await reached;
+        const previous = await SharedLink.create({
+          shareId: `share_${nanoid()}`,
+          conversationId,
+          user: userId,
+          title: 'Created by the previous version',
+          createdAt: new Date(Date.now() - 60_000),
+        });
+        release();
+
+        expect(await current).toMatchObject({
+          status: 'rejected',
+          reason: { code: 'SHARE_EXISTS' },
+        });
+        const links = await SharedLink.find({ conversationId, user: userId }).lean();
+        expect(links.map((share) => share.shareId)).toEqual([previous.shareId]);
+      });
+
+      test('build the claim index for a collection that lacks it', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        if (await SharedLink.collection.indexExists('user_1_claim_1')) {
+          await SharedLink.collection.dropIndex('user_1_claim_1');
+        }
+        const methods = createShareMethods(mongoose);
+
+        const results = await Promise.allSettled([
+          methods.createSharedLink(userId, conversationId),
+          methods.createSharedLink(userId, conversationId),
+          methods.createSharedLink(userId, conversationId),
+        ]);
+
+        await expectOneShare(results, userId, conversationId);
+        expect(await SharedLink.collection.indexExists('user_1_claim_1')).toBe(true);
+      });
+
+      test('refuse to create a link while the claim index cannot be built', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        if (await SharedLink.collection.indexExists('user_1_claim_1')) {
+          await SharedLink.collection.dropIndex('user_1_claim_1');
+        }
+        const failed = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+        const build = jest
+          .spyOn(SharedLink.collection, 'createIndex')
+          .mockRejectedValueOnce(new Error('not authorized to create indexes'));
+        const methods = createShareMethods(mongoose);
+
+        try {
+          await expect(methods.createSharedLink(userId, conversationId)).rejects.toMatchObject({
+            code: 'SHARE_CREATE_ERROR',
+          });
+          expect(await SharedLink.countDocuments({ conversationId, user: userId })).toBe(0);
+          expect(failed).toHaveBeenCalledWith(
+            '[createSharedLink] Error creating shared link',
+            expect.objectContaining({ error: 'not authorized to create indexes' }),
+          );
+
+          const result = await methods.createSharedLink(userId, conversationId);
+          expect(build).toHaveBeenCalledTimes(2);
+          const surviving = await SharedLink.find({ conversationId, user: userId }).lean();
+          expect(surviving.map((share) => share.shareId)).toEqual([result.shareId]);
+        } finally {
+          jest.restoreAllMocks();
+          await SharedLink.collection.createIndex(CLAIM_INDEX, CLAIM_INDEX_OPTIONS);
+        }
+      });
+
+      test('use a provisioned claim index when the application cannot create indexes', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        await SharedLink.collection.createIndex(CLAIM_INDEX, CLAIM_INDEX_OPTIONS);
+        const build = jest
+          .spyOn(SharedLink.collection, 'createIndex')
+          .mockRejectedValue(new Error('not authorized to create indexes'));
+        const methods = createShareMethods(mongoose);
+
+        const results = await Promise.allSettled([
+          methods.createSharedLink(userId, conversationId),
+          methods.createSharedLink(userId, conversationId),
+        ]);
+
+        expect(build).not.toHaveBeenCalled();
+        await expectOneShare(results, userId, conversationId);
+      });
+
+      test('refuse a whole-conversation share when a message share lands during its insert', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        const messageId = await seedConversation(userId, conversationId);
+        const { reached, release } = holdNextInsert();
+
+        const whole = settle(shareMethods.createSharedLink(userId, conversationId));
+        await reached;
+        const targeted = await shareMethods.createSharedLink(userId, conversationId, messageId);
+        release();
+
+        const result = await whole;
+        expect(result.status).toBe('rejected');
+        expect(result.status === 'rejected' && result.reason).toMatchObject({
+          code: 'SHARE_EXISTS',
+        });
+        const surviving = await SharedLink.find({ conversationId, user: userId }).lean();
+        expect(surviving.map((share) => share.shareId)).toEqual([targeted.shareId]);
+      });
     });
 
     test('should ignore expired shares when checking for duplicates', async () => {
@@ -475,7 +842,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Root prompt',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: targetMessageId,
@@ -571,11 +938,32 @@ describe('Share Methods', () => {
         endpoint,
         model: 'gpt-4o',
         sender,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
       return { userId, conversationId, shareId };
     };
+
+    test('publishes no turn context: neither change records nor segment anchors', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      await Conversation.create({ conversationId, user: userId, title: 'Shared' });
+      await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: 'Question',
+        isCreatedByUser: true,
+        parentMessageId: NO_PARENT,
+        contextUpdates: [{ key: 'memory', value: 'Private memory.' }],
+        contextAnchor: [{ key: 'memory', value: 'Private memory.' }],
+      });
+      const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
+
+      const result = await shareMethods.getSharedMessages(shareId);
+      expect(result?.messages).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain('Private memory.');
+    });
 
     /* The header renders the stored `sender`, so a link publishing a label must not swap
        it for the model the label stands in for. */
@@ -640,7 +1028,7 @@ describe('Share Methods', () => {
         isCreatedByUser: false,
         model: 'gpt-4o',
         sender: 'GPT-4o',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
 
@@ -663,7 +1051,7 @@ describe('Share Methods', () => {
         endpoint: EModelEndpoint.openAI,
         model: 'gpt-4o',
         sender: modelSender,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await Message.create({
         messageId: `msg_${nanoid()}`,
@@ -699,7 +1087,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Hello',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
           trigger: {
             event: { type: 'schedule.occurrence', occurredAt: new Date(0) },
             subject: { kind: 'schedule', id: 'schedule-1' },
@@ -717,7 +1105,7 @@ describe('Share Methods', () => {
             { path: '/content/0/tool_call/output', field: 'decision_reason' },
           ],
           model: 'gpt-4',
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
       ]);
 
@@ -775,6 +1163,26 @@ describe('Share Methods', () => {
       );
     });
 
+    test('publishes no provider items of a response', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      await Conversation.create({ conversationId, user: userId, title: 'Shared' });
+      await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: '',
+        isCreatedByUser: false,
+        parentMessageId: String(Constants.NO_PARENT),
+        providerItems: { call_1: { origin: 'digest', items: [{ encrypted_content: 'opaque' }] } },
+      });
+      const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
+
+      const result = await shareMethods.getSharedMessages(shareId);
+      expect(result?.messages).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain('opaque');
+    });
+
     test('should return null for non-existent share', async () => {
       const result = await shareMethods.getSharedMessages('non_existent_share');
       expect(result).toBeNull();
@@ -805,7 +1213,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Must not be widened into the share',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
       ]);
 
@@ -945,7 +1353,7 @@ describe('Share Methods', () => {
           conversationId,
           user: userId,
           text: 'Example: \\ui{literal}',
-          isCreatedByUser: authorFlag,
+          isCreatedByUser: authorFlag as boolean,
           content: [
             { type: ContentTypes.TEXT, text: 'Part: \\ui{literal}' },
             {
@@ -1210,6 +1618,363 @@ describe('Share Methods', () => {
       expect(share?.fileSnapshots?.[0].llmDeliveryPath).toBe('text');
     });
 
+    test("drops the author's skill ids and learning stamps from the shared payload and the copy a fork reads", async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const skillId = new mongoose.Types.ObjectId().toString();
+      const loaded = 'Skill "release-notes" loaded. Follow the instructions below.';
+      const skillCall = (id: string) => ({
+        type: 'tool_call',
+        tool_call: {
+          id,
+          name: 'skill',
+          args: '{"skillName":"release-notes"}',
+          output: loaded,
+          progress: 1,
+          skillId,
+          skillLearning: {
+            skillId,
+            fromVersion: 1,
+            toVersion: 2,
+            mode: 'automatic',
+            verdict: 'automatic',
+          },
+        },
+      });
+      const message = await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: '',
+        isCreatedByUser: false,
+        content: [
+          skillCall('call_skill'),
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'call_subagent',
+              name: 'subagent',
+              args: '{}',
+              output: 'done',
+              progress: 1,
+              subagent_content: [skillCall('call_child_skill'), { type: 'text', text: 'ok' }],
+            },
+          },
+        ],
+      });
+      await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+      const shared = await shareMethods.getSharedMessages(shareId);
+      const fork = await shareMethods.getSharedForkSnapshot(shareId);
+
+      for (const content of [shared?.messages[0]?.content, fork?.share.messages[0]?.content]) {
+        const parts = content as Array<{ tool_call: Record<string, unknown> }>;
+        const child = (parts[1].tool_call.subagent_content as typeof parts)[0].tool_call;
+        expect(parts[0].tool_call).toMatchObject({ id: 'call_skill', output: loaded });
+        expect(child).toMatchObject({ id: 'call_child_skill', output: loaded });
+        expect(JSON.stringify(content)).not.toContain(skillId);
+      }
+      const stored = await Message.findById(message._id).lean();
+      expect(JSON.stringify(stored?.content)).toContain(skillId);
+    });
+
+    test('does not say where a remote agent runs, and keeps what it did', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const step = {
+        type: 'tool_call',
+        tool_call: {
+          id: 'call_step',
+          type: 'tool_call',
+          name: 'a2a_step',
+          args: JSON.stringify({ tool: 'look', host: 'agents.internal', input: 'x' }),
+          output: 'found',
+          progress: 1,
+        },
+      };
+      const message = await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: '',
+        isCreatedByUser: false,
+        content: [step],
+      });
+      await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+      const shared = await shareMethods.getSharedMessages(shareId);
+      const fork = await shareMethods.getSharedForkSnapshot(shareId);
+      for (const view of [shared, fork?.share]) {
+        const [part] = view?.messages[0]?.content as Array<typeof step>;
+        expect(JSON.parse(part.tool_call.args)).toEqual({ tool: 'look', input: 'x' });
+        expect(part.tool_call.output).toBe('found');
+        expect(JSON.stringify(view)).not.toContain('agents.internal');
+      }
+      const stored = await Message.findById(message._id).lean();
+      expect(JSON.stringify(stored?.content)).toContain('agents.internal');
+    });
+
+    describe('artifacts', () => {
+      const SECRET = 'SECRET';
+      const call = (name: string, output: unknown, args: unknown = { title: SECRET }) => ({
+        type: 'tool_call',
+        added_later: SECRET,
+        tool_call: {
+          id: `call_${name}`,
+          type: 'tool_call',
+          name,
+          args: typeof args === 'string' ? args : JSON.stringify(args),
+          output: typeof output === 'string' ? output : JSON.stringify(output),
+          progress: 1,
+          runStepStatus: 'completed',
+          approval: { actionId: SECRET, description: SECRET },
+          added_later: SECRET,
+        },
+      });
+      const result = {
+        artifact_id: `artifact_${SECRET}`,
+        version: 2,
+        kind: 'html',
+        title: 'Sales',
+        shared_with: 'only_you',
+        files: [{ path: 'index.html', content: SECRET }],
+      };
+      const write = { title: SECRET, files: [{ path: 'index.html', content: SECRET }] };
+      const calls = [
+        call('create_artifact', result, write),
+        call('update_artifact', result, write),
+        call('read_artifact', { ...result, live_version: 2 }),
+        call('list_artifacts', { artifacts: [result] }),
+        call('inspect_artifact', result),
+        call('update_artifact', { saved: false, error: { code: 'edits_failed', near: SECRET } }),
+        /** As it is stored when the reply was stopped while the file was being written. */
+        call('create_artifact', '', `{"title":"${SECRET}","files":[{"content":"${SECRET}`),
+      ];
+      const params = {
+        newConvoId: 'convo_anon',
+        newMessageId: 'msg_anon',
+        root: '/api/share/share_ref',
+        snapshotIds: new Set<string>(),
+        includeFiles: true,
+      };
+
+      test('are locked in the shared view and in a copy that is continued from it', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        const shareId = `share_${nanoid()}`;
+        const subagent = {
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_subagent',
+            name: 'subagent',
+            args: '{}',
+            output: 'done',
+            progress: 1,
+            subagent_content: [...calls, { type: 'text', text: 'ok' }],
+          },
+        };
+        const message = await Message.create({
+          messageId: `msg_${nanoid()}`,
+          conversationId,
+          user: userId,
+          text: '',
+          isCreatedByUser: false,
+          content: [...calls, subagent],
+        });
+        /** Written directly, as a link from before this rule would be. */
+        await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+        const shared = await shareMethods.getSharedMessages(shareId);
+        const fork = await shareMethods.getSharedForkSnapshot(shareId);
+        for (const view of [shared, fork?.share]) {
+          expect(view?.messages[0]?.content).toHaveLength(calls.length + 1);
+          expect(JSON.stringify(view)).not.toContain(SECRET);
+          expect(JSON.stringify(view).match(/Sales/g)).toHaveLength(8);
+        }
+        const stored = await Message.findById(message._id).lean();
+        expect(JSON.stringify(stored?.content)).toContain(SECRET);
+      });
+
+      test('keep only the fields that are listed', () => {
+        const [locked] = anonymizeSharedContent([calls[0]], params) ?? [];
+        expect(locked).toEqual({
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_create_artifact',
+            type: 'tool_call',
+            name: 'create_artifact',
+            args: '{}',
+            output: expect.stringMatching(
+              /^\{"shared":false,"version":2,"kind":"html","title":"Sales","note":"[^"]+"\}$/,
+            ),
+            progress: 1,
+            runStepStatus: 'completed',
+          },
+        });
+      });
+
+      describe('that were shared with the link', () => {
+        const ref = { artifactId: result.artifact_id, version: 2 };
+        const other = { ...result, artifact_id: 'artifact_other', title: 'Costs' };
+        const open = [
+          call('create_artifact', result, write),
+          call('read_artifact', other),
+          call('list_artifacts', { artifacts: [result] }),
+          call('inspect_artifact', result),
+        ];
+        const seed = async (content: unknown[] = open) => {
+          const userId = new mongoose.Types.ObjectId().toString();
+          const conversationId = `conv_${nanoid()}`;
+          const messageId = `msg_${nanoid()}`;
+          await Conversation.create({ conversationId, user: userId, title: 'Chat' });
+          const subagent = {
+            type: 'tool_call',
+            tool_call: { id: 'call_subagent', name: 'subagent', subagent_content: [open[0]] },
+          };
+          await Message.create({
+            messageId,
+            conversationId,
+            user: userId,
+            isCreatedByUser: false,
+            content: [...content, subagent],
+          });
+          return { userId, conversationId, messageId };
+        };
+        const create = async (
+          { userId, conversationId }: Awaited<ReturnType<typeof seed>>,
+          choose?: ChooseSharedArtifacts,
+        ) =>
+          shareMethods.createSharedLink(
+            userId,
+            conversationId,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            choose,
+          );
+        const view = async (shareId: string, showArtifacts?: boolean) =>
+          JSON.stringify(
+            await shareMethods.getSharedMessages(shareId, undefined, {
+              ...(showArtifacts !== undefined && { showArtifacts: async () => showArtifacts }),
+            }),
+          );
+
+        test('can be opened, and name nothing else of the result', async () => {
+          const chat = await seed();
+          const choose = jest.fn(async () => [ref]);
+          const { shareId } = await create(chat, choose);
+          expect(choose).toHaveBeenCalledWith([{ artifactId: 'artifact_other', version: 2 }, ref]);
+
+          const shared = await shareMethods.getSharedMessages(shareId, undefined, {
+            showArtifacts: async () => true,
+          });
+          const parts = shared?.messages[0]?.content as ReturnType<typeof call>[];
+          const [created, read, listed, inspected] = parts.map(({ tool_call }) => tool_call);
+          expect(created).toEqual({
+            id: 'call_create_artifact',
+            type: 'tool_call',
+            name: 'create_artifact',
+            args: '{}',
+            output: JSON.stringify({
+              shared: true,
+              artifact_id: ref.artifactId,
+              version: 2,
+              kind: 'html',
+              title: 'Sales',
+            }),
+            progress: 1,
+            runStepStatus: 'completed',
+          });
+          for (const locked of [read, listed, inspected]) {
+            expect(locked.output).toMatch(/^\{"shared":false/);
+          }
+          const text = JSON.stringify(shared);
+          expect(text.match(/"shared\\+":true/g)).toHaveLength(2);
+          expect(text).not.toContain('artifact_other');
+        });
+
+        test('stay locked for a reader who may open none, and in a copy', async () => {
+          const { shareId } = await create(await seed(), async () => [ref]);
+          const fork = await shareMethods.getSharedForkSnapshot(shareId);
+          for (const text of [await view(shareId), await view(shareId, false)]) {
+            expect(text).not.toContain(SECRET);
+          }
+          expect(JSON.stringify(fork)).not.toContain(SECRET);
+        });
+
+        test('are only opened at the version that was shared', async () => {
+          const { shareId } = await create(await seed(), async () => [{ ...ref, version: 1 }]);
+          expect(await view(shareId, true)).not.toContain(SECRET);
+        });
+
+        test('are chosen anew with each update, and locked again without a choice', async () => {
+          const chat = await seed();
+          const { shareId } = await create(chat);
+          const chosen = async () =>
+            (await shareMethods.getSharedLink(chat.userId, chat.conversationId)).includeArtifacts;
+          const update = (choose?: ChooseSharedArtifacts) =>
+            shareMethods.updateSharedLink(
+              chat.userId,
+              shareId,
+              undefined,
+              undefined,
+              true,
+              undefined,
+              undefined,
+              choose,
+            );
+          expect(await chosen()).toBe(false);
+          expect(await view(shareId, true)).not.toContain(SECRET);
+
+          await update(async () => [ref]);
+          expect(await chosen()).toBe(true);
+          expect(await view(shareId, true)).toContain(SECRET);
+          expect((await shareMethods.findActiveSharedLink(shareId))?.artifacts).toEqual([ref]);
+
+          await update(async () => []);
+          expect(await chosen()).toBe(true);
+          expect(await view(shareId, true)).not.toContain(SECRET);
+
+          await update();
+          expect(await chosen()).toBe(false);
+          expect((await shareMethods.findActiveSharedLink(shareId))?.artifacts).toBeUndefined();
+        });
+
+        test('make no link when the choice fails', async () => {
+          const chat = await seed();
+          const failing = async () => Promise.reject(new Error('no database'));
+          await expect(create(chat, failing)).rejects.toThrow('Error creating shared link');
+          expect(await SharedLink.countDocuments({ user: chat.userId })).toBe(0);
+        });
+
+        test('are the newest of a long chat, for its owner alone', async () => {
+          const many = Array.from({ length: 60 }, (_, index) =>
+            call('update_artifact', { ...result, version: index + 10 }),
+          );
+          const { userId, conversationId, messageId } = await seed(many);
+          const shown = await shareMethods.getShownArtifacts(userId, conversationId, messageId);
+          expect(shown).toHaveLength(50);
+          expect(shown[0]).toEqual({ ...ref, version: 21 });
+          expect(shown[49]).toEqual(ref);
+          const stranger = new mongoose.Types.ObjectId().toString();
+          expect(await shareMethods.getShownArtifacts(stranger, conversationId)).toEqual([]);
+        });
+      });
+
+      test('leave other calls as they are', () => {
+        const content = [
+          call('create_file', { path: 'index.html' }),
+          call('artifact_guide', 'How to write a page'),
+          call('create_artifact_mcp_server', result),
+          { type: 'text', text: ':::artifact{title="Sales"}\n<h1>Hi</h1>\n:::' },
+        ];
+        expect(anonymizeSharedContent(content, params)).toBe(content);
+      });
+    });
+
     test('leaves safe non-steer content untouched (same array reference)', () => {
       const plainContent = [
         { type: 'text', text: 'no steers here' },
@@ -1218,7 +1983,7 @@ describe('Share Methods', () => {
       const params = {
         newConvoId: 'convo_anon',
         newMessageId: 'msg_anon',
-        shareId: 'share_ref',
+        root: '/api/share/share_ref',
         snapshotIds: new Set<string>(),
         includeFiles: true,
       };
@@ -1348,7 +2113,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Private root turn',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       // An import or a partial delete can leave a branch whose parent is gone.
       const orphan = await Message.create({
@@ -1805,7 +2570,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Analyze February 2023 to October 2025',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: oldAnswerId,
@@ -1881,7 +2646,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Existing target',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       const result = await shareMethods.updateSharedLink(userId, shareId);
@@ -1908,7 +2673,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'First question',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: sharedAnswerId,
@@ -1976,7 +2741,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       await SharedLink.create({
@@ -2043,7 +2808,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const sharedAnswer = await Message.create({
         messageId: sharedAnswerId,
@@ -2108,7 +2873,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const answer = await Message.create({
         messageId: answerId,
@@ -2181,7 +2946,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await Message.create({
         messageId: abandonedId,
@@ -2364,7 +3129,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Root prompt',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
           createdAt: new Date(targetCreatedAt - 3000),
         },
         {
@@ -2737,7 +3502,7 @@ describe('Share Methods', () => {
       expect(result.conversationId).toBe(conversationId);
     });
 
-    test('should handle messages with assistant_id', async () => {
+    test('anonymizes historical Assistant model IDs', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -2849,7 +3614,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'First message',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: messageId2,
@@ -2892,7 +3657,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Same private conversation',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await SharedLink.create([
         {
@@ -2916,7 +3681,6 @@ describe('Share Methods', () => {
     });
 
     test('should handle NO_PARENT constant correctly', async () => {
-      const { Constants } = await import('librechat-data-provider');
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -2927,7 +3691,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Root message',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       await SharedLink.create({
@@ -2939,7 +3703,7 @@ describe('Share Methods', () => {
 
       const result = await shareMethods.getSharedMessages(shareId);
 
-      expect(result?.messages[0].parentMessageId).toBe(Constants.NO_PARENT);
+      expect(result?.messages[0].parentMessageId).toBe(NO_PARENT);
     });
   });
 
@@ -3424,7 +4188,8 @@ describe('Share Methods', () => {
       expect(saved?.updatedAt?.getTime()).toBe(published?.updatedAt?.getTime());
       const find = jest.spyOn(File, 'find');
       await shareMethods.getSharedMessages(shareId);
-      expect(find).not.toHaveBeenCalled();
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(find).toHaveBeenCalledWith(expect.objectContaining({ trashedAt: { $ne: null } }));
       find.mockRestore();
 
       await SharedLink.updateOne({ shareId }, { $unset: { 'fileSnapshots.0.llmDeliveryPath': 1 } });
@@ -3478,7 +4243,8 @@ describe('Share Methods', () => {
       expect(saved?.fileSnapshots?.[0].llmDeliveryPath).toBeNull();
       const find = jest.spyOn(File, 'find');
       await shareMethods.getSharedMessages(shareId);
-      expect(find).not.toHaveBeenCalled();
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(find).toHaveBeenCalledWith(expect.objectContaining({ trashedAt: { $ne: null } }));
       find.mockRestore();
     });
 

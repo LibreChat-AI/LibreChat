@@ -1,7 +1,8 @@
 import { atom } from 'jotai';
 import { atomFamily, RESET } from 'jotai/utils';
+import { Constants } from 'librechat-data-provider';
 import type { Getter, PrimitiveAtom, WritableAtom } from 'jotai';
-import type { TMessage } from 'librechat-data-provider';
+import type { Agents, TMessage } from 'librechat-data-provider';
 import type { useStore } from 'jotai';
 import type {
   RunEnd,
@@ -12,7 +13,9 @@ import type {
   SettledQueuedTurnReceipt,
 } from '../../core/steer/types';
 import type { Family } from './family';
-import { isStoppedRun, resolveDetachedRunEnd } from '../../core/steer/queue';
+import { isStoppedRun, mergeQueuedMessages, resolveDetachedRunEnd } from '../../core/steer/queue';
+
+import { resumeRequestsAtom } from '../chat/resume';
 
 /** A chat pane, keyed by its index (`0` for the main chat). */
 type PaneKey = string | number;
@@ -28,6 +31,98 @@ type RunEndQueue = WritableAtom<RunEnd | null, [RunEnd | null | typeof RESET], v
 export const queuedMessagesByConvoId: Family<QueuedMessage[]> = atomFamily(
   (_conversationId: string) => atom<QueuedMessage[]>([]),
 );
+
+/** First-turn rows awaiting the reply that names their conversation. */
+const firstQueues = atom<ReadonlyMap<string, QueuedMessage[]>>(new Map());
+
+const releaseHeldRow = ({ heldFirstTurn: _held, ...row }: QueuedMessage): QueuedMessage => row;
+
+export function detachFirstQueue(
+  store: QueueStore,
+  request: string,
+  conversationId?: string,
+): boolean {
+  const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
+  const queue = store.get(composer);
+  const rows = queue.filter((row) => row.heldFirstTurn == null);
+  if (!rows.length) return false;
+  store.set(
+    composer,
+    queue.filter((row) => row.heldFirstTurn != null),
+  );
+  if (conversationId) {
+    store.set(queuedMessagesByConvoId(conversationId), (current) =>
+      mergeQueuedMessages(rows, current),
+    );
+  } else {
+    store.set(firstQueues, (current) =>
+      new Map(current).set(request, mergeQueuedMessages(rows, current.get(request) ?? [])),
+    );
+  }
+  return true;
+}
+
+/** Rows held for a request that turns out to have started a chat belong to that chat. */
+function moveHeldRows(store: QueueStore, request: string, conversationId: string): void {
+  const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
+  const queue = store.get(composer);
+  const rows = queue.filter((row) => row.heldFirstTurn?.request === request);
+  if (!rows.length) return;
+  store.set(
+    composer,
+    queue.filter((row) => row.heldFirstTurn?.request !== request),
+  );
+  store.set(queuedMessagesByConvoId(conversationId), (current) =>
+    mergeQueuedMessages(rows.map(releaseHeldRow), current),
+  );
+}
+
+/**
+ * Ends the wait of a first turn's rows: into the chat its request started, or with no chat to
+ * name, back to the new composer for the user to send. Returns whether rows were waiting.
+ */
+export function settleFirstQueue(
+  store: QueueStore,
+  request: string,
+  conversationId: string | null,
+  replyId = '',
+): boolean {
+  const pending = store.get(firstQueues);
+  const rows = pending.get(request);
+  if (!rows) {
+    if (conversationId != null) moveHeldRows(store, request, conversationId);
+    return false;
+  }
+  const remaining = new Map(pending);
+  remaining.delete(request);
+  store.set(firstQueues, remaining);
+  const target = queuedMessagesByConvoId(conversationId ?? Constants.NEW_CONVO);
+  const recovered =
+    conversationId == null
+      ? rows.map((row) => ({
+          ...row,
+          needsExplicitSend: true,
+          heldFirstTurn: { request, replyId },
+        }))
+      : rows;
+  store.set(target, (current) => mergeQueuedMessages(recovered, current));
+  return true;
+}
+
+/** A first send from the screen that still shows a failed turn retries it: the rows held for
+ * that turn join the retry, so they follow the chat it creates. */
+export function adoptFirstQueue(store: QueueStore, messages: TMessage[] | undefined): void {
+  const composer = queuedMessagesByConvoId(Constants.NEW_CONVO);
+  const queue = store.get(composer);
+  const shown = new Set(messages?.map((message) => message.messageId));
+  const isShown = (row: QueuedMessage) =>
+    row.heldFirstTurn != null && shown.has(row.heldFirstTurn.replyId);
+  if (!queue.some(isShown)) return;
+  store.set(
+    composer,
+    queue.map((row) => (isShown(row) ? releaseHeldRow(row) : row)),
+  );
+}
 
 /** Monotonic client knowledge of terminal server queue receipts. Admission
  * records preserve boundary multiplicity by request identity. Other terminal
@@ -113,10 +208,20 @@ export function isDetachedRunManual(
   conversationId: string,
   run: DetachedRun,
 ): boolean {
-  return isStoppedRun(get(stopRequestedByConvoId(conversationId)), run.generationCreatedAt);
+  return (
+    run.generationCreatedAt != null &&
+    isStoppedRun(get(stopRequestedByConvoId(conversationId)), run.generationCreatedAt)
+  );
 }
 
 type QueueStore = ReturnType<typeof useStore>;
+
+/** A late start or admission arrived after the pane may already have read inactive status. */
+export function requestDetachedResume(store: QueueStore, conversationId: string): void {
+  store.set(resumeRequestsAtom, (pending) =>
+    pending.has(conversationId) ? pending : new Set([...pending, conversationId]),
+  );
+}
 
 /**
  * A different run starting under the conversation owns its end from now on: an earlier run
@@ -135,7 +240,10 @@ export function clearSupersededRunMarkers(
   }
   const detachedFamily = detachedRunByConvoId(conversationId);
   const detached = store.get(detachedFamily);
-  if (detached != null && !isSameGeneration(detached.generationCreatedAt)) {
+  if (
+    detached != null &&
+    (detached.generationCreatedAt == null || !isSameGeneration(detached.generationCreatedAt))
+  ) {
     store.set(detachedFamily, null);
   }
 }
@@ -175,6 +283,7 @@ export function parkDetachedRunEnd(
   conversationId: string,
   detachedRun: DetachedRun,
   messages: TMessage[] | undefined,
+  terminal?: Agents.TerminalOutcome,
 ): void {
   const detachedFamily = detachedRunByConvoId(conversationId);
   if (store.get(detachedFamily) !== detachedRun) {
@@ -184,7 +293,30 @@ export function parkDetachedRunEnd(
     store.set(detachedFamily, null);
     return;
   }
-  const end = resolveDetachedRunEnd(conversationId, detachedRun, messages);
+  const receipts = store.get(settledQueuedTurnReceiptsByConvoId(conversationId));
+  let run = detachedRun;
+  let epoch = run.generationCreatedAt;
+  while (epoch != null) {
+    const admitted = receipts.find(
+      (receipt) => receipt.status === 'admitted' && receipt.effectivePredecessorCreatedAt === epoch,
+    );
+    const next = admitted?.generationCreatedAt;
+    if (admitted == null || next == null || next <= epoch) break;
+    const userMessageId =
+      admitted.userMessageId ?? (terminal?.createdAt === next ? terminal.userMessageId : undefined);
+    if (!userMessageId) return;
+    run = {
+      userMessageId,
+      responseMessageId: admitted.responseMessageId,
+      generationCreatedAt: next,
+    };
+    epoch = next;
+  }
+  if (isDetachedRunManual(store.get, conversationId, run)) {
+    store.set(detachedFamily, null);
+    return;
+  }
+  const end = resolveDetachedRunEnd(conversationId, run, messages, terminal);
   if (end == null) {
     return;
   }

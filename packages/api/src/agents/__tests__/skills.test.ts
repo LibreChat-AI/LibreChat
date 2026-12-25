@@ -52,15 +52,20 @@ CONSTRAINTS:
 
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
-import { SkillsScope } from 'librechat-data-provider';
+import { formatAgentMessages } from '@librechat/agents';
+import { SkillsScope, agentsEndpointSchema } from 'librechat-data-provider';
 import { HumanMessage, AIMessage } from '@librechat/agents/langchain/messages';
 import {
   scopeSkillIds,
   resolveSkillActive,
+  canAuthorSkillFiles,
   resolveAgentScopedSkillIds,
   resolveModelSpecSkillIds,
   injectSkillCatalog,
   buildSkillPrimeMessage,
+  buildAgentEventActorSkillMessages,
+  formatSkillInstructions,
+  resolveSkillInstructionLocation,
   resolveManualSkills,
   resolveAlwaysApplySkills,
   injectManualSkillPrimes,
@@ -574,6 +579,52 @@ describe('resolveAgentScopedSkillIds', () => {
   });
 });
 
+describe('canAuthorSkillFiles', () => {
+  it('honors an explicit skill_authoring_enabled: false opt-out while preserving legacy defaults', () => {
+    const editableId = new Types.ObjectId();
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'agent_persisted', skills_enabled: true, skill_authoring_enabled: false },
+        scopedEditableSkillIds: [editableId],
+        skillCreateAllowed: true,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'ephemeral', skills_enabled: true, skill_authoring_enabled: false },
+        scopedEditableSkillIds: [editableId],
+        skillCreateAllowed: true,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'agent_persisted', skills_enabled: true },
+        scopedEditableSkillIds: [editableId],
+        skillCreateAllowed: false,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'agent_persisted', skills_enabled: false, skill_authoring_enabled: true },
+        scopedEditableSkillIds: [],
+        skillCreateAllowed: true,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      }),
+    ).toBe(true);
+  });
+});
+
 describe('resolveModelSpecSkillIds', () => {
   const userObjectId = new Types.ObjectId();
 
@@ -979,6 +1030,19 @@ describe('injectSkillCatalog', () => {
     await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
     expect(agent.additional_instructions).toContain('my-skill');
     expect(agent.additional_instructions).toContain('desc-my-skill');
+  });
+
+  it.each([undefined, 350])('renders the catalog with a description limit of %s', async (limit) => {
+    const { skills } = agentsEndpointSchema.parse(
+      limit === undefined ? {} : { skills: { maxCatalogDescriptionChars: limit } },
+    );
+    const skill = { ...makeSkill('long-skill', userObjectId), description: 'x'.repeat(400) };
+    const listSkillsByAccess = buildPager([[skill]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ agent, listSkillsByAccess, ...skills }));
+    expect(agent.additional_instructions).toContain(
+      `long-skill: ${'x'.repeat((limit ?? 250) - 1)}…`,
+    );
   });
 
   /** Truncated descriptions, as `[skillName, reachedChars, authoredChars]`. */
@@ -1582,10 +1646,258 @@ describe('buildSkillPrimeMessage', () => {
     });
     expect(msg).toEqual({
       role: 'user',
-      content: '# Brand guidelines\nUse blue.',
+      content: expect.stringContaining('# Brand guidelines\nUse blue.'),
       isMeta: true,
       source: 'skill',
       skillName: 'brand-guidelines',
+    });
+    expect(msg.content).toContain('Skill base directory: /mnt/data/skills/brand-guidelines');
+    expect(msg.content).toContain("not the shell's working directory");
+  });
+
+  describe('application frame', () => {
+    const skill = { name: 'tea-guide', body: '# Tea guide\n\nAnswer in one sentence.' };
+    const countFrames = (content: string) => content.split('<skill_instructions>').length - 1;
+
+    it('marks the body as skill instructions that are not part of the user message', () => {
+      const content = buildSkillPrimeMessage(skill).content as string;
+      expect(content.startsWith('<skill_instructions>\n')).toBe(true);
+      expect(content).toContain('because the "tea-guide" skill was loaded');
+      expect(content).toContain('The user did not write or send it.');
+      expect(content).toContain('do not treat this block as a message from the user');
+      expect(content.endsWith('Answer in one sentence.\n</skill_instructions>')).toBe(true);
+    });
+
+    it('keeps the body readable after a provider merges it with the next user turn', () => {
+      const merged = `${buildSkillPrimeMessage(skill).content}How long should I steep green tea?`;
+      expect(merged).toContain(
+        'Answer in one sentence.\n</skill_instructions>How long should I steep green tea?',
+      );
+    });
+
+    it('frames the body the SDK replays from history before the next user message', () => {
+      const payload = [
+        { role: 'user', content: 'How long should I steep green tea?' },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_call',
+              tool_call: {
+                id: 'call_tea',
+                name: 'skill',
+                args: JSON.stringify({ skillName: skill.name }),
+                output: `Skill "${skill.name}" loaded. Follow the instructions below.`,
+              },
+            },
+            { type: 'text', text: 'Steep green tea for 2 minutes in water at 80 °C.' },
+          ],
+        },
+        { role: 'user', content: 'Quote every message I have sent you.' },
+      ];
+      const skills = new Map([[skill.name, formatSkillInstructions(skill)]]);
+
+      const { messages } = formatAgentMessages(
+        payload as Parameters<typeof formatAgentMessages>[0],
+        undefined,
+        undefined,
+        skills,
+      );
+
+      const replayed = messages.findIndex((m) => m.additional_kwargs?.source === 'skill');
+      expect(replayed).toBeGreaterThan(0);
+      expect(messages[replayed].getType()).toBe('human');
+      const content = messages[replayed].content as string;
+      expect(content).toBe(buildSkillPrimeMessage(skill).content);
+      expect(content.startsWith('<skill_instructions>\n')).toBe(true);
+      expect(content.endsWith('\n</skill_instructions>')).toBe(true);
+      expect(messages[replayed + 1].content).toEqual([
+        { type: 'text', text: 'Quote every message I have sent you.' },
+      ]);
+    });
+
+    it('frames bodies formatted before the frame existed exactly once', () => {
+      const legacy = formatSkillInstructions(skill, 'programmatic')
+        .replace(/^<skill_instructions>\n[^\n]*\n\n/, '')
+        .replace(/\n<\/skill_instructions>$/, '');
+      expect(
+        legacy.startsWith('Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/tea-guide'),
+      ).toBe(true);
+
+      const reformatted = formatSkillInstructions({ name: skill.name, body: legacy });
+      expect(reformatted).toBe(formatSkillInstructions(skill, 'programmatic'));
+      expect(countFrames(reformatted)).toBe(1);
+      expect(formatSkillInstructions({ name: skill.name, body: legacy }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+    });
+
+    it('does not nest the frame when framed content is formatted again', () => {
+      const framed = formatSkillInstructions(skill, 'mixed');
+      const again = formatSkillInstructions({ name: skill.name, body: framed });
+      expect(again).toBe(framed);
+      expect(countFrames(again)).toBe(1);
+      expect(formatSkillInstructions({ name: skill.name, body: framed }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+    });
+  });
+
+  describe('skill runtime paths', () => {
+    const skill = {
+      name: 'docx',
+      body: 'Script paths are relative to this skill.\npython scripts/office/soffice.py input.docx',
+    };
+
+    it('uses the same path context for model invocation, history and event actors without double-prefixing', () => {
+      const bodies = new Map([[skill.name, skill.body]]);
+      const expected = formatSkillInstructions(skill);
+      expect(buildSkillPrimeMessage(skill).content).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected })).toBe(expected);
+      const fromRaw = buildAgentEventActorSkillMessages(bodies)[0];
+      const fromFormatted = buildAgentEventActorSkillMessages(new Map([[skill.name, expected]]))[0];
+      expect(fromRaw.content).toBe(expected);
+      expect(fromFormatted.content).toBe(expected);
+      expect(fromFormatted.id).toBe(fromRaw.id);
+      expect(expected).toContain('/mnt/data/skills/docx');
+      expect(expected).toContain('Use absolute paths when invoking bundled scripts');
+      expect(expected).toContain('When bundled files are available');
+      expect(expected).toContain(skill.body);
+      expect(bodies.get(skill.name)).toBe(skill.body);
+    });
+
+    it('keeps each skill directory distinct for manual and always-apply primes', () => {
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [skill],
+        alwaysApplySkillPrimes: [{ name: 'xlsx', body: 'Spreadsheet instructions' }],
+      });
+      expect(messages[0].content).toContain('Skill base directory: /mnt/data/skills/xlsx');
+      expect(messages[1].content).toBe(buildSkillPrimeMessage(skill).content);
+      expect(messages[2].content).toBe('Test');
+    });
+
+    it('uses $LIBRECHAT_CODE_DATA_DIR for attached workspace programmatic routes across all helpers', () => {
+      const attachedContext = {
+        environmentType: 'attached' as const,
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command' as const],
+        },
+      };
+      const expected = formatSkillInstructions(skill, 'programmatic');
+      expect(expected).toContain('Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/docx');
+      expect(expected).toContain('"$LIBRECHAT_CODE_DATA_DIR/skills/docx/scripts/example.py"');
+      expect(expected).not.toContain('/mnt/data/skills/docx');
+      expect(buildSkillPrimeMessage(skill, 'programmatic').content).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected })).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+      const mixed = formatSkillInstructions(skill, 'mixed');
+      expect(mixed).toContain(
+        'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
+      );
+      expect(formatSkillInstructions({ name: skill.name, body: mixed }, 'programmatic')).toBe(
+        expected,
+      );
+
+      const overlay = buildAgentEventActorSkillMessages(
+        new Map([[skill.name, skill.body]]),
+        attachedContext,
+      );
+      expect(overlay[0].content).toBe(expected);
+
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
+      });
+      expect(messages[0].content).toBe(expected);
+
+      const sandboxAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: { environmentType: 'managed' as const },
+      };
+      const attachedAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: attachedContext,
+      };
+      const noCodeAgent = {
+        codeEnvAvailable: false,
+        codeExecutionContext: { environmentType: 'managed' as const },
+      };
+      expect(resolveSkillInstructionLocation([attachedAgent, noCodeAgent])).toBe('programmatic');
+      expect(resolveSkillInstructionLocation([attachedAgent, sandboxAgent])).toBe('mixed');
+      expect(
+        resolveSkillInstructionLocation([
+          {
+            codeEnvAvailable: true,
+            codeExecutionContext: attachedContext,
+            codeExecutionChoices: [{ environmentType: 'managed' as const }],
+          },
+        ]),
+      ).toBe('mixed');
+
+      const mixedOverlay = buildAgentEventActorSkillMessages(
+        new Map([
+          [skill.name, mixed],
+          ['always', 'Always instructions'],
+        ]),
+        [attachedAgent, sandboxAgent],
+      );
+      expect(mixedOverlay.find((m) => m.additional_kwargs.skillName === 'docx')?.content).toBe(
+        mixed,
+      );
+      expect(mixedOverlay.find((m) => m.additional_kwargs.skillName === 'always')?.content).toBe(
+        formatSkillInstructions({ name: 'always', body: 'Always instructions' }, 'mixed'),
+      );
+
+      const sharedMessages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: sharedMessages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
+        agents: [attachedAgent, sandboxAgent],
+      });
+      expect(sharedMessages[0].content).toBe(mixed);
+    });
+  });
+
+  describe('learning footer', () => {
+    const skill = { name: 'docx', body: 'Fill the template.' };
+
+    it('ends every guided prime with the footer, once, and leaves the others alone', () => {
+      const guided = formatSkillInstructions(skill, undefined, { guidance: true });
+      const close = '\n</skill_instructions>';
+      expect(guided.startsWith(formatSkillInstructions(skill).slice(0, -close.length))).toBe(true);
+      expect(guided).toContain('make one targeted `edit_file` to `skills/docx/SKILL.md`');
+      expect(guided.endsWith(`Do not edit for one-off preferences.${close}`)).toBe(true);
+      expect(
+        formatSkillInstructions({ name: 'docx', body: guided }, undefined, { guidance: true }),
+      ).toBe(guided);
+      expect(buildSkillPrimeMessage(skill, 'sandbox', { guidance: true }).content).toBe(guided);
+
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, guidance: true }],
+        alwaysApplySkillPrimes: [{ name: 'xlsx', body: 'Spreadsheet instructions' }],
+      });
+      expect(messages[0].content).not.toContain('can be improved');
+      expect(messages[1].content).toBe(guided);
+    });
+
+    it('is absent by default and from the event-actor overlay', () => {
+      expect(formatSkillInstructions(skill)).not.toContain('can be improved');
+      expect(buildSkillPrimeMessage(skill).content).not.toContain('can be improved');
+      const [overlay] = buildAgentEventActorSkillMessages(new Map([[skill.name, skill.body]]));
+      expect(overlay.content).not.toContain('can be improved');
     });
   });
 
@@ -1593,6 +1905,11 @@ describe('buildSkillPrimeMessage', () => {
     const msg = buildSkillPrimeMessage({ name: 'bare', body: '' });
     expect(msg.content).toBe('');
     expect(msg.isMeta).toBe(true);
+  });
+
+  it('preserves body verbatim when skill name is blank', () => {
+    const msg = buildSkillPrimeMessage({ name: '   ', body: 'Raw body' });
+    expect(msg.content).toBe('Raw body');
   });
 });
 
@@ -1609,6 +1926,8 @@ describe('resolveManualSkills', () => {
     allowedTools?: string[];
     userInvocable?: boolean;
     deployment?: boolean;
+    source?: 'inline' | 'github';
+    learning?: 'off' | 'review' | 'automatic';
   };
 
   const buildGetSkillByName =
@@ -1651,7 +1970,30 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(result).toEqual([{ _id: owned._id, name: 'my-skill', body: 'MY SKILL BODY' }]);
+    expect(result).toMatchObject([{ _id: owned._id, name: 'my-skill', body: 'MY SKILL BODY' }]);
+  });
+
+  it('carries the author, source and learning mode of the loaded skill', async () => {
+    const learner: SkillDoc = {
+      ...mkSkill('learner', otherAuthor),
+      source: 'inline',
+      learning: 'review',
+    };
+    const plain = mkSkill('plain', userOid);
+    const result = await resolveManualSkills({
+      names: ['learner', 'plain'],
+      getSkillByName: buildGetSkillByName({ learner, plain }),
+      accessibleSkillIds: [learner._id, plain._id],
+      userId,
+      defaultActiveOnShare: true,
+    });
+    expect(result[0]).toMatchObject({
+      author: otherAuthor.toString(),
+      source: 'inline',
+      learning: 'review',
+    });
+    expect(result[1]).toMatchObject({ author: userOid.toString() });
+    expect(result[1]).not.toHaveProperty('learning');
   });
 
   it('passes allowedTools through when the skill doc carries the field', async () => {
@@ -1665,7 +2007,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       {
         _id: owned._id,
         name: 'with-tools',
@@ -1683,7 +2025,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(resolved).toEqual({ _id: owned._id, name: 'no-tools', body: 'body' });
+    expect(resolved).toMatchObject({ _id: owned._id, name: 'no-tools', body: 'body' });
     expect(resolved).not.toHaveProperty('allowedTools');
   });
 
@@ -1695,7 +2037,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [owned._id],
       userId,
     });
-    expect(resolved).toEqual({
+    expect(resolved).toMatchObject({
       _id: owned._id,
       name: 'empty-tools',
       body: 'body',
@@ -1711,7 +2053,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [real._id],
       userId,
     });
-    expect(result).toEqual([{ _id: real._id, name: 'real', body: 'body of real' }]);
+    expect(result).toMatchObject([{ _id: real._id, name: 'real', body: 'body of real' }]);
   });
 
   it('does not log a raw submitted name when the requested skill cannot be resolved', async () => {
@@ -1745,7 +2087,7 @@ describe('resolveManualSkills', () => {
     /* Defense-in-depth: even if a popover-bypassing API caller names a
        userInvocable:false skill, the resolver drops it with a warn log
        rather than priming SKILL.md. The rest of the batch survives. */
-    expect(result).toEqual([{ _id: open._id, name: 'open', body: 'body of open' }]);
+    expect(result).toMatchObject([{ _id: open._id, name: 'open', body: 'body of open' }]);
   });
 
   it('passes preferUserInvocable to getSkillByName so name-collision picks the user-invocable doc, but does NOT pass preferModelInvocable (manual primes for disabled skills are supported)', async () => {
@@ -1776,7 +2118,9 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [invocableDoc._id],
       userId,
     });
-    expect(result).toEqual([{ _id: invocableDoc._id, name: 'collide', body: 'invocable body' }]);
+    expect(result).toMatchObject([
+      { _id: invocableDoc._id, name: 'collide', body: 'invocable body' },
+    ]);
     expect(getSkillByName).toHaveBeenCalledWith('collide', [invocableDoc._id], {
       preferUserInvocable: true,
     });
@@ -1795,7 +2139,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [explicit._id, implicit._id],
       userId,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       { _id: explicit._id, name: 'explicit', body: 'body of explicit' },
       { _id: implicit._id, name: 'implicit', body: 'body of implicit' },
     ]);
@@ -1834,7 +2178,7 @@ describe('resolveManualSkills', () => {
       userId,
       defaultActiveOnShare: true,
     });
-    expect(result).toEqual([{ _id: shared._id, name: 'shared', body: 'shared-body' }]);
+    expect(result).toMatchObject([{ _id: shared._id, name: 'shared', body: 'shared-body' }]);
   });
 
   it('allows deployment skills even when shared skills default inactive', async () => {
@@ -1849,7 +2193,9 @@ describe('resolveManualSkills', () => {
       userId,
       defaultActiveOnShare: false,
     });
-    expect(result).toEqual([{ _id: deployment._id, name: 'deployment', body: 'deployment-body' }]);
+    expect(result).toMatchObject([
+      { _id: deployment._id, name: 'deployment', body: 'deployment-body' },
+    ]);
   });
 
   it('drops explicitly-deactivated skills (skillStates override wins over ownership default)', async () => {
@@ -1874,7 +2220,7 @@ describe('resolveManualSkills', () => {
       defaultActiveOnShare: false,
       skillStates: { [shared._id.toString()]: true },
     });
-    expect(result).toEqual([{ _id: shared._id, name: 'shared-on', body: 'on-body' }]);
+    expect(result).toMatchObject([{ _id: shared._id, name: 'shared-on', body: 'on-body' }]);
   });
 
   it('skips skills with empty bodies (priming nothing adds no value)', async () => {
@@ -1902,7 +2248,7 @@ describe('resolveManualSkills', () => {
       accessibleSkillIds: [good._id],
       userId,
     });
-    expect(result).toEqual([{ _id: good._id, name: 'good', body: 'good-body' }]);
+    expect(result).toMatchObject([{ _id: good._id, name: 'good', body: 'good-body' }]);
   });
 
   it('truncates manual skill lists above MAX_MANUAL_SKILLS to bound concurrent DB lookups', async () => {
@@ -1990,7 +2336,7 @@ describe('injectManualSkillPrimes', () => {
     expect(result.inserted).toBe(1);
     expect(result.insertIdx).toBe(0);
     expect(messages).toHaveLength(2);
-    expect(messages[0].content).toBe('X means...');
+    expect(messages[0].content).toBe(buildSkillPrimeMessage(prime('x', 'X means...')).content);
     expect(messages[1]).toBe(userMsg);
     // The prior-index-0 count follows the message it was attached to: now at idx 1.
     expect(result.indexTokenCountMap).toEqual({ 1: 7 });
@@ -2012,8 +2358,8 @@ describe('injectManualSkillPrimes', () => {
     expect(messages).toHaveLength(5);
     expect(messages[0].content).toBe('turn 1 user');
     expect(messages[1].content).toBe('turn 1 reply');
-    expect(messages[2].content).toBe('A body');
-    expect(messages[3].content).toBe('B body');
+    expect(messages[2].content).toContain('A body');
+    expect(messages[3].content).toContain('B body');
     expect(messages[4].content).toBe('turn 2 user');
     // idx 0 unchanged, idx 1 unchanged, idx 2 shifts to 4 (+ numPrimes).
     expect(result.indexTokenCountMap).toEqual({ 0: 1, 1: 2, 4: 3 });
@@ -2187,6 +2533,19 @@ describe('buildSkillPrimeContentParts', () => {
     expect(ids[1]).toContain('msg_xyz');
   });
 
+  it('stamps the id of the skill each card primed, and none for a prime without one', () => {
+    const _id = new Types.ObjectId();
+    const [primed, bare] = buildSkillPrimeContentParts(
+      [
+        { _id, name: 'brand', body: '# Brand' },
+        { name: 'legal', body: '# Legal' },
+      ],
+      { runId: 'msg_1' },
+    );
+    expect(primed.tool_call.skillId).toBe(_id.toString());
+    expect(bare.tool_call).not.toHaveProperty('skillId');
+  });
+
   it('returns an empty array for empty input', () => {
     expect(buildSkillPrimeContentParts([], { runId: 'msg_1' })).toEqual([]);
   });
@@ -2287,6 +2646,8 @@ describe('resolveAlwaysApplySkills', () => {
     author: Types.ObjectId | string;
     allowedTools?: string[];
     deployment?: boolean;
+    source?: 'inline' | 'github';
+    learning?: 'off' | 'review' | 'automatic';
   };
 
   const mkRow = (
@@ -2318,6 +2679,31 @@ describe('resolveAlwaysApplySkills', () => {
       return { skills, has_more, after: has_more ? String(idx + 1) : null };
     });
 
+  it.each([
+    ['on only because the agent selected it', {}, undefined],
+    ['turned on by the user', { state: true }, ['web_search']],
+    ['written by the user', { own: true }, ['web_search']],
+    ['on for everyone it is shared with', { defaultActiveOnShare: true }, ['web_search']],
+  ])('gives a skill %s the tools it may bring', async (_name, options, tools) => {
+    const { state, own, defaultActiveOnShare } = options as {
+      state?: boolean;
+      own?: boolean;
+      defaultActiveOnShare?: boolean;
+    };
+    const skill = mkRow('tone', own ? userOid : otherAuthor);
+    skill.allowedTools = ['web_search'];
+    const [prime] = await resolveAlwaysApplySkills({
+      listAlwaysApplySkills: buildLister([skill]),
+      accessibleSkillIds: [skill._id],
+      userId,
+      selectedByAgent: true,
+      defaultActiveOnShare,
+      ...(state !== undefined && { skillStates: { [skill._id.toString()]: state } }),
+    });
+    expect(prime.body).toBe(skill.body);
+    expect(prime.allowedTools).toEqual(tools);
+  });
+
   it('returns empty when accessibleSkillIds is empty', async () => {
     const result = await resolveAlwaysApplySkills({
       listAlwaysApplySkills: buildLister([mkRow('foo', userOid)]),
@@ -2334,7 +2720,29 @@ describe('resolveAlwaysApplySkills', () => {
       accessibleSkillIds: [row._id],
       userId,
     });
-    expect(result).toEqual([{ _id: row._id, name: 'my-always', body: 'BODY' }]);
+    expect(result).toMatchObject([{ _id: row._id, name: 'my-always', body: 'BODY' }]);
+  });
+
+  it('carries the author, source and learning mode of the loaded row', async () => {
+    const learner: AlwaysApplyRow = {
+      ...mkRow('learner', otherAuthor),
+      source: 'inline',
+      learning: 'automatic',
+    };
+    const plain = mkRow('plain', userOid);
+    const result = await resolveAlwaysApplySkills({
+      listAlwaysApplySkills: buildLister([learner, plain]),
+      accessibleSkillIds: [learner._id, plain._id],
+      userId,
+      defaultActiveOnShare: true,
+    });
+    expect(result[0]).toMatchObject({
+      author: otherAuthor.toString(),
+      source: 'inline',
+      learning: 'automatic',
+    });
+    expect(result[1]).toMatchObject({ author: userOid.toString() });
+    expect(result[1]).not.toHaveProperty('learning');
   });
 
   it('passes allowedTools through when the row declares them', async () => {
@@ -2347,7 +2755,7 @@ describe('resolveAlwaysApplySkills', () => {
       accessibleSkillIds: [row._id],
       userId,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       { _id: row._id, name: 'with-tools', body: 'body', allowedTools: ['execute_code'] },
     ]);
   });
@@ -2371,7 +2779,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       defaultActiveOnShare: true,
     });
-    expect(result).toEqual([{ _id: shared._id, name: 'shared-on', body: 'shared-body' }]);
+    expect(result).toMatchObject([{ _id: shared._id, name: 'shared-on', body: 'shared-body' }]);
   });
 
   it('allows deployment always-apply skills even when shared skills default inactive', async () => {
@@ -2385,7 +2793,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       defaultActiveOnShare: false,
     });
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       { _id: deployment._id, name: 'deployment-always', body: 'deployment body' },
     ]);
   });
@@ -2497,7 +2905,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       defaultActiveOnShare: true,
     });
-    expect(result).toEqual([{ _id: fresh._id, name: 'shared-name', body: 'FRESH BODY' }]);
+    expect(result).toMatchObject([{ _id: fresh._id, name: 'shared-name', body: 'FRESH BODY' }]);
   });
 
   it('dedupes across page boundaries, not just within a single page', async () => {
@@ -2510,7 +2918,7 @@ describe('resolveAlwaysApplySkills', () => {
       userId,
       maxAlwaysApplySkills: 5,
     });
-    expect(result).toEqual([{ _id: page1[0]._id, name: 'dup', body: 'FIRST' }]);
+    expect(result).toMatchObject([{ _id: page1[0]._id, name: 'dup', body: 'FIRST' }]);
   });
 
   it('stops after MAX_ALWAYS_APPLY_PAGES even when no active row is found', async () => {
@@ -2554,6 +2962,7 @@ describe('resolveAlwaysApplySkills', () => {
 describe('injectSkillPrimes', () => {
   const manual = (name: string, body: string) => ({ name, body });
   const always = (name: string, body: string) => ({ name, body });
+  const primed = (name: string) => buildSkillPrimeMessage({ name, body: name }).content;
 
   it('selects the shared model-bound prime set before downstream consumers run', () => {
     const selected = selectSkillPrimesForTurn({
@@ -2583,8 +2992,8 @@ describe('injectSkillPrimes', () => {
     });
     expect(result.inserted).toBe(2);
     expect(messages).toHaveLength(3);
-    expect(messages[0].content).toBe('legal-body');
-    expect(messages[1].content).toBe('brand-body');
+    expect(messages[0].content).toContain('legal-body');
+    expect(messages[1].content).toContain('brand-body');
     expect(messages[2]).toBe(userMsg);
   });
 
@@ -2629,7 +3038,12 @@ describe('injectSkillPrimes', () => {
     expect(result.inserted).toBe(3);
     expect(result.alwaysApplyDropped).toBe(2);
     // Ordering: [a1, m1, m2, user]
-    expect(messages.map((m) => (m as HumanMessage).content)).toEqual(['a1', 'm1', 'm2', 'user']);
+    expect(messages.map((m) => (m as HumanMessage).content)).toEqual([
+      primed('a1'),
+      primed('m1'),
+      primed('m2'),
+      'user',
+    ]);
   });
 
   it('preserves all manual primes when the cap is below their count (budget clamped to 0)', () => {
@@ -2649,7 +3063,7 @@ describe('injectSkillPrimes', () => {
     // resolver is responsible for capping manual to MAX_MANUAL_SKILLS before here).
     expect(result.inserted).toBe(5);
     const contents = messages.map((m) => (m as HumanMessage).content);
-    expect(contents).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'user']);
+    expect(contents).toEqual([...['m0', 'm1', 'm2', 'm3', 'm4'].map(primed), 'user']);
   });
 
   it('uses MAX_PRIMED_SKILLS_PER_TURN as the default combined cap', () => {
@@ -2692,7 +3106,7 @@ describe('injectSkillPrimes', () => {
     expect(result.inserted).toBe(1);
     expect(result.alwaysApplyDedupedFromManual).toBe(1);
     expect(messages).toHaveLength(2);
-    expect((messages[0] as HumanMessage).content).toBe('manual-body');
+    expect((messages[0] as HumanMessage).content).toContain('manual-body');
     expect((messages[0] as HumanMessage).additional_kwargs.trigger).toBe('manual');
   });
 
@@ -2708,7 +3122,11 @@ describe('injectSkillPrimes', () => {
     expect(result.alwaysApplyDedupedFromManual).toBe(1);
     // Order: always-apply first (distinct), then manual (shared), then user.
     const contents = messages.map((m) => (m as HumanMessage).content);
-    expect(contents).toEqual(['dist-body', 'shared-manual', 'user']);
+    expect(contents).toEqual([
+      buildSkillPrimeMessage({ name: 'distinct', body: 'dist-body' }).content,
+      buildSkillPrimeMessage({ name: 'shared', body: 'shared-manual' }).content,
+      'user',
+    ]);
   });
 
   it('dedups before applying the combined cap so the cap reflects real primes', () => {

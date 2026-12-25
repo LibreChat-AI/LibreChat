@@ -6,7 +6,7 @@ let mockLimit;
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   isEnabled: () => true,
-  captureScheduleFireContext: jest.fn(),
+  captureTurnOrigin: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => {
   const middleware = {
@@ -64,6 +64,7 @@ jest.mock('~/server/services/Responses', () => ({
 jest.mock('~/server/routes/agents/chat', () => require('express').Router());
 jest.mock('~/server/routes/agents/openai', () => require('express').Router());
 jest.mock('~/server/routes/agents/responses', () => require('express').Router());
+jest.mock('~/server/routes/agents/a2a', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
 jest.mock('~/server/routes/agents/management', () => require('express').Router());
 jest.mock('~/server/routes/agents/v1', () => ({ v1: require('express').Router() }));

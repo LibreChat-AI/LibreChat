@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { ListTodo } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { TooltipAnchor } from '@librechat/client';
+import { Button, TooltipAnchor } from '@librechat/client';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   SESSION_RAIL_ID,
@@ -18,6 +18,8 @@ import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useBackgroundTasks from '../BackgroundTasks/useTasks';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { useTaskExpiry } from '../BackgroundTasks/clock';
+import { PanelTransition } from '~/components/ui';
+import { useForegroundRows } from './foreground';
 import useSessionFiles from './useFiles';
 import { useLocalize } from '~/hooks';
 import SessionRail from './Rail';
@@ -37,16 +39,18 @@ function Session({
   conversationId,
   agentId,
   isSubmitting,
+  latestMessageId,
   autoOpen = true,
   files: listFiles = true,
 }: {
   conversationId: string;
   agentId?: string | null;
   isSubmitting: boolean;
+  latestMessageId?: string;
   autoOpen?: boolean;
   /**
    * Whether the conversation's files are listed. Off where leaving one out would change nothing:
-   * an assistants thread keeps its own copy of every attachment upstream.
+   * historical conversations may carry attachments only in saved messages.
    */
   files?: boolean;
 }) {
@@ -81,7 +85,8 @@ function Session({
   useLayoutEffect(() => () => setColumn(false), [setColumn]);
   const target = sheet ? sheetSlot : slot;
   const [now, setNow] = useState(() => Date.now());
-  const view = useBackgroundTasks({ conversationId, isSubmitting, now, details: open });
+  const foreground = useForegroundRows(conversationId, latestMessageId, isSubmitting, open);
+  const view = useBackgroundTasks({ conversationId, isSubmitting, now, details: open, foreground });
   const { activeCount, awaitingCount, failedCount, incomplete } = view;
   useTaskExpiry(view.rows, setNow);
   /** Read only while the rail shows them: a closed rail asks nothing about files. */
@@ -133,22 +138,36 @@ function Session({
       ...(incomplete ? [localize('com_ui_background_tasks_incomplete')] : []),
     ].join('; ') || title;
 
+  const rail = (
+    <SessionRail
+      view={view}
+      files={files}
+      conversationId={conversationId}
+      agentId={agentId}
+      sheet={sheet}
+      onClose={close}
+    />
+  );
+
   return (
     <>
       <TooltipAnchor
         description={label}
         render={
-          <button
+          <Button
             type="button"
+            size="icon"
+            variant="header-action"
             id={SESSION_TOGGLE_ID}
             aria-label={label}
+            data-active={open || undefined}
             aria-expanded={open}
             aria-controls={open ? SESSION_RAIL_ID : undefined}
             data-testid="header-background-tasks-button"
             onClick={() => setOpen(!open)}
-            className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control relative inline-flex size-9 flex-shrink-0 items-center justify-center border transition-all ease-in-out"
+            className="relative size-9 shrink-0"
           >
-            <ListTodo className="icon-md" aria-hidden="true" />
+            <ListTodo className="size-4" aria-hidden="true" />
             {(activeCount > 0 || awaitingCount > 0 || failedCount > 0 || incomplete) && (
               <span
                 aria-hidden="true"
@@ -160,20 +179,19 @@ function Session({
                 )}
               />
             )}
-          </button>
+          </Button>
         }
       />
       {open &&
         target != null &&
         createPortal(
-          <SessionRail
-            view={view}
-            files={files}
-            conversationId={conversationId}
-            agentId={agentId}
-            sheet={sheet}
-            onClose={close}
-          />,
+          sheet ? (
+            <PanelTransition id="session" from="end" className="fixed inset-0 z-[100]">
+              {rail}
+            </PanelTransition>
+          ) : (
+            rail
+          ),
           target,
         )}
     </>

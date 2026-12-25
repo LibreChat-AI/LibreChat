@@ -1,5 +1,6 @@
 import { Providers } from '@librechat/agents';
-import { mbToBytes } from 'librechat-data-provider';
+import { logger } from '@librechat/data-schemas';
+import { FileContext, mbToBytes } from 'librechat-data-provider';
 import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
 import type { BedrockDocumentBlock, ServerRequest } from '~/types';
 import type { PayloadContentPart } from './document';
@@ -15,6 +16,7 @@ jest.mock('~/files/validation', () => ({
   validatePdf: jest.fn(),
   validateBedrockDocument: jest.fn(),
   getBedrockDocumentLimit: jest.requireActual('~/files/validation').getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit: jest.requireActual('~/files/validation').getAnthropicPdfPageLimit,
 }));
 
 /** Mock the utils module */
@@ -150,6 +152,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         configuredLimit,
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
 
@@ -179,6 +183,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         undefined,
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
 
@@ -213,14 +219,18 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         undefined,
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
 
     it('should use endpoint-specific config for Anthropic', async () => {
+      const parser = { timeoutMs: 5_000, maxMemoryMiB: 300 };
       const configuredLimit = mbToBytes(20);
       const req = {
         config: {
           fileConfig: {
+            pdfPageCount: parser,
             endpoints: {
               [Providers.ANTHROPIC]: {
                 fileSizeLimit: 20,
@@ -253,6 +263,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.ANTHROPIC,
         configuredLimit,
         undefined,
+        parser,
+        expect.any(Object),
       );
     });
 
@@ -293,6 +305,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.GOOGLE,
         configuredLimit,
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
 
@@ -334,6 +348,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         undefined,
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
   });
@@ -428,6 +444,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(5),
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
 
@@ -463,6 +481,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(50),
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
 
@@ -503,6 +523,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(10),
         undefined,
+        undefined,
+        expect.any(Object),
       );
       expect(mockedValidatePdf).toHaveBeenNthCalledWith(
         2,
@@ -511,6 +533,8 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(10),
         undefined,
+        undefined,
+        expect.any(Object),
       );
     });
   });
@@ -592,10 +616,6 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         ),
       ).rejects.toBeInstanceOf(AttachmentSizeError);
       expect(mockedGetFileStream).not.toHaveBeenCalled();
-      expect(mockedGetConfiguredFileSizeLimit).toHaveBeenCalledWith(
-        req,
-        expect.objectContaining({ explicit: true }),
-      );
     });
 
     it('bounds the Bedrock read at the limit and reports an object larger than its record', async () => {
@@ -1246,6 +1266,147 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       expect(result.files).toHaveLength(0);
     });
 
+    describe('generated files on OpenAI Chat Completions vs Responses API', () => {
+      it.each([
+        ['PNG code output', 'image/png', 'chart.png', FileContext.execute_code_snapshot],
+        ['ZIP code output', 'application/zip', 'bundle.zip', FileContext.execute_code_snapshot],
+        ['ZIP legacy code output', 'application/zip', 'bundle.zip', FileContext.execute_code],
+        ['PNG tool artifact', 'image/png', 'plot.png', FileContext.run_artifact],
+        ['ZIP tool artifact', 'application/zip', 'out.zip', FileContext.run_artifact],
+        ['generated image', 'image/png', 'render.png', FileContext.image_generation],
+      ])(
+        'does not send generated %s as a file part to OpenAI Chat Completions',
+        async (_label, mimeType, filename, context) => {
+          const req = createMockRequest(30) as ServerRequest;
+          const file = { ...createMockDocFile(1, mimeType, filename), context };
+
+          const result = await encodeAndFormatDocuments(
+            req,
+            [file],
+            { provider: Providers.OPENAI, model: 'gpt-5.4' },
+            mockStrategyFunctions,
+          );
+
+          expect(result.documents).toHaveLength(0);
+          expect(result.files).toHaveLength(0);
+          expect(mockedGetFileStream).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([FileContext.execute_code_snapshot, FileContext.run_artifact])(
+        'still sends a generated PDF (%s) as a file part to OpenAI Chat Completions',
+        async (context) => {
+          const req = createMockRequest(30) as ServerRequest;
+          const file = { ...createMockFile(1), context };
+          const mockContent = Buffer.from('%PDF-1.4 generated').toString('base64');
+          mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+          mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+          const result = await encodeAndFormatDocuments(
+            req,
+            [file],
+            { provider: Providers.OPENAI, model: 'gpt-5.4' },
+            mockStrategyFunctions,
+          );
+
+          expect(result.documents).toEqual([
+            {
+              type: 'file',
+              file: {
+                filename: file.filename,
+                file_data: `data:application/pdf;base64,${mockContent}`,
+              },
+            },
+          ]);
+          expect(result.files).toHaveLength(1);
+        },
+      );
+
+      it('sends a generated CSV as a text part rather than a file part on OpenAI Chat Completions', async () => {
+        const req = createMockRequest(30) as ServerRequest;
+        const file = {
+          ...createMockDocFile(1, 'text/csv', 'report.csv'),
+          context: FileContext.execute_code_snapshot,
+        };
+        const mockContent = Buffer.from('a,b\n1,2').toString('base64');
+        mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+
+        const result = await encodeAndFormatDocuments(
+          req,
+          [file],
+          { provider: Providers.OPENAI, model: 'gpt-5.4' },
+          mockStrategyFunctions,
+        );
+
+        expect(result.documents).toEqual([
+          { type: 'text', text: 'File: "report.csv"\n\na,b\n1,2' },
+        ]);
+        expect(result.files).toHaveLength(1);
+      });
+
+      it.each([
+        ['PNG', 'image/png', 'chart.png'],
+        ['ZIP', 'application/zip', 'bundle.zip'],
+        ['PDF', 'application/pdf', 'report.pdf'],
+      ])(
+        'leaves OpenAI Responses API behavior unchanged for generated %s',
+        async (_label, mimeType, filename) => {
+          const req = createMockRequest(30) as ServerRequest;
+          const file = {
+            ...createMockDocFile(1, mimeType, filename),
+            context: FileContext.execute_code_snapshot,
+          };
+          const mockContent = Buffer.from('generated-bytes').toString('base64');
+          mockedGetFileStream.mockResolvedValue({ file, content: mockContent, metadata: file });
+          mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+          const result = await encodeAndFormatDocuments(
+            req,
+            [file],
+            { provider: Providers.OPENAI, model: 'gpt-5.4', useResponsesApi: true },
+            mockStrategyFunctions,
+          );
+
+          expect(result.documents).toEqual([
+            {
+              type: 'input_file',
+              filename,
+              file_data: `data:${mimeType};base64,${mockContent}`,
+            },
+          ]);
+          expect(result.files).toHaveLength(1);
+        },
+      );
+
+      it('skips generated non-PDF binaries in shared history when a recipient uses OpenAI Chat Completions', async () => {
+        const req = createMockRequest(30) as ServerRequest;
+        const zip = {
+          ...createMockDocFile(1, 'application/zip', 'bundle.zip'),
+          context: FileContext.run_artifact,
+        };
+        const pdf = { ...createMockFile(1), context: FileContext.run_artifact };
+        const pdfContent = Buffer.from('%PDF-1.4 shared').toString('base64');
+        mockedGetFileStream.mockResolvedValue({ file: pdf, content: pdfContent, metadata: pdf });
+        mockedValidatePdf.mockResolvedValue({ isValid: true });
+
+        const result = await encodeAndFormatDocuments(
+          req,
+          [zip, pdf],
+          {
+            provider: Providers.OPENAI,
+            useResponsesApi: true,
+            recipients: [{ provider: Providers.OPENAI, model_parameters: { model: 'gpt-5.4' } }],
+          },
+          mockStrategyFunctions,
+        );
+
+        expect(result.documents).toHaveLength(1);
+        expect(result.files).toHaveLength(1);
+        expect(result.files[0].file_id).toBe(pdf.file_id);
+        expect(mockedGetFileStream).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('should throw when generic file exceeds configured size limit', async () => {
       const req = createMockRequest(1, Providers.ANTHROPIC) as ServerRequest;
       const file = createMockDocFile(2, 'text/plain', 'large.txt');
@@ -1755,5 +1916,298 @@ describe('encodeAndFormatDocuments - files missing from storage', () => {
     );
     expect(onMissingFile).not.toHaveBeenCalled();
     expect(result.documents).toEqual([]);
+  });
+});
+
+describe('encodeAndFormatDocuments - agents sharing a history', () => {
+  const file = (filename: string, type: string): IMongoFile =>
+    ({
+      _id: new Types.ObjectId(),
+      user: new Types.ObjectId(),
+      file_id: `file-${filename}`,
+      filename,
+      type,
+      bytes: 1024,
+      object: 'file',
+      usage: 0,
+      source: 'local',
+      filepath: `/uploads/${filename}`,
+    }) as unknown as IMongoFile;
+  const req = { config: {} } as unknown as ServerRequest;
+  const pdfData = Buffer.from('%PDF-1.4').toString('base64');
+  const csv = 'a,b\n1,2';
+  const pdf = file('Q3 report (final).pdf', 'application/pdf');
+  const claude = { provider: Providers.ANTHROPIC, model_parameters: { model: 'claude-opus-4-1' } };
+  const responses = { provider: Providers.OPENAI, model_parameters: { useResponsesApi: true } };
+  const bedrock = { provider: Providers.BEDROCK, model_parameters: { model: 'amazon.nova-pro' } };
+  const sharedPdf = {
+    type: 'file',
+    source_type: 'base64',
+    mime_type: 'application/pdf',
+    data: pdfData,
+    metadata: {
+      name: 'Q3 report (final)_pdf',
+      filename: 'Q3 report (final).pdf',
+      context: 'File: "Q3 report (final).pdf"',
+      citations: { enabled: true },
+    },
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedValidatePdf.mockResolvedValue({ isValid: true });
+    mockedValidateBedrockDocument.mockResolvedValue({ isValid: true });
+    mockedGetFileStream.mockImplementation(async (_req, attachment) => ({
+      file: attachment,
+      content:
+        attachment.type === 'application/pdf' ? pdfData : Buffer.from(csv).toString('base64'),
+      metadata: attachment,
+    }));
+  });
+
+  it.each([
+    [
+      'Claude agents',
+      { provider: Providers.ANTHROPIC, recipients: [claude] },
+      {
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: pdfData },
+      },
+    ],
+    [
+      'Chat Completions agents',
+      { provider: Providers.OPENAI, recipients: [{ provider: Providers.XAI }] },
+      { type: 'file', file: { filename: pdf.filename, file_data: expect.any(String) } },
+    ],
+    [
+      'Responses API agents',
+      { provider: Providers.OPENAI, useResponsesApi: true, recipients: [responses] },
+      { type: 'input_file', filename: pdf.filename },
+    ],
+    [
+      'Gemini agents',
+      { provider: Providers.GOOGLE, recipients: [{ provider: Providers.VERTEXAI }] },
+      { type: 'media', mimeType: 'application/pdf', data: pdfData },
+    ],
+    [
+      'Bedrock agents',
+      { provider: Providers.BEDROCK, recipients: [bedrock] },
+      { type: 'file', metadata: { name: 'Q3 report (final)_pdf' } },
+    ],
+  ])('keeps the native block when only %s read the history', async (_name, params, block) => {
+    const result = await encodeAndFormatDocuments(req, [pdf], params, jest.fn());
+
+    expect(result.documents).toEqual([expect.objectContaining(block)]);
+    expect(result.documents[0]).not.toHaveProperty('metadata.filename');
+  });
+
+  it('builds a block every agent can read when an agent uses another API', async () => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [pdf, file('data.csv', 'text/csv')],
+      { provider: Providers.OPENAI, recipients: [responses] },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([
+      sharedPdf,
+      { type: 'text', text: `File: "data.csv"\n\n${csv}` },
+    ]);
+    expect(result.files).toHaveLength(2);
+  });
+
+  it('treats Claude behind an OpenAI-compatible gateway as its own document format', async () => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [file('data.csv', 'text/csv')],
+      {
+        provider: Providers.OPENAI,
+        model: 'gpt-4.1',
+        recipients: [{ provider: Providers.OPENROUTER, model_parameters: { model: 'claude-4' } }],
+      },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([{ type: 'text', text: `File: "data.csv"\n\n${csv}` }]);
+  });
+
+  it('leaves out a binary type a Bedrock agent cannot read and keeps the ones it can', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const docx = file(
+      'brief.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    const pptx = file(
+      'deck.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    );
+
+    const result = await encodeAndFormatDocuments(
+      req,
+      [pptx, docx, pdf],
+      { provider: Providers.OPENAI, recipients: [bedrock] },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([
+      expect.objectContaining({
+        mime_type: docx.type,
+        metadata: expect.objectContaining({ name: 'brief_docx' }),
+      }),
+      sharedPdf,
+    ]);
+    expect(result.files.map(({ filename }) => filename)).toEqual([docx.filename, pdf.filename]);
+    expect(mockedGetFileStream).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"deck.pptx"'));
+  });
+
+  it("fails the turn with a reader's reason when a PDF exceeds that reader's limits", async () => {
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, provider) =>
+      provider === Providers.ANTHROPIC
+        ? { isValid: false, error: "PDF exceeds Anthropic's 100-page limit" }
+        : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        { provider: Providers.OPENAI, recipients: [responses, claude] },
+        jest.fn(),
+      ),
+    ).rejects.toThrow("PDF validation failed: PDF exceeds Anthropic's 100-page limit");
+    expect(mockedValidatePdf.mock.calls.map((call) => call.slice(2))).toEqual([
+      [Providers.OPENAI, undefined, undefined, undefined, { vertex: false }],
+      [Providers.ANTHROPIC, undefined, 'claude-opus-4-1', undefined, { vertex: false }],
+    ]);
+  });
+
+  it("checks a Bedrock reader's document limit for the binary types it reads", async () => {
+    const docx = file(
+      'brief.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+    mockedValidateBedrockDocument.mockResolvedValue({ isValid: false, error: 'over 4.5MB' });
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [docx],
+        { provider: Providers.OPENAI, recipients: [bedrock] },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('Document validation failed: over 4.5MB');
+    expect(mockedValidateBedrockDocument).toHaveBeenCalledWith(
+      Buffer.from(csv).length,
+      docx.type,
+      undefined,
+      undefined,
+      'amazon.nova-pro',
+    );
+  });
+
+  it("checks a reader on the primary agent's own format whose model has a stricter limit", async () => {
+    const llama = 'meta.llama3-70b-instruct-v1:0';
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, _provider, _limit, model) =>
+      model === llama ? { isValid: false, error: 'over 4.5MB' } : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        {
+          provider: Providers.BEDROCK,
+          model: 'anthropic.claude-sonnet-4-20250514-v1:0',
+          recipients: [{ provider: Providers.BEDROCK, model_parameters: { model: llama } }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('PDF validation failed: over 4.5MB');
+  });
+
+  it("applies a reader's configured size limit to every document type", async () => {
+    mockedGetConfiguredFileSizeLimit.mockImplementation((_req, params) =>
+      params.endpoint === 'small-gateway' ? 4 : undefined,
+    );
+    const docx = file(
+      'brief.docx',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [docx],
+        {
+          provider: Providers.OPENAI,
+          recipients: [{ provider: Providers.OPENAI, endpoint: 'small-gateway' }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('File size (~0.0MB) exceeds the configured limit for openAI');
+  });
+
+  it("refuses a file over a Bedrock reader's limit from its recorded size, without reading it", async () => {
+    const large = { ...pdf, bytes: 8 * 1024 * 1024 } as IMongoFile;
+    const llama = { provider: Providers.BEDROCK, model_parameters: { model: 'meta.llama3-70b' } };
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [large],
+        { provider: Providers.OPENAI, recipients: [llama] },
+        jest.fn(),
+      ),
+    ).rejects.toBeInstanceOf(AttachmentSizeError);
+    expect(mockedGetFileStream).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat the primary agent's checks for a reader that shares them", async () => {
+    await encodeAndFormatDocuments(
+      req,
+      [pdf],
+      { provider: Providers.ANTHROPIC, model: 'claude-sonnet-4-5', recipients: [claude] },
+      jest.fn(),
+    );
+
+    expect(mockedValidatePdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks an Anthropic reader whose model has a different page limit than the primary's", async () => {
+    const haiku = 'claude-haiku-4-5';
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, _provider, _limit, model) =>
+      model === haiku ? { isValid: false, error: 'over 100 pages' } : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        {
+          provider: Providers.ANTHROPIC,
+          model: 'claude-opus-5-5',
+          recipients: [{ provider: Providers.ANTHROPIC, model_parameters: { model: haiku } }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('PDF validation failed: over 100 pages');
+  });
+
+  it('does not count subagents, which never read the history, or agents without a provider', async () => {
+    const result = await encodeAndFormatDocuments(
+      req,
+      [pdf],
+      {
+        provider: Providers.ANTHROPIC,
+        recipients: [
+          { ...claude, subagentAgentConfigs: [{ provider: Providers.OPENAI }] },
+          { model_parameters: { useResponsesApi: true } },
+        ],
+      },
+      jest.fn(),
+    );
+
+    expect(result.documents).toEqual([expect.objectContaining({ type: 'document' })]);
   });
 });

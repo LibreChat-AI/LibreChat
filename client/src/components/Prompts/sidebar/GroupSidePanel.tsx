@@ -3,10 +3,13 @@ import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
 import { Button, Sidebar, Spinner, TooltipAnchor } from '@librechat/client';
 import type { PromptGroupListResponse } from 'librechat-data-provider';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useLocalize, useNavScrolling, activateCatalog } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import PromptGroupSkeleton from '../lists/PromptGroupSkeleton';
+import { PanelContent, LoadError } from '~/components/ui';
 import { usePromptGroupsContext } from '~/Providers';
-import { PanelContent } from '~/components/ui';
 import List from '../lists/List';
 import { cn } from '~/utils';
 import store from '~/store';
@@ -35,9 +38,11 @@ export default function GroupSidePanel({
 
   /** A collapsed sidebar keeps this panel mounted, so stop draining pages into it */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
+  const workspace = useWorkspace();
   /** Mirrors UnifiedSidebar's panelExpanded: the insights route collapses the
    * panel while the atom stays true, so visibility is atom AND route */
-  const panelVisible = sidebarExpanded && !location.pathname.startsWith('/insights');
+  const panelVisible =
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
 
   /** The panel stays mounted while hidden, so only a visible panel releases
    * its catalog ahead of the background warmup schedule */
@@ -51,8 +56,11 @@ export default function GroupSidePanel({
     nextCursor: context?.nextCursor,
     isFetchingNext: context?.isFetchingNextPage ?? false,
     fetchNextPage: context?.fetchNextPage,
-    enabled: sidebarExpanded,
+    enabled: panelVisible,
   });
+
+  const loadError = useLoadFailure(context?.groupsQuery ?? {});
+  const staleError = useStaleFailure(context?.groupsQuery ?? {});
 
   if (!context) {
     return null;
@@ -87,19 +95,23 @@ export default function GroupSidePanel({
         <div className="text-text-primary shrink-0">{children}</div>
         <PanelContent
           ref={containerRef}
-          isLoading={!!groupsQuery.isLoading}
+          isLoading={groupsQuery.isLoading && loadError == null}
           skeleton={<PromptGroupSkeleton />}
           className="text-text-primary flex scrollbar-gutter-stable flex-col gap-2 overflow-x-hidden ps-3 pe-1 pb-3"
         >
-          <List groups={promptGroups} isChatRoute={isChatRoute} />
+          {loadError != null ? (
+            <LoadError title={localize('com_ui_prompts_load_error')} failure={loadError} />
+          ) : (
+            <List groups={promptGroups} isChatRoute={isChatRoute} />
+          )}
           {/* Appending the next page, so the loaded rows stay put */}
           {isFetchingNextPage && (
             <div className="flex shrink-0 justify-center py-2">
-              <Spinner className="size-4" />
-              <span className="sr-only" aria-live="polite" aria-atomic="true">
-                {localize('com_ui_loading')}
-              </span>
+              <Spinner className="size-4" aria-label={localize('com_ui_loading')} />
             </div>
+          )}
+          {staleError != null && (
+            <LoadError beside title={localize('com_ui_prompts_load_error')} failure={staleError} />
           )}
         </PanelContent>
       </div>

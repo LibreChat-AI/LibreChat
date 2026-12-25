@@ -1,14 +1,17 @@
 import { useEffect, useRef } from 'react';
+import { useSetAtom } from 'jotai';
 import { useRecoilState, useSetRecoilState } from 'recoil';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import { STTEndpoints, TTSEndpoints } from '~/common';
+import { setTTSCacheLimit } from '~/utils/ttscache';
+import { decibelValueAtom } from '~/store/speech';
 import { logger } from '~/utils';
 import store from '~/store';
 
 const VALID_TTS_ENGINES: string[] = [TTSEndpoints.browser, TTSEndpoints.external];
 
 /**
- * Initializes speech-related Recoil values from the server-side custom
+ * Initializes speech settings from the server-side custom
  * configuration on first load (only when the user is authenticated)
  */
 export default function useSpeechSettingsInit(isAuthenticated: boolean) {
@@ -25,7 +28,7 @@ export default function useSpeechSettingsInit(isAuthenticated: boolean) {
     engineSTT: setEngineSTT,
     languageSTT: useSetRecoilState(store.languageSTT),
     autoTranscribeAudio: useSetRecoilState(store.autoTranscribeAudio),
-    decibelValue: useSetRecoilState(store.decibelValue),
+    decibelValue: useSetAtom(decibelValueAtom),
     autoSendText: useSetRecoilState(store.autoSendText),
     engineTTS: setEngineTTS,
     voice: useSetRecoilState(store.voice),
@@ -34,6 +37,10 @@ export default function useSpeechSettingsInit(isAuthenticated: boolean) {
     automaticPlayback: useSetRecoilState(store.automaticPlayback),
     playbackRate: useSetRecoilState(store.playbackRate),
   }).current;
+
+  useEffect(() => {
+    setTTSCacheLimit(isAuthenticated && data ? data.cacheMaxEntries : 0);
+  }, [isAuthenticated, data]);
 
   useEffect(() => {
     if (!isAuthenticated) {

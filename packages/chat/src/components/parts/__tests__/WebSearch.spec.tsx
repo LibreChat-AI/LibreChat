@@ -10,6 +10,7 @@ import type { ReactElement } from 'react';
 import { GeneratedToolLabelContext } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import WebSearch from '../WebSearch';
 
 function render(node: ReactElement) {
@@ -18,19 +19,7 @@ function render(node: ReactElement) {
   );
 }
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string, values?: Record<string, unknown>) => {
-    const translations: Record<string, string> = {
-      com_ui_web_searching: 'Searching the web',
-      com_ui_web_searched: 'Searched the web',
-      com_ui_web_search_source: `${values?.count ?? 1} source`,
-      com_ui_web_search_sources: `${values?.count ?? 0} sources`,
-      com_ui_web_search_details: 'Search details',
-    };
-    return translations[key] ?? key;
-  },
-}));
+beforeAll(initEnglish);
 
 function source(link: string, title: string): ValidSource {
   return { link, title } as ValidSource;
@@ -59,6 +48,26 @@ describe('WebSearch', () => {
     fireEvent.click(screen.getByRole('button', { name: /Searched the web/ }));
     expect(screen.getByRole('link')).toHaveAttribute('href', 'https://pi.example.com/1');
     expect(screen.queryByRole('link', { name: /Other/ })).not.toBeInTheDocument();
+  });
+
+  it('links only web addresses and keeps the text of the other sources', () => {
+    render(
+      <WebSearch
+        initialProgress={1}
+        isSubmitting={false}
+        attachments={[
+          attachment(0, [
+            source('https://pi.example.com/1', 'Pi'),
+            source('javascript:void(0)', 'Script'),
+          ]),
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Searched the web/ }));
+    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://pi.example.com/1');
+    expect(screen.getByText('Script')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Script/ })).not.toBeInTheDocument();
   });
 
   it('renders nothing for a legacy search error when no failure card is supplied', () => {

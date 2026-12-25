@@ -18,7 +18,9 @@ import type { ResumeContentProtectionDependencies } from '../hitl/protection';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { Response, ResponseResumeAdmissionResult } from './types';
 import type { JobMetadataPatch } from '~/stream/interfaces/IJobStore';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseDecisionDependencies } from './decision';
+import type { ProjectGrantDeps } from '~/projects/access';
 import type { GenerationJob } from '~/types/stream';
 import {
   buildResolvedAskUserQuestion,
@@ -32,20 +34,23 @@ import {
 import { hasDurableAgentInterruptCheckpoint, resolveCheckpointerConfig } from '../checkpointer';
 import { getChatProjectContextKey, resolveChatProjectContext } from '~/projects/context';
 import { isContentTraversalLimitError } from '~/protection/adapters/nested';
+import { projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getResumeAgentSnapshot } from '../hitl/inspection';
 import { preflightResumeContent } from '../hitl/preflight';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { resolveResponseReviewDecision } from './decision';
+import { readBackgroundFileRequest } from './fileRequest';
 import { canonicalResponseJSON } from './background';
 import { isResponseTenantId } from './scope';
 import { responseTenantId } from './scope';
 
 export interface ResponseResumeValidationDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   findUser: (userId: string) => Promise<IUser | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
   content: ResumeContentProtectionDependencies;
-  projects: ResolveChatProjectContextDeps;
+  projects: Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> & ProjectGrantDeps;
   jobs: Pick<GenerationJobManagerClass, 'getResumeState'>;
 }
 
@@ -77,7 +82,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       return;
     }
     if (!retained.success) return;
-    const originalRequest = JSON.parse(record.requestJSON);
+    const originalRequest = readBackgroundFileRequest(record, deps.getFileCipher);
     if (
       !action.requestFingerprint ||
       !action.requestFingerprintV2 ||
@@ -144,7 +149,13 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
           conversationId: record.conversationId,
           includeResources: true,
         },
-        deps.projects,
+        {
+          getConvo: deps.projects.getConvo,
+          getProjectFiles: deps.projects.getProjectFiles,
+          getChatProject: projectReaderFor(user, deps.projects),
+          canUseProjects: projectsAccessFor(user, { getRoleByName: deps.content.getRoleByName }),
+          projectsConfig: config.projects,
+        },
       ),
     ]);
     if (!agent || action.projectContextKey !== getChatProjectContextKey(project)) return;
@@ -262,7 +273,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       decision,
       resolution: mapped.resolution,
     });
-    return provenance ? { ok: true, provenance } : { ok: false };
+    return provenance ? { ok: true, provenance, toolDecisions: decision.decisions } : { ok: false };
   };
   return { validateDecision, validateResume };
 }
@@ -281,7 +292,15 @@ export interface ResponseResumeAdmissionDependencies {
   validate: (
     record: StoredResponseRecord,
     job: GenerationJob,
-  ) => Promise<{ ok: true; provenance: ResumeProvenance } | { ok: false }>;
+  ) => Promise<
+    | {
+        ok: true;
+        provenance: ResumeProvenance;
+        /** The decisions this resume runs, for the job's approval records and the audit log. */
+        toolDecisions?: readonly Agents.ToolApprovalResolution[];
+      }
+    | { ok: false }
+  >;
   now?: () => number;
 }
 
@@ -356,6 +375,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
           intent.actionId,
           {
             ...validation.provenance,
+            toolDecisions: validation.toolDecisions,
             providerExecutionId: intent.providerExecutionId,
             providerDrained: true,
           },

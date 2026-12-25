@@ -1,9 +1,11 @@
 import * as React from 'react';
-import { useState, useCallback } from 'react';
+import { useId, useState, useCallback } from 'react';
 import { Eye, EyeOff, Copy, Check } from 'lucide';
 import { floatingLabel, floatingSecretButton } from './floating';
 import { cn, disabledInkClasses } from '~/utils';
+import { TooltipAnchor } from './Tooltip';
 import { MorphIcon } from './MorphIcon';
+import { useLocalize } from '~/hooks';
 import './Field.css';
 import { fieldControl, fieldInvalid } from './Field';
 import { INPUT_VARIANTS } from './Input';
@@ -27,6 +29,14 @@ export interface SecretInputProps
   controlsClassName?: string;
   buttonClassName?: string;
   controlsOnHover?: boolean;
+  /**
+   * A value is already stored but never sent to the client. While the field is still empty it
+   * shows a masked placeholder and cannot be revealed; the first edit clears it, so the field
+   * holds only what was typed.
+   */
+  saved?: boolean;
+  /** The screen reader hint for a stored value (default: "Saved"). */
+  savedLabel?: string;
 }
 
 const SecretInput: React.ForwardRefExoticComponent<
@@ -50,13 +60,24 @@ const SecretInput: React.ForwardRefExoticComponent<
       copyFeedbackDuration = 2000,
       disabled,
       value,
+      saved = false,
+      savedLabel = 'Saved',
+      onChange,
+      onKeyDown,
       ...props
     },
     ref,
   ) => {
+    const localize = useLocalize();
     const isFloating = variant === 'floating';
+    const hintId = useId();
     const [isVisible, setIsVisible] = useState(false);
+    const [edited, setEdited] = useState(false);
+    const masked = saved && !edited && (value == null || value === '');
     const [isCopied, setIsCopied] = useState(false);
+
+    const copyLabel = localize(isCopied ? 'com_ui_copied' : 'com_ui_copy_to_clipboard');
+    const secretLabel = localize(isVisible ? 'com_ui_hide_secret' : 'com_ui_show_secret');
 
     const toggleVisibility = useCallback(() => {
       setIsVisible((prev) => !prev);
@@ -105,7 +126,36 @@ const SecretInput: React.ForwardRefExoticComponent<
           placeholder={isFloating ? ' ' : undefined}
           spellCheck={false}
           {...props}
+          /** Tells the field from others also while its value is shown. */
+          data-secret=""
+          aria-describedby={
+            masked
+              ? [hintId, props['aria-describedby']].filter(Boolean).join(' ')
+              : props['aria-describedby']
+          }
+          onChange={(event) => {
+            setEdited(true);
+            onChange?.(event);
+          }}
+          onKeyDown={(event) => {
+            /** Deleting the placeholder clears it, as typing over it does. */
+            if (masked && (event.key === 'Backspace' || event.key === 'Delete')) setEdited(true);
+            onKeyDown?.(event);
+          }}
         />
+        {masked && (
+          <>
+            <span
+              aria-hidden="true"
+              className="text-field-text pointer-events-none absolute inset-y-0 start-3 flex items-center text-sm tracking-widest select-none"
+            >
+              ••••••••••••
+            </span>
+            <span id={hintId} className="sr-only">
+              {savedLabel}
+            </span>
+          </>
+        )}
         {label != null && (
           <label htmlFor={id} className={cn(isFloating && floatingLabel, labelClassName)}>
             {label}
@@ -122,41 +172,51 @@ const SecretInput: React.ForwardRefExoticComponent<
         >
           {copyButton}
           {showCopy && copyButton == null && (
-            <button
-              type="button"
-              onClick={handleCopy}
-              disabled={disabled || !value}
-              className={cn(
-                'text-text-secondary focus-visible:ring-focus-control inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden [&>svg]:block',
-                disabled || !value
-                  ? 'cursor-not-allowed opacity-50'
-                  : 'hover:bg-surface-hover hover:text-text-primary',
-                disabledInkClasses,
-                isFloating && floatingSecretButton,
-                buttonClassName,
-              )}
-              aria-label={isCopied ? 'Copied' : 'Copy to clipboard'}
-            >
-              <MorphIcon icon={isCopied ? Check : Copy} className="size-4" />
-            </button>
+            <TooltipAnchor
+              description={copyLabel}
+              render={
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  disabled={disabled || !value}
+                  className={cn(
+                    'text-text-secondary focus-visible:ring-focus-control inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden [&>svg]:block',
+                    disabled || !value
+                      ? 'cursor-not-allowed opacity-50'
+                      : 'hover:bg-surface-hover hover:text-text-primary',
+                    disabledInkClasses,
+                    isFloating && floatingSecretButton,
+                    buttonClassName,
+                  )}
+                  aria-label={copyLabel}
+                >
+                  <MorphIcon icon={isCopied ? Check : Copy} className="size-4" />
+                </button>
+              }
+            />
           )}
-          <button
-            type="button"
-            onClick={toggleVisibility}
-            disabled={disabled}
-            className={cn(
-              'text-text-secondary focus-visible:ring-focus-control inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden [&>svg]:block',
-              disabled
-                ? 'cursor-not-allowed opacity-50'
-                : 'hover:bg-surface-hover hover:text-text-primary',
-              disabledInkClasses,
-              isFloating && floatingSecretButton,
-              buttonClassName,
-            )}
-            aria-label={isVisible ? 'Hide secret' : 'Show secret'}
-          >
-            <MorphIcon icon={isVisible ? EyeOff : Eye} className="size-4" />
-          </button>
+          <TooltipAnchor
+            description={secretLabel}
+            render={
+              <button
+                type="button"
+                onClick={toggleVisibility}
+                disabled={disabled || masked}
+                className={cn(
+                  'text-text-secondary focus-visible:ring-focus-control inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden [&>svg]:block',
+                  disabled || masked
+                    ? 'cursor-not-allowed opacity-50'
+                    : 'hover:bg-surface-hover hover:text-text-primary',
+                  disabledInkClasses,
+                  isFloating && floatingSecretButton,
+                  buttonClassName,
+                )}
+                aria-label={secretLabel}
+              >
+                <MorphIcon icon={isVisible ? EyeOff : Eye} className="size-4" />
+              </button>
+            }
+          />
         </div>
       </div>
     );

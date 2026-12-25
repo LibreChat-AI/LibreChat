@@ -107,7 +107,7 @@ function createDeps(overrides: Partial<AdminConfigDeps> = {}): AdminConfigDeps {
     toggleConfigActiveTracked: methods.toggleConfigActiveTracked,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     getAppConfig: async () => baseAppConfig,
     invalidateConfigCaches: jest.fn(async () => undefined),
     recordAuditEntry: jest.fn(async () => undefined),
@@ -258,7 +258,10 @@ describe('hiding librechat.yaml custom endpoints by key', () => {
         {
           op: 'upsertEntry',
           fieldPath: 'endpoints.custom',
-          entry: endpoint('My Endpoint', { apiKey: '${MY_ENDPOINT_KEY}' }),
+          entry: endpoint('My Endpoint', {
+            apiKey: '${MY_ENDPOINT_KEY}',
+            baseURL: 'https://my.example.com/v1',
+          }),
         },
       ],
     });

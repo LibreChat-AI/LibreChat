@@ -44,6 +44,8 @@ export type MinimalConversation = Pick<
   s.TConversation,
   | 'conversationId'
   | 'endpoint'
+  | 'agent_id'
+  | 'expiredAt'
   | 'title'
   | 'createdAt'
   | 'updatedAt'
@@ -61,7 +63,7 @@ export type MinimalConversation = Pick<
   | 'codeEnvironmentMode'
   | 'codeWorkspaces'
   | 'codeDecisionListed'
->;
+> & { retentionDeadline?: string | null };
 
 export type ConversationListResponse = {
   conversations: MinimalConversation[];
@@ -84,6 +86,10 @@ export type ProjectListParams = {
 
 export type ProjectListResponse = {
   projects: t.TChatProject[];
+  /** Projects of others, with the first page only. */
+  shared?: t.TChatProject[];
+  /** There are more of those than the server lists. A search reaches the rest. */
+  moreShared?: boolean;
   nextCursor: string | null;
 };
 
@@ -337,6 +343,10 @@ export interface MCPAuthValuesResponse {
   success: boolean;
   serverName: string;
   authValueFlags: Record<string, boolean>;
+  /** The saved values of the variables marked `sensitive: false`; secrets are never included. */
+  authValues?: Record<string, string>;
+  /** Whether a sign-in is stored for the server, also one that has expired. */
+  signedIn?: boolean;
 }
 
 /**

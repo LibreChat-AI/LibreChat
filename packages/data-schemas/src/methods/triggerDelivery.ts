@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { backgroundResultMetadata } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
+import type { ManualSubscriptionRun, ScheduleMCPOutcome } from 'librechat-data-provider';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
   AgentEventActorDetachedAction,
@@ -10,9 +11,13 @@ import type {
   AgentTriggerDeadLetter,
   AgentTriggerDeliveryFailure,
   AgentTriggerHandlingState,
+  AgentTriggerRunStatus,
+  AgentTriggerRunState,
   AgentTriggerDeliveryRecord,
   AgentTriggerDeliveryStatusRecord,
   AgentTriggerOrderingBlock,
+  AgentTriggerLaneTail,
+  AgentTriggerWait,
   IAgentTriggerDelivery,
   IAgentTriggerDeliveryDocument,
   IAgentTriggerLaneSequence,
@@ -20,6 +25,9 @@ import type {
   IAgentTriggerUserPurge,
   IAgentTriggerUserPurgeDocument,
 } from '~/types/triggerDelivery';
+import type { IScheduleRun } from '~/types/schedule';
+import type { IConversation } from '~/types/convo';
+import type { EventStopScope } from './triggerRun';
 import type { MessageMethods } from './message';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
@@ -30,10 +38,20 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from '~/types/triggerDelivery';
+import { tenantPartitionFilter, tenantRows } from '~/models/plugins/tenantIsolation';
+import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 const DUPLICATE_KEY = 11000;
@@ -45,6 +63,10 @@ const MAX_DEAD_LETTER_LIMIT = 200;
 const DEFAULT_PURGE_RECOVERY_LIMIT = 25;
 const MAX_PURGE_RECOVERY_LIMIT = 200;
 const HISTORY_LIMIT = 64;
+/** How many waiting rows are read at a time to find the next one that can start. */
+const WAKE_BATCH = 50;
+/** How long a run that was woken has to take the place before another is woken without one freed. */
+const WAKE_TRY_MS = 5_000;
 /** A requeued batch found one of its receipts already removed by the dead-letter deadline. */
 const BATCH_RECEIPTS_EXPIRED = 'BATCH_RECEIPTS_EXPIRED';
 /** How long past its deadline the TTL monitor can leave a row: its sweep runs once a minute. */
@@ -69,6 +91,7 @@ const DEAD_STATUSES: IAgentTriggerDelivery['status'][] = ['dead', 'capability_de
 const UNDELIVERED_STATUSES: IAgentTriggerDelivery['status'][] = [
   'staging',
   'capability_staging',
+  'joining',
   'batched',
   'pending',
   'capability_pending',
@@ -89,7 +112,7 @@ const DEAD_SCOPE = {
       capabilityStatus: 'dead',
     },
   ],
-};
+} satisfies QueryFilter<IAgentTriggerDelivery>;
 /** Detached actions whose outcome a later write on the delivery still has to record. */
 const OPEN_DETACHED_ACTIONS: AgentEventActorDetachedAction['status'][] = [
   'reserved',
@@ -131,7 +154,7 @@ const LEGACY_CAPABILITY_SHIELD_AT = new Date('9999-12-31T23:59:59.999Z');
 const LEGACY_CAPABILITY_SHIELD_OWNER = 'librechat-capability-shield';
 
 function isStagingStatus(status: IAgentTriggerDelivery['status']): boolean {
-  return status === 'staging' || status === 'capability_staging';
+  return status === 'staging' || status === 'capability_staging' || status === 'joining';
 }
 
 function isStagingDelivery(
@@ -140,9 +163,16 @@ function isStagingDelivery(
   return isStagingStatus(delivery.status) || delivery.capabilityStatus === 'publishing';
 }
 
+/**
+ * Rows still being published. A join-only row is staged as `joining`, which a publisher from
+ * before join-only admission never selects, so it cannot publish one as a turn of its own.
+ */
 const stagingDeliveryScope = {
-  $or: [{ status: { $in: ['staging', 'capability_staging'] } }, { capabilityStatus: 'publishing' }],
-};
+  $or: [
+    { status: { $in: ['staging', 'capability_staging', 'joining'] } },
+    { capabilityStatus: 'publishing' },
+  ],
+} satisfies QueryFilter<IAgentTriggerDelivery>;
 const capabilityStatusProjection = {
   publishing: 'capability_staging',
   pending: 'capability_pending',
@@ -151,6 +181,16 @@ const capabilityStatusProjection = {
 } as const;
 
 type DuplicateKeyError = { code?: number };
+
+/** A subscription's delivery about an item, not yet begun: what its run's row is filed under. */
+export type AgentEventItemDelivery = {
+  deliveryKey: string;
+  subscription: string;
+  occurredAt: number;
+  user: string;
+  tenantId?: string;
+  revision?: number;
+};
 
 export type AgentEventActorReceiptMetric = {
   operation: 'read' | 'settle' | 'backfill';
@@ -202,9 +242,13 @@ export interface EnqueueAgentTriggerDeliveryInput {
   coalesceKey?: string;
   coalesceFrom?: Date;
   coalesceUntil?: Date;
+  /** Join the lane tail's open batch or be dropped. See `joinAgentTriggerBatch`. */
+  joinOnly?: boolean;
   awaitTerminalHandling?: boolean;
   requiredWorkerCapability?: string;
   producerLeaseUntil?: Date;
+  /** How long its run may wait to start; absent, for as long as its attempts last. */
+  wait?: AgentTriggerWait;
 }
 
 export type AgentTriggerProducerLeaseStatus =
@@ -220,6 +264,7 @@ export interface PersistAgentBackgroundToolResultInput {
 
 export type AgentBackgroundToolResultClaim =
   | { status: 'not_ready' }
+  | { status: 'settling'; until: Date }
   | { status: 'claimed'; claimId: string }
   | {
       status: 'acquired';
@@ -242,11 +287,13 @@ export interface AgentBackgroundToolResultBatchInput {
   agentId: string;
   limit: number;
   maxMetadataChars: number;
+  settle?: { now: number; until: number; parentCompletedAt?: number };
   deliveryClaimToken?: string;
 }
 
 export type AgentBackgroundToolResultBatchClaim =
   | { status: 'legacy' }
+  | { status: 'settling'; until: Date }
   | { status: 'not_ready'; waitingForResult?: true }
   | {
       status: 'claimed';
@@ -288,6 +335,38 @@ export interface SettleAgentTriggerHandlingOutcomeInput {
   settledAt: Date;
   error?: string;
   action?: AgentTriggerHandlingState['action'];
+}
+
+/** How the run a delivery started stands now, as the run reports it. */
+export interface RecordAgentTriggerRunInput {
+  /** A delivery starts at most one run, which every later turn of it continues. */
+  deliveryKey: string;
+  status: AgentTriggerRunStatus;
+  reason?: string;
+  at: Date;
+  /**
+   * The run as its turn knows it. A turn can end before the queue records the run it admitted:
+   * with these, its report starts the record, and the admission that follows keeps it.
+   */
+  conversationId?: string;
+  generationCreatedAt?: number;
+  /**
+   * The resumes the reporting turn follows, 0 for the first. A pause is written only while
+   * the run is on that turn: one reported late, after its run was resumed, is not.
+   */
+  turn?: number;
+  /**
+   * The MCP servers the reporting turn went without, or was refused for: written with the
+   * status, and an empty list clears what an earlier turn left. Omitted by a report that
+   * does not know (the sweep), which leaves the record's list as it is.
+   */
+  mcp?: ScheduleMCPOutcome[];
+}
+
+/** A run still open on its delivery, for the sweep that finishes runs nobody else will. */
+export interface OpenAgentTriggerRun {
+  deliveryKey: string;
+  run: AgentTriggerRunState;
 }
 
 export interface SettleAgentEventActorReceiptInput {
@@ -420,6 +499,11 @@ export interface AgentTriggerDeliveryMethods {
   enqueueAgentTriggerDelivery: (
     input: EnqueueAgentTriggerDeliveryInput,
   ) => Promise<{ delivery: AgentTriggerDeliveryRecord; replayed: boolean }>;
+  joinAgentTriggerBatch: (
+    input: EnqueueAgentTriggerDeliveryInput,
+  ) => Promise<
+    { joined: true; delivery: AgentTriggerDeliveryRecord; replayed: boolean } | { joined: false }
+  >;
   claimNextAgentTriggerDelivery: (input: {
     workerId: string;
     claimToken: string;
@@ -434,25 +518,77 @@ export interface AgentTriggerDeliveryMethods {
     delivery: Pick<AgentTriggerDeliveryRecord, 'id' | 'batchMemberIds'>,
   ) => Promise<AgentTriggerDeliveryRecord[]>;
   releaseAgentTriggerDelivery: (
-    input: AgentTriggerDeliveryFence & { availableAt: Date },
+    input: AgentTriggerDeliveryFence & { availableAt: Date; wait?: AgentTriggerWait },
   ) => Promise<boolean>;
   beginAgentTriggerDeliveryAttempt: (
     input: AgentTriggerDeliveryFence & { now: Date },
   ) => Promise<number | null>;
   /** `expedited` when readiness changed while the delivery was held: it is due now instead. */
   deferAgentTriggerDeliveryAttempt: (
-    input: AgentTriggerDeliveryFence & { attempt: number; availableAt: Date },
+    input: AgentTriggerDeliveryFence & {
+      attempt: number;
+      availableAt: Date;
+      completionSettleUntil?: Date;
+      wait?: AgentTriggerWait;
+    },
   ) => Promise<boolean | 'expedited'>;
+  /**
+   * How many deliveries wait to start a run, for the owner and for one source of theirs. A
+   * delivery gathered into another's turn is not one of them. Counted no further than `limit`.
+   */
+  countWaitingAgentTriggerDeliveries: (input: {
+    user: string | Types.ObjectId;
+    sourceId: string;
+    limit: number;
+  }) => Promise<{ user: number; source: number }>;
+  /** The delivery queued last in a lane, whatever became of it, or `null`. */
+  getLastAgentTriggerLaneDelivery: (orderingKey: string) => Promise<AgentTriggerLaneTail | null>;
+  /**
+   * Wakes deliveries put aside until a place frees: for each owner the one longest in line
+   * whose lane is free. `user` tells whose place just freed, and only a run of theirs is woken;
+   * with `mayStart` anyone may have the place, and it goes to the run longest in line of those
+   * it answers true for, `user` being one of them, of up to `limit` owners. Without `user` it
+   * looks at up to `limit` owners after the `after` cursor. Answers how many it woke, how many
+   * owners it looked at, and the cursor to go on from, absent at the end.
+   */
+  wakeParkedAgentTriggerDeliveries: (input: {
+    now: Date;
+    limit: number;
+    user?: string | Types.ObjectId;
+    mayStart?: (user: string) => Promise<boolean>;
+    after?: string;
+  }) => Promise<{ woken: number; owners: number; after?: string }>;
   completeAgentTriggerDelivery: (
     input: AgentTriggerDeliveryFence & {
       attempt: number;
       result: unknown;
       settledAt: Date;
       handling?: AgentTriggerHandlingState;
+      run?: AgentTriggerRunState;
       awaitTerminalHandling?: true;
     },
     recovery?: { required: boolean },
   ) => Promise<boolean>;
+  /**
+   * Records where the run a delivery started stands. An open run may pause, resume or end;
+   * an ended one is never changed. `true` when written, or when it already stood so.
+   */
+  recordAgentTriggerRun: (input: RecordAgentTriggerRunInput) => Promise<boolean>;
+  /**
+   * Records an open run as resumed and running again, on its next turn. Answers the turn,
+   * which the resumed turn reports with, or nothing when the run is not open.
+   */
+  resumeAgentTriggerRun: (deliveryKey: string) => Promise<number | undefined>;
+  /** Open runs not looked at since `before`, oldest first. */
+  listOpenAgentTriggerRuns: (before: Date, limit: number) => Promise<OpenAgentTriggerRun[]>;
+  /** Marks an open run as looked at, so the next pass reaches the others first. */
+  touchAgentTriggerRun: (deliveryKey: string, at: Date) => Promise<void>;
+  settleManualSubscriptionCap: (scope: {
+    deliveryKey: string;
+    subscription: string;
+    owner: string;
+    tenantId: string | null;
+  }) => Promise<boolean>;
   retireAgentTriggerDelivery: (
     input: {
       deliveryKey: string;
@@ -578,6 +714,7 @@ export interface AgentTriggerDeliveryMethods {
       attempt: number;
       error: AgentTriggerDeliveryFailure;
       availableAt: Date;
+      wait?: AgentTriggerWait;
     },
   ) => Promise<boolean>;
   deadLetterAgentTriggerDelivery: (
@@ -598,6 +735,10 @@ export interface AgentTriggerDeliveryMethods {
     sourceKeyId: string,
     tenantId?: string,
   ) => Promise<AgentTriggerDeliveryStatusRecord | null>;
+  getManualSubscriptionReceipts: (
+    keys: readonly string[],
+    scope: { tenantId: string | null; owner?: string; subscription?: string },
+  ) => Promise<Array<{ key: string; receipt: ManualSubscriptionRun }>>;
   getAgentTriggerDeadLetters: (limit?: number) => Promise<AgentTriggerDeliveryRecord[]>;
   /** One page of a tenant partition's dead letters, newest first; `undefined` reads the tenantless rows. */
   listAgentTriggerDeadLetterPage: (
@@ -627,6 +768,13 @@ export interface AgentTriggerDeliveryMethods {
     user: string | Types.ObjectId,
     now: Date,
   ) => Promise<number>;
+  /**
+   * The event subscriptions' deliveries about one item that have not begun a run yet, for an
+   * event no later than `until`: queued, being published, or claimed by a worker that has not
+   * put the run on record. A delivery gathered into another's turn is not one: it rides in
+   * that turn. The earliest first. Reads every tenant's rows the caller's scope lets it.
+   */
+  listAgentEventItemDeliveries: (scope: EventStopScope) => Promise<AgentEventItemDelivery[]>;
   recoverAgentTriggerLanePublications: (
     limit?: number,
     activity?: { found: boolean },
@@ -694,17 +842,9 @@ type DeadLetterRow = Pick<
   };
 };
 
-/** Rows of one tenant partition: the tenant's own, or the tenantless ones when none is named. */
-function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
-  if (typeof tenantId === 'string' && tenantId.trim().length > 0) {
-    return { tenantId };
-  }
-  return { $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }] };
-}
-
 /** Dead roots of one tenant partition. A batch member is reached through its root. */
-function deadLetterFilter(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
-  return { $and: [DEAD_SCOPE, tenantPartition(tenantId)], batchRootId: { $exists: false } };
+function deadLetterFilter(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
+  return { $and: [DEAD_SCOPE, tenantRows(tenantId)], batchRootId: { $exists: false } };
 }
 
 function text(value: unknown): string | undefined {
@@ -752,6 +892,23 @@ function toDeadLetter(row: DeadLetterRow): AgentTriggerDeadLetter {
   };
 }
 
+/** What a delivery's wait says for its present requeue generation; an earlier one's is void. */
+function currentWait(
+  delivery: Pick<IAgentTriggerDelivery, 'wait' | 'requeueCount'>,
+): AgentTriggerWait | undefined {
+  return delivery.wait?.requeues === (delivery.requeueCount ?? 0) ? delivery.wait : undefined;
+}
+
+/** Whether a delivery is put aside until a place frees, and not given another time since. */
+function isParked(
+  delivery: Pick<IAgentTriggerDelivery, 'status' | 'availableAt' | 'wait' | 'requeueCount'>,
+): boolean {
+  return (
+    delivery.status === 'pending' &&
+    currentWait(delivery)?.parkedUntil?.getTime() === delivery.availableAt.getTime()
+  );
+}
+
 function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
   if (delivery._id == null || delivery.createdAt == null) {
     throw new Error('Persisted agent trigger delivery is missing its identity or creation time');
@@ -763,6 +920,7 @@ function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
     delivery.requiredWorkerCapability != null && delivery.status !== 'succeeded'
       ? delivery.capabilityStatus
       : undefined;
+  const wait = currentWait(delivery);
   const projectedStatus =
     shieldedCapability == null ? delivery.status : capabilityStatusProjection[shieldedCapability];
   return {
@@ -775,6 +933,9 @@ function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
     user: String(delivery.user),
     status: projectedStatus,
     attempts: delivery.attempts,
+    ...(delivery.completionSettleUntil != null && {
+      completionSettleUntil: delivery.completionSettleUntil,
+    }),
     availableAt: shieldedCapability
       ? (delivery.claimAvailableAt ?? delivery.availableAt)
       : delivery.availableAt,
@@ -800,6 +961,7 @@ function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
     ...(delivery.requeueCount != null && {
       requeueCount: delivery.requeueCount,
     }),
+    ...(wait != null && { wait }),
     ...(delivery.updatedAt != null && { updatedAt: delivery.updatedAt }),
     ...(delivery.envelopeBytes != null && {
       envelopeBytes: delivery.envelopeBytes,
@@ -845,6 +1007,16 @@ function requireClaim(delivery: IAgentTriggerDelivery | null): AgentTriggerDeliv
   }
   return record as AgentTriggerDeliveryClaim;
 }
+
+/** Where a delivery stands before its run is on record; `batched` rides in another's turn. */
+const UNBEGUN_STATUSES = [
+  'staging',
+  'capability_staging',
+  'pending',
+  'capability_pending',
+  'leased',
+  'capability_leased',
+] as const;
 
 export function createAgentTriggerDeliveryMethods(
   mongoose: typeof import('mongoose'),
@@ -993,7 +1165,7 @@ export function createAgentTriggerDeliveryMethods(
                 $set: { awaitTerminalHandling: true },
               }),
             },
-            { new: true, sort: { laneSequence: -1, _id: -1 } },
+            { returnDocument: 'after', sort: { laneSequence: -1, _id: -1 } },
           )
           .lean<IAgentTriggerDelivery>();
         if (batchRoot == null) {
@@ -1016,6 +1188,19 @@ export function createAgentTriggerDeliveryMethods(
         }
         batchRoot.awaitTerminalHandling = true;
       }
+    }
+    if (staged?.joinOnly === true && batchRoot == null) {
+      // Nothing open to join: the staged row is dropped rather than queued as a turn of its
+      // own, and the sequence it reserved is handed back.
+      if (staged._id != null) {
+        await Delivery().deleteOne({
+          _id: staged._id,
+          orderingKey: lane._id,
+          ...stagingDeliveryScope,
+          requeueCount: publicationGeneration,
+        });
+      }
+      return abandonLanePublisher(publicationLane);
     }
     let publishedStatus: IAgentTriggerDelivery['status'] = 'pending';
     if (batchRoot != null) {
@@ -1238,7 +1423,7 @@ export function createAgentTriggerDeliveryMethods(
             },
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('_id orderingKey batchMemberIds batchMembersSettledAt requeueCount')
       .lean<
@@ -1263,7 +1448,7 @@ export function createAgentTriggerDeliveryMethods(
 
   async function publishStagedDelivery(
     delivery: IAgentTriggerDelivery,
-  ): Promise<IAgentTriggerDelivery> {
+  ): Promise<IAgentTriggerDelivery | null> {
     if (delivery._id == null) {
       throw new Error('Staged agent trigger delivery is missing its identity');
     }
@@ -1302,7 +1487,7 @@ export function createAgentTriggerDeliveryMethods(
               claimToken: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentTriggerDelivery>();
       if (adopted == null) {
@@ -1320,6 +1505,8 @@ export function createAgentTriggerDeliveryMethods(
     for (;;) {
       const current = await Delivery().findById(deliveryId).lean<IAgentTriggerDelivery>();
       if (current == null) {
+        // A join-only delivery that found no open batch was dropped by its publisher.
+        if (delivery.joinOnly === true) return null;
         throw new Error('Staged agent trigger delivery disappeared before publication');
       }
       if (!isStagingDelivery(current)) {
@@ -1391,7 +1578,7 @@ export function createAgentTriggerDeliveryMethods(
                 ...(next.tenantId != null && { tenantId: next.tenantId }),
               },
             },
-            { new: true, upsert: true, setDefaultsOnInsert: true },
+            { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true },
           )
           .lean<IAgentTriggerLaneSequence>();
       } catch (error) {
@@ -1418,6 +1605,62 @@ export function createAgentTriggerDeliveryMethods(
   async function enqueueAgentTriggerDelivery(
     input: EnqueueAgentTriggerDeliveryInput,
   ): Promise<{ delivery: AgentTriggerDeliveryRecord; replayed: boolean }> {
+    if (input.joinOnly === true) {
+      throw new TypeError(
+        'A join-only agent trigger delivery is queued with joinAgentTriggerBatch',
+      );
+    }
+    const { published, replayed } = await admitAgentTriggerDelivery(input);
+    if (published == null) {
+      throw new Error('Agent trigger delivery was dropped before publication');
+    }
+    return { delivery: toRecord(published), replayed };
+  }
+
+  /**
+   * Puts a delivery into the open batch at the tail of its lane, or nowhere. The batch must
+   * share the delivery's coalesce key, not have fired, have an open window and have room, the
+   * same terms any windowed delivery joins under; a delivery that finds none is dropped instead
+   * of being queued as a turn of its own, and `joined: false` tells the caller to route it
+   * another way. The same delivery key again answers as it did the first time it joined, also
+   * once its batch has run and settled it: membership, not the receipt's current status, says
+   * it joined, since a join-only row is kept only as a member.
+   *
+   * The key may be held with other content, as when an earlier join of the same delivery was
+   * staged and then interrupted before an edit changed what it carries. A staged row is no
+   * proof the delivery joined, so its publication is finished first: it either joins, and the
+   * delivery answers joined, or it is dropped, and the delivery answers not joined.
+   */
+  async function joinAgentTriggerBatch(
+    input: EnqueueAgentTriggerDeliveryInput,
+  ): Promise<
+    { joined: true; delivery: AgentTriggerDeliveryRecord; replayed: boolean } | { joined: false }
+  > {
+    if (input.coalesceKey == null || input.coalesceFrom == null || input.coalesceUntil == null) {
+      throw new TypeError('A join-only agent trigger delivery needs a coalesce key and window');
+    }
+    let admitted: { published: IAgentTriggerDelivery | null; replayed: boolean };
+    try {
+      admitted = await admitAgentTriggerDelivery({ ...input, joinOnly: true });
+    } catch (error) {
+      if (!(error instanceof AgentTriggerDeliveryConflictError)) throw error;
+      const held = await Delivery()
+        .findOne({ deliveryKey: input.deliveryKey })
+        .lean<IAgentTriggerDelivery>();
+      if (held == null || held.joinOnly !== true) throw error;
+      const settled = isStagingDelivery(held) ? await publishStagedDelivery(held) : held;
+      admitted = { published: settled, replayed: true };
+    }
+    const { published, replayed } = admitted;
+    if (published?.batchRootId == null) {
+      return { joined: false };
+    }
+    return { joined: true, delivery: toRecord(published), replayed };
+  }
+
+  async function admitAgentTriggerDelivery(
+    input: EnqueueAgentTriggerDeliveryInput,
+  ): Promise<{ published: IAgentTriggerDelivery | null; replayed: boolean }> {
     if (
       input.requiredWorkerCapability != null &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1 &&
@@ -1429,8 +1672,15 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -1457,7 +1707,7 @@ export function createAgentTriggerDeliveryMethods(
               batchMemberIds: [],
             }),
         laneSequence: 0,
-        status: 'staging',
+        status: input.joinOnly === true ? 'joining' : 'staging',
         claimAvailableAt: input.availableAt,
         availableAt:
           input.requiredWorkerCapability == null ? input.availableAt : LEGACY_CAPABILITY_SHIELD_AT,
@@ -1480,14 +1730,13 @@ export function createAgentTriggerDeliveryMethods(
         throw new AgentTriggerDeliveryConflictError(input.deliveryKey);
       }
       if (!isStagingDelivery(existing)) {
-        return { delivery: toRecord(existing), replayed: true };
+        return { published: existing, replayed: true };
       }
       staged = existing;
       replayed = true;
     }
 
-    const published = await publishStagedDelivery(staged);
-    return { delivery: toRecord(published), replayed };
+    return { published: await publishStagedDelivery(staged), replayed };
   }
 
   /** Repairs abandoned reservations and staging rows left by crashed writers. */
@@ -1606,7 +1855,7 @@ export function createAgentTriggerDeliveryMethods(
     for (const delivery of staged) {
       try {
         const published = await publishStagedDelivery(delivery);
-        if (!isStagingDelivery(published)) {
+        if (published == null || !isStagingDelivery(published)) {
           recovered += 1;
         } else {
           await rotateStagingRecovery(delivery);
@@ -1651,6 +1900,25 @@ export function createAgentTriggerDeliveryMethods(
     }
   }
 
+  /** Releases a lane whose dead letter was just removed by hand, ahead of any request its
+   * deadline left: a later one would keep the lane row until that deadline. Reclaiming
+   * re-reads the lane, so a dead letter still on it moves the request to its own deadline. */
+  async function reclaimDismissedLane(orderingKey: string): Promise<void> {
+    try {
+      await LaneSequence().updateOne(
+        { _id: orderingKey },
+        { $min: { cleanupRequestedAt: new Date() } },
+      );
+      await reclaimLaneIfInactive(orderingKey);
+    } catch (error) {
+      // The dismissal stands. A lost request only leaves the lane row behind.
+      logger.warn('[agent-triggers] failed to reclaim the lane of a dismissed dead letter', {
+        orderingKey,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   async function reclaimLaneIfInactive(orderingKey: string): Promise<boolean> {
     const lane = await LaneSequence().findById(orderingKey).lean<IAgentTriggerLaneSequence>();
     if (lane?.cleanupRequestedAt == null) {
@@ -1665,6 +1933,7 @@ export function createAgentTriggerDeliveryMethods(
               $in: [
                 'staging',
                 'capability_staging',
+                'joining',
                 'batched',
                 'pending',
                 'capability_pending',
@@ -1786,7 +2055,7 @@ export function createAgentTriggerDeliveryMethods(
     if (workerCapabilities.some((value) => value.length === 0 || value.length > 128)) {
       throw new TypeError('Agent trigger worker capability is invalid');
     }
-    const capabilityConditions =
+    const capabilityConditions: QueryFilter<IAgentTriggerDelivery>[] =
       workerCapabilities.length === 0
         ? []
         : [
@@ -1823,7 +2092,7 @@ export function createAgentTriggerDeliveryMethods(
               availableAt: { $lte: input.now },
             },
           ];
-    const claimableFilter: FilterQuery<IAgentTriggerDelivery> = {
+    const claimableFilter: QueryFilter<IAgentTriggerDelivery> = {
       $or: [
         {
           requiredWorkerCapability: { $exists: false },
@@ -1913,12 +2182,13 @@ export function createAgentTriggerDeliveryMethods(
               $unset: {
                 settledAt: 1,
                 expiresAt: 1,
+                'wait.parkedUntil': 1,
                 ...(hasCapabilityLifecycle
                   ? {}
                   : { capabilityLeaseBy: 1, capabilityLeaseUntil: 1, capabilityClaimToken: 1 }),
               },
             },
-            { new: true, timestamps: false },
+            { returnDocument: 'after', timestamps: false },
           )
           .lean<IAgentTriggerDelivery>();
         if (claimed != null) {
@@ -1941,6 +2211,8 @@ export function createAgentTriggerDeliveryMethods(
       .findOne({
         orderingKey: delivery.orderingKey,
         laneSequence: { $lt: delivery.laneSequence },
+        /** One that failed for good has no turn to keep, however long it is still to be settled. */
+        'lastError.retryable': { $ne: false },
         $or: [
           {
             requiredWorkerCapability: { $exists: false },
@@ -1963,7 +2235,7 @@ export function createAgentTriggerDeliveryMethods(
       })
       .sort({ laneSequence: 1 })
       .select(
-        'availableAt claimAvailableAt leaseUntil capabilityLeaseUntil status capabilityStatus handling.status',
+        'availableAt claimAvailableAt leaseUntil capabilityLeaseUntil status capabilityStatus handling.status requeueCount wait',
       )
       .lean<
         Pick<
@@ -1975,6 +2247,8 @@ export function createAgentTriggerDeliveryMethods(
           | 'status'
           | 'capabilityStatus'
           | 'handling'
+          | 'requeueCount'
+          | 'wait'
         >
       >();
     if (earlier == null) {
@@ -1982,6 +2256,7 @@ export function createAgentTriggerDeliveryMethods(
     }
     const shieldedCapability = earlier.capabilityStatus != null;
     const leaseUntil = shieldedCapability ? earlier.capabilityLeaseUntil : earlier.leaseUntil;
+    const wait = earlier.status === 'succeeded' ? undefined : currentWait(earlier);
     return {
       availableAt: shieldedCapability
         ? (earlier.claimAvailableAt ?? earlier.availableAt)
@@ -1991,6 +2266,8 @@ export function createAgentTriggerDeliveryMethods(
         earlier.handling?.status === 'started' && {
           reason: 'active_handling' as const,
         }),
+      ...(wait != null && { startBy: wait.by }),
+      ...(isParked(earlier) && { parked: true as const }),
     };
   }
 
@@ -2276,7 +2553,7 @@ export function createAgentTriggerDeliveryMethods(
   });
 
   const legacyCapabilityFence = (input: AgentTriggerDeliveryFence) => ({
-    status: 'capability_leased',
+    status: 'capability_leased' as const,
     requiredWorkerCapability: { $exists: true },
     leaseBy: input.workerId,
     claimToken: input.claimToken,
@@ -2300,7 +2577,12 @@ export function createAgentTriggerDeliveryMethods(
    * only add a marker while this lease is held. After release, expedite's second
    * update sees an unheld row. No pipeline updates or unfenced follow-up needed. */
   async function releaseWaitingDelivery(
-    input: AgentTriggerDeliveryFence & { availableAt: Date; attempt?: number },
+    input: AgentTriggerDeliveryFence & {
+      availableAt: Date;
+      attempt?: number;
+      completionSettleUntil?: Date;
+      wait?: AgentTriggerWait;
+    },
   ): Promise<boolean | 'expedited'> {
     const attemptFence = input.attempt == null ? {} : { attempts: input.attempt };
     const attemptChange = input.attempt == null ? {} : { $inc: { attempts: -1 } };
@@ -2325,8 +2607,12 @@ export function createAgentTriggerDeliveryMethods(
               status: profile.status,
               ...('capabilityStatus' in profile && { capabilityStatus: profile.capabilityStatus }),
               availableAt,
-              claimAvailableAt: availableAt,
+              /** A delivery that waits for a place keeps the turn it first came with. */
+              ...(input.wait == null ? { claimAvailableAt: availableAt } : { wait: input.wait }),
             },
+            ...(input.completionSettleUntil != null && {
+              $min: { completionSettleUntil: input.completionSettleUntil },
+            }),
             $unset: {
               leaseBy: 1,
               leaseUntil: 1,
@@ -2346,8 +2632,209 @@ export function createAgentTriggerDeliveryMethods(
     return false;
   }
 
+  async function countWaitingAgentTriggerDeliveries({
+    user,
+    sourceId,
+    limit,
+  }: Parameters<AgentTriggerDeliveryMethods['countWaitingAgentTriggerDeliveries']>[0]): Promise<{
+    user: number;
+    source: number;
+  }> {
+    const waiting = {
+      user,
+      status: { $in: ['staging' as const, 'pending' as const, 'leased' as const] },
+      'wait.by': { $exists: true },
+      'lastError.retryable': { $ne: false },
+    };
+    const [all, source] = await Promise.all([
+      Delivery().countDocuments(waiting, { limit }),
+      Delivery().countDocuments({ ...waiting, 'envelope.event.source.id': sourceId }, { limit }),
+    ]);
+    return { user: all, source };
+  }
+
+  async function getLastAgentTriggerLaneDelivery(
+    orderingKey: string,
+  ): Promise<AgentTriggerLaneTail | null> {
+    const last = await Delivery()
+      .findOne({ orderingKey, batchRootId: { $exists: false } })
+      .sort({ laneSequence: -1 })
+      .select('-_id status settledAt lastError availableAt requeueCount wait')
+      .lean<
+        Pick<
+          IAgentTriggerDelivery,
+          'status' | 'settledAt' | 'lastError' | 'availableAt' | 'requeueCount' | 'wait'
+        >
+      >();
+    if (last == null) return null;
+    const { status, settledAt, lastError } = last;
+    const wait = currentWait(last);
+    return {
+      status,
+      ...(settledAt != null && { settledAt }),
+      ...(lastError != null && { lastError }),
+      ...(wait != null && { startBy: wait.by }),
+      ...(isParked(last) && { parked: true as const }),
+    };
+  }
+
+  const parkedAt = (now: Date): QueryFilter<IAgentTriggerDelivery> => ({
+    status: 'pending',
+    'wait.parkedUntil': { $gt: now },
+  });
+
+  async function wakeParkedAgentTriggerDeliveries({
+    now,
+    limit,
+    user,
+    mayStart,
+    after,
+  }: Parameters<AgentTriggerDeliveryMethods['wakeParkedAgentTriggerDeliveries']>[0]): Promise<{
+    woken: number;
+    owners: number;
+    after?: string;
+  }> {
+    const parked = parkedAt(now);
+    let cursor = after;
+    let woken = 0;
+    let owners = 0;
+    if (user != null) {
+      return wakeFirstParked({ now, limit, freed: String(user), mayStart });
+    }
+    while (owners < limit) {
+      const next = await Delivery()
+        .findOne({
+          ...parked,
+          ...(cursor != null && { user: { $gt: new mongoose.Types.ObjectId(cursor) } }),
+        })
+        .sort({ user: 1, claimAvailableAt: 1, _id: 1 })
+        .select('user')
+        .lean<Pick<IAgentTriggerDelivery, 'user'>>();
+      if (next == null) {
+        return { woken, owners };
+      }
+      owners += 1;
+      cursor = String(next.user);
+      woken += (await wakeFirstParked({ now, limit, user: cursor })).woken;
+    }
+    return { woken, owners, after: cursor };
+  }
+
+  /**
+   * Moves the longest waiting delivery that can start, and only `availableAt`: `user`'s, or that
+   * of anyone `mayStart` answers true for. Rows are read as they are needed, and one of an owner
+   * who may not start costs nothing further. A place `freed` just now wakes one run, so whoever
+   * comes second to a row goes on to the next. Everyone but the owner of that place lets a run
+   * of theirs that was woken moments ago try first; only its time is looked at, so a server that
+   * goes away with it holds nobody up for longer.
+   */
+  async function wakeFirstParked({
+    now,
+    limit,
+    user,
+    freed,
+    mayStart,
+  }: {
+    now: Date;
+    limit: number;
+    user?: string;
+    freed?: string;
+    mayStart?: (user: string) => Promise<boolean>;
+  }): Promise<{ woken: number; owners: number }> {
+    const only = mayStart == null ? (user ?? freed) : undefined;
+    /** Cut to what is read here before the sort, which would otherwise hold every event's text. */
+    const rows = Delivery()
+      .aggregate<
+        Pick<
+          IAgentTriggerDelivery,
+          | '_id'
+          | 'user'
+          | 'orderingKey'
+          | 'laneSequence'
+          | 'availableAt'
+          | 'status'
+          | 'requeueCount'
+          | 'wait'
+        >
+      >([
+        {
+          $match: {
+            ...parkedAt(now),
+            ...(only != null && { user: new mongoose.Types.ObjectId(only) }),
+          },
+        },
+        {
+          $project: {
+            user: 1,
+            orderingKey: 1,
+            laneSequence: 1,
+            availableAt: 1,
+            status: 1,
+            requeueCount: 1,
+            wait: 1,
+            claimAvailableAt: 1,
+          },
+        },
+        { $sort: { claimAvailableAt: 1, _id: 1 } },
+      ])
+      .cursor({ batchSize: WAKE_BATCH });
+    /** Lanes held by a run that is going or due by itself: nothing parked in them can start. */
+    const held = new Set<string>();
+    /** Whether each owner met so far may have the place. */
+    const owners = new Map<string, boolean>();
+    try {
+      for await (const row of rows) {
+        const owner = String(row.user);
+        let may = owners.get(owner);
+        if (may == null) {
+          if (owners.size >= limit) break;
+          may = mayStart == null || (await mayStart(owner));
+          owners.set(owner, may);
+        }
+        /** A server that does not know the field may have given the row another time since. */
+        if (!may || held.has(row.orderingKey) || !isParked(row)) continue;
+        const earlier = await findEarlierAgentTriggerDelivery(row);
+        if (earlier != null) {
+          if (!earlier.parked) held.add(row.orderingKey);
+          continue;
+        }
+        if (owner !== freed && (await isTrying(owner, now))) {
+          if (only != null) break;
+          owners.set(owner, false);
+          continue;
+        }
+        const parkedUntil = row.wait?.parkedUntil;
+        const moved = await Delivery().updateOne(
+          {
+            _id: row._id,
+            status: 'pending',
+            availableAt: parkedUntil,
+            'wait.parkedUntil': parkedUntil,
+          },
+          { $set: { availableAt: now }, $unset: { 'wait.parkedUntil': 1 } },
+        );
+        if (moved.modifiedCount === 1) return { woken: 1, owners: owners.size };
+      }
+    } finally {
+      await rows.close();
+    }
+    return { woken: 0, owners: owners.size };
+  }
+
+  /** Whether a run of the owner's that was refused a place was just woken to try again. */
+  async function isTrying(user: string | Types.ObjectId, now: Date): Promise<boolean> {
+    const trying = await Delivery().exists({
+      user,
+      status: { $in: ['pending', 'leased'] },
+      availableAt: { $gt: new Date(now.getTime() - WAKE_TRY_MS), $lte: now },
+      'wait.refusedAt': { $exists: true },
+      'wait.parkedUntil': { $exists: false },
+    });
+    return trying != null;
+  }
+
   async function releaseAgentTriggerDelivery(
-    input: AgentTriggerDeliveryFence & { availableAt: Date },
+    input: AgentTriggerDeliveryFence & { availableAt: Date; wait?: AgentTriggerWait },
   ): Promise<boolean> {
     return (await releaseWaitingDelivery(input)) !== false;
   }
@@ -2369,7 +2856,7 @@ export function createAgentTriggerDeliveryMethods(
           ],
         },
         { $inc: { attempts: 1 } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('attempts')
       .lean<Pick<IAgentTriggerDelivery, 'attempts'>>();
@@ -2378,7 +2865,12 @@ export function createAgentTriggerDeliveryMethods(
 
   /** Releases a pre-dispatch deferral and restores the attempt consumed by beginAttempt. */
   async function deferAgentTriggerDeliveryAttempt(
-    input: AgentTriggerDeliveryFence & { attempt: number; availableAt: Date },
+    input: AgentTriggerDeliveryFence & {
+      attempt: number;
+      availableAt: Date;
+      completionSettleUntil?: Date;
+      wait?: AgentTriggerWait;
+    },
   ): Promise<boolean | 'expedited'> {
     if (!Number.isSafeInteger(input.attempt) || input.attempt <= 0) {
       throw new TypeError('attempt must be a positive integer');
@@ -2392,6 +2884,7 @@ export function createAgentTriggerDeliveryMethods(
       result: unknown;
       settledAt: Date;
       handling?: AgentTriggerHandlingState;
+      run?: AgentTriggerRunState;
       awaitTerminalHandling?: true;
     },
     recovery?: { required: boolean },
@@ -2427,6 +2920,7 @@ export function createAgentTriggerDeliveryMethods(
             capabilityLeaseUntil: 1,
             capabilityClaimToken: 1,
             lastError: 1,
+            wait: 1,
             ...(awaitsTerminalHandling && { expiresAt: 1 }),
           },
           $push: {
@@ -2443,7 +2937,7 @@ export function createAgentTriggerDeliveryMethods(
             },
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(
         '_id orderingKey laneCleanupPendingAt batchMemberIds batchMembersSettledAt requeueCount awaitTerminalHandling handling',
@@ -2463,6 +2957,13 @@ export function createAgentTriggerDeliveryMethods(
       >();
     if (completed?._id == null) {
       return false;
+    }
+    // The run's own report may have reached the delivery first; it says more than "running".
+    if (input.run != null) {
+      await Delivery().updateOne(
+        { _id: completed._id, run: { $exists: false } },
+        { $set: { run: input.run } },
+      );
     }
 
     try {
@@ -2484,6 +2985,148 @@ export function createAgentTriggerDeliveryMethods(
       });
     }
     return true;
+  }
+
+  async function recordAgentTriggerRun(input: RecordAgentTriggerRunInput): Promise<boolean> {
+    const open = input.status === 'running' || input.status === 'paused';
+    const reason = open ? undefined : input.reason;
+    const mcp = input.mcp != null && input.mcp.length > 0 ? input.mcp : undefined;
+    const clearMCP = input.mcp != null && mcp == null;
+    // A pause stands only on the turn that paused: a later resume moved the run past it.
+    let fence: Record<string, unknown> = {};
+    if (input.status === 'paused' && input.turn != null)
+      fence = { 'run.turn': input.turn > 0 ? input.turn : { $in: [null, 0] } };
+    const advance = async (): Promise<boolean> => {
+      const written = await Delivery().updateOne(
+        {
+          deliveryKey: input.deliveryKey,
+          'run.status': { $in: ['running', 'paused'] },
+          ...fence,
+        },
+        {
+          $set: {
+            'run.status': input.status,
+            ...(reason != null && { 'run.reason': reason }),
+            ...(mcp != null && { 'run.mcp': mcp }),
+            ...(!open && { 'run.endedAt': input.at }),
+          },
+          $unset: {
+            'run.checkedAt': 1,
+            ...(reason == null && { 'run.reason': 1 }),
+            ...(clearMCP && { 'run.mcp': 1 }),
+          },
+        },
+      );
+      return written.matchedCount > 0;
+    };
+    if (await advance()) return true;
+    if (input.conversationId) {
+      // Reported before its admission was recorded: the report starts the run's record.
+      const first: AgentTriggerRunState = {
+        status: input.status,
+        ...(reason != null && { reason }),
+        conversationId: input.conversationId,
+        ...(input.generationCreatedAt != null && {
+          generationCreatedAt: input.generationCreatedAt,
+        }),
+        startedAt: input.at,
+        ...(!open && { endedAt: input.at }),
+        ...(mcp != null && { mcp }),
+      };
+      const started = await Delivery().updateOne(
+        {
+          deliveryKey: input.deliveryKey,
+          'envelope.event.source.type': 'remote_api_key',
+          run: { $exists: false },
+        },
+        { $set: { run: first } },
+      );
+      if (started.matchedCount > 0) return true;
+      // The admission was recorded between the two writes: the run it opened takes the report.
+      if (await advance()) return true;
+    }
+    // Already ended, by this outcome replayed or by another: an ended run stays as it ended.
+    const current = await Delivery()
+      .findOne({ deliveryKey: input.deliveryKey })
+      .select('run.status')
+      .lean<Pick<IAgentTriggerDelivery, 'run'>>();
+    return current?.run?.status === input.status;
+  }
+
+  async function listOpenAgentTriggerRuns(
+    before: Date,
+    limit: number,
+  ): Promise<OpenAgentTriggerRun[]> {
+    const rows = await Delivery()
+      .find({ 'run.status': { $in: ['running', 'paused'] }, updatedAt: { $lt: before } })
+      .sort({ updatedAt: 1 })
+      .limit(limit)
+      .select('-_id deliveryKey run')
+      .lean<Array<Pick<IAgentTriggerDelivery, 'deliveryKey' | 'run'>>>();
+    return rows.flatMap(({ deliveryKey, run }) => (run == null ? [] : [{ deliveryKey, run }]));
+  }
+
+  async function resumeAgentTriggerRun(deliveryKey: string): Promise<number | undefined> {
+    const resumed = await Delivery()
+      .findOneAndUpdate(
+        { deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+        {
+          $set: { 'run.status': 'running' },
+          $unset: { 'run.checkedAt': 1, 'run.reason': 1 },
+          $inc: { 'run.turn': 1 },
+        },
+        { returnDocument: 'after', projection: { 'run.turn': 1 } },
+      )
+      .lean<Pick<IAgentTriggerDelivery, 'run'>>();
+    return resumed?.run?.turn;
+  }
+
+  async function touchAgentTriggerRun(deliveryKey: string, at: Date): Promise<void> {
+    await Delivery().updateOne(
+      { deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+      { $set: { 'run.checkedAt': at } },
+    );
+  }
+
+  /** Projects the run's cap outcome without changing the transport lifecycle or its fences. */
+  async function settleManualSubscriptionCap({
+    deliveryKey,
+    subscription,
+    owner,
+    tenantId,
+  }: Parameters<AgentTriggerDeliveryMethods['settleManualSubscriptionCap']>[0]): Promise<boolean> {
+    const scope = {
+      deliveryKey,
+      user: owner,
+      tenantId,
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+      'envelope.mode': 'fire',
+      'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      'envelope.event.source.type': 'subscription',
+      'envelope.event.source.id': subscription,
+    };
+    // A retry can acknowledge the same generation without proving admission.
+    const provisional = {
+      status: 'succeeded',
+      'result.mode': 'fire',
+      'result.status': { $in: ['started', 'resumed', 'settled'] },
+    } satisfies QueryFilter<IAgentTriggerDelivery>;
+    return runAsSystem(async () => {
+      const updated = await Delivery().updateOne(
+        { ...scope, ...provisional },
+        { $set: { result: { mode: 'fire', status: 'skipped_cap' } } },
+        { timestamps: false },
+      );
+      if (updated.matchedCount === 1) return true;
+      // When the run row wins the race, leave bookkeeping open for the existing sweep.
+      const unsettled = await Delivery()
+        .exists({
+          ...scope,
+          $or: [{ status: { $in: UNDELIVERED_STATUSES } }, provisional],
+        })
+        .read('primary');
+      return unsettled == null;
+    });
   }
 
   /** Retires an internally pre-admitted delivery when its producer can prove
@@ -2522,7 +3165,7 @@ export function createAgentTriggerDeliveryMethods(
       backgroundToolCompletionRetired: true,
       reason: input.reason.slice(0, MAX_ERROR_MESSAGE_LENGTH),
     };
-    const statusFence = (() => {
+    const statusFence = ((): QueryFilter<IAgentTriggerDelivery> => {
       if (input.onlyIfDead === true) {
         return {
           $or: [
@@ -2604,7 +3247,7 @@ export function createAgentTriggerDeliveryMethods(
               ...(discardEmptyPlan && { backgroundToolResultBatch: 1 }),
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .select('_id orderingKey laneCleanupPendingAt')
         .lean<Pick<IAgentTriggerDelivery, '_id' | 'orderingKey' | 'laneCleanupPendingAt'>>();
@@ -2765,7 +3408,7 @@ export function createAgentTriggerDeliveryMethods(
       /** Legacy rows keep results only on the parent message. */
       requiredWorkerCapability: { $in: BACKGROUND_RECEIPT_CAPABILITIES },
     };
-    const read = (filter: FilterQuery<IAgentTriggerDelivery>) =>
+    const read = (filter: QueryFilter<IAgentTriggerDelivery>) =>
       Delivery()
         .find({ ...scope, ...filter })
         .select(
@@ -3101,6 +3744,7 @@ export function createAgentTriggerDeliveryMethods(
     agentId?: string;
     claimId: string;
     limit?: number;
+    settle?: AgentBackgroundToolResultBatchInput['settle'];
   }): Promise<AgentBackgroundToolResultClaim> {
     if (
       input.deliveryKey.length === 0 ||
@@ -3131,6 +3775,12 @@ export function createAgentTriggerDeliveryMethods(
       return { status: 'claimed', claimId: existingClaim.claimId };
     }
     if (existingClaim == null) {
+      const settledAt = requested.backgroundToolResult.settledAt.getTime();
+      const settle = input.settle;
+      if (settle != null && settledAt > (settle.parentCompletedAt ?? 0)) {
+        const until = settle.until;
+        if (until > settle.now) return { status: 'settling', until: new Date(until) };
+      }
       const claimed = await Delivery().updateOne(
         {
           ...scope,
@@ -3217,7 +3867,7 @@ export function createAgentTriggerDeliveryMethods(
             'backgroundToolResultBatch.releaseId': releaseId,
           },
         },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       )
       .select('status +backgroundToolResultBatch')
       .lean<Pick<IAgentTriggerDelivery, 'status' | 'backgroundToolResultBatch'>>();
@@ -3471,6 +4121,12 @@ export function createAgentTriggerDeliveryMethods(
       };
     }
     if (root.backgroundToolResultBatch == null) {
+      const settledAt = root.backgroundToolResult.settledAt.getTime();
+      const settle = input.settle;
+      if (settle != null && claim == null && settledAt > (settle.parentCompletedAt ?? 0)) {
+        const until = settle.until;
+        if (until > settle.now) return { status: 'settling', until: new Date(until) };
+      }
       const candidates =
         input.limit === 1
           ? []
@@ -3706,7 +4362,7 @@ export function createAgentTriggerDeliveryMethods(
           'backgroundToolResultBatch.releasing': { $ne: true },
         },
         { $min: { 'backgroundToolResultBatch.appliedAt': new Date() } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       )
       .select('status +backgroundToolResultBatch')
       .lean<Pick<IAgentTriggerDelivery, 'status' | 'backgroundToolResultBatch'>>();
@@ -3781,7 +4437,7 @@ export function createAgentTriggerDeliveryMethods(
             ...(input.action == null && { 'handling.action': 1 }),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('_id orderingKey batchMemberIds status settledAt awaitTerminalHandling handling')
       .lean<
@@ -3908,7 +4564,7 @@ export function createAgentTriggerDeliveryMethods(
             ...(!applied && { 'handling.action': 1 }),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(
         '_id orderingKey batchMemberIds status settledAt awaitTerminalHandling handling +actorReceipt',
@@ -3955,7 +4611,7 @@ export function createAgentTriggerDeliveryMethods(
               }),
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .select(
           '_id orderingKey batchMemberIds status settledAt awaitTerminalHandling handling +actorReceipt',
@@ -4180,7 +4836,7 @@ export function createAgentTriggerDeliveryMethods(
           'handling.generationCreatedAt': input.generationCreatedAt,
         },
       ],
-    };
+    } satisfies QueryFilter<IAgentTriggerDelivery>;
     const reserved = await Delivery()
       .findOneAndUpdate(
         {
@@ -4194,7 +4850,7 @@ export function createAgentTriggerDeliveryMethods(
           actorDetachedAction: { $exists: false },
         },
         { $set: { actorDetachedAction: action } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('+actorDetachedAction')
       .lean<Pick<IAgentTriggerDelivery, 'actorDetachedAction'>>();
@@ -4260,7 +4916,7 @@ export function createAgentTriggerDeliveryMethods(
             },
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('+actorDetachedAction')
       .lean<Pick<IAgentTriggerDelivery, 'actorDetachedAction'>>();
@@ -4523,7 +5179,7 @@ export function createAgentTriggerDeliveryMethods(
           },
           $unset: { lastError: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(
         '_id orderingKey batchMemberIds status settledAt awaitTerminalHandling handling +actorReceipt',
@@ -4570,7 +5226,7 @@ export function createAgentTriggerDeliveryMethods(
           },
           $unset: { lastError: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('_id orderingKey batchMemberIds status settledAt awaitTerminalHandling handling')
       .lean<
@@ -4654,6 +5310,7 @@ export function createAgentTriggerDeliveryMethods(
       attempt: number;
       error: AgentTriggerDeliveryFailure;
       availableAt: Date;
+      wait?: AgentTriggerWait;
     },
   ): Promise<boolean> {
     return retryDelivery(input);
@@ -4676,7 +5333,7 @@ export function createAgentTriggerDeliveryMethods(
         ...recoveredAttempt,
         status,
         availableAt: input.availableAt,
-        claimAvailableAt: input.availableAt,
+        ...(input.wait == null ? { claimAvailableAt: input.availableAt } : { wait: input.wait }),
         lastError: error,
       },
       $unset: {
@@ -4784,6 +5441,7 @@ export function createAgentTriggerDeliveryMethods(
         leaseUntil: 1,
         claimToken: 1,
         ...((input.expiresAt == null || deferExpiry) && { expiresAt: 1 }),
+        wait: 1,
       },
       $push: {
         history: {
@@ -4849,7 +5507,7 @@ export function createAgentTriggerDeliveryMethods(
           { _id: input.id, ...ordinaryFence(input), ...receiptFence, ...filter },
           deadUpdate('dead', deferExpiry),
           {
-            new: true,
+            returnDocument: 'after',
           },
         )
         .select('_id orderingKey batchMemberIds batchMembersSettledAt requeueCount')
@@ -4903,7 +5561,7 @@ export function createAgentTriggerDeliveryMethods(
   ): Promise<AgentTriggerDeliveryStatusRecord | null> {
     const tenantScope =
       tenantId == null ? { tenantId: null } : { $or: [{ tenantId: null }, { tenantId }] };
-    let delivery = await Delivery()
+    const found = await Delivery()
       .findOne({
         deliveryKey,
         user,
@@ -4912,44 +5570,148 @@ export function createAgentTriggerDeliveryMethods(
         ...tenantScope,
       })
       .select(
-        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling',
+        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling run batchRootId',
       )
-      .lean<AgentTriggerDeliveryStatusRecord>();
-    if (delivery != null && delivery.status === 'batched') {
-      const member = await Delivery()
-        .findOne({ deliveryKey, user, ...tenantScope })
-        .select('batchRootId')
-        .lean<Pick<IAgentTriggerDelivery, 'batchRootId'>>();
-      if (member?.batchRootId == null) {
-        return null;
-      }
-      const root = await Delivery()
-        .findOne({
-          _id: member.batchRootId,
-          user,
-          'envelope.event.source.id': sourceKeyId,
-          'envelope.event.source.type': 'remote_api_key',
-          ...tenantScope,
-        })
-        .select('-_id status attempts availableAt settledAt result lastError handling')
-        .lean<
-          Pick<
-            AgentTriggerDeliveryStatusRecord,
-            | 'status'
-            | 'attempts'
-            | 'availableAt'
-            | 'settledAt'
-            | 'result'
-            | 'lastError'
-            | 'handling'
-          >
-        >();
-      if (root == null) {
-        return null;
-      }
-      delivery = { ...delivery, ...root, deliveryKey };
+      .lean<AgentTriggerDeliveryStatusRecord & Pick<IAgentTriggerDelivery, 'batchRootId'>>();
+    if (found == null) {
+      return null;
     }
-    return delivery;
+    const { batchRootId, ...delivery } = found;
+    if (delivery.status === 'batched' && batchRootId == null) {
+      return null;
+    }
+    if (batchRootId == null || (delivery.status !== 'batched' && delivery.run != null)) {
+      return delivery;
+    }
+    const batched = delivery.status === 'batched';
+    // A batch starts one run, recorded on its root: a member reports that run throughout,
+    // and while it waits, the root's progress as its own.
+    const root = await Delivery()
+      .findOne({
+        _id: batchRootId,
+        user,
+        'envelope.event.source.id': sourceKeyId,
+        'envelope.event.source.type': 'remote_api_key',
+        ...tenantScope,
+      })
+      .select(
+        batched
+          ? '-_id status attempts availableAt settledAt result lastError handling run'
+          : '-_id run',
+      )
+      .lean<
+        Pick<
+          AgentTriggerDeliveryStatusRecord,
+          | 'status'
+          | 'attempts'
+          | 'availableAt'
+          | 'settledAt'
+          | 'result'
+          | 'lastError'
+          | 'handling'
+          | 'run'
+        >
+      >();
+    if (batched) {
+      return root == null ? null : { ...delivery, ...root, deliveryKey };
+    }
+    return root?.run != null ? { ...delivery, run: root.run } : delivery;
+  }
+
+  async function getManualSubscriptionReceipts(
+    keys: readonly string[],
+    scope: { tenantId: string | null; owner?: string; subscription?: string },
+  ): Promise<Array<{ key: string; receipt: ManualSubscriptionRun }>> {
+    if (keys.length === 0) return [];
+    const rows = await Delivery()
+      .find({
+        deliveryKey: keys.length === 1 ? keys[0] : { $in: keys },
+        tenantId: scope.tenantId,
+        ...(scope.owner != null && { user: scope.owner }),
+        ...(scope.subscription != null && { 'envelope.event.source.id': scope.subscription }),
+        'envelope.mode': 'fire',
+        'envelope.event.source.type': 'subscription',
+        'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      })
+      .select(
+        '-_id deliveryKey status result.status lastError.certainty user envelope.event.source.id',
+      )
+      .lean<
+        Array<
+          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'status' | 'user' | 'lastError'> & {
+            envelope: { event: { source: { id: string } } };
+            result?: { status?: string };
+          }
+        >
+      >();
+    if (rows.length === 0) return [];
+
+    // The loopback may acknowledge before initialization. Only the subscription's run
+    // can prove admission or refusal, and only a persisted chat can be opened.
+    const Run = mongoose.models.ScheduleRun as Model<IScheduleRun>;
+    const recorded = await Run.find({
+      kind: 'subscription',
+      tenantId: scope.tenantId,
+      ...(scope.owner != null && { user: scope.owner }),
+      ...(scope.subscription != null && { subject: scope.subscription }),
+      deliveryKey: { $in: rows.map((row) => row.deliveryKey) },
+    })
+      .select('-_id deliveryKey subject user status manualAdmitted conversationId')
+      .lean<
+        Pick<
+          IScheduleRun,
+          'deliveryKey' | 'subject' | 'user' | 'status' | 'manualAdmitted' | 'conversationId'
+        >[]
+      >();
+    const runs = new Map(recorded.map((run) => [run.deliveryKey, run]));
+    const candidates = new Map<string, string>();
+    const receipts = rows.map<{ key: string; receipt: ManualSubscriptionRun }>((row) => {
+      const { deliveryKey: key, status, result, lastError, user, envelope } = row;
+      const found = runs.get(key);
+      const run =
+        found?.subject === envelope.event.source.id && String(found?.user) === String(user)
+          ? found
+          : undefined;
+      let receipt: ManualSubscriptionRun = { status: 'pending' };
+      switch (run?.status) {
+        case 'skipped_cap':
+        case 'skipped_balance':
+        case 'skipped_overlap':
+        case 'refused':
+          return { key, receipt: { status: run.status } };
+      }
+      if (status === 'succeeded' && result?.status === 'skipped_balance')
+        return { key, receipt: { status: 'skipped_balance' } };
+      if (
+        (run == null &&
+          (status === 'dead' || status === 'capability_dead') &&
+          lastError?.certainty === 'definite') ||
+        (run != null && run.status !== 'started' && run.status !== 'requires_action')
+      )
+        receipt = { status: 'unconfirmed' };
+      if (run?.manualAdmitted === true && run.conversationId)
+        candidates.set(key, run.conversationId);
+      return { key, receipt };
+    });
+    if (candidates.size === 0) return receipts;
+
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const chats = await Conversation.find({
+      conversationId: { $in: [...new Set(candidates.values())] },
+      user: scope.owner ?? { $in: [...new Set(rows.map((row) => String(row.user)))] },
+      tenantId: scope.tenantId,
+      subagentThread: null,
+      ...activeExpirationFilter<IConversation>(),
+    })
+      .select('-_id user conversationId')
+      .lean<Pick<IConversation, 'user' | 'conversationId'>[]>();
+    const visible = new Set(chats.map((chat) => `${chat.user}:${chat.conversationId}`));
+    return receipts.map<{ key: string; receipt: ManualSubscriptionRun }>((row) => {
+      const conversationId = candidates.get(row.key);
+      if (conversationId && visible.has(`${runs.get(row.key)?.user}:${conversationId}`))
+        return { key: row.key, receipt: { status: 'admitted', conversationId } };
+      return row;
+    });
   }
 
   async function getAgentTriggerDeadLetters(limit = 50): Promise<AgentTriggerDeliveryRecord[]> {
@@ -5024,7 +5786,7 @@ export function createAgentTriggerDeliveryMethods(
         _id: id,
         $and: [
           DEAD_SCOPE,
-          tenantPartition(tenantId),
+          tenantRows(tenantId),
           {
             $or: [
               { batchMemberIds: { $exists: false } },
@@ -5049,8 +5811,8 @@ export function createAgentTriggerDeliveryMethods(
         batchRootId: { $exists: false },
         'actorDetachedAction.status': { $nin: OPEN_DETACHED_ACTIONS },
       })
-      .select('_id batchMemberIds')
-      .lean<Pick<IAgentTriggerDelivery, '_id' | 'batchMemberIds'>>();
+      .select('_id orderingKey batchMemberIds')
+      .lean<Pick<IAgentTriggerDelivery, '_id' | 'orderingKey' | 'batchMemberIds'>>();
     if (root?._id == null) {
       return false;
     }
@@ -5062,6 +5824,7 @@ export function createAgentTriggerDeliveryMethods(
         status: 'dead',
       });
     }
+    await reclaimDismissedLane(root.orderingKey);
     return true;
   }
 
@@ -5074,7 +5837,7 @@ export function createAgentTriggerDeliveryMethods(
       scope == null
         ? {}
         : {
-            $and: [tenantPartition(scope.tenantId)],
+            $and: [tenantRows(scope.tenantId)],
             ...(scope.except != null &&
               scope.except.length > 0 && {
                 'envelope.event.source.type': { $nin: [...scope.except] },
@@ -5154,7 +5917,7 @@ export function createAgentTriggerDeliveryMethods(
           },
           $inc: { requeueCount: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentTriggerDelivery>();
     if (staged == null) {
@@ -5164,11 +5927,77 @@ export function createAgentTriggerDeliveryMethods(
     // Requeue is a new lane admission. Publication first idempotently prepares
     // its members, then allocates a new sequence on the original lane.
     const published = await publishStagedDelivery(staged);
+    if (published == null) {
+      return null;
+    }
     /** Nothing was revived: the dead-letter deadline had already removed a batch receipt. */
     if (published.status === 'dead' && published.lastError?.code === BATCH_RECEIPTS_EXPIRED) {
       return null;
     }
     return toRecord(published);
+  }
+
+  async function listAgentEventItemDeliveries(
+    scope: EventStopScope,
+  ): Promise<AgentEventItemDelivery[]> {
+    if (scope.subjects.length === 0) return [];
+    const rows = await runAsSystem(async () =>
+      Delivery()
+        .find(
+          {
+            status: { $in: [...UNBEGUN_STATUSES] },
+            'envelope.event.source.type': 'subscription',
+            'envelope.event.source.id': { $in: scope.subjects },
+            'envelope.event.payload.item.key': scope.item,
+            'envelope.event.occurredAt': { $lte: scope.cutoff },
+            ...(scope.tenantId
+              ? { tenantId: scope.tenantId }
+              : tenantPartitionFilter('Delivery Stop')),
+          },
+          {
+            deliveryKey: 1,
+            user: 1,
+            tenantId: 1,
+            'envelope.event.source.id': 1,
+            'envelope.event.occurredAt': 1,
+            'envelope.run.metadata.revision': 1,
+            'envelope.event.payload.subscriptionRevision': 1,
+          },
+        )
+        .sort({ 'envelope.event.occurredAt': 1 })
+        .lean<
+          Array<
+            Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
+              envelope?: {
+                event?: {
+                  source?: { id?: unknown };
+                  occurredAt?: unknown;
+                  payload?: { subscriptionRevision?: unknown };
+                };
+                run?: { metadata?: { revision?: unknown } };
+              };
+            }
+          >
+        >()
+        .exec(),
+    );
+    return rows.flatMap((row): AgentEventItemDelivery[] => {
+      const subscription = row.envelope?.event?.source?.id;
+      const occurredAt = row.envelope?.event?.occurredAt;
+      const revision =
+        row.envelope?.run?.metadata?.revision ?? row.envelope?.event?.payload?.subscriptionRevision;
+      if (typeof subscription !== 'string' || typeof occurredAt !== 'number') return [];
+      return [
+        {
+          deliveryKey: row.deliveryKey,
+          subscription,
+          occurredAt,
+          user: String(row.user),
+          ...(row.tenantId != null && { tenantId: row.tenantId }),
+          ...(typeof revision === 'number' && { revision }),
+        },
+      ];
+    });
   }
 
   async function countActiveAgentTriggerDeliveriesByUser(
@@ -5404,13 +6233,18 @@ export function createAgentTriggerDeliveryMethods(
   return {
     ensureAgentTriggerDeliveryIndexes,
     enqueueAgentTriggerDelivery,
+    joinAgentTriggerBatch,
     claimNextAgentTriggerDelivery,
     findEarlierAgentTriggerDelivery,
     getAgentTriggerDeliveryBatch,
     releaseAgentTriggerDelivery,
+    wakeParkedAgentTriggerDeliveries,
+    countWaitingAgentTriggerDeliveries,
+    getLastAgentTriggerLaneDelivery,
     beginAgentTriggerDeliveryAttempt,
     deferAgentTriggerDeliveryAttempt,
     completeAgentTriggerDelivery,
+    settleManualSubscriptionCap,
     retireAgentTriggerDelivery,
     renewAgentTriggerDeliveryProducerLease,
     getAgentTriggerDeliveryProducerLease,
@@ -5427,6 +6261,10 @@ export function createAgentTriggerDeliveryMethods(
     getAgentBackgroundToolResultBatch,
     releaseAgentBackgroundToolResultClaims,
     settleAgentTriggerHandlingOutcome,
+    recordAgentTriggerRun,
+    resumeAgentTriggerRun,
+    listOpenAgentTriggerRuns,
+    touchAgentTriggerRun,
     admitAgentEventActorAction,
     releaseAgentEventActorAction,
     getAgentEventActorActionAdmission,
@@ -5444,12 +6282,14 @@ export function createAgentTriggerDeliveryMethods(
     deadLetterAgentTriggerDelivery,
     getAgentTriggerDelivery,
     getAgentTriggerDeliveryStatus,
+    getManualSubscriptionReceipts,
     getAgentTriggerDeadLetters,
     listAgentTriggerDeadLetterPage,
     getAgentTriggerDeadLetter,
     requeueAgentTriggerDelivery,
     dismissAgentTriggerDeadLetter,
     countActiveAgentTriggerDeliveriesByUser,
+    listAgentEventItemDeliveries,
     recoverAgentTriggerLanePublications,
     recoverAgentTriggerBatchReceipts,
     reclaimInactiveAgentTriggerLanes,

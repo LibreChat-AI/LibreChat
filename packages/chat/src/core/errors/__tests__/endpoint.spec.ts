@@ -3,7 +3,7 @@ import type { Agent, AgentDisplay, TConfig, TEndpointsConfig } from 'librechat-d
 import type { ErrorEnvironment } from '../endpoint';
 import {
   supportsCompaction,
-  resolveErrorEndpoint,
+  resolveErrorEndpoint as resolveNamed,
   resolveErrorIdentity,
   isUserProvidedEndpointConfig,
 } from '../endpoint';
@@ -41,8 +41,8 @@ describe('isUserProvidedEndpointConfig', () => {
     expect(isUserProvidedEndpointConfig(cfg({ userProvideSecretAccessKey: true }))).toBe(true);
   });
 
-  it('returns false for a user-provided base URL alone', () => {
-    expect(isUserProvidedEndpointConfig(cfg({ userProvideURL: true }))).toBe(false);
+  it('returns true for a user-provided base URL alone', () => {
+    expect(isUserProvidedEndpointConfig(cfg({ userProvideURL: true }))).toBe(true);
   });
 
   it('returns false when no credential is user-provided', () => {
@@ -51,9 +51,9 @@ describe('isUserProvidedEndpointConfig', () => {
 });
 
 describe('supportsCompaction', () => {
-  it('excludes the Assistants endpoints and an unknown endpoint', () => {
+  it('excludes retired endpoints and an unknown endpoint', () => {
     expect(supportsCompaction('openAI')).toBe(true);
-    expect(supportsCompaction(EModelEndpoint.assistants)).toBe(false);
+    expect(supportsCompaction('assistants')).toBe(false);
     expect(supportsCompaction('')).toBe(false);
     expect(supportsCompaction(undefined)).toBe(false);
   });
@@ -97,6 +97,12 @@ describe('resolveErrorIdentity', () => {
     ).toBe('agent_lane');
   });
 });
+
+const resolveErrorEndpoint = (
+  source: Parameters<typeof resolveNamed>[0],
+  payloadEndpoint: string | undefined,
+  env: ErrorEnvironment,
+) => resolveNamed(source, payloadEndpoint, env, (key) => key);
 
 describe('resolveErrorEndpoint', () => {
   it('names a plain row’s provider and model, and who owns its key', () => {
@@ -160,14 +166,13 @@ describe('resolveErrorEndpoint', () => {
     ).toBeUndefined();
   });
 
-  it('offers compaction only where the environment does, and never for Assistants', () => {
+  it('offers compaction only where the environment does, and never for a retired endpoint', () => {
     const on = environment({ compactionEnabled: true });
     expect(resolveErrorEndpoint({ endpoint: 'openAI' }, undefined, on).compactionAvailable).toBe(
       true,
     );
     expect(
-      resolveErrorEndpoint({ endpoint: EModelEndpoint.assistants }, undefined, on)
-        .compactionAvailable,
+      resolveErrorEndpoint({ endpoint: 'assistants' }, undefined, on).compactionAvailable,
     ).toBe(false);
   });
 });

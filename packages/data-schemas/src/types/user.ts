@@ -17,6 +17,7 @@ export interface IUser extends Document {
    */
   id: string;
   name?: string;
+  nameUserSet?: boolean;
   username?: string;
   email: string;
   emailVerified: boolean;
@@ -25,6 +26,8 @@ export interface IUser extends Document {
   avatar?: string;
   provider: string;
   role?: string;
+  /** See the `roleToken` path of the user schema; not selected by default. */
+  roleToken?: string;
   googleId?: string;
   facebookId?: string;
   openidId?: string;
@@ -41,7 +44,10 @@ export interface IUser extends Document {
    * cutoff that retires the ones minted while the account still had no second factor.
    */
   twoFactorEnrolledAt?: Date | null;
+  twoFactorSetupCancelledAt?: Date | null;
   totpSecret?: string;
+  /** Time step of the last accepted authenticator code; absent until one is accepted. */
+  totpLastStep?: number;
   backupCodes?: Array<{
     codeHash: string;
     used: boolean;
@@ -89,7 +95,8 @@ export interface IUser extends Document {
   createdAt?: Date;
   updatedAt?: Date;
   /** Field for external source identification (for consistency with TPrincipal schema) */
-  idOnTheSource?: string;
+  /** `null` on a fully loaded user that has none, so that nothing looks it up again. */
+  idOnTheSource?: string | null;
   tenantId?: string;
   /** Derived search tokens (see `~/utils/search`); `select: false`. */
   nameTokens?: string[];
@@ -105,6 +112,7 @@ export interface IUser extends Document {
  * concurrent regeneration, acknowledgement, or finalization loses the race and fails closed.
  */
 export interface TwoFactorEnrollmentGuard {
+  twoFactorSetupCancelledAt?: Date | null;
   pendingTotpSecret?: string;
   pendingBackupCodes?: NonNullable<IUser['pendingBackupCodes']>;
   twoFactorAcknowledgementNonceHash?: string;
@@ -114,9 +122,11 @@ export interface TwoFactorEnrollmentGuard {
 /** Fields a required two-factor enrollment step may write; `null` clears the stored value. */
 export interface TwoFactorEnrollmentUpdate {
   totpSecret?: string | null;
+  totpLastStep?: number;
   backupCodes?: NonNullable<IUser['backupCodes']>;
   twoFactorEnabled?: boolean;
   twoFactorEnrolledAt?: Date;
+  twoFactorSetupCancelledAt?: Date;
   pendingTotpSecret?: string | null;
   pendingBackupCodes?: NonNullable<IUser['pendingBackupCodes']>;
   twoFactorAcknowledgementNonceHash?: string | null;

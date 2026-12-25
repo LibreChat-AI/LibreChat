@@ -7,6 +7,7 @@ import {
   TOOL_CALL_PREVIEWS_VERSION,
   COMMAND_RESULT_TRAILER,
   hasToolCallPreview,
+  getPendingToolApproval,
   toolCallPreviewsConfigSchema,
 } from 'librechat-data-provider';
 import type {
@@ -17,6 +18,7 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { ARTIFACT_TOOL_NAMES } from '~/exhibit/tools/names';
 
 export type ToolCallPreviewLimits = Pick<TToolCallPreviewsConfig, 'outputChars' | 'argsChars'> &
   Partial<Pick<TToolCallPreviewsConfig, 'attachmentWorkLimit'>>;
@@ -66,6 +68,12 @@ const FULL_CONTENT_TOOLS: ReadonlySet<string> = new Set([
 const PARSED_OUTPUT_TOOLS: ReadonlySet<string> = new Set<string>([
   Constants.CHECK_BACKGROUND_TASK as string,
 ]);
+
+/**
+ * Tools whose card finds what it opens at the start of the output. Shortening every string of the
+ * JSON would cut the id in it, so these keep the start as it is.
+ */
+const HEADED_OUTPUT_TOOLS: ReadonlySet<string> = new Set(ARTIFACT_TOOL_NAMES);
 
 /**
  * Older web-search failures carry only this phrase, anywhere in the output, and the collapsed
@@ -149,7 +157,7 @@ function toolCallIdentity(part: StoredToolCallPart & { tool_call: StoredToolCall
  * and its transcript is as large as any other.
  */
 const isSettled = (toolCall: StoredToolCall): boolean => {
-  if (toolCall.approval != null && !hasOutput(toolCall)) {
+  if (getPendingToolApproval(toolCall) != null) {
     return false;
   }
   return (
@@ -169,7 +177,7 @@ function hasPendingApproval(parts: unknown[]): boolean {
         continue;
       }
       const toolCall = part.tool_call;
-      if (toolCall.approval != null && !hasOutput(toolCall)) {
+      if (getPendingToolApproval(toolCall) != null) {
         return true;
       }
       if (Array.isArray(toolCall.subagent_content)) {
@@ -689,6 +697,9 @@ export function previewToolCallOutput(
   if (output.length <= maxChars) {
     return output;
   }
+  if (typeof toolCall.name === 'string' && HEADED_OUTPUT_TOOLS.has(toolCall.name)) {
+    return previewOutputText(output, maxChars);
+  }
   const parsed = parseJsonContainer(output);
   const shrunk = parsed === undefined ? undefined : shrinkJsonText(output, parsed, maxChars);
   if (shrunk != null) {
@@ -763,6 +774,13 @@ export function previewToolCall<T extends StoredToolCall>(
     next.args = argsPreview.args;
     next.argsTruncated = true;
     next.argsLength = argsPreview.length;
+    if (toolCall.name === Constants.SUBAGENT) {
+      const args =
+        typeof toolCall.args === 'string' ? parseJsonContainer(toolCall.args) : toolCall.args;
+      if (isObject(args) && 'run_in_background' in args && args.run_in_background === true) {
+        next.subagentBackgroundRequested = true;
+      }
+    }
   }
   if (omitSubagentContent) {
     delete next.subagent_content;
@@ -892,7 +910,7 @@ export interface ToolCallPreviewDeps {
 type MessagesPreviewer = <T extends PreviewableMessage>(messages: T[]) => Promise<T[]>;
 
 /** A response carrying the messages a fork-style route returns. */
-type MessagesResult = { messages?: PreviewableMessage[] | null };
+export type MessagesResult = { messages?: PreviewableMessage[] | null };
 
 export type ResultPreviewer = <T extends MessagesResult>(result: T) => Promise<T>;
 

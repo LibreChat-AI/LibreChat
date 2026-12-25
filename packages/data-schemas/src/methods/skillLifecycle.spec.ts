@@ -1118,3 +1118,49 @@ describe('Skill upload intents', () => {
     ]);
   });
 });
+
+describe('account clean-up of upload records', () => {
+  it('drops records whose file is gone or referenced, and leaves a lone blob to the sweeper', async () => {
+    const { skill, author } = await makeSkill();
+    const other = new mongoose.Types.ObjectId();
+    const record = (fileId: string, fields: object = {}) => ({
+      skillId: skill._id,
+      fileId,
+      source: 'local',
+      storageKey: `/uploads/${fileId}`,
+      author,
+      writerId: 'writer',
+      state: 'committed',
+      ...fields,
+    });
+    await mongoose.models.SkillUploadIntent.insertMany([
+      record('cleaned', { cleanedAt: new Date() }),
+      record('live'),
+      record('lone'),
+      record('uploading', { state: 'uploading' }),
+      record('held', { cleanupHoldOwner: 'sync' }),
+      record('other', { author: other }),
+    ]);
+    await mongoose.models.SkillFile.create({
+      skillId: skill._id,
+      file_id: 'live',
+      relativePath: 'live.md',
+      filename: 'live.md',
+      filepath: '/uploads/live',
+      source: 'local',
+      mimeType: 'text/markdown',
+      bytes: 1,
+      author,
+    });
+
+    await lifecycle.deleteUserSkillUploadIntents(author.toString());
+
+    const left = await mongoose.models.SkillUploadIntent.find().sort({ fileId: 1 }).lean();
+    expect(left.map(({ fileId, state }) => `${fileId}:${state}`)).toEqual([
+      'held:committed',
+      'lone:abandoned',
+      'other:committed',
+      'uploading:uploading',
+    ]);
+  });
+});

@@ -1,9 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
-import { Root, Trigger, Content } from '@radix-ui/react-popover';
+import { Root, Trigger, Content, Portal } from '@radix-ui/react-popover';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { fieldControl } from './Field';
 import { cn } from '~/utils';
+import Radio from './Radio';
 
 const HOURS_24 = Array.from({ length: 24 }, (_, value) => value);
 const HOURS_12 = Array.from({ length: 12 }, (_, index) => (index === 0 ? 12 : index));
@@ -68,11 +69,22 @@ export function TimeColumn({
   }, []);
 
   const focusValue = (value: number) => {
-    const node = listRef.current?.querySelector<HTMLButtonElement>(`[data-value="${value}"]`);
-    node?.focus();
-    // Optional call: scrolling is an enhancement, and not every environment
-    // rendering this (jsdom, older embedded webviews) implements it.
-    node?.scrollIntoView?.({ block: 'nearest' });
+    const list = listRef.current;
+    const node = list?.querySelector<HTMLButtonElement>(`[data-value="${value}"]`);
+    if (!list || !node) {
+      return;
+    }
+    node.focus({ preventScroll: true });
+    const top = node.offsetTop;
+    const bottom = top + node.offsetHeight;
+    if (top < list.scrollTop || bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTo?.({
+        top: top - (list.clientHeight - node.offsetHeight) / 2,
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+          ? 'instant'
+          : 'smooth',
+      });
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent, index: number) => {
@@ -104,7 +116,7 @@ export function TimeColumn({
         aria-label={label}
         // `relative` so the selected row's `offsetTop` is measured against this
         // column and not whatever positioned ancestor the popover happens to have.
-        className="border-border-light relative max-h-52 overflow-y-auto rounded-lg border p-1"
+        className="border-border-light relative max-h-52 overflow-y-auto overscroll-contain rounded-lg border p-1"
       >
         {values.map((value, index) => {
           const isSelected = value === selected;
@@ -140,6 +152,7 @@ interface PickerShellProps {
   className?: string;
   display: string;
   contentClassName: string;
+  portal: boolean;
   children: ReactNode;
 }
 
@@ -154,10 +167,34 @@ function PickerShell({
   className,
   display,
   contentClassName,
+  portal,
   children,
 }: PickerShellProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const valueId = `${useId()}value`;
+
+  const content = (
+    <Content
+      side="bottom"
+      align="start"
+      sideOffset={6}
+      className={cn(
+        'border-border-light bg-surface-secondary rounded-theme-menu-panel z-[999] max-w-[min(calc(100vw-1rem),var(--radix-popover-content-available-width))] border p-2 shadow-lg outline-hidden',
+        // Same enter/exit motion as the shared Radix primitives (Combobox,
+        // Select, DropdownMenu): fade + zoom from the trigger edge, with Radix's
+        // own transform origin so the zoom grows out of wherever it was placed.
+        'origin-(--radix-popover-content-transform-origin)',
+        'data-[state=open]:animate-in data-[state=closed]:animate-out',
+        'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
+        'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
+        'data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2',
+        'motion-reduce:animate-none',
+        contentClassName,
+      )}
+    >
+      {children}
+    </Content>
+  );
 
   return (
     <Root open={open} onOpenChange={setOpen}>
@@ -183,31 +220,12 @@ function PickerShell({
           <Clock className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
         </button>
       </Trigger>
-      {/* Deliberately NOT portaled. A Radix dialog sets `pointer-events: none` on
-          the body while open, so a popover portaled out of it renders correctly but
-          receives no clicks or wheel events, and its focus trap puts the content out
-          of tab order too. Rendering in place keeps the columns usable, so a dialog
-          hosting one needs `overflow-visible` to avoid clipping it. */}
-      <Content
-        side="bottom"
-        align="start"
-        sideOffset={6}
-        className={cn(
-          'border-border-light bg-surface-secondary rounded-theme-menu-panel z-[999] max-w-[min(calc(100vw-1rem),var(--radix-popover-content-available-width))] border p-2 shadow-lg outline-hidden',
-          // Same enter/exit motion as the shared Radix primitives (Combobox,
-          // Select, DropdownMenu): fade + zoom from the trigger edge, with Radix's
-          // own transform origin so the zoom grows out of wherever it was placed.
-          'origin-(--radix-popover-content-transform-origin)',
-          'data-[state=open]:animate-in data-[state=closed]:animate-out',
-          'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
-          'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
-          'data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2',
-          'motion-reduce:animate-none',
-          contentClassName,
-        )}
-      >
-        {children}
-      </Content>
+      {/* In place unless `portal` is set. A Radix dialog sets `pointer-events: none` on the body
+          while open, so a popover portaled out of it renders correctly but receives no clicks
+          or wheel events, and its focus trap puts the content out of tab order too; a dialog
+          hosting one needs `overflow-visible` to avoid clipping it. A page has no such trap, and
+          there in place would sit inside a container-query ancestor that moves the popover. */}
+      {portal ? <Portal>{content}</Portal> : content}
     </Root>
   );
 }
@@ -231,6 +249,10 @@ export interface TimePickerProps {
   labelledBy?: string;
   className?: string;
   locale?: string;
+  /** Renders the columns on the body. Left off, they stay beside their trigger, which a dialog
+   *  needs: it sets `pointer-events: none` on the body and traps focus. A page needs it on, or a
+   *  container-query ancestor becomes the containing block of the fixed popover and moves it. */
+  portal?: boolean;
   /** Required rather than guessed from `locale`. The host app resolves its "Clock
    *  format" setting once and passes the answer down; deriving a second answer here
    *  would let the picker and the summary beside it disagree about the same time. */
@@ -238,7 +260,7 @@ export interface TimePickerProps {
 }
 
 /**
- * Hour, minute and (where the locale uses one) meridiem columns behind a single
+ * Hour and minute columns with an optional AM/PM switch behind a single
  * trigger. Replaces `<input type="time">`, whose rendering the browser owns and
  * which cannot be brought in line with the rest of the form.
  */
@@ -252,6 +274,7 @@ export default function TimePicker({
   className,
   locale,
   hour12,
+  portal = false,
 }: TimePickerProps): JSX.Element {
   const isPm = hour >= 12;
 
@@ -272,6 +295,7 @@ export default function TimePicker({
       className={className}
       display={formatTime(hour, minute, locale, hour12)}
       contentClassName="w-64"
+      portal={portal}
     >
       <div className="flex gap-2">
         <TimeColumn
@@ -288,19 +312,21 @@ export default function TimePicker({
           format={pad}
           onSelect={(value) => onChange({ hour, minute: value })}
         />
-        {hour12 && (
-          <TimeColumn
-            label={labels.meridiem}
-            values={[0, 1]}
-            selected={isPm ? 1 : 0}
-            format={(value) => (value === 1 ? labels.pm : labels.am)}
-            onSelect={(value) => {
-              const base = hour % 12;
-              onChange({ hour: value === 1 ? base + 12 : base, minute });
-            }}
-          />
-        )}
       </div>
+      {hour12 && (
+        <Radio
+          fullWidth
+          tone="raised"
+          className="mt-2 h-10"
+          aria-label={labels.meridiem}
+          options={[
+            { value: 'am', label: labels.am },
+            { value: 'pm', label: labels.pm },
+          ]}
+          value={isPm ? 'pm' : 'am'}
+          onChange={(value) => onChange({ hour: (hour % 12) + (value === 'pm' ? 12 : 0), minute })}
+        />
+      )}
     </PickerShell>
   );
 }
@@ -312,6 +338,8 @@ export interface MinutePickerProps {
   id?: string;
   labelledBy?: string;
   className?: string;
+  /** See `TimePickerProps.portal`. */
+  portal?: boolean;
 }
 
 /**
@@ -325,6 +353,7 @@ export function MinutePicker({
   id,
   labelledBy,
   className,
+  portal = false,
 }: MinutePickerProps): JSX.Element {
   return (
     <PickerShell
@@ -333,6 +362,7 @@ export function MinutePicker({
       className={className}
       display={pad(minute)}
       contentClassName="w-36"
+      portal={portal}
     >
       <TimeColumn
         label={label}

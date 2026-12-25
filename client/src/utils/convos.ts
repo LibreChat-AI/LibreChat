@@ -1,5 +1,10 @@
 import { QueryClient, hashQueryKey } from '@tanstack/react-query';
-import { LocalStorageKeys, QueryKeys, UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
+import {
+  Constants,
+  LocalStorageKeys,
+  QueryKeys,
+  UNSEEN_REPLY_WATERMARK,
+} from 'librechat-data-provider';
 import {
   format,
   isToday,
@@ -10,12 +15,41 @@ import {
   startOfYear,
   isWithinInterval,
 } from 'date-fns';
-import type { TConversation, TMessage, GroupedConversations } from 'librechat-data-provider';
+import type {
+  TConversation,
+  TMessage,
+  TEndpointsConfig,
+  GroupedConversations,
+} from 'librechat-data-provider';
 import type { InvalidateQueryFilters } from '@tanstack/react-query';
 import type { InfiniteData, Query } from '@tanstack/react-query';
 import type { ConvoTitleState } from '@librechat/chat';
 import { isTemporaryConversation } from './conversation';
 import { getSessionPrincipal } from './session';
+
+export function hasRetiredSavedSpec(
+  conversation: Pick<TConversation, 'conversationId' | 'spec' | 'endpoint'>,
+  endpoints: TEndpointsConfig | undefined,
+): boolean {
+  return (
+    !!conversation.conversationId &&
+    conversation.conversationId !== Constants.NEW_CONVO &&
+    !!conversation.spec &&
+    !!conversation.endpoint &&
+    endpoints != null &&
+    !endpoints[conversation.endpoint]
+  );
+}
+
+export function conversationTarget({
+  endpoint,
+  endpointType,
+  model,
+  spec,
+  agent_id,
+}: TConversation) {
+  return { endpoint, endpointType, model, spec, agent_id };
+}
 
 /**
  * A conversation is unseen when a reply landed after the user last caught up with it.
@@ -255,6 +289,7 @@ function getConversationListQueryParams(queryKey: readonly unknown[]): {
   endpoints?: string[];
   hasFiles?: boolean;
   sharedOnly?: boolean;
+  pinned?: boolean;
 } {
   const params = queryKey[1];
   if (!params || typeof params !== 'object') {
@@ -271,6 +306,7 @@ function getConversationListQueryParams(queryKey: readonly unknown[]): {
     endpoints?: string[];
     hasFiles?: boolean;
     sharedOnly?: boolean;
+    pinned?: boolean;
   };
 }
 
@@ -364,17 +400,17 @@ function conversationBelongsToListQuery(
  * these writers cannot place a row against; a search, which the server evaluates,
  * since a title edit or a new message can make a row start or stop matching one; and the
  * attachment and sharing facets, whose truth lives in collections the list row does
- * not carry.
+ * not carry, and the pinned facet, which a pin or unpin flips without moving the row.
  */
 function queryNeedsServerReconciliation(queryKey: readonly unknown[]): boolean {
   if (!queryListsNewestFirst(queryKey)) {
     return true;
   }
-  const { search, hasFiles, sharedOnly } = getConversationListQueryParams(queryKey);
+  const { search, hasFiles, sharedOnly, pinned } = getConversationListQueryParams(queryKey);
   if (typeof search === 'string' && search.trim() !== '') {
     return true;
   }
-  return hasFiles === true || sharedOnly === true;
+  return hasFiles === true || sharedOnly === true || pinned === true;
 }
 
 /**
@@ -619,7 +655,7 @@ export function upsertConvoInAllQueries(
     (found) => ({
       ...found,
       ...listConvo,
-      updatedAt: listConvo.updatedAt ?? (moveToTop ? new Date().toISOString() : found.updatedAt),
+      updatedAt: listConvo.updatedAt || (moveToTop ? new Date().toISOString() : found.updatedAt),
     }),
     moveToTop,
   );
@@ -661,7 +697,7 @@ export function upsertConvoInAllQueries(
             {
               ...firstPage,
               conversations: [
-                { ...listConvo, updatedAt: listConvo.updatedAt ?? now },
+                { ...listConvo, updatedAt: listConvo.updatedAt || now },
                 ...firstPage.conversations,
               ],
             },
@@ -671,11 +707,14 @@ export function upsertConvoInAllQueries(
       }
 
       const found = oldData.pages[pageIdx].conversations[convoIdx];
-      const updated = {
-        ...found,
-        ...listConvo,
-        updatedAt: listConvo.updatedAt ?? (moveToTop ? now : found.updatedAt),
-      };
+      const updated = preserveListFlags(
+        {
+          ...found,
+          ...listConvo,
+          updatedAt: listConvo.updatedAt || (moveToTop ? now : found.updatedAt),
+        },
+        found,
+      );
 
       if (!conversationBelongsToListQuery(query.queryKey, updated)) {
         return removeConvoFromInfinitePages(oldData, updated.conversationId ?? '');
@@ -1188,12 +1227,18 @@ const listFlags = ['isShared', 'pinned'] as const;
 
 function preserveListFlags(next: TConversation, found: TConversation): TConversation {
   const carried = listFlags.filter((flag) => next[flag] === undefined && found[flag] !== undefined);
-  if (carried.length === 0) {
+  /* A creation date never changes, and a chat started in this tab holds a blank one in the
+     pane until the server's record reaches it. */
+  const dateless = !next.createdAt && !!found.createdAt;
+  if (carried.length === 0 && !dateless) {
     return next;
   }
   const merged = { ...next };
   for (const flag of carried) {
     merged[flag] = found[flag];
+  }
+  if (dateless) {
+    merged.createdAt = found.createdAt;
   }
   return merged;
 }

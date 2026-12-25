@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { Constants, EModelEndpoint, tModelSpecSchema } from 'librechat-data-provider';
+import {
+  Constants,
+  EModelEndpoint,
+  tModelSpecSchema,
+  isRetiredEndpoint,
+  resolveLocalizedString,
+} from 'librechat-data-provider';
 import type {
   Agent,
   GraphEdge,
@@ -43,8 +49,7 @@ export function getHandoffModelSpec(
     !model ||
     agent_id ||
     endpoint === EModelEndpoint.agents ||
-    endpoint === EModelEndpoint.assistants ||
-    endpoint === EModelEndpoint.azureAssistants
+    isRetiredEndpoint(endpoint)
   )
     return undefined;
   return spec;
@@ -62,7 +67,7 @@ export function getModelSpecHandoffTargets(
     if (!spec) continue;
     targets.push({
       id,
-      name: spec.label || spec.name,
+      name: resolveLocalizedString(spec.label) || spec.name,
       provider: spec.preset.endpoint ?? '',
       model: spec.preset.model ?? null,
       avatar: spec.iconURL ? { filepath: spec.iconURL, source: 'local' } : null,
@@ -75,7 +80,7 @@ export function listModelSpecHandoffs(req: ServerRequest, res: Response): void {
   res.json(getModelSpecHandoffTargets(req.config?.modelSpecs?.list));
 }
 
-type ReferenceResult = { missing: string[]; unauthorized: string[] };
+type ReferenceResult = { missing: string[]; unauthorized: string[]; runtime?: string[] };
 
 /** Config references are checked against the caller's effective config on every save. */
 export async function validateHandoffReferences({
@@ -106,6 +111,7 @@ export async function validateHandoffReferences({
   return {
     missing: [...missing, ...result.missing.filter((id) => !allowedMissingIds.has(id))],
     unauthorized: result.unauthorized,
+    ...(result.runtime && { runtime: result.runtime }),
   };
 }
 
@@ -137,7 +143,7 @@ export async function loadModelSpecHandoff(
   );
   if (!agent) return null;
   agent.id = id;
-  agent.name = spec.label || spec.name;
+  agent.name = resolveLocalizedString(spec.label) || spec.name;
   // A target without a skills setting must not inherit the primary's skills badge.
   agent.skills_enabled ??= false;
   if (Array.isArray(spec.skills) && spec.skills.length > 0) delete agent.skills;

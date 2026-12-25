@@ -1280,6 +1280,7 @@ describe('Token email normalization', () => {
      *  `email === null`, so the setters must not coerce it into something else. */
     await Token.create({
       userId,
+      // @ts-expect-error Exercise the explicit null that the token schema accepts at runtime.
       email: null,
       token: 'null-email-token',
       createdAt: new Date(),

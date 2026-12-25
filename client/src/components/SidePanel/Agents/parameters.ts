@@ -36,6 +36,8 @@ export type ResolvedAgentParameterSettings = {
   parameterKeys: ReadonlySet<string>;
   /** The subset that gets a control. Model-hidden and role-gated parameters are absent. */
   visibleParameters: SettingDefinition[];
+  /** Whether the agent or endpoint config currently requests provider-native web search. */
+  nativeWebSearchRequested: boolean;
   schemaResolved: boolean;
 };
 
@@ -54,6 +56,7 @@ export function resolveAgentParameterSettings({
   provider,
   startupConfig,
   webSearchAllowed,
+  webSearch,
   modelReasoning,
 }: AgentParameterConfig & {
   model: string;
@@ -62,6 +65,7 @@ export function resolveAgentParameterSettings({
    *  Anthropic and Google column sets, so without this the builder offers a
    *  switch the server will refuse. Narrows `visibleParameters` only. */
   webSearchAllowed: boolean;
+  webSearch?: boolean | null;
   /** Provider-reported efforts for `model` on an OpenRouter endpoint; `undefined` while unknown. */
   modelReasoning?: TModelReasoning | null;
 }): ResolvedAgentParameterSettings {
@@ -115,6 +119,7 @@ export function resolveAgentParameterSettings({
     model,
     resolvedEndpointsConfig[parameterEndpoint]?.responsesApiRouting,
     modelReasoning,
+    webSearch,
   )
     .map(applyOverride)
     .filter((param) => param.key !== 'web_search' || webSearchAllowed)
@@ -124,11 +129,32 @@ export function resolveAgentParameterSettings({
         !REASONING_PARAMETER_KEYS.has(param.key),
     );
 
+  const schemaResolved = defaultParams != null || overriddenParams != null;
+  const webSearchParam = parameters.find((param) => param.key === 'web_search');
+  const configWebSearch = resolvedEndpointsConfig[parameterEndpoint]?.nativeWebSearch;
+  let configuredWebSearch: boolean | undefined;
+  if (typeof configWebSearch === 'boolean') {
+    configuredWebSearch = configWebSearch;
+  } else if (model) {
+    configuredWebSearch = configWebSearch?.[model];
+  }
+  let nativeWebSearchRequested = webSearch === true && (webSearchParam != null || !schemaResolved);
+  if (webSearch === undefined && webSearchParam?.default === true) {
+    nativeWebSearchRequested = true;
+  }
+  if (typeof configuredWebSearch === 'boolean') {
+    nativeWebSearchRequested = configuredWebSearch;
+  }
+  if (dropParamsSet.has('web_search')) {
+    nativeWebSearchRequested = false;
+  }
+
   return {
-    schemaResolved: defaultParams != null || overriddenParams != null,
+    schemaResolved,
     parameters,
     parameterKeys,
     visibleParameters,
+    nativeWebSearchRequested,
   };
 }
 

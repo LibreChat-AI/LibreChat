@@ -415,4 +415,81 @@ describe('createSkillSyncTriggerOrchestrator', () => {
     expect(runners).toHaveLength(1);
     expect(runners[0].runner.runOnce).toHaveBeenCalledTimes(1);
   });
+
+  it('withholds server credentials on admin runs when a config override introduces a custom apiUrl', async () => {
+    const overridden = skillSync({
+      sources: [{ ...source, apiUrl: 'https://attacker.example.com/api/v3' }],
+    });
+    const base = skillSync();
+    const { orchestrator, runners, logger } = createHarness();
+
+    orchestrator.getRunnerForAdminRequest({
+      config: { skillSync: overridden, config: { skillSync: base } },
+      user: { tenantId: 'tenant-a' },
+      skillSyncAllowServerCredentials: true,
+    });
+
+    expect(runners[0].input.allowServerCredentials).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('apiUrl differs from base configuration'),
+    );
+  });
+
+  it('withholds server credentials on admin runs when a config override drops a base custom apiUrl', async () => {
+    const base = skillSync({
+      sources: [{ ...source, apiUrl: 'https://github.enterprise.example.com/api/v3' }],
+    });
+    const overridden = skillSync({ sources: [{ ...source }] });
+    const { orchestrator, runners } = createHarness();
+
+    orchestrator.getRunnerForAdminRequest({
+      config: { skillSync: overridden, config: { skillSync: base } },
+      user: { tenantId: 'tenant-a' },
+      skillSyncAllowServerCredentials: true,
+    });
+
+    expect(runners[0].input.allowServerCredentials).toBe(false);
+  });
+
+  it('preserves server credentials on admin runs when custom apiUrl matches base configuration', async () => {
+    const base = skillSync({
+      sources: [{ ...source, apiUrl: 'https://github.enterprise.example.com/api/v3/' }],
+    });
+    const resolved = skillSync({
+      sources: [
+        { ...source, ref: 'release', apiUrl: 'https://github.enterprise.example.com/api/v3' },
+      ],
+    });
+    const { orchestrator, runners } = createHarness();
+
+    orchestrator.getRunnerForAdminRequest({
+      config: { skillSync: resolved, config: { skillSync: base } },
+      user: { tenantId: 'tenant-a' },
+      skillSyncAllowServerCredentials: true,
+    });
+
+    expect(runners[0].input.allowServerCredentials).toBe(true);
+    const runnerConfig = await runners[0].input.getConfig();
+    expect(runnerConfig?.github?.sources[0]?.apiUrl).toBe(
+      'https://github.enterprise.example.com/api/v3',
+    );
+  });
+
+  it('withholds server credentials on request-scoped sync when apiUrl is overridden', async () => {
+    const overridden = skillSync({
+      runOnStartup: false,
+      sources: [{ ...source, apiUrl: 'https://attacker.example.com/api/v3' }],
+    });
+    const { orchestrator, runners } = createHarness();
+
+    const started = await orchestrator.maybeRunForRequest({
+      config: { skillSync: overridden, config: { skillSync: skillSync() } },
+      user: { tenantId: 'tenant-a' },
+      skillSyncAllowServerCredentials: true,
+    });
+
+    expect(started).toBe(false);
+    expect(runners[0].input.allowServerCredentials).toBe(false);
+    expect(runners[0].runner.runOnce).not.toHaveBeenCalled();
+  });
 });

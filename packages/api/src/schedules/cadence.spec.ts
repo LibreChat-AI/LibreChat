@@ -1,6 +1,8 @@
 import { SCHEDULE_CRON_MAX_LENGTH, nextRunInstants } from 'librechat-data-provider';
-import type { TScheduleCadence, TStructuredCadence } from 'librechat-data-provider';
+import type { TRepeatingCadence, TStructuredCadence } from 'librechat-data-provider';
 import {
+  readCadence,
+  storeCadence,
   cadenceToCron,
   computeNextRunAt,
   isValidTimezone,
@@ -14,11 +16,11 @@ const NEW_YORK = 'America/New_York';
 /** The only zone that shifts two hours, which is where the allowance comes from. */
 const TROLL = 'Antarctica/Troll';
 
-function cadence(overrides: Partial<TStructuredCadence>): TScheduleCadence {
+function cadence(overrides: Partial<TStructuredCadence>): TRepeatingCadence {
   return { frequency: 'daily', hour: 0, minute: 0, ...overrides };
 }
 
-function cronCadence(expression: string): TScheduleCadence {
+function cronCadence(expression: string): TRepeatingCadence {
   return { frequency: 'cron', expression };
 }
 
@@ -39,7 +41,7 @@ function wallClock(date: Date, timeZone: string): string {
 }
 
 function nextRun(params: {
-  cadence: TScheduleCadence;
+  cadence: TRepeatingCadence;
   timezone: string;
   after: Date;
   scheduleId?: string;
@@ -460,5 +462,67 @@ describe('cron cadence', () => {
     expect(isValidCronExpression('0 0 1 * *')).toBe(true);
     expect(isValidCronExpression('nonsense')).toBe(false);
     expect(isValidCronExpression('99 * * * *')).toBe(false);
+  });
+});
+
+describe('one-time schedules', () => {
+  const at = '2099-07-01T07:00:30.000Z';
+  const stored = storeCadence({ frequency: 'once', at }, 'Europe/Berlin');
+
+  it('stores a yearly expression that a replica without them can read', () => {
+    expect(stored).toEqual({
+      frequency: 'cron',
+      expression: '1 9 1 7 *',
+      at: new Date('2099-07-01T07:01:00.000Z'),
+    });
+    expect(isValidCronExpression('1 9 1 7 *', 'Europe/Berlin')).toBe(true);
+  });
+
+  it('reads back what clients know, in the zone it is shown in', () => {
+    expect(readCadence(stored, 'Europe/Berlin')).toEqual({
+      frequency: 'once',
+      at: '2099-07-01T07:01:00.000Z',
+      hour: 9,
+      minute: 1,
+    });
+  });
+
+  it('runs on the next whole minute, without jitter, and never again', () => {
+    const next = (after: string) =>
+      computeNextRunAt({
+        cadence: stored,
+        timezone: 'Europe/Berlin',
+        scheduleId: 'sched-jittered',
+        after: new Date(after),
+      });
+    expect(next('2099-07-01T07:00:59.000Z')?.toISOString()).toBe('2099-07-01T07:01:00.000Z');
+    expect(next('2099-07-01T07:01:00.000Z')).toBeNull();
+  });
+
+  it('means the same day to a replica without them, on 29 February too', () => {
+    const at = '2028-02-29T08:00:00.000Z';
+    const { expression } = storeCadence({ frequency: 'once', at }, 'UTC') as { expression: string };
+    expect(expression).toBe('0 8 29 2 *');
+    expect(isValidCronExpression(expression, 'UTC')).toBe(true);
+    /** Such a replica measures the expression against its shortest interval. */
+    expect(cadenceIntervalMinutes({ frequency: 'cron', expression }, 'UTC')).toBeGreaterThan(
+      365 * 24 * 60,
+    );
+    const next = (after: string) =>
+      computeNextRunAt({
+        cadence: { frequency: 'cron', expression },
+        timezone: 'UTC',
+        scheduleId: 'sched-old',
+        after: new Date(after),
+        disableJitter: true,
+      })?.toISOString();
+    expect(next('2027-03-02T00:00:00.000Z')).toBe(at);
+    expect(next(at)).toBe('2032-02-29T08:00:00.000Z');
+  });
+
+  it('leaves a repeating cadence as it is', () => {
+    const daily = cadence({ hour: 9 });
+    expect(storeCadence(daily, NEW_YORK)).toBe(daily);
+    expect(readCadence(daily, NEW_YORK)).toBe(daily);
   });
 });

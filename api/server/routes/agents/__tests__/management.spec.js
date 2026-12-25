@@ -123,13 +123,14 @@ jest.mock('~/server/routes/files/multer', () => ({
   createMulterInstance: mockCreateMulterInstance,
 }));
 jest.mock('~/server/routes/files/files', () => ({ handleFileUpload: jest.fn() }));
+jest.mock('~/server/services/Files/process', () => ({ deleteAgentWithFiles: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({
   checkCapability: mockCheckCapability,
   getEndpointsConfig: mockGetEndpointsConfig,
 }));
 jest.mock('~/server/controllers/agents/v1', () => ({
-  createAgent: mockBrowserCreate,
-  updateAgent: mockBrowserUpdate,
+  createAgentForRequest: mockBrowserCreate,
+  updateAgentForRequest: mockBrowserUpdate,
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({ hasCapability: jest.fn() }));
 jest.mock('~/server/services/PermissionService', () => ({

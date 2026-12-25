@@ -16,9 +16,11 @@ const LIMITS: ScheduleLimits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 function makeSchedule(overrides: Partial<FireableSchedule> = {}): FireableSchedule {
@@ -268,6 +270,53 @@ describe('buildFireClientRequestId', () => {
 });
 
 describe('fireSchedule', () => {
+  const roots = [{ environmentId: 'worker', workspaceId: 'notes' }];
+
+  it('refuses a freshly leased paused schedule with roots before any run work', async () => {
+    const { methods } = makeMethods();
+    const getUserContext = jest.fn(async () => OWNER);
+    const deps = makeDeps(methods, { getUserContext });
+    const schedule = makeSchedule({ enabled: false, codeWorkspaces: roots });
+    await expect(fireSchedule(deps, schedule, LIMITS, dueAt(), { manual: true })).resolves.toEqual({
+      fired: false,
+      skipped: 'workspace_enable_required',
+    });
+    expect(methods.releaseLease).toHaveBeenCalledWith(schedule.id, schedule.claimToken);
+    expect(getUserContext).not.toHaveBeenCalled();
+    expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'keeps the enabled fence for manual runs only if rooted (%s)',
+    async (rooted) => {
+      const { methods } = makeMethods();
+      const deps = makeDeps(methods);
+      const schedule = makeSchedule({
+        enabled: rooted,
+        configRevision: 4,
+        ...(rooted && { codeWorkspaces: roots }),
+      });
+      await expect(
+        fireSchedule(deps, schedule, LIMITS, dueAt(), { manual: true }),
+      ).resolves.toMatchObject({ fired: true });
+      expect(methods.revalidateClaim).toHaveBeenLastCalledWith(
+        schedule.id,
+        schedule.claimToken,
+        rooted,
+      );
+      const envelope = jest.mocked(deps.enqueueTrigger).mock.calls[0][0];
+      expect(envelope).toMatchObject({
+        run: {
+          metadata: {
+            manual: true,
+            configRevision: 4,
+            ...(rooted && { workspaceDefaults: true }),
+          },
+        },
+      });
+    },
+  );
+
   it('preserves a claimed occurrence when the deployment switch turns off', async () => {
     const { methods } = makeMethods();
     const getLimits = jest.fn(async () => ({ ...LIMITS, enabled: false }));
@@ -448,6 +497,28 @@ describe('fireSchedule', () => {
         files: [{ file_id: 'file-1' }],
         metadata: { manual: false, configRevision: 7 },
       },
+    });
+  });
+
+  it('fills the prompt’s placeholders for the occurrence before sending it', async () => {
+    const { methods } = makeMethods();
+    const enqueueTrigger = jest.fn<
+      ReturnType<ScheduleEngineDeps['enqueueTrigger']>,
+      Parameters<ScheduleEngineDeps['enqueueTrigger']>
+    >(async () => undefined);
+    const occurrence = dueAt();
+    await fireSchedule(
+      makeDeps(methods, { enqueueTrigger }),
+      makeSchedule({ prompt: 'Digest {{weekday}} {{ticket}}' } as never),
+      LIMITS,
+      occurrence,
+    );
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'long',
+    }).format(occurrence);
+    expect(enqueueTrigger.mock.calls[0][0]).toMatchObject({
+      input: `Digest ${weekday} {{ticket}}`,
     });
   });
 
@@ -845,6 +916,56 @@ describe('fireSchedule', () => {
     expect(calls.skipped).toEqual(['skipped_balance']);
   });
 
+  describe('owner must sign in again', () => {
+    it('turns the schedule off with that reason before any admission work', async () => {
+      const { methods, runs, calls } = makeMethods();
+      const enqueueTrigger = jest.fn(async () => undefined);
+      const isSignInRequired = jest.fn(async () => true);
+
+      const result = await fireSchedule(
+        makeDeps(methods, { isSignInRequired, enqueueTrigger }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+      );
+
+      expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
+      expect(isSignInRequired).toHaveBeenCalledWith(OWNER);
+      expect(calls.disable).toEqual(['sign_in_required']);
+      expect(calls.advance).toBe(1);
+      expect(enqueueTrigger).not.toHaveBeenCalled();
+      expect(runs.size).toBe(0);
+    });
+
+    it('leaves the schedule on when its owner runs it by hand, and tells them', async () => {
+      const { methods, calls } = makeMethods();
+      const result = await fireSchedule(
+        makeDeps(methods, { isSignInRequired: async () => true }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+        { manual: true },
+      );
+
+      expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
+      expect(calls.disable).toEqual([]);
+    });
+
+    it('keeps the schedule on and the occurrence due through an outage', async () => {
+      const { methods, calls } = makeMethods();
+      const outage = new Error('store unavailable');
+      const isSignInRequired = async () => {
+        throw outage;
+      };
+
+      await expect(
+        fireSchedule(makeDeps(methods, { isSignInRequired }), makeSchedule(), LIMITS, dueAt()),
+      ).rejects.toBe(outage);
+      expect(calls.disable).toEqual([]);
+      expect(calls.advance).toBe(0);
+    });
+  });
+
   /**
    * The HTTP terms gate refuses the loopback dispatch of an owner who has not accepted the
    * terms, which dead-letters the delivery and walks the schedule toward `too_many_failures`.
@@ -919,17 +1040,19 @@ describe('fireSchedule', () => {
     });
 
     it('does not mask a revoked schedule permission, which still disables', async () => {
+      const onAccessLost = jest.fn(async () => undefined);
       const { methods, calls } = makeMethods();
       const isTermsBlocked = jest.fn(async () => true);
 
       const result = await fireSchedule(
-        makeDeps(methods, { isTermsBlocked, hasScheduleAccess: async () => false }),
+        makeDeps(methods, { isTermsBlocked, onAccessLost, hasScheduleAccess: async () => false }),
         makeSchedule(),
         LIMITS,
         dueAt(),
       );
 
       expect(result.skipped).toBe('permission_revoked');
+      expect(onAccessLost).toHaveBeenCalledWith(OWNER);
       expect(calls.disable).toEqual(['permission_revoked']);
       expect(isTermsBlocked).not.toHaveBeenCalled();
     });
@@ -1039,6 +1162,7 @@ it('fires without a server that is not ready, and says which the run goes withou
       metadata: {
         skip: ['Notion', 'Warehouse', 'Vault'],
         servers: ['Notion', 'Linear', 'Warehouse', 'Vault'],
+        signIn: ['Notion'],
       },
     },
   });
@@ -1276,4 +1400,16 @@ it('does not enqueue when Run Now is cancelled during final claim validation', a
   expect(methods.deleteScheduleRun).toHaveBeenCalled();
   expect(deps.enqueueTrigger).not.toHaveBeenCalled();
   expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+});
+
+it('never reserves or dispatches a new chat for a stored fixed target', async () => {
+  const { methods } = makeMethods();
+  const deps = makeDeps(methods);
+  const schedule = makeSchedule({ target: 'fixed', targetConversationId: 'fixed-conversation' });
+  await expect(fireSchedule(deps, schedule, { ...LIMITS, fixed: true }, dueAt())).resolves.toEqual({
+    fired: false,
+    error: 'Fixed schedule dispatch is unavailable',
+  });
+  expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+  expect(deps.enqueueTrigger).not.toHaveBeenCalled();
 });

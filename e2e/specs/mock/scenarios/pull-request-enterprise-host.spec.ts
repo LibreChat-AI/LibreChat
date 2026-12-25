@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { deleteConversations, seedConversations, withMongo } from '../db';
 import { getPrimaryE2EUser } from '../../../setup/users.mock';
+import { GIT_HOST, GIT_HOST_URL } from '../git.helpers';
 
 /**
  * Pull request lookups against a GitHub Enterprise host. The mock config sets
@@ -12,7 +13,6 @@ import { getPrimaryE2EUser } from '../../../setup/users.mock';
  * decides where the deployment's token goes, so a principal config override cannot move it.
  */
 
-const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 const REPO = 'e2e-org/e2e-app';
 
 type Lane = { branch: string; head: string; title: string; number: number };
@@ -57,7 +57,7 @@ async function seedCodeConversation(lane: Lane): Promise<string> {
 type SeenRequest = { method: string; path: string; authorized: boolean };
 
 async function gitHostRequests(request: APIRequestContext): Promise<SeenRequest[]> {
-  const res = await request.get(`https://${GIT_HOST}/__requests`, { ignoreHTTPSErrors: true });
+  const res = await request.get(`${GIT_HOST_URL}/__requests`, { ignoreHTTPSErrors: true });
   expect(res.ok()).toBeTruthy();
   return (await res.json()) as SeenRequest[];
 }
@@ -111,7 +111,11 @@ test.describe('Pull requests on a GitHub Enterprise host', () => {
     );
     expect(lookups.length).toBeGreaterThan(0);
     expect(lookups.every((entry) => entry.path.startsWith(`/api/v3/repos/${REPO}/`))).toBe(true);
-    expect(seen.every((entry) => entry.authorized)).toBe(true);
+    /** The host also serves OAuth and webhook fixtures with different authentication. */
+    const repositoryRequests = seen.filter((entry) =>
+      entry.path.startsWith(`/api/v3/repos/${REPO}/`),
+    );
+    expect(repositoryRequests.every((entry) => entry.authorized)).toBe(true);
   });
 
   test('a principal override naming another host does not move the lookup @scenario:role-override-cannot-move-pull-request-host', async ({

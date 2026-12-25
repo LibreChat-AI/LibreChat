@@ -5,7 +5,7 @@ import type {
   Agents,
   TAttachment,
   FullToolCall,
-  TMessageContentParts,
+  StoredContentPart,
   SubagentAttachmentFile,
   SubagentAttachmentCallsParams,
   SubagentAttachmentCallsResponse,
@@ -23,9 +23,10 @@ import {
   subagentProgressByToolCallId,
 } from './state';
 import { collectClaimedAttachments } from '../../core/parts/owners';
+import { attachmentFileKey } from '../../core/attachments';
 import { getPartKeyIndex } from '../../core/content';
 
-export type NestedPart = TMessageContentParts | SubagentContentPart | undefined;
+export type NestedPart = StoredContentPart | SubagentContentPart | undefined;
 /** A tool call inside a subagent run, with the scope its files may carry. */
 export type NestedCall = Agents.SubagentAttachmentCall;
 
@@ -157,17 +158,40 @@ export function assignNestedAttachments(
  * `owners` are the message's own, built once for every caller that routes its attachments.
  */
 export function routeNestedAttachments(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   attachments: TAttachment[],
   calls: ReadonlyMap<number, NestedCall[]>,
   byToolCall: AttachmentsByToolCall,
   owners: ToolCallStepOwners,
 ): { nested: ReadonlyMap<NestedPart, TAttachment[]>; inDoubt: TAttachment[] } {
-  const reserved = selectExactlyNestedAttachments(content, attachments, calls);
+  /** Exclude earlier writes that `mapAttachments` superseded with a newer copy
+   *  of the same file so they are not reported as unclaimed or in doubt. */
+  const mapped = new Set<TAttachment>();
+  const mappedFileKeys = new Set<string>();
+  for (const group of Object.values(byToolCall)) {
+    for (const attachment of group ?? []) {
+      mapped.add(attachment);
+      const key = attachmentFileKey(attachment);
+      if (key) {
+        mappedFileKeys.add(key);
+      }
+    }
+  }
+  const candidates =
+    mappedFileKeys.size === 0
+      ? attachments
+      : attachments.filter((attachment) => {
+          if (mapped.has(attachment)) {
+            return true;
+          }
+          const key = attachmentFileKey(attachment);
+          return !key || !mappedFileKeys.has(key);
+        });
+  const reserved = selectExactlyNestedAttachments(content, candidates, calls);
   const { claimed, exact } = collectClaimedAttachments(content, byToolCall, owners, reserved);
-  const unclaimed = selectUnclaimedAttachments(attachments, claimed);
+  const unclaimed = selectUnclaimedAttachments(candidates, claimed);
   const nested = assignNestedAttachments(content, unclaimed, calls);
-  const inDoubt = attachments.filter(
+  const inDoubt = candidates.filter(
     (attachment) =>
       attachment.toolCallId != null && !exact.has(attachment) && !reserved.has(attachment),
   );
@@ -186,7 +210,7 @@ export function routeNestedAttachments(
  * saved.
  */
 export function useLiveSubagentToolCalls(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   attachments: ReadonlyArray<TAttachment> | undefined,
   messageId: string,
   contentIndices: ReadonlyArray<number> | undefined,
@@ -293,7 +317,7 @@ const identityOf = (toolCallId: string, stepId?: string, agentId?: string): stri
 
 /** Whether `content` holds a subagent call whose transcript the server left out of the preview. */
 export function hasOmittedSubagentContent(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): boolean {
   return (content ?? []).some(
     (part) => (nestedToolCallOf(part) as FullToolCall | undefined)?.subagentContentOmitted === true,
@@ -305,7 +329,7 @@ export function hasOmittedSubagentContent(
  * call's index in `content`, matching a part and its cached preview by their shared identity.
  */
 export function routeStoredSubagentHints(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   parts: SubagentAttachmentCallsResponse['parts'],
 ): ReadonlyMap<number, NestedCall[]> {
   if (parts.length === 0) {
@@ -340,7 +364,7 @@ export function routeStoredSubagentHints(
  * each. The hook is called on every render and must stay the same one.
  */
 export function useStoredSubagentHints(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   files: SubagentAttachmentFile[],
   conversationId: string | null | undefined,
   messageId: string,

@@ -1,13 +1,17 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, mergeFileConfig } from 'librechat-data-provider';
+import { FileSources, mergeFileConfig, hasModelReadableText } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { TokenCountFn } from '~/utils/text';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
+import type { RequestBody } from '~/types';
 import { processTextWithTokenLimit } from '~/utils/text';
+
+/** The body may lower the configured limit on file text tokens, never raise it. */
+export type TextCaller = TurnCaller & { body?: Pick<RequestBody, 'fileTokenLimit'> };
 
 /**
  * Stand-in text for a user turn that carries attachments but no typed message.
- * Anthropic and the Assistants API both reject empty user content, and files
+ * Some providers reject empty user content, and files
  * that reach the model out-of-band (RAG, code environment) leave nothing else
  * in the turn, so the payload needs this minimal note. The stored message keeps
  * its empty text so the UI still renders the attachment on its own.
@@ -30,6 +34,22 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
 }
 
 /**
+ * The file token limit for one request. A conversation may ask for less than the configured
+ * limit, never more: the configured limit is the upper bound. Without a usable value from the
+ * request, the configured limit applies.
+ */
+export function resolveFileTokenLimit(
+  requested: number | string | undefined,
+  configured: number | undefined,
+): number | undefined {
+  const value = typeof requested === 'string' && requested.trim() ? Number(requested) : requested;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return configured;
+  }
+  return configured == null ? value : Math.min(value, configured);
+}
+
+/**
  * Extracts text context from attachments and returns formatted text.
  * This handles text that was already extracted from files (OCR, transcriptions, document text, etc.)
  * @param params - The parameters object
@@ -43,11 +63,11 @@ export async function extractFileContext({
   req,
   tokenCountFn,
 }: {
-  attachments: readonly (Pick<TFile, 'text' | 'filename'> & {
+  attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename'> & {
     source?: string;
     llmDeliveryPath?: string;
   })[];
-  req?: ServerRequest;
+  req?: TextCaller;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {
@@ -55,7 +75,10 @@ export async function extractFileContext({
   }
 
   const fileConfig = mergeFileConfig(req?.config?.fileConfig);
-  const fileTokenLimit = req?.body?.fileTokenLimit ?? fileConfig.fileTokenLimit;
+  const fileTokenLimit = resolveFileTokenLimit(
+    req?.body?.fileTokenLimit,
+    fileConfig.fileTokenLimit,
+  );
 
   if (!fileTokenLimit) {
     // If no token limit, return undefined (no processing)
@@ -71,7 +94,7 @@ export async function extractFileContext({
     }
 
     const hasTextDelivery = file.llmDeliveryPath === 'text' || source === FileSources.text;
-    if (hasTextDelivery && file.text) {
+    if (hasTextDelivery && hasModelReadableText(file) && file.text) {
       const { text: limitedText, wasTruncated } = await processTextWithTokenLimit({
         text: file.text,
         tokenLimit: fileTokenLimit,

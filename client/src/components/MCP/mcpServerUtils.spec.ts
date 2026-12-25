@@ -5,6 +5,7 @@ import {
   getStatusColor,
   getMCPStatusLabelKey,
   isMCPServerReadyForAgent,
+  isTextTruncated,
   shouldShowActionButton,
 } from './mcpServerUtils';
 
@@ -103,6 +104,28 @@ describe('shouldShowActionButton', () => {
     expect(shouldShowActionButton({ ...baseProps, hasCustomUserVars: true })).toBe(true);
     expect(shouldShowActionButton({ ...baseProps, hasCustomUserVars: false })).toBe(false);
   });
+
+  it.each([
+    ['disconnected', 'configure', 'connect'],
+    ['error', 'configure', 'connect'],
+    ['connected', 'configure', undefined],
+    ['connecting', undefined, undefined],
+  ] as const)('gives the one action of a %s server', (connectionState, withVars, withoutVars) => {
+    const props = {
+      serverName: 'server',
+      serverStatus: {
+        ...status(connectionState, 'not_required'),
+        configurationState: 'configured',
+      },
+      isInitializing: false,
+      canCancel: false,
+      onCancel: jest.fn(),
+      onConfigClick: jest.fn(),
+    } as const;
+
+    expect(getMCPServerAction({ ...props, hasCustomUserVars: true })).toBe(withVars);
+    expect(getMCPServerAction({ ...props, hasCustomUserVars: false })).toBe(withoutVars);
+  });
 });
 
 it('preserves connected readiness from older replicas without configurationState', () => {
@@ -184,7 +207,46 @@ it('uses the existing error and retry presentation for a failed reconnect over o
   const raw = status('connected', 'not_required');
   const view = { state: 'failed', canUse: false, observation: raw } as const;
 
-  expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_nav_mcp_status_error');
+  expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_ui_mcp_status_failed');
   expect(getStatusColor('mcp', { mcp: raw }, undefined, view)).toBe('bg-status-error');
   expect(getMCPControlState(raw, view)).toBe('error');
+});
+
+describe('isTextTruncated', () => {
+  const box = (dims: {
+    scrollWidth: number;
+    clientWidth: number;
+    scrollHeight: number;
+    clientHeight: number;
+  }) => {
+    const el = document.createElement('p');
+    for (const [key, value] of Object.entries(dims)) {
+      Object.defineProperty(el, key, { value, configurable: true });
+    }
+    return el;
+  };
+
+  it('returns true on horizontal or vertical overflow', () => {
+    expect(
+      isTextTruncated(
+        box({ scrollWidth: 240, clientWidth: 170, scrollHeight: 16, clientHeight: 16 }),
+      ),
+    ).toBe(true);
+    expect(
+      isTextTruncated(
+        box({ scrollWidth: 170, clientWidth: 170, scrollHeight: 48, clientHeight: 32 }),
+      ),
+    ).toBe(true);
+  });
+
+  it('returns false when content fits within the box', () => {
+    expect(
+      isTextTruncated(
+        box({ scrollWidth: 170, clientWidth: 170, scrollHeight: 16, clientHeight: 16 }),
+      ),
+    ).toBe(false);
+    expect(
+      isTextTruncated(box({ scrollWidth: 0, clientWidth: 0, scrollHeight: 0, clientHeight: 0 })),
+    ).toBe(false);
+  });
 });

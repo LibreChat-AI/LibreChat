@@ -1,4 +1,7 @@
+import { fileURLToPath } from 'node:url';
 import { maxWorkers } from '../../config/jest.workers.cjs';
+
+const swcTransformer = fileURLToPath(new URL('../../config/jest.swc.cjs', import.meta.url));
 
 export default {
   collectCoverageFrom: ['src/**/*.{js,jsx,ts,tsx}', '!<rootDir>/node_modules/'],
@@ -26,7 +29,7 @@ export default {
   testEnvironmentOptions: { url: 'http://localhost:3080' },
   resolver: '<rootDir>/jest.resolver.cjs',
   transform: {
-    '^.+\\.(ts|tsx|js|jsx)$': 'babel-jest',
+    '^.+\\.(ts|tsx|js|jsx)$': [swcTransformer, { react: true, importMeta: true }],
   },
   transformIgnorePatterns: [
     'node_modules/(?!(@tanstack|lucide-react|lucide|morphicons|@dicebear|@ariakit/react-components|@ariakit/react-utils|@ariakit/react-store|@ariakit/components|@ariakit/store|@ariakit/utils)/)',

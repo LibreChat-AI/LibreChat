@@ -4,16 +4,11 @@ import { tmpdir } from 'node:os';
 import { FileSources } from 'librechat-data-provider';
 import type { StoredUploadRef } from './orphan';
 import {
-  recordAgentUpload,
-  resolveStoredUploadTarget,
-  withStoredUploadCleanup,
-  createStoredUploadDelete,
-} from './orphan';
-import {
   createOwnedBlobFileDeleter,
   extractAzureBlobPath,
   extractFirebaseBlobPath,
 } from '../storage/ownedBlobDelete';
+import { recordAgentUpload, withStoredUploadCleanup, createStoredUploadDelete } from './orphan';
 import { createLocalFileDeleter } from '../storage/local';
 import { createVectorFileDeleter } from './rag';
 
@@ -292,36 +287,6 @@ describe('recordAgentUpload', () => {
     await expect(run(createRecord)).resolves.toEqual({ file_id: 'file-1' });
     expect(removeLinks).not.toHaveBeenCalled();
     expect(deleteFile).not.toHaveBeenCalled();
-  });
-});
-
-describe('resolveStoredUploadTarget', () => {
-  const base = { file_id: 'f', filepath: '/images/f.png', source: 'local' };
-  const converted = { file_id: 'c', filepath: '/images/c.png', source: 's3' };
-
-  it('targets the stored object for a non-Assistants upload, with storage metadata', () => {
-    expect(
-      resolveStoredUploadTarget({
-        isAssistantUpload: false,
-        stored: base,
-        storageMetadata: { storageKey: 'k' },
-      }),
-    ).toEqual({ source: 'local', stored: { ...base, storageKey: 'k' } });
-  });
-
-  it('targets only the converted image for an Assistants upload', () => {
-    expect(
-      resolveStoredUploadTarget({
-        isAssistantUpload: true,
-        stored: base,
-        convertedImage: converted,
-        storageMetadata: { storageKey: 'k' },
-      }),
-    ).toEqual({ source: 's3', stored: { ...converted, storageKey: 'k', recordId: 'f' } });
-  });
-
-  it('targets nothing for an Assistants upload without a converted image', () => {
-    expect(resolveStoredUploadTarget({ isAssistantUpload: true, stored: base })).toBeUndefined();
   });
 });
 

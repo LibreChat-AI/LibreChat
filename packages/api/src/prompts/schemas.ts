@@ -66,6 +66,23 @@ export const updatePromptGroupSchema: z.ZodObject<
 export type TUpdatePromptGroupSchema = z.infer<typeof updatePromptGroupSchema>;
 
 /**
+ * A new group takes the editable fields under their update limits, with a required name.
+ * Other keys are removed, so the filter and record of the write hold these fields only.
+ */
+const createPromptGroupSchema: z.ZodType<TCreatePromptGroupSchema> = z.object({
+  ...updatePromptGroupSchema.shape,
+  name: updatePromptGroupSchema.shape.name.unwrap(),
+});
+
+export type TCreatePromptGroupSchema = TUpdatePromptGroupSchema & { name: string };
+
+export function safeValidatePromptGroupCreate(
+  data: unknown,
+): z.ZodSafeParseResult<TCreatePromptGroupSchema> {
+  return createPromptGroupSchema.safeParse(data);
+}
+
+/**
  * Safely validates a prompt group update payload without throwing.
  * @param data - The raw request body to validate
  * @returns A SafeParseResult with either the validated data or validation errors

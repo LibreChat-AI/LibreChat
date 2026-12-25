@@ -30,14 +30,15 @@ describe('recordSystemAuditEntry', () => {
 
 describe('isAuditFailClosed', () => {
   it.each([
-    [undefined, true],
-    ['', true],
-    ['true', true],
-    ['False', true],
-    ['0', true],
-    ['false', false],
-  ])('AUDIT_LOG_FAIL_CLOSED=%p -> %p', (value, expected) => {
-    const env = value === undefined ? {} : { AUDIT_LOG_FAIL_CLOSED: value };
-    expect(isAuditFailClosed(env as NodeJS.ProcessEnv)).toBe(expected);
+    [undefined, true, false],
+    ['', true, false],
+    ['true', true, true],
+    ['False', true, false],
+    ['0', true, false],
+    ['false', false, false],
+  ] as const)('@scenario:audit-env preserves both route defaults for %p', (value, closed, open) => {
+    const env = { AUDIT_LOG_FAIL_CLOSED: value };
+    expect(isAuditFailClosed(env)).toBe(closed);
+    expect(isAuditFailClosed(env, false)).toBe(open);
   });
 });

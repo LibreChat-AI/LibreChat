@@ -7,7 +7,7 @@ import {
   type TReasoningOverride,
   type TReasoningCapabilityMap,
 } from 'librechat-data-provider';
-import type { BranchLinkRow, BranchLinks } from '~/messages/history';
+import type { BranchLinkRow, HistoryBranch } from '~/messages/history';
 import {
   parseReasoningOverrideRequest,
   resolveReasoningOverride,
@@ -16,6 +16,7 @@ import {
   type ReasoningOverrideInput,
   type ReasoningOverrideResult,
 } from './reasoningOverride';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const baseInput: ReasoningOverrideInput = {
   reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
@@ -325,7 +326,8 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
   ];
   type BranchRequest = {
     user: { id: string };
-    branchLinks?: BranchLinks;
+    historyBranch?: HistoryBranch;
+    resolvedConversation?: { conversationId: string; messageHistoryRevision?: string };
     resumeReplayed?: boolean;
     body: Record<string, unknown> & { endpointOption: typeof endpointOption };
   };
@@ -356,23 +358,26 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
     expect(req.body.reasoningOverride).toEqual(high);
   });
 
-  it('keeps the rows it read on the request, with the branch head they were read for', async () => {
+  it('keeps only the active branch edges on the request, with the scoped revision', async () => {
     const getBranchLinks = jest.fn().mockResolvedValue(links);
-    const req = request();
+    const req: BranchRequest = {
+      ...request(),
+      resolvedConversation: { conversationId: 'convo-1', messageHistoryRevision: 'r1' },
+    };
 
     await applyRequestReasoningOverride(req, { ...withoutPick, getBranchLinks });
 
-    expect(req.branchLinks).toEqual({
+    expect(req.historyBranch).toEqual({
       user: 'user-1',
       conversationId: 'convo-1',
       parentMessageId: 'assistant-1',
-      rows: links,
+      revision: 'r1',
+      parents: new Map(links.slice(0, 2).map((row) => [row.messageId, row.parentMessageId])),
     });
-    expect(req.branchLinks?.rows).toBe(links);
   });
 
-  it('keeps the rows when no level is found on the branch, because the read still ran', async () => {
-    const unpicked = [link('user-1', '00000000-0000-0000-0000-000000000000', true)];
+  it('keeps a useful hint when no level is found on the branch', async () => {
+    const unpicked = links.map((row) => ({ ...row, reasoningOverride: undefined }));
     const getBranchLinks = jest.fn().mockResolvedValue(unpicked);
     const req = request({ parentMessageId: 'user-1' });
     const before = req.body.endpointOption;
@@ -383,7 +388,7 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
 
     expect(req.body.endpointOption).toBe(before);
     expect(req.body).not.toHaveProperty('reasoningOverride');
-    expect(req.branchLinks).toMatchObject({ parentMessageId: 'user-1', rows: unpicked });
+    expect(req.historyBranch?.parentMessageId).toBe('user-1');
   });
 
   it.each([
@@ -420,7 +425,7 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
     });
 
     expect(getBranchLinks).not.toHaveBeenCalled();
-    expect(req.branchLinks).toBeUndefined();
+    expect(req.historyBranch).toBeUndefined();
     expect(req.body.endpointOption.model_parameters).toMatchObject({ reasoning_effort: 'low' });
   });
 
@@ -439,7 +444,7 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
 
     expect(req.body.endpointOption).toBe(before);
     expect(req.body).not.toHaveProperty('reasoningOverride');
-    expect(req.branchLinks?.rows).toBe(links);
+    expect(req.historyBranch?.parentMessageId).toBe('assistant-1');
   });
 
   it.each([
@@ -457,7 +462,7 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
 
     expect(getBranchLinks).not.toHaveBeenCalled();
     expect(req.body).not.toHaveProperty('reasoningOverride');
-    expect(req.branchLinks).toBeUndefined();
+    expect(req.historyBranch).toBeUndefined();
   });
 
   it.each([
@@ -499,7 +504,7 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
     await applyRequestReasoningOverride(req, { ...withoutPick, getBranchLinks });
 
     expect(getBranchLinks).not.toHaveBeenCalled();
-    expect(req.branchLinks).toBeUndefined();
+    expect(req.historyBranch).toBeUndefined();
   });
 
   it('reads nothing when no loader is supplied', async () => {
@@ -507,7 +512,7 @@ describe('applyRequestReasoningOverride branch inheritance', () => {
 
     await expect(applyRequestReasoningOverride(req, withoutPick)).resolves.toBe(true);
 
-    expect(req.branchLinks).toBeUndefined();
+    expect(req.historyBranch).toBeUndefined();
   });
 });
 
@@ -551,6 +556,49 @@ describe('applyRequestReasoningOverride', () => {
       key: 'reasoning_effort',
       hadValue: true,
       value: 'low',
+    });
+  });
+
+  describe('for an agent whose owner lets nobody change its parameters', () => {
+    const closed = (allowed: boolean | null) => {
+      const { body } = request();
+      const agent = { id: 'agent_1', provider: 'openAI', model: 'gpt-5.1' };
+      const option = {
+        ...body.endpointOption,
+        agent: { ...agent, allow_parameter_overrides: allowed },
+      };
+      return { body: { ...body, endpointOption: option, reasoningOverride } };
+    };
+
+    it('drops the pick and does not keep it for the next turns', async () => {
+      const req = closed(false);
+      const getBranchLinks = jest.fn();
+      const asks = { ...input, isAgent: true, reasoningOverride, getBranchLinks };
+
+      await expect(applyRequestReasoningOverride(req, asks)).resolves.toBe(true);
+
+      expect(req.body.reasoningOverride).toBeUndefined();
+      expect(req.body.endpointOption.model_parameters).toMatchObject({ reasoning_effort: 'low' });
+      expect(getBranchLinks).not.toHaveBeenCalled();
+    });
+
+    it('takes the pick back out of a paused turn that goes on', async () => {
+      const req = {
+        ...closed(false),
+        resumeReplayed: true,
+        reasoningOverrideBase: { key: 'reasoning_effort' as const, hadValue: true, value: 'low' },
+      };
+      req.body.endpointOption.model_parameters.reasoning_effort = 'high' as never;
+
+      await applyRequestReasoningOverride(req, { ...input, isAgent: true, reasoningOverride });
+
+      expect(req.body.endpointOption.model_parameters.reasoning_effort).toBe('low');
+    });
+
+    it.each([true, null])('applies it when the setting is %s', async (allowed) => {
+      const req = closed(allowed);
+      await applyRequestReasoningOverride(req, { ...input, isAgent: true, reasoningOverride });
+      expect(req.body.endpointOption.model_parameters.reasoning_effort).toBe('high');
     });
   });
 
@@ -646,7 +694,10 @@ describe('applyRequestReasoningOverride', () => {
   it('strips an override a queued turn admission no longer supports instead of refusing it', async () => {
     const base = request();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({
+        triggered: true,
+        body: { agentContinuationAdmission: { source: 'agent-queued-turn' } },
+      }),
       ...base,
       body: {
         ...base.body,
@@ -676,7 +727,7 @@ describe('applyRequestReasoningOverride', () => {
   it('still refuses an unsupported override on a trigger request that is not a queued turn admission', async () => {
     const base = request();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       ...base,
       body: {
         ...base.body,

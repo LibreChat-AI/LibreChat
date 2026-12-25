@@ -1,18 +1,36 @@
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useAtomValue, useSetAtom } from 'jotai';
 import type {
   AgentDisplay,
+  BalanceDisplay,
+  EModelEndpoint,
   TFile,
   TAttachment,
   SearchResultData,
   ToolCallPartParams,
   ToolCallPartResponse,
-  TMessageContentParts,
+  StoredContentPart,
+  TSkillAppliedStamp,
 } from 'librechat-data-provider';
+import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from 'react';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
-import type { Dispatch, ElementType, ReactNode, SetStateAction } from 'react';
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
+import type { ArtifactWriting, LibraryArtifact, SavedArtifacts } from '../core/parts/exhibit';
+import type { ErrorEnvironment, ErrorSource } from '../core/errors';
+import type { CurrencyConfig } from '../core/usage/format';
+import type { ApprovalResumeHost } from './approval';
+import type { AskCardMode } from './parts/ask';
 import type { PtcTrace } from '../core/ptc';
+import {
+  liveAppliedSteerIdsAtom,
+  liveAppliedSteerFamily,
+  escalatingSteerFamily,
+} from './steer/atoms';
+import { ptcTraceByToolCallId, ptcTraceKey } from './stream/ptc';
+import { sandboxStartingByToolCallId } from './stream/sandbox';
+import { useMessageContext } from './message';
 
 /** The message a part renders in, as its host reports it. */
 export type MessagePartMessage = {
@@ -41,7 +59,15 @@ export type MessagePartsUserTextPreferences = {
 };
 
 /** The signed-in user as the parts label it; `undefined` on a public share. */
-export type MessagePartsUser = { id?: string; name?: string; username?: string } | undefined;
+export type MessagePartsUser =
+  | {
+      id?: string;
+      name?: string;
+      username?: string;
+      /** The user's own avatar image; without it the icon draws their initials. */
+      avatar?: string;
+    }
+  | undefined;
 
 /** Shows a transient notification. */
 export type MessagePartsToast = (toast: TShowToast) => void;
@@ -51,7 +77,7 @@ export type MessagePartsToast = (toast: TShowToast) => void;
  *  the last row, and latest while it is submitting. */
 export type ContentPartsSlotProps = {
   /** Holes stay where a streaming or parallel index has no part yet; positions are part indexes. */
-  content: Array<TMessageContentParts | undefined>;
+  content: Array<StoredContentPart | undefined>;
   messageId: string;
   conversationId: string | null;
   attachments?: TAttachment[];
@@ -72,6 +98,13 @@ export type ContentPartsSlotProps = {
   foldLiveActivity?: boolean;
 };
 
+/** Draws a message's content parts for a host; `contentPartsRenderer(slots)` builds one. */
+export type ContentPartsRenderer = {
+  (props: ContentPartsSlotProps): ReactNode;
+  /** It draws UI resources at their markers, so copying a reply leaves the markers out. */
+  drawsResources?: boolean;
+};
+
 /** Where the calling message is rendered: a public share link, or the reader's own chat. */
 export type MessagePartsShare = {
   isSharedConvo?: boolean;
@@ -86,25 +119,37 @@ export type LoadedSkill = {
   open: () => void;
 };
 
+/** How an undo of an automatic skill edit ended: `conflict` when the skill changed since. */
+export type SkillUndoResult = 'done' | 'conflict' | 'failed';
+
+/** What the host offers on a skill edit made under learning. */
+export type SkillUndo = {
+  /** Restores the skill to how it stood before the stamped edit, only while the edit is still the latest. */
+  undo: (stamp: TSkillAppliedStamp) => Promise<SkillUndoResult>;
+  /** Opens the skill in the app, where its history lists every edit. */
+  open: (skillId: string) => void;
+};
+
 /** Strings a tool call card asks the host to resolve. Values fill `{0}`-style placeholders. */
 export type ToolCallLocalize = (key: string, values?: Record<string, string | number>) => string;
 
-/**
- * App services for a generic tool call card, and its one renderer: the attachment stack stays
- * in the app because other cards still share it.
- */
+/** App services for a generic tool call card, and its one renderer. */
 export type ToolCallChrome = {
   localize: ToolCallLocalize;
   /** Configured MCP server names in the normalized form tool keys use. */
   mcpServerNames: readonly string[];
   /** Icon URL for an MCP server, when the catalog has one. */
   mcpIconUrl: (serverName: string) => string | undefined;
+  /** Display name (title) for an MCP server, when the catalog has one. */
+  mcpServerTitle?: (serverName: string) => string | undefined;
   bindMCPOAuth: (serverName: string) => Promise<unknown>;
   bindActionOAuth: (actionId: string) => Promise<unknown>;
   /** Opens a URL in a new tab. Called synchronously inside the sign-in click. */
   openUrl: (url: string) => void;
   logError: (message: string, error?: unknown) => void;
-  renderAttachments: (attachments: TAttachment[]) => ReactNode;
+  /** Draws a call's attachments, for a host with a stack of its own. Without it a card draws the
+   *  package's `AttachmentGroup`. */
+  renderAttachments?: (attachments: TAttachment[]) => ReactNode;
 };
 
 const emptyChrome: ToolCallChrome = {
@@ -163,6 +208,8 @@ export type MarkdownExtensions = {
 /** What a part asks the host's image renderer to draw: an attached image, opened full size on click. */
 export type MessagePartsImageProps = {
   imagePath: string;
+  /** Drawn instead when `imagePath` cannot be loaded, as when the browser dropped a local copy. */
+  fallbackPath?: string;
   altText: string;
   alignRight?: boolean;
   className?: string;
@@ -170,10 +217,21 @@ export type MessagePartsImageProps = {
   height?: number;
 };
 
+/** A link to a file the run produced, which a markdown `/mnt/data/...` reference resolved to. */
+export type MessagePartsFileLinkProps = {
+  href: string;
+  filename: string;
+  file_id?: string;
+  user?: string;
+  source?: string;
+  children: ReactNode;
+};
+
 /** What a part asks the host's file preview dialog to show for an attached file. */
 export type MessagePartsFilePreviewProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  triggerRef?: RefObject<HTMLElement | null>;
   fileName: string;
   fileId?: string;
   filePath?: string;
@@ -185,6 +243,55 @@ export type MessagePartsFilePreviewProps = {
   relevance?: number;
   pages?: number[];
   pageRelevance?: Record<number, number>;
+};
+
+/** Whether the reader may open the agent builder, as an agent error offers it. */
+export type AgentBuilderAccess = {
+  /** The reader holds both the use and the create permission for agents. */
+  canUseBuilder: boolean;
+  /** The reader is an administrator, who may edit any agent. */
+  isAdmin: boolean;
+};
+
+/** How the deployment shows balances: credits, money in a currency, or a share of the allotment. */
+export type MessagePartsBalanceDisplay = { display: BalanceDisplay; currency?: CurrencyConfig };
+
+/** What an error asks the host's key dialog to edit: the reader's own credentials for an endpoint. */
+export type SetKeyDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  endpoint: string;
+  endpointType?: EModelEndpoint;
+  userProvideURL?: boolean | null;
+  userProvideAccessKeyId?: boolean;
+  userProvideSecretAccessKey?: boolean;
+  userProvideSessionToken?: boolean;
+  userProvideBearerToken?: boolean;
+};
+
+/** The failure a host's recovery actions are drawn for. */
+export type ErrorActionsProps = {
+  /** The failed turn's text as persisted. */
+  text: string;
+  /** The failed message, when the caller has it; an error part reads it from its context. */
+  messageId?: string;
+};
+
+/** The host's panel for artifacts of the library, as the rows that open it drive it. */
+export type ExhibitPanel = {
+  /** What is on display, if anything: one version of one artifact. */
+  current: Pick<LibraryArtifact, 'artifactId' | 'version'> | null;
+  /** What calls of the reply around have saved before they answered, by the id of the call. */
+  saved?: SavedArtifacts;
+  /** Shows an artifact because the reader asked for it. */
+  open: (artifact: LibraryArtifact) => void;
+  close: () => void;
+  /** Told when a call of the reply being written has published; the host decides what to show. */
+  offer: (artifact: LibraryArtifact) => void;
+  /** Told of a call of that reply that is writing an artifact, each time more of it has arrived. */
+  follow?: (writing: ArtifactWriting) => void;
+  /** Told when that call is over. What it published, if anything, is offered after this. */
+  settle?: (callId: string) => void;
 };
 
 /** What a part asks the host's markdown renderer to draw. */
@@ -207,6 +314,9 @@ export type MessagePartsMarkdownProps = {
  * A host must stay the same object for
  * the life of the tree it wraps. Setters are typed as React dispatchers, so
  * the contract names no state library.
+ *
+ * An app writes only the members it has something for and builds the rest with
+ * `createMessagePartsHost`; with no host at all the parts read the package's own.
  *
  * It is an interface so an app can declare the members of parts it has not handed to this
  * package yet, by augmenting `@librechat/chat/react`.
@@ -236,7 +346,7 @@ export interface MessagePartsHost {
    * it with `contentPartsRenderer(slots)`. Without it the package's renderer draws them with no
    * slots.
    */
-  renderContentParts?: (props: ContentPartsSlotProps) => ReactNode;
+  renderContentParts?: ContentPartsRenderer;
   /** Renders an agent's avatar; `undefined` when the agent is unknown. */
   renderAgentIcon: (agent: AgentDisplay | undefined) => ReactNode;
   /** Renders an agent's bare inline avatar, without the message icon around it. */
@@ -270,6 +380,12 @@ export interface MessagePartsHost {
   useToolArtifactClaim: (
     artifactId: string,
   ) => [string | null, Dispatch<SetStateAction<string | null>>];
+  /**
+   * A hook: the panel that shows artifacts of the library, or `null` where none can be opened,
+   * such as a page that only prints a chat. Its functions are stable across renders. Without it
+   * a published artifact is named in the reply and cannot be opened.
+   */
+  useExhibitPanel?: () => ExhibitPanel | null;
   /** Whether a steer in a conversation is being escalated to an interrupt. */
   useSteerEscalating: (conversationId: string) => boolean;
   /** The conversation a pane is showing, or `null`. */
@@ -282,11 +398,16 @@ export interface MessagePartsHost {
   /** Whether the calling message renders under a public share link, and which. */
   useShare: () => MessagePartsShare;
   /**
-   * The skill a call loaded by name, when the reader can open exactly that skill: names are
-   * unique only per author, so a name that matches none, several, or a skill the reader cannot
-   * see resolves to `undefined`. While `enabled` is false the lookup is skipped.
+   * The skill a call loaded, by the id the server stamped on the call, when the reader can open
+   * that skill; an id the reader cannot open, or no longer exists, resolves to `undefined`. An
+   * empty id, or `enabled` false, skips the lookup.
    */
-  useLoadedSkill: (name: string, enabled: boolean) => LoadedSkill | undefined;
+  useLoadedSkill: (id: string, enabled: boolean) => LoadedSkill | undefined;
+  /**
+   * A hook: how a reader undoes an automatic skill edit and reaches the skill's history. Without
+   * it a stamped edit is labeled and offers no Undo.
+   */
+  useSkillUndo?: () => SkillUndo | undefined;
   /** Localization, MCP lookups, OAuth binding and the app's renderers for a generic tool call. */
   useToolCallChrome: () => ToolCallChrome;
   /**
@@ -304,11 +425,30 @@ export interface MessagePartsHost {
    */
   useFileDownload?: (fileId: string) => () => Promise<string | undefined>;
   /**
+   * Draws a link to a file the run produced, which downloads it the way the host stores it. Without
+   * it the link is an ordinary anchor to the file's path.
+   */
+  renderFileLink?: (props: MessagePartsFileLinkProps) => ReactNode;
+  /**
    * A hook that loads the stored content of one tool call, for a call the server sent as a
    * preview: its arguments or output shortened, or a subagent's activity left out. It runs once
    * the reader opens the card. Without it a previewed call says its content could not be loaded.
    */
   useToolCallPart?: ToolContentQuery;
+  /**
+   * A hook that returns how a paused tool call or question in the calling message resumes the run:
+   * the conversation's fields and the requests that send a decision or an answer. Called by the
+   * approval controls and the question card. Without it, or when it returns `null`, they use an
+   * `ApprovalResumeHostProvider` above them; with neither, they render disabled and say the request
+   * cannot be answered from here.
+   */
+  useApprovalResumeHost?: () => ApprovalResumeHost | null;
+  /**
+   * A hook that shares a paused question with the host's composer, for a host whose composer can
+   * take the question over. Called with the conversation of the calling message. Without it the
+   * question is answered in its card only.
+   */
+  useAskAnswerMode?: (conversationId: string | null | undefined) => AskCardMode;
   /**
    * The host's additions to a reply's markdown, or nothing. Called while rendering, so it must
    * return the same object until the additions change. The lighter renderer for cards and the
@@ -320,11 +460,161 @@ export interface MessagePartsHost {
    * name (`'markdown'`). For a host's error reporting; the boundary has already drawn its fallback.
    */
   onBoundaryError?: (boundary: string, error: Error) => void;
+  /**
+   * A hook an error card calls with the row that failed, returning what the host knows beyond it:
+   * the conversation the chat shows, the agents a transcript can name, the endpoint configuration
+   * and whether compaction is offered. It must return the same object until one of those changes.
+   * Without it an error names what its row says and nothing more: key ownership stays unknown, so
+   * the copy is the generic sentence and no key can be updated from the card.
+   */
+  useErrorEnvironment?: (source?: ErrorSource) => ErrorEnvironment;
+  /** A hook: whether the reader may open the agent builder. Without it an agent error never
+   *  claims the reader can edit the agent, and names its owner or an administrator instead. */
+  useAgentBuilderAccess?: () => AgentBuilderAccess;
+  /** A hook: how the deployment shows balances. Without it a balance error shows credits. */
+  useBalanceDisplay?: () => MessagePartsBalanceDisplay;
+  /**
+   * Draws the host's dialog for the reader's own key of an endpoint, opened from a key error.
+   * Without it a key error explains itself and offers no button.
+   */
+  renderSetKeyDialog?: (props: SetKeyDialogProps) => ReactNode;
+  /**
+   * Draws what a reader can do about a failure beyond reading it, such as sending the turn again
+   * without its files, inside the error's box under its text. Without it the error stands alone.
+   */
+  renderErrorActions?: (props: ErrorActionsProps) => ReactNode;
+}
+
+const noop = (): void => undefined;
+const unbound = (): Promise<unknown> => Promise.resolve(undefined);
+const noToast: MessagePartsToast = noop;
+const noClaim: [string | null, Dispatch<SetStateAction<string | null>>] = [null, noop];
+const noShare: MessagePartsShare = {};
+const noServers: readonly string[] = [];
+/** A page with no user has no name to put on a turn, so a user turn keeps the package's label. */
+const userText: MessagePartsUserTextPreferences = {
+  enableUserMsgMarkdown: true,
+  collapseLongUserMessages: true,
+  usernameDisplay: false,
+};
+
+function useFallbackMessage(): MessagePartMessage {
+  const { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex } =
+    useMessageContext();
+  return { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex };
+}
+
+function useFallbackLiveAppliedSteer(steerId: string): [boolean, (steerId: string) => void] {
+  const applied = useAtomValue(liveAppliedSteerFamily(steerId));
+  const setIds = useSetAtom(liveAppliedSteerIdsAtom);
+  const consume = useCallback(
+    (id: string) =>
+      setIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : prev)),
+    [setIds],
+  );
+  return [applied, consume];
+}
+
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+const canMatchMedia = (): boolean =>
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+const readReducedMotion = (): boolean =>
+  canMatchMedia() && window.matchMedia(REDUCED_MOTION).matches;
+const readFullMotion = (): boolean => false;
+
+function watchReducedMotion(notify: () => void): () => void {
+  if (!canMatchMedia()) {
+    return noop;
+  }
+  const media = window.matchMedia(REDUCED_MOTION);
+  media.addEventListener('change', notify);
+  return () => media.removeEventListener('change', notify);
+}
+
+/** LibreChat's default: streamed text fades in, unless the reader asked for reduced motion. */
+function useFallbackSmoothStreaming(): boolean {
+  return !useSyncExternalStore(watchReducedMotion, readReducedMotion, readFullMotion);
+}
+
+const openUrl: ToolCallChrome['openUrl'] = (url) => {
+  window.open(url, '_blank', 'noopener,noreferrer');
+};
+const logError: ToolCallChrome['logError'] = (message, error) => {
+  console.error(message, error);
+};
+
+/** A card's strings from the shipped translations, with no MCP catalog and no sign-in to bind. */
+function useFallbackToolCallChrome(): ToolCallChrome {
+  const { t } = useTranslation();
+  return useMemo(
+    () => ({
+      localize: (key, values) => t(key, values),
+      mcpServerNames: noServers,
+      mcpIconUrl: () => undefined,
+      bindMCPOAuth: unbound,
+      bindActionOAuth: unbound,
+      openUrl,
+      logError,
+    }),
+    [t],
+  );
+}
+
+/**
+ * The host parts read with no provider and no registered default: LibreChat's default settings,
+ * the package's own stores for what its streams write (the message a part is in, the trace of a
+ * programmatic call, a starting sandbox, a steer), and nothing for what only an app has (a user,
+ * files, agents, a skill library, a share link, somewhere to show a toast). Each optional slot it
+ * leaves out draws the package's own element.
+ *
+ * It names no component and nothing from `@librechat/client`: this module is in every graph that
+ * touches a part, so what it loads, every such graph loads.
+ */
+const fallbackHost: MessagePartsHost = {
+  useMessage: useFallbackMessage,
+  renderFilePreview: () => null,
+  useSmoothStreaming: useFallbackSmoothStreaming,
+  useAgent: () => undefined,
+  renderAgentIcon: () => null,
+  renderAgentAvatar: () => null,
+  useFontSize: () => 'text-base',
+  useShowThinking: () => false,
+  useAutoExpandTools: () => false,
+  useLaTeXParsing: () => true,
+  useChatDirection: () => 'auto',
+  useUserTextPreferences: () => userText,
+  useUser: () => undefined,
+  useFileMap: () => undefined,
+  useToast: () => noToast,
+  useSandboxStarting: (toolCallId) => useAtomValue(sandboxStartingByToolCallId(toolCallId)),
+  usePtcTrace: (messageId, toolCallId) =>
+    useAtomValue(
+      ptcTraceByToolCallId(toolCallId && messageId ? ptcTraceKey(messageId, toolCallId) : ''),
+    ),
+  useToolArtifactClaim: () => noClaim,
+  useSteerEscalating: (conversationId) => useAtomValue(escalatingSteerFamily(conversationId)),
+  usePaneConversationId: () => null,
+  useLiveAppliedSteer: useFallbackLiveAppliedSteer,
+  useShare: () => noShare,
+  useLoadedSkill: () => undefined,
+  useToolCallChrome: useFallbackToolCallChrome,
+};
+
+/**
+ * A host from the members an app has something for; every other member is the package's own, as
+ * `useMessagePartsHost` returns it with no host at all. Build it once, outside render: a host stays
+ * the same object for the life of the tree it wraps.
+ */
+export function createMessagePartsHost(
+  overrides: Partial<MessagePartsHost> = {},
+): MessagePartsHost {
+  const supplied = Object.entries(overrides).filter(([, member]) => member !== undefined);
+  return { ...fallbackHost, ...Object.fromEntries(supplied) };
 }
 
 const MessagePartsHostContext = createContext<MessagePartsHost | null>(null);
 
-let defaultHost: MessagePartsHost | null = null;
+let defaultHost: MessagePartsHost = fallbackHost;
 
 /**
  * Registers the host that parts rendered outside any `MessagePartsHostProvider` read, the way
@@ -348,13 +638,7 @@ export function MessagePartsHostProvider({
   );
 }
 
-/** The host of the nearest provider, or the registered default. */
+/** The host of the nearest provider, else the registered default, else the package's own. */
 export function useMessagePartsHost(): MessagePartsHost {
-  const host = useContext(MessagePartsHostContext) ?? defaultHost;
-  if (host == null) {
-    throw new Error(
-      'Message parts need a host: render them inside MessagePartsHostProvider or register one with setDefaultMessagePartsHost.',
-    );
-  }
-  return host;
+  return useContext(MessagePartsHostContext) ?? defaultHost;
 }

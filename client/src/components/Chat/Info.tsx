@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { Constants } from 'librechat-data-provider';
 import { OGDialog, OGDialogTemplate } from '@librechat/client';
+import { Constants, isEphemeralAgentId } from 'librechat-data-provider';
 import { CopyButton, ContextUsage as Usage } from '@librechat/chat/components';
 import {
   EMPTY_USAGE,
@@ -17,7 +17,7 @@ import {
   subagentUsageFamily,
   pendingSubagentUsageFamily,
 } from '@librechat/chat/react';
-import type { TConversation, TMessage } from 'librechat-data-provider';
+import type { TContextUsageEvent, TConversation, TMessage } from 'librechat-data-provider';
 import type { ReactNode, RefObject } from 'react';
 import type { CurrencyConfig } from '~/utils';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
@@ -37,12 +37,15 @@ function summarizeMessages(messages: TMessage[]) {
     responses: 0,
     recorded: 0,
     usage: { ...EMPTY_USAGE },
+    contextLimit: undefined as number | undefined,
   };
   for (const message of messages) {
     if (message.isCreatedByUser) {
       continue;
     }
     summary.responses++;
+    const context = message.metadata?.contextUsage as Partial<TContextUsageEvent> | undefined;
+    summary.contextLimit = context?.breakdown?.maxContextTokens ?? summary.contextLimit;
     const usage = readPersistedUsage(message);
     if (usage != null) {
       summary.recorded++;
@@ -148,13 +151,15 @@ function Details({ conversation, showUsage, showCost, hour12, currency }: InfoPr
           <Detail label={localize('com_ui_model')}>
             {conversation.model ?? conversation.modelLabel}
           </Detail>
-          <Detail label={localize('com_ui_agent_id')}>{conversation.agent_id}</Detail>
-          <Detail label={localize('com_ui_conversation_assistant_id')}>
-            {conversation.assistant_id}
+          {/* A plain model chat carries an internal ID made from its endpoint and model. */}
+          <Detail label={localize('com_ui_agent_id')}>
+            {isEphemeralAgentId(conversation.agent_id) ? undefined : conversation.agent_id}
           </Detail>
           <Detail label={localize('com_ui_model_spec')}>{conversation.spec}</Detail>
           <Detail label={localize('com_ui_conversation_context_limit')}>
-            {conversation.maxContextTokens?.toLocaleString(i18n.language)}
+            {(conversation.maxContextTokens ?? summary?.contextLimit)?.toLocaleString(
+              i18n.language,
+            )}
           </Detail>
           <Detail label={localize('com_endpoint_max_output_tokens')}>
             {(conversation.maxOutputTokens ?? conversation.max_tokens)?.toLocaleString(
@@ -212,6 +217,8 @@ export default function ConversationInfo({
         title={label}
         description={props.conversation.title ?? ''}
         className="max-w-lg"
+        size="roomy"
+        footerClassName="hidden"
         showCloseButton
         showCancelButton={false}
         main={open ? <Details {...props} /> : null}

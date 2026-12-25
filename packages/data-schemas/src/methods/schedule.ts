@@ -1,19 +1,46 @@
 import { randomUUID } from 'node:crypto';
-import { getScheduleMCPDisabledReason, projectScheduleMCPReceipt } from 'librechat-data-provider';
+import {
+  Constants,
+  getScheduleMCPDisabledReason,
+  projectScheduleMCPReceipt,
+} from 'librechat-data-provider';
 import type { ScheduleRunStatus, ScheduleDisabledReason } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
-import type { Model, Types, AnyBulkWriteOperation } from 'mongoose';
+import type { Model, Types, AnyBulkWriteOperation, QueryFilter } from 'mongoose';
 import type {
+  FixedScheduleGeneration,
+  FixedScheduleJob,
+  FixedSchedulePause,
+  FixedScheduleResume,
+  FixedScheduleDrain,
+  FixedSchedulePrivateDrain,
+  FixedScheduleStop,
+  FixedScheduleStopTarget,
+  ScheduleHoldRef,
   ISchedule,
   IScheduleDocument,
   IScheduleRun,
   IScheduleRunDocument,
+  PendingMissedRun,
 } from '~/types/schedule';
-import type { TriggerRunReservation, TriggerRunClaim, RecordedRunRef } from '~/types/triggerRun';
+import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
-import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
+import type { IMessage } from '~/types/message';
+import {
+  createFixedScheduleHold,
+  FixedScheduleConflict,
+  fixedOccurrenceToken,
+} from './fixedSchedule';
+import {
+  createTriggerRuns,
+  stoppedByPerson,
+  ACTIVE_RUN_STATUSES,
+  DUPLICATE_KEY,
+} from './triggerRun';
+import { getTenantId, getUserId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
 
 /**
@@ -34,21 +61,43 @@ const LEASE_SKEW_MARGIN_MS = 30_000;
  * possible crash-replay, while the array stays bounded.
  */
 const COUNTED_FOR_WINDOW = 64;
+/** Missed occurrences a schedule holds while their run rows cannot be written. */
+const PENDING_MISSED_WINDOW = 20;
 
 /** Card statuses that represent a SETTLED occurrence — everything except the pause. */
-const TERMINAL_CARD_STATUSES: ScheduleRunStatus[] = [
+const TERMINAL_CARD_STATUSES = [
   'success',
   'error',
   'interrupted',
   'skipped_overlap',
   'skipped_balance',
-];
+] as const satisfies readonly ScheduleRunStatus[];
 
-/** A duplicate-key error whose conflict is the per-user {user, slot} cap index. */
+/** A duplicate-key error whose conflict is one of the cap indexes, per user or per chat. */
 function isSlotConflict(error: unknown): boolean {
   const err = error as DuplicateKeyError;
-  return err?.code === DUPLICATE_KEY && err.keyPattern != null && 'slot' in err.keyPattern;
+  return (
+    err?.code === DUPLICATE_KEY &&
+    err.keyPattern != null &&
+    ('slot' in err.keyPattern || 'origin.place' in err.keyPattern)
+  );
 }
+
+/** The lowest number no row holds, or null once `max` rows are there. */
+function freePlace(rows: ReadonlyArray<number | undefined>, max: number): number | null {
+  if (rows.length >= max) return null;
+  const taken = new Set(rows);
+  let place = 0;
+  while (taken.has(place)) place++;
+  return place < max ? place : null;
+}
+
+/**
+ * How long after its moment a one-time schedule counts as armed for the next one. A replica
+ * that reads one run as a yearly cadence arms this year's up to two minutes late, and that
+ * occurrence is still the run that was meant.
+ */
+const REARMED_AFTER_MS = 5 * 60_000;
 
 /** A duplicate-key error whose conflict is the per-user create-idempotency index. */
 function isClientRequestConflict(error: unknown): boolean {
@@ -61,7 +110,17 @@ function isClientRequestConflict(error: unknown): boolean {
 export interface ClaimDueScheduleParams {
   instanceId: string;
   leaseMs: number;
+  /** Only this owner's. */
+  user?: string | Types.ObjectId;
+  /** Only occurrences due at or after this, and one-time schedules however late: those have a
+   *  limit of their own, which the claimer applies. */
+  notBefore?: Date;
+  /** Only occurrences of repeating schedules, due before this. */
+  before?: Date;
 }
+
+/** A due occurrence nobody holds: whose it is, and since when it waits. */
+export type DueSchedule = Pick<ISchedule, 'user' | 'nextRunAt'>;
 
 export interface RecordRunOutcomeParams {
   scheduleId: string;
@@ -105,10 +164,17 @@ export interface RecordRunOutcomeParams {
    * the hand-off's completion signal.
    */
   resumeClaimStaleBefore?: Date;
+  /** Exact terminal job observed by the caller, not evidence of provider drain on its own. */
+  fixedTerminal?: FixedScheduleDrain | FixedSchedulePrivateDrain;
 }
 
 export interface UpdateScheduleOptions {
   expectedConfigRevision?: number;
+  /**
+   * When the schedule this edit was decided on had finished, `null` where it had not. A run that
+   * ends a schedule does not move the edit generation, so the edit is refused if one did since.
+   */
+  expectedFinishedAt?: Date | null;
   preserveMCPConsentRevision?: string;
   /**
    * Required with `update.mcpConsent`: the stored grant the new one was decided against,
@@ -118,7 +184,65 @@ export interface UpdateScheduleOptions {
   replacesMCPConsent?: ISchedule['mcpConsent'] | null;
 }
 
+type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
+type FixedAdmission = FixedDelivery & {
+  agentId: string;
+  configRevision?: number;
+  creator?: string;
+};
+type FixedDecline = FixedDelivery & { creator: string };
+
 export type ScheduleMethods = {
+  /** Only the acknowledged acquiring → admitted transition authorizes a creator. */
+  admitFixedScheduleRun: (ref: FixedAdmission) => Promise<boolean>;
+  /** True confirms the exact creator decline committed. An anchor targets only that partial registration. */
+  declineFixedScheduleRun: (ref: FixedDecline, token: string, anchor?: string) => Promise<boolean>;
+  releaseDeclinedScheduleHold: (ref: FixedDelivery) => Promise<void>;
+  /** True proves the occurrence never started and no hold remains to release. */
+  cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
+  bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
+  /** Selects an anchor candidate; dispatch must carry its ID and recheck it under the hold. */
+  getFixedScheduleAnchor: (
+    scope: Pick<ScheduleHoldRef, 'userId' | 'tenantId' | 'conversationId'>,
+  ) => Promise<string | null>;
+  claimFixedScheduleJob: (ref: FixedDecline, anchorMessageId: string) => Promise<string | null>;
+  bindFixedScheduleJob: (ref: FixedDecline, job: FixedScheduleJob) => Promise<boolean>;
+  getFixedScheduleJob: (
+    ref: FixedDelivery,
+    mode?: 'drain',
+  ) => Promise<
+    | (FixedScheduleJob & { pausedProviderExecutionId?: string; drainProviderExecutionId?: string })
+    | null
+  >;
+  fenceFixedSchedulePauseForDeletion: (ref: FixedSchedulePause) => Promise<boolean>;
+  hasFixedScheduleHoldForUser: (userId: string) => Promise<boolean>;
+  findFixedSchedulePause: (
+    id: string,
+    scope: { userId: string; tenantId?: string },
+  ) => Promise<
+    (FixedDelivery & { anchorMessageId: string; actionId: string; createdAt: number }) | null
+  >;
+  findFixedScheduleOccurrence: (
+    id: string,
+    scope: { userId: string; tenantId?: string },
+    mode: 'stop',
+  ) => Promise<(FixedDelivery & { anchorMessageId: string; createdAt: number }) | null>;
+  beginFixedScheduleStop: (
+    ref: FixedScheduleGeneration | FixedScheduleStopTarget,
+  ) => Promise<string | false>;
+  releaseFixedScheduleStop: (ref: FixedScheduleStopTarget & { attempt: string }) => Promise<void>;
+  bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
+  acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
+  recoverFixedScheduleStop: (ref: FixedSchedulePrivateDrain) => Promise<void>;
+  recordFixedScheduleDrain: (ref: FixedScheduleDrain, phase?: 'paused') => Promise<boolean>;
+  recordFixedSchedulePause: (ref: FixedSchedulePause) => Promise<boolean>;
+  getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
+  /** Live proof is only supplied with an exact terminal job and provider receipt. */
+  releaseSettledScheduleHold: (
+    ref: FixedScheduleDrain | FixedSchedulePrivateDrain,
+    token: string,
+    liveProof?: true,
+  ) => Promise<boolean>;
   /** Resolves live state only for a task's captured schedule identity. */
   /**
    * What a background task's completion turn may still act for. `null` when the schedule is
@@ -133,7 +257,8 @@ export type ScheduleMethods = {
   createScheduleWithSlot: (
     data: Partial<ISchedule>,
     maxPerUser: number,
-  ) => Promise<ISchedule | 'limit'>;
+    maxPerChat?: number,
+  ) => Promise<ISchedule | 'limit' | 'chat_limit'>;
   updateScheduleById: (
     id: string,
     userId: string | Types.ObjectId,
@@ -141,6 +266,30 @@ export type ScheduleMethods = {
     unset?: Record<string, 1>,
     options?: UpdateScheduleOptions,
   ) => Promise<ISchedule | null>;
+  /** The same edit for a finished schedule that is turned back on, which takes one of its
+   *  owner's places again. */
+  updateScheduleWithSlot: (
+    id: string,
+    userId: string | Types.ObjectId,
+    update: Partial<ISchedule>,
+    unset: Record<string, 1> | undefined,
+    options: UpdateScheduleOptions,
+    maxPerUser: number,
+  ) => Promise<ISchedule | 'limit' | null>;
+  /**
+   * Ends an enabled schedule that has no run left: it is turned off, keeps its last result
+   * and gives its place back. Does nothing while a run is still due, going on or waiting for
+   * an approval. Returns whether this call ended it.
+   */
+  finishSchedule: (id: string, reason?: 'missed') => Promise<boolean>;
+  /** Enabled one-time schedules with no run left, apart from those whose run waits for its
+   *  owner. */
+  getEndedSchedules: (limit: number) => Promise<ISchedule[]>;
+  /** Finished schedules nobody has kept: the ones that ended before `before`. */
+  getFinishedSchedules: (
+    before: Date,
+    limit: number,
+  ) => Promise<Array<Pick<ISchedule, 'id' | 'user'>>>;
   deleteUnarmedSchedule: (
     id: string,
     userId: string | Types.ObjectId,
@@ -150,6 +299,8 @@ export type ScheduleMethods = {
   getSchedulesByUser: (userId: string | Types.ObjectId) => Promise<ISchedule[]>;
   countSchedulesByUser: (userId: string | Types.ObjectId) => Promise<number>;
   claimDueSchedule: (params: ClaimDueScheduleParams) => Promise<ISchedule | null>;
+  /** The occurrences `claimDueSchedule` could claim from `notBefore` on, longest waiting first. */
+  getDueSchedules: (notBefore: Date, limit: number) => Promise<DueSchedule[]>;
   acquireManualRunLease: (
     id: string,
     userId: string | Types.ObjectId,
@@ -176,7 +327,16 @@ export type ScheduleMethods = {
     nextRunAt: Date | null,
     expectedNextRunAt?: Date | null,
     expectedClaimToken?: string,
+    missed?: PendingMissedRun,
   ) => Promise<boolean>;
+  markCapacityFull: (at: Date, ids?: string[]) => Promise<void>;
+  recordPendingMissed: (id: string) => Promise<void>;
+  /** Puts on record the occurrences that fell due while an earlier one waited for a place. */
+  recordPassedOver: (
+    schedule: Pick<ISchedule, 'id' | 'user' | 'tenantId' | 'configRevision'>,
+    occurrences: readonly Date[],
+  ) => Promise<void>;
+  getSchedulesWithPendingMissed: (limit: number) => Promise<string[]>;
   disableSchedule: (
     id: string,
     reason: ScheduleDisabledReason,
@@ -212,8 +372,17 @@ export type ScheduleMethods = {
     scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
     conversationId: string,
   ) => Promise<ScheduleMCPOutcome[]>;
+  getScheduleConversationOrigin: (
+    scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
+    conversationId: string,
+  ) => Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null>;
   reserveStartedRun: (data: Partial<IScheduleRun>) => Promise<TriggerRunReservation>;
-  getCapacityOccupancy: () => Promise<{ takenSlots: number[]; unslotted: number }>;
+  /** The places taken, and the owner of each run that is going. */
+  getCapacityOccupancy: () => Promise<{
+    takenSlots: number[];
+    unslotted: number;
+    owners: string[];
+  }>;
   requestRunAbort: (
     scheduleId: string,
     scheduledFor: Date,
@@ -240,11 +409,13 @@ export type ScheduleMethods = {
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ) => Promise<TriggerRunClaim>;
   releaseRunResumeClaim: (
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ) => Promise<boolean>;
   markRunAbortPersisted: (scheduleId: string, scheduledFor: Date) => Promise<void>;
   setRunFireDetails: (
@@ -259,11 +430,21 @@ export type ScheduleMethods = {
     expectedStatus?: ScheduleRunStatus,
     expectedConversationId?: string,
   ) => Promise<void>;
-  markScheduleDeleting: (id: string, userId: string | Types.ObjectId) => Promise<ISchedule | null>;
+  /** With `finishedBy`, only while the schedule is one that finished by then. */
+  markScheduleDeleting: (
+    id: string,
+    userId: string | Types.ObjectId,
+    finishedBy?: Date,
+  ) => Promise<ISchedule | null>;
   getActiveRunsForSchedule: (scheduleId: string) => Promise<IScheduleRun[]>;
   getActiveRunsForUser: (
     userId: string | Types.ObjectId,
     statuses?: readonly ScheduleRunStatus[],
+  ) => Promise<IScheduleRun[]>;
+  /** One page of an owner's fired schedule runs, newest first, after `before` when given. */
+  listScheduleRunHistory: (
+    userId: string | Types.ObjectId,
+    page: { before?: { firedAt: Date; id: string }; limit: number },
   ) => Promise<IScheduleRun[]>;
   suspendUserSchedulesForDeletion: (
     userId: string | Types.ObjectId,
@@ -281,12 +462,23 @@ export type ScheduleMethods = {
   ) => Promise<ISchedule | null>;
   getDeletingScheduleIds: (userId: string | Types.ObjectId, limit: number) => Promise<string[]>;
   getUnarmedSchedules: (limit: number) => Promise<ISchedule[]>;
-  armSchedule: (id: string, nextRunAt: Date, expectedConfigRevision?: number) => Promise<boolean>;
+  armSchedule: (
+    id: string,
+    nextRunAt: Date,
+    expectedConfigRevision?: number,
+    onlyUnclaimed?: boolean,
+  ) => Promise<boolean>;
   eraseScheduleIfDrained: (id: string) => Promise<boolean>;
   deleteSchedulesByUser: (userId: string | Types.ObjectId) => Promise<void>;
   getUnbookkeptRuns: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   finalizeBookkeeping: (params: RecordRunOutcomeParams) => Promise<void>;
   recordRunOutcome: (params: RecordRunOutcomeParams) => Promise<void>;
+  recordPrivateFixedOutcome: (
+    params: RecordRunOutcomeParams & { fixedTerminal: FixedSchedulePrivateDrain },
+  ) => Promise<boolean>;
+  recordFixedExpiryOutcome: (
+    params: RecordRunOutcomeParams & { fixedTerminal: FixedScheduleDrain },
+  ) => Promise<boolean>;
   recordSkippedRun: (
     data: Partial<IScheduleRun> & {
       scheduleId: string;
@@ -303,9 +495,894 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   const Schedule = () => mongoose.models.Schedule as Model<IScheduleDocument>;
   const ScheduleRun = () => mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
   const runs = createTriggerRuns(mongoose);
+  const fixed = createFixedScheduleHold(mongoose);
+  const fixedRun = (ref: ScheduleHoldRef) => ({
+    scheduleId: ref.scheduleId,
+    scheduledFor: ref.scheduledFor,
+    user: ref.userId,
+    tenantId: ref.tenantId ?? null,
+    fixedScheduleTarget: ref.conversationId,
+  });
+
+  // Keep the explicit tenant predicate even when the tenant plugin injects its own.
+  const fixedDelivery = (ref: FixedDelivery) => {
+    const { fixedScheduleTarget: _target, ...identity } = fixedRun(ref);
+    return { $and: [{ ...identity, deliveryKey: ref.deliveryKey }], kind: null };
+  };
+  const admissionWrite = { timestamps: false, writeConcern: { w: 'majority' as const, j: true } };
+  const withoutFixedHold = (ref: FixedDelivery) => ({
+    $set: {
+      fixedScheduleAdmission: 'never_started',
+      fixedScheduleCancelledTarget: ref.conversationId,
+    },
+    $unset: { fixedScheduleTarget: 1 },
+  });
+
+  async function admitFixedScheduleRun(ref: FixedAdmission): Promise<boolean> {
+    if (getTenantId() === SYSTEM_TENANT_ID || ref.tenantId !== getTenantId() || !ref.agentId)
+      return false;
+    const schedule = await Schedule()
+      .findOne({
+        $and: [{ tenantId: ref.tenantId ?? null }],
+        id: ref.scheduleId,
+        user: ref.userId,
+        agent_id: ref.agentId,
+        target: 'fixed',
+        targetConversationId: ref.conversationId,
+        configRevision: ref.configRevision ?? null,
+        deleting: { $ne: true },
+        erased: { $ne: true },
+        deletionSuspension: null,
+      })
+      .select('chatProjectId')
+      .read('primary')
+      .lean<Pick<ISchedule, 'chatProjectId'>>();
+    if (!schedule) return false;
+    const match = {
+      ...fixedDelivery(ref),
+      fixedScheduleTarget: ref.conversationId,
+      conversationId: ref.conversationId,
+      configRevision: ref.configRevision ?? null,
+      status: 'started' as const,
+    };
+    const claimed = await ScheduleRun().updateOne(
+      { ...match, fixedScheduleAdmission: 'pending', abortRequestedAt: null },
+      { $set: { fixedScheduleAdmission: 'acquiring' } },
+      admissionWrite,
+    );
+    if (!claimed.acknowledged || claimed.modifiedCount !== 1) return false;
+
+    // Only the acknowledged claimant sends the parent CAS, once. A thrown write can
+    // leave the hold installed, but never authorizes a creator or another acquisition.
+    const acquired = await fixed.acquire(
+      { user: ref.userId, conversationId: ref.conversationId },
+      fixedOccurrenceToken(ref),
+      { agentId: ref.agentId, chatProjectId: schedule.chatProjectId },
+    );
+    if (!acquired) {
+      await ScheduleRun().updateOne(
+        { ...match, fixedScheduleAdmission: 'acquiring' },
+        withoutFixedHold(ref),
+        admissionWrite,
+      );
+      return false;
+    }
+
+    const admitted = await ScheduleRun().updateOne(
+      { ...match, fixedScheduleAdmission: 'acquiring', abortRequestedAt: null },
+      {
+        $set: {
+          fixedScheduleAdmission: 'admitted',
+          ...(ref.creator && { fixedScheduleCreator: ref.creator }),
+        },
+      },
+      admissionWrite,
+    );
+    return admitted.acknowledged && admitted.modifiedCount === 1;
+  }
+
+  const declinedHold = (ref: FixedDelivery) => ({
+    ...fixedDelivery(ref),
+    status: 'interrupted' as const,
+    jobCreatedAt: null,
+    fixedScheduleAdmission: 'never_started' as const,
+    fixedScheduleTarget: ref.conversationId,
+    fixedScheduleCancelledTarget: ref.conversationId,
+  });
+
+  async function releaseDeclinedScheduleHold(ref: FixedDelivery): Promise<void> {
+    const tenant = getTenantId();
+    if (
+      ref.tenantId === SYSTEM_TENANT_ID ||
+      (tenant !== SYSTEM_TENANT_ID && tenant !== ref.tenantId)
+    )
+      return;
+    const match = declinedHold(ref);
+    // This is a positive Mongo receipt; a missing job never permits release.
+    if (!(await ScheduleRun().exists(match).read('primary').readConcern('majority'))) return;
+    const parent = { user: ref.userId, conversationId: ref.conversationId };
+    const token = fixedOccurrenceToken(ref);
+    const cleared = await tenantStorage.run(
+      { userId: ref.userId, tenantId: ref.tenantId },
+      async () => {
+        await fixed.release(parent, token);
+        return !(await fixed.held(parent, token));
+      },
+    );
+    if (!cleared) return;
+    await ScheduleRun().updateOne(
+      match,
+      { $unset: { fixedScheduleTarget: 1 }, $set: { settledAt: new Date() } },
+      admissionWrite,
+    );
+  }
+
+  async function declineFixedScheduleRun(
+    ref: FixedDecline,
+    token: string,
+    anchor?: string,
+  ): Promise<boolean> {
+    const tenant = getTenantId();
+    if (
+      tenant === SYSTEM_TENANT_ID ||
+      tenant !== ref.tenantId ||
+      !ref.creator ||
+      token !== fixedOccurrenceToken(ref)
+    )
+      return false;
+    const declined = await ScheduleRun().updateOne(
+      {
+        ...fixedDelivery(ref),
+        status: 'started',
+        conversationId: ref.conversationId,
+        fixedScheduleTarget: ref.conversationId,
+        fixedScheduleAdmission: 'admitted',
+        fixedScheduleCreator: ref.creator,
+        ...(anchor == null
+          ? { fixedJob: null }
+          : {
+              'fixedJob.streamId': fixedStream(ref),
+              'fixedJob.anchorMessageId': anchor,
+              'fixedJob.createdAt': null,
+              'fixedJob.checkpointNamespace': null,
+            }),
+        jobCreatedAt: null,
+      },
+      {
+        $set: {
+          status: 'interrupted',
+          bookkept: false,
+          fixedScheduleAdmission: 'never_started',
+          fixedScheduleCancelledTarget: ref.conversationId,
+          error: 'The conversation changed before the scheduled run could start',
+        },
+        $unset: { capacitySlot: 1, conversationId: 1, fixedScheduleCreator: 1, fixedJob: 1 },
+      },
+      admissionWrite,
+    );
+    if (!declined.acknowledged || declined.modifiedCount !== 1) return false;
+    await releaseDeclinedScheduleHold(ref);
+    return true;
+  }
+
+  async function cancelFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
+    const tenant = getTenantId();
+    if (
+      ref.tenantId === SYSTEM_TENANT_ID ||
+      (tenant !== SYSTEM_TENANT_ID && tenant !== ref.tenantId)
+    )
+      return false;
+    const scope = fixedDelivery(ref);
+    const target = { ...scope, fixedScheduleTarget: ref.conversationId };
+    const started = { ...target, status: 'started' as const, jobCreatedAt: null };
+    const pending = await ScheduleRun().updateOne(
+      { ...started, fixedScheduleAdmission: 'pending' },
+      withoutFixedHold(ref),
+      admissionWrite,
+    );
+    if (!pending.acknowledged) return false;
+    if (pending.modifiedCount === 1) return true;
+
+    const cancelled: QueryFilter<IScheduleRun> = {
+      ...scope,
+      status: 'started',
+      fixedScheduleAdmission: 'never_started',
+      jobCreatedAt: null,
+    };
+    const decision = await ScheduleRun()
+      .findOne({
+        ...scope,
+        $or: [
+          {
+            $or: [{ status: 'started' }, { fixedScheduleTarget: null }],
+            fixedScheduleCancelledTarget: ref.conversationId,
+            fixedScheduleAdmission: 'never_started',
+            jobCreatedAt: null,
+          },
+          {
+            status: 'started',
+            fixedScheduleTarget: ref.conversationId,
+            fixedScheduleAdmission: 'never_started',
+            jobCreatedAt: null,
+          },
+          {
+            fixedScheduleTarget: ref.conversationId,
+            fixedScheduleAdmission: 'acquiring',
+            status: 'started',
+            jobCreatedAt: null,
+          },
+        ],
+      })
+      .select('+fixedScheduleAdmission +fixedScheduleTarget +fixedScheduleCancelledTarget')
+      .read('primary')
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          'fixedScheduleAdmission' | 'fixedScheduleTarget' | 'fixedScheduleCancelledTarget'
+        >
+      >();
+    if (!decision) return false;
+    if (decision.fixedScheduleAdmission === 'never_started') {
+      if (decision.fixedScheduleTarget == null) return true;
+      // Older pending cancellations kept the target but never acquired a hold.
+      if (decision.fixedScheduleCancelledTarget == null) return true;
+      if (decision.fixedScheduleTarget !== ref.conversationId) return false;
+    }
+
+    const parent = { user: ref.userId, conversationId: ref.conversationId };
+    const token = fixedOccurrenceToken(ref);
+    const inPartition = <T>(run: () => Promise<T>) =>
+      tenantStorage.run({ userId: ref.userId, tenantId: ref.tenantId }, run);
+    if (decision.fixedScheduleAdmission === 'acquiring') {
+      // An exact majority-visible hold proves the one authorized parent CAS ran.
+      // Absence says nothing about a delayed writer. Admission and recovery contend
+      // on the same reservation; only the winner can proceed.
+      if (!(await inPartition(() => fixed.held(parent, token)))) return false;
+      const recovered = await ScheduleRun().updateOne(
+        { ...started, fixedScheduleAdmission: 'acquiring' },
+        {
+          $set: {
+            fixedScheduleAdmission: 'never_started',
+            fixedScheduleCancelledTarget: ref.conversationId,
+          },
+        },
+        admissionWrite,
+      );
+      if (!recovered.acknowledged || recovered.modifiedCount !== 1) return false;
+    }
+
+    // Keep the target until release is acknowledged. A crash at either write
+    // replays only this token, never the hold of a successor.
+    const cleared = await inPartition(async () => {
+      await fixed.release(parent, token);
+      // A no-op can race a peer's uncommitted release. Do not retire the receipt
+      // until the exact token is absent from the majority snapshot.
+      return !(await fixed.held(parent, token));
+    });
+    if (!cleared) return false;
+    const released = await ScheduleRun().updateOne(
+      {
+        ...cancelled,
+        fixedScheduleCancelledTarget: ref.conversationId,
+        fixedScheduleTarget: ref.conversationId,
+      },
+      { $unset: { fixedScheduleTarget: 1 } },
+      admissionWrite,
+    );
+    return released.acknowledged && released.modifiedCount === 1;
+  }
+
+  const registeredJob = (ref: FixedDelivery) => ({
+    ...fixedDelivery(ref),
+    fixedScheduleTarget: ref.conversationId,
+    fixedScheduleAdmission: 'admitted' as const,
+  });
+  const fixedStream = (ref: ScheduleHoldRef) => `fixed-schedule:${fixedOccurrenceToken(ref)}`;
+
+  type AnchorScope = Parameters<ScheduleMethods['getFixedScheduleAnchor']>[0];
+
+  function fixedAnchor(scope: AnchorScope): QueryFilter<IMessage> {
+    return {
+      user: scope.userId,
+      tenantId: scope.tenantId ?? null,
+      conversationId: scope.conversationId,
+      isCreatedByUser: false,
+      expiredAt: null,
+      isTemporary: { $ne: true },
+      unfinished: { $ne: true },
+      error: { $ne: true },
+      checkpointReservation: null,
+    };
+  }
+
+  async function getFixedScheduleAnchor(scope: AnchorScope): Promise<string | null> {
+    if (
+      !scope.userId ||
+      !scope.conversationId ||
+      getTenantId() === SYSTEM_TENANT_ID ||
+      scope.tenantId !== getTenantId()
+    )
+      return null;
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const anchor = await Message.findOne({
+      ...fixedAnchor(scope),
+      messageId: { $type: 'string', $nin: ['', String(Constants.NO_PARENT)] },
+    })
+      .sort({ createdAt: -1, _id: -1 })
+      .select('messageId -_id')
+      .read('primary')
+      .readConcern('majority')
+      .lean<Pick<IMessage, 'messageId'>>();
+    return anchor?.messageId ?? null;
+  }
+
+  async function claimFixedScheduleJob(
+    ref: FixedDecline,
+    anchorMessageId: string,
+  ): Promise<string | null> {
+    if (
+      !ref.creator ||
+      !anchorMessageId ||
+      anchorMessageId === Constants.NO_PARENT ||
+      !ref.deliveryKey ||
+      getTenantId() === SYSTEM_TENANT_ID ||
+      ref.tenantId !== getTenantId()
+    )
+      return null;
+    const parent = { user: ref.userId, conversationId: ref.conversationId };
+    if (!(await fixed.held(parent, fixedOccurrenceToken(ref)))) return null;
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const anchor = await Message.exists({ ...fixedAnchor(ref), messageId: anchorMessageId })
+      .read('primary')
+      .readConcern('majority');
+    if (!anchor) return null;
+    const streamId = fixedStream(ref);
+    if (streamId === ref.conversationId) return null;
+    const result = await ScheduleRun().updateOne(
+      {
+        ...registeredJob(ref),
+        status: 'started',
+        abortRequestedAt: null,
+        fixedScheduleCreator: ref.creator,
+        fixedJob: null,
+        jobCreatedAt: null,
+      },
+      { $set: { fixedJob: { streamId, anchorMessageId } } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.modifiedCount === 1 ? streamId : null;
+  }
+
+  async function bindFixedScheduleJob(ref: FixedDecline, job: FixedScheduleJob): Promise<boolean> {
+    if (
+      !ref.creator ||
+      ref.tenantId !== getTenantId() ||
+      !job.checkpointNamespace ||
+      !Number.isSafeInteger(job.createdAt) ||
+      job.createdAt <= 0 ||
+      job.streamId !== fixedStream(ref)
+    )
+      return false;
+    const jobCreatedAt = new Date(job.createdAt);
+    const result = await ScheduleRun().updateOne(
+      {
+        ...registeredJob(ref),
+        status: 'started',
+        fixedScheduleCreator: ref.creator,
+        'fixedJob.streamId': job.streamId,
+        'fixedJob.anchorMessageId': job.anchorMessageId,
+        $or: [
+          { jobCreatedAt: null, 'fixedJob.createdAt': null, 'fixedJob.checkpointNamespace': null },
+          {
+            jobCreatedAt,
+            'fixedJob.createdAt': job.createdAt,
+            'fixedJob.checkpointNamespace': job.checkpointNamespace,
+            'fixedJob.initialProviderExecutionId': job.initialProviderExecutionId ?? null,
+          },
+        ],
+      },
+      {
+        $set: {
+          'fixedJob.createdAt': job.createdAt,
+          'fixedJob.checkpointNamespace': job.checkpointNamespace,
+          ...(job.initialProviderExecutionId && {
+            'fixedJob.initialProviderExecutionId': job.initialProviderExecutionId,
+          }),
+          jobCreatedAt,
+        },
+      },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function findFixedScheduleOccurrence(
+    id: string,
+    scope: { userId: string; tenantId?: string },
+    mode: 'pause' | 'stop',
+  ) {
+    const { userId, tenantId } = scope;
+    if (
+      !/^[a-f0-9]{24}$/.test(id) ||
+      userId !== getUserId() ||
+      tenantId === SYSTEM_TENANT_ID ||
+      tenantId !== getTenantId()
+    )
+      return null;
+    const row = await ScheduleRun()
+      .findOne({
+        _id: id,
+        user: userId,
+        $and: [{ tenantId: tenantId ?? null }],
+        kind: null,
+        status: mode === 'pause' ? 'requires_action' : { $in: ACTIVE_RUN_STATUSES },
+        firedAt: { $ne: null },
+        fixedScheduleAdmission: 'admitted',
+        abortSource: null,
+        abortRequestedAt: null,
+      })
+      .select('scheduleId scheduledFor conversationId deliveryKey +fixedScheduleTarget +fixedJob')
+      .read('primary')
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          | 'scheduleId'
+          | 'scheduledFor'
+          | 'conversationId'
+          | 'deliveryKey'
+          | 'fixedScheduleTarget'
+          | 'fixedJob'
+        >
+      >();
+    const job = row?.fixedJob;
+    if (
+      !row?.conversationId ||
+      row.conversationId !== row.fixedScheduleTarget ||
+      !row.deliveryKey ||
+      !job?.anchorMessageId ||
+      !job.createdAt
+    )
+      return null;
+    return {
+      userId,
+      tenantId,
+      scheduleId: row.scheduleId,
+      scheduledFor: row.scheduledFor,
+      conversationId: row.conversationId,
+      deliveryKey: row.deliveryKey,
+      anchorMessageId: job.anchorMessageId,
+      actionId: job.pausedActionId,
+      createdAt: job.createdAt,
+    };
+  }
+
+  async function findFixedSchedulePause(
+    id: string,
+    scope: { userId: string; tenantId?: string },
+  ): ReturnType<ScheduleMethods['findFixedSchedulePause']> {
+    const ref = await findFixedScheduleOccurrence(id, scope, 'pause');
+    return ref?.actionId ? { ...ref, actionId: ref.actionId } : null;
+  }
+
+  async function getFixedScheduleJob(
+    ref: FixedDelivery,
+    mode?: 'drain',
+  ): ReturnType<ScheduleMethods['getFixedScheduleJob']> {
+    const row = await ScheduleRun()
+      .findOne({
+        ...fixedDelivery(ref),
+        fixedScheduleAdmission: 'admitted',
+        $or: [
+          { fixedScheduleTarget: ref.conversationId },
+          {
+            fixedScheduleTarget: null,
+            conversationId: ref.conversationId,
+            fixedDrainExecution: { $ne: null },
+            'fixedJob.initialProviderExecutionId': { $ne: null },
+          },
+        ],
+      })
+      .select(
+        'status abortSource abortRequestedAt abortPersistedAt resumeClaimedAt +fixedJob +fixedPausedDrainExecution +fixedResumeAttempt +fixedDrainExecution',
+      )
+      .read('primary')
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          | 'fixedJob'
+          | 'status'
+          | 'fixedPausedDrainExecution'
+          | 'fixedResumeAttempt'
+          | 'fixedDrainExecution'
+          | 'resumeClaimedAt'
+          | 'abortSource'
+          | 'abortRequestedAt'
+          | 'abortPersistedAt'
+        >
+      >();
+    const job = row?.fixedJob;
+    if (
+      !row ||
+      !job?.streamId ||
+      !job.anchorMessageId ||
+      !job.createdAt ||
+      !job.checkpointNamespace
+    )
+      return null;
+    let drainProviderExecutionId = row.fixedDrainExecution;
+    if (row.status === 'started') {
+      drainProviderExecutionId =
+        row.resumeClaimedAt != null ? row.fixedResumeAttempt : job.initialProviderExecutionId;
+    } else if (row.status === 'requires_action') {
+      drainProviderExecutionId = row.fixedPausedDrainExecution;
+    }
+    if (
+      mode === 'drain' &&
+      (!drainProviderExecutionId || (row.abortSource === 'stop' && !row.abortPersistedAt))
+    )
+      return null;
+    return {
+      ...(mode === 'drain' && { drainProviderExecutionId }),
+      streamId: job.streamId,
+      anchorMessageId: job.anchorMessageId,
+      createdAt: job.createdAt,
+      checkpointNamespace: job.checkpointNamespace,
+      ...(job.initialProviderExecutionId && {
+        initialProviderExecutionId: job.initialProviderExecutionId,
+      }),
+      ...(row.status === 'requires_action' &&
+        ((row.abortSource == null && row.abortRequestedAt == null) ||
+          (mode === 'drain' && row.abortSource === 'deletion')) &&
+        job.pausedActionId &&
+        row.fixedPausedDrainExecution && {
+          pausedActionId: job.pausedActionId,
+          pausedProviderExecutionId: row.fixedPausedDrainExecution,
+        }),
+    };
+  }
+
+  async function bindFixedScheduleGeneration(ref: FixedScheduleGeneration): Promise<boolean> {
+    const jobCreatedAt = new Date(ref.createdAt);
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        fixedScheduleAdmission: 'admitted',
+        fixedJob: null,
+        status: 'started',
+        $or: [{ jobCreatedAt: null }, { jobCreatedAt }],
+      },
+      { $set: { jobCreatedAt }, $unset: { fixedScheduleCreator: 1 } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function fenceFixedSchedulePauseForDeletion(ref: FixedSchedulePause): Promise<boolean> {
+    if (!validPrivatePause(ref)) return false;
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        ...privateJob(ref),
+        kind: null,
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        fixedPausedDrainExecution: ref.providerExecutionId,
+        'fixedJob.pausedActionId': ref.actionId,
+        status: 'requires_action',
+        resumeClaimedAt: null,
+        fixedResumeAttempt: null,
+        $or: [
+          { abortSource: null, abortRequestedAt: null },
+          { abortSource: 'deletion', fixedStopExecution: ref.providerExecutionId },
+        ],
+      },
+      {
+        $set: {
+          abortSource: 'deletion',
+          abortRequestedAt: new Date(),
+          fixedStopExecution: ref.providerExecutionId,
+        },
+      },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function beginFixedScheduleStop(
+    ref: FixedScheduleGeneration | FixedScheduleStopTarget,
+  ): Promise<string | false> {
+    const exact = 'streamId' in ref ? ref : undefined;
+    if (exact && !validPrivateDrain(exact)) return false;
+    const attempt = randomUUID();
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        ...(exact
+          ? {
+              ...privateJob(exact),
+              ...(exact.actionId
+                ? {
+                    status: 'requires_action',
+                    'fixedJob.pausedActionId': exact.actionId,
+                    fixedPausedDrainExecution: exact.providerExecutionId,
+                    resumeClaimedAt: null,
+                    fixedResumeAttempt: null,
+                  }
+                : {
+                    status: 'started',
+                    $or: [
+                      {
+                        resumeClaimedAt: null,
+                        fixedResumeAttempt: null,
+                        'fixedJob.initialProviderExecutionId': exact.providerExecutionId,
+                      },
+                      {
+                        resumeClaimedAt: { $ne: null },
+                        fixedResumeAttempt: exact.providerExecutionId,
+                      },
+                    ],
+                  }),
+            }
+          : { status: { $in: ACTIVE_RUN_STATUSES } }),
+        // Never overwrite an unresolved writer. Age alone cannot fence its writes.
+        abortSource: null,
+        abortRequestedAt: null,
+      },
+      {
+        $set: { abortRequestedAt: new Date(), abortSource: 'stop', fixedStopAttempt: attempt },
+        $unset: { abortPersistedAt: 1, fixedStopAcknowledged: 1, fixedStopExecution: 1 },
+      },
+      admissionWrite,
+    );
+    return result.acknowledged && result.modifiedCount === 1 ? attempt : false;
+  }
+
+  const fixedStop = (ref: FixedScheduleStop) => ({
+    $and: [fixedRun(ref)],
+    jobCreatedAt: new Date(ref.createdAt),
+    fixedScheduleAdmission: 'admitted' as const,
+    abortSource: 'stop' as const,
+    fixedStopAttempt: ref.attempt,
+  });
+
+  async function releaseFixedScheduleStop(
+    ref: FixedScheduleStopTarget & { attempt: string },
+  ): Promise<void> {
+    if (!validPrivateDrain(ref)) return;
+    await ScheduleRun().updateOne(
+      { ...fixedStop(ref), ...privateJob(ref), fixedStopExecution: null },
+      { $unset: { abortRequestedAt: 1, abortSource: 1, fixedStopAttempt: 1 } },
+      admissionWrite,
+    );
+  }
+
+  async function bindFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
+    if (!validDrain(ref)) return false;
+    const provider = ref.providerExecutionId;
+    const result = await ScheduleRun().updateOne(
+      { ...fixedStop(ref), $or: [{ fixedStopExecution: null }, { fixedStopExecution: provider }] },
+      { $set: { fixedStopExecution: provider } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function acknowledgeFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
+    if (!validDrain(ref)) return false;
+    const result = await ScheduleRun().updateOne(
+      { ...fixedStop(ref), fixedStopExecution: ref.providerExecutionId },
+      { $set: { abortPersistedAt: new Date(), fixedStopAcknowledged: ref.attempt } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  /** Caller has the exact private job's normal abort FINAL and provider drain receipt. */
+  async function recoverFixedScheduleStop(ref: FixedSchedulePrivateDrain): Promise<void> {
+    if (!validPrivateDrain(ref)) return;
+    const filter = {
+      $and: [fixedRun(ref)],
+      ...privateJob(ref),
+      jobCreatedAt: new Date(ref.createdAt),
+      fixedScheduleAdmission: 'admitted' as const,
+      abortSource: 'stop' as const,
+      abortPersistedAt: null,
+      fixedStopExecution: ref.providerExecutionId,
+    };
+    const row = await ScheduleRun()
+      .findOne(filter)
+      .select('fixedStopAttempt')
+      .read('primary')
+      .readConcern('majority')
+      .lean<Pick<IScheduleRun, 'fixedStopAttempt'>>();
+    const attempt = row?.fixedStopAttempt;
+    if (!attempt) return;
+    await ScheduleRun().updateOne(
+      { ...filter, fixedStopAttempt: attempt },
+      { $set: { abortPersistedAt: new Date(), fixedStopAcknowledged: attempt } },
+      admissionWrite,
+    );
+  }
+
+  async function recordFixedScheduleDrain(
+    ref: FixedScheduleDrain,
+    phase?: 'paused',
+  ): Promise<boolean> {
+    if (!validDrain(ref)) return false;
+    const provider = ref.providerExecutionId;
+    const result = await ScheduleRun().updateOne(
+      {
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        fixedJob: null,
+        $and: [fixedRun(ref)],
+        ...(phase === 'paused'
+          ? { fixedDrainExecution: null }
+          : { $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: provider }] }),
+      },
+      phase === 'paused'
+        ? { $set: { fixedPausedDrainExecution: provider } }
+        : { $set: { fixedDrainExecution: provider }, $unset: { fixedPausedDrainExecution: 1 } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  /** Project a private pause without releasing its conversation hold. */
+  async function recordFixedSchedulePause(ref: FixedSchedulePause): Promise<boolean> {
+    if (!validPrivatePause(ref)) return false;
+    const paused = await runs.pause(occurrence(ref.scheduleId, ref.scheduledFor), { fixed: ref });
+    if (!paused) return false;
+    await projectLastRun(
+      ref.scheduleId,
+      { status: 'requires_action', conversationId: ref.conversationId, firedAt: paused.firedAt },
+      ref.scheduledFor,
+      {
+        user: ref.userId,
+        tenantId: ref.tenantId ?? null,
+        ...(paused.revision != null && { configRevision: paused.revision }),
+      },
+    );
+    return true;
+  }
+
+  function validPrivatePause(ref: FixedSchedulePause): boolean {
+    return !!ref.actionId && validPrivateDrain(ref);
+  }
+
+  function validPrivateDrain(ref: FixedSchedulePrivateDrain): boolean {
+    return (
+      validDrain(ref) &&
+      !!ref.checkpointNamespace &&
+      Number.isFinite(ref.scheduledFor.getTime()) &&
+      ref.streamId !== ref.conversationId &&
+      ref.streamId === fixedStream(ref) &&
+      ref.tenantId !== SYSTEM_TENANT_ID &&
+      ref.tenantId === getTenantId() &&
+      ref.userId === getUserId()
+    );
+  }
+
+  function validPrivateResume(ref: FixedScheduleResume): boolean {
+    return (
+      validPrivatePause(ref) &&
+      typeof ref.attempt === 'string' &&
+      ref.attempt.length > 0 &&
+      ref.attempt.length <= 128 &&
+      ref.attempt !== ref.providerExecutionId
+    );
+  }
+
+  function validDrain(ref: FixedScheduleDrain): boolean {
+    return (
+      Number.isSafeInteger(ref.createdAt) &&
+      ref.createdAt > 0 &&
+      typeof ref.providerExecutionId === 'string' &&
+      ref.providerExecutionId.length > 0 &&
+      ref.providerExecutionId.length <= 128
+    );
+  }
+
+  async function getScheduleHoldsForRelease(
+    olderThan: Date,
+    limit: number,
+  ): Promise<IScheduleRun[]> {
+    return ScheduleRun()
+      .find({
+        fixedScheduleTarget: { $exists: true },
+        $or: [
+          { bookkept: true },
+          { status: 'interrupted', fixedScheduleAdmission: 'never_started' },
+        ],
+        firedAt: { $lt: olderThan },
+      })
+      .select('+fixedScheduleTarget +fixedDrainExecution +fixedScheduleAdmission +fixedJob')
+      .sort({ reconciledAt: 1, firedAt: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<IScheduleRun[]>();
+  }
+
+  function privateJob(ref: FixedSchedulePrivateDrain) {
+    return {
+      'fixedJob.streamId': ref.streamId,
+      'fixedJob.createdAt': ref.createdAt,
+      'fixedJob.checkpointNamespace': ref.checkpointNamespace,
+    };
+  }
+
+  async function releaseSettledScheduleHold(
+    ref: FixedScheduleDrain | FixedSchedulePrivateDrain,
+    token: string,
+    liveProof?: true,
+  ): Promise<boolean> {
+    if (!validDrain(ref) || token !== fixedOccurrenceToken(ref)) return false;
+    const privateDrain = 'streamId' in ref ? ref : undefined;
+    if (privateDrain && (liveProof || !validPrivateDrain(privateDrain))) return false;
+    const { fixedScheduleTarget, ...scope } = fixedRun(ref);
+    const proof = {
+      ...(privateDrain ? privateJob(privateDrain) : { fixedJob: null }),
+      ...scope,
+      jobCreatedAt: new Date(ref.createdAt),
+      fixedScheduleAdmission: 'admitted' as const,
+      ...(liveProof
+        ? { $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: ref.providerExecutionId }] }
+        : { fixedDrainExecution: ref.providerExecutionId }),
+      bookkept: true,
+      status: { $in: TERMINAL_CARD_STATUSES },
+    };
+    const settled = await ScheduleRun()
+      .findOne(proof)
+      .select(
+        '_id fixedScheduleTarget abortRequestedAt abortSource fixedStopAttempt fixedStopAcknowledged fixedStopExecution',
+      )
+      .read('primary')
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          | '_id'
+          | 'fixedScheduleTarget'
+          | 'abortRequestedAt'
+          | 'abortSource'
+          | 'fixedStopAttempt'
+          | 'fixedStopExecution'
+          | 'fixedStopAcknowledged'
+        >
+      >();
+    if (!settled) return false;
+    if (
+      (settled.abortRequestedAt != null || settled.abortSource != null) &&
+      !(
+        settled.fixedStopExecution === ref.providerExecutionId &&
+        ((privateDrain && settled.abortSource === 'deletion' && !settled.fixedStopAttempt) ||
+          (settled.abortSource === 'stop' &&
+            settled.fixedStopAttempt &&
+            settled.fixedStopAcknowledged === settled.fixedStopAttempt))
+      )
+    )
+      return false;
+    if (settled.fixedScheduleTarget == null) return true;
+    if (settled.fixedScheduleTarget !== fixedScheduleTarget) return false;
+    // Cross-tenant recovery uses the run's immutable partition, not the current user record.
+    await tenantStorage.run({ tenantId: ref.tenantId, userId: ref.userId }, () =>
+      fixed.release({ user: ref.userId, conversationId: ref.conversationId }, token),
+    );
+    await ScheduleRun().updateOne(
+      { ...proof, _id: settled._id, fixedScheduleTarget },
+      { $unset: { fixedScheduleTarget: 1 }, $set: { settledAt: new Date() } },
+      { timestamps: false },
+    );
+    return true;
+  }
 
   /** One occurrence of a schedule, as the run it started is found by. */
-  const occurrence = (scheduleId: string, scheduledFor: string | Date): RecordedRunRef => ({
+  const occurrence = (scheduleId: string, scheduledFor: string | Date): ScheduleRunRef => ({
     subject: { kind: 'schedule', id: scheduleId },
     delivery: { event: { occurredAt: new Date(scheduledFor).getTime() } },
   });
@@ -314,14 +1391,44 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * Explicitly builds the Schedule/ScheduleRun indexes. Required because
    * `MONGO_AUTO_INDEX=false` disables Mongoose's automatic index creation —
    * without this the unique idempotency index and the TTL retention index would
-   * never exist. Called once before the engine starts.
+   * never exist. Called once before the engine starts. It leaves the run indexes earlier
+   * releases declared: a replica still on one reads its overlaps by them, and nothing needs
+   * them gone until an event subscription writes a run (see `createTriggerRuns`).
    */
   async function ensureScheduleIndexes(): Promise<void> {
     await createIndexesWithRetry(Schedule());
     await createIndexesWithRetry(ScheduleRun());
   }
 
+  /** A schedule runs for as long as it lives, so the files it attaches are held as a permanent chat's are. */
+  const hold = async (user: unknown, ids: unknown): Promise<void> => {
+    if (user == null || !Array.isArray(ids)) return;
+    await holdFiles(mongoose, ids as string[], holdScope(String(user)), {});
+  };
+
+  async function validateTarget(data: Partial<ISchedule>): Promise<void> {
+    if (data.target !== 'fixed') {
+      if (data.targetConversationId != null) throw new FixedScheduleConflict();
+      return;
+    }
+    if (
+      !data.user ||
+      !data.targetConversationId ||
+      !data.agent_id ||
+      (data.tenantId != null && data.tenantId !== getTenantId()) ||
+      !(await fixed.available({
+        user: String(data.user),
+        conversationId: data.targetConversationId,
+        agentId: data.agent_id,
+        chatProjectId: data.chatProjectId,
+      }))
+    )
+      throw new FixedScheduleConflict();
+  }
+
   async function createSchedule(data: Partial<ISchedule>): Promise<ISchedule> {
+    await validateTarget(data);
+    await hold(data.user, data.file_ids);
     const doc = await Schedule().create(data);
     return doc.toObject();
   }
@@ -332,42 +1439,36 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * concurrent creates that pick the same slot collide (duplicate key) and one
    * retries the next free slot — no read-then-count window, no drift. Returns
    * 'limit' when all slots in [0, maxPerUser) are held by the user's live schedules.
+   *
+   * With `maxPerChat`, the unfinished schedules made from the same chat (`origin`) are held to
+   * that number in the same way, and 'chat_limit' says that they fill it.
    */
   async function createScheduleWithSlot(
     data: Partial<ISchedule>,
     maxPerUser: number,
-  ): Promise<ISchedule | 'limit'> {
-    const userId = data.user;
-    // Bound the retries by maxPerUser+1: each collision advances to a distinct
-    // slot, so a caller can lose at most (slots occupied) races before it either
-    // wins a free slot or finds every slot taken.
-    for (let attempt = 0; attempt <= maxPerUser; attempt++) {
-      const used = await Schedule()
-        .find({ user: userId, deleting: { $ne: true } })
-        .select('slot')
-        .lean<Array<{ slot?: number }>>();
-      const taken = new Set(
-        used.map((s) => s.slot).filter((s): s is number => typeof s === 'number'),
-      );
-      // Every live row consumes capacity, including legacy/internal rows created
-      // before the slot allocator existed. Slots remain the atomic collision key.
-      if (used.length >= maxPerUser) {
-        return 'limit';
-      }
-      let slot = 0;
-      while (taken.has(slot)) {
-        slot++;
-      }
-      if (slot >= maxPerUser) {
-        return 'limit';
+    maxPerChat?: number,
+  ): Promise<ISchedule | 'limit' | 'chat_limit'> {
+    await validateTarget(data);
+    const { user: userId, origin } = data;
+    const chat =
+      origin != null && maxPerChat != null
+        ? { conversationId: origin.conversationId, max: maxPerChat }
+        : undefined;
+    let held = false;
+    const create = async (slot: number, place?: number): Promise<ISchedule> => {
+      if (!held) {
+        await hold(userId, data.file_ids);
+        held = true;
       }
       try {
-        const doc = await Schedule().create({ ...data, slot, deleting: false });
+        const doc = await Schedule().create({
+          ...data,
+          slot,
+          ...(origin != null && place != null && { origin: { ...origin, place } }),
+          deleting: false,
+        });
         return doc.toObject();
       } catch (error) {
-        if (isSlotConflict(error)) {
-          continue;
-        }
         // A RETRY of a create whose first attempt already committed. Hand back the
         // original row so the caller re-arms and reports that one, instead of minting a
         // second recurring schedule for a single user intent.
@@ -380,6 +1481,48 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           }
         }
         throw error;
+      }
+    };
+    return withSlot(userId, maxPerUser, create, chat);
+  }
+
+  /** Runs a write with the lowest free slot of its owner (and place in its chat), and again
+   *  with the next one when another write took it first. */
+  async function withSlot<T>(
+    userId: ISchedule['user'] | string | undefined,
+    maxPerUser: number,
+    write: (slot: number, place?: number) => Promise<T>,
+    chat?: { conversationId: string; max: number },
+  ): Promise<T | 'limit' | 'chat_limit'> {
+    // Bound the retries: each collision advances to a distinct slot or place, so a
+    // caller can lose at most (slots and places occupied) races before it either
+    // wins a free one or finds every one taken.
+    for (let attempt = 0; attempt <= maxPerUser + (chat?.max ?? 0); attempt++) {
+      const used = await Schedule()
+        .find({ user: userId, deleting: { $ne: true }, finishedAt: { $exists: false } })
+        .select('slot origin')
+        .lean<Array<Pick<ISchedule, 'slot' | 'origin'>>>();
+      // Every live row consumes capacity, including legacy/internal rows created
+      // before the slot allocator existed. Slots remain the atomic collision key.
+      const slot = freePlace(
+        used.map((row) => row.slot),
+        maxPerUser,
+      );
+      if (slot == null) return 'limit';
+      const inChat = used.filter(
+        ({ origin }) => chat != null && origin?.conversationId === chat.conversationId,
+      );
+      const place = chat
+        ? freePlace(
+            inChat.map(({ origin }) => origin?.place),
+            chat.max,
+          )
+        : undefined;
+      if (place === null) return 'chat_limit';
+      try {
+        return await write(slot, place);
+      } catch (error) {
+        if (!isSlotConflict(error)) throw error;
       }
     }
     return 'limit';
@@ -400,6 +1543,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
      *  persist state derived from a row the other has already replaced. */
     options?: UpdateScheduleOptions,
   ): Promise<ISchedule | null> {
+    if (
+      'targetConversationId' in update ||
+      (update.target != null && update.target !== 'new') ||
+      'targetConversationId' in (unset ?? {}) ||
+      'target' in (unset ?? {})
+    )
+      throw new FixedScheduleConflict();
     const preserveConsent = options?.preserveMCPConsentRevision != null;
     // A grant written with an edit replaces the stored one whole. Consent writes do not move
     // the edit generation, so without naming what it replaces the edit would undo a
@@ -418,12 +1568,18 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         Object.keys(unset ?? {}).some((key) => key !== 'disabledReason'))
     )
       throw new Error('Consent continuity is limited to activation state');
-    const filter = {
+    await hold(userId, update.file_ids);
+    const filter: QueryFilter<ISchedule> = {
       id,
       user: userId,
       deleting: { $ne: true },
+      ...(update.target === 'new' && { target: { $ne: 'fixed' } }),
+      ...(update.target !== 'new' &&
+        update.agent_id != null && {
+          $nor: [{ target: 'fixed', agent_id: { $ne: update.agent_id } }],
+        }),
       ...(preserveConsent && {
-        'mcpConsent.version': 1,
+        'mcpConsent.version': { $in: [1, 2] },
         'mcpConsent.revision': options!.preserveMCPConsentRevision,
         'mcpConsent.scheduleRevision': options!.expectedConfigRevision,
       }),
@@ -432,6 +1588,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       ...(options?.expectedConfigRevision !== undefined
         ? { configRevision: options.expectedConfigRevision }
         : {}),
+      ...(options?.expectedFinishedAt !== undefined && {
+        finishedAt: options.expectedFinishedAt ?? { $exists: false },
+      }),
       ...(update.mcpConsent != null &&
         options?.replacesMCPConsent !== undefined &&
         unchangedRunGrant(options.replacesMCPConsent)),
@@ -466,7 +1625,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .findOneAndUpdate(
         { ...filter, 'lastRun.status': 'requires_action' },
         { ...mutation, $unset: { lastRun: 1, ...(unset ?? {}) } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
     if (cleared != null) {
@@ -476,8 +1635,26 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // row is gone / a concurrent edit moved the revision — a null here is the true
     // gone/conflict signal the caller distinguishes.
     return Schedule()
-      .findOneAndUpdate(filter, { ...mutation, ...(unset ? { $unset: unset } : {}) }, { new: true })
+      .findOneAndUpdate(
+        filter,
+        { ...mutation, ...(unset ? { $unset: unset } : {}) },
+        { returnDocument: 'after' },
+      )
       .lean<ISchedule>();
+  }
+
+  async function updateScheduleWithSlot(
+    id: string,
+    userId: string | Types.ObjectId,
+    update: Partial<ISchedule>,
+    unset: Record<string, 1> | undefined,
+    options: UpdateScheduleOptions,
+    maxPerUser: number,
+  ): Promise<ISchedule | 'limit' | null> {
+    const revived = await withSlot(userId, maxPerUser, (slot) =>
+      updateScheduleById(id, userId, { ...update, slot }, unset, options),
+    );
+    return revived === 'chat_limit' ? 'limit' : revived;
   }
 
   /**
@@ -511,7 +1688,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           ...(expectedConfigRevision != null ? { configRevision: expectedConfigRevision } : {}),
         },
         { $set: { enabled: false, deleting: true, claimToken: randomUUID() } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select('_id')
       .lean();
@@ -551,7 +1728,38 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   async function countSchedulesByUser(userId: string | Types.ObjectId): Promise<number> {
-    return Schedule().countDocuments({ user: userId, deleting: { $ne: true } });
+    return Schedule().countDocuments({
+      user: userId,
+      deleting: { $ne: true },
+      finishedAt: { $exists: false },
+    });
+  }
+
+  const claimable = (
+    now: Date,
+    { notBefore, before }: Pick<ClaimDueScheduleParams, 'notBefore' | 'before'>,
+  ): QueryFilter<ISchedule> => ({
+    enabled: true,
+    deleting: { $ne: true },
+    nextRunAt: { $lte: now, ...(before && { $lt: before }) },
+    ...(before && { 'cadence.at': { $exists: false } }),
+    ...(notBefore && {
+      $and: [{ $or: [{ nextRunAt: { $gte: notBefore } }, { 'cadence.at': { $exists: true } }] }],
+    }),
+    $or: [
+      { leaseUntil: { $exists: false } },
+      { leaseUntil: null },
+      { leaseUntil: { $lt: new Date(now.getTime() - LEASE_SKEW_MARGIN_MS) } },
+    ],
+  });
+
+  async function getDueSchedules(notBefore: Date, limit: number): Promise<DueSchedule[]> {
+    return Schedule()
+      .find(claimable(new Date(), { notBefore }))
+      .sort({ nextRunAt: 1 })
+      .select('-_id user nextRunAt')
+      .limit(limit)
+      .lean<DueSchedule[]>();
   }
 
   /**
@@ -572,19 +1780,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function claimDueSchedule(params: ClaimDueScheduleParams): Promise<ISchedule | null> {
     const claimToken = randomUUID();
     const now = new Date();
-    const takeoverCutoff = new Date(now.getTime() - LEASE_SKEW_MARGIN_MS);
     return Schedule()
       .findOneAndUpdate(
-        {
-          enabled: true,
-          deleting: { $ne: true },
-          nextRunAt: { $lte: now },
-          $or: [
-            { leaseUntil: { $exists: false } },
-            { leaseUntil: null },
-            { leaseUntil: { $lt: takeoverCutoff } },
-          ],
-        },
+        { ...claimable(now, params), ...(params.user != null && { user: params.user }) },
         {
           $set: {
             leaseUntil: new Date(now.getTime() + params.leaseMs),
@@ -592,7 +1790,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
             claimToken,
           },
         },
-        { new: true, sort: { nextRunAt: 1 } },
+        { returnDocument: 'after', sort: { nextRunAt: 1 } },
       )
       .lean<ISchedule>();
   }
@@ -634,7 +1832,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           ],
         },
         { $set: { leaseUntil: new Date(now.getTime() + leaseMs), leaseBy, claimToken } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
   }
@@ -661,6 +1859,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         {
           id,
           deleting: { $ne: true },
+          deletionSuspension: null,
           ...(requireEnabled ? { enabled: true } : {}),
           ...(expectedConfigRevision !== undefined
             ? { configRevision: expectedConfigRevision }
@@ -678,7 +1877,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
             claimToken,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
   }
@@ -702,6 +1901,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         claimToken: expectedClaimToken,
         leaseBy: expectedLeaseBy,
         deleting: { $ne: true },
+        deletionSuspension: null,
         leaseUntil: { $gt: new Date() },
         ...(requireEnabled ? { enabled: true } : {}),
         ...(expectedConfigRevision !== undefined ? { configRevision: expectedConfigRevision } : {}),
@@ -779,6 +1979,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     nextRunAt: Date | null,
     expectedNextRunAt?: Date | null,
     expectedClaimToken?: string,
+    missed?: PendingMissedRun,
   ): Promise<boolean> {
     const filter: Record<string, unknown> = { id };
     if (expectedNextRunAt !== undefined) {
@@ -790,8 +1991,114 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     const result = await Schedule().updateOne(filter, {
       $set: { ...(nextRunAt ? { nextRunAt } : {}) },
       $unset: { leaseUntil: 1, leaseBy: 1, ...(nextRunAt ? {} : { nextRunAt: 1 }) },
+      // In the same write as the move, so the occurrence is never left behind unrecorded.
+      // Bounded: it only grows while the run rows cannot be written.
+      ...(missed && {
+        $push: { pendingMissed: { $each: [missed], $slice: -PENDING_MISSED_WINDOW } },
+      }),
     });
     return (result.matchedCount ?? 0) > 0;
+  }
+
+  /** Notes that due occurrences found no free run place: every due one, or those named. */
+  async function markCapacityFull(at: Date, ids?: string[]): Promise<void> {
+    await Schedule().updateMany(
+      { enabled: true, nextRunAt: { $lte: at }, ...(ids && { id: { $in: ids } }) },
+      { $set: { capacityFullAt: at } },
+      { timestamps: false },
+    );
+  }
+
+  /**
+   * Writes the run row and card of each occurrence a schedule gave up on, then forgets it.
+   * Safe to repeat and to run on several servers: the occurrence has one row, the card is
+   * ordered by occurrence, and an occurrence that did run keeps its own row.
+   */
+  async function recordPendingMissed(id: string): Promise<void> {
+    const live = { id, deleting: { $ne: true } };
+    const schedule = await Schedule()
+      .findOne(live)
+      .select('user tenantId pendingMissed')
+      .lean<Pick<ISchedule, 'user' | 'tenantId' | 'pendingMissed'>>();
+    for (const { scheduledFor, reason, revision } of schedule?.pendingMissed ?? []) {
+      const occurrenceFilter = { scheduleId: id, scheduledFor };
+      const inserted = await insertScheduleRun({
+        ...occurrenceFilter,
+        user: schedule!.user,
+        tenantId: schedule!.tenantId,
+        status: 'missed',
+        error: reason,
+        // Nothing fired: history orders and shows the row by the time it was due.
+        firedAt: scheduledFor,
+        settledAt: new Date(),
+        bookkept: true,
+        ...(revision != null && { configRevision: revision }),
+      });
+      // A deletion can erase the schedule and its rows between the read and the insert.
+      if (inserted && (await Schedule().exists(live)) == null) {
+        await ScheduleRun().deleteOne({ ...occurrenceFilter, status: 'missed' });
+        return;
+      }
+      const row =
+        inserted ??
+        (await ScheduleRun()
+          .findOne({ ...occurrenceFilter, status: 'missed' })
+          .select('_id')
+          .lean());
+      if (row != null) {
+        await projectLastRun(
+          id,
+          { status: 'missed', error: reason, firedAt: scheduledFor },
+          scheduledFor,
+          revision != null ? { configRevision: revision } : {},
+        );
+      }
+      await Schedule().updateOne(
+        { id },
+        { $pull: { pendingMissed: { scheduledFor } } },
+        { timestamps: false },
+      );
+    }
+  }
+
+  /**
+   * Written settled, and past the schedule's card and streaks: the occurrence that waited is
+   * the one whose result those show, and it ends after these fell due.
+   */
+  async function recordPassedOver(
+    { id, user, tenantId, configRevision }: Parameters<ScheduleMethods['recordPassedOver']>[0],
+    occurrences: readonly Date[],
+  ): Promise<void> {
+    for (const scheduledFor of occurrences) {
+      await insertScheduleRun({
+        scheduleId: id,
+        scheduledFor,
+        user,
+        tenantId,
+        status: 'skipped_overlap',
+        error: 'previous_waiting',
+        firedAt: scheduledFor,
+        settledAt: new Date(),
+        bookkept: true,
+        ...(configRevision != null && { configRevision }),
+      });
+    }
+    if ((await Schedule().exists({ id, deleting: { $ne: true } })) == null) {
+      await ScheduleRun().deleteMany({
+        scheduleId: id,
+        scheduledFor: { $in: [...occurrences] },
+        status: 'skipped_overlap',
+      });
+    }
+  }
+
+  async function getSchedulesWithPendingMissed(limit: number): Promise<string[]> {
+    const rows = await Schedule()
+      .find({ 'pendingMissed.scheduledFor': { $exists: true }, deleting: { $ne: true } })
+      .select('id')
+      .limit(limit)
+      .lean<Array<Pick<ISchedule, 'id'>>>();
+    return rows.map((row) => row.id);
   }
 
   /**
@@ -882,6 +2189,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
     conversationId: string,
   ): Promise<ScheduleMCPOutcome[]> {
+    return (await getScheduleConversationOrigin(scope, conversationId))?.mcp ?? [];
+  }
+
+  async function getScheduleConversationOrigin(
+    scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
+    conversationId: string,
+  ): Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null> {
     const run = await runs.byConversation(
       {
         subject: { kind: 'schedule', id: scope.scheduleId },
@@ -889,9 +2203,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         tenantId: scope.tenantId,
       },
       conversationId,
-      ['mcp'],
+      ['mcp', 'revision'],
     );
-    return run?.mcp ?? [];
+    return run ? { mcp: run.mcp ?? [], revision: run.revision } : null;
   }
 
   async function persistResolvedProject(
@@ -936,18 +2250,23 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    */
   async function reserveStartedRun(data: Partial<IScheduleRun>): Promise<TriggerRunReservation> {
     // A reservation always names its occurrence; the row type leaves both columns optional.
-    return runs.reserve(occurrence(data.scheduleId as string, data.scheduledFor as Date), data);
+    const row =
+      data.fixedScheduleTarget == null
+        ? data
+        : { ...data, fixedScheduleAdmission: 'pending' as const };
+    return runs.reserve(occurrence(data.scheduleId as string, data.scheduledFor as Date), row);
   }
 
   /** Capacity-slot occupancy for the allocator: which slots are held by generation
    *  runs, plus how many legacy rows hold no slot (they shrink the effective cap so
    *  the bound stays conservative during rollout rather than transiently overshooting).
-   *  Admission-only rows never dispatched and are excluded even if settlement crashed. */
-  async function getCapacityOccupancy(): Promise<{ takenSlots: number[]; unslotted: number }> {
+   *  Admission-only rows never dispatched and are excluded even if settlement crashed. A row
+   *  with a `kind` is an event subscription's run, which takes no schedule place. */
+  async function getCapacityOccupancy(): ReturnType<ScheduleMethods['getCapacityOccupancy']> {
     const rows = await ScheduleRun()
-      .find({ status: 'started', admissionOnly: { $ne: true } })
-      .select('capacitySlot')
-      .lean<Array<{ capacitySlot?: number }>>();
+      .find({ status: 'started', admissionOnly: { $ne: true }, kind: null })
+      .select('capacitySlot user')
+      .lean<Array<Pick<IScheduleRun, 'capacitySlot' | 'user'>>>();
     const takenSlots: number[] = [];
     let unslotted = 0;
     for (const row of rows) {
@@ -957,7 +2276,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         unslotted += 1;
       }
     }
-    return { takenSlots, unslotted };
+    return { takenSlots, unslotted, owners: rows.map((row) => String(row.user)) };
   }
 
   /**
@@ -1015,8 +2334,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ): Promise<TriggerRunClaim> {
-    return runs.claim(occurrence(scheduleId, scheduledFor), capacitySlot);
+    if (fixed && !validPrivateResume(fixed)) return { conflict: 'not-paused' };
+    return runs.claim(occurrence(scheduleId, scheduledFor), capacitySlot, fixed);
   }
 
   /** Roll back a resume reservation only while the exact slot this caller claimed
@@ -1027,8 +2348,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scheduleId: string,
     scheduledFor: Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ): Promise<boolean> {
-    return runs.release(occurrence(scheduleId, scheduledFor), capacitySlot);
+    if (fixed && !validPrivateResume(fixed)) return false;
+    return runs.release(occurrence(scheduleId, scheduledFor), capacitySlot, fixed);
   }
 
   /** Stamped by the interactive Stop route once ALL its writes (checkpoint prune,
@@ -1063,7 +2386,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   /** Count of in-flight scheduled runs (across all schedules) for the fire cap. */
   async function countActiveRuns(): Promise<number> {
-    return ScheduleRun().countDocuments({ status: 'started' });
+    return ScheduleRun().countDocuments({ status: 'started', kind: null });
   }
 
   /**
@@ -1123,13 +2446,18 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * even when a later occurrence's counting interleaves with an earlier paused one.
    */
   async function applyTerminalBookkeeping(
-    params: RecordRunOutcomeParams & { firedAt: Date; expectConfigRevision?: number },
+    params: RecordRunOutcomeParams & {
+      firedAt: Date;
+      expectConfigRevision?: number;
+      stopped?: boolean;
+    },
   ): Promise<void> {
     const lastRun = {
       conversationId: params.conversationId,
       status: params.status,
       error: params.error,
       mcp: params.mcp,
+      ...(params.stopped && { stopped: true as const }),
       firedAt: params.firedAt,
     };
     const isFailure = params.status === 'error';
@@ -1200,6 +2528,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         { $unset: { disabledReason: 1 } },
       );
     }
+    // Before the policy below: a schedule whose last run failed is over, not switched off.
+    await finishSchedule(params.scheduleId);
     // Auto-disable is a POLICY re-evaluated on EVERY call (idempotent), NOT gated
     // on the count guard — so if a crash landed the $inc but not the disable, the
     // reconciler's replay still disables. Reads current state after the count.
@@ -1252,6 +2582,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       params.scheduledFor,
       revisionFilter,
     );
+    await finishSchedule(params.scheduleId);
     if (params.balanceSkipDisableThreshold == null) {
       return;
     }
@@ -1275,7 +2606,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           $set: { countersAsOf: params.scheduledFor },
           $push: { countedFor: { $each: [params.scheduledFor], $slice: -COUNTED_FOR_WINDOW } },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
     // Auto-disable is a POLICY re-evaluated on EVERY call (idempotent), NOT gated on
@@ -1328,6 +2659,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       { id: params.scheduleId, ...revisionFilter, ...orderFilter },
       { $set: { balanceSkipCount: 0, countersAsOf: params.scheduledFor } },
     );
+    await finishSchedule(params.scheduleId);
   }
 
   /**
@@ -1340,7 +2672,33 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * guarded row transition but walks the balance-skip streak instead of the failure
    * streak — the owner's credits, not the schedule, are at fault.
    */
-  async function recordRunOutcome(params: RecordRunOutcomeParams): Promise<void> {
+  async function recordRunOutcome(
+    params: RecordRunOutcomeParams,
+    requireFixedDrain?: true,
+  ): Promise<void | false> {
+    if (
+      requireFixedDrain &&
+      (params.status === 'requires_action' ||
+        !params.fixedTerminal ||
+        !validDrain(params.fixedTerminal))
+    )
+      return false;
+    const terminal = params.fixedTerminal;
+    const privateDrain = terminal && 'streamId' in terminal ? terminal : undefined;
+    if (privateDrain) {
+      if (
+        !requireFixedDrain ||
+        !validPrivateDrain(privateDrain) ||
+        params.scheduleId !== privateDrain.scheduleId ||
+        params.scheduledFor.getTime() !== privateDrain.scheduledFor.getTime()
+      )
+        return false;
+      params = {
+        ...params,
+        conversationId: privateDrain.conversationId,
+        clearConversationId: false,
+      };
+    }
     params = {
       ...params,
       ...projectScheduleMCPReceipt({ status: params.status, error: params.error, mcp: params.mcp }),
@@ -1387,17 +2745,55 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // leaves `bookkept` false and it turns true only after bookkeeping lands, so a crash
     // between is re-applied by the reconciler (getUnbookkeptRuns) while countedFor keeps
     // counters idempotent.
-    const settled = await runs.finish(ref, {
-      status: params.status,
-      error: params.error,
-      mcp: params.mcp,
-      conversationId: params.conversationId,
-      clearConversationId: params.clearConversationId,
-      durationMs: params.durationMs,
-      resumeClaimStaleBefore: params.resumeClaimStaleBefore,
-    });
-    // No-match guard: never touch schedule bookkeeping without a matching run.
+    const settled = await runs.finish(
+      ref,
+      {
+        status: params.status,
+        error: params.error,
+        mcp: params.mcp,
+        conversationId: params.conversationId,
+        clearConversationId: params.clearConversationId,
+        durationMs: params.durationMs,
+        resumeClaimStaleBefore: params.resumeClaimStaleBefore,
+      },
+      params.fixedTerminal,
+      requireFixedDrain,
+    );
+    // Exact settlement can replay after the terminal write or hold release.
     if (settled == null) {
+      const terminal = requireFixedDrain && params.fixedTerminal;
+      if (!terminal) return;
+      const { fixedScheduleTarget, ...scope } = fixedRun(terminal);
+      const certified = await ScheduleRun()
+        .findOne({
+          ...(privateDrain ? privateJob(privateDrain) : { fixedJob: null }),
+          $and: [scope],
+          $or: [
+            { fixedScheduleTarget },
+            { fixedScheduleTarget: null, conversationId: fixedScheduleTarget },
+          ],
+          jobCreatedAt: new Date(terminal.createdAt),
+          fixedScheduleAdmission: 'admitted',
+          fixedDrainExecution: terminal.providerExecutionId,
+          status: { $in: TERMINAL_CARD_STATUSES },
+        })
+        .select('status bookkept error mcp')
+        .read('primary')
+        .readConcern('majority')
+        .lean<
+          Pick<IScheduleRun, 'bookkept' | 'error' | 'mcp'> & {
+            status: (typeof TERMINAL_CARD_STATUSES)[number];
+          }
+        >();
+      if (!certified) return false;
+      if (privateDrain && !certified.bookkept) {
+        await finalizeBookkeeping({
+          ...params,
+          status: certified.status,
+          error: certified.error,
+          mcp: certified.mcp,
+        });
+      }
       return;
     }
     // SINGLE SEAM: the config fence is DERIVED here from the row being settled, not
@@ -1422,10 +2818,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         error: settled.error,
         mcp: settled.mcp,
         firedAt: settled.firedAt,
+        stopped: settled.stopped,
         expectConfigRevision: settled.revision,
       });
     }
-    await runs.settled(ref);
+    await runs.settled(ref, settled.fixedSchedule);
   }
 
   async function recordSkippedRun(
@@ -1488,7 +2885,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * Non-terminal runs old enough to need a job-store status check. Fetches
    * `started` (capacity-consuming) and `requires_action` (paused) in separate
    * budgeted round-robin buckets so a backlog of live rows in either state
-   * cannot starve an orphaned run out of every sweep.
+   * cannot starve an orphaned run out of every sweep. Schedule rows only: a row with a
+   * `kind` is another subject's run, which this sweep has no job identity to settle by.
    */
   async function getRunsForReconciliation(olderThan: Date, limit: number): Promise<IScheduleRun[]> {
     const [started, paused] = await Promise.all([
@@ -1496,7 +2894,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       // batch. Rotate started rows as well, otherwise a full oldest-first window of
       // legitimate long-running generations can hide a newer abandoned run forever.
       ScheduleRun()
-        .find({ status: 'started', firedAt: { $lt: olderThan } })
+        .find({ status: 'started', firedAt: { $lt: olderThan }, kind: null })
+        .select('+fixedScheduleTarget +fixedJob')
         .sort({ reconciledAt: 1, firedAt: 1 })
         .limit(limit)
         .lean<IScheduleRun[]>(),
@@ -1509,7 +2908,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       // Ordering by when each row was last examined (never-examined first) gives every
       // row a turn, which makes that starvation impossible for any number of pauses.
       ScheduleRun()
-        .find({ status: 'requires_action', firedAt: { $lt: olderThan } })
+        .find({ status: 'requires_action', firedAt: { $lt: olderThan }, kind: null })
+        .select('+fixedScheduleTarget +fixedJob')
         .sort({ reconciledAt: 1, firedAt: 1 })
         .limit(limit)
         .lean<IScheduleRun[]>(),
@@ -1535,7 +2935,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    *  landed — a crash between the row write and the card/counter writes.
    *  Least-recently-attempted first (the paused window's rotation): a row whose
    *  replay keeps failing must rotate to the back, or a batch of them re-fills
-   *  this bounded window forever and every later row's counters never land. */
+   *  this bounded window forever and every later row's counters never land. Schedule rows
+   *  only, as for the live sweep. */
   async function getUnbookkeptRuns(olderThan: Date, limit: number): Promise<IScheduleRun[]> {
     return ScheduleRun()
       .find({
@@ -1544,6 +2945,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         },
         bookkept: false,
         firedAt: { $lt: olderThan },
+        kind: null,
       })
       .sort({ reconciledAt: 1, firedAt: 1 })
       .limit(limit)
@@ -1558,7 +2960,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // retries) after the fact, and stamping the replay time onto lastRun would keep
     // walking the card's timestamp forward every time the recovery path fires.
     const ref = occurrence(params.scheduleId, params.scheduledFor);
-    const run = await runs.get(ref, ['revision', 'firedAt']);
+    const run = await ScheduleRun()
+      .findOne({ scheduleId: params.scheduleId, scheduledFor: params.scheduledFor, kind: null })
+      .select('status error abortSource stopRequested configRevision firedAt fixedScheduleTarget')
+      .lean<IScheduleRun>();
     const firedAt = run?.firedAt ?? new Date();
     if (params.status === 'skipped_balance') {
       await applyBalanceSkipBookkeeping({
@@ -1566,7 +2971,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         scheduledFor: params.scheduledFor,
         firedAt,
         conversationId: params.conversationId,
-        rowRevision: run?.revision,
+        rowRevision: run?.configRevision,
         balanceSkipDisableThreshold: params.balanceSkipDisableThreshold,
       });
     } else if (params.status === 'skipped_overlap') {
@@ -1574,16 +2979,17 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         scheduleId: params.scheduleId,
         scheduledFor: params.scheduledFor,
         firedAt,
-        rowRevision: run?.revision,
+        rowRevision: run?.configRevision,
       });
     } else {
       await applyTerminalBookkeeping({
         ...params,
         firedAt,
-        expectConfigRevision: run?.revision,
+        stopped: run != null && stoppedByPerson(run),
+        expectConfigRevision: run?.configRevision,
       });
     }
-    await runs.settled(ref);
+    await runs.settled(ref, run?.fixedScheduleTarget != null);
   }
 
   /**
@@ -1599,9 +3005,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     expectedStatus?: ScheduleRunStatus,
     expectedConversationId?: string,
   ): Promise<void> {
-    await runs.remove(occurrence(scheduleId, scheduledFor), {
-      status: expectedStatus,
-      conversationId: expectedConversationId,
+    // The ordinary pre-enqueue rollback must not discard fixed admission evidence.
+    await ScheduleRun().deleteOne({
+      scheduleId,
+      scheduledFor,
+      fixedScheduleTarget: { $exists: false },
+      fixedScheduleAdmission: { $exists: false },
+      ...(expectedStatus != null && { status: expectedStatus }),
+      ...(expectedConversationId != null && { conversationId: expectedConversationId }),
     });
   }
 
@@ -1614,6 +3025,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function markScheduleDeleting(
     id: string,
     userId: string | Types.ObjectId,
+    finishedBy?: Date,
   ): Promise<ISchedule | null> {
     // Keep leaseUntil/leaseBy so a fire that already leased this occurrence still
     // serializes against a re-claim while it unwinds. Only clear nextRunAt
@@ -1629,12 +3041,12 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // stale workers), and it lets the caller re-drive the rest of the teardown.
     return Schedule()
       .findOneAndUpdate(
-        { id, user: userId },
+        { id, user: userId, ...(finishedBy && { finishedAt: { $lte: finishedBy } }) },
         {
           $set: { enabled: false, deleting: true, claimToken: randomUUID() },
           $unset: { nextRunAt: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<ISchedule>();
   }
@@ -1643,7 +3055,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function getActiveRunsForSchedule(scheduleId: string): Promise<IScheduleRun[]> {
     return ScheduleRun()
       .find({ scheduleId, status: { $in: ACTIVE_RUN_STATUSES } })
-      .select('+checkpointNamespace')
+      .select('+checkpointNamespace +fixedScheduleTarget +fixedJob')
       .lean<IScheduleRun[]>();
   }
 
@@ -1652,15 +3064,65 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * and, narrowed to `started`, for the schedules list. The narrowing matters there:
    * this collection is indexed by status, not by user, and `started` rows are bounded
    * globally by the capacity slots while `requires_action` rows can accumulate for as
-   * long as an approval waits.
+   * long as an approval waits. Schedule rows only: the callers read each row's `scheduleId`.
    */
+  /**
+   * One page of an owner's schedule runs across all their schedules, newest fired first,
+   * after `before` when given. Schedule rows only, and only rows that fired: a reserved
+   * occurrence that never started has nothing to show. The tenant comes from the request's
+   * tenant scope, which the model applies to every read.
+   */
+  async function listScheduleRunHistory(
+    userId: string | Types.ObjectId,
+    page: { before?: { firedAt: Date; id: string }; limit: number },
+  ): Promise<IScheduleRun[]> {
+    const scoped = {
+      user: userId,
+      kind: null,
+      scheduleId: { $exists: true },
+      firedAt: { $ne: null },
+    };
+    const { before } = page;
+    // Joined, never spread together: a tenant scope can add its own `$or`, which the
+    // cursor's `$or` would otherwise replace.
+    const filter =
+      before == null
+        ? scoped
+        : {
+            $and: [
+              scoped,
+              {
+                $or: [
+                  { firedAt: { $lt: before.firedAt } },
+                  { firedAt: before.firedAt, _id: { $lt: new mongoose.Types.ObjectId(before.id) } },
+                ],
+              },
+            ],
+          };
+    return ScheduleRun()
+      .find(filter)
+      .sort({ firedAt: -1, _id: -1 })
+      .limit(page.limit)
+      .select('scheduleId scheduledFor firedAt status error abortSource conversationId durationMs')
+      .lean<IScheduleRun[]>();
+  }
+
   async function getActiveRunsForUser(
     userId: string | Types.ObjectId,
     statuses: readonly ScheduleRunStatus[] = ACTIVE_RUN_STATUSES,
   ): Promise<IScheduleRun[]> {
     return ScheduleRun()
-      .find({ user: userId, status: { $in: statuses } })
+      .find({ user: userId, status: { $in: statuses }, kind: null })
+      .select(statuses === ACTIVE_RUN_STATUSES ? '+fixedScheduleTarget +fixedJob' : '')
       .lean<IScheduleRun[]>();
+  }
+
+  async function hasFixedScheduleHoldForUser(userId: string): Promise<boolean> {
+    const run = await ScheduleRun()
+      .exists({ user: userId, kind: null, fixedScheduleTarget: { $exists: true } })
+      .read('primary')
+      .readConcern('majority');
+    return run != null;
   }
 
   /**
@@ -1810,7 +3272,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    */
   async function getUnarmedSchedules(limit: number): Promise<ISchedule[]> {
     return Schedule()
-      .find({ enabled: true, deleting: { $ne: true }, nextRunAt: { $exists: false } })
+      .find({
+        enabled: true,
+        deleting: { $ne: true },
+        nextRunAt: { $exists: false },
+        // A one-time schedule has a sweep of its own: unarmed is also how its run leaves it.
+        'cadence.at': { $exists: false },
+      })
       .limit(limit)
       .lean<ISchedule[]>();
   }
@@ -1824,11 +3292,16 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * revision (which would break a concurrent PATCH's CAS). `expectedConfigRevision`
    * additionally fences the original POST's arm against a PATCH that landed after
    * the insert — the edit's own arming governs then. Returns whether THIS call armed.
+   *
+   * `onlyUnclaimed` arms a row only if nothing has taken it since its insert. Creation alone
+   * leaves `claimToken` out; every claim, manual run and edit writes one and none removes it. So
+   * a moment that has passed can be armed again without repeating a run that took place.
    */
   async function armSchedule(
     id: string,
     nextRunAt: Date,
     expectedConfigRevision?: number,
+    onlyUnclaimed = false,
   ): Promise<boolean> {
     const result = await Schedule().updateOne(
       {
@@ -1836,11 +3309,81 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         enabled: true,
         deleting: { $ne: true },
         nextRunAt: { $exists: false },
+        ...(onlyUnclaimed && { claimToken: { $exists: false } }),
         ...(expectedConfigRevision != null ? { configRevision: expectedConfigRevision } : {}),
       },
       { $set: { nextRunAt } },
     );
     return (result.modifiedCount ?? 0) > 0;
+  }
+
+  /**
+   * An enabled one-time schedule with no run left. A `nextRunAt` well past its moment is a
+   * replica from before one-time schedules arming next year's; it is over all the same.
+   */
+  function ended(now: Date): QueryFilter<ISchedule> {
+    return {
+      enabled: true,
+      deleting: { $ne: true },
+      'cadence.at': { $exists: true },
+      $or: [
+        { nextRunAt: { $exists: false } },
+        {
+          'cadence.at': { $lte: new Date(now.getTime() - REARMED_AFTER_MS) },
+          nextRunAt: { $gt: now },
+        },
+      ],
+    };
+  }
+
+  /**
+   * Ends a one-time schedule that has no run left, and leaves one alone while a run of it is
+   * still going, waits for an approval or is about to be dispatched: a disabled schedule would
+   * stop that run. The run's own outcome ends the schedule then, and the engine's sweep any
+   * that is left. For a schedule that repeats this is one read that finds nothing.
+   */
+  async function finishSchedule(id: string, reason?: 'missed'): Promise<boolean> {
+    const now = new Date();
+    const over: QueryFilter<ISchedule> = {
+      $and: [
+        { id, ...ended(now) },
+        { $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }] },
+      ],
+    };
+    const row = await Schedule().findOne(over).select('claimToken').lean<ISchedule>();
+    if (
+      row == null ||
+      (await ScheduleRun().exists({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } }))
+    ) {
+      return false;
+    }
+    const result = await Schedule().updateOne(
+      // A run that began since the read above has rotated the token.
+      { ...over, claimToken: row.claimToken ?? { $exists: false } },
+      {
+        $set: { enabled: false, finishedAt: now, ...(reason && { disabledReason: reason }) },
+        $unset: { slot: 1, 'origin.place': 1, nextRunAt: 1, leaseUntil: 1, leaseBy: 1 },
+      },
+    );
+    return result.modifiedCount > 0;
+  }
+
+  async function getEndedSchedules(limit: number): Promise<ISchedule[]> {
+    return Schedule()
+      .find({ ...ended(new Date()), 'lastRun.status': { $ne: 'requires_action' } })
+      .limit(limit)
+      .lean<ISchedule[]>();
+  }
+
+  async function getFinishedSchedules(
+    before: Date,
+    limit: number,
+  ): Promise<Array<Pick<ISchedule, 'id' | 'user'>>> {
+    return Schedule()
+      .find({ finishedAt: { $lte: before }, deleting: { $ne: true } })
+      .select('id user')
+      .limit(limit)
+      .lean<Array<Pick<ISchedule, 'id' | 'user'>>>();
   }
 
   /** Soft-deleted schedules awaiting erasure (drained of active runs). ROUND-ROBIN
@@ -1946,7 +3489,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       return false;
     }
     const active = await ScheduleRun()
-      .findOne({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } })
+      .findOne({
+        scheduleId: id,
+        $or: [{ status: { $in: ACTIVE_RUN_STATUSES } }, { fixedScheduleTarget: { $exists: true } }],
+      })
       .select('_id')
       .lean();
     if (active != null) {
@@ -1973,7 +3519,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         $unset: Object.fromEntries(contentFields.map((field) => [field, 1])),
         // Not a config edit; the tombstone must not surface in updated-time listings.
       },
-      { timestamps: false },
+      { timestamps: false, overwriteImmutable: true },
     );
     if (tombstoned.matchedCount === 0) {
       await Schedule().deleteOne({ id, deleting: true });
@@ -1992,14 +3538,41 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   return {
+    admitFixedScheduleRun,
+    declineFixedScheduleRun,
+    releaseDeclinedScheduleHold,
+    cancelFixedScheduleRun,
+    bindFixedScheduleGeneration,
+    getFixedScheduleAnchor,
+    claimFixedScheduleJob,
+    bindFixedScheduleJob,
+    getFixedScheduleJob,
+    fenceFixedSchedulePauseForDeletion,
+    hasFixedScheduleHoldForUser,
+    findFixedSchedulePause,
+    findFixedScheduleOccurrence,
+    releaseFixedScheduleStop,
+    beginFixedScheduleStop,
+    bindFixedScheduleStop,
+    acknowledgeFixedScheduleStop,
+    recoverFixedScheduleStop,
+    recordFixedScheduleDrain,
+    recordFixedSchedulePause,
+    getScheduleHoldsForRelease,
+    releaseSettledScheduleHold,
     ensureScheduleIndexes,
     createSchedule,
     createScheduleWithSlot,
     updateScheduleById,
+    updateScheduleWithSlot,
+    finishSchedule,
+    getEndedSchedules,
+    getFinishedSchedules,
     deleteUnarmedSchedule,
     getScheduleById,
     getSchedulesByUser,
     countSchedulesByUser,
+    getDueSchedules,
     claimDueSchedule,
     acquireManualRunLease,
     acquireResumeLease,
@@ -2008,6 +3581,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     releaseLeaseByHolder,
     revalidateClaim,
     advanceSchedule,
+    markCapacityFull,
+    recordPendingMissed,
+    recordPassedOver,
+    getSchedulesWithPendingMissed,
     disableSchedule,
     insertScheduleRun,
     reserveStartedRun,
@@ -2017,6 +3594,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     getScheduleRunProject,
     getScheduleRunMCP,
     getScheduleConversationMCP,
+    getScheduleConversationOrigin,
     getScheduleRunAbortState,
     getScheduleMCPCompletionState,
     recordMCPToolAuthFailure,
@@ -2029,6 +3607,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     markScheduleDeleting,
     getActiveRunsForSchedule,
     getActiveRunsForUser,
+    listScheduleRunHistory,
     suspendUserSchedulesForDeletion,
     restoreUserSchedulesFromDeletion,
     getDeletingSchedules,
@@ -2041,7 +3620,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     deleteSchedulesByUser,
     getUnbookkeptRuns,
     finalizeBookkeeping,
-    recordRunOutcome,
+    recordRunOutcome: async (params) => {
+      await recordRunOutcome(params);
+    },
+    recordPrivateFixedOutcome: async (params) => (await recordRunOutcome(params, true)) !== false,
+    recordFixedExpiryOutcome: async (params) => (await recordRunOutcome(params, true)) !== false,
     recordSkippedRun,
     getRunsForReconciliation,
     markRunsReconciled,

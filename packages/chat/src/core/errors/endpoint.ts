@@ -4,7 +4,7 @@ import {
   isAgentsEndpoint,
   isEphemeralAgentId,
   stripAgentIdSuffix,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   parseEphemeralAgentId,
 } from 'librechat-data-provider';
 import type {
@@ -15,13 +15,13 @@ import type {
   TConversation,
   TEndpointsConfig,
 } from 'librechat-data-provider';
+import type { NameLocalizer } from './payload';
 import type { ErrorSource } from './source';
 import { getProviderName } from './payload';
 
 /**
- * Whether an endpoint config requires a user-provided credential — an API key or
- * any Bedrock credential field. `userProvideURL` alone is excluded: a user-provided
- * base URL does not imply a user-managed key.
+ * Whether an endpoint config requires a user-provided credential: an API key, a base URL
+ * (which is only used with a key of the user's own) or any Bedrock credential field.
  */
 export function isUserProvidedEndpointConfig(config?: TConfig | null): boolean {
   if (!config) {
@@ -29,6 +29,7 @@ export function isUserProvidedEndpointConfig(config?: TConfig | null): boolean {
   }
   return (
     !!config.userProvide ||
+    !!config.userProvideURL ||
     !!config.userProvideAccessKeyId ||
     !!config.userProvideSecretAccessKey ||
     !!config.userProvideSessionToken ||
@@ -36,12 +37,8 @@ export function isUserProvidedEndpointConfig(config?: TConfig | null): boolean {
   );
 }
 
-/**
- * An Assistants thread lives on the provider, so a summary inserted into the
- * local history would compact nothing. Callers hide the action there.
- */
 export function supportsCompaction(endpoint?: string | null): boolean {
-  return endpoint != null && endpoint !== '' && !isAssistantsEndpoint(endpoint);
+  return endpoint != null && endpoint !== '' && !isRetiredEndpoint(endpoint);
 }
 
 /** Agents by id, as a transcript resolves them: saved agents and the presets a run handed off to. */
@@ -142,14 +139,6 @@ function resolveAgentRow(
   return { model: rowModel };
 }
 
-/**
- * Whether the reader maintains an endpoint's credentials. A user-provided base URL counts even with
- * a deployment key: the server then reads both the key and the URL from the reader's own record,
- * so the key dialog, which edits both, is the fix for its failures too.
- */
-const readerOwnsCredentials = (config?: TConfig | null): boolean =>
-  isUserProvidedEndpointConfig(config) || config?.userProvideURL === true;
-
 /** Without a loaded endpoint configuration, ownership is unknown rather than the deployment's. */
 function resolveCredentialOwnership(
   endpointsConfig: TEndpointsConfig | undefined,
@@ -158,7 +147,9 @@ function resolveCredentialOwnership(
   if (endpoint == null) {
     return false;
   }
-  return endpointsConfig == null ? undefined : readerOwnsCredentials(endpointsConfig[endpoint]);
+  return endpointsConfig == null
+    ? undefined
+    : isUserProvidedEndpointConfig(endpointsConfig[endpoint]);
 }
 
 /**
@@ -213,6 +204,7 @@ export function resolveErrorEndpoint(
   source: ErrorSource | undefined,
   payloadEndpoint: string | undefined,
   environment: ErrorEnvironment,
+  localize: NameLocalizer,
 ): ErrorEndpoint {
   const { agentsMap, savedAgents, endpointsConfig, conversation } = environment;
   const { rowEndpoint, rowModel, conversationAgentId, partAgentId } = resolveErrorIdentity(
@@ -231,7 +223,7 @@ export function resolveErrorEndpoint(
   return {
     endpoint,
     endpointType,
-    provider: endpoint ? getProviderName(endpoint) : undefined,
+    provider: endpoint ? getProviderName(endpoint, localize) : undefined,
     model: agentRow ? agentIdentity?.model : rowModel,
     agent: agentIdentity?.agent
       ? savedAgents?.[stripAgentIdSuffix(agentIdentity.agent.id)]

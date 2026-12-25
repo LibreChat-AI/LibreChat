@@ -49,6 +49,22 @@ export function repository(name = 'example-org/widgets', id = REPOSITORY_ID): Pa
   };
 }
 
+/** A label as GitHub lists it on a pull request or an issue. */
+function tag(name: string, id: number): Payload {
+  return {
+    id,
+    node_id: `LA_${id}`,
+    url: `${API}/repos/example-org/widgets/labels/${name}`,
+    name,
+    color: 'ededed',
+    default: false,
+    description: null,
+  };
+}
+
+/** The labels every fixture pull request carries. */
+export const LABELS = ['needs-agent', 'backend'];
+
 function ref(label: string, branch: string, sha: string): Payload {
   return { label, ref: branch, sha, user: user('example-org', 9001, 'Organization') };
 }
@@ -72,6 +88,7 @@ export function pullRequest(number = 42): Payload {
     merged_at: null,
     merge_commit_sha: null,
     draft: false,
+    labels: LABELS.map((name, index) => tag(name, 7100 + index)),
     head: { ...ref('example-org:retry-loader', 'retry-loader', HEAD_SHA), repo: repository() },
     base: {
       ...ref('example-org:main', 'main', '1111111111111111111111111111111111111111'),
@@ -160,6 +177,7 @@ export function issueCommentCreated(): Payload {
       updated_at: '2026-11-20T11:00:00Z',
       closed_at: null,
       author_association: 'MEMBER',
+      labels: LABELS.map((name, index) => tag(name, 7100 + index)),
       pull_request: {
         url: `${API}/repos/example-org/widgets/pulls/42`,
         html_url: `${HOST}/example-org/widgets/pull/42`,
@@ -238,6 +256,50 @@ export function pullRequestClosed(): Payload {
       merged: true,
       merged_by: merger,
     },
+  };
+}
+
+/** An issue as GitHub sends it in an `issues` event: no `pull_request` member. */
+export function issue(number = 57): Payload {
+  return {
+    url: `${API}/repos/example-org/widgets/issues/${number}`,
+    html_url: `${HOST}/example-org/widgets/issues/${number}`,
+    id: 990000 + number,
+    node_id: `I_${number}`,
+    number,
+    title: 'The widget loader gives up too early',
+    user: user(),
+    state: 'open',
+    locked: false,
+    body: 'It stops after one try when the network is slow.',
+    created_at: '2026-11-21T08:00:00Z',
+    updated_at: '2026-11-21T09:30:00Z',
+    closed_at: null,
+    author_association: 'CONTRIBUTOR',
+    labels: LABELS.map((name, index) => tag(name, 7100 + index)),
+  };
+}
+
+/** `X-GitHub-Event: issue_comment`, action `created`, on an issue. */
+export function plainIssueCommentCreated(): Payload {
+  const body = issueCommentCreated();
+  body.issue = issue();
+  set(body, 'comment.created_at', '2026-11-21T10:00:00Z');
+  set(body, 'comment.updated_at', '2026-11-21T10:00:00Z');
+  set(body, 'comment.issue_url', `${API}/repos/example-org/widgets/issues/57`);
+  return set(body, 'comment.html_url', `${HOST}/example-org/widgets/issues/57#issuecomment-3300`);
+}
+
+/** `X-GitHub-Event: issues`, action `opened`, by the issue's own author. */
+export function issueOpened(): Payload {
+  return { ...envelope('opened', user()), issue: issue() };
+}
+
+/** `X-GitHub-Event: issues`, action `reopened`, by a maintainer rather than the author. */
+export function issueReopened(): Payload {
+  return {
+    ...envelope('reopened', user('example-maintainer', 5004)),
+    issue: { ...issue(), state: 'open' },
   };
 }
 

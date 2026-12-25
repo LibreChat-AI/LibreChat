@@ -58,4 +58,18 @@ describe('loading the package while its dependencies are mocked', () => {
       expect(() => jest.requireActual(path.join(root, entry))).not.toThrow();
     });
   });
+
+  /**
+   * The parts host is in every graph that touches a part, an app spec's included. Such a spec may
+   * replace `librechat-data-provider` with a few members, and `@librechat/client` reads that
+   * package at module scope, so the host must not be the module that loads the component library.
+   */
+  it('loads the parts host without the component library', () => {
+    jest.isolateModules(() => {
+      jest.doMock('@librechat/client', () => {
+        throw new Error('the parts host loaded @librechat/client');
+      });
+      expect(() => jest.requireActual(path.join(root, 'react/host'))).not.toThrow();
+    });
+  });
 });

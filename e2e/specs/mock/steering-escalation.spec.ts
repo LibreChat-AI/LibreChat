@@ -68,9 +68,9 @@ async function expectModelContinuation(page: Page, label: string, steerText: str
   await expect(messagesView(page).getByText(`[steers-seen=1] ${steerText}`)).toBeVisible({
     timeout: 30000,
   });
-  await expect(
-    messagesView(page).getByText(`${SLOW_REPLY_CONTINUATION_TEXT} ${label}`),
-  ).toBeVisible({ timeout: 30000 });
+  const continuation = messagesView(page).getByText(`${SLOW_REPLY_CONTINUATION_TEXT} ${label}`);
+  await expect(continuation).toHaveCount(1, { timeout: 30000 });
+  await expect(continuation).toBeVisible();
 }
 
 /**
@@ -223,8 +223,13 @@ test.describe('escalating waiting messages to an interrupt', () => {
             { message: 'Pending steers must match the ordinary message column bounds' },
           )
           .toBeLessThan(2);
+        /* Cancel ends where its row's content does: at the bubble's end, less the rail clearance
+           the row keeps only where the rail reaches the column. */
+        const clearance = await cancel
+          .locator('..')
+          .evaluate((actions) => parseFloat(getComputedStyle(actions).paddingInlineEnd));
         expect(
-          Math.abs(cancelBox.x + cancelBox.width - bubbleBox.x - bubbleBox.width),
+          Math.abs(cancelBox.x + cancelBox.width + clearance - bubbleBox.x - bubbleBox.width),
         ).toBeLessThan(2);
         expect(cancelBox.y).toBeGreaterThanOrEqual(bubbleBox.y + bubbleBox.height);
         expect(await cancel.locator('..').evaluate((row) => getComputedStyle(row).flexWrap)).toBe(
@@ -261,7 +266,8 @@ test.describe('escalating waiting messages to an interrupt', () => {
   test('the Interrupt default makes plain Enter preempt', async ({ page }) => {
     test.setTimeout(45000);
     const label = uniqueLabel('toggle');
-    const queueText = `Queued while toggling ${label}`;
+    const followUp = `queued-${label}`;
+    const queueText = replyPrompt(followUp);
     const steerText = `Enter now interrupts ${label}`;
 
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
@@ -302,6 +308,10 @@ test.describe('escalating waiting messages to an interrupt', () => {
       timeout: 90000,
     });
     await expect(messagesView(page).getByText(SLOW_REPLY_LAST_CHUNK)).toHaveCount(0);
+    // The queued reply can briefly show the previous response during handoff.
+    await expect(messagesView(page).getByText(replyText(followUp), { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
     await expectModelContinuation(page, label, steerText);
   });
 

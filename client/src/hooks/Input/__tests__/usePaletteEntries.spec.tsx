@@ -136,7 +136,7 @@ const stagedWrapper = (skills: string[] = []) => {
 };
 
 const entries = (agentId?: string | null) =>
-  renderHook(() => usePaletteEntries({ conversationId: 'convo-1', agentId }), {
+  renderHook(() => usePaletteEntries({ conversationId: 'convo-1', agentId }).entries, {
     wrapper: stagedWrapper(),
   });
 
@@ -181,7 +181,7 @@ describe('usePaletteEntries', () => {
           conversationId: 'convo-1',
           catalogEnabled: true,
           catalogOpenRevision: revision,
-        }),
+        }).entries,
       { wrapper: stagedWrapper(), initialProps: { revision: 1 } },
     );
 
@@ -214,8 +214,34 @@ describe('usePaletteEntries', () => {
 
     const row = entries().result.current.find((item) => item.key === 'builtin:execute_code');
     expect(row).toEqual(expect.objectContaining({ active: false, pinned: true }));
-    act(() => row?.onUnpin?.());
+    act(() => row?.onPinChange?.(false));
     expect(codeInterpreter.setIsPinned).toHaveBeenCalledWith(false);
+  });
+
+  it('pins an unpinned built-in tool again through the stored pin', () => {
+    const memory = toggle(false, false);
+    mockContext = { ...fullContext(), memory };
+
+    const row = entries().result.current.find((item) => item.key === 'builtin:memory');
+    expect(row).toEqual(expect.objectContaining({ active: false, pinned: false }));
+    act(() => row?.onPinChange?.(true));
+    expect(memory.setIsPinned).toHaveBeenCalledWith(true);
+    expect(memory.debouncedChange).not.toHaveBeenCalled();
+  });
+
+  it('gives skill and server rows no pin of their own', () => {
+    mockSkills = [{ _id: 's1', name: 'writer' }];
+    const { current } = entries().result;
+    expect(keysOf({ current })).toEqual(expect.arrayContaining(['skill:s1', 'mcp:github']));
+    const pinnable = current.filter((item) => item.onPinChange != null).map((item) => item.key);
+    expect(pinnable).toEqual([
+      'builtin:web_search',
+      'builtin:execute_code',
+      'builtin:file_search',
+      'builtin:skills',
+      'builtin:memory',
+      'builtin:artifacts',
+    ]);
   });
 
   it.each([false, true])(
@@ -386,7 +412,7 @@ describe('usePaletteEntries', () => {
           usePaletteEntries({
             conversationId: 'convo-1',
             favoriteKeys: new Set(['skill:s2']),
-          }),
+          }).entries,
         { wrapper: stagedWrapper() },
       );
       expect(keysOf(result).filter((key) => key.startsWith('skill:'))).toEqual([
@@ -403,7 +429,7 @@ describe('usePaletteEntries', () => {
 
     it('marks a skill on once it is staged', () => {
       const { result } = renderHook(
-        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }),
+        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }).entries,
         {
           wrapper: stagedWrapper(['writer']),
         },
@@ -431,7 +457,7 @@ describe('usePaletteEntries', () => {
     it('marks a staged placeholder as non-favoritable before its record loads', () => {
       mockSkills = [];
       const { result } = renderHook(
-        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }),
+        () => usePaletteEntries({ conversationId: 'convo-1', agentId: null }).entries,
         {
           wrapper: stagedWrapper(['writer']),
         },
@@ -520,7 +546,7 @@ describe('usePaletteEntries', () => {
             agentId: 'agent_1',
             enabled: true,
             toolsEnabled: false,
-          }),
+          }).entries,
         { wrapper: stagedWrapper() },
       );
 
@@ -618,6 +644,52 @@ describe('usePaletteEntries', () => {
 
       act(() => row?.onSelect());
       expect(context.mcpServerManager.toggleServerSelection).toHaveBeenCalledWith('github');
+    });
+
+    it.each([
+      ['disconnected', 'disconnected'],
+      ['error', 'error'],
+      ['error', 'failed'],
+    ] as const)(
+      'keeps a selected server configurable while its status is %s and its view %s',
+      (connectionState, state) => {
+        const context = fullContext();
+        const onConfigClick = jest.fn();
+        const serverStatus = { connectionState, configurationState: 'configured' };
+        const view = { state, canUse: false };
+        context.mcpServerManager.mcpValues = ['github'];
+        context.mcpServerManager.connectionStatus = { github: serverStatus };
+        context.mcpServerManager.connectionViews = { github: view };
+        context.mcpServerManager.getServerStatusIconProps = jest.fn(() => ({
+          view,
+          serverStatus,
+          onConfigClick,
+          hasCustomUserVars: true,
+        }));
+        mockContext = context;
+        const row = entries().result.current.find((item) => item.key === 'mcp:github');
+
+        act(() => row?.modes?.find((mode) => mode.id === 'configure')?.onSelect());
+        expect(onConfigClick).toHaveBeenCalledTimes(1);
+        expect(context.mcpServerManager.toggleServerSelection).not.toHaveBeenCalled();
+      },
+    );
+
+    it('offers no configure action while a connection is in progress', () => {
+      const context = fullContext();
+      const view = { state: 'connecting', canUse: false } as const;
+      context.mcpServerManager.connectionViews = { github: view };
+      context.mcpServerManager.getServerStatusIconProps = jest.fn(() => ({
+        view,
+        serverStatus: { connectionState: 'error' },
+        isInitializing: true,
+        canCancel: false,
+        hasCustomUserVars: true,
+        onConfigClick: jest.fn(),
+      }));
+      mockContext = context;
+      const row = entries().result.current.find((item) => item.key === 'mcp:github');
+      expect(row?.modes).toBeUndefined();
     });
 
     it('offers no configure action for a connected server without custom variables', () => {

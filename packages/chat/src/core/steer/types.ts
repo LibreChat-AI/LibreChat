@@ -86,6 +86,10 @@ export type QueuedMessage = {
   needsExplicitSend?: boolean;
   /** Set when the user chose "Disable Queue" on this row, so only that choice can undo the hold. */
   heldByUser?: boolean;
+  /** Held in the new composer after the first turn it was queued behind failed to start: that
+   * turn's request, and the reply its failure left on screen. A retry sent from that screen takes
+   * the row along, as does proof that the request started a chat after all. It stays manual. */
+  heldFirstTurn?: { request: string; replyId: string };
   /** Stable identity for server enqueue/retry. Recovered steer rows also use
    * it to dismiss their parked source; a later recovery attempt gets a fresh
    * identity. */
@@ -140,6 +144,9 @@ export type QueuedTurnAsk = (
 ) => false | void;
 
 export type SettledQueuedTurnReceipt = {
+  generationCreatedAt?: number;
+  userMessageId?: string;
+  responseMessageId?: string;
   clientRequestId: string;
   status: 'admitted' | 'admitted_pending_boundary' | 'indeterminate' | 'cancelled' | 'dead';
   effectivePredecessorCreatedAt?: number;
@@ -155,6 +162,8 @@ export type SettledQueuedTurnReceipt = {
  * `Constants.NEW_CONVO` to the real conversation id.
  */
 export type RunEnd = {
+  /** A resumed queue uses the recorded reply as its parent, independently of the selected branch. */
+  detached?: true;
   conversationId: string | null;
   outcome: 'completed' | 'aborted' | 'error';
   startedAsNewConvo?: boolean;
@@ -173,21 +182,21 @@ export type DrainAfterAbort = {
   generationCreatedAt: number;
 };
 
-/** A run whose stream this pane closed while it was still generating, because the user left its
- *  chat. The server keeps going and deletes the job once it finishes, so the run's end is learned
- *  from the persisted response when the user comes back instead of from the stream. Only a run
- *  whose identity the server confirmed is remembered: its epoch, and the user message `created`
- *  or a resume's sync named. A run left before then, a regeneration (whose new reply history
- *  cannot tell from the one it replaces), or a run on a server that reports no epoch is not, and
- *  its follow-up waits for a manual send. */
+/** The generation this pane left. Before the server names its epoch, only the
+ * submission's unique request id can match a terminal record. A regeneration
+ * requires a record because history also contains the reply it replaces. */
 export type DetachedRun = {
-  /** The user message the run answers, as the server named it. */
+  clientRequestId?: string;
+  isRegenerate?: boolean;
+  /** The user message the run answers, or its local ID until the first stream frame. */
   userMessageId: string;
+  /** The first POST can name its server-assigned reply before the stream names its parent. */
+  confirmedResponseMessageId?: string;
   /** The response placeholder's id, when the submission carried one. */
   responseMessageId?: string;
   /** The run's generation epoch. It dates the run's response and lets the queue drain match
    *  server admission receipts. */
-  generationCreatedAt: number;
+  generationCreatedAt?: number;
 };
 
 /** The run the user pressed Stop on, named by its generation epoch. A stopped run's response

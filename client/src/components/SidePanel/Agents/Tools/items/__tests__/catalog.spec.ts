@@ -9,7 +9,16 @@ const emptyInputs: BuildCatalogInputs = {
   mcpServersMap: new Map(),
   skills: [],
   actions: [],
-  permissions: { mcp: true, skills: true, webSearch: true, runCode: true, fileSearch: true },
+  permissions: {
+    mcp: true,
+    skills: true,
+    webSearch: true,
+    runCode: true,
+    fileSearch: true,
+    agentBuilder: true,
+    artifacts: true,
+    schedules: true,
+  },
 };
 
 const toolInputs: BuildCatalogInputs = {
@@ -96,6 +105,46 @@ describe('buildCatalog', () => {
     ).toBeUndefined();
   });
 
+  test.each([
+    { capability: true, create: true, shown: true },
+    { capability: true, create: false, shown: false },
+    { capability: false, create: true, shown: false },
+    { capability: false, create: false, shown: false },
+  ])(
+    'agent_builder card: capability $capability, agents CREATE $create -> shown $shown',
+    ({ capability, create, shown }) => {
+      const item = buildCatalog({
+        ...emptyInputs,
+        agentsConfig: { capabilities: capability ? [AgentCapabilities.agent_builder] : [] },
+        permissions: { ...emptyInputs.permissions, agentBuilder: create },
+      }).find((i) => i.kind === 'builtin' && i.id === AgentCapabilities.agent_builder);
+      expect(item != null).toBe(shown);
+      if (shown) {
+        expect(item).toMatchObject({
+          name: 'com_ui_agent_builder',
+          description: 'com_agents_agent_builder_info',
+          iconKey: 'agent_builder',
+        });
+      }
+    },
+  );
+
+  test.each([
+    { capability: true, use: true, shown: true },
+    { capability: true, use: false, shown: false },
+    { capability: false, use: true, shown: false },
+  ])(
+    'artifact library card: capability $capability, ARTIFACTS USE $use -> shown $shown',
+    ({ capability, use, shown }) => {
+      const items = buildCatalog({
+        ...emptyInputs,
+        agentsConfig: { capabilities: capability ? [AgentCapabilities.artifact_tools] : [] },
+        permissions: { ...emptyInputs.permissions, artifacts: use },
+      });
+      expect(items.some((i) => i.id === AgentCapabilities.artifact_tools)).toBe(shown);
+    },
+  );
+
   test('hides MCP items when the user lacks MCP permission', () => {
     const map = new Map();
     map.set('srv', { serverName: 'srv', isConfigured: true, tools: [] });
@@ -154,6 +203,38 @@ describe('buildCatalog', () => {
     });
     const items = buildCatalog({ ...emptyInputs, mcpServersMap: map });
     expect(items.filter((i) => i.kind === 'mcp').map((i) => i.id)).toEqual(['attachable']);
+  });
+
+  test('sorts MCP servers by display name case-insensitively and naturally with key tie-breaking', () => {
+    const map = new Map();
+    map.set('server-10', { serverName: 'server-10', isConfigured: true, tools: [] });
+    map.set('z-key', {
+      serverName: 'z-key',
+      isConfigured: true,
+      tools: [],
+      metadata: { name: 'Alpha', pluginKey: 'z-key' },
+    });
+    map.set('tie-b', {
+      serverName: 'tie-b',
+      isConfigured: true,
+      tools: [],
+      metadata: { name: 'Beta', pluginKey: 'tie-b' },
+    });
+    map.set('server-2', { serverName: 'server-2', isConfigured: true, tools: [] });
+    map.set('tie-a', {
+      serverName: 'tie-a',
+      isConfigured: true,
+      tools: [],
+      metadata: { name: 'beta', pluginKey: 'tie-a' },
+    });
+    const items = buildCatalog({ ...emptyInputs, mcpServersMap: map });
+    expect(items.filter((i) => i.kind === 'mcp').map((i) => i.id)).toEqual([
+      'z-key',
+      'tie-a',
+      'tie-b',
+      'server-2',
+      'server-10',
+    ]);
   });
 
   test('emits skill items when permission granted', () => {
@@ -350,4 +431,19 @@ test('offers graph teams only under their own capability', () => {
   expect(
     buildCatalog(emptyInputs).some((item) => item.id === AgentCapabilities.subagent_graphs),
   ).toBe(false);
+});
+
+describe('the schedule card', () => {
+  test.each([
+    [true, true, true],
+    [false, true, false],
+    [true, false, false],
+  ])('with capability %s and permission %s it shows: %s', (capability, schedules, shown) => {
+    const items = buildCatalog({
+      ...emptyInputs,
+      agentsConfig: { capabilities: capability ? [AgentCapabilities.schedule] : [] },
+      permissions: { ...emptyInputs.permissions, schedules },
+    });
+    expect(items.some(({ id }) => id === AgentCapabilities.schedule)).toBe(shown);
+  });
 });

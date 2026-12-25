@@ -19,10 +19,13 @@ function decodeBase32(secret: string): Buffer {
   return Buffer.from(bytes);
 }
 
-/** RFC 6238 with the parameters the server verifies: SHA-1, 30 second steps, six digits. */
-function totp(secret: string): string {
+/**
+ * RFC 6238 with the parameters the server verifies: SHA-1, 30 second steps, six digits. Each code
+ * counts once, so a second request in the same step passes `ahead` to use the next step's code.
+ */
+function totp(secret: string, ahead = 0): string {
   const counter = Buffer.alloc(8);
-  counter.writeUInt32BE(Math.floor(Date.now() / 1000 / 30), 4);
+  counter.writeUInt32BE(Math.floor(Date.now() / 1000 / 30) + ahead, 4);
   const digest = createHmac('sha1', decodeBase32(secret)).update(counter).digest();
   const offset = digest[digest.length - 1] & 0xf;
   const code = (digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;
@@ -145,7 +148,7 @@ test.describe('opt-in two-factor enrollment', () => {
       const first = await optIn(await signIn(confirming, email));
       const disable = await confirming.post('/api/auth/2fa/disable', {
         headers: bearer(first.token),
-        data: { token: totp(first.secret) },
+        data: { token: totp(first.secret, 1) },
       });
       expect(disable.ok()).toBeTruthy();
 

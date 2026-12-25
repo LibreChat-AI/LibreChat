@@ -321,3 +321,53 @@ describe('selection — ask_user_question builtin rides agent.tools', () => {
     expect(none.map((i) => i.id)).not.toContain('ask_user_question');
   });
 });
+
+describe('selection — agent_builder builtin rides agent.tools', () => {
+  const catalogWithBuilder: AgentItem[] = [
+    ...sampleCatalog,
+    {
+      kind: 'builtin',
+      id: 'agent_builder',
+      name: 'com_ui_agent_builder',
+      description: 'com_agents_agent_builder_info',
+      iconKey: 'agent_builder',
+    },
+  ];
+
+  test('selected iff agent.tools contains the marker', () => {
+    const selected = deriveSelectedItems(
+      { ...emptyFormState, tools: ['agent_builder'] },
+      catalogWithBuilder,
+      [],
+    );
+    expect(selected.map((i) => i.id)).toEqual(['agent_builder']);
+
+    const none = deriveSelectedItems(emptyFormState, catalogWithBuilder, []);
+    expect(none.map((i) => i.id)).not.toContain('agent_builder');
+  });
+});
+
+describe('selection — artifacts and the artifact library', () => {
+  const builtin = (id: 'artifacts' | 'artifact_tools'): AgentItem => ({
+    kind: 'builtin',
+    id,
+    name: id,
+    description: id,
+    iconKey: id,
+  });
+  const catalog = [builtin('artifacts'), builtin('artifact_tools')];
+  const form = { ...emptyFormState, artifacts: 'default', tools: ['artifact_tools'] };
+
+  test('an agent saved with both shows the library where it is available', () => {
+    const selected = deriveSelectedItems(form, catalog, [], ['artifacts', 'artifact_tools']);
+    expect(selected.map((i) => i.id)).toEqual(['artifact_tools']);
+  });
+
+  test('and artifacts where it is not, because those are what runs', () => {
+    /** Switched off here, or not allowed for the role of this user. */
+    for (const capabilities of [['artifacts'], ['artifacts', 'artifact_tools']]) {
+      const selected = deriveSelectedItems(form, catalog.slice(0, 1), [], capabilities);
+      expect(selected.map((i) => i.id)).toEqual(['artifacts']);
+    }
+  });
+});

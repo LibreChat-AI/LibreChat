@@ -1,6 +1,14 @@
 import { Constants, ResourceType, PermissionBits } from 'librechat-data-provider';
-import type { RestoredToolsAuthorization, RestoredServerConfig } from './restore';
-import { authorizeAgentRestore, resolveRestoredMCPServerNames } from './restore';
+import type {
+  RestoredToolsAuthorization,
+  RestoredServerConfig,
+  PruneRestoredFiles,
+} from './restore';
+import {
+  authorizeAgentRestore,
+  getAgentRestoreErrorStatus,
+  resolveRestoredMCPServerNames,
+} from './restore';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -86,8 +94,8 @@ describe('resolveRestoredMCPServerNames', () => {
 });
 
 describe('authorizeAgentRestore', () => {
+  const noFiles = { userId: 'user-id', pruneFiles: async (): Promise<number> => 0 };
   const agentId = 'agent-object-id';
-  const otherAgentId = 'other-agent-object-id';
   const updatedAt = new Date('2026-11-05T00:00:00Z');
   const dbConfig = (serverName: string): RestoredServerConfig => ({
     source: 'user',
@@ -118,13 +126,41 @@ describe('authorizeAgentRestore', () => {
       return approved;
     };
 
+  it('does not restore an ambiguous Action as an MCP tool using the owner’s server access', async () => {
+    const versionActions = ['x_mcp_private_action_savedActionId'];
+    const getPermissions = jest.fn(async () => new Map([['server-private', PermissionBits.VIEW]]));
+    const plan = await authorizeAgentRestore({
+      ...noFiles,
+      agent: { _id: agentId, tools: [], mcpServerNames: [], mcpServerGrants: [] },
+      versionActions,
+      versionTools: ['lookup_action_x_mcp_private'],
+      authorizeTools: authorizeThroughGate(),
+      getPermissions,
+    });
+    expect(plan).toMatchObject({ tools: [], mcpServerNames: [], mcpServerGrants: [] });
+    expect(getPermissions).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real MCP tool whose operation name contains the Action delimiter', async () => {
+    const tool = 'lookup_action_unrelated_mcp_private';
+    const plan = await authorizeAgentRestore({
+      ...noFiles,
+      agent: { _id: agentId, tools: [], mcpServerNames: [], mcpServerGrants: [] },
+      versionActions: ['x_mcp_private_action_savedActionId'],
+      versionTools: [tool],
+      authorizeTools: authorizeThroughGate(),
+      getPermissions: async () => new Map([['server-private', PermissionBits.VIEW]]),
+    });
+    expect(plan).toMatchObject({ tools: [tool], mcpServerNames: ['private'] });
+  });
+
   it('pins the restore to the revision it read and skips authorization with no tools', async () => {
     const authorizeTools = jest.fn();
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], updatedAt },
       versionTools: undefined,
       authorizeTools,
-      listAgentIdsForServer: jest.fn(),
       getPermissions: jest.fn(),
     });
     expect(plan).toEqual({ expectedUpdatedAt: updatedAt });
@@ -133,22 +169,27 @@ describe('authorizeAgentRestore', () => {
 
   it('restores an explicit empty set when the snapshot array holds no valid tools', async () => {
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [mcpTool('docs')], mcpServerNames: ['docs'], updatedAt },
       versionTools: [42, null, { name: 'tool' }],
       authorizeTools: jest.fn(),
-      listAgentIdsForServer: jest.fn(),
       getPermissions: jest.fn(),
     });
-    expect(plan).toEqual({ expectedUpdatedAt: updatedAt, tools: [], mcpServerNames: [] });
+    expect(plan).toEqual({
+      expectedUpdatedAt: updatedAt,
+      tools: [],
+      mcpServerNames: [],
+      mcpServerGrants: [],
+    });
   });
 
   it('passes the current tools as existing, not the restored ones', async () => {
     const authorizeTools = jest.fn().mockResolvedValue(['web_search']);
     await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: ['web_search'], updatedAt },
       versionTools: ['web_search', mcpTool('docs')],
       authorizeTools,
-      listAgentIdsForServer: jest.fn(),
       getPermissions: jest.fn(),
     });
     expect(authorizeTools).toHaveBeenCalledWith(
@@ -159,42 +200,31 @@ describe('authorizeAgentRestore', () => {
     );
   });
 
-  it('rejects a new tool whose only grant is the target agent', async () => {
+  it('rejects a new tool the user reaches only through an agent', async () => {
+    const getPermissions = jest.fn(
+      async (resourceType: ResourceType, ids: Array<{ toString(): string }>) =>
+        resourceType === ResourceType.AGENT
+          ? new Map(ids.map((id) => [id.toString(), PermissionBits.VIEW]))
+          : new Map<string, number>(),
+    );
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], mcpServerNames: ['docs'], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer: jest.fn().mockResolvedValue([agentId]),
-      getPermissions: noPermissions,
+      getPermissions,
     });
+    expect(getPermissions).toHaveBeenCalledWith(ResourceType.MCPSERVER, ['server-docs']);
     expect(plan.tools).toEqual([]);
     expect(plan.mcpServerNames).toEqual([]);
   });
 
-  it('admits a new tool the user reaches through another viewable agent', async () => {
-    const getPermissions = jest.fn(async (resourceType: ResourceType) =>
-      resourceType === ResourceType.AGENT
-        ? new Map([[otherAgentId, PermissionBits.VIEW]])
-        : new Map<string, number>(),
-    );
-    const plan = await authorizeAgentRestore({
-      agent: { _id: agentId, tools: [], updatedAt },
-      versionTools: [mcpTool('docs')],
-      authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer: jest.fn().mockResolvedValue([agentId, otherAgentId]),
-      getPermissions,
-    });
-    expect(getPermissions).toHaveBeenCalledWith(ResourceType.AGENT, [otherAgentId]);
-    expect(plan.tools).toEqual([mcpTool('docs')]);
-    expect(plan.mcpServerNames).toEqual(['docs']);
-  });
-
   it('admits a new tool on a live direct server grant', async () => {
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer: jest.fn().mockResolvedValue([]),
       getPermissions: async (resourceType) =>
         resourceType === ResourceType.MCPSERVER
           ? new Map([['server-docs', PermissionBits.VIEW]])
@@ -205,49 +235,48 @@ describe('authorizeAgentRestore', () => {
 
   it('rejects a new tool when no live grant remains, whatever the registry cached', async () => {
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer: jest.fn().mockResolvedValue([otherAgentId]),
       getPermissions: noPermissions,
     });
     expect(plan.tools).toEqual([]);
   });
 
-  it('admits another tool from a server the agent still uses, without a lookup', async () => {
-    const listAgentIdsForServer = jest.fn();
+  it('keeps a current tool but needs direct access for another from the same server', async () => {
     const fetchTool = `fetch${Constants.mcp_delimiter}docs`;
-    const plan = await authorizeAgentRestore({
-      agent: { _id: agentId, tools: [mcpTool('docs')], mcpServerNames: ['docs'], updatedAt },
-      versionTools: [mcpTool('docs'), fetchTool],
-      authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer,
-      getPermissions: noPermissions,
+    const restore = (getPermissions: () => Promise<Map<string, number>>) =>
+      authorizeAgentRestore({
+        ...noFiles,
+        agent: { _id: agentId, tools: [mcpTool('docs')], mcpServerNames: ['docs'], updatedAt },
+        versionTools: [mcpTool('docs'), fetchTool],
+        authorizeTools: authorizeThroughGate(),
+        getPermissions,
+      });
+    expect(await restore(noPermissions)).toMatchObject({
+      tools: [mcpTool('docs')],
+      mcpServerNames: ['docs'],
     });
-    expect(listAgentIdsForServer).not.toHaveBeenCalled();
-    expect(plan.tools).toEqual([mcpTool('docs'), fetchTool]);
-    expect(plan.mcpServerNames).toEqual(['docs']);
+    const direct = await restore(async () => new Map([['server-docs', PermissionBits.VIEW]]));
+    expect(direct.tools).toEqual([mcpTool('docs'), fetchTool]);
   });
 
   it('does not treat a stale index entry as a server the agent still uses', async () => {
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: ['web_search'], mcpServerNames: ['docs'], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer: jest.fn().mockResolvedValue([agentId]),
       getPermissions: noPermissions,
     });
     expect(plan.tools).toEqual([]);
   });
 
   it('looks up each server once however many of its tools are restored', async () => {
-    const listAgentIdsForServer = jest.fn().mockResolvedValue([otherAgentId]);
-    const getPermissions = jest.fn(async (resourceType: ResourceType) =>
-      resourceType === ResourceType.AGENT
-        ? new Map([[otherAgentId, PermissionBits.VIEW]])
-        : new Map<string, number>(),
-    );
+    const getPermissions = jest.fn(async () => new Map([['server-docs', PermissionBits.VIEW]]));
     await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], updatedAt },
       versionTools: [
         mcpTool('docs'),
@@ -255,64 +284,129 @@ describe('authorizeAgentRestore', () => {
         `list${Constants.mcp_delimiter}docs`,
       ],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer,
       getPermissions,
     });
-    expect(listAgentIdsForServer).toHaveBeenCalledTimes(1);
-    expect(getPermissions).toHaveBeenCalledTimes(2);
+    expect(getPermissions).toHaveBeenCalledTimes(1);
   });
 
   it('admits operator-managed servers without a database lookup', async () => {
-    const listAgentIdsForServer = jest.fn();
+    const getPermissions = jest.fn();
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], updatedAt },
       versionTools: [mcpTool('yamlServer')],
       authorizeTools: authorizeThroughGate(() => ({ source: 'yaml' })),
-      listAgentIdsForServer,
-      getPermissions: noPermissions,
+      getPermissions,
     });
-    expect(listAgentIdsForServer).not.toHaveBeenCalled();
+    expect(getPermissions).not.toHaveBeenCalled();
     expect(plan.tools).toEqual([mcpTool('yamlServer')]);
   });
 
   it('rechecks a legacy cached DB config that carries a dbId but no source', async () => {
-    const listAgentIdsForServer = jest.fn().mockResolvedValue([]);
+    const getPermissions = jest.fn(noPermissions);
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(() => ({ dbId: 'server-docs' })),
-      listAgentIdsForServer,
-      getPermissions: noPermissions,
+      getPermissions,
     });
-    expect(listAgentIdsForServer).toHaveBeenCalledWith('docs');
+    expect(getPermissions).toHaveBeenCalledWith(ResourceType.MCPSERVER, ['server-docs']);
     expect(plan.tools).toEqual([]);
   });
 
   it('rechecks a tool the agent holds without an index entry for its server', async () => {
-    const listAgentIdsForServer = jest.fn().mockResolvedValue([agentId]);
+    const getPermissions = jest.fn(noPermissions);
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [mcpTool('docs')], mcpServerNames: [], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer,
-      getPermissions: noPermissions,
+      getPermissions,
     });
-    expect(listAgentIdsForServer).toHaveBeenCalledWith('docs');
+    expect(getPermissions).toHaveBeenCalledWith(ResourceType.MCPSERVER, ['server-docs']);
     expect(plan.tools).toEqual([]);
     expect(plan.mcpServerNames).toEqual([]);
   });
 
   it('keeps an indexed tool the agent already has without a further lookup', async () => {
-    const listAgentIdsForServer = jest.fn();
+    const getPermissions = jest.fn();
     const plan = await authorizeAgentRestore({
+      ...noFiles,
       agent: { _id: agentId, tools: [mcpTool('docs')], mcpServerNames: ['docs'], updatedAt },
       versionTools: [mcpTool('docs')],
       authorizeTools: authorizeThroughGate(),
-      listAgentIdsForServer,
-      getPermissions: noPermissions,
+      getPermissions,
     });
-    expect(listAgentIdsForServer).not.toHaveBeenCalled();
+    expect(getPermissions).not.toHaveBeenCalled();
     expect(plan.tools).toEqual([mcpTool('docs')]);
     expect(plan.mcpServerNames).toEqual(['docs']);
+  });
+
+  const dropping =
+    (...ids: string[]): PruneRestoredFiles =>
+    async ({ tool_resources }) => {
+      const resource = tool_resources.file_search;
+      const before = resource?.file_ids?.length ?? 0;
+      if (resource) resource.file_ids = resource.file_ids?.filter((id) => !ids.includes(id));
+      return before - (resource?.file_ids?.length ?? 0);
+    };
+
+  it('hands the restore the cleaned file lists without touching the snapshot', async () => {
+    const versionToolResources = { file_search: { file_ids: ['mine', 'theirs'] } };
+    const plan = await authorizeAgentRestore({
+      agent: { _id: agentId, updatedAt },
+      versionTools: [],
+      versionToolResources,
+      userId: 'user-id',
+      pruneFiles: dropping('theirs'),
+      authorizeTools: jest.fn(),
+      getPermissions: jest.fn(),
+    });
+    expect(plan.tool_resources).toEqual({ file_search: { file_ids: ['mine'] } });
+    expect(versionToolResources.file_search.file_ids).toEqual(['mine', 'theirs']);
+  });
+
+  it('cleans the current file lists when the snapshot recorded none', async () => {
+    const plan = await authorizeAgentRestore({
+      agent: {
+        _id: agentId,
+        updatedAt,
+        tool_resources: { file_search: { file_ids: ['kept', 'deleted'] } },
+      },
+      versionTools: [],
+      userId: 'user-id',
+      pruneFiles: dropping('deleted'),
+      authorizeTools: jest.fn(),
+      getPermissions: jest.fn(),
+    });
+    expect(plan.tool_resources).toEqual({ file_search: { file_ids: ['kept'] } });
+  });
+
+  it('leaves the file lists to the restore when nothing has to change', async () => {
+    const plan = await authorizeAgentRestore({
+      ...noFiles,
+      agent: { _id: agentId, updatedAt },
+      versionTools: [],
+      versionToolResources: { file_search: { file_ids: ['mine'] } },
+      authorizeTools: jest.fn(),
+      getPermissions: jest.fn(),
+    });
+    expect(plan.tool_resources).toBeUndefined();
+  });
+});
+
+describe('getAgentRestoreErrorStatus', () => {
+  it.each([409, 413])('keeps the status of a refused restore (%i)', (statusCode) => {
+    expect(getAgentRestoreErrorStatus(Object.assign(new Error('refused'), { statusCode }))).toBe(
+      statusCode,
+    );
+  });
+
+  it('answers 500 for anything else, whatever status it carries', () => {
+    expect(
+      getAgentRestoreErrorStatus(Object.assign(new Error('upstream'), { statusCode: 404 })),
+    ).toBe(500);
+    expect(getAgentRestoreErrorStatus(null)).toBe(500);
   });
 });

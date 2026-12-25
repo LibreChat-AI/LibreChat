@@ -4,6 +4,7 @@ jest.mock('node:dns/promises', () => ({
 }));
 
 import { lookup } from 'node:dns/promises';
+import { logger } from '@librechat/data-schemas';
 import {
   extractMCPServerDomain,
   isActionDomainAllowed,
@@ -186,13 +187,17 @@ describe('isSSRFTarget', () => {
       expect(isSSRFTarget('fea0::1')).toBe(true);
       expect(isSSRFTarget('feb0::1')).toBe(true);
       expect(isSSRFTarget('febf::1')).toBe(true);
-      expect(isSSRFTarget('fec0::1')).toBe(false);
     });
 
     it('should NOT false-positive on hostnames whose first label resembles a link-local prefix', () => {
       expect(isSSRFTarget('fe90.example.com')).toBe(false);
       expect(isSSRFTarget('fea0.api.io')).toBe(false);
       expect(isSSRFTarget('febf.service.net')).toBe(false);
+    });
+
+    it('should NOT false-positive on hostnames whose first label resembles a unique-local prefix', () => {
+      expect(isSSRFTarget('fdstatmcp.firstdata.io')).toBe(false);
+      expect(isSSRFTarget('fcdn.example.com')).toBe(false);
     });
   });
 
@@ -303,9 +308,42 @@ describe('isPrivateIP', () => {
       expect(isPrivateIP('feb0::1')).toBe(true);
       expect(isPrivateIP('febf::1')).toBe(true);
       expect(isPrivateIP('[fe90::1]')).toBe(true);
-      expect(isPrivateIP('fec0::1')).toBe(false);
       expect(isPrivateIP('fe90.example.com')).toBe(false);
     });
+
+    it.each(['fec0::1', 'feff:ffff::1', '[fec0::1]', 'FEC0:0:0:0:0:0:0:1', 'fec0::1%eth0'])(
+      'should detect site-local %s (fec0::/10)',
+      (address) => expect(isPrivateIP(address)).toBe(true),
+    );
+
+    it.each(['ff00::', 'ff02::1', 'ffff::1', '[ff05::2]'])(
+      'should detect multicast %s (ff00::/8)',
+      (address) => expect(isPrivateIP(address)).toBe(true),
+    );
+
+    it.each(['fec0.example.com', 'ff02.example.com', 'fe00::1', '2606:4700::1111'])(
+      'should leave %s outside the local scopes',
+      (address) => expect(isPrivateIP(address)).toBe(false),
+    );
+
+    it.each([
+      '168.63.129.16',
+      '::ffff:168.63.129.16',
+      '::ffff:a83f:8110',
+      '::ffff:0:a83f:8110',
+      '::a83f:8110',
+      '64:ff9b::a83f:8110',
+      '2002:a83f:8110::1',
+      '2001:0:102:304:0:beef:57c0:7eef',
+      '2001:db8::5efe:a83f:8110',
+    ])('should detect the Azure platform address as %s', (address) =>
+      expect(isPrivateIP(address)).toBe(true),
+    );
+
+    it.each(['168.63.129.15', '168.63.129.17', '168.63.128.16', '64:ff9b::a83f:8111'])(
+      'should leave its neighbour %s public',
+      (address) => expect(isPrivateIP(address)).toBe(false),
+    );
   });
 
   describe('IPv4-mapped IPv6 addresses', () => {
@@ -676,9 +714,10 @@ describe('isActionDomainAllowed - DNS resolution SSRF protection', () => {
     expect(await isActionDomainAllowed('example.com', null)).toBe(true);
   });
 
-  it('should not perform DNS check when allowedDomains is configured', async () => {
-    expect(await isActionDomainAllowed('example.com', ['example.com'])).toBe(true);
-    expect(mockedLookup).not.toHaveBeenCalled();
+  it('checks DNS even when the hostname matches the domain allowlist', async () => {
+    mockedLookup.mockResolvedValueOnce([{ address: '10.0.0.5', family: 4 }] as never);
+    expect(await isActionDomainAllowed('example.com', ['example.com'])).toBe(false);
+    expect(mockedLookup).toHaveBeenCalledWith('example.com', { all: true });
   });
 });
 
@@ -708,12 +747,15 @@ describe('isActionDomainAllowed', () => {
       expect(await isActionDomainAllowed('https://openai.com', null)).toBe(true);
     });
 
-    it('should allow SSRF targets when explicitly in allowedDomains (admin override)', async () => {
-      // Admins can explicitly allow internal targets if needed
+    it('requires an address exemption even when a domain rule matches', async () => {
       const allowedDomains = ['localhost', '127.0.0.1', 'rag_api'];
-      expect(await isActionDomainAllowed('localhost', allowedDomains)).toBe(true);
-      expect(await isActionDomainAllowed('127.0.0.1', allowedDomains)).toBe(true);
-      expect(await isActionDomainAllowed('rag_api', allowedDomains)).toBe(true);
+      expect(await isActionDomainAllowed('http://localhost:8080', allowedDomains)).toBe(false);
+      expect(
+        await isActionDomainAllowed('http://localhost:8080', allowedDomains, ['localhost:8080']),
+      ).toBe(true);
+      expect(
+        await isActionDomainAllowed('http://127.0.0.1:8080', ['localhost'], ['127.0.0.1:8080']),
+      ).toBe(false);
     });
 
     it('should still block SSRF targets not in allowedDomains even when list is configured', async () => {
@@ -886,9 +928,11 @@ describe('isActionDomainAllowed', () => {
         expect(
           await isActionDomainAllowed('https://api.example.com:443', portRestrictedDomains),
         ).toBe(true);
-        expect(await isActionDomainAllowed('http://internal:8080', portRestrictedDomains)).toBe(
-          true,
-        );
+        expect(
+          await isActionDomainAllowed('http://internal:8080', portRestrictedDomains, [
+            'internal:8080',
+          ]),
+        ).toBe(true);
       });
 
       it('should deny different port', async () => {
@@ -941,12 +985,22 @@ describe('isActionDomainAllowed', () => {
       });
 
       it('should allow internal targets with explicit protocol/port (admin override)', async () => {
-        expect(await isActionDomainAllowed('http://localhost:3000', mixedDomains)).toBe(true);
+        expect(
+          await isActionDomainAllowed('http://localhost:3000', mixedDomains, ['localhost:3000']),
+        ).toBe(true);
         // Different port should fail
         expect(await isActionDomainAllowed('http://localhost:8080', mixedDomains)).toBe(false);
         // Different protocol should fail
         expect(await isActionDomainAllowed('https://localhost:3000', mixedDomains)).toBe(false);
       });
+    });
+
+    it('should match a wildcard that carries a protocol', async () => {
+      const allowed = ['https://*.example.com'];
+      expect(await isActionDomainAllowed('https://api.example.com', allowed)).toBe(true);
+      expect(await isActionDomainAllowed('https://example.com', allowed)).toBe(true);
+      expect(await isActionDomainAllowed('http://api.example.com', allowed)).toBe(false);
+      expect(await isActionDomainAllowed('https://api.other.com', allowed)).toBe(false);
     });
   });
 });
@@ -1083,10 +1137,10 @@ describe('isMCPDomainAllowed', () => {
       expect(await isMCPDomainAllowed(config, allowedDomains)).toBe(true);
     });
 
-    it('should allow localhost when explicitly in allowedDomains (admin override)', async () => {
-      // Admins can explicitly allow localhost for local MCP servers
+    it('requires an address exemption for an allowlisted localhost server', async () => {
       const config = { url: 'http://localhost:3001/sse' };
-      expect(await isMCPDomainAllowed(config, allowedDomains)).toBe(true);
+      expect(await isMCPDomainAllowed(config, allowedDomains)).toBe(false);
+      expect(await isMCPDomainAllowed(config, allowedDomains, ['localhost:3001'])).toBe(true);
     });
 
     it('should reject non-allowed domain', async () => {
@@ -1204,12 +1258,20 @@ describe('isMCPDomainAllowed', () => {
 
     it('should allow host.docker.internal when explicitly in allowedDomains', async () => {
       const config = { url: 'http://host.docker.internal:8044/mcp' };
-      expect(await isMCPDomainAllowed(config, ['host.docker.internal'])).toBe(true);
+      expect(
+        await isMCPDomainAllowed(config, ['host.docker.internal'], ['host.docker.internal:8044']),
+      ).toBe(true);
     });
 
     it('should allow host.docker.internal with protocol/port restriction', async () => {
       const config = { url: 'http://host.docker.internal:8044/mcp' };
-      expect(await isMCPDomainAllowed(config, ['http://host.docker.internal:8044'])).toBe(true);
+      expect(
+        await isMCPDomainAllowed(
+          config,
+          ['http://host.docker.internal:8044'],
+          ['host.docker.internal:8044'],
+        ),
+      ).toBe(true);
     });
 
     it('should reject host.docker.internal with wrong protocol restriction', async () => {
@@ -1229,7 +1291,9 @@ describe('isMCPDomainAllowed', () => {
 
     it('should allow .local TLD when explicitly in allowedDomains', async () => {
       const config = { url: 'http://myserver.local/mcp' };
-      expect(await isMCPDomainAllowed(config, ['myserver.local'])).toBe(true);
+      expect(await isMCPDomainAllowed(config, ['myserver.local'], ['myserver.local:80'])).toBe(
+        true,
+      );
     });
   });
 
@@ -1271,7 +1335,7 @@ describe('isMCPDomainAllowed', () => {
 
     it('should allow ws:// URL when hostname is in allowedDomains', async () => {
       const config = { url: 'ws://localhost:8080/mcp' };
-      expect(await isMCPDomainAllowed(config, ['localhost'])).toBe(true);
+      expect(await isMCPDomainAllowed(config, ['localhost'], ['localhost:8080'])).toBe(true);
     });
 
     it('should allow all MCP protocols (http, https, ws, wss)', async () => {
@@ -1410,6 +1474,51 @@ describe('isOAuthUrlAllowed', () => {
       expect(isOAuthUrlAllowed('http://10.0.0.1:6379/token', ['http://10.0.0.1:8080'])).toBe(false);
       expect(isOAuthUrlAllowed('http://10.0.0.1:25/token', ['http://10.0.0.1:8080'])).toBe(false);
     });
+
+    it('should match a wildcard that carries a protocol and port', () => {
+      const allowed = ['https://*.example.com:8443'];
+      expect(isOAuthUrlAllowed('https://auth.example.com:8443/token', allowed)).toBe(true);
+      expect(isOAuthUrlAllowed('http://auth.example.com:8443/token', allowed)).toBe(false);
+      expect(isOAuthUrlAllowed('https://auth.example.com/token', allowed)).toBe(false);
+      expect(isOAuthUrlAllowed('https://auth.other.com:8443/token', allowed)).toBe(false);
+    });
+  });
+});
+
+describe('wildcard entries that carry a scheme', () => {
+  beforeEach(() => {
+    mockedLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
+  });
+
+  const allowed = ['wss://*.example.com:8443'];
+
+  it('covers the bare domain and any subdomain on that scheme and port', async () => {
+    for (const host of ['example.com', 'api.example.com', 'deep.api.example.com']) {
+      expect(await isMCPDomainAllowed({ url: `wss://${host}:8443/mcp` }, allowed)).toBe(true);
+    }
+  });
+
+  it.each([
+    'ws://api.example.com:8443',
+    'https://api.example.com:8443',
+    'wss://api.example.com:9443',
+    'wss://api.example.com',
+    'wss://evilexample.com:8443',
+    'wss://example.com.evil.com:8443',
+    'wss://api.example.com@evil.com:8443',
+  ])('refuses %s', async (url) => {
+    expect(await isMCPDomainAllowed({ url }, allowed)).toBe(false);
+  });
+
+  it.each([
+    ['https://*.', 'https://evil.com.'],
+    ['*.', 'https://evil.com.'],
+    ['https://www.*.example.com', 'https://api.example.com'],
+    ['https://*.example.com@evil.com', 'https://api.evil.com'],
+    ['*.example.com@evil.com', 'https://api.evil.com'],
+  ])('does not read %s as covering %s', async (entry, url) => {
+    expect(await isActionDomainAllowed(url, [entry])).toBe(false);
+    expect(isOAuthUrlAllowed(url, [entry])).toBe(false);
   });
 });
 
@@ -1419,54 +1528,52 @@ describe('validateEndpointURL', () => {
   });
 
   it('should throw for unparseable URLs', async () => {
-    await expect(validateEndpointURL('not-a-url', 'test-ep')).rejects.toThrow(
-      'Invalid base URL for test-ep',
-    );
+    await expect(validateEndpointURL('not-a-url', 'test-ep')).rejects.toThrow('cannot be used');
   });
 
   it('should throw for localhost URLs', async () => {
     await expect(validateEndpointURL('http://localhost:8080/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for private IP URLs', async () => {
     await expect(validateEndpointURL('http://192.168.1.1/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
     await expect(validateEndpointURL('http://10.0.0.1/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
     await expect(validateEndpointURL('http://172.16.0.1/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for link-local / metadata IP', async () => {
     await expect(
       validateEndpointURL('http://169.254.169.254/latest/meta-data/', 'test-ep'),
-    ).rejects.toThrow('targets a restricted address');
+    ).rejects.toThrow('cannot be used');
   });
 
   it('should throw for loopback IP', async () => {
     await expect(validateEndpointURL('http://127.0.0.1:11434/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for internal Docker/Kubernetes hostnames', async () => {
     await expect(validateEndpointURL('http://redis:6379/', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
     await expect(validateEndpointURL('http://mongodb:27017/', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw when hostname DNS-resolves to a private IP', async () => {
     mockedLookup.mockResolvedValueOnce([{ address: '10.0.0.5', family: 4 }] as never);
     await expect(validateEndpointURL('https://evil.example.com/v1', 'test-ep')).rejects.toThrow(
-      'resolves to a restricted address',
+      'cannot be used',
     );
   });
 
@@ -1486,51 +1593,70 @@ describe('validateEndpointURL', () => {
 
   it('should throw for non-HTTP/HTTPS schemes', async () => {
     await expect(validateEndpointURL('ftp://example.com/v1', 'test-ep')).rejects.toThrow(
-      'only HTTP and HTTPS are permitted',
+      'cannot be used',
     );
     await expect(validateEndpointURL('file:///etc/passwd', 'test-ep')).rejects.toThrow(
-      'only HTTP and HTTPS are permitted',
+      'cannot be used',
     );
     await expect(validateEndpointURL('data:text/plain,hello', 'test-ep')).rejects.toThrow(
-      'only HTTP and HTTPS are permitted',
+      'cannot be used',
     );
   });
 
   it('should throw for IPv6 loopback URL', async () => {
     await expect(validateEndpointURL('http://[::1]:8080/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for IPv6 link-local URL', async () => {
     await expect(validateEndpointURL('http://[fe80::1]/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for IPv6 unique-local URL', async () => {
     await expect(validateEndpointURL('http://[fc00::1]/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for .local TLD hostname', async () => {
     await expect(validateEndpointURL('http://myservice.local/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
   it('should throw for .internal TLD hostname', async () => {
     await expect(validateEndpointURL('http://api.internal/v1', 'test-ep')).rejects.toThrow(
-      'targets a restricted address',
+      'cannot be used',
     );
   });
 
-  it('should pass when DNS lookup fails (fail-open)', async () => {
+  it('should give one message for every refusal and log the reason', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation();
+    const refusals: Array<[string, string]> = [
+      ['not-a-url', 'it is not a URL'],
+      ['ftp://example.com/v1', 'only HTTP and HTTPS are permitted'],
+      ['http://10.0.0.5:11434/v1', '10.0.0.5:11434 is a restricted address'],
+      ['https://a.example.com/v1', 'a.example.com:443 resolves to a restricted address'],
+      ['https://b.example.com/v1', 'b.example.com:443 cannot be resolved'],
+    ];
+    mockedLookup.mockResolvedValueOnce([{ address: '10.0.0.5', family: 4 }] as never);
     mockedLookup.mockRejectedValueOnce(new Error('ENOTFOUND'));
-    await expect(
-      validateEndpointURL('https://nonexistent.example.com/v1', 'test-ep'),
-    ).resolves.toBeUndefined();
+
+    for (const [url, reason] of refusals) {
+      await expect(validateEndpointURL(url, 'test-ep')).rejects.toThrow(
+        new Error(
+          JSON.stringify({
+            type: 'invalid_base_url',
+            message: 'The base URL for test-ep cannot be used.',
+          }),
+        ),
+      );
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining(reason));
+    }
+    warn.mockRestore();
   });
 
   it('should throw structured JSON with type invalid_base_url', async () => {
@@ -1541,7 +1667,7 @@ describe('validateEndpointURL', () => {
     const parsed = JSON.parse((error as Error).message);
     expect(parsed.type).toBe('invalid_base_url');
     expect(parsed.message).toContain('my-ep');
-    expect(parsed.message).toContain('targets a restricted address');
+    expect(parsed.message).toContain('cannot be used');
   });
 });
 
@@ -1697,19 +1823,19 @@ describe('SSRF allowedAddresses exemption', () => {
     it('rejects a different port on the same allowed private address', async () => {
       await expect(
         validateEndpointURL('http://localhost:22/v1', 'ollama', ['localhost:11434']),
-      ).rejects.toThrow('targets a restricted address');
+      ).rejects.toThrow('cannot be used');
     });
 
     it('still rejects unlisted private IPs when allowedAddresses is set', async () => {
       await expect(
         validateEndpointURL('http://192.168.1.1/v1', 'test-ep', ['10.0.0.5:80']),
-      ).rejects.toThrow('targets a restricted address');
+      ).rejects.toThrow('cannot be used');
     });
 
     it('still rejects non-http schemes regardless of allowedAddresses', async () => {
       await expect(
         validateEndpointURL('file:///etc/passwd', 'test-ep', ['localhost:11434']),
-      ).rejects.toThrow('only HTTP and HTTPS are permitted');
+      ).rejects.toThrow('cannot be used');
     });
   });
 
@@ -1791,5 +1917,33 @@ describe('SSRF allowedAddresses exemption', () => {
       expect(isOAuthUrlAllowed('127.0.0.1', null, ['127.0.0.1:443'])).toBe(false);
       expect(isOAuthUrlAllowed('//10.0.0.5/oauth', null, ['10.0.0.5:443'])).toBe(false);
     });
+  });
+});
+
+describe('destination hostname and port validation', () => {
+  it('checks the actual hostname against address exemptions', async () => {
+    const url = 'https://www.service.local/mcp';
+    const domains = ['www.service.local'];
+    const addresses = ['www.service.local:443'];
+    await expect(isActionDomainAllowed(url, domains, addresses)).resolves.toBe(true);
+    await expect(isMCPDomainAllowed({ url }, domains, addresses)).resolves.toBe(true);
+    await expect(isMCPDomainAllowed({ url }, domains, ['service.local:443'])).resolves.toBe(false);
+    expect(isOAuthUrlAllowed(url, [], addresses)).toBe(true);
+    expect(isOAuthUrlAllowed(url, [], ['service.local:443'])).toBe(false);
+  });
+
+  it('reads an explicit default port from the authority only', async () => {
+    const domains = ['https://localhost:443'];
+    const addresses = ['localhost:443'];
+    const url = 'https://localhost:443/mcp';
+    await expect(isMCPDomainAllowed({ url }, domains, addresses)).resolves.toBe(true);
+    for (const wrong of [
+      'https://localhost/mcp:443/foo',
+      'https://localhost/mcp?value=:443',
+      'https://localhost/mcp#value:443',
+    ]) {
+      expect(isOAuthUrlAllowed(wrong, domains)).toBe(false);
+      await expect(isMCPDomainAllowed({ url: wrong }, domains, addresses)).resolves.toBe(false);
+    }
   });
 });

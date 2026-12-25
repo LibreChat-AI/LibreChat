@@ -1,5 +1,10 @@
 import { readScheduleMCPOutcomes, scheduleMCPOutcomeSchema } from 'librechat-data-provider';
-import type { TSchedule, ScheduleMCPStatus, ScheduleMCPOutcome } from 'librechat-data-provider';
+import type {
+  TSchedule,
+  ScheduleMCPStatus,
+  ScheduleMCPOutcome,
+  ScheduleDisabledReason,
+} from 'librechat-data-provider';
 import type { TranslationKeys, useLocalize } from '~/hooks';
 
 export const MCP_STATUS_LABELS: Record<ScheduleMCPStatus, TranslationKeys> = {
@@ -41,14 +46,69 @@ function needsUnattendedProvider(outcome: ScheduleMCPOutcome): boolean {
   );
 }
 
+/**
+ * A server that exchanges the owner's sign-in had none to use, which background sign-in gives it.
+ * A server that takes the user's token as its bearer is refused with a `recovery`, and stays
+ * refused with a stored sign-in, so it must not be sent there.
+ */
+function needsBackgroundSignIn(outcome: ScheduleMCPOutcome): boolean {
+  return needsUnattendedProvider(outcome) && outcome.recovery == null;
+}
+
 export function scheduleMCPStatusLabel(outcome: ScheduleMCPOutcome): TranslationKeys {
   // The way out comes first, skipped or not: authorizing the schedule and asking an
   // administrator are not what reconnecting the server does.
+  if (needsBackgroundSignIn(outcome)) return 'com_ui_schedule_mcp_background_sign_in';
   if (needsUnattendedProvider(outcome)) return 'com_ui_schedule_mcp_unattended_auth';
   if (needsScheduleAuthorization(outcome)) return 'com_ui_schedule_mcp_authorization';
   if (outcome.skipped === true && outcome.status !== 'ready')
     return MCP_SKIPPED_LABELS[outcome.status];
   return MCP_STATUS_LABELS[outcome.status];
+}
+
+export const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = {
+  mcp_reauth_required: 'com_ui_schedule_disabled_mcp_reauth',
+  mcp_configuration_missing: 'com_ui_schedule_disabled_mcp_configuration',
+  mcp_permission_denied: 'com_ui_schedule_disabled_mcp_permission',
+  too_many_failures: 'com_ui_schedule_disabled_too_many_failures',
+  agent_deleted: 'com_ui_schedule_disabled_agent_deleted',
+  invalid_schedule: 'com_ui_schedule_disabled_invalid',
+  permission_revoked: 'com_ui_schedule_disabled_permission_revoked',
+  insufficient_balance: 'com_ui_schedule_disabled_insufficient_balance',
+  project_deleted: 'com_ui_schedule_disabled_project_deleted',
+  project_required: 'com_ui_schedule_disabled_project_required',
+  sign_in_required: 'com_ui_schedule_disabled_sign_in_required',
+  missed: 'com_ui_schedule_disabled_missed',
+};
+
+/** Why Run now started nothing, by the server's `skipped` code. The last four turn the
+ *  schedule off, so they read as its disabled reason does. */
+const RUN_SKIPPED_LABELS: Record<string, TranslationKeys> = {
+  overlap: 'com_ui_schedule_run_now_overlap',
+  balance: 'com_ui_schedule_run_now_balance',
+  capacity: 'com_ui_schedule_run_now_capacity',
+  rate_limited: 'com_ui_schedule_run_now_rate_limited',
+  agent_deleted: DISABLED_REASON_LABELS.agent_deleted,
+  permission_revoked: DISABLED_REASON_LABELS.permission_revoked,
+  project_deleted: DISABLED_REASON_LABELS.project_deleted,
+  project_required: DISABLED_REASON_LABELS.project_required,
+};
+
+/** The server's own `error` text is never shown: it may carry provider or file details. */
+export function scheduleRunErrorMessage(
+  error: Error,
+  localize: ReturnType<typeof useLocalize>,
+): string {
+  const skipped = (error as Error & { response?: { data?: { skipped?: string } } }).response?.data
+    ?.skipped;
+  return (
+    scheduleMCPErrorMessage(error, localize) ??
+    localize(
+      (skipped != null && Object.hasOwn(RUN_SKIPPED_LABELS, skipped)
+        ? RUN_SKIPPED_LABELS[skipped]
+        : undefined) ?? 'com_ui_schedule_run_now_failed',
+    )
+  );
 }
 
 export function scheduleDisabledMCPLabel(
@@ -119,8 +179,17 @@ export function scheduleMCPErrorMessage(
       .join('; ');
   }
   const response = (
-    error as Error & { response?: { status?: number; data?: { code?: string; mcp?: object } } }
+    error as Error & {
+      response?: { status?: number; data?: { code?: string; skipped?: string; mcp?: object } };
+    }
   ).response;
+  if (response?.data?.skipped === 'sign_in_required')
+    return localize('com_ui_schedule_sign_in_required');
+  if (response?.data?.code === 'fixed_schedule_target_unavailable')
+    return localize('com_ui_schedule_target_unavailable');
+  if (response?.data?.code === 'time_passed') return localize('com_ui_schedule_time_passed');
+  if (response?.data?.code === 'workspace_enable_required')
+    return localize('com_ui_schedule_workspace_enable_required');
   return response?.data?.code === 'mcp_unavailable'
     ? localize(MCP_STATUS_LABELS.mcp_unavailable)
     : undefined;

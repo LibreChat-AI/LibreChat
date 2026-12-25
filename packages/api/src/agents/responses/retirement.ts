@@ -1,16 +1,21 @@
 import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseCheckpointIdentity } from './checkpoint';
 import type { ResponseCompletionRecord } from './completion';
+import type { ResponseError } from './types';
 import {
   createResponseCompletion,
   createResponseExecutionRelease,
   createResponseExecutionConfirmation,
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
+import { isReviewExpired, REVIEW_EXPIRED } from './expiry';
 import { responseTenantId } from './scope';
+import { pausedOutput } from './segments';
 
 export interface ResponseRetirementDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   jobs: Pick<
     GenerationJobManagerClass,
@@ -22,23 +27,32 @@ export interface ResponseRetirementDependencies {
     checkpointNamespace: string,
   ) => Promise<void>;
   recoverTerminal?: (record: StoredResponseRecord) => Promise<ResponseCompletionRecord>;
+  /** Frees what a saved decision holds for a worker that may never come. Must not throw. */
+  releaseDecision?: (record: StoredResponseRecord) => Promise<void>;
   now?: () => number;
+}
+
+/** A delivery the queue gave up: why, and the response as it was when that was decided. */
+export interface RefusedDelivery {
+  record: StoredResponseRecord;
+  error: ResponseError;
 }
 
 const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
 
 /** Internal cleanup authority: may stop one owned response, never execute or disclose its output. */
-export function createResponseRetirement(
-  deps: ResponseRetirementDependencies,
-): (
+export function createResponseRetirement(deps: ResponseRetirementDependencies): (
   owner: ResponseOwner,
   responseId: string,
   confirmRestartOrphan?: (record: StoredResponseRecord) => Promise<boolean>,
+  /** Ends the response as failed, unless its run did start or its owner stopped it. */
+  refusal?: RefusedDelivery,
 ) => Promise<'stopped' | 'pending'> {
   const recover =
     deps.recoverTerminal ??
     createResponseCompletion({
+      getFileCipher: deps.getFileCipher,
       storage: deps.storage,
       confirmExecution: createResponseExecutionConfirmation(deps.jobs),
       cleanupCheckpoint:
@@ -159,12 +173,54 @@ export function createResponseRetirement(
     );
     return 'stopped';
   }
-  return async (owner, responseId, confirmRestartOrphan) => {
-    let record = await deps.storage.requestCancellation(
-      owner,
-      responseId,
-      (deps.now ?? Date.now)(),
-    );
+  return async (owner, responseId, confirmRestartOrphan, refusal) => {
+    const outcome = ({ cancellationRequestedAt }: StoredResponseRecord) =>
+      refusal && cancellationRequestedAt == null
+        ? { status: 'failed' as const, error: refusal.error }
+        : { status: 'cancelled' as const };
+    /** What the end of a run says that was stopped or refused, and the turn it leaves in the chat.
+     * A run that was stopped or waited too long did not fail, so what it had written is kept. */
+    function ended(current: StoredResponseRecord) {
+      const ending = outcome(current);
+      const kept = ending.status === 'cancelled' || ending.error === REVIEW_EXPIRED;
+      const response = {
+        ...buildPendingBackgroundResponse(current),
+        model: current.agentId,
+        ...ending,
+        ...(kept && { output: pausedOutput(current.review?.partialResponseJSON) }),
+        completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
+      };
+      return {
+        status: ending.status,
+        responseJSON: JSON.stringify(response),
+        ...(kept &&
+          current.review?.stoppedTurnJSON != null && { turnJSON: current.review.stoppedTurnJSON }),
+      };
+    }
+    /** The job of an expired pause is gone some time after the deadline. The review names the run
+     * that paused, and its checkpoint is left to expire. */
+    async function endWithoutJob(current: StoredResponseRecord): Promise<'stopped' | 'pending'> {
+      if (current.generationCreatedAt == null || !current.review) return 'pending';
+      const receipt = {
+        generationCreatedAt: current.generationCreatedAt,
+        providerExecutionId: current.review.providerExecutionId,
+        ...ended(current),
+      };
+      const staged = await deps.storage.stageTerminal(
+        owner,
+        responseId,
+        { execution: current, unstopped: receipt.status === 'failed' },
+        receipt,
+      );
+      return staged.ok && terminal(await recover(staged.record)) ? 'stopped' : 'pending';
+    }
+    // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
+    let record = refusal
+      ? await deps.storage.read(owner, responseId)
+      : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
+    // A refusal is about the decision it was given for. By now another one may wait for its worker.
+    const decided = refusal?.record ?? record;
+    if (decided?.resume) await deps.releaseDecision?.(decided);
     const retired = await finishRetired(owner, responseId);
     if (retired) return retired;
     if (!record) throw new Error('Response retirement identity unavailable');
@@ -175,18 +231,25 @@ export function createResponseRetirement(
     if (record.pendingTerminal) {
       return terminal(await recover(record)) ? 'stopped' : 'pending';
     }
+    // A late worker enrolled this run, or a later one, after all: that run settles the response.
+    if (refusal && refusal.record.generationCreatedAt !== record.generationCreatedAt)
+      return 'stopped';
     if (record.generationCreatedAt == null) {
+      const ending = outcome(record);
       const response = {
         ...buildPendingBackgroundResponse(record),
-        status: 'cancelled' as const,
+        ...ending,
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
-      const cancelled = await deps.storage.publish(owner, responseId, record.revision, {
-        status: 'cancelled',
-        responseJSON: JSON.stringify(response),
-      });
+      const ended = await deps.storage.publish(
+        owner,
+        responseId,
+        record.revision,
+        { status: ending.status, responseJSON: JSON.stringify(response) },
+        { unstopped: ending.status === 'failed' },
+      );
       // This CAS beats enrollment publication, which must succeed before provider startup.
-      if (cancelled.ok) return 'stopped';
+      if (ended.ok) return 'stopped';
       record = await deps.storage.read(owner, responseId);
       if (!record) {
         const retired = await finishRetired(owner, responseId);
@@ -197,8 +260,11 @@ export function createResponseRetirement(
         await recover(record);
         return 'stopped';
       }
+      // The next try decides anew from the response as it is now.
+      if (refusal) throw new Error('Refused response changed while it was ended');
     }
     const job = await deps.jobs.getJob(responseId);
+    if (!job && isReviewExpired(record, (deps.now ?? Date.now)())) return endWithoutJob(record);
     if (!job) {
       // Only an authorized channel Stop may settle a restart orphan. A review, resume,
       // or completion receipt owns its checkpoint. Unpublished fragments retain their TTL.
@@ -233,6 +299,13 @@ export function createResponseRetirement(
       job.metadata.responseMessageId !== record.responseId
     )
       throw new Error('Response retirement generation changed');
+    if (
+      refusal &&
+      (record.resume?.providerExecutionId !== refusal.record.resume?.providerExecutionId ||
+        (record.resume &&
+          job.metadata.providerExecutionStartedId === record.resume.providerExecutionId))
+    )
+      return 'stopped';
     const epoch = record.generationCreatedAt;
     const agentId = record.agentId;
     const conversationId = record.conversationId;
@@ -280,23 +353,16 @@ export function createResponseRetirement(
       if (current.generationCreatedAt !== epoch)
         throw new Error('Response retirement journal changed');
       if (terminal(current) || current.pendingTerminal || current.preparedTerminal) return;
-      if (current.cancellationRequestedAt == null)
+      if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;
-      const response = {
-        ...buildPendingBackgroundResponse(current),
-        model: current.agentId,
-        status: 'cancelled' as const,
-        completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
-      };
       const receipt = {
         generationCreatedAt: epoch,
         providerExecutionId: proof.providerExecutionId,
         ...(proof.providerExecutionOwnerId == null
           ? {}
           : { ownerId: proof.providerExecutionOwnerId }),
-        status: 'cancelled' as const,
-        responseJSON: JSON.stringify(response),
+        ...ended(current),
         ...(current.review
           ? {
               checkpointNamespace: proof.checkpointNamespace,
@@ -310,29 +376,39 @@ export function createResponseRetirement(
         const staged = await deps.storage.stageTerminal(
           owner,
           responseId,
-          { execution: current },
+          { execution: current, unstopped: receipt.status === 'failed' },
           receipt,
         );
         if (!staged.ok) throw new Error('Response retirement receipt conflicted');
       } catch (error) {
         const saved = await deps.storage.read(owner, responseId);
         if (!saved && (await cleanupRetiredAttempt())) return;
+        // The worker may have saved its own end of this run since the read above. That one counts.
         if (
           !saved ||
           saved.generationCreatedAt !== epoch ||
           (!terminal(saved) &&
-            (saved.pendingTerminal?.providerExecutionId !== receipt.providerExecutionId ||
-              saved.pendingTerminal.responseJSON !== receipt.responseJSON))
+            saved.preparedTerminal?.providerExecutionId !== receipt.providerExecutionId &&
+            saved.pendingTerminal?.providerExecutionId !== receipt.providerExecutionId)
         )
           throw error;
       }
     }
-    await deps.jobs.abortJob(responseId, {
+    const aborted = await deps.jobs.abortJob(responseId, {
       expectedCreatedAt: record.generationCreatedAt,
+      // A Stop follows the run wherever it goes. A refusal only ends the attempt it looked at.
+      ...(refusal && {
+        expectedProviderExecutionId: providerExecutionId,
+        ...((job.status === 'running' || job.status === 'requires_action') && {
+          expectedActiveStatus: job.status,
+        }),
+      }),
       awaitProviderDrain: true,
       retainTerminalPersistence: true,
       beforePublish: stageCancellation,
     });
+    if (refusal && aborted.failureReason === 'generation_replaced')
+      throw new Error('Refused response changed while it was ended');
     // Closure can win while the outer abort drains. Reuse cleanup authority,
     // without attempting to publish into the now-closed canonical scope.
     const retiredAfterDrain = await finishRetired(owner, responseId, true);

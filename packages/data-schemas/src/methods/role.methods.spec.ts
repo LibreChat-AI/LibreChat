@@ -9,10 +9,11 @@ import {
   CacheKeys,
 } from 'librechat-data-provider';
 import type { IRole, IUser, RolePermissions } from '..';
+import { createRoleMethods, RoleDeletionError, RoleConflictError } from './role';
 import { _resetStrictCache } from '../models/plugins/tenantIsolation';
-import { createRoleMethods, RoleDeletionError } from './role';
 import { tenantStorage } from '~/config/tenantContext';
 import { createModels } from '../models';
+import logger from '~/config/winston';
 
 jest.mock('~/config/winston', () => ({
   error: jest.fn(),
@@ -43,6 +44,7 @@ let listUsersByRole: ReturnType<typeof createRoleMethods>['listUsersByRole'];
 let countUsersByRole: ReturnType<typeof createRoleMethods>['countUsersByRole'];
 let updateRoleByName: ReturnType<typeof createRoleMethods>['updateRoleByName'];
 let setRolePermissions: ReturnType<typeof createRoleMethods>['setRolePermissions'];
+let markRoleMigration: ReturnType<typeof createRoleMethods>['markRoleMigration'];
 let listRoles: ReturnType<typeof createRoleMethods>['listRoles'];
 let countRoles: ReturnType<typeof createRoleMethods>['countRoles'];
 let getPartitionRole: ReturnType<typeof createRoleMethods>['getPartitionRole'];
@@ -65,6 +67,7 @@ beforeAll(async () => {
   deleteRoleByName = methods.deleteRoleByName;
   updateRoleByName = methods.updateRoleByName;
   setRolePermissions = methods.setRolePermissions;
+  markRoleMigration = methods.markRoleMigration;
   updateUsersByRole = methods.updateUsersByRole;
   updateUsersRoleByIds = methods.updateUsersRoleByIds;
   listUsersByRole = methods.listUsersByRole;
@@ -176,6 +179,29 @@ describe('findRolesByNames', () => {
 });
 
 describe('updateAccessPermissions', () => {
+  it('keeps the other flags of a type moved up from the legacy top level', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-picker',
+      permissions: {},
+      [PermissionTypes.PEOPLE_PICKER]: {
+        [Permissions.VIEW_USERS]: false,
+        [Permissions.VIEW_GROUPS]: true,
+        [Permissions.VIEW_ROLES]: true,
+      },
+    });
+
+    await updateAccessPermissions('legacy-picker', {
+      [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: true },
+    });
+
+    const role = await Role.findOne({ name: 'legacy-picker' }).lean();
+    expect(role?.permissions?.[PermissionTypes.PEOPLE_PICKER]).toEqual({
+      [Permissions.VIEW_USERS]: true,
+      [Permissions.VIEW_GROUPS]: true,
+      [Permissions.VIEW_ROLES]: true,
+    });
+  });
+
   it('should update permissions when changes are needed', async () => {
     await new Role({
       name: SystemRoles.USER,
@@ -537,9 +563,12 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const userRole = await getRoleByName(SystemRoles.USER);
-    expect(userRole.permissions[PermissionTypes.PROMPTS]).toEqual(
-      customUserRole.permissions[PermissionTypes.PROMPTS],
-    );
+    const prompts = customUserRole.permissions[PermissionTypes.PROMPTS];
+    /** The only addition: SHARE_GROUPS inherited from SHARE. */
+    expect(userRole.permissions[PermissionTypes.PROMPTS]).toEqual({
+      ...prompts,
+      [Permissions.SHARE_GROUPS]: prompts[Permissions.SHARE],
+    });
     expect(userRole.permissions[PermissionTypes.BOOKMARKS]).toEqual(
       customUserRole.permissions[PermissionTypes.BOOKMARKS],
     );
@@ -604,9 +633,11 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const adminRole = await getRoleByName(SystemRoles.ADMIN);
-    expect(adminRole.permissions[PermissionTypes.PROMPTS]).toEqual(
-      partialAdminRole.permissions[PermissionTypes.PROMPTS],
-    );
+    const prompts = partialAdminRole.permissions[PermissionTypes.PROMPTS];
+    expect(adminRole.permissions[PermissionTypes.PROMPTS]).toEqual({
+      ...prompts,
+      [Permissions.SHARE_GROUPS]: prompts[Permissions.SHARE],
+    });
     expect(adminRole.permissions[PermissionTypes.AGENTS]).toBeDefined();
     expect(adminRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBeDefined();
     expect(adminRole.permissions[PermissionTypes.AGENTS]?.USE).toBeDefined();
@@ -676,6 +707,27 @@ describe('initializeRoles - SHARE permission preservation', () => {
     expect(userRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBe(true);
   });
 
+  it('gives a role stored before SHARE_GROUPS the group sharing its SHARE allowed, once', async () => {
+    await new Role({
+      name: SystemRoles.USER,
+      permissions: {
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true },
+      },
+    }).save();
+
+    await initializeRoles();
+    const migrated = await Role.findOne({ name: SystemRoles.USER }).lean();
+    expect(migrated?.permissions?.[PermissionTypes.AGENTS]?.SHARE_GROUPS).toBe(true);
+    await Role.updateOne(
+      { name: SystemRoles.USER },
+      { $set: { [`permissions.${PermissionTypes.AGENTS}.${Permissions.SHARE_GROUPS}`]: false } },
+    );
+    await initializeRoles();
+
+    const userRole = await Role.findOne({ name: SystemRoles.USER }).lean();
+    expect(userRole?.permissions?.[PermissionTypes.AGENTS]?.SHARE_GROUPS).toBe(false);
+  });
+
   it('fills missing fields without clobbering a present SHARE:true on USER AGENTS', async () => {
     await new Role({
       name: SystemRoles.USER,
@@ -717,6 +769,7 @@ describe('initializeRoles - SHARE permission preservation', () => {
       USE: true,
       CREATE: true,
       SHARE: true,
+      SHARE_GROUPS: true,
       SHARE_PUBLIC: true,
     });
   });
@@ -869,6 +922,20 @@ describe('createRoleByName', () => {
   });
 });
 
+/** Runs `around` in place of the role delete's execution, so a test can land writes on either
+ * side of the delete; `remove` performs it. */
+function aroundRoleDelete(around: (remove: () => Promise<unknown>) => Promise<unknown>) {
+  const real = Role.findOneAndDelete.bind(Role);
+  return jest.spyOn(Role, 'findOneAndDelete').mockImplementationOnce(((
+    filter: mongoose.QueryFilter<IRole>,
+  ) => {
+    const query = real(filter);
+    const exec = query.exec.bind(query);
+    query.exec = (() => around(exec)) as typeof query.exec;
+    return query;
+  }) as unknown as typeof Role.findOneAndDelete);
+}
+
 describe('deleteRoleByName', () => {
   it('deletes a custom role and reassigns users to USER', async () => {
     await createRoleByName({ name: 'editor' });
@@ -907,7 +974,7 @@ describe('deleteRoleByName', () => {
     let first = true;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -957,7 +1024,7 @@ describe('deleteRoleByName', () => {
     let overlapping: Awaited<ReturnType<typeof deleteRoleByName>> = null;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1003,7 +1070,7 @@ describe('deleteRoleByName', () => {
     let readded = false;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1042,7 +1109,7 @@ describe('deleteRoleByName', () => {
     let joined = 0;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1089,7 +1156,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1126,7 +1193,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1155,53 +1222,56 @@ describe('deleteRoleByName', () => {
   it.each([
     ['given', true],
     ['resolved', false],
-  ])('never moves the members of a role recreated mid-delete (id %s)', async (_label, withId) => {
-    const original = await createRoleByName({ name: 'editor' });
-    const alice = await User.create({
-      name: 'Alice',
-      email: 'alice@test.com',
-      role: 'editor',
-      username: 'alice',
-    });
-    let danaId = '';
-    const realUpdateMany = User.updateMany.bind(User);
-    const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
-      update: mongoose.UpdateQuery<IUser>,
-      options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
-    ) =>
-      (async () => {
-        const result = await realUpdateMany(filter, update, options);
-        if ((update as { $set?: Record<string, unknown> }).$set?.role === SystemRoles.USER) {
-          /** After the first pass: the role is deleted, recreated, and given a new member. */
-          await Role.deleteOne({ _id: original._id });
-          await createRoleByName({ name: 'editor' });
-          const dana = await User.create({
-            name: 'Dana',
-            email: 'dana@test.com',
-            role: 'editor',
-            username: 'dana',
-          });
-          danaId = dana._id.toString();
-        }
-        return result;
-      })()) as unknown as typeof User.updateMany);
+  ])(
+    '@scenario:recreated-role-members-survive-deletion never moves the members of a role recreated mid-delete (id %s)',
+    async (_label, withId) => {
+      const original = await createRoleByName({ name: 'editor' });
+      const alice = await User.create({
+        name: 'Alice',
+        email: 'alice@test.com',
+        role: 'editor',
+        username: 'alice',
+      });
+      let danaId = '';
+      const realUpdateMany = User.updateMany.bind(User);
+      const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
+        filter: mongoose.QueryFilter<IUser>,
+        update: mongoose.UpdateQuery<IUser>,
+        options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
+      ) =>
+        (async () => {
+          const result = await realUpdateMany(filter, update, options);
+          if ((update as { $set?: Record<string, unknown> }).$set?.role === SystemRoles.USER) {
+            /** After the first pass: the role is deleted, recreated, and given a new member. */
+            await Role.deleteOne({ _id: original._id });
+            await createRoleByName({ name: 'editor' });
+            const dana = await User.create({
+              name: 'Dana',
+              email: 'dana@test.com',
+              role: 'editor',
+              username: 'dana',
+            });
+            danaId = dana._id.toString();
+          }
+          return result;
+        })()) as unknown as typeof User.updateMany);
 
-    let caught: unknown;
-    try {
-      await deleteRoleByName('editor', withId ? { id: String(original._id) } : undefined);
-    } catch (error) {
-      caught = error;
-    } finally {
-      spy.mockRestore();
-    }
+      let caught: unknown;
+      try {
+        await deleteRoleByName('editor', withId ? { id: String(original._id) } : undefined);
+      } catch (error) {
+        caught = error;
+      } finally {
+        spy.mockRestore();
+      }
 
-    expect(caught).toBeInstanceOf(RoleDeletionError);
-    expect((caught as RoleDeletionError).reason).toBe('deleted_elsewhere');
-    expect((caught as RoleDeletionError).reassignedUserIds).toEqual([alice._id.toString()]);
-    expect((await User.findById(danaId).lean())!.role).toBe('editor');
-    expect(await Role.exists({ name: 'editor' })).toBeTruthy();
-  });
+      expect(caught).toBeInstanceOf(RoleDeletionError);
+      expect((caught as RoleDeletionError).reason).toBe('deleted_elsewhere');
+      expect((caught as RoleDeletionError).reassignedUserIds).toEqual([alice._id.toString()]);
+      expect((await User.findById(danaId).lean())!.role).toBe('editor');
+      expect(await Role.exists({ name: 'editor' })).toBeTruthy();
+    },
+  );
 
   it('checks the role identity before every batch of a large role', async () => {
     const original = await createRoleByName({ name: 'editor' });
@@ -1216,7 +1286,7 @@ describe('deleteRoleByName', () => {
     let writes = 0;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1310,6 +1380,132 @@ describe('deleteRoleByName', () => {
     expect(await Role.exists({ name: 'editor' })).toBeNull();
   });
 
+  async function createEve() {
+    return User.create({
+      name: 'Eve',
+      email: 'eve@test.com',
+      role: SystemRoles.USER,
+      username: 'eve',
+    });
+  }
+
+  it('moves and reports a member assigned after its last member read, evicting their cache', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    await createRoleByName({ name: 'editor' });
+    const eve = await createEve();
+    const eveIndex = `${AUTH_USER_DOC_BY_ID_PREFIX}:${eve._id.toString()}`;
+    mockCache.get.mockImplementation(async (key: string) =>
+      key === eveIndex ? ['auth-cache-eve'] : undefined,
+    );
+    /** An administrator adds Eve once the deletion read no members left, before the delete. */
+    const spy = aroundRoleDelete(async (remove) => {
+      await User.updateOne({ _id: eve._id }, { $set: { role: 'editor' } });
+      return remove();
+    });
+
+    let deleted: Awaited<ReturnType<typeof deleteRoleByName>>;
+    try {
+      deleted = await deleteRoleByName('editor');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(deleted!.reassignedUserIds).toEqual([eve._id.toString()]);
+    expect((await User.findById(eve._id).lean())!.role).toBe(SystemRoles.USER);
+    expect(mockCache.delete).toHaveBeenCalledWith('auth-cache-eve');
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
+  });
+
+  it('moves and reports a late member when the delete commits but its acknowledgement is lost', async () => {
+    await createRoleByName({ name: 'editor' });
+    const eve = await createEve();
+    const spy = aroundRoleDelete(async (remove) => {
+      await User.updateOne({ _id: eve._id }, { $set: { role: 'editor' } });
+      await remove();
+      throw new Error('acknowledgement lost');
+    });
+
+    let caught: unknown;
+    try {
+      await deleteRoleByName('editor');
+    } catch (error) {
+      caught = error;
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(caught).toBeInstanceOf(RoleDeletionError);
+    expect((caught as RoleDeletionError).reason).toBe('delete_failed');
+    expect((caught as RoleDeletionError).reassignedUserIds).toEqual([eve._id.toString()]);
+    expect((await User.findById(eve._id).lean())!.role).toBe(SystemRoles.USER);
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
+  });
+
+  it('leaves the members of a role recreated under the name right after the delete', async () => {
+    await createRoleByName({ name: 'editor' });
+    let danaId = '';
+    const spy = aroundRoleDelete(async (remove) => {
+      const removed = await remove();
+      await createRoleByName({ name: 'editor' });
+      const dana = await User.create({
+        name: 'Dana',
+        email: 'dana@test.com',
+        role: 'editor',
+        username: 'dana',
+      });
+      danaId = dana._id.toString();
+      return removed;
+    });
+
+    let deleted: Awaited<ReturnType<typeof deleteRoleByName>>;
+    try {
+      deleted = await deleteRoleByName('editor');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(deleted!.reassignedUserIds).toEqual([]);
+    expect((await User.findById(danaId).lean())!.role).toBe('editor');
+    expect(await Role.exists({ name: 'editor' })).toBeTruthy();
+  });
+
+  it('throws late_reassignment_failed after the delete commits when moving a late member fails', async () => {
+    await createRoleByName({ name: 'editor' });
+    const eve = await createEve();
+    const deleteSpy = aroundRoleDelete(async (remove) => {
+      await User.updateOne({ _id: eve._id }, { $set: { role: 'editor' } });
+      return remove();
+    });
+    const realUpdateMany = User.updateMany.bind(User);
+    const updateSpy = jest.spyOn(User, 'updateMany').mockImplementation(((
+      filter: mongoose.QueryFilter<IUser>,
+      update: mongoose.UpdateQuery<IUser>,
+      options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
+    ) => {
+      if ((update as { $set?: Record<string, unknown> }).$set?.role === SystemRoles.USER) {
+        throw new Error('database unreachable');
+      }
+      return realUpdateMany(filter, update, options);
+    }) as unknown as typeof User.updateMany);
+
+    let caught: unknown;
+    try {
+      await deleteRoleByName('editor');
+    } catch (error) {
+      caught = error;
+    } finally {
+      deleteSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
+
+    expect(caught).toBeInstanceOf(RoleDeletionError);
+    expect((caught as RoleDeletionError).reason).toBe('late_reassignment_failed');
+    expect((caught as RoleDeletionError).reassignedUserIds).toEqual([]);
+    expect(((caught as RoleDeletionError).cause as Error).message).toBe('database unreachable');
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
+    expect((await User.findById(eve._id).lean())!.role).toBe('editor');
+  });
+
   it('keeps the reassignment tag as evidence when the write and its recovery read both fail', async () => {
     await createRoleByName({ name: 'editor' });
     const alice = await User.create({
@@ -1320,7 +1516,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const updateSpy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1333,7 +1529,7 @@ describe('deleteRoleByName', () => {
       })()) as unknown as typeof User.updateMany);
     const realFind = User.find.bind(User);
     const findSpy = jest.spyOn(User, 'find').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       ...rest: unknown[]
     ) => {
       if (filter && '_roleReassignment' in filter) {
@@ -1467,6 +1663,30 @@ describe('updateRoleByName - cache on rename', () => {
 });
 
 describe('setRolePermissions', () => {
+  it('checks expected flags where a legacy role still stores the type at the top level', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-share',
+      permissions: { [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: true } },
+      [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: false },
+    });
+
+    const kept = await setRolePermissions(
+      'legacy-share',
+      PermissionTypes.PEOPLE_PICKER,
+      { [Permissions.VIEW_USERS]: false },
+      { expected: { [`${PermissionTypes.PROMPTS}.${Permissions.SHARE}`]: false } },
+    );
+    const raced = await setRolePermissions(
+      'legacy-share',
+      PermissionTypes.PEOPLE_PICKER,
+      { [Permissions.VIEW_USERS]: true },
+      { expected: { [`${PermissionTypes.PROMPTS}.${Permissions.SHARE}`]: true } },
+    );
+
+    expect(kept?.permissions?.[PermissionTypes.PEOPLE_PICKER]?.VIEW_USERS).toBe(false);
+    expect(raced).toBeNull();
+  });
+
   it('keeps concurrent updates to different permission types of the same role', async () => {
     await createRoleByName({
       name: 'editor',
@@ -1570,6 +1790,78 @@ describe('setRolePermissions', () => {
 
     expect(role?.permissions?.[PermissionTypes.PROMPTS]).toEqual({ [Permissions.USE]: true });
     expect(await setRolePermissions('ghost', PermissionTypes.PROMPTS, {})).toBeNull();
+  });
+});
+
+describe('markRoleMigration', () => {
+  it('records a migration once and invalidates the cached role', async () => {
+    await createRoleByName({ name: 'editor' });
+    mockCache.set.mockClear();
+
+    expect(await markRoleMigration('editor', 'first')).toBe(true);
+    expect(await markRoleMigration('editor', 'first')).toBe(true);
+    expect(await markRoleMigration('editor', 'second')).toBe(true);
+
+    const stored = await Role.findOne({ name: 'editor' }).lean();
+    expect(stored?.migrations).toEqual(['first', 'second']);
+    expect(mockCache.set).toHaveBeenCalledWith('editor', null);
+  });
+
+  it('records it only while the stored flags hold the expected values', async () => {
+    await createRoleByName({
+      name: 'editor',
+      permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: true } },
+    });
+    const expected = { [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: false } };
+
+    expect(await markRoleMigration('editor', 'fix', { expected })).toBe(false);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+
+    await setRolePermissions('editor', PermissionTypes.MCP_SERVERS, {
+      [Permissions.CREATE]: false,
+    });
+    expect(await markRoleMigration('editor', 'fix', { expected })).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('returns false when no role matches the name or the id', async () => {
+    await createRoleByName({ name: 'editor' });
+
+    expect(await markRoleMigration('ghost', 'fix')).toBe(false);
+    expect(
+      await markRoleMigration('editor', 'fix', { id: new mongoose.Types.ObjectId().toString() }),
+    ).toBe(false);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('records a migration when the methods were created without a role cache', async () => {
+    await createRoleByName({ name: 'editor' });
+    const { markRoleMigration: mark } = createRoleMethods(mongoose);
+
+    expect(await mark('editor', 'fix')).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('refuses to run without a tenant context under strict isolation', async () => {
+    await createRoleByName({ name: 'editor' });
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+
+    try {
+      await expect(markRoleMigration('editor', 'fix')).rejects.toThrow(
+        'markRoleMigration attempted without tenant context',
+      );
+    } finally {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      _resetStrictCache();
+    }
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('stores migration names as strings', async () => {
+    await Role.create({ name: 'editor', migrations: [1] as unknown as string[] });
+
+    expect((await Role.collection.findOne({ name: 'editor' }))?.migrations).toEqual(['1']);
   });
 });
 
@@ -1742,6 +2034,149 @@ describe('updateUsersRoleByIds', () => {
       .sort({ username: 1 })
       .lean();
     expect(roles.map((user) => user.role)).toEqual(['editor', 'viewer']);
+  });
+});
+
+describe('role tokens of a rename', () => {
+  /** The stored token, which reads leave out unless they ask for it. */
+  const roleToken = async (id: unknown) =>
+    (await User.findById(id).select('+roleToken').lean())?.roleToken;
+
+  it('uses the configured lifetime when acquiring and renewing the rename reservation', async () => {
+    const methods = createRoleMethods(mongoose);
+    await methods.createRoleByName({ name: 'editor' });
+    await User.create({ email: 'member@example.com', role: 'editor' });
+    const now = jest.spyOn(Date, 'now');
+    const start = Date.now();
+    try {
+      now.mockReturnValue(start);
+      const token = await methods.reserveRoleRename('editor', 'writer', undefined, 95000);
+      if (!token) throw new Error('Missing rename reservation');
+      const expiry = async () =>
+        (
+          await Role.findOne({ name: 'editor' }).select('+rename').lean()
+        )?.rename?.expires.getTime();
+      expect(await expiry()).toBe(start + 95000);
+      now.mockReturnValue(start + 2500);
+      await methods.prepareRoleMembers(token);
+      expect(await expiry()).toBe(start + 97500);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('@scenario:interrupted-role-rename finishes the cascade after the role document commits', async () => {
+    const methods = createRoleMethods(mongoose);
+    await Role.init();
+    await methods.createRoleByName({ name: 'editor' });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing rename reservation');
+    await methods.prepareRoleRename(token);
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    await Role.updateOne({ name: 'writer' }, { $set: { 'rename.expires': new Date(0) } });
+
+    const restarted = createRoleMethods(mongoose);
+    await expect(restarted.createRoleByName({ name: 'editor' })).resolves.toMatchObject({
+      name: 'editor',
+    });
+    expect(await Role.findOne({ name: 'writer' }).select('+rename').lean()).not.toHaveProperty(
+      'rename',
+    );
+  });
+
+  it('@scenario:legacy-rename warns once and retains both reserved names across retries', async () => {
+    const methods = createRoleMethods(mongoose);
+    await methods.createRoleByName({ name: 'editor' });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing rename reservation');
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    await Role.updateOne({ name: 'writer' }, { $set: { 'rename.expires': new Date(0) } });
+    const warn = jest.mocked(logger.warn);
+    warn.mockClear();
+
+    const attempts = await Promise.allSettled(
+      ['editor', 'writer', 'editor'].map((name) =>
+        createRoleMethods(mongoose).createRoleByName({ name }),
+      ),
+    );
+    for (const result of attempts) {
+      expect(result).toMatchObject({ status: 'rejected', reason: expect.any(RoleConflictError) });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('config profile, capability grants and ACL entries'),
+      expect.objectContaining({ from: 'editor', to: 'writer' }),
+    );
+    expect((await Role.findOne({ name: 'writer' }).select('+names').lean())?.names).toHaveLength(2);
+  });
+
+  it('@scenario:confirmed-membership-sweeps-recover reserves both names during a rename and recovers the old name on the next create', async () => {
+    const methods = createRoleMethods(mongoose);
+    await Role.init();
+    await methods.createRoleByName({ name: 'editor', permissions: {} });
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing rename reservation');
+    await methods.updateRoleByName('editor', { name: 'writer' }, { renameToken: token });
+    const member = await User.create({
+      name: 'Late member',
+      email: 'late@example.com',
+      role: 'editor',
+    });
+    await expect(methods.createRoleByName({ name: 'editor' })).rejects.toBeInstanceOf(
+      RoleConflictError,
+    );
+    await expect(methods.reserveRoleRename('writer', 'reviewer')).rejects.toBeInstanceOf(
+      RoleConflictError,
+    );
+    await Role.updateOne({ name: 'writer' }, { $set: { 'rename.expires': new Date(0) } });
+    // An expired lease alone cannot confirm the authorization cascade.
+    await expect(methods.createRoleByName({ name: 'editor' })).rejects.toBeInstanceOf(
+      RoleConflictError,
+    );
+    expect(await Role.findOne({ name: 'editor' })).toBeNull();
+    // The crash was after confirmation but before the final membership sweep.
+    await Role.updateOne({ name: 'writer' }, { $set: { 'rename.pending': false } });
+    await expect(methods.createRoleByName({ name: 'editor' })).resolves.toMatchObject({
+      name: 'editor',
+    });
+    expect((await User.findById(member._id).lean())?.role).toBe('writer');
+    await methods.settleRoleRename(token);
+    expect(await methods.findUserIdsByRole('editor')).toEqual([]);
+  });
+
+  it('@scenario:rollback-preserves-later-assignments undoes only its own assignments when the rename stops before the document write', async () => {
+    const methods = createRoleMethods(mongoose);
+    await methods.createRoleByName({ name: 'editor' });
+    const [first, second] = await User.create([
+      { email: 'first@example.com', role: 'editor' },
+      { email: 'second@example.com', role: 'editor' },
+    ]);
+    const token = await methods.reserveRoleRename('editor', 'writer');
+    if (!token) throw new Error('Missing rename reservation');
+    await methods.prepareRoleMembers(token);
+    await User.updateOne({ _id: second._id }, { $set: { roleToken: 'later' } });
+    await Role.updateOne({ name: 'editor' }, { $set: { 'rename.expires': new Date(0) } });
+    await methods.createRoleByName({ name: 'writer' });
+    expect((await User.findById(first._id).lean())?.role).toBe('editor');
+    expect((await User.findById(second._id).lean())?.role).toBe('writer');
+  });
+
+  it('replaces the token of every member a rename or its undo moves, leaving reads without it', async () => {
+    const [alice, bob] = await User.create([
+      { name: 'Alice', email: 'alice@test.com', role: 'editor', username: 'alice' },
+      { name: 'Bob', email: 'bob@test.com', role: 'viewer', username: 'bob' },
+    ]);
+    await User.updateMany({}, { $set: { roleToken: 'before' } });
+
+    await updateUsersByRole('editor', 'writer');
+    const renamed = await roleToken(alice._id);
+    await updateUsersRoleByIds([alice._id.toString()], 'editor', { fromRole: 'writer' });
+
+    expect(renamed).toBeDefined();
+    expect(renamed).not.toBe('before');
+    expect(await roleToken(alice._id)).not.toBe(renamed);
+    expect(await roleToken(bob._id)).toBe('before');
+    expect((await User.findById(alice._id).lean())?.roleToken).toBeUndefined();
   });
 });
 
@@ -2076,6 +2511,35 @@ describe('role-name-keyed operations stay in the caller tenant partition', () =>
     expect(String(deleted?.role._id)).toBe(ids.platformRoleId);
     expect(refused).toBeNull();
     expect(await userRole(ids.platformUserId)).toBe(SystemRoles.USER);
+    expect(await userRole(ids.tenantUserId)).toBe('editor');
+    expect(await roleDescription(ids.tenantRoleId)).toBe('tenant');
+  });
+
+  it("moves only the platform role's late members after deleting it, leaving the tenant's", async () => {
+    const ids = await seed();
+    const late = await User.create({ email: 'late@example.com', role: SystemRoles.USER });
+    const tenantLate = await inTenant('tenant-a', () =>
+      User.create({ email: 'tenant-late@example.com', role: SystemRoles.USER }),
+    );
+    /** Between the last member read and the delete, each partition's `editor` gains a member. */
+    const spy = aroundRoleDelete(async (remove) => {
+      await User.updateOne({ _id: late._id }, { $set: { role: 'editor' } });
+      await User.collection.updateOne({ _id: tenantLate._id }, { $set: { role: 'editor' } });
+      return remove();
+    });
+
+    let deleted: Awaited<ReturnType<typeof deleteRoleByName>>;
+    try {
+      deleted = await deleteRoleByName('editor');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect([...deleted!.reassignedUserIds].sort()).toEqual(
+      [ids.platformUserId, late._id.toString()].sort(),
+    );
+    expect(await userRole(late._id.toString())).toBe(SystemRoles.USER);
+    expect(await userRole(tenantLate._id.toString())).toBe('editor');
     expect(await userRole(ids.tenantUserId)).toBe('editor');
     expect(await roleDescription(ids.tenantRoleId)).toBe('tenant');
   });

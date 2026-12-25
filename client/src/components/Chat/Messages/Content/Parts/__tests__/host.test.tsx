@@ -21,6 +21,7 @@ jest.mock('react-i18next', () => ({
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 jest.mock('~/hooks/Messages/useSmoothStreaming', () => () => false);
 jest.mock('~/components/Chat/Messages/Content/Markdown', () => ({
@@ -155,7 +156,7 @@ describe('message parts host', () => {
         <ToolArtifactCard attachment={attachment} artifact={artifact} />
       </MessagePartsHostProvider>,
     );
-    expect(panel.register).not.toHaveBeenCalled();
+    expect(panel.register).toHaveBeenCalledWith(artifact);
     expect(panel.open).toHaveBeenCalledWith('artifact-1');
   });
 

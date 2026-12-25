@@ -1,5 +1,5 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { SkillsScope } from 'librechat-data-provider';
+import { MemoryAccess, SkillsScope } from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import type { GraphMemberPin } from './lazySubagents';
@@ -41,6 +41,14 @@ describe('getLazySubagentConfigId', () => {
     });
 
     expect(changed).not.toBe(original);
+  });
+
+  it('changes with what the agent runs on, and stays what it was for one that runs here', () => {
+    const own = getLazySubagentConfigId(agent);
+    const bind = (id: string) =>
+      getLazySubagentConfigId({ ...agent, sdk_runtime: { id, protocolVersion: 1 } });
+    expect(new Set([own, bind('one'), bind('two')]).size).toBe(3);
+    expect(getLazySubagentConfigId({ ...agent, sdk_runtime: null })).toBe(own);
   });
 
   it('changes when model-advertised identity changes', () => {
@@ -137,6 +145,24 @@ describe('getLazySubagentConfigId', () => {
     const explicitlyUnset = getLazySubagentConfigId({ ...agent, instructionsPrompt: undefined });
 
     expect(explicitlyUnset).toBe(withoutLink);
+  });
+
+  it('changes when the text-only switch changes', () => {
+    expect(getLazySubagentConfigId({ ...agent, text_only: true })).not.toBe(
+      getLazySubagentConfigId(agent),
+    );
+  });
+
+  it('changes when the owner changes what callers may add', () => {
+    expect(getLazySubagentConfigId({ ...agent, allow_caller_instructions: false })).not.toBe(
+      getLazySubagentConfigId(agent),
+    );
+  });
+
+  it('changes when the owner chooses what it does with memories, and only then', () => {
+    const id = getLazySubagentConfigId(agent);
+    expect(getLazySubagentConfigId({ ...agent, memory_access: MemoryAccess.none })).not.toBe(id);
+    expect(getLazySubagentConfigId({ ...agent, memory_access: null })).toBe(id);
   });
 
   it('changes when the persisted skill catalog scope changes', () => {

@@ -11,7 +11,8 @@ import type {
 } from '~/types/browserSetup';
 import type { IUser } from '~/types/user';
 import { createCodeEnvironmentMethods } from './codeEnvironment';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 
 type SessionDocument = BrowserSetupSession & {
   _id: string;
@@ -69,16 +70,24 @@ export function createBrowserSetupStore(mongoose: typeof import('mongoose')): Br
   const sessions = db.collection<SessionDocument>('browser_setup_sessions');
   const budgets = db.collection<AllocationBudget>('browser_setup_budget');
   const requests = db.collection<RequestBudget>('browser_setup_requests');
+  /** Only finished, released sessions carry `deleteAfter`, so one kept longer changes nothing. */
+  const ensureExpiry = createOptionalIndexGate(() =>
+    collectionIndex(
+      'browser_setup_sessions.deleteAfter',
+      () => sessions,
+      { deleteAfter: 1 },
+      { expireAfterSeconds: 0 },
+    ),
+  );
+  const ensureReconciliation = createOptionalIndexGate(() =>
+    collectionIndex('browser_setup_sessions.reconciliation', () => sessions, {
+      reconciledAt: 1,
+      expiresAt: 1,
+      _id: 1,
+    }),
+  );
   let initialization: Promise<void> | undefined;
   async function initialize(): Promise<void> {
-    await buildIndexWithRetry(
-      () => sessions.createIndex({ deleteAfter: 1 }, { expireAfterSeconds: 0 }),
-      'browser-setup-ttl',
-    );
-    await buildIndexWithRetry(
-      () => sessions.createIndex({ reconciledAt: 1, expiresAt: 1, _id: 1 }),
-      'browser-setup-reconciliation',
-    );
     await Promise.all([
       requests
         .updateOne(
@@ -153,6 +162,7 @@ export function createBrowserSetupStore(mongoose: typeof import('mongoose')): Br
     )
       throw new Error('Invalid browser setup allocation');
     await ready();
+    await ensureExpiry();
     const existing = await get(session.attemptId);
     if (existing != null)
       return existing.requestCanonical === session.requestCanonical &&
@@ -598,6 +608,7 @@ export function createBrowserSetupStore(mongoose: typeof import('mongoose')): Br
     if (!boundedInteger(limit, 512) || !Number.isSafeInteger(now))
       throw new Error('Invalid browser setup reconciliation limit');
     await ready();
+    await Promise.all([ensureExpiry(), ensureReconciliation()]);
     await restoreAllocations(limit);
     const found = await sessions
       .find({

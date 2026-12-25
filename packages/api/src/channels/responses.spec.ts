@@ -13,6 +13,7 @@ import type {
   StoredResponseRecord,
 } from '@librechat/data-schemas';
 import type { Response } from '~/agents/responses/types';
+import type { ChannelGenerationJob } from './responses';
 import {
   createResponseCompletion,
   createResponseExecutionConfirmation,
@@ -103,7 +104,7 @@ beforeEach(async () => {
     },
   };
 });
-function fixture() {
+function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>) {
   let authorized = true;
   const cancel = jest.fn(async () => {});
   const service = createBackgroundResponseService({
@@ -129,6 +130,7 @@ function fixture() {
       storage,
       readResponse: service.retrieve,
       cancelResponse: service.cancel,
+      readJob,
       now: () => 6000,
     }),
     cancel,
@@ -370,6 +372,28 @@ it('preserves pending retirement when an expired generation has no drain proof',
     expect(jobs.abortJob).not.toHaveBeenCalled();
   }));
 
+it.each([
+  ['stopped', false],
+  ['pending', true],
+] as const)(
+  'calls a run without a response %s while its key can start one: %s',
+  (outcome, usable) =>
+    scoped(async () => {
+      run.cancellationRequested = true;
+      run.errorCode = 'channel_authority_changed';
+      run.leaseOwner = 'cleanup';
+      run.execution = { ...run.execution!, protocol: 'responses', apiKeyId: 'key' };
+      delete run.execution.responseId;
+      const retire = createChannelResponseRetirement({
+        storage,
+        recovery: { recoverResponse: async () => null },
+        isCredentialCurrent: async () => usable,
+        retireResponse: jest.fn(),
+      });
+      await expect(retire(run)).resolves.toBe(outcome);
+    }),
+);
+
 it('does not treat a cleanup metadata outage as successful retirement', () =>
   scoped(async () => {
     run.cancellationRequested = true;
@@ -387,3 +411,250 @@ it('does not treat a cleanup metadata outage as successful retirement', () =>
     await expect(retire(run)).rejects.toThrow('cleanup store unavailable');
     expect(retireResponse).not.toHaveBeenCalled();
   }));
+
+describe('the answer so far', () => {
+  const job = (overrides: Partial<ChannelGenerationJob['metadata']> = {}, createdAt = 1234) => ({
+    createdAt,
+    metadata: { ...owner, preview: 'The answer so', previewLength: 20, ...overrides },
+  });
+  const running = () =>
+    publish({ ...buildPendingBackgroundResponse(stored), status: 'in_progress' });
+
+  it("reads it from the run's own generation and never into the snapshot", () =>
+    scoped(async () => {
+      await running();
+      const readJob = jest.fn(async () => job());
+      const result = await fixture(readJob).project(run);
+      expect(readJob).toHaveBeenCalledWith(stored.responseId);
+      expect(result.live).toEqual({ text: 'The answer so', length: 20 });
+      expect(result.snapshot).toMatchObject({ status: 'running', text: '' });
+      expect(JSON.stringify(result.snapshot)).not.toContain('The answer so');
+    }));
+
+  it('says what the run does before it has written anything', () =>
+    scoped(async () => {
+      await running();
+      const thinking = job({ preview: '', previewLength: 0, previewActivity: 'thinking' });
+      const result = await fixture(async () => thinking).project(run);
+      expect(result.live).toEqual({ text: '', length: 0, activity: 'thinking' });
+    }));
+
+  it('includes sanitized live tool tasks before text arrives', () =>
+    scoped(async () => {
+      await running();
+      const withTasks = job({
+        preview: '',
+        previewLength: 0,
+        previewActivity: 'tools',
+        previewTasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
+      });
+      const result = await fixture(async () => withTasks).project(run);
+      expect(result.live).toEqual({
+        text: '',
+        length: 0,
+        activity: 'tools',
+        tasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
+      });
+    }));
+
+  it.each([
+    ['another generation of the same stream', job({}, 999)],
+    ['another owner', job({ userId: 'someone-else' })],
+    ['another tenant', job({ tenantId: 'other-tenant' })],
+    ['no text yet', job({ preview: undefined })],
+    ['an empty text', job({ preview: '' })],
+    ['no job', undefined],
+  ])('shows nothing for %s', (_case, found) =>
+    scoped(async () => {
+      await running();
+      expect((await fixture(async () => found).project(run)).live).toBeUndefined();
+    }),
+  );
+
+  it('shows nothing once the response is final, and does not read the job', () =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [
+          {
+            id: 'message',
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Done', annotations: [], logprobs: [] }],
+          },
+        ],
+      });
+      const readJob = jest.fn(async () => job());
+      const result = await fixture(readJob).project(run);
+      expect(result.live).toBeUndefined();
+      expect(result.tasks).toBeUndefined();
+      expect(result.snapshot.text).toBe('Done');
+      expect(readJob).not.toHaveBeenCalled();
+    }));
+
+  it('projects terminal tool outcomes from response.output without reading the job', () =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [
+          {
+            id: 'fc_1',
+            type: 'function_call',
+            call_id: 'tc-failed',
+            name: 'search_docs',
+            arguments: '{"q":"secret"}',
+            status: 'completed',
+          },
+          {
+            id: 'fco_1',
+            type: 'function_call_output',
+            call_id: 'tc-failed',
+            output: 'Error: tool call failed: connection refused',
+            status: 'completed',
+          },
+          {
+            id: 'fc_2',
+            type: 'function_call',
+            call_id: 'tc-aborted',
+            name: 'check_cache',
+            arguments: '{}',
+            status: 'incomplete',
+          },
+          {
+            id: 'fc_3',
+            type: 'function_call',
+            call_id: 'tc-ok',
+            name: 'fallback_docs',
+            arguments: '{}',
+            status: 'completed',
+          },
+          {
+            id: 'fco_3',
+            type: 'function_call_output',
+            call_id: 'tc-ok',
+            output: 'Recovered result',
+            status: 'completed',
+          },
+          {
+            id: 'message',
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [
+              { type: 'output_text', text: 'Recovered answer', annotations: [], logprobs: [] },
+            ],
+          },
+        ],
+      });
+      const readJob = jest.fn(async () => job());
+      const result = await fixture(readJob).project(run);
+      expect(result.live).toBeUndefined();
+      expect(result.tasks).toEqual([
+        { id: 'tc-failed', name: 'search_docs', status: 'error' },
+        { id: 'tc-aborted', name: 'check_cache', status: 'error' },
+        { id: 'tc-ok', name: 'fallback_docs', status: 'complete' },
+      ]);
+      expect(result.snapshot.text).toBe('Recovered answer');
+      expect(readJob).not.toHaveBeenCalled();
+    }));
+
+  const skipped = { server: 'files', status: 'mcp_unavailable', skipped: true } as const;
+  it.each<[string, Partial<Response>, object]>([
+    [
+      'the reason of a failed run',
+      { status: 'failed', reason: 'model_sign_in' },
+      { failureCode: 'model_sign_in', retryable: undefined },
+    ],
+    [
+      'a failure that may pass as retryable',
+      { status: 'failed', reason: 'model_busy' },
+      { failureCode: 'model_busy', retryable: true },
+    ],
+    [
+      'no reason it does not know',
+      { status: 'failed', reason: 'of_a_newer_server' as Response['reason'] },
+      { failureCode: undefined, retryable: true },
+    ],
+    [
+      'the tools an answer did without',
+      { status: 'completed', mcp: [skipped, { server: 'docs', status: 'ready' }] },
+      { toolsLeftOut: 'tool_unavailable' },
+    ],
+    [
+      'nothing left out when every tool loaded',
+      { status: 'completed', mcp: [{ server: 'docs', status: 'ready' }] },
+      { toolsLeftOut: undefined },
+    ],
+  ])('projects %s', (_name, result, expected) =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        completed_at: 5,
+        ...result,
+      });
+      const { snapshot } = await fixture(jest.fn(async () => job())).project(run);
+      for (const [key, value] of Object.entries(expected))
+        expect(snapshot[key as keyof typeof snapshot]).toBe(value);
+    }),
+  );
+
+  it.each([
+    ['max_output_tokens', 'completed'],
+    ['max_tool_calls', 'completed'],
+    ['content_filter', 'completed'],
+    ['other', 'failed'],
+  ] as const)('answers with what a run wrote until it ended early (%s)', (reason, status) =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'incomplete',
+        completed_at: null,
+        incomplete_details: { reason },
+        output: [
+          {
+            id: 'message',
+            type: 'message',
+            role: 'assistant',
+            status: 'incomplete',
+            content: [{ type: 'output_text', text: 'Half an', annotations: [], logprobs: [] }],
+          },
+        ],
+      });
+      const { snapshot } = await fixture(jest.fn(async () => job())).project(run);
+      expect(snapshot).toMatchObject({ status, text: 'Half an' });
+      expect(snapshot.incomplete).toBe(status === 'completed' ? reason : undefined);
+      expect(snapshot.retryable).toBe(status === 'failed' ? true : undefined);
+    }),
+  );
+
+  it('shows nothing while a cancellation is requested', () =>
+    scoped(async () => {
+      await running();
+      run.cancellationRequested = true;
+      const readJob = jest.fn(async () => job());
+      expect((await fixture(readJob).project(run)).live).toBeUndefined();
+      expect(readJob).not.toHaveBeenCalled();
+    }));
+
+  it("keeps the run's state when the job store cannot be read", () =>
+    scoped(async () => {
+      await running();
+      const result = await fixture(async () => {
+        throw new Error('store down');
+      }).project(run);
+      expect(result.live).toBeUndefined();
+      expect(result.snapshot.status).toBe('running');
+    }));
+
+  it('reports a length no shorter than the text it carries', () =>
+    scoped(async () => {
+      await running();
+      const result = await fixture(async () => job({ previewLength: undefined })).project(run);
+      expect(result.live).toEqual({ text: 'The answer so', length: 13 });
+    }));
+});

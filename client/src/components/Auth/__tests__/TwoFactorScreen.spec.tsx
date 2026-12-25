@@ -2,6 +2,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ErrorTypes } from 'librechat-data-provider';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import TwoFactorScreen from '../TwoFactorScreen';
+import { retryLogout } from '~/utils/logout';
 
 const mockShowToast = jest.fn();
 const mockVerify = jest.fn();
@@ -51,7 +52,7 @@ describe('TwoFactorScreen verification errors', () => {
     'submits the full legacy or new backup code: %s',
     async (code) => {
       renderScreen();
-      fireEvent.click(screen.getByRole('button', { name: 'com_ui_use_backup_code' }));
+      fireEvent.click(screen.getByRole('button', { name: 'com_auth_two_factor_use_backup' }));
       const input = screen.getByRole('textbox', {
         name: 'com_ui_backup_code_verification_required',
       });
@@ -81,7 +82,7 @@ describe('TwoFactorScreen verification errors', () => {
     });
   });
 
-  it('keeps showing the server message for other verification failures', () => {
+  it('marks a rejected code on the field and keeps toasting other verification failures', () => {
     renderScreen();
 
     act(() => {
@@ -90,10 +91,17 @@ describe('TwoFactorScreen verification errors', () => {
       });
     });
 
-    expect(mockShowToast).toHaveBeenCalledWith({
-      message: 'Invalid 2FA code or backup code',
-      status: 'error',
+    expect(mockShowToast).not.toHaveBeenCalled();
+    expect(screen.getByText('com_auth_two_factor_rejected')).toBeInTheDocument();
+    expect(
+      screen.getByRole('textbox', { name: 'com_ui_2fa_verification_required' }),
+    ).toHaveAttribute('aria-invalid', 'true');
+
+    act(() => {
+      mockVerifyOptions?.onError({ response: { data: { message: 'Too many attempts' } } });
     });
+
+    expect(mockShowToast).toHaveBeenCalledWith({ message: 'Too many attempts', status: 'error' });
   });
 });
 
@@ -107,4 +115,32 @@ it('does not finish authentication without both the session token and user', () 
   renderScreen();
   act(() => mockVerifyOptions?.onSuccess({ token: 'verified-token' }));
   expect(mockCompleteAuthentication).not.toHaveBeenCalled();
+});
+
+it('verifies the code only after the logout retry in flight has answered', async () => {
+  jest.clearAllMocks();
+  let answer: () => void = () => undefined;
+  retryLogout(
+    () =>
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  renderScreen();
+  fireEvent.click(screen.getByRole('button', { name: 'com_auth_two_factor_use_backup' }));
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'com_ui_backup_code_verification_required' }),
+    { target: { value: 'deadbeef' } },
+  );
+  fireEvent.click(screen.getByTestId('login-button'));
+
+  await waitFor(() => expect(screen.getByTestId('login-button')).toBeDisabled());
+  expect(mockVerify).not.toHaveBeenCalled();
+
+  await act(async () => {
+    answer();
+  });
+  await waitFor(() =>
+    expect(mockVerify).toHaveBeenCalledWith({ tempToken: 'temp-token', backupCode: 'deadbeef' }),
+  );
 });

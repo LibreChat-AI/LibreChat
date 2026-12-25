@@ -120,7 +120,7 @@ const groupedThought: Part[] = [
 ];
 
 const EXPAND =
-  'grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+  'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)';
 const REDUCED = 'grid-template-rows 0.01ms linear, opacity 0.01ms linear';
 const PANEL_PROPS = [
   'display',

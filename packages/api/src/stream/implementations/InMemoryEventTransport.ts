@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
 import { subagentActivityConfigSchema } from 'librechat-data-provider';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { IEventTransport } from '../interfaces/IJobStore';
 
 interface StreamState {
@@ -68,7 +69,7 @@ export class InMemoryEventTransport implements IEventTransport {
       onChunk: (event: unknown, generationId?: number) => void;
       onReplay?: (events: unknown[]) => void;
       onDone?: (event: unknown, generationId?: number) => void;
-      onError?: (error: string, generationId?: number) => void;
+      onError?: (error: string, generationId?: number, conversation?: ErrorTurnSnapshot) => void;
     },
     options?: { replay?: ReplayLimits },
   ): { unsubscribe: () => void; ready?: Promise<void> } {
@@ -136,12 +137,17 @@ export class InMemoryEventTransport implements IEventTransport {
       }
       handlers.onDone?.(event, generationId);
     };
-    const errorHandler = (error: string, generationId?: number) => {
+    const errorHandler = (
+      error: string,
+      generationId?: number,
+      conversation?: ErrorTurnSnapshot,
+    ) => {
       if (generationId == null) {
         handlers.onError?.(error);
         return;
       }
-      handlers.onError?.(error, generationId);
+      if (conversation) handlers.onError?.(error, generationId, conversation);
+      else handlers.onError?.(error, generationId);
     };
 
     state.emitter.on('chunk', chunkHandler);
@@ -262,12 +268,17 @@ export class InMemoryEventTransport implements IEventTransport {
     state?.emitter.emit('done', event, generationId);
   }
 
-  emitError(streamId: string, error: string, generationId?: number): void {
+  emitError(
+    streamId: string,
+    error: string,
+    generationId?: number,
+    conversation?: ErrorTurnSnapshot,
+  ): void {
     const state = this.streams.get(streamId);
     // Only emit if there are listeners - Node.js throws on unhandled 'error' events
     // This is intentional for the race condition where error occurs before client connects
     if (state?.emitter.listenerCount('error') ?? 0 > 0) {
-      state?.emitter.emit('error', error, generationId);
+      state?.emitter.emit('error', error, generationId, conversation);
     }
   }
 

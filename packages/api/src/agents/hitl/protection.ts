@@ -1,6 +1,7 @@
 import { isMemoryAgentEnabled, isMemoryEnabled } from '@librechat/data-schemas';
 import {
   Constants,
+  ErrorTypes,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -30,7 +31,7 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type {
   AgentContentInput,
   MemoryContentInput,
-  AssistantActionContentInput,
+  ActionContentInput,
 } from '~/protection/adapters/submissions';
 import type {
   ResumeContentInspection,
@@ -40,6 +41,7 @@ import type {
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { TextContentFragment } from '~/protection/types';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { MemoryReader } from '../chat/state';
 import {
   assertModelBoundContent,
   collectModelBoundHistoricalFileIdState,
@@ -53,16 +55,17 @@ import {
 } from '~/protection/adapters/nested';
 import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
-import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { ContentFilterError } from '~/middleware/contentFilter';
+import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { applyCheckpointDelivery } from '../files/delivery';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
 import { inspectContent } from '~/protection/runtime';
+import { getRunRefusal } from '~/stream/admission';
 import { isSkillPrimeMessage } from '../skills';
 
 const GENERIC_RESUME_ERROR = 'Resume failed';
@@ -135,7 +138,7 @@ interface ResumeCheckpointer {
   >;
 }
 
-type ResumeAction = Action & AssistantActionContentInput;
+type ResumeAction = Action & ActionContentInput;
 
 interface ResumeEndpointOption
   extends Pick<Partial<TEndpointOption>, 'agent' | 'model_parameters'> {
@@ -201,6 +204,8 @@ export interface AssertResumeContentAllowedInput {
   readonly isTemporary: boolean;
   readonly checkpointNamespace?: string;
   readonly resolvedAddedAgent?: Agent | null;
+  /** Left out, the memories that a person would be told are checked, which are the most. */
+  readonly reader?: MemoryReader;
 }
 
 export interface AssertResumeRuntimeContentAllowedInput
@@ -697,12 +702,14 @@ async function getResumeActionSnapshots(
 async function getResumeMemorySnapshots({
   appConfig,
   user,
+  reader = 'person',
   agents,
   primaryAgent,
   dependencies,
 }: {
   appConfig: ResumeProtectionConfig | undefined;
   user: ResumeProtectionUser;
+  reader?: MemoryReader;
   agents: readonly ResumeSnapshotAgent[];
   primaryAgent: ResumeSnapshotAgent;
   dependencies: ResumeContentProtectionDependencies;
@@ -735,15 +742,14 @@ async function getResumeMemorySnapshots({
       permissions: [Permissions.USE, Permissions.CREATE, Permissions.UPDATE],
       getRoleByName: dependencies.getRoleByName,
     }));
-  const automaticMemoryEnabled = isMemoryAgentEnabled(memoryConfig);
-  const partitionIds = new Set([getMemoryAgentId(primaryAgent)]);
-  for (const agent of agents) {
-    if (
-      agent.id !== primaryAgent.id &&
-      (automaticMemoryEnabled || (inlineMemoryAvailable && agentHasInlineMemoryTools(agent)))
-    ) {
-      partitionIds.add(getMemoryAgentId(agent));
-    }
+  const extracts = isMemoryAgentEnabled(memoryConfig);
+  const partitionIds = new Set<string | undefined>();
+  for (const agent of [primaryAgent, ...agents]) {
+    const access = getMemoryAccess(
+      inlineMemoryAvailable ? agent : { ...agent, memoryToolsRegistered: false },
+      { first: agent.id === primaryAgent.id, extracts, reader },
+    );
+    if (access !== 'none') partitionIds.add(getMemoryAgentId(agent));
   }
 
   const memories = await Promise.all(
@@ -761,11 +767,12 @@ async function assertResumeAgentContentAllowed({
   appConfig,
   endpointOption,
   user,
+  reader,
   resolvedAddedAgent,
   dependencies,
 }: Pick<
   AssertResumeContentAllowedInput,
-  'appConfig' | 'endpointOption' | 'user' | 'resolvedAddedAgent'
+  'appConfig' | 'endpointOption' | 'user' | 'reader' | 'resolvedAddedAgent'
 > & {
   dependencies: ResumeContentProtectionDependencies;
 }): Promise<void> {
@@ -799,6 +806,7 @@ async function assertResumeAgentContentAllowed({
     getResumeMemorySnapshots({
       appConfig,
       user,
+      reader,
       agents,
       primaryAgent: agents[0],
       dependencies,
@@ -927,7 +935,7 @@ async function assertResumeModelBoundContentAllowed(
     resolvedFiles: contentInspection.hydratedFiles,
     sourceMessages: contentInspection.originalStoredMessages,
     checkpointMessages,
-    historyLoaded: true,
+    historyLoaded: contentInspection.historyLoaded,
   };
 }
 
@@ -945,6 +953,7 @@ export async function assertResumeContentAllowed(
     isTemporary,
     checkpointNamespace = '',
     resolvedAddedAgent,
+    reader,
   }: AssertResumeContentAllowedInput,
   dependencies: ResumeContentProtectionDependencies,
 ): Promise<void> {
@@ -970,6 +979,7 @@ export async function assertResumeContentAllowed(
     appConfig,
     endpointOption,
     user,
+    reader,
     resolvedAddedAgent,
     dependencies,
   });
@@ -1046,9 +1056,11 @@ export async function assertResumeRuntimeContentAllowed(
   const missingSourceMessageIds = [...checkpointSourceMessageIds].filter(
     (messageId) => !resolvedSourceMessageIds.has(messageId),
   );
+  /** The preflight only carries the paused turn; earlier turns referenced by the
+   * checkpoint are read back for temporary chats too, whose messages stay
+   * persisted until `expiredAt`. */
   if (
     modelBoundProjection?.historyLoaded !== true &&
-    !input.isTemporary &&
     missingSourceMessageIds.length > 0 &&
     input.user?.id
   ) {
@@ -1150,10 +1162,21 @@ export async function assertResumeRuntimeContentAllowed(
   return { resolvedFiles, checkpointFiles: applyCheckpointDelivery(checkpointFiles) };
 }
 
+/**
+ * What a reader is told when a paused turn could not be resumed. A resume its subscription's
+ * host refused, such as an approval given after the subscription was turned off or the run
+ * had ended, is told by its own code, which the client has words for: the refusal's message
+ * names a code meant for the run's record. That code is one fixed word, so it is told under a
+ * content policy too. Anything else is the error's own text, or the generic sentence where a
+ * content policy withholds text.
+ */
 export function getUserFacingResumeError(
   error: { readonly message?: string } | null | undefined,
   appConfig: ResumeProtectionConfig | undefined,
 ): string {
+  if (getRunRefusal(error) != null) {
+    return JSON.stringify({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
+  }
   if (hasResumeContentProtection(appConfig)) {
     return GENERIC_RESUME_ERROR;
   }

@@ -1,18 +1,9 @@
 import React, { useMemo, useEffect, useRef, useCallback } from 'react';
 import { useAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
-import { MCPIcon } from '@librechat/client';
+import { SectionIcons } from '@librechat/client';
 import { pendingManualSkillsByConvoId } from '@librechat/chat/react';
-import {
-  Brain,
-  Globe,
-  Layers,
-  Settings,
-  X,
-  FolderSearch,
-  WandSparkles,
-  SquareChevronRight,
-} from 'lucide-react';
+import { Brain, Globe, Layers, Settings, X, FolderSearch, SquareChevronRight } from 'lucide-react';
 import {
   AuthType,
   Permissions,
@@ -21,6 +12,7 @@ import {
   PermissionTypes,
   hasPermissions,
   SkillsScope,
+  resolveAppUrl,
   isEphemeralAgentId,
   defaultAgentCapabilities,
   resolveAgentSkillsScope,
@@ -34,7 +26,11 @@ import {
   useAgentCapabilities,
   useSkillActiveState,
 } from '~/hooks';
-import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
+import {
+  getStatusColor,
+  getMCPServerAction,
+  getMCPStatusLabelKey,
+} from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useSkillsInfiniteQuery } from '~/data-provider';
@@ -74,8 +70,9 @@ export interface PaletteEntry {
   /** Temporary catalog placeholders do not have a durable favorite identity. */
   favoritable?: boolean;
   onSelect: () => void;
-  /** Removes a persistent pin without changing the tool's active state. */
-  onUnpin?: () => void;
+  /** Stores the persistent pin without changing the tool's active state: the
+   *  palette row's toggle and the chip's remove button share this one writer. */
+  onPinChange?: (pinned: boolean) => void;
   /** Refinements of this tool, rendered as inline pills on the row while it is
    *  on. Not separately favouritable: they only exist within the parent. */
   modes?: PaletteMode[];
@@ -91,7 +88,7 @@ export interface PaletteEntry {
 }
 
 /** Accumulates skill pages so client-side search covers the full catalog. */
-function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
+function useAllSkills(enabled: boolean, openRevision: number) {
   const { data, isError, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
     useSkillsInfiniteQuery({ limit: 50 }, { enabled });
 
@@ -129,7 +126,7 @@ function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
     }
   }, [enabled, hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
 
-  return useMemo(() => {
+  const skills = useMemo(() => {
     if (!data?.pages) {
       return [];
     }
@@ -141,6 +138,7 @@ function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
     }
     return all;
   }, [data?.pages]);
+  return { skills, retrySkills: enabled && isError ? refetch : undefined };
 }
 
 export default function usePaletteEntries({
@@ -168,7 +166,7 @@ export default function usePaletteEntries({
   /** Favorited `${itemType}:${itemId}` keys, so a name shared by several skill
    *  records is represented by the one the user starred. */
   favoriteKeys?: ReadonlySet<string>;
-}): PaletteEntry[] {
+}) {
   const localize = useLocalize();
   const context = useBadgeRowContext();
   const agentsMap = useAgentsMapContext();
@@ -241,7 +239,7 @@ export default function usePaletteEntries({
   /* A saved agent whose scope admits no skill renders no skill rows, so the
      catalog is not paged in for it. */
   const skillsListable = enabled && canUseSkills && skillsEnabled;
-  const allSkills = useAllSkills(
+  const { skills: allSkills, retrySkills } = useAllSkills(
     skillsListable && catalogEnabled && agentSkillIds?.length !== 0,
     catalogOpenRevision,
   );
@@ -262,7 +260,7 @@ export default function usePaletteEntries({
     [pendingManualSkills, setEphemeralAgent, setPendingManualSkills],
   );
 
-  return useMemo(() => {
+  const entries = useMemo(() => {
     const entries: PaletteEntry[] = [];
     if (!context || !enabled) {
       return entries;
@@ -286,7 +284,7 @@ export default function usePaletteEntries({
       active: boolean,
       pinned: boolean,
       onSelect: () => void,
-      onUnpin: () => void,
+      onPinChange: (pinned: boolean) => void,
       modes?: PaletteMode[],
     ) => {
       entries.push({
@@ -299,7 +297,7 @@ export default function usePaletteEntries({
         active,
         pinned,
         onSelect,
-        onUnpin,
+        onPinChange,
         modes,
       });
     };
@@ -320,7 +318,7 @@ export default function usePaletteEntries({
         webSearch.toggleState === true,
         webSearch.isPinned === true,
         () => webSearch.debouncedChange({ value: !webSearch.toggleState }),
-        () => webSearch.setIsPinned(false),
+        webSearch.setIsPinned,
         searchConfigurable && searchApiKeyForm != null
           ? [
               {
@@ -343,19 +341,19 @@ export default function usePaletteEntries({
         codeInterpreter.toggleState === true,
         codeInterpreter.isPinned === true,
         () => codeInterpreter.debouncedChange({ value: !codeInterpreter.toggleState }),
-        () => codeInterpreter.setIsPinned(false),
+        codeInterpreter.setIsPinned,
       );
     }
 
     if (toolsEnabled && canUseFileSearch && fileSearchEnabled) {
       pushTool(
         'file_search',
-        localize('com_assistants_file_search'),
+        localize('com_ui_tool_name_file_search'),
         <FolderSearch className="icon-md" aria-hidden="true" />,
         fileSearch.toggleState === true,
         fileSearch.isPinned === true,
         () => fileSearch.debouncedChange({ value: !fileSearch.toggleState }),
-        () => fileSearch.setIsPinned(false),
+        fileSearch.setIsPinned,
       );
     }
 
@@ -363,11 +361,11 @@ export default function usePaletteEntries({
       pushTool(
         'skills',
         localize('com_ui_skills'),
-        <WandSparkles className="icon-md" aria-hidden="true" />,
+        <SectionIcons.skills className="icon-md" aria-hidden="true" />,
         skills.toggleState === true,
         skills.isPinned === true,
         () => skills.debouncedChange({ value: !skills.toggleState }),
-        () => skills.setIsPinned(false),
+        skills.setIsPinned,
       );
     }
 
@@ -379,7 +377,7 @@ export default function usePaletteEntries({
         memory.toggleState === true,
         memory.isPinned === true,
         () => memory.debouncedChange({ value: !memory.toggleState }),
-        () => memory.setIsPinned(false),
+        memory.setIsPinned,
       );
     }
 
@@ -409,7 +407,7 @@ export default function usePaletteEntries({
         artifactsOn,
         artifacts.isPinned === true,
         () => artifacts.debouncedChange({ value: artifactsOn ? '' : ArtifactModes.DEFAULT }),
-        () => artifacts.setIsPinned(false),
+        artifacts.setIsPinned,
         artifactsOn
           ? [
               {
@@ -449,7 +447,7 @@ export default function usePaletteEntries({
           itemId: skill._id,
           label: skill.displayTitle ?? skill.name,
           description: skill.description,
-          icon: <WandSparkles className="icon-md" aria-hidden="true" />,
+          icon: <SectionIcons.skills className="icon-md" aria-hidden="true" />,
           section: 'skill',
           active: staged.has(skill.name),
           pinned: false,
@@ -470,7 +468,7 @@ export default function usePaletteEntries({
           itemType: 'skill',
           itemId: name,
           label: name,
-          icon: <WandSparkles className="icon-md" aria-hidden="true" />,
+          icon: <SectionIcons.skills className="icon-md" aria-hidden="true" />,
           section: 'skill',
           active: true,
           pinned: false,
@@ -490,8 +488,6 @@ export default function usePaletteEntries({
       isInitializing,
       getServerStatusIconProps,
     } = mcpServerManager ?? {};
-    /* The same vocabulary as the MCP menu this palette replaced. Its
-       "connecting" string takes the server name, which the row already shows. */
     const getServerStatus = (serverName: string): NonNullable<PaletteEntryView['status']> => {
       const view = connectionViews?.[serverName];
       const key = getMCPStatusLabelKey(
@@ -500,7 +496,7 @@ export default function usePaletteEntries({
         view,
       );
       return {
-        label: key && localize(key === 'com_nav_mcp_status_connecting' ? 'com_ui_connecting' : key),
+        label: key && localize(key),
         tone: getStatusColor(serverName, connectionStatus, isInitializing, view),
       };
     };
@@ -541,10 +537,11 @@ export default function usePaletteEntries({
           }
           toggleServerSelection?.(server.serverName);
         };
-        /* A ready server keeps its per-user variables editable: the
-           palette row carries the Configure action the replaced menu had. */
+        /* Per-user variables stay editable in every settled state: a selected server
+           that rejects its saved credentials can only be deselected by the row itself. */
         const getServerModes = (): PaletteMode[] | undefined => {
-          if (statusProps?.isInitializing === true && statusProps.canCancel === true) {
+          const action = statusProps && getMCPServerAction(statusProps);
+          if (action === 'cancel') {
             return [
               {
                 id: 'cancel',
@@ -555,7 +552,7 @@ export default function usePaletteEntries({
               },
             ];
           }
-          if (statusProps?.hasCustomUserVars === true && canUse) {
+          if (action === 'configure') {
             return [
               {
                 id: 'configure',
@@ -580,13 +577,13 @@ export default function usePaletteEntries({
           icon:
             server.config?.iconPath != null && server.config.iconPath !== '' ? (
               <img
-                src={server.config.iconPath}
+                src={resolveAppUrl(server.config.iconPath)}
                 alt=""
                 aria-hidden="true"
                 className="h-4 w-4 rounded-sm object-contain"
               />
             ) : (
-              <MCPIcon className="h-4 w-4" aria-hidden="true" />
+              <SectionIcons.mcp className="h-4 w-4" aria-hidden="true" />
             ),
           section: 'mcp',
           active: selected.has(server.serverName),
@@ -627,4 +624,5 @@ export default function usePaletteEntries({
     fileSearchEnabled,
     user?.id,
   ]);
+  return { entries, retrySkills };
 }

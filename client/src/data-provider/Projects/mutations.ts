@@ -1,6 +1,8 @@
+import { useCallback } from 'react';
 import { useRecoilCallback } from 'recoil';
-import { dataService, QueryKeys } from 'librechat-data-provider';
+import { useToastContext } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Constants, dataService, QueryKeys } from 'librechat-data-provider';
 import type {
   TChatProject,
   TConversation,
@@ -9,10 +11,12 @@ import type {
   TUpdateChatProjectRequest,
   TAssignConversationToProjectRequest,
   TAssignConversationToProjectResponse,
+  TMessage,
 } from 'librechat-data-provider';
 import type { QueryClient, UseMutationResult } from '@tanstack/react-query';
 import { enqueue, updateConvoInAllQueries, invalidateConversationLists } from '~/utils';
 import { getSessionPrincipal } from '~/utils/session';
+import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
 
 export const useCreateProjectMutation = (): UseMutationResult<
@@ -30,18 +34,68 @@ export const useCreateProjectMutation = (): UseMutationResult<
 };
 
 export const useUpdateProjectMutation = (): UseMutationResult<
-  TChatProject,
+  TChatProject | undefined,
   unknown,
   TUpdateChatProjectRequest,
   unknown
 > => {
   const queryClient = useQueryClient();
   return useMutation((payload: TUpdateChatProjectRequest) => dataService.updateProject(payload), {
-    onSuccess: (project) => {
-      queryClient.setQueryData([QueryKeys.project, project._id], project);
+    onSuccess: (project, { projectId }) => {
+      if (project) {
+        queryClient.setQueryData([QueryKeys.project, projectId], project);
+      } else {
+        queryClient.invalidateQueries([QueryKeys.project, projectId]);
+      }
       queryClient.invalidateQueries([QueryKeys.projects]);
     },
   });
+};
+
+/** Takes the open chat out of a project in this tab; the server has done so for the stored chats. */
+const useClearActiveProject = (): ((projectId: string) => Promise<string | null>) =>
+  useRecoilCallback(
+    ({ snapshot, set }) =>
+      async (projectId: string) => {
+        const conversation = await snapshot.getPromise(store.conversationByIndex(0));
+        if (!conversation?.conversationId || conversation.chatProjectId !== projectId) {
+          return null;
+        }
+        set(store.updateConversationSelector(conversation.conversationId), {
+          ...conversation,
+          chatProjectId: null,
+        });
+        return conversation.conversationId;
+      },
+    [],
+  );
+
+/** Follows a project the person can no longer open: their chats are back in their own list. */
+export const useLostProject = (): ((projectId: string) => void) => {
+  const localize = useLocalize();
+  const queryClient = useQueryClient();
+  const { showToast } = useToastContext();
+  const clear = useClearActiveProject();
+  return useCallback(
+    (projectId) => {
+      void clear(projectId).then((cleared) => {
+        if (!cleared) {
+          return;
+        }
+        /** An unsent turn in a chat that was never saved is in no list, and says why on its own. */
+        const unsent =
+          cleared === Constants.NEW_CONVO &&
+          !!queryClient.getQueryData<TMessage[]>([QueryKeys.messages, cleared])?.length;
+        if (!unsent) {
+          showToast({ message: localize('com_ui_project_access_lost'), status: 'info' });
+        }
+        queryClient.invalidateQueries([QueryKeys.projects]);
+        invalidateConversationLists(queryClient);
+        queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
+      });
+    },
+    [clear, localize, queryClient, showToast],
+  );
 };
 
 export const useDeleteProjectMutation = (): UseMutationResult<
@@ -51,22 +105,10 @@ export const useDeleteProjectMutation = (): UseMutationResult<
   unknown
 > => {
   const queryClient = useQueryClient();
-  const clearActiveConversationProject = useRecoilCallback(
-    ({ snapshot, set }) =>
-      async (projectId: string) => {
-        const conversation = await snapshot.getPromise(store.conversationByIndex(0));
-        if (conversation?.conversationId && conversation.chatProjectId === projectId) {
-          set(store.updateConversationSelector(conversation.conversationId), {
-            ...conversation,
-            chatProjectId: null,
-          });
-        }
-      },
-    [],
-  );
+  const clearActiveConversationProject = useClearActiveProject();
   return useMutation((projectId: string) => dataService.deleteProject(projectId), {
     onSuccess: (_result, projectId) => {
-      clearActiveConversationProject(projectId);
+      void clearActiveConversationProject(projectId);
       // Invalidate so an *active* project-detail observer refetches and settles into a
       // not-found state — consumers (e.g. ChatRoute) can then react to the deletion.
       // (Removing it instead leaves observers stuck loading under `refetchOnMount: false`.)

@@ -1,5 +1,6 @@
 import { canToolResourceConsume, EToolResources, FileSources } from 'librechat-data-provider';
 import type { RunFileProvenance, TFile } from 'librechat-data-provider';
+import { canConsumeCodeFile, isDestinationUnchosen } from '~/files/consumers';
 
 export interface RunFileScope {
   userId: string;
@@ -48,11 +49,14 @@ export function describeRunFiles(files: readonly TFile[], runId: string): RunFil
     const paths: RunFileEntry['paths'] = [];
     if (file.llmDeliveryPath === 'provider') paths.push('provider');
     if (file.llmDeliveryPath === 'text' || file.source === FileSources.text) paths.push('text');
-    const chosen = file.metadata?.destinationChosen !== false;
+    const chosen = !isDestinationUnchosen(file);
     if (file.source !== FileSources.text) {
       if (
-        canToolResourceConsume(EToolResources.execute_code, file.type) &&
-        (!chosen || file.metadata?.codeEnvRef != null || file.metadata?.codeEnvRefs != null)
+        canConsumeCodeFile(file) &&
+        (!chosen ||
+          file.metadata?.codeDestination === true ||
+          file.metadata?.codeEnvRef != null ||
+          file.metadata?.codeEnvRefs != null)
       )
         paths.push(EToolResources.execute_code);
       if (
@@ -99,6 +103,8 @@ export interface RunFileManifest<TArtifact extends RunArtifact = RunArtifact> {
   getFiles: (actor: RunFileActor, signal?: AbortSignal, mode?: RunFileReadMode) => Promise<TFile[]>;
   list: (actor: RunFileActor, signal?: AbortSignal) => Promise<RunFileEntry[]>;
   stage: (actor: RunFileActor, artifact: TArtifact) => void;
+  /** Records a host-persisted input (e.g. an MCP binary attachment) for the producer and its parent chain. */
+  recordFile: (actor: RunFileActor, file: TFile) => TFile | undefined;
   discardArtifacts: (actor: RunFileActor) => void;
   publish: (
     actor: RunFileActor,
@@ -141,6 +147,7 @@ export function createRunFileManifest<TArtifact extends RunArtifact>({
   const executions = new Map<string, RunFileExecution>();
   const files = new Map<string, TFile>();
   const inputs = new Set<string>();
+  const recordedFiles = new Set<string>();
   const artifacts = new Map<string, { actor: RunFileActor; artifact: TArtifact }>();
   const publications = new Map<string, Promise<TFile>>();
   let closed = false;
@@ -170,6 +177,7 @@ export function createRunFileManifest<TArtifact extends RunArtifact>({
     closed = true;
     artifacts.clear();
     files.clear();
+    recordedFiles.clear();
     executions.clear();
     publications.clear();
     audit({ action: 'expire', scope, executionId: root.id, fileIds: [] });
@@ -250,7 +258,8 @@ export function createRunFileManifest<TArtifact extends RunArtifact>({
     assertActive();
     const retainedIds = new Set(published.map((file) => file.file_id));
     for (const fileId of files.keys()) {
-      if (!inputs.has(fileId) && !retainedIds.has(fileId)) files.delete(fileId);
+      if (!inputs.has(fileId) && !recordedFiles.has(fileId) && !retainedIds.has(fileId))
+        files.delete(fileId);
     }
     for (const file of published) {
       if (
@@ -310,6 +319,41 @@ export function createRunFileManifest<TArtifact extends RunArtifact>({
       throw new Error('The shared-file manifest exceeds the configured file limit.');
     }
     artifacts.set(key, { actor: { ...actor }, artifact: structuredClone(artifact) });
+  }
+
+  function recordFile(actor: RunFileActor, file: TFile): TFile | undefined {
+    const execution = executionFor(actor);
+    if (!file.file_id || !owns(file)) {
+      return undefined;
+    }
+    if (file.conversationId != null && file.conversationId !== scope.conversationId) {
+      return undefined;
+    }
+    if (!files.has(file.file_id) && artifacts.size + files.size >= policy.maxFiles) {
+      throw new Error('The shared-file manifest exceeds the configured file limit.');
+    }
+    const provenance: RunFileProvenance = {
+      runId: scope.runId,
+      executionId: actor.executionId,
+      agentId: actor.agentId,
+      parentExecutionId: execution.parentId,
+      parentAgentId: execution.parentAgentId,
+      sourceFileId: file.file_id,
+      publishedAt: new Date(now()).toISOString(),
+      inputFileIds: [...inputs],
+      recipientAgentIds: [],
+    };
+    const entry: TFile = {
+      ...structuredClone(file),
+      conversationId: file.conversationId ?? scope.conversationId,
+      metadata: {
+        ...structuredClone(file.metadata ?? {}),
+        runFile: provenance,
+      },
+    };
+    files.set(entry.file_id, entry);
+    recordedFiles.add(entry.file_id);
+    return structuredClone(entry);
   }
 
   function discardArtifacts(actor: RunFileActor): void {
@@ -426,5 +470,5 @@ export function createRunFileManifest<TArtifact extends RunArtifact>({
     }
   }
 
-  return { register, getFiles, list, stage, discardArtifacts, publish, close };
+  return { register, getFiles, list, stage, recordFile, discardArtifacts, publish, close };
 }

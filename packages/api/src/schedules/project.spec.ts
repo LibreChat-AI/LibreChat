@@ -17,9 +17,11 @@ const BASE_LIMITS: ScheduleLimits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 function makeSchedule(overrides: Partial<FireableSchedule> = {}): FireableSchedule {

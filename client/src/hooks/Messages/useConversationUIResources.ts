@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
-import { Tools } from 'librechat-data-provider';
-import type { TAttachment, UIResource } from 'librechat-data-provider';
+import { addResources } from '@librechat/chat';
+import type { UIResource } from 'librechat-data-provider';
 import { conversationAttachmentsFamily } from '~/hooks/SSE/atoms';
 import { useOptionalMessagesOperations } from '~/Providers';
 
@@ -23,29 +23,14 @@ export function useConversationUIResources(
   return useMemo(() => {
     const map = new Map<string, UIResource>();
 
-    const collectResources = (attachments?: TAttachment[]) => {
-      attachments
-        ?.filter((attachment) => attachment?.type === Tools.ui_resources)
-        .forEach((attachment) => {
-          const resources = attachment?.[Tools.ui_resources];
-          if (Array.isArray(resources)) {
-            resources.forEach((resource) => {
-              if (resource?.resourceId) {
-                map.set(resource.resourceId, resource);
-              }
-            });
-          }
-        });
-    };
-
     // Collect from messages (works in both main app and share view)
-    getMessages()?.forEach((message) => {
-      collectResources(message.attachments);
-    });
+    getMessages()?.forEach((message) => addResources(map, message.attachments));
 
     // Collect from in-flight messages (Recoil state during streaming - only when we have a conversationId)
     if (conversationId) {
-      Object.values(conversationAttachmentsMap).forEach(collectResources);
+      Object.values(conversationAttachmentsMap).forEach((attachments) =>
+        addResources(map, attachments),
+      );
     }
 
     return map;

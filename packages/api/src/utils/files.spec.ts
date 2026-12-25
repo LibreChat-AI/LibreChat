@@ -1,10 +1,15 @@
 import {
+  CodeUploadsNotConfiguredError,
+  UnsupportedProviderAudioError,
+  UnsupportedTextEncodingError,
+} from '~/files/upload/errors';
+import {
   sanitizeFilename,
   sanitizeArtifactPath,
   flattenArtifactPath,
   resolveUploadErrorMessage,
 } from './files';
-import { UnsupportedProviderAudioError } from '~/files/upload/errors';
+import { wrapCodeApiUploadError } from './axios';
 
 jest.mock('node:crypto', () => {
   const actualModule = jest.requireActual('node:crypto');
@@ -512,6 +517,23 @@ describe('resolveUploadErrorMessage', () => {
       ).toBe('com_error_files_provider_audio_format');
     },
   );
+  it.each([false, true])(
+    'preserves the localized unsupported text encoding error (redaction=%s)',
+    (redact) => {
+      expect(
+        resolveUploadErrorMessage(new UnsupportedTextEncodingError('UTF-32'), undefined, redact),
+      ).toBe('com_error_files_unsupported_text_encoding');
+    },
+  );
+  it.each([false, true])(
+    'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
+    (redact) => {
+      const wrapped = wrapCodeApiUploadError(new CodeUploadsNotConfiguredError(), 'Upload failed');
+      expect(resolveUploadErrorMessage(wrapped, undefined, redact)).toBe(
+        'com_error_files_code_not_configured',
+      );
+    },
+  );
   test('returns default message for null error', () => {
     expect(resolveUploadErrorMessage(null)).toBe('Error processing file');
   });
@@ -598,6 +620,53 @@ describe('resolveUploadErrorMessage', () => {
 
     expect(result).toBe('Unable to extract text from file');
     expect(result).not.toContain('PRIVATE-UPLOAD');
+  });
+
+  describe('destination rejections', () => {
+    const rejections = [
+      {
+        name: 'cannot be read by',
+        message: 'Files of type image/png cannot be read by file search.',
+        fixed: 'File type cannot be used with this upload destination',
+      },
+      {
+        name: 'not sent to the model',
+        message:
+          'Files of type image/png are not sent to the model here, and this conversation has no agent whose tools could read them. Attach it to an agent with the code interpreter or file search enabled, or upload a supported file type.',
+        fixed: 'File type is not supported in this conversation',
+      },
+      {
+        name: 'context disabled',
+        message:
+          'Files of type application/pdf are saved to an agent as extracted text, and the context capability is disabled. Enable it for Agents, or attach the file to a message instead.',
+        fixed: 'The context capability is disabled for Agents',
+      },
+      {
+        name: 'no agent resource',
+        message:
+          'Files of type image/png cannot be saved to an agent on their own. Attach the file to a message, or enable the code interpreter or file search so the agent has somewhere to keep it.',
+        fixed: 'File type cannot be saved to an agent on its own',
+      },
+    ];
+
+    it.each(rejections)('shows the server message for $name', ({ message }) => {
+      expect(resolveUploadErrorMessage({ message })).toBe(message);
+    });
+
+    it.each(rejections)('maps $name to a fixed message under redaction', ({ message, fixed }) => {
+      const result = resolveUploadErrorMessage({ message }, undefined, true);
+
+      expect(result).toBe(fixed);
+      expect(result).not.toContain('image/png');
+    });
+
+    test('ignores provider text that only shares a phrase', () => {
+      expect(
+        resolveUploadErrorMessage({
+          message: 'Upstream: the document cannot be read by the model',
+        }),
+      ).toBe('Error processing file');
+    });
   });
 
   test('accepts a custom default message', () => {

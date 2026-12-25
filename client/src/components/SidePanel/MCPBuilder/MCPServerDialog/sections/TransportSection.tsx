@@ -1,11 +1,13 @@
-import { useMemo } from 'react';
-import { Label, Radio } from '@librechat/client';
+import { useId, useMemo } from 'react';
+import { Radio } from '@librechat/client';
 import { useFormContext, useWatch } from 'react-hook-form';
 import type { MCPServerFormData } from '../hooks/useMCPServerForm';
+import { RowHead } from '~/components/Workspace/Page/Section';
 import { useLocalize } from '~/hooks';
 
 export default function TransportSection() {
   const localize = useLocalize();
+  const labelId = useId();
   const { setValue } = useFormContext<MCPServerFormData>();
 
   const transportType = useWatch<MCPServerFormData, 'type'>({
@@ -13,7 +15,7 @@ export default function TransportSection() {
   });
 
   const handleTransportChange = (value: string) => {
-    setValue('type', value as 'streamable-http' | 'sse');
+    setValue('type', value as 'streamable-http' | 'sse', { shouldDirty: true });
   };
 
   const transportOptions = useMemo(
@@ -25,20 +27,18 @@ export default function TransportSection() {
   );
 
   return (
-    <fieldset className="space-y-2">
-      <legend>
-        <Label id="transport-label" className="text-sm font-medium">
-          {localize('com_ui_mcp_transport')}
-        </Label>
-      </legend>
+    <RowHead
+      id={labelId}
+      label={localize('com_ui_mcp_transport')}
+      info={localize('com_ui_mcp_transport_info')}
+    >
       <Radio
         options={transportOptions}
         value={transportType}
         onChange={handleTransportChange}
-        fullWidth
-        wrap
-        aria-labelledby="transport-label"
+        size="sm"
+        aria-labelledby={labelId}
       />
-    </fieldset>
+    </RowHead>
   );
 }

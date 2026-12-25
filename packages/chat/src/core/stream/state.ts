@@ -5,6 +5,7 @@ import type {
   TMessage,
   EventSubmission,
   PtcToolCallEvent,
+  ArtifactVersionEvent,
   SubagentUpdateEvent,
   SandboxStartingEvent,
 } from 'librechat-data-provider';
@@ -24,7 +25,8 @@ export type StepEvent =
   | { event: StepEvents.ON_SUMMARIZE_COMPLETE; data: Agents.SummarizeCompleteEvent }
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
-  | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent };
+  | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /**
  * Side channels of one step event, in the order the event produced them.
@@ -39,6 +41,7 @@ export type StepEffect =
   | { type: 'sandbox-starting'; toolCallId: string }
   | { type: 'sandbox-settled'; toolCallId?: string }
   | { type: 'skill-authored' }
+  | { type: 'artifact-version'; event: ArtifactVersionEvent }
   | { type: 'ptc'; event: PtcToolCallEvent; parentMessageId: string }
   | { type: 'subagent'; invocationKey: string; events: SubagentUpdateEvent[] }
   | { type: 'subagent-index'; conversationId: string };
@@ -56,6 +59,8 @@ type PendingSubagent = { parentMessageId: string; events: SubagentUpdateEvent[] 
 export type StreamState = {
   /** Authoritative streaming copy of each response, ahead of the cache while a flush is queued. */
   messages: Map<string, TMessage>;
+  /** Latest model response, after the submission placeholder has been replaced. */
+  currentResponseId?: string;
   steps: Map<string, Agents.RunStep>;
   toolCallIds: Map<string, string | undefined>;
   firstFragmentByCall: Map<string, number>;
@@ -92,6 +97,7 @@ export function createStreamState(): StreamState {
 
 export function resetStreamState(state: StreamState): void {
   state.messages.clear();
+  state.currentResponseId = undefined;
   state.steps.clear();
   state.toolCallIds.clear();
   state.firstFragmentByCall.clear();

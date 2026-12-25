@@ -1,12 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider as JotaiProvider, createStore, useAtomValue, useStore } from 'jotai';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   Agent,
+  AgentDisplay,
   PartMetadata,
   TAttachment,
   SubagentIdentity,
@@ -22,6 +23,8 @@ import type {
 import type { ActiveSubagentPanel, SubagentProgress } from '../../../react/subagents/state';
 import type { ChatSurface } from '../../../react/subagents/context';
 import type { StreamHost } from '../../../react/stream/host';
+import type { ToolCallChrome } from '../../../react/host';
+import type { NestedContentRenderer } from '../../nested';
 import type { SubagentCallProps } from '../SubagentCall';
 import {
   foldSubagentEvent,
@@ -40,11 +43,16 @@ import PackageSubagentCall, { SUBAGENT_TICKER_THROTTLE_MS } from '../SubagentCal
 import { ParentSubagentsProvider } from '../../../react/subagents/parents';
 import { createSubagentsHost } from '../../../__fixtures__/subagentsHost';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { ChatSurfaceProvider } from '../../../react/subagents/provider';
 import { SubagentCallerContext } from '../../../react/subagents/author';
 import { SubagentsHostProvider } from '../../../react/subagents/host';
+import { MessagesHostProvider } from '../../../react/messages/host';
 import { useIsPartsPreview } from '../../../react/parts/preview';
 import { StreamHostProvider } from '../../../react/stream/host';
+import { emptyToolCallChrome } from '../../../react/host';
+import { MessageContext } from '../../../react/message';
+import { NestedContentContext } from '../../nested';
 import { ToolPreparation } from '../preparation';
 import { FailedRevealContext } from '../reveal';
 import { FOLD_GLYPH_SELECTOR } from '../rows';
@@ -95,25 +103,50 @@ const agents = {
   },
 } as unknown as Record<string, Agent | undefined>;
 
+/** What the card reads from its hosts: the strings, the run's files, and the agents by id. */
+const chrome = {
+  ...emptyToolCallChrome(),
+  localize,
+  renderAttachments: (attachments: TAttachment[]) => (
+    <>
+      <div data-testid="attachment-group">{JSON.stringify(attachments)}</div>
+      <div data-testid="app-views">{JSON.stringify(attachments)}</div>
+    </>
+  ),
+};
+/** Set by a case for a host whose chrome names no attachment renderer. */
+let currentChrome: ToolCallChrome = chrome;
+const messagesHost = createMessagesHost({ useAgentsMap: () => agents });
+
+/** Set by a case for a host that names no content renderer: the card is then given this one by the
+ *  `ContentParts` drawing the message around it. */
+let mockNestedRenderer: NestedContentRenderer | null = null;
+
+/** The card under the hosts and message a row gives it, over whatever parts host a spec set. */
 function SubagentCall(props: SubagentCallProps) {
-  return (
-    <PackageSubagentCall
-      {...props}
-      message={currentMessage}
-      agentsMap={agents}
-      localize={localize}
-      renderAgentIcon={(agent) =>
+  const outer = useMessagePartsHost();
+  const host = useMemo(
+    () => ({
+      ...outer,
+      ...(mockNestedRenderer != null ? { renderContentParts: undefined } : {}),
+      useToolCallChrome: () => currentChrome,
+      renderAgentIcon: (agent: AgentDisplay | undefined) =>
         agent?.avatar?.filepath != null ? (
           <img alt={agent.name ?? ''} src={agent.avatar.filepath} />
-        ) : null
-      }
-      renderAttachments={(attachments) => (
-        <>
-          <div data-testid="attachment-group">{JSON.stringify(attachments)}</div>
-          <div data-testid="app-views">{JSON.stringify(attachments)}</div>
-        </>
-      )}
-    />
+        ) : null,
+    }),
+    [outer],
+  );
+  return (
+    <MessageContext.Provider value={{ ...currentMessage, isExpanded: false }}>
+      <MessagesHostProvider host={messagesHost}>
+        <MessagePartsHostProvider host={host}>
+          <NestedContentContext.Provider value={mockNestedRenderer}>
+            <PackageSubagentCall {...props} />
+          </NestedContentContext.Provider>
+        </MessagePartsHostProvider>
+      </MessagesHostProvider>
+    </MessageContext.Provider>
   );
 }
 /** A part as one line, so a spec reads which row the thread's renderer was handed. */
@@ -259,6 +292,7 @@ afterEach(() => {
   jest.useRealTimers();
   mockIndexedChildren = new Map();
   currentMessage = defaultMessage;
+  currentChrome = chrome;
   seedQueries = undefined;
   neighbours = undefined;
   claimedArtifact = null;
@@ -616,6 +650,41 @@ describe('SubagentCall', () => {
       }),
     );
     expect(rendered.getSelection()?.durable).toBeUndefined();
+  });
+
+  it('draws the row with the renderer drawing the message when the host names none', () => {
+    mockNestedRenderer = ({ content, isSubmitting }) => (
+      <div data-testid="nested-row" data-live={String(isSubmitting)}>
+        {(content ?? []).map(partLine).join('|')}
+      </div>
+    );
+    try {
+      renderWithState({
+        toolCallId: 'call-nested',
+        initialProgress: 0.3,
+        isSubmitting: true,
+        progress: progressFromEvents({
+          subagentRunId: 'child-run',
+          subagentType: 'self',
+          status: 'run_step',
+          events: [
+            event('run_step', {
+              stepDetails: {
+                type: 'tool_calls',
+                tool_calls: [{ id: 'inner-1', name: 'calculator', args: '{"value":4}' }],
+              },
+            }),
+          ],
+        }),
+      });
+
+      const row = screen.getByTestId('nested-row');
+      expect(row).toHaveTextContent('calculator');
+      expect(row).toHaveAttribute('data-live', 'true');
+      expect(screen.queryByTestId('thread-row')).not.toBeInTheDocument();
+    } finally {
+      mockNestedRenderer = null;
+    }
   });
 
   it('says it is starting until the child reports, waiting until it has a row, and shows none once it is done', () => {
@@ -1102,6 +1171,26 @@ describe('SubagentCall', () => {
     expect(screen.getByRole('button', { name: 'Ran agent' })).toBeDisabled();
   });
 
+  it('gates detail chevron hover motion behind no-touch and reduced-motion preferences', () => {
+    renderWithState({ toolCallId: 'chevron-motion', initialProgress: 1 });
+    const card = screen.getByRole('button', { name: 'Ran agent' });
+    expect(card).toHaveClass('group');
+
+    const icons = card.querySelectorAll('svg');
+    const chevron = icons[icons.length - 1];
+    expect(chevron).toHaveAttribute('aria-hidden', 'true');
+    expect(chevron).toHaveClass(
+      'transition-transform',
+      'motion-reduce:transition-none',
+      'motion-safe:no-touch:group-hover:translate-x-0.5',
+      'rtl:-scale-x-100',
+      'rtl:motion-safe:no-touch:group-hover:-translate-x-0.5',
+    );
+    expect(chevron).not.toHaveClass('transition');
+    expect(chevron).not.toHaveClass('group-hover:translate-x-0.5');
+    expect(chevron).not.toHaveClass('rtl:group-hover:-translate-x-0.5');
+  });
+
   /** Search results render this same card through `Part`, and that route is not
    *  a chat surface, so there is no panel on it to open. The card still has to
    *  render; it just cannot be opened from there. */
@@ -1118,7 +1207,10 @@ describe('SubagentCall', () => {
       </Providers>,
     );
 
-    expect(screen.getByRole('button', { name: 'Ran agent' })).toBeDisabled();
+    const card = screen.getByRole('button', { name: 'Ran agent' });
+    expect(card).toBeDisabled();
+    expect(card).not.toHaveClass('group');
+    expect(card.querySelectorAll('svg')).toHaveLength(1);
   });
 
   /** A tool inside the run saves its MCP App under the child call id, so the
@@ -1148,6 +1240,32 @@ describe('SubagentCall', () => {
 
     rendered.rerender(tree(true));
     expect(screen.queryByTestId('app-views')).toBeNull();
+  });
+
+  it("draws the package's file rows when the host's chrome names no attachment renderer", () => {
+    currentChrome = { ...chrome, renderAttachments: undefined };
+    currentMessage = { messageId: 'parent', conversationId: 'parent-conversation' };
+    const file = {
+      type: 'text/csv',
+      file_id: 'report',
+      filename: 'report.csv',
+      filepath: '/files/report.csv',
+      toolCallId: 'file-call',
+    } as unknown as TAttachment;
+    render(
+      <Providers>
+        <SubagentCall
+          toolCallId="file-call"
+          initialProgress={1}
+          args={{ subagent_type: 'self', description: 'Write the report.' }}
+          output="Written."
+          attachments={[file]}
+        />
+      </Providers>,
+    );
+
+    expect(screen.getByRole('button', { name: 'report.csv' })).toBeInTheDocument();
+    expect(screen.queryByTestId('attachment-group')).toBeNull();
   });
 
   it('keeps model-authored lookalike output on the foreground adapter', () => {

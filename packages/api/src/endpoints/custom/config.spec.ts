@@ -282,6 +282,85 @@ describe('loadCustomEndpointsConfig – user credential prompts', () => {
   });
 });
 
+describe('loadCustomEndpointsConfig: model labels', () => {
+  it('passes a declared label map to the client', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'Claude',
+        modelLabels: { 'claude-sonnet-4-5': 'Sonnet 4.5' },
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['Claude']?.modelLabels).toEqual({ 'claude-sonnet-4-5': 'Sonnet 4.5' });
+  });
+
+  it('leaves modelLabels undefined when undeclared', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'Claude',
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['Claude']?.modelLabels).toBeUndefined();
+  });
+
+  it('preserves modelLabels for single-endpoint lookups', () => {
+    const config = loadCustomEndpointsConfig(
+      [
+        {
+          ...baseEndpoint,
+          name: 'Claude',
+          modelLabels: { 'claude-sonnet-4-5': 'Sonnet 4.5' },
+        },
+        {
+          ...baseEndpoint,
+          name: 'Other',
+          modelLabels: { 'other-model': 'Other Model' },
+        },
+      ] as unknown as TCustomEndpoints,
+      'Claude',
+    );
+
+    expect(config?.['Claude']?.modelLabels).toEqual({ 'claude-sonnet-4-5': 'Sonnet 4.5' });
+    expect(config?.['Other']).toBeUndefined();
+  });
+});
+
+describe('loadCustomEndpointsConfig: nativeWebSearch', () => {
+  it('exposes boolean addParams.web_search without leaking other addParams', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'SearchOn',
+        addParams: { web_search: true, customSecret: 'hidden' },
+      },
+      {
+        ...baseEndpoint,
+        name: 'SearchOff',
+        addParams: { web_search: false },
+      },
+      {
+        ...baseEndpoint,
+        name: 'Dropped',
+        addParams: { web_search: true },
+        dropParams: ['web_search'],
+      },
+      {
+        ...baseEndpoint,
+        name: 'Plain',
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['SearchOn']?.nativeWebSearch).toBe(true);
+    expect(config?.['SearchOff']?.nativeWebSearch).toBe(false);
+    expect(config?.['Dropped']?.nativeWebSearch).toBe(false);
+    expect(config?.['Plain']?.nativeWebSearch).toBeUndefined();
+    expect(JSON.stringify(config)).not.toContain('hidden');
+  });
+});
+
 describe('resolveServedCustomEndpoints', () => {
   const endpoints = [
     { ...baseEndpoint, name: 'Ollama', iconURL: 'first.png' },
@@ -353,5 +432,38 @@ describe('usesOpenRouterCatalog', () => {
 
   it('is false for a native provider endpoint', () => {
     expect(uses({ provider: EModelEndpoint.anthropic })).toBe(false);
+  });
+});
+
+describe('loadCustomEndpointsConfig: webSearchResponsesApi policy', () => {
+  it('publishes true when web_search implicitly switches an OpenAI-compatible custom endpoint', () => {
+    const config = loadCustomEndpointsConfig([
+      { ...baseEndpoint, name: 'Gateway' },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.Gateway?.webSearchResponsesApi).toBe(true);
+  });
+
+  it.each([
+    ['addParams disables Responses API', { addParams: { useResponsesApi: false } }],
+    ['addParams already enables Responses API', { addParams: { useResponsesApi: true } }],
+    ['addParams disables web_search', { addParams: { web_search: false } }],
+    ['dropParams drops useResponsesApi', { dropParams: ['useResponsesApi'] }],
+    [
+      'directEndpoint targets exact /chat/completions URL',
+      { directEndpoint: true, baseURL: 'https://gateway.example.com/v1/chat/completions' },
+    ],
+    [
+      'customParams defaults useResponsesApi to false',
+      { customParams: { paramDefinitions: [{ key: 'useResponsesApi', default: false }] } },
+    ],
+    ['OpenRouter base URL', { baseURL: 'https://openrouter.ai/api/v1' }],
+    ['native Anthropic provider', { provider: EModelEndpoint.anthropic }],
+  ])('publishes false when %s', (_label, overrides) => {
+    const config = loadCustomEndpointsConfig([
+      { ...baseEndpoint, name: 'Gateway', ...overrides },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.Gateway?.webSearchResponsesApi).toBe(false);
   });
 });

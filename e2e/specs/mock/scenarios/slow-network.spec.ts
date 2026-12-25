@@ -123,7 +123,7 @@ test.describe('slow and lost connections', () => {
     /* The larger target spills into the row's padding; the row keeps its neighbours' height. */
     const rowHeight = (label: string) =>
       page
-        .getByRole('option', { name: new RegExp(`^${label}`) })
+        .getByRole('treeitem', { name: new RegExp(`^${label}`) })
         .first()
         .evaluate((el) => (el as HTMLElement).offsetHeight);
     expect(await rowHeight(KEY_ENDPOINT)).toBe(await rowHeight(NEIGHBOUR_ENDPOINT));

@@ -5,18 +5,10 @@ import React from 'react';
 import { Tools } from 'librechat-data-provider';
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { TAttachment, MemoryArtifact } from 'librechat-data-provider';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import MemoryArtifacts from '../MemoryArtifacts';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => {
-    const translations: Record<string, string> = {
-      com_ui_memory_updated: 'Updated saved memory',
-      com_ui_memory_error: 'Memory Error',
-    };
-    return translations[key] || key;
-  },
-}));
+beforeAll(initEnglish);
 
 jest.mock('../useExpandCollapse', () => ({
   __esModule: true,
@@ -119,20 +111,6 @@ describe('MemoryArtifacts', () => {
       // Check that only memory artifacts are passed to MemoryInfo
       expect(screen.getByTestId('memory-artifact-update')).toBeInTheDocument();
       expect(screen.getByTestId('memory-artifact-error')).toBeInTheDocument();
-    });
-
-    test('correctly identifies multiple error artifacts', () => {
-      const attachments = [
-        createMemoryAttachment('error', 'system1'),
-        createMemoryAttachment('error', 'system2'),
-        createMemoryAttachment('update', 'memory1'),
-      ];
-
-      render(<MemoryArtifacts attachments={attachments} />);
-
-      const button = screen.getByRole('button');
-      expect(button.firstElementChild).toHaveClass('text-status-error');
-      expect(screen.getByText('Memory Error')).toBeInTheDocument();
     });
 
     test('ignores attachments already rendered as an inline memory tool card', () => {

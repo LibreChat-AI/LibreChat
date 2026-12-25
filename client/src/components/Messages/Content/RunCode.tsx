@@ -106,9 +106,9 @@ const RunCode: React.FC<RunCodeProps> = React.memo(
         aria-label={label}
         aria-busy={isLoading || undefined}
         className={cn(
-          'text-text-secondary inline-flex items-center justify-center transition-all duration-200 ease-out select-none',
+          'text-text-secondary duration-theme-fast transition-reveal inline-flex items-center justify-center ease-out select-none motion-reduce:transition-none',
           'hover:bg-surface-hover hover:text-text-primary',
-          'focus-visible:outline-focus-subtle focus-visible:outline focus-visible:outline-2',
+          'focus-visible:ring-focus-control focus-visible:ring-2 focus-visible:outline-hidden',
           'disabled:pointer-events-none disabled:opacity-50',
           isError && 'text-text-destructive hover:text-text-destructive',
           iconOnly
@@ -116,32 +116,29 @@ const RunCode: React.FC<RunCodeProps> = React.memo(
             : 'ms-auto gap-2 rounded-lg p-1.5 md:rounded-md md:px-2 md:py-1',
         )}
       >
-        <span
-          className="relative flex size-[1.125rem] items-center justify-center"
-          aria-hidden="true"
-        >
-          <MorphIcon
-            icon={stateIcon}
-            size="1.125rem"
-            className={cn(
-              'absolute transition-opacity duration-300',
-              isLoading ? 'opacity-0' : 'opacity-100',
-            )}
-          />
+        <span className="relative flex size-4 items-center justify-center" aria-hidden="true">
           <span
             className={cn(
-              'absolute transition-opacity duration-300',
+              'duration-theme-normal absolute flex items-center justify-center transition-opacity motion-reduce:transition-none',
+              isLoading ? 'opacity-0' : 'opacity-100',
+            )}
+          >
+            <MorphIcon icon={stateIcon} size="1rem" />
+          </span>
+          <span
+            className={cn(
+              'duration-theme-normal absolute transition-opacity motion-reduce:transition-none',
               isLoading ? 'opacity-100' : 'opacity-0',
             )}
           >
-            {isLoading && <Spinner className="m-auto size-[1.125rem]" />}
+            {isLoading && <Spinner className="m-auto size-4" />}
           </span>
         </span>
         {!iconOnly && (
           <span className="relative hidden overflow-hidden md:block">
             <span
               className={cn(
-                'block whitespace-nowrap transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide block whitespace-nowrap ease-out motion-reduce:transition-none',
                 isIdle ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0',
               )}
             >
@@ -149,7 +146,7 @@ const RunCode: React.FC<RunCodeProps> = React.memo(
             </span>
             <span
               className={cn(
-                'absolute inset-0 whitespace-nowrap transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide absolute inset-0 whitespace-nowrap ease-out motion-reduce:transition-none',
                 isLoading ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0',
               )}
             >
@@ -157,7 +154,7 @@ const RunCode: React.FC<RunCodeProps> = React.memo(
             </span>
             <span
               className={cn(
-                'absolute inset-0 whitespace-nowrap transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide absolute inset-0 whitespace-nowrap ease-out motion-reduce:transition-none',
                 isSuccess ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0',
               )}
             >
@@ -165,7 +162,7 @@ const RunCode: React.FC<RunCodeProps> = React.memo(
             </span>
             <span
               className={cn(
-                'absolute inset-0 whitespace-nowrap transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide absolute inset-0 whitespace-nowrap ease-out motion-reduce:transition-none',
                 isError ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0',
               )}
             >

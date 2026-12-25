@@ -1,4 +1,4 @@
-import { megabyte, fileConfig as defaultFileConfig } from 'librechat-data-provider';
+import { megabyte, EToolResources, fileConfig as defaultFileConfig } from 'librechat-data-provider';
 import type { EndpointFileConfig, FileConfig } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import { validateFiles, validateFileSizes, partitionUploads } from '../files';
@@ -57,6 +57,132 @@ describe('validateFiles', () => {
     expect(setError).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['script.ahk', ''],
+    ['macro.vbs', ''],
+    ['macro.vbs', 'text/vbscript'],
+    ['Module1.vb', ''],
+    ['Module1.vb', 'text/x-vb'],
+    ['legacy.bas', ''],
+    ['legacy.bas', 'text/x-basic'],
+    ['project.dpr', ''],
+    ['form.dfm', ''],
+    ['app.csproj', ''],
+    ['docs.rst', ''],
+    ['docs.rst', 'text/x-rst'],
+    ['docs.rst', 'text/prs.fallenstein.rst'],
+    ['settings.reg', ''],
+    ['settings.reg', 'application/octet-stream'],
+    ['settings.reg', 'text/x-ms-regedit'],
+    ['script.ps1', 'application/octet-stream'],
+    ['records.jsonl', ''],
+    ['records.ndjson', ''],
+    ['records.jsonl', 'application/jsonl'],
+    ['records.ndjson', 'application/x-ndjson'],
+  ])(
+    'accepts %s with browser MIME type "%s" and normalizes it to text/plain',
+    (name, browserType) => {
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(true);
+      expect(fileList[0].type).toBe('text/plain');
+      expect(setError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['GeneralProfile_boot_modified.wprp', ''],
+    ['GeneralProfile_boot_modified.wprp', 'application/octet-stream'],
+  ])(
+    'accepts %s with browser MIME type "%s" and normalizes it to application/xml',
+    (name, browserType) => {
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(true);
+      expect(fileList[0].type).toBe('application/xml');
+      expect(setError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects unknown extensions that report application/octet-stream', () => {
+    const fileList = [makeFile('unknown.xyz', 'application/octet-stream', 128)];
+    const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+    expect(result).toBe(false);
+    expect(fileList[0].type).toBe('application/octet-stream');
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+      0: 'application/octet-stream',
+    });
+  });
+
+  it.each([
+    ['email.msg', ''],
+    ['email.msg', 'application/octet-stream'],
+    ['email.msg', 'application/x-msg'],
+    ['email.msg', 'application/vnd.ms-outlook'],
+  ])(
+    'normalizes %s ("%s") to application/vnd.ms-outlook and rejects it under the default allowlist',
+    (name, browserType) => {
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(false);
+      expect(fileList[0].type).toBe('application/vnd.ms-outlook');
+      expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+        0: 'application/vnd.ms-outlook',
+      });
+    },
+  );
+
+  it.each([
+    ['email.msg', ''],
+    ['email.msg', 'application/octet-stream'],
+    ['email.msg', 'application/x-msg'],
+    ['email.msg', 'application/vnd.ms-outlook'],
+  ])(
+    'accepts %s ("%s") and normalizes it to application/vnd.ms-outlook when opted in',
+    (name, browserType) => {
+      endpointFileConfig = makeEndpointConfig({
+        supportedMimeTypes: [/^application\/vnd\.ms-outlook$/],
+      });
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(true);
+      expect(fileList[0].type).toBe('application/vnd.ms-outlook');
+      expect(setError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects inferred plain-text source files when a restricted endpoint excludes text/plain', () => {
+    endpointFileConfig = makeEndpointConfig({
+      supportedMimeTypes: [/^image\/(jpeg|png)$/],
+    });
+    const fileList = [makeFile('script.ahk', '', 128)];
+    const result = validateFiles({
+      files,
+      fileList,
+      setError,
+      endpointFileConfig,
+      fileConfig: defaultFileConfig,
+    });
+    expect(result).toBe(false);
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', { 0: 'text/plain' });
+  });
+
+  it('rejects JSON Lines uploads when a restricted endpoint allowlist excludes text/plain', () => {
+    endpointFileConfig = makeEndpointConfig({
+      supportedMimeTypes: [/^image\/(jpeg|png)$/],
+    });
+    const fileList = [makeFile('records.jsonl', '', 128)];
+    const result = validateFiles({
+      files,
+      fileList,
+      setError,
+      endpointFileConfig,
+      fileConfig: defaultFileConfig,
+    });
+    expect(result).toBe(false);
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', { 0: 'text/plain' });
+  });
+
   it('rejects a type outside a restricted endpoint allowlist in unified mode', () => {
     endpointFileConfig = makeEndpointConfig({
       supportedMimeTypes: [/^image\/(jpeg|png)$/],
@@ -72,7 +198,7 @@ describe('validateFiles', () => {
     });
 
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith('Unsupported file type: text/plain');
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', { 0: 'text/plain' });
   });
 
   it('accepts a type the restricted endpoint allowlist permits in unified mode', () => {
@@ -120,7 +246,7 @@ describe('validateFiles', () => {
     ];
     const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith('File limit reached: 3 files');
+    expect(setError).toHaveBeenCalledWith('com_error_files_limit', { count: 3 });
   });
 
   it('allows upload when exactly at fileLimit boundary', () => {
@@ -138,7 +264,9 @@ describe('validateFiles', () => {
     const fileList = [makeFile('data.xyz', 'application/x-unknown', 1024)];
     const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith('Unsupported file type: application/x-unknown');
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+      0: 'application/x-unknown',
+    });
   });
 
   it('normalizes Windows ZIP MIME type before validation', () => {
@@ -163,7 +291,10 @@ describe('validateFiles', () => {
     const fileList = [makeFile('exact.pdf', 'application/pdf', limit)];
     const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith(`File size limit exceeded: ${limit / megabyte} MB`);
+    expect(setError).toHaveBeenCalledWith('com_error_files_size_limit', {
+      0: `${limit / megabyte}`,
+      1: 'exact.pdf',
+    });
   });
 
   it('allows file just under fileSizeLimit', () => {
@@ -211,7 +342,33 @@ describe('validateFiles', () => {
     });
 
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith(`File size limit exceeded: ${limit / megabyte} MB`);
+    expect(setError).toHaveBeenCalledWith('com_error_files_size_limit', {
+      0: `${limit / megabyte}`,
+      1: 'photo.jpg',
+    });
+  });
+
+  it('names every file over the per-file size limit', () => {
+    const limit = 5 * megabyte;
+    endpointFileConfig = makeEndpointConfig({ fileSizeLimit: limit });
+
+    const result = validateFileSizes({
+      files,
+      fileList: [
+        makeFile('big.jpg', 'image/jpeg', limit),
+        makeFile('small.jpg', 'image/jpeg', limit - 1),
+        makeFile('huge.pdf', 'application/pdf', limit + 1),
+      ],
+      setError,
+      endpointFileConfig,
+    });
+
+    expect(result).toBe(false);
+    expect(setError).toHaveBeenCalledTimes(1);
+    expect(setError).toHaveBeenCalledWith('com_error_files_size_limit', {
+      0: `${limit / megabyte}`,
+      1: 'big.jpg, huge.pdf',
+    });
   });
 
   it('rejects when totalSizeLimit would be exceeded', () => {
@@ -221,7 +378,9 @@ describe('validateFiles', () => {
     const fileList = [makeFile('big.pdf', 'application/pdf', 5 * megabyte)];
     const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith(`Total file size limit exceeded: ${limit / megabyte} MB`);
+    expect(setError).toHaveBeenCalledWith('com_error_files_total_size_limit', {
+      0: `${limit / megabyte}`,
+    });
   });
 
   it('allows when totalSizeLimit is exactly met', () => {
@@ -248,7 +407,9 @@ describe('validateFiles', () => {
     });
 
     expect(result).toBe(false);
-    expect(setError).toHaveBeenCalledWith(`Total file size limit exceeded: ${limit / megabyte} MB`);
+    expect(setError).toHaveBeenCalledWith('com_error_files_total_size_limit', {
+      0: `${limit / megabyte}`,
+    });
   });
 
   it('rejects duplicate files', () => {
@@ -284,7 +445,7 @@ describe('validateFiles', () => {
     files = new Map([['f1', makeExtendedFile({ file_id: 'f1', filename: 'existing.pdf' })]]);
     const fileList = [makeFile('huge.pdf', 'application/pdf', limit)];
     validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
-    expect(setError).toHaveBeenCalledWith('File limit reached: 1 files');
+    expect(setError).toHaveBeenCalledWith('com_error_files_limit', { count: 1 });
   });
 });
 
@@ -398,6 +559,145 @@ describe('partitionUploads', () => {
     const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
 
     expect(keptIndices).toEqual([0, 1]);
+    expect(skipped).toEqual([]);
+  });
+
+  it('skips an unsupported file and keeps supported ones picked alongside it', () => {
+    const fileList = [
+      makeSizedFile('photo.png', 'image/png', 1024),
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([0, 1]);
+    expect(skipped).toEqual([{ index: 2, file: fileList[2], reason: 'unsupportedType' }]);
+  });
+
+  it('skips every file when none of them has a supported type', () => {
+    const fileList = [
+      makeSizedFile('one.exe', 'application/x-msdownload', 1024),
+      makeSizedFile('two.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([]);
+    expect(skipped.map(({ reason }) => reason)).toEqual(['unsupportedType', 'unsupportedType']);
+  });
+
+  it('reports repeated unsupported files as unsupported rather than duplicates', () => {
+    const fileList = [
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([2]);
+    expect(skipped.map(({ index, reason }) => ({ index, reason }))).toEqual([
+      { index: 0, reason: 'unsupportedType' },
+      { index: 1, reason: 'unsupportedType' },
+    ]);
+  });
+
+  it('keeps a file whose type is inferred from its extension without mutating the list', () => {
+    const original = makeSizedFile('archive.zip', '', 1024);
+    const fileList = [original];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([0]);
+    expect(skipped).toEqual([]);
+    expect(fileList[0]).toBe(original);
+  });
+
+  it('matches an existing duplicate when the incoming file relies on inferred MIME type', () => {
+    files = new Map([
+      [
+        'f1',
+        makeExtendedFile({
+          file_id: 'f1',
+          filename: 'notes.txt',
+          size: 1024,
+          type: 'text/plain',
+        }),
+      ],
+    ]);
+    const fileList = [
+      makeSizedFile('notes.txt', '', 1024),
+      makeSizedFile('other.txt', 'text/plain', 2048),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([1]);
+    expect(skipped).toEqual([{ index: 0, file: fileList[0], reason: 'duplicate' }]);
+  });
+
+  it('skips a file whose type cannot be determined without dropping the rest', () => {
+    const fileList = [
+      makeSizedFile('mystery', '', 1024),
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([1]);
+    expect(skipped).toEqual([{ index: 0, file: fileList[0], reason: 'unsupportedType' }]);
+  });
+
+  it('uses the default allowlist when endpoint supportedMimeTypes is omitted', () => {
+    endpointFileConfig = makeEndpointConfig({ supportedMimeTypes: undefined });
+    const fileList = [
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([0]);
+    expect(skipped).toEqual([{ index: 1, file: fileList[1], reason: 'unsupportedType' }]);
+  });
+
+  it('checks context tool resources against the configured text, OCR, and STT lists', () => {
+    endpointFileConfig = makeEndpointConfig({ supportedMimeTypes: [/^image\/(jpeg|png)$/] });
+    const fileConfig: FileConfig = {
+      endpoints: {},
+      ocr: { supportedMimeTypes: [/^application\/pdf$/] },
+    };
+    const fileList = [
+      makeSizedFile('doc.pdf', 'application/pdf', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({
+      files,
+      fileList,
+      endpointFileConfig,
+      fileConfig,
+      toolResource: EToolResources.context,
+    });
+
+    expect(keptIndices).toEqual([0]);
+    expect(skipped).toEqual([{ index: 1, file: fileList[1], reason: 'unsupportedType' }]);
+  });
+
+  it('falls back to defaultFileConfig for context tool resources when fileConfig is null', () => {
+    endpointFileConfig = makeEndpointConfig({ supportedMimeTypes: [/^image\/(jpeg|png)$/] });
+    const fileList = [makeSizedFile('pasted-text.txt', 'text/plain', 1024)];
+
+    const { keptIndices, skipped } = partitionUploads({
+      files,
+      fileList,
+      endpointFileConfig,
+      fileConfig: null,
+      toolResource: EToolResources.context,
+    });
+
+    expect(keptIndices).toEqual([0]);
     expect(skipped).toEqual([]);
   });
 });

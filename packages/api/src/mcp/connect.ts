@@ -8,12 +8,16 @@ import type { MCPServersRegistry } from './registry/MCPServersRegistry';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { ParsedServerConfig } from './types';
-import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from './errors';
+import {
+  toOpenIDReauthError,
+  MCPAuthenticationRejectedError,
+  MCPAuthenticationRefreshError,
+} from './errors';
+import { setMCPOAuthCsrfCookieFromUrl } from './oauth/callback';
 import { resolveMCPReinitializeConfig } from './reinitialize';
 import { createAuthIdentityContext } from '~/utils/identity';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { setOAuthCsrfCookie } from '~/oauth/csrf';
 import { createSafeUser } from '~/utils/env';
 import { getUserMCPAuthMap } from './auth';
 
@@ -27,7 +31,12 @@ export interface MCPReinitializeDependencies {
   oauthHandlingTimeout: number;
   getOAuthFlowId: (userId: string, serverName: string) => string;
   getMCPManager: () => {
-    disconnectUserConnection: (userId: string, serverName: string) => Promise<void>;
+    disconnectUserConnection: (
+      userId: string,
+      serverName: string,
+      options?: { reason?: 'lifecycle' },
+    ) => Promise<void>;
+    beginCatalogRefresh: (userId: string, serverName: string) => () => void;
   };
   getMCPServersRegistry: () => Pick<MCPServersRegistry, 'getServerConfig' | 'recoverServerConfig'>;
   resolveConfigServers: (
@@ -58,7 +67,14 @@ export interface MCPReinitializeDependencies {
     oboIdentityContext: AuthIdentityContext;
     recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
     mcpApps: TMCPAppsPolicy;
-  }) => Promise<(MCPReinitializeResponse & { oauthExpiresAt?: number }) | undefined>;
+  }) => Promise<
+    | (MCPReinitializeResponse & {
+        oauthExpiresAt?: number;
+        /** The server accepted the connection but gave no tool list. */
+        toolListFailed?: boolean;
+      })
+    | undefined
+  >;
 }
 
 function getMCPReinitializeOAuthTimeout(defaultTimeout: number, oauthExpiresAt?: number) {
@@ -82,13 +98,13 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
     createOpenIDSessionTokenProvider,
     reinitMCPServer,
   } = deps;
-  const OAUTH_CSRF_COOKIE_PATH = '/api/mcp';
   return async (request, res, next) => {
     const req = request as ReinitializeRequest;
     const controller = new AbortController();
     const abort = () => controller.abort();
     const isClosed = () => controller.signal.aborted || res.destroyed || res.writableEnded;
     res.once('close', abort);
+    let releaseRefresh: (() => void) | undefined;
     try {
       if (isClosed()) return;
       const { serverName } = req.params;
@@ -120,6 +136,9 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         return;
       }
 
+      /** Held until the new connection has republished its catalog, so a catalog read on this
+       *  process waits for it instead of opening a connection of its own. */
+      releaseRefresh = mcpManager.beginCatalogRefresh(user.id, serverName);
       let authorizationGeneration: string | undefined;
       try {
         authorizationGeneration = await invalidateCachedTools({ userId: user.id, serverName });
@@ -199,6 +218,11 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         return;
       }
 
+      /** Left open, the connection would keep reporting the server as connected. */
+      if (result.toolListFailed) {
+        await mcpManager.disconnectUserConnection(user.id, serverName, { reason: 'lifecycle' });
+      }
+
       const {
         success,
         message,
@@ -213,7 +237,7 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
       let flowId;
       if (oauthRequired) {
         flowId = getOAuthFlowId(user.id, serverName);
-        setOAuthCsrfCookie(res, flowId, OAUTH_CSRF_COOKIE_PATH);
+        setMCPOAuthCsrfCookieFromUrl(res, flowId, oauthUrl);
       }
 
       res.json({
@@ -241,9 +265,14 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
       ) {
         return next(error);
       }
+      const reauthError = toOpenIDReauthError(error);
+      if (reauthError) {
+        return next(reauthError);
+      }
       logger.error('[MCP Reinitialize] Unexpected error', getSafeErrorMetadata(error));
       res.status(500).json({ error: 'Internal server error' });
     } finally {
+      releaseRefresh?.();
       res.off('close', abort);
     }
   };

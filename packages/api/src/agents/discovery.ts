@@ -1,37 +1,30 @@
 import { logger } from '@librechat/data-schemas';
-import {
-  ResourceType,
-  resolveSubagents,
-  PermissionBits,
-  EModelEndpoint,
-  MAX_SUBAGENT_GRAPH_NODES,
-} from 'librechat-data-provider';
-import type {
-  Agent,
-  GraphEdge,
-  TEndpointOption,
-  AgentSubagentGraph,
-} from 'librechat-data-provider';
+import { callerMay, ResourceType, PermissionBits, EModelEndpoint } from 'librechat-data-provider';
+import type { Agent, GraphEdge, AgentSubagentGraph } from 'librechat-data-provider';
 import type { Response as ServerResponse } from 'express';
 import type {
   InitializedAgent,
   InitializeAgentParams,
   InitializeAgentDbMethods,
 } from './initialize';
+import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import type { ValidateAgentModelParams } from './validation';
+import type { SubagentCodeRouting } from '~/code/targets';
+import type { LazySubagentAgent } from './run';
 import type { ServerRequest } from '~/types';
+import type { TurnSource } from './scope';
 import { getHandoffModelSpec, isModelSpecAgentId, loadModelSpecHandoff } from './specs';
 import { validateAgentModel as defaultValidateAgentModel } from './validation';
 import { initializeAgent as defaultInitializeAgent } from './initialize';
 import { createEdgeCollector, resolveReachableGraph } from './edges';
+import { isRunFileSharingRequested } from './files/session';
+import { createSubagentCodeRouting } from '~/code/targets';
 import { isFatalAgentInitializationError } from './errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { createSequentialChainEdges } from './chain';
 import { resolveModelSpecSkillIds } from './skills';
 import { detachOnAbort } from '~/utils/promises';
-
-const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
 
 /**
  * Callback invoked after a sub-agent is successfully initialized.
@@ -52,13 +45,15 @@ export type CheckAgentPermission = (params: {
   userId: string;
   role?: string;
   resourceType: string;
-  resourceId: unknown;
+  resourceId: Agent['_id'];
   requiredPermission: number;
 }) => Promise<boolean>;
 
-export interface DiscoverConnectedAgentsParams {
-  req: ServerRequest;
-  res: ServerResponse;
+/** `req` is the run's scope. A host that reads its request back from here keeps its type. */
+export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = ServerRequest> {
+  req: TRequest;
+  /** Unused; chat setup passes none. */
+  res?: ServerResponse;
   /** Owning run signal used to distinguish cancellation from dependency aborts. */
   signal?: AbortSignal;
   /** The already-initialized primary agent config (starting point for BFS). */
@@ -68,7 +63,7 @@ export interface DiscoverConnectedAgentsParams {
    * Used by the deprecated Agent Chain feature.
    */
   agent_ids?: string[];
-  endpointOption?: Partial<TEndpointOption>;
+  endpointOption?: InitializeAgentParams['endpointOption'];
   allowedProviders: Set<string>;
   /** Each referenced agent's provider is known only once it is loaded, so its models load then. */
   getEndpointModels: ValidateAgentModelParams['getEndpointModels'];
@@ -167,8 +162,8 @@ export interface DiscoverConnectedAgentsDeps {
   getAgent: (filter: { id: string }) => Promise<Agent | null>;
   /** Permission check (typically a wrapper around PermissionService.checkPermission). */
   checkPermission: CheckAgentPermission;
-  /** Violation logger passed through to validateAgentModel. */
-  logViolation?: ValidateAgentModelParams['logViolation'];
+  /** Records an agent whose model is not allowed, against the run's caller. */
+  reportViolation?: ValidateAgentModelParams['reportViolation'];
   /** DB methods consumed by initializeAgent for each sub-agent. */
   db: InitializeAgentDbMethods;
   /** Optional callback invoked after each sub-agent is initialized. */
@@ -197,25 +192,24 @@ export interface DiscoverConnectedAgentsResult {
 }
 
 export type GraphSubagentHostConfig = InitializedAgent & {
+  subagentAgentConfigs?: GraphSubagentHostConfig[];
+  lazySubagentConfigs?: LazySubagentAgent[];
   subagentGraphConfigs?: Array<{
     definition: AgentSubagentGraph;
     memberConfigs: InitializedAgent[];
   }>;
 };
 
-export interface ResolveSubagentGraphsParams extends DiscoverConnectedAgentsParams {
-  /** Top-level primary/handoff configs whose saved graph spawn targets should be resolved. */
-  rootConfigs: GraphSubagentHostConfig[];
-}
-
-async function initializeReferencedAgent(
+async function readViewableAgent(
   agentId: string,
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
-): Promise<{ agent: Agent; config: InitializedAgent } | null> {
+): Promise<Agent | null> {
+  params.signal?.throwIfAborted();
   const isSpec = isModelSpecAgentId(agentId);
   // Model specs have no REMOTE_AGENT ACL. Remote execution must not inherit app visibility.
   if (isSpec && params.resourceType && params.resourceType !== ResourceType.AGENT) {
+    logger.warn(`[initializeReferencedAgent] No remote VIEW grant for model spec ${agentId}`);
     deps.onAgentSkipped?.(agentId);
     return null;
   }
@@ -254,14 +248,40 @@ async function initializeReferencedAgent(
     return null;
   }
 
+  return agent;
+}
+
+async function initializeReferencedAgent(
+  agentId: string,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
+  deps: DiscoverConnectedAgentsDeps,
+): Promise<{ agent: Agent; config: InitializedAgent } | null> {
+  const agent = await readViewableAgent(agentId, params, deps);
+  if (!agent) return null;
+  const config = await initializeLoadedAgent(agent, params, deps);
+  deps.onAgentInitialized?.(agentId, agent, config);
+  return { agent, config };
+}
+
+/** Checks the model of an agent that was read already, and sets the agent up as the run's others. */
+export async function initializeLoadedAgent(
+  agent: Agent,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
+  deps: Pick<
+    DiscoverConnectedAgentsDeps,
+    'db' | 'initializeAgent' | 'reportViolation' | 'validateAgentModel'
+  >,
+): Promise<InitializedAgent> {
+  const agentId = agent.id;
+  const isSpec = isModelSpecAgentId(agentId);
   const validateAgentModel = deps.validateAgentModel ?? defaultValidateAgentModel;
   const validation = await detachOnAbort(
     validateAgentModel({
-      req: params.req,
-      res: params.res,
+      config: params.req.config,
+      role: params.req.user?.role,
       agent,
       getEndpointModels: params.getEndpointModels,
-      logViolation: deps.logViolation,
+      reportViolation: deps.reportViolation,
     }),
     params.signal,
   );
@@ -290,7 +310,6 @@ async function initializeReferencedAgent(
     initializeAgent(
       {
         req: params.req,
-        res: params.res,
         agent,
         loadTools: params.loadTools,
         requestFiles: params.requestFiles,
@@ -301,8 +320,10 @@ async function initializeReferencedAgent(
           ...(params.endpointOption ?? {}),
           endpoint: EModelEndpoint.agents,
         },
+        modelSpec: spec,
         allowedProviders: params.allowedProviders,
         useChatProjectContext: params.useChatProjectContext,
+        useProjectInstructions: callerMay(params.primaryConfig, 'instructions'),
         accessibleSkillIds: scopedSkillIds,
         skillAuthoringAvailable: params.computeSkillAuthoringAvailable?.(agent, scopedSkillIds),
         skillStates: params.skillStates,
@@ -323,125 +344,36 @@ async function initializeReferencedAgent(
     ),
     params.signal,
   );
-  deps.onAgentInitialized?.(agentId, agent, config);
-  return { agent, config };
+  return config;
 }
 
-/** Resolves saved graph spawn targets without promoting graph-only members to top-level nodes. */
-export async function resolveSubagentGraphs(
-  params: ResolveSubagentGraphsParams,
-  deps: DiscoverConnectedAgentsDeps,
-): Promise<Record<string, Record<string, string>> | undefined> {
-  const configById = new Map(params.rootConfigs.map((config) => [config.id, config]));
-  const attemptedGraphMemberIds = new Set<string>();
-  const failedMemberIds = new Set<string>();
-  const loadGraphMember = createConcurrencyLimiter(SUBAGENT_GRAPH_LOAD_CONCURRENCY);
-  let userMCPAuthMap: Record<string, Record<string, string>> | undefined;
-  for (const config of params.rootConfigs) {
-    if (config.userMCPAuthMap) {
-      userMCPAuthMap = { ...userMCPAuthMap, ...config.userMCPAuthMap };
-    }
-  }
+/** Whether an initialized config has saved children that require discovery before the run. */
+export function hasSubagentTargets(config: InitializedAgent['subagents']): boolean {
+  return config?.enabled === true && Boolean(config.agent_ids?.length || config.graphs?.length);
+}
 
-  for (const rootConfig of params.rootConfigs) {
-    const resolvedGraphs: NonNullable<GraphSubagentHostConfig['subagentGraphConfigs']> = [];
-    for (const definition of resolveSubagents(
-      rootConfig.subagents,
-      params.req.config?.endpoints?.agents?.capabilities,
-    )?.graphs ?? []) {
-      const memberIds = [...new Set(definition.agent_ids)];
-      const newMemberIds = memberIds.filter(
-        (memberId) => !configById.has(memberId) && !attemptedGraphMemberIds.has(memberId),
-      );
-      if (attemptedGraphMemberIds.size + newMemberIds.length > MAX_SUBAGENT_GRAPH_NODES) {
-        logger.warn('[resolveSubagentGraphs] Subagent graph node limit exceeded', {
-          parentAgentId: rootConfig.id,
-          graphType: definition.type,
-          loadedSubagentCount: attemptedGraphMemberIds.size,
-          stagedSubagentCount: newMemberIds.length,
-          maxSubagentGraphNodes: MAX_SUBAGENT_GRAPH_NODES,
-        });
-        continue;
-      }
-      for (const memberId of newMemberIds) {
-        attemptedGraphMemberIds.add(memberId);
-      }
-
-      const resolvedMembers = await Promise.all(
-        memberIds.map((memberId) => {
-          const existing = configById.get(memberId);
-          if (existing) {
-            return Promise.resolve({ config: existing });
-          }
-          if (failedMemberIds.has(memberId)) {
-            return Promise.resolve(null);
-          }
-          return loadGraphMember(async () => {
-            try {
-              const resolved = await initializeReferencedAgent(memberId, params, {
-                ...deps,
-                onAgentInitialized: undefined,
-              });
-              if (!resolved) {
-                failedMemberIds.add(memberId);
-              }
-              return resolved;
-            } catch (error) {
-              if (isFatalAgentInitializationError(error, { signal: params.signal })) {
-                throw error;
-              }
-              failedMemberIds.add(memberId);
-              logger.error(
-                `[resolveSubagentGraphs] Error processing graph member ${memberId}:`,
-                error,
-              );
-              deps.onAgentSkipped?.(memberId);
-              return null;
-            }
-          });
-        }),
-      );
-      for (let index = 0; index < memberIds.length; index++) {
-        const resolvedMember = resolvedMembers[index];
-        if (!resolvedMember) {
-          continue;
-        }
-        const memberId = memberIds[index];
-        configById.set(memberId, resolvedMember.config);
-        if (resolvedMember.config.userMCPAuthMap) {
-          userMCPAuthMap = {
-            ...userMCPAuthMap,
-            ...resolvedMember.config.userMCPAuthMap,
-          };
-        }
-        if ('agent' in resolvedMember) {
-          deps.onAgentInitialized?.(memberId, resolvedMember.agent, resolvedMember.config);
-        }
-      }
-      if (resolvedMembers.some((member) => member == null)) {
-        logger.warn('[resolveSubagentGraphs] Skipping incomplete graph subagent', {
-          parentAgentId: rootConfig.id,
-          graphType: definition.type,
-          expectedMemberCount: memberIds.length,
-          resolvedMemberCount: resolvedMembers.filter(Boolean).length,
-        });
-        continue;
-      }
-      const memberConfigs: InitializedAgent[] = [];
-      for (let index = 0; index < memberIds.length; index++) {
-        const resolvedMember = resolvedMembers[index] as {
-          config: InitializedAgent;
-        };
-        memberConfigs.push(resolvedMember.config);
-      }
-      resolvedGraphs.push({
-        definition,
-        memberConfigs,
-      });
-    }
-    rootConfig.subagentGraphConfigs = resolvedGraphs;
-  }
-  return userMCPAuthMap;
+/** Use the admitted conversation and this principal's machines for all placements in a run. */
+export function createRemoteSubagentCodeRouting<TContext = unknown>(
+  params: DiscoverConnectedAgentsParams<TurnSource>,
+  getAppConfig: CodeCapabilityConfigLoader,
+): SubagentCodeRouting<TContext> {
+  const config = params.req.config?.endpoints?.agents;
+  return createSubagentCodeRouting({
+    codeEnvironmentMode: params.requestBody?.codeEnvironmentMode,
+    allowEnvironmentSelection: config?.statefulCodeSessions?.allowEnvironmentSelection,
+    persistedSelections: params.req.resolvedConversation?.codeWorkspaces,
+    requestedSelections: params.requestBody?.codeWorkspaces,
+    environments: config?.statefulCodeSessions?.environments,
+    userId: params.req.user?.id,
+    conversationId: params.conversationId,
+    getAppConfig,
+    getInheritedEnvironments: () => params.req.codeWorkspaceInheritance,
+    sharedRunFiles: isRunFileSharingRequested({
+      policy: config?.fileSharing,
+      capabilities: config?.capabilities ?? [],
+      agent: params.primaryConfig,
+    }),
+  });
 }
 
 /**
@@ -456,7 +388,7 @@ export async function resolveSubagentGraphs(
  * `Found edge ending at unknown node` validation error from StateGraph.
  */
 export async function discoverConnectedAgents(
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<DiscoverConnectedAgentsResult> {
   const { primaryConfig, agent_ids } = params;

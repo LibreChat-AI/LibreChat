@@ -6,13 +6,11 @@ import { render, screen } from '@testing-library/react';
 import type { MessagePartsHost } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import MarkdownErrorBoundary from '../Boundary';
 import MarkdownLite from '../Lite';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 beforeAll(() => {
   window.IntersectionObserver = class {
@@ -37,22 +35,34 @@ describe('MarkdownLite', () => {
     expect(container.querySelector('.markdown-table-wrapper table')).not.toBeNull();
   });
 
-  it('keeps a pair of approximate tildes from striking out the text between them', () => {
-    const { container } = render(under({}, <MarkdownLite content="about ~50% of ~200 rows" />));
-    expect(container.querySelector('sub, del')).toBeNull();
-    expect(container).toHaveTextContent('about ∼50% of ∼200 rows');
+  it('keeps single-tilde approximations and ranges unstruck while striking double tildes', () => {
+    const { container } = render(
+      under({}, <MarkdownLite content="about ~50% of ~200 rows, 20~60 or 30~50, ~~old~~" />),
+    );
+    expect(container.querySelector('sub')).toBeNull();
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('old');
+    expect(container).toHaveTextContent('about ∼50% of ∼200 rows, 20∼60 or 30∼50, old');
+  });
+
+  it('renders bare line breaks without doubling a following newline', () => {
+    const { container } = render(under({}, <MarkdownLite content={'line1<br />\nline2'} />));
+    expect(container.querySelector('p')?.innerHTML).toBe('line1<br>line2');
   });
 
   it('hands its fences to the host as executable, unless the card turns execution off', () => {
     const renderCodeBlock = jest.fn(() => <div data-testid="block" />);
     const text = '```python\nprint(1)\n```\n';
-    const { rerender } = render(under({ renderCodeBlock }, <MarkdownLite content={text} />));
+    const { rerender, unmount } = render(
+      under({ renderCodeBlock }, <MarkdownLite content={text} />),
+    );
     expect(renderCodeBlock).toHaveBeenLastCalledWith(expect.objectContaining({ executable: true }));
 
     rerender(under({ renderCodeBlock }, <MarkdownLite content={text} codeExecution={false} />));
     expect(renderCodeBlock).toHaveBeenLastCalledWith(
       expect.objectContaining({ executable: false }),
     );
+    unmount();
   });
 
   it('draws nothing for empty content', () => {
@@ -91,6 +101,33 @@ describe('MarkdownErrorBoundary', () => {
       'markdown',
       expect.objectContaining({ message: 'a plugin threw' }),
     );
+  });
+
+  it('keeps single-tilde ranges unstruck in fallback rendering', () => {
+    const { container } = render(
+      under(
+        {},
+        <MarkdownErrorBoundary content="20~60 and 30~50 with ~~old~~">
+          <Throws fail={true} />
+        </MarkdownErrorBoundary>,
+      ),
+    );
+    expect(container.querySelector('sub')).toBeNull();
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('old');
+  });
+
+  it('recovers without running the break plugin again', () => {
+    const { container } = render(
+      under(
+        {},
+        <MarkdownErrorBoundary content="first<br>second">
+          <Throws fail={true} />
+        </MarkdownErrorBoundary>,
+      ),
+    );
+    expect(container.querySelector('br')).toBeNull();
+    expect(container).toHaveTextContent('first<br>second');
   });
 
   it('needs no host callback to recover', () => {

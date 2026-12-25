@@ -1,8 +1,14 @@
 import { z } from 'zod';
+import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@librechat/agents/langchain/tools';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { Run, Constants, Providers, FakeChatModel, executeHooks } from '@librechat/agents';
-import type { AgentInputs, HookRegistry, SubagentResolveContext } from '@librechat/agents';
+import type {
+  AgentInputs,
+  HookRegistry,
+  SubagentResolveContext,
+  ToolExecuteBatchRequest,
+} from '@librechat/agents';
 import {
   collectAttachedCodeEnvironmentPolicySettings,
   buildAttachedCodeEnvironmentAdmissionHooks,
@@ -11,6 +17,9 @@ import {
 } from '~/agents/hitl/byom';
 import { canAgentGraphPause, resolveScheduledPause } from '~/agents/hitl/admission';
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
+import { getAgentCheckpointer } from '~/agents/checkpointer';
+import { resolveRunPause } from '~/agents/authority/pause';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createRun } from '~/agents/run';
 
 /**
@@ -21,6 +30,7 @@ import { createRun } from '~/agents/run';
 
 jest.mock('winston', () => ({
   createLogger: jest.fn(() => ({
+    write: jest.fn(),
     debug: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
@@ -381,5 +391,277 @@ describe('a scheduled run on an attached machine where no pause can be held', ()
 
     await build(agents, { hitlCapable: false, pauseGap: 'shared_store', appConfig });
     expect((await decide(captured())).decision).toBeUndefined();
+  });
+});
+
+/**
+ * An event subscription's run is asked what a schedule's is. Its owner answers on another day
+ * and, often, another replica, so it keeps its pause only where the deployment has a shared
+ * generation store and a durable checkpointer and the administrator has not turned approval
+ * off. Anywhere else it starts without the wiring and refuses the call that needs approval.
+ */
+describe("an event subscription's run on an attached machine", () => {
+  let create: jest.SpyInstance;
+  type Request = NonNullable<Parameters<typeof resolveRunPause>[0]['req']>;
+  type Deployment = { sharedStore: boolean; getCheckpointer: () => Promise<unknown> };
+  /** The request the trigger host makes for a delivery a subscription matched. */
+  const delivery = {
+    user: { id: 'owner-1' },
+    ...asTurn({ triggered: true }),
+    body: {
+      agent_id: 'agent_1',
+      clientRequestId: 'delivery-1',
+      agentTrigger: {
+        version: 1,
+        event: {
+          id: 'event-1',
+          type: 'github.check_suite.completed',
+          occurredAt: 1,
+          source: { type: 'subscription', id: 'sub_1' },
+        },
+      },
+    },
+  } as Request;
+  /** The turn that reports work the run sent to the background: it is on no run's record. */
+  const report = {
+    user: { id: 'owner-1' },
+    ...asTurn({ triggered: true }),
+    body: {
+      agent_id: 'agent_1',
+      conversationId: 'convo-1',
+      clientRequestId: 'wakeup-1',
+      agentEvent: { id: 'wake-1', type: 'task.completed', occurredAt: 1 },
+      agentCompletion: {
+        version: 1,
+        sourceId: 'subagent-completion',
+        trigger: {
+          subject: { kind: 'subscription', id: 'sub_1' },
+          origin: { agentId: 'agent_1' },
+        },
+      },
+    },
+  } as Request;
+  /** A deployment that can hold a pause: every replica reads the store and the checkpoint. */
+  const holds: Deployment = { sharedStore: true, getCheckpointer: async () => ({}) };
+
+  /** What the chat controller resolves for the request before it builds the run. */
+  async function asked(req: Request, deployment: Deployment, toolApproval?: { enabled?: boolean }) {
+    const agents = [makeAgent({ codeExecutionContext: attachedOn('laptop', 'ask') })];
+    const { canPause } = await scheduledPause(agents, toolApproval);
+    const pause = await resolveRunPause({
+      req,
+      canPause,
+      ...deployment,
+      conversationId: 'convo-1',
+    });
+    /** What a schedule's occurrence is answered on the same deployment, for the same graph. */
+    const scheduled = await resolveScheduledPause({
+      scheduled: true,
+      canPause,
+      ...deployment,
+      conversationId: 'convo-1',
+    });
+    return { agents, canPause, pause, scheduled };
+  }
+
+  /** The run as the controller builds it from that answer. */
+  async function built(
+    { agents, pause }: Awaited<ReturnType<typeof asked>>,
+    options: Record<string, unknown> = {},
+  ): Promise<RunConfig> {
+    await build(agents, { hitlCapable: pause.capable, pauseGap: pause.missing, ...options });
+    return create.mock.calls[create.mock.calls.length - 1][0] as RunConfig;
+  }
+
+  beforeEach(() => {
+    create = jest
+      .spyOn(Run, 'create')
+      .mockResolvedValue({ processStream: jest.fn().mockResolvedValue(undefined) } as never);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('pauses where a pause can be held: it keeps the wiring and asks its owner', async () => {
+    const answer = await asked(delivery, holds);
+    expect(answer.canPause).toBe(true);
+    expect(answer.pause).toEqual({ capable: true, prunes: true });
+    expect(answer.pause).toEqual(answer.scheduled);
+
+    const config = await built(answer);
+    expect(config.humanInTheLoop).toBeDefined();
+    expect((await decide(config)).decision).toBe('ask');
+  });
+
+  /** No durable checkpointer is configured: the lookup answers with none. */
+  const none = async (): Promise<unknown> => null;
+  const lacking: Array<[string, Deployment, Awaited<ReturnType<typeof resolveRunPause>>]> = [
+    [
+      'no shared store',
+      { ...holds, sharedStore: false },
+      { capable: false, prunes: true, missing: 'shared_store' },
+    ],
+    [
+      'no durable checkpointer',
+      { ...holds, getCheckpointer: none },
+      { capable: false, prunes: false, missing: 'durable_checkpointer' },
+    ],
+    [
+      'neither',
+      { sharedStore: false, getCheckpointer: none },
+      { capable: false, prunes: true, missing: 'shared_store' },
+    ],
+  ];
+
+  it.each(lacking)(
+    'cannot pause with %s: it starts without the wiring and refuses the call that needs approval',
+    async (_missing, deployment, expected) => {
+      const answer = await asked(delivery, deployment);
+      expect(answer.canPause).toBe(true);
+      expect(answer.pause).toEqual(expected);
+      expect(answer.pause).toEqual(answer.scheduled);
+
+      const config = await built(answer);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(config.humanInTheLoop).toBeUndefined();
+      const verdict = await decide(config);
+      expect(verdict.decision).toBe('deny');
+      expect(verdict.reason).toContain('needs approval');
+    },
+  );
+
+  it('never runs the body of a call it could not ask about', async () => {
+    const config = await built(await asked(delivery, { ...holds, sharedStore: false }));
+    create.mockRestore();
+
+    const { executions, output } = await execute(config);
+
+    expect(executions).toBe(0);
+    expect(output).toContain('needs approval, and this run cannot wait for one');
+  });
+
+  it('has nothing to ask about where the administrator turned approval off, as a schedule has not', async () => {
+    const appConfig = { endpoints: { agents: { toolApproval: { enabled: false } } } };
+    const answer = await asked(delivery, holds, { enabled: false });
+    // Nothing in the graph can ask, so there is no pause to hold or to refuse.
+    expect(answer.canPause).toBe(false);
+    expect(answer.pause).toEqual(answer.scheduled);
+
+    const config = await built(answer, { appConfig });
+    expect((await decide(config)).decision).toBeUndefined();
+  });
+
+  it('never pauses on the turn that reports its background work, whatever the deployment holds', async () => {
+    const answer = await asked(report, holds);
+    expect(answer.canPause).toBe(true);
+    expect(answer.pause).toEqual({ capable: false, prunes: true, missing: 'unattended' });
+
+    const config = await built(answer);
+    expect(config.humanInTheLoop).toBeUndefined();
+    const verdict = await decide(config);
+    expect(verdict.decision).toBe('deny');
+    expect(verdict.reason).toContain('needs approval');
+  });
+});
+
+/**
+ * A chat where only the attached machine asks: `toolApproval` is not set, so a resumed run is
+ * rebuilt without approval hooks from its caller, and `createRun` has to install the machine's
+ * own. Both halves are built by the real `createRun`; the model and the shell are scripted.
+ */
+describe('a chat that resumes after its attached machine asked', () => {
+  const ran: string[] = [];
+  const stream = {
+    configurable: { thread_id: 'convo-1' },
+    streamMode: 'values' as const,
+    version: 'v2' as const,
+  };
+  const shell = {
+    handle: async (_event: string, batch: ToolExecuteBatchRequest) => {
+      for (const call of batch.toolCalls) ran.push(String(call.id));
+      batch.resolve(
+        batch.toolCalls.map((call) => ({
+          toolCallId: String(call.id),
+          content: 'ran',
+          status: 'success' as const,
+        })),
+      );
+    },
+  };
+
+  /** One half of the turn; the model asks for the shell once, as `callId`, when there is one. */
+  async function half(machine: Decision, callId: string | undefined, options = {}) {
+    const run = (await build([makeAgent({ codeExecutionContext: attachedOn('laptop', machine) })], {
+      runId: 'response-1',
+      hitlCapable: true,
+      resolvedToolApprovalHooks: undefined,
+      customHandlers: { on_tool_execute: shell },
+      tokenCounter: (text: unknown) => String(text ?? '').length,
+      ...options,
+    })) as Awaited<ReturnType<typeof createRun>>;
+    if (!run.Graph) throw new Error('The test run did not initialize its graph.');
+    run.Graph.overrideModel = new FakeChatModel({
+      responses: ['Done.'],
+      ...(callId && {
+        toolCalls: [
+          {
+            name: Constants.BASH_TOOL,
+            args: { command: 'touch out.txt' },
+            id: callId,
+            type: 'tool_call',
+          },
+        ],
+      }),
+    });
+    return run;
+  }
+
+  /** What `resumeCompletion` passes: the messages come from the checkpoint. */
+  const RESUMED = { messages: [], sessionStartSource: 'resume' };
+
+  async function paused() {
+    const run = await half('ask', 'call-1');
+    await run.processStream({ messages: [new HumanMessage('run')] }, stream);
+    expect(run.getInterrupt()?.payload).toMatchObject({ type: 'tool_approval' });
+    expect(ran).toEqual([]);
+  }
+
+  beforeEach(() => {
+    ran.length = 0;
+    jest.mocked(getAgentCheckpointer).mockResolvedValue(new MemorySaver() as never);
+  });
+
+  it.each([
+    ['approve', { type: 'approve' }, ['call-1']],
+    ['reject', { type: 'reject', reason: 'No' }, []],
+  ] as const)('holds the call to the decision: %s', async (_name, decision, expected) => {
+    await paused();
+
+    const resumed = await half('ask', undefined, RESUMED);
+    await resumed.resume({ 'call-1': decision }, stream);
+
+    expect(resumed.getInterrupt()).toBeUndefined();
+    expect(ran).toEqual(expected);
+  });
+
+  it('asks again for the next call of the resumed run', async () => {
+    await paused();
+
+    const resumed = await half('ask', 'call-2', RESUMED);
+    await resumed.resume({ 'call-1': { type: 'approve' } }, stream);
+
+    expect(ran).toEqual(['call-1']);
+    expect(resumed.getInterrupt()?.payload).toMatchObject({
+      type: 'tool_approval',
+      action_requests: [{ tool_call_id: 'call-2' }],
+    });
+  });
+
+  it('refuses the next call when the machine was set to deny while the run waited', async () => {
+    await paused();
+
+    const resumed = await half('deny', 'call-2', RESUMED);
+    await resumed.resume({ 'call-1': { type: 'approve' } }, stream);
+
+    expect(resumed.getInterrupt()).toBeUndefined();
+    expect(ran).not.toContain('call-2');
   });
 });

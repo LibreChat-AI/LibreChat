@@ -1,5 +1,6 @@
 import {
   AgentCapabilities,
+  EXHIBITS_CONFIG_KEY,
   EModelEndpoint,
   chatProjectsConfigSchema,
   configSchema,
@@ -175,6 +176,7 @@ export const AppService = async (params?: {
   const summarization = loadSummarizationConfig(config);
   const skillSync = loadSkillSyncConfig(config);
   const skillDeletion = configSchema.shape.skillDeletion.parse(config.skillDeletion);
+  const exhibits = configSchema.shape[EXHIBITS_CONFIG_KEY].parse(config[EXHIBITS_CONFIG_KEY]);
   const filteredTools = config.filteredTools;
   const includedTools = config.includedTools;
   const fileStrategy = (config.fileStrategy ?? configDefaults.fileStrategy) as
@@ -219,8 +221,10 @@ export const AppService = async (params?: {
     balance,
     skillSync,
     skillDeletion,
+    [EXHIBITS_CONFIG_KEY]: exhibits,
     webSearch,
     githubCompare: config.githubCompare,
+    imageEdit: config.imageEdit,
     timeouts: config.timeouts,
     spreadsheetParsing: config.spreadsheetParsing,
     violationLog: config.violationLog,
@@ -229,16 +233,26 @@ export const AppService = async (params?: {
     mcpSettings,
     mcpAppSandbox,
     fileStrategy,
+    fileTrashWriteConcurrency: config.fileTrashWriteConcurrency,
+    fileTrashPurgeLeaseHours: config.fileTrashPurgeLeaseHours,
+    fileTrashPurgeIntervalHours: config.fileTrashPurgeIntervalHours,
+    fileTrashBatchSize: config.fileTrashBatchSize,
+    fileTrashRetentionDays: config.fileTrashRetentionDays,
     fileListLimit: config.fileListLimit,
+    fileSearchMaxLength: config.fileSearchMaxLength,
     projects,
     registration,
+    nameChange: config.nameChange,
+    backgroundSignIn: config.backgroundSignIn,
     emailChange,
     passkeys: config.passkeys,
+    twoFactor: config.twoFactor,
     transactions,
     filteredTools,
     includedTools,
     filters,
     langfuse,
+    integrations: config.integrations,
     messageFilter,
     summarization,
     availableTools,

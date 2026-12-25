@@ -672,7 +672,7 @@ describe('scheduled MCP connection initialization', () => {
         upsertBalance: async () => null,
         initializeNullBalance: async () => null,
         resolveAgentFireAccess: async () => 'ok',
-        getChatProject: async () => null,
+        getChatProjectGrant: async () => null,
         isUserDeleting: async () => false,
         enqueueAgentTrigger: async () => undefined,
         getTriggerDelivery: async () => null,
@@ -821,6 +821,31 @@ describe('scheduled MCP connection initialization', () => {
       serverName: 'Graph',
       identity: undefined,
     });
+  });
+
+  it('notes a server whose credential ended the load, so a strict run can name it', async () => {
+    const {
+      OpenIDReauthRequiredError,
+      createMCPRequestContext,
+      endMCPLoad,
+      readMCPLoad,
+    } = require('@librechat/api');
+    const failure = new OpenIDReauthRequiredError('Please sign in again');
+    const requestScopedConnections = createMCPRequestContext();
+    mockGetConnection.mockRejectedValueOnce(failure);
+
+    await expect(
+      reinitMCPServer({
+        user: { id: 'owner' },
+        serverName: 'Graph',
+        serverConfig: { type: 'streamable-http', url: 'https://mcp.example.com', source: 'yaml' },
+        requestScopedConnections,
+      }),
+    ).rejects.toBe(failure);
+    endMCPLoad(requestScopedConnections, 'agent_a', [{ server: 'Graph', listed: false }]);
+    expect(readMCPLoad(requestScopedConnections)).toEqual([
+      { server: 'Graph', agentId: 'agent_a', status: 'mcp_reauth_required' },
+    ]);
   });
 
   it('preserves the connection error when the receipt store fails', async () => {
@@ -1017,6 +1042,88 @@ describe('reinitMCPServer — runtime BODY placeholder pre-check (issue #14074)'
     expect(result.success).toBe(false);
     expect(result.failureReason).toBe('initialization_failed');
     expect(result.message).toBe(`Failed to reinitialize MCP server '${serverName}'`);
+  });
+});
+
+describe('reinitMCPServer — refused saved credentials', () => {
+  const { StreamableHTTPError } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const user = { id: 'user-123' };
+  const serverName = 'Thingy';
+  const serverConfig = {
+    type: 'streamable-http',
+    url: 'https://thingy.example.com/mcp',
+    headers: { Authorization: 'Bearer {{THINGY_TOKEN}}' },
+    customUserVars: { THINGY_TOKEN: { title: 'Token', description: '' } },
+    requiresOAuth: false,
+  };
+  const userMCPAuthMap = {
+    [`${Constants.mcp_prefix}${serverName}`]: { THINGY_TOKEN: 'saved-value' },
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('reports them without starting a sign-in or returning what the server wrote', async () => {
+    mockGetConnection.mockRejectedValue(
+      new StreamableHTTPError(401, 'Error POSTing to endpoint: authentication failed, OAuth only'),
+    );
+
+    const result = await reinitMCPServer({ user, serverName, serverConfig, userMCPAuthMap });
+
+    expect(mockDiscoverServerTools).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      success: false,
+      failureReason: 'credentials_rejected',
+      message: `Failed to reinitialize MCP server '${serverName}'`,
+      oauthRequired: false,
+      oauthUrl: null,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/authentication failed|saved-value|example\.com/);
+  });
+
+  it.each([
+    [new StreamableHTTPError(403, 'SERVER-TEXT'), 'credentials_rejected'],
+    [new StreamableHTTPError(500, 'SERVER-TEXT HTTP 401'), 'initialization_failed'],
+  ])('does not report a server that gave no tool list as connected: %s', async (error, reason) => {
+    mockGetConnection.mockResolvedValue({
+      fetchOrderedToolsSnapshot: jest
+        .fn()
+        .mockResolvedValue({ tools: [], complete: false, failure: error }),
+    });
+
+    const result = await reinitMCPServer({ user, serverName, serverConfig, userMCPAuthMap });
+
+    expect(mockUpdateMCPServerTools).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      success: false,
+      failureReason: reason,
+      toolListFailed: true,
+      message: `Failed to reinitialize MCP server '${serverName}'`,
+      oauthRequired: false,
+      availableTools: null,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/SERVER-TEXT|saved-value|example\.com/);
+  });
+
+  it('keeps the sign-in of a server that uses both OAuth and saved values', async () => {
+    mockGetConnection.mockImplementation(async ({ oauthStart }) => {
+      await oauthStart('https://auth.example.com/authorize');
+      throw new Error('OAuth flow initiated - return early');
+    });
+    mockDiscoverServerTools.mockResolvedValue({ tools: null });
+
+    const result = await reinitMCPServer({
+      user,
+      serverName,
+      serverConfig: { ...serverConfig, requiresOAuth: true },
+      userMCPAuthMap,
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      oauthRequired: true,
+      oauthUrl: 'https://auth.example.com/authorize',
+    });
+    expect(result.failureReason).toBeUndefined();
   });
 });
 

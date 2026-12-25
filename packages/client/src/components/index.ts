@@ -9,12 +9,19 @@ export * from './Checkbox';
 export * from './DisclosureChevron';
 export * from './HoverCard';
 export * from './Popover';
+export * from './Calendar';
+export * from './DateRangePicker';
+export * from './Charts';
 export * from './Field';
 export * from './Focus';
 export * from './Input';
 export * from './InputNumber';
 export * from './SecretInput';
 export * from './FilterInput';
+export { default as LiveStatus } from './LiveStatus';
+export type { LiveStatusProps } from './LiveStatus';
+export { default as ResultsStatus } from './ResultsStatus';
+export type { ResultsStatusProps } from './ResultsStatus';
 export * from './FieldMessage';
 export * from './Label';
 export * from './MorphIcon';
@@ -47,6 +54,7 @@ export { default as Composer } from './Composer';
 export { SendActions } from './SendActions';
 export type { SendAction } from './SendActions';
 export type {
+  ComposerFieldAttributes,
   ComposerProps,
   ComposerPropsWithStop,
   ComposerStopProps,
@@ -58,11 +66,17 @@ export { default as SplitText } from './SplitText';
 export { default as PixelCard } from './PixelCard';
 export { default as FileUpload } from './FileUpload';
 export { default as MultiSelect } from './MultiSelect';
-export { default as DropdownPopup } from './DropdownPopup';
+export {
+  default as DropdownPopup,
+  dropdownItemSpacing,
+  dropdownRowClasses,
+  dropdownPanelClasses,
+} from './DropdownPopup';
 export { default as DelayedRender } from './DelayedRender';
 export { default as CustomIcon } from './CustomIcon';
 export { default as ThemeSelector } from './ThemeSelector';
 export { default as InfoHoverCard } from './InfoHoverCard';
+export type { InfoHoverCardProps } from './InfoHoverCard';
 export { default as ControlCombobox } from './ControlCombobox';
 export { default as EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';
@@ -89,3 +103,5 @@ export type {
   DataTableProps as VirtualizedDataTableProps,
 } from './DataTable/DataTable.types';
 export { floatingLabel } from './floating';
+
+export { IconMotion } from './IconMotion';

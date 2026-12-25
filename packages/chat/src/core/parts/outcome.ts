@@ -1,18 +1,27 @@
-import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
+import {
+  Tools,
+  Constants,
+  ContentTypes,
+  ToolCallTypes,
+  A2A_STEP_TOOL,
+  resolveDisplayToolCall,
+} from 'librechat-data-provider';
 import type {
   Agents,
   TAttachment,
   PartMetadata,
   FunctionToolCall,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { ToolPreparationInput } from './preparation';
 import { backgroundTaskOutcome, parseBackgroundTaskOutput } from './background';
 import { parseBackgroundHandle, splitBackgroundAttachments } from './handle';
+import { isArtifactWriter, parseRefusal } from './exhibit';
 import { resolveToolCallPhase } from './toolCallPhase';
 import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
+import { isUnreported, readA2AStep } from './steps';
 import { isMemoryFailureOutput } from './memory';
 import { parseCommandOutput } from './command';
 import { isError } from './output';
@@ -27,11 +36,15 @@ import { isError } from './output';
  */
 export interface ToolMeta {
   name: string;
+  /** The remote agent's name for its own step. Every other call is labeled by `name`. */
+  label?: string;
   iconName: string;
   hasOutput: boolean;
   failed: boolean;
   cancelled: boolean;
   preparing?: boolean;
+  /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
+  unreported?: boolean;
   /** Set for a detached task: its dispatch step is long closed, so whether the
    *  WORK is still going is a separate fact — the cards say "Running in
    *  background" until a status marker or harvested files arrive. */
@@ -99,7 +112,7 @@ function resolveOutcome(
 }
 
 export function getToolMeta(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   attachmentsByToolCallId?: Record<string, TAttachment[] | undefined>,
   /** Step ids other parts with this provider id already own. A call that has
    *  no step yet must not inherit what an earlier occurrence produced. */
@@ -115,6 +128,13 @@ export function getToolMeta(
   /** Terminal verdict lives on the outer `tool_call` object (`PartMetadata`),
    *  not on the per-variant payload, so it is read before any narrowing cast. */
   const runStepStatus = toolCall.runStepStatus;
+  // A client handoff is not an action executed (or cancelled) by this agent.
+  if (
+    toolCall.clientToolCall &&
+    runStepStatus == null &&
+    !('output' in toolCall && toolCall.output != null)
+  )
+    return null;
 
   const isStandard =
     'args' in toolCall && (!toolCall.type || toolCall.type === ToolCallTypes.TOOL_CALL);
@@ -122,7 +142,10 @@ export function getToolMeta(
     /** `agentId` disambiguates attachments when a handoff response repeats a
      *  provider tool-call id across agents; `filterAttachmentsForPart` reads it
      *  the same way. */
-    const tc = toolCall as Agents.ToolCall & { progress?: number; agentId?: string };
+    /** A dispatcher call is named, iconed and judged as the tool it ran. */
+    const tc = resolveDisplayToolCall(
+      toolCall as Agents.ToolCall & { progress?: number; agentId?: string },
+    );
     /** Subagents can finish with `progress === 1` and no final output
      *  text (the parent saw "" / undefined back). Fall back to progress
      *  so the group header flips from "Running N agents" to "Ran N
@@ -130,6 +153,7 @@ export function getToolMeta(
     const completed = !!tc.output || tc.progress === 1;
     const name = tc.name ?? '';
     const iconName = getToolIconName(name, tc.args, tc.output);
+    const label = name === A2A_STEP_TOOL ? readA2AStep(tc.args).tool : '';
     /** Memory tools report failure in prose ("Invalid key ...") that generic
      *  `isError` parsing does not recognize, so `MemoryCall` classifies it with
      *  its own predicate. Reuse that here or a persisted call with no terminal
@@ -147,6 +171,7 @@ export function getToolMeta(
         ? isMemoryFailureOutput(name, tc.output ?? '') ||
           (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
         : hasFailedOutput(tc.output) ||
+          (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
           /** `BashCall` fails an attached-workspace command that reports a
            *  non-zero exit; only the server marker says the trailer is real. */
           (name === Tools.bash_tool &&
@@ -178,6 +203,9 @@ export function getToolMeta(
     return {
       name,
       iconName,
+      ...(label && { label }),
+      ...(name === A2A_STEP_TOOL &&
+        isUnreported({ output: tc.output, runStepStatus }) && { unreported: true }),
       ...(backgroundHandle != null && {
         background: backgroundSettled ? ('finished' as const) : ('running' as const),
       }),
@@ -261,7 +289,7 @@ export type SpanSummary = SpanOutcome & {
    *  Reasoning and labels describe the work without breaking its sequence. */
   trailingToolCount: number;
   /** The verdict for one part of the span, scoped the way the count was. */
-  metaOf: (part: TMessageContentParts) => ToolMeta | null;
+  metaOf: (part: StoredContentPart) => ToolMeta | null;
 };
 
 type CachedMeta = {
@@ -273,9 +301,9 @@ type CachedMeta = {
 /** Content parts are immutable and a streamed delta replaces only the part it
  *  touched, so a verdict is good for as long as the part object, its
  *  attachment list and its sibling steps are the same ones. */
-const metaCache = new WeakMap<TMessageContentParts, CachedMeta>();
+const metaCache = new WeakMap<StoredContentPart, CachedMeta>();
 
-type ToolCallPart = Extract<TMessageContentParts, { type: ContentTypes.TOOL_CALL }>;
+type ToolCallPart = Extract<StoredContentPart, { type: ContentTypes.TOOL_CALL }>;
 
 const toolCallIdentity = (part: ToolCallPart): { id: string; stepId?: string } => {
   const toolCall = part[ContentTypes.TOOL_CALL];
@@ -298,7 +326,7 @@ const toolCallIdentity = (part: ToolCallPart): { id: string; stepId?: string } =
  * cache.
  */
 export function summarizeSpan(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
   attachmentsByToolCallId?: Record<string, TAttachment[] | undefined>,
 ): SpanSummary {
   /** Step ownership only matters when there are attachments to route, which
@@ -325,7 +353,7 @@ export function summarizeSpan(
     }
     return stepsById.get(id);
   };
-  const metaOf = (part: TMessageContentParts): ToolMeta | null => {
+  const metaOf = (part: StoredContentPart): ToolMeta | null => {
     if (part.type !== ContentTypes.TOOL_CALL) {
       return null;
     }

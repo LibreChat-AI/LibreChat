@@ -1,7 +1,7 @@
 import { AgentCapabilities, ArtifactModes } from 'librechat-data-provider';
 import type { AgentItem } from '../types';
 import { makePlugin, makeSkill, makeMcpServer, makeAction } from 'test/itemFactories';
-import { computeToggleAction } from '../mutations';
+import { computeToggleAction, replaceOtherArtifacts } from '../mutations';
 
 const builtinCode: AgentItem = {
   kind: 'builtin',
@@ -131,23 +131,43 @@ describe('computeToggleAction', () => {
   });
 });
 
-describe('computeToggleAction — ask_user_question builtin', () => {
-  const item = {
-    kind: 'builtin',
-    id: 'ask_user_question',
-    iconKey: 'ask_user_question',
-    name: 'com_ui_ask_user',
-    description: 'com_agents_ask_user_info',
-  } as const;
+describe.each(['ask_user_question', 'agent_builder', 'artifact_tools', 'schedule'])(
+  'computeToggleAction — %s builtin',
+  (id) => {
+    const item = { kind: 'builtin', id, iconKey: id, name: 'name', description: 'description' };
 
-  test('toggles agent.tools, never a capability field', () => {
-    expect(computeToggleAction(item as never, { selected: false })).toEqual({
-      type: 'tool-add',
-      id: 'ask_user_question',
+    test('toggles agent.tools, never a capability field', () => {
+      expect(computeToggleAction(item as never, { selected: false })).toEqual({
+        type: 'tool-add',
+        id,
+      });
+      expect(computeToggleAction(item as never, { selected: true })).toEqual({
+        type: 'tool-remove',
+        id,
+      });
     });
-    expect(computeToggleAction(item as never, { selected: true })).toEqual({
-      type: 'tool-remove',
-      id: 'ask_user_question',
+  },
+);
+
+describe('replaceOtherArtifacts', () => {
+  const library = AgentCapabilities.artifact_tools;
+  const artifacts = (value: string) =>
+    ({ type: 'builtin', field: AgentCapabilities.artifacts, value }) as const;
+
+  test('turns the other kind off when one is turned on', () => {
+    const form = { artifacts: 'default', tools: ['calculator', library] };
+    expect(replaceOtherArtifacts({ type: 'tool-add', id: library }, form)).toEqual({
+      artifacts: '',
     });
+    expect(replaceOtherArtifacts(artifacts('default'), form)).toEqual({ tools: ['calculator'] });
+  });
+
+  test('changes nothing else', () => {
+    const form = { artifacts: 'default', tools: ['calculator', library] };
+    expect(replaceOtherArtifacts(artifacts(''), form)).toEqual({});
+    expect(replaceOtherArtifacts({ type: 'tool-add', id: 'dalle' }, form)).toEqual({});
+    expect(replaceOtherArtifacts({ type: 'tool-remove', id: library }, form)).toEqual({});
+    expect(replaceOtherArtifacts({ type: 'tool-add', id: library }, {})).toEqual({});
+    expect(replaceOtherArtifacts(artifacts('default'), { tools: ['calculator'] })).toEqual({});
   });
 });

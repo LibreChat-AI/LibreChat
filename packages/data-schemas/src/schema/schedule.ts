@@ -1,8 +1,8 @@
 import { Schema } from 'mongoose';
-import { SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
-import { runGrantFailureReasonSchema } from 'librechat-data-provider';
-import { scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
+import { scheduleTargets, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import { runMissedReasons, scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
 import type { IScheduleDocument } from '~/types/schedule';
+import { mcpOutcomeSchema } from './mcpOutcome';
 
 /** `cadence` is a nested path rather than a subdocument, so a validator on
  *  `cadence.hour` is called with the DOCUMENT as `this`, not the cadence object.
@@ -84,6 +84,8 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
           return !isStructuredCadence.call(this);
         },
       },
+      /** The one moment a one-time schedule runs; see `StoredCadence`. */
+      at: { type: Date, default: undefined },
     },
     timezone: {
       type: String,
@@ -91,13 +93,22 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     },
     target: {
       type: String,
-      enum: ['new'],
+      enum: scheduleTargets,
       default: 'new',
+      immutable: true,
       required: true,
+    },
+    targetConversationId: {
+      type: String,
+      immutable: true,
+      required: function (this: IScheduleDocument) {
+        return this.target === 'fixed';
+      },
     },
     chatProjectId: {
       type: String,
     },
+    codeWorkspaces: { type: Schema.Types.Mixed, default: undefined },
     file_ids: {
       type: [String],
       default: undefined,
@@ -141,7 +152,20 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         'insufficient_balance',
         'project_deleted',
         'project_required',
+        'sign_in_required',
+        'missed',
       ],
+    },
+    finishedAt: {
+      type: Date,
+    },
+    origin: {
+      type: {
+        conversationId: { type: String, required: true },
+        place: { type: Number },
+      },
+      default: undefined,
+      _id: false,
     },
     nextRunAt: {
       type: Date,
@@ -242,40 +266,30 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         conversationId: { type: String },
         status: { type: String, required: true },
         error: { type: String },
-        mcp: {
-          type: [
-            {
-              _id: false,
-              server: { type: String, required: true },
-              agentId: { type: String },
-              detail: { type: String, enum: ['unattended_auth_required'] },
-              reason: { type: String, enum: runGrantFailureReasonSchema.options },
-              recovery: {
-                type: String,
-                enum: ['authorize', 'configure', 'restore_permission', 'retry_later'],
-              },
-              automaticReplay: { type: Boolean, enum: [false] },
-              skipped: { type: Boolean, enum: [true] },
-              status: {
-                type: String,
-                required: true,
-                enum: [
-                  'ready',
-                  'mcp_reauth_required',
-                  'mcp_configuration_missing',
-                  'mcp_permission_denied',
-                  'mcp_unavailable',
-                ],
-              },
-            },
-          ],
-          default: undefined,
-        },
+        mcp: { type: [mcpOutcomeSchema], default: undefined },
+        stopped: { type: Boolean },
         firedAt: { type: Date, required: true },
         scheduledFor: { type: Date },
       },
       default: undefined,
       _id: false,
+    },
+    /** Occurrences given up for lateness whose run row and card are not written yet. Pushed
+     *  by the same write that moves `nextRunAt`, pulled once both are. */
+    pendingMissed: {
+      type: [
+        {
+          _id: false,
+          scheduledFor: { type: Date, required: true },
+          reason: { type: String, enum: runMissedReasons, required: true },
+          revision: { type: Number },
+        },
+      ],
+      default: undefined,
+    },
+    /** When a due occurrence of this schedule last found every run place taken. */
+    capacityFullAt: {
+      type: Date,
     },
     runCount: {
       type: Number,
@@ -340,7 +354,31 @@ scheduleSchema.index(
   { unique: true, partialFilterExpression: { clientRequestId: { $exists: true } } },
 );
 
+// How many unfinished schedules agents may make from one chat, held like the slots above.
+scheduleSchema.index(
+  { user: 1, 'origin.conversationId': 1, 'origin.place': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { deleting: false, 'origin.place': { $exists: true } },
+  },
+);
+
+// The sweep that finishes one-time schedules, and the one that removes them later.
+scheduleSchema.index(
+  { 'cadence.at': 1 },
+  { partialFilterExpression: { 'cadence.at': { $exists: true } } },
+);
+scheduleSchema.index(
+  { finishedAt: 1 },
+  { partialFilterExpression: { finishedAt: { $exists: true } } },
+);
+
 // Erasure sweeps read `deleting: true` ordered by last attempt (rotation).
 scheduleSchema.index({ deleting: 1, eraseAttemptedAt: 1 });
+// Missed occurrences still to be written; only rows that hold one are in it.
+scheduleSchema.index(
+  { 'pendingMissed.scheduledFor': 1 },
+  { partialFilterExpression: { 'pendingMissed.scheduledFor': { $exists: true } } },
+);
 
 export default scheduleSchema;

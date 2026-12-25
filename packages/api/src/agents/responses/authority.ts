@@ -25,20 +25,49 @@ export interface BackgroundResponseAuthorityDependencies {
   ) => Promise<boolean>;
   getRole: (role: string) => Promise<IRole | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
-  getAgentPermissions: (agentId: string, user: { id: string; role: string }) => Promise<number>;
+  getAgentPermissions: (
+    agentId: string,
+    user: { id: string; role: string; idOnTheSource?: string | null },
+  ) => Promise<number>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
   now?: () => number;
 }
 
-/** Background work retains its original credential's authority, not the worker's signing key. */
 export function createBackgroundResponseAuthority(deps: BackgroundResponseAuthorityDependencies) {
+  const resolve = createBackgroundResponseAuthorityResolver(deps);
+  return async (...args: Parameters<typeof resolve>): Promise<boolean> =>
+    Boolean(await resolve(...args));
+}
+
+/** Background work retains its original credential's authority, not the worker's signing key. */
+export function createBackgroundResponseAuthorityResolver(
+  deps: BackgroundResponseAuthorityDependencies,
+) {
+  const resolve = createKeyAuthority(deps);
+  return async (...args: Parameters<typeof resolve>): Promise<AppConfig | false> => {
+    const found = await resolve(...args);
+    return found.ok && found.config.endpoints?.agents?.remoteApi?.background?.enabled === true
+      ? found.config
+      : false;
+  };
+}
+
+/** Whether a key still holds: `key` when it is gone or expired, `access` when it may not run this. */
+export type KeyAuthority =
+  | { ok: true; config: AppConfig }
+  | { ok: false; reason: 'key' | 'access' };
+
+const NO_ACCESS: KeyAuthority = { ok: false, reason: 'access' };
+
+/** What work sent with an API key is checked for when it starts, in its owner's own tenant. */
+export function createKeyAuthority(deps: BackgroundResponseAuthorityDependencies) {
   return async (
     owner: ResponseOwner,
     agentId: string,
     sourceKeyId?: string,
     loadedUser?: IUser,
-  ): Promise<boolean> => {
-    if (!sourceKeyId || !isResponseTenantId(owner.tenantId)) return false;
+  ): Promise<KeyAuthority> => {
+    if (!sourceKeyId || !isResponseTenantId(owner.tenantId)) return NO_ACCESS;
     const tenantId = responseTenantId(owner.tenantId);
     const currentTenant = getTenantId();
     if (
@@ -46,7 +75,7 @@ export function createBackgroundResponseAuthority(deps: BackgroundResponseAuthor
       currentTenant !== SYSTEM_TENANT_ID &&
       responseTenantId(currentTenant) !== tenantId
     )
-      return false;
+      return NO_ACCESS;
     return tenantStorage.run({ tenantId, userId: owner.userId }, async () => {
       const user = loadedUser ?? (await deps.findUser(owner.userId));
       if (
@@ -57,17 +86,22 @@ export function createBackgroundResponseAuthority(deps: BackgroundResponseAuthor
         !user.role ||
         (deps.enrollmentRequired ?? isTwoFactorEnrollmentRequired)(user)
       )
-        return false;
+        return NO_ACCESS;
       const [key, role, config, active, permissions] = await Promise.all([
         deps.getKey(sourceKeyId, owner.userId),
         deps.getRole(user.role),
         deps.getConfig(user),
         deps.isPrincipalActive(owner.userId),
-        deps.getAgentPermissions(agentId, { id: owner.userId, role: user.role }),
+        deps.getAgentPermissions(agentId, {
+          id: owner.userId,
+          role: user.role,
+          idOnTheSource: user.idOnTheSource,
+        }),
       ]);
-      const remote = config.endpoints?.agents?.remoteApi;
+      if (!key || (key.expiresAt && key.expiresAt.getTime() <= (deps.now ?? Date.now)()))
+        return { ok: false, reason: 'key' };
       if (
-        key?.binding &&
+        key.binding &&
         !(await deps.authorizeBinding?.(
           key.binding,
           sourceKeyId,
@@ -75,16 +109,13 @@ export function createBackgroundResponseAuthority(deps: BackgroundResponseAuthor
           agentId,
         ))
       )
-        return false;
-      return Boolean(
-        key &&
-          (!key.expiresAt || key.expiresAt.getTime() > (deps.now ?? Date.now)()) &&
-          active &&
-          role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
-          remote?.background?.enabled === true &&
-          remote?.auth?.apiKey?.enabled !== false &&
-          (permissions & PermissionBits.VIEW) === PermissionBits.VIEW,
-      );
+        return NO_ACCESS;
+      return active &&
+        role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
+        config.endpoints?.agents?.remoteApi?.auth?.apiKey?.enabled !== false &&
+        (permissions & PermissionBits.VIEW) === PermissionBits.VIEW
+        ? { ok: true, config }
+        : NO_ACCESS;
     });
   };
 }

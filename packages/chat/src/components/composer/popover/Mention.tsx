@@ -1,9 +1,9 @@
-import { useState, useRef, useEffect } from 'react';
-import { useCombobox } from '@librechat/client';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import type { KeyboardEvent, MutableRefObject } from 'react';
-import type { CommandOption, CommandDismissReason } from './Command';
-import { removeCharIfLast } from '../../../core/textarea';
+import type { ChatMentionSource, MentionRow } from '../../../react/mentions';
+import type { CommandDismissReason, CommandRow } from './Command';
+import { insertTextAtCursor, removeCharIfLast } from '../../../core/textarea';
+import { createMentionSearch } from '../../../react/mentions';
 import useInitPopoverInput from '../../../react/popover';
 import CommandPopover from './Command';
 
@@ -13,42 +13,69 @@ export interface MentionPopoverProps {
   commandChar?: string;
   /** Localized placeholder for the search field. */
   placeholder: string;
-  options: CommandOption[];
-  isLoading: boolean;
-  /** Options listed after picking the Agents endpoint. */
-  agentsList?: CommandOption[] | null;
-  /** Options listed after picking an Assistants endpoint, by endpoint. */
-  assistantListMap: Partial<Record<string, CommandOption[] | undefined>>;
-  /** Model names by endpoint, listed after picking any other endpoint. */
-  modelsConfig?: Record<string, string[]> | null;
-  /** A final pick: a model, preset, spec, agent or assistant. */
-  onSelectMention: (option: CommandOption) => void;
+  /** What the popover searches, in one list without headings. Keep the array itself from render to
+   *  render: a new one is searched again. */
+  sources: readonly ChatMentionSource[];
+  /** The source of this id as it is now, for a list that a pick opened. It is asked again when the
+   *  function changes, so keep it until what it reads does. Returning nothing means the source is
+   *  gone, and `sources` are listed again. Without it an opened source stays as the pick made it. */
+  resolve?: (id: string) => ChatMentionSource | undefined;
+  /** More options are on their way, though the sources have answered. */
+  isLoading?: boolean;
   /** Hides the popover. */
   onClose: () => void;
 }
 
-/** The `@` (and `+`) popover: endpoints drill into their agents, assistants or models, and any
- *  other pick switches the conversation through `onSelectMention`. */
+type Row = CommandRow & { row: MentionRow };
+
+/** The `@` (and `+`) popover at the start of a message: a search field over what the sources offer.
+ *  An option that opens another source lists that one in place. */
 export default function MentionPopover({
   textAreaRef,
   commandChar = '@',
   placeholder,
-  options,
-  isLoading,
-  agentsList,
-  assistantListMap,
-  modelsConfig,
-  onSelectMention,
+  sources,
+  resolve,
+  isLoading = false,
   onClose,
 }: MentionPopoverProps): React.JSX.Element {
+  const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [searchValue, setSearchValue] = useState('');
+  const [opened, setOpened] = useState<ChatMentionSource>();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [inputOptions, setInputOptions] = useState<CommandOption[]>(options);
 
-  const { open, setOpen, searchValue, setSearchValue, matches } = useCombobox({
-    value: '',
-    options: inputOptions,
-  });
+  const [search] = useState(createMentionSearch);
+  const { rows, pending } = useSyncExternalStore(
+    search.subscribe,
+    search.getResults,
+    search.getResults,
+  );
+  /* A pick builds its source from the data of that moment, and more may have arrived since. */
+  const current = useMemo(
+    () => opened && (resolve ? resolve(opened.id) : opened),
+    [opened, resolve],
+  );
+  if (opened && !current) {
+    setOpened(undefined);
+    setActiveIndex(0);
+  }
+  const listed = useMemo(() => (current ? [current] : sources), [current, sources]);
+  /* A change the reader makes is asked for with it, so it is drawn once. */
+  const lookFor = (query: string) => {
+    setSearchValue(query);
+    search.ask(listed, query);
+  };
+  useLayoutEffect(() => search.ask(listed, searchValue), [search, listed, searchValue]);
+  useEffect(() => search.close, [search]);
+
+  const matches = useMemo(
+    () =>
+      rows.map(
+        (row): Row => ({ row, label: row.option.label, description: row.option.description }),
+      ),
+    [rows],
+  );
 
   const initInputRef = useInitPopoverInput({
     inputRef,
@@ -58,55 +85,29 @@ export default function MentionPopover({
     setOpen,
   });
 
-  useEffect(() => {
-    if (!open) {
-      setInputOptions(options);
-      setActiveIndex(0);
-    }
-  }, [open, options]);
-
-  const drillInto = (next: CommandOption[]) => {
-    setSearchValue('');
-    setInputOptions(next);
-    setActiveIndex(0);
-    inputRef.current?.focus();
-  };
-
-  const nextOptions = (mention: CommandOption): CommandOption[] | undefined => {
-    if (mention.type !== 'endpoint') {
-      return undefined;
-    }
-    if (mention.value === EModelEndpoint.agents) {
-      return agentsList ?? [];
-    }
-    if (
-      mention.value === EModelEndpoint.assistants ||
-      mention.value === EModelEndpoint.azureAssistants
-    ) {
-      return assistantListMap[mention.value] ?? [];
-    }
-    return (modelsConfig?.[mention.value] ?? []).map((model) => ({
-      value: mention.value,
-      label: model,
-      type: 'model',
-    }));
-  };
-
-  const handleSelect = (mention: CommandOption, e?: KeyboardEvent<HTMLInputElement>) => {
-    if (mention.type === 'endpoint' || e?.key === 'Enter') {
+  const handleSelect = ({ row: { source, option } }: Row, e?: KeyboardEvent<HTMLInputElement>) => {
+    const picked = source.pick(option);
+    const next = picked && 'open' in picked ? picked.open : undefined;
+    if (next || e?.key === 'Enter') {
       e?.preventDefault();
     }
-    const next = nextOptions(mention);
+    setSearchValue('');
     if (next) {
-      drillInto(next);
+      setOpened(next);
+      setActiveIndex(0);
+      inputRef.current?.focus();
       return;
     }
-    setSearchValue('');
     setOpen(false);
     onClose();
-    onSelectMention(mention);
-    if (textAreaRef.current) {
-      removeCharIfLast(textAreaRef.current, commandChar);
+    const textarea = textAreaRef.current;
+    if (!textarea) {
+      return;
+    }
+    removeCharIfLast(textarea, commandChar);
+    if (picked && 'insert' in picked) {
+      e?.preventDefault();
+      insertTextAtCursor(textarea, `${picked.insert} `);
     }
   };
 
@@ -127,13 +128,14 @@ export default function MentionPopover({
       placeholder={placeholder}
       inputRef={initInputRef}
       searchValue={searchValue}
-      onSearchChange={setSearchValue}
+      onSearchChange={lookFor}
       open={open}
       onOpen={() => setOpen(true)}
-      matches={matches as CommandOption[]}
+      matches={matches}
+      renderIcon={({ row }) => row.source.icon?.(row.option)}
       activeIndex={activeIndex}
       onActiveIndexChange={setActiveIndex}
-      isLoading={isLoading}
+      isLoading={isLoading || pending}
       onSelect={handleSelect}
       onDismiss={handleDismiss}
     />

@@ -3,6 +3,7 @@ import { EModelEndpoint, StepEvents } from 'librechat-data-provider';
 import type { Agents, SubagentContentFrame, TMessageContentParts } from 'librechat-data-provider';
 import type { GenerationJobManagerClass, TerminalJobClaim } from '~/stream/GenerationJobManager';
 import type { FinalMessageFields, ServerSentEvent } from '~/types';
+import { recordChildBacklog, isMemoryTelemetryActive } from '~/telemetry/memory';
 import { createSubagentContentFold } from './subagentContent';
 import { describeCreatedTurn } from './turn';
 
@@ -106,7 +107,7 @@ export interface ChildGenerationHost {
   open(input: ChildGenerationInput): Promise<ChildGeneration | null>;
 }
 
-type QueuedEvent = { event: ServerSentEvent; frame?: SubagentContentFrame };
+type QueuedEvent = { event: ServerSentEvent; frame?: SubagentContentFrame; bytes: number };
 
 const TEXT_KEYS: Readonly<Record<string, string>> = { text: 'text', think: 'think' };
 
@@ -154,9 +155,31 @@ export function mergeDeltaFrames(
   } as SubagentContentFrame;
 }
 
+/** Count the high-volume text fields without visiting tool artifacts or copying the frame. */
+function frameTextBytes(frame: SubagentContentFrame): number {
+  if (isDeltaFrame(frame)) {
+    let bytes = 0;
+    for (const part of frame.data.delta?.content ?? []) {
+      if (part?.type === 'text' && 'text' in part && typeof part.text === 'string') {
+        bytes += Buffer.byteLength(part.text);
+      } else if (part?.type === 'think' && 'think' in part && typeof part.think === 'string') {
+        bytes += Buffer.byteLength(part.think);
+      }
+    }
+    return bytes;
+  }
+  if (frame.event !== StepEvents.ON_RUN_STEP_COMPLETED) return 0;
+  const text = frame.data.result?.tool_call?.output;
+  return typeof text === 'string' ? Buffer.byteLength(text) : 0;
+}
+
 class ManagedChildGeneration implements ChildGeneration {
   private readonly fold = createSubagentContentFold();
   private readonly queue: QueuedEvent[] = [];
+  private queuedBytes = 0;
+  private peakBytes = 0;
+  private peakFrames = 0;
+  private nextBacklogSampleBytes = 64 * 1024;
   private draining?: Promise<void>;
   /** The stream is no longer written; frames are still folded so `content` stays whole. */
   private detached = false;
@@ -172,8 +195,20 @@ class ManagedChildGeneration implements ChildGeneration {
     private readonly settleTimeoutMs: number,
   ) {}
 
-  enqueue(event: ServerSentEvent, frame?: SubagentContentFrame): void {
-    this.queue.push({ event, ...(frame == null ? {} : { frame }) });
+  private trackBacklog(bytes: number): void {
+    this.queuedBytes += bytes;
+    this.peakBytes = Math.max(this.peakBytes, this.queuedBytes);
+    this.peakFrames = Math.max(this.peakFrames, this.queue.length);
+    // Emit during growth too, so a run that crashes before settlement can leave evidence.
+    if (this.queuedBytes >= this.nextBacklogSampleBytes) {
+      recordChildBacklog(this.queuedBytes, this.queue.length, 'growth');
+      this.nextBacklogSampleBytes = this.queuedBytes * 2;
+    }
+  }
+
+  enqueue(event: ServerSentEvent, frame?: SubagentContentFrame, bytes = 0): void {
+    this.queue.push({ event, bytes, ...(frame == null ? {} : { frame }) });
+    this.trackBacklog(bytes);
     this.pump();
   }
 
@@ -195,10 +230,18 @@ class ManagedChildGeneration implements ChildGeneration {
       this.apply(own);
       return;
     }
+    const bytes = isMemoryTelemetryActive() ? frameTextBytes(own) : 0;
     const last = this.queue[this.queue.length - 1];
     const merged = last?.frame == null ? null : mergeDeltaFrames(last.frame, own);
-    if (merged != null) {
-      this.queue[this.queue.length - 1] = { event: this.toEvent(merged), frame: merged };
+    if (merged != null && last != null) {
+      // Add the new delta only; rescanning a growing merged string would be quadratic.
+      const mergedBytes = last.bytes + bytes;
+      this.queue[this.queue.length - 1] = {
+        event: this.toEvent(merged),
+        frame: merged,
+        bytes: mergedBytes,
+      };
+      this.trackBacklog(mergedBytes - last.bytes);
       return;
     }
     if (this.queue.length >= MAX_QUEUED_FRAMES) {
@@ -210,7 +253,7 @@ class ManagedChildGeneration implements ChildGeneration {
       this.apply(own);
       return;
     }
-    this.enqueue(this.toEvent(own), own);
+    this.enqueue(this.toEvent(own), own, bytes);
   }
 
   /** A detached stream is touched too: its job is still the record that the child is running,
@@ -233,6 +276,7 @@ class ManagedChildGeneration implements ChildGeneration {
     aborted: boolean,
     persist: () => Promise<ChildGenerationFinal | null>,
   ): Promise<void> {
+    if (!this.settling) recordChildBacklog(this.peakBytes, this.peakFrames, 'settlement');
     this.settling = true;
     if (this.ended) {
       await persist();
@@ -301,6 +345,7 @@ class ManagedChildGeneration implements ChildGeneration {
   /** Stops writing and folds whatever was still waiting, in order. */
   private detach(): void {
     this.detached = true;
+    this.queuedBytes = 0;
     for (const entry of this.queue.splice(0)) {
       if (entry.frame != null) this.apply(entry.frame);
     }
@@ -318,6 +363,7 @@ class ManagedChildGeneration implements ChildGeneration {
   private async drain(): Promise<void> {
     while (this.queue.length > 0 && !this.detached) {
       const entry = this.queue.shift()!;
+      this.queuedBytes -= entry.bytes;
       /** Fold and publish in one synchronous step: a resume snapshot taken between them
        *  would carry this frame's content and then receive the frame again. */
       if (entry.frame != null) this.apply(entry.frame);

@@ -1,19 +1,30 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
-import { formatAgentMessages } from '@librechat/agents';
+import { Readable } from 'node:stream';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
-import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
-import type { Response } from './types';
+import { formatAgentMessages, initializeModel, Providers } from '@librechat/agents';
 import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  runAsSystem,
+  CLIENT_MESSAGE_SELECT,
+} from '@librechat/data-schemas';
+import type { Response as ResponsesBody, InputItem } from './types';
+import type { ServerRequest } from '~/types';
+import {
+  createResponsePersistence,
   createResponseTerminal,
   projectStoredResponseMessage,
   saveForegroundResponseInputs,
   requireResponseStorageWrite,
+  withResponsePersistenceErrors,
   loadForegroundResponseHistory,
 } from './foreground';
 import {
+  convertInputToMessages,
   createResponseContext,
   createResponseAggregator,
   buildAggregatedResponse,
@@ -22,10 +33,15 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { buildResponseInputChain, resolveResponseContinuation } from './persistence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { createStoredForegroundResponseReader } from './stored';
+import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
 import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
+
+const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
 
 const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'foreground' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
@@ -67,7 +83,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-function result(): Response {
+function result(): ResponsesBody {
   const context = createResponseContext(
     { model: 'agent', input: 'input', store: true },
     responseId,
@@ -94,7 +110,7 @@ function result(): Response {
     ],
   });
 }
-async function save(response: Response) {
+async function save(response: ResponsesBody) {
   const context = { userId: owner.userId };
   await requireResponseStorageWrite(
     db.saveConvo(context, { conversationId, endpoint: 'agents', agent_id: 'agent' }),
@@ -215,6 +231,99 @@ it('stores canonical tool history and accounting, resolves the returned response
     expect(read.body.output).toEqual(response.output);
   }));
 
+it('returns citations for their original persisted text block and drops stale anchors after an edit', () =>
+  scoped(async () => {
+    const response = result();
+    response.output = [
+      {
+        type: 'message',
+        role: 'assistant',
+        id: 'msg_cited',
+        status: 'completed',
+        content: [
+          { type: 'output_text', text: 'First.', annotations: [], logprobs: [] },
+          {
+            type: 'output_text',
+            text: 'Source.',
+            annotations: [
+              {
+                type: 'url_citation',
+                title: 'Source',
+                url: 'https://example.org',
+                start_index: 0,
+                end_index: 6,
+              },
+              {
+                type: 'file_citation',
+                filename: 'reference.txt',
+                file_id: 'file_source',
+                index: 0,
+              },
+            ],
+            logprobs: [],
+          },
+        ],
+      },
+    ];
+    await save(response);
+    const retrieve = () =>
+      request(appFor())
+        .get('/' + response.id)
+        .expect(200);
+    expect((await retrieve()).body.output).toEqual(response.output);
+    await mongoose.models.Message.updateOne(
+      { messageId: response.id },
+      { $set: { 'content.1.text': 'Edited.' } },
+    );
+    const edited = (await retrieve()).body.output[0].content;
+    expect(edited[1]).toMatchObject({ text: 'Edited.', annotations: [] });
+    await mongoose.models.Message.updateOne(
+      { messageId: response.id },
+      {
+        $set: {
+          'metadata.responseReceipt.outputLayout.0.citations': Array.from({ length: 1000 }, () => ({
+            part: 0,
+            textHash: 'invalid',
+            annotations: [{ type: 'garbage' }],
+          })),
+        },
+      },
+    );
+    expect(
+      (await retrieve()).body.output[0].content.every(
+        (part: { annotations: unknown[] }) => part.annotations.length === 0,
+      ),
+    ).toBe(true);
+    await mongoose.models.Message.updateOne(
+      { messageId: response.id },
+      { $set: { isUserSubmitted: true } },
+    );
+    await request(appFor())
+      .get('/' + response.id)
+      .expect(404);
+  }));
+
+it('keeps incomplete legacy tool rows out of the stored Responses output', () =>
+  scoped(async () => {
+    const response = result();
+    const saved = await save(response);
+    await mongoose.models.Message.updateOne(
+      { user: owner.userId, messageId: responseId },
+      {
+        $set: {
+          content: [
+            ...(saved?.content ?? []),
+            { type: 'tool_call', tool_call: { id: 'partial', name: 'existing_tool', args: '{}' } },
+          ],
+        },
+      },
+    );
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.output).toEqual(response.output);
+  }));
+
 it('retains submitted system/assistant tool replay provenance in the next selected history', () =>
   scoped(async () => {
     const context = { userId: owner.userId };
@@ -285,6 +394,94 @@ it('retains submitted system/assistant tool replay provenance in the next select
     expect(JSON.stringify(read.body)).not.toContain('caller-tool-result');
   }));
 
+it('restores public reasoning to an opted-in model on a stored tool follow-up', () =>
+  scoped(async () => {
+    const response = result();
+    response.output.unshift({
+      id: 'reason_1',
+      type: 'reasoning',
+      summary: [],
+      content: [{ type: 'reasoning_text', text: 'Look up the original key.' }],
+      encrypted_content: 'opaque-provider-state',
+    });
+    await save(response);
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: response.id },
+      db,
+    );
+    expect(JSON.stringify(history)).not.toContain('opaque-provider-state');
+    const next = [{ role: 'user' as const, content: 'Continue' }];
+    const format = (model: string, includeReasoningHistory: boolean) => {
+      const primaryConfig = {
+        id: 'agent',
+        model,
+        provider: 'custom',
+        includeReasoningHistory,
+        historicalToolNames: ['lookup'],
+      };
+      return prepareResponseRunPrompt({
+        primaryConfig,
+        handoffAgents: [],
+        modelBoundAgents: [primaryConfig],
+        previousMessages: history,
+        submitted: next,
+        inputMessages: next,
+      }).formattedMessages;
+    };
+    for (const messages of [format('custom-model', true), format('deepseek-reasoner', false)]) {
+      const assistant = messages.find(
+        (message) => 'tool_calls' in message && message.tool_calls?.length,
+      );
+      expect(assistant?.additional_kwargs.reasoning_content).toBe('Look up the original key.');
+      expect(messages.find((message) => message.getType() === 'tool')?.content).toBe(
+        'tool-result-only-in-canonical-content',
+      );
+      expect(messages[messages.length - 1]?.content).toEqual([{ type: 'text', text: 'Continue' }]);
+    }
+    const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
+      const sent = JSON.parse(String(options?.body)).messages;
+      expect(sent).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: 'assistant',
+            reasoning_content: 'Look up the original key.',
+            tool_calls: [expect.objectContaining({ id: 'call' })],
+          }),
+          expect.objectContaining({
+            role: 'tool',
+            tool_call_id: 'call',
+            content: 'tool-result-only-in-canonical-content',
+          }),
+        ]),
+      );
+      return Response.json({
+        id: 'chat_fixture',
+        model: 'deepseek-reasoner',
+        object: 'chat.completion',
+        created: 1,
+        choices: [
+          { index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Done' } },
+        ],
+      });
+    });
+    const provider = initializeModel({
+      provider: Providers.DEEPSEEK,
+      clientOptions: {
+        apiKey: 'fixture-key',
+        model: 'deepseek-reasoner',
+        streaming: false,
+        configuration: { baseURL: 'https://fixture.invalid/v1', fetch },
+      },
+    });
+    await provider.invoke(format('deepseek-reasoner', false));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(
+      format('custom-model', false).every(
+        (message) => !message.additional_kwargs.reasoning_content,
+      ),
+    ).toBe(true);
+  }));
+
 it('returns 404 for a foreign tenant or erased conversation without disclosing stored output', () =>
   scoped(async () => {
     await save(result());
@@ -297,6 +494,46 @@ it('returns 404 for a foreign tenant or erased conversation without disclosing s
       .get('/' + responseId)
       .expect(404);
   }));
+
+it.each([
+  null,
+  'private-corrupt-content',
+  { privateField: 'private-corrupt-content' },
+  { type: 42 },
+  { type: 'text', text: { privateField: 'private-corrupt-content' } },
+])('fails closed with a safe 503 for malformed stored history %p', (part) =>
+  scoped(async () => {
+    await save(result());
+    // Bypass schema validation to reproduce corrupt or incompatible stored data.
+    const damaged = await mongoose.models.Message.collection.updateOne(
+      { user: owner.userId, tenantId: owner.tenantId, messageId: responseId },
+      { $set: { content: [part] } },
+    );
+    expect(damaged.matchedCount).toBe(1);
+
+    const app = express();
+    app.get(
+      '/',
+      withResponsePersistenceErrors(async (_req, res) => {
+        const history = await loadForegroundResponseHistory(
+          { conversationId, userId: owner.userId, previousResponseId: responseId },
+          db,
+        );
+        res.json(history);
+      }),
+    );
+    const read = await request(app).get('/').expect(503);
+    expect(read.body).toEqual({
+      error: {
+        message: 'Response storage is unavailable. Please try again.',
+        type: 'server_error',
+        code: 'response_storage_unavailable',
+        param: null,
+      },
+    });
+    expect(JSON.stringify(read.body)).not.toContain('private-corrupt-content');
+  }),
+);
 
 it('maps storage outages to a safe 503 and never returns an empty successful history', async () => {
   const failure = new Error('Authorization: Bearer private-secret');
@@ -404,22 +641,141 @@ it.each([true, false])(
   },
 );
 
-it('retains provider output but reports store false on a failed optional save', async () => {
-  const response = result();
-  const context = createResponseContext({ model: 'agent', input: '' }, response.id);
-  const terminal = createResponseTerminal({ context, requestedStore: true, logger });
-  const publish = jest.fn();
-  terminal.stage({
-    fail: jest.fn(),
-    response,
-    save: async () => {
-      throw new Error('storage outage');
-    },
-    publish,
-  });
-  await settleTerminal(terminal);
-  expect(publish).toHaveBeenCalledWith({ ...response, store: false });
-});
+it.each([false, true])(
+  'retains provider output but reports store false on a failed optional save (handoff=%s)',
+  async (handoff) => {
+    const response = result();
+    if (handoff) {
+      response.tools = [{ type: 'function', name: 'lookup' }];
+      response.output = response.output.filter((item) => item.type === 'function_call');
+    }
+    const context = createResponseContext({ model: 'agent', input: '' }, response.id);
+    const terminal = createResponseTerminal({ context, requestedStore: true, logger });
+    const publish = jest.fn();
+    terminal.stage({
+      fail: jest.fn(),
+      response,
+      save: async () => {
+        throw new Error('storage outage');
+      },
+      publish,
+    });
+    await settleTerminal(terminal);
+    expect(publish).toHaveBeenCalledWith({ ...response, store: false });
+  },
+);
+
+it.each(['stop', 'complete'] as const)(
+  'persists a pending handoff only after %s wins the terminal claim',
+  (winner) =>
+    scoped(async () => {
+      const manager = new GenerationJobManagerClass();
+      manager.configure({
+        jobStore: new InMemoryJobStore(),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      manager.initialize();
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const base = result();
+      const response: ResponsesBody = {
+        ...base,
+        tools: [{ type: 'function', name: 'lookup' }],
+        output: base.output.filter((item) => item.type === 'function_call'),
+      };
+      const terminal = createResponseTerminal({
+        context: createResponseContext({ model: 'agent', input: '' }, responseId),
+        requestedStore: true,
+        logger,
+      });
+      const publish = jest.fn();
+      const fail = jest.fn();
+      const write = jest.fn(async () => {
+        started.resolve();
+        await release.promise;
+        return save(response);
+      });
+      terminal.stage({ response, save: write, publish, fail });
+      const running = executeAgentRun(
+        {
+          envelope: createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: 'stop-handoff',
+            receivedAt: Date.now(),
+            principal: { id: owner.userId, tenantId: owner.tenantId },
+            payload: { model: 'agent', input: 'lookup' },
+          }),
+          runId: responseId,
+          conversationId,
+          captureTerminalOutcome: true,
+          isPrincipalActive: async () => true,
+          execute: async () => undefined,
+          beforeSettle: async (execution, error) => {
+            terminal.beforeSettle(execution, error);
+            if (winner === 'stop')
+              expect(
+                (
+                  await manager.abortJob(responseId, {
+                    expectedCreatedAt: execution.createdAt,
+                    awaitProviderDrain: false,
+                  })
+                ).success,
+              ).toBe(true);
+          },
+          afterSettle: terminal.afterSettle,
+        },
+        { manager },
+      );
+      void running.catch(() => undefined);
+      try {
+        if (winner === 'stop') {
+          await running;
+          expect(write).not.toHaveBeenCalled();
+          expect(publish).not.toHaveBeenCalled();
+          expect(fail).toHaveBeenCalledWith(
+            expect.objectContaining({ code: 'response_execution_cancelled' }),
+          );
+          expect(await db.getMessage({ user: owner.userId, messageId: responseId })).toBeNull();
+        } else {
+          await Promise.race([
+            started.promise,
+            running.then(() => {
+              throw new Error('The response drained before the handoff write');
+            }),
+          ]);
+          const job = await manager.getJob(responseId);
+          expect(job?.status).toBe('complete');
+          expect(publish).not.toHaveBeenCalled();
+          expect(
+            await manager.getCleanupBlockingJobIdsForUser(owner.userId, owner.tenantId),
+          ).toContain(responseId);
+          expect(
+            (
+              await manager.abortJob(responseId, {
+                expectedCreatedAt: job?.createdAt,
+                awaitProviderDrain: false,
+              })
+            ).failureReason,
+          ).toBe('already_settled');
+          release.resolve();
+          await running;
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(publish).toHaveBeenCalledWith(expect.objectContaining({ store: true }));
+          expect(
+            (
+              await request(appFor())
+                .get('/' + responseId)
+                .expect(200)
+            ).body.output,
+          ).toEqual(response.output);
+        }
+      } finally {
+        release.resolve();
+        await running.catch(() => undefined);
+        await manager.destroy();
+      }
+    }),
+);
 
 it.each(['error', 'cancelled'])(
   'does not save or publish a staged success after %s',
@@ -571,3 +927,206 @@ it('keeps foreground storage inside the account-erasure cleanup barrier', () =>
       await manager.destroy();
     }
   }));
+
+it('persists mcpServerName on stored responses and turn intents without leaking it over GET', () =>
+  scoped(async () => {
+    const toolName = 'gitlab-get_mcp_server_version_mcp_bar';
+    const context = createResponseContext(
+      { model: 'agent', input: 'input', store: true },
+      responseId,
+    );
+    const aggregator = createResponseAggregator();
+    aggregator.toolCalls.set('call_mcp', { id: 'call_mcp', name: toolName, arguments: '{}' });
+    aggregator.toolOutputs.set('call_mcp', '17.0');
+    const response = buildAggregatedResponse(context, aggregator);
+    const chain = buildResponseInputChain(
+      [{ role: 'user' as const, content: 'input' }],
+      '00000000-0000-0000-0000-000000000000',
+    );
+    const persistence = createResponsePersistence(
+      {
+        request: { user: { id: owner.userId } },
+        conversationId,
+        agentId: 'agent',
+        agent: { id: 'agent', name: 'Agent' },
+        messages: chain.messages,
+        parentMessageId: chain.parentMessageId,
+        mcpIdentityRoots: [{ accessibleMcpServerNames: ['bar', 'version_mcp_bar'] }],
+        mcpServerNames: new Map([['call_mcp', 'bar']]),
+      },
+      {
+        saveConvo: db.saveConvo,
+        saveMessage: async (ctx, msg, opts) => {
+          const saved = await db.saveMessage(ctx, msg, opts);
+          return saved
+            ? { conversationId: saved.conversationId, messageId: saved.messageId }
+            : null;
+        },
+        announceReply: jest.fn().mockResolvedValue(undefined),
+        resolveTitle: () => 'Title',
+        traceFields: jest.fn().mockResolvedValue({}),
+      },
+    );
+
+    const turnIntent = JSON.parse(await persistence.prepare(response));
+    expect(turnIntent.mcpServerNames).toEqual({ call_mcp: 'bar' });
+
+    await persistence.saveConversation();
+    await persistence.saveInput();
+    await persistence.saveOutput(response);
+
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: responseId },
+      db,
+    );
+    expect(history[1].content).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          tool_call: expect.objectContaining({
+            id: 'call_mcp',
+            name: toolName,
+            mcpServerName: 'bar',
+          }),
+        }),
+      ]),
+    );
+
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.output[0]).not.toHaveProperty('mcpServerName');
+  }));
+
+it.each([
+  ['the time its prompts are dated by', '2026-08-25T10:00:00.123Z'],
+  ['now, without one', undefined],
+])('saves a new conversation as started at %s', (_label, conversationCreatedAt) =>
+  scoped(async () => {
+    const response = buildAggregatedResponse(
+      createResponseContext({ model: 'agent', input: 'input', store: true }, responseId),
+      createResponseAggregator(),
+    );
+    const persistence = createResponsePersistence(
+      {
+        request: { user: { id: owner.userId }, conversationCreatedAt },
+        conversationId,
+        agentId: 'agent',
+        agent: { id: 'agent', name: 'Agent' },
+        messages: [],
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+      },
+      {
+        saveConvo: db.saveConvo,
+        saveMessage: jest.fn(),
+        announceReply: jest.fn(),
+        resolveTitle: () => 'Title',
+        traceFields: jest.fn().mockResolvedValue({}),
+      },
+    );
+    const before = Date.now();
+    await persistence.saveConversation();
+    await persistence.saveConversation();
+    const saved = await mongoose.models.Conversation.findOne({ conversationId }).lean<{
+      createdAt: Date;
+      updatedAt: Date;
+    }>();
+    if (conversationCreatedAt) expect(saved?.createdAt.toISOString()).toBe(conversationCreatedAt);
+    else expect(saved?.createdAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(saved?.updatedAt.getTime()).toBeGreaterThanOrEqual(before);
+    /** A recovery that stores the conversation instead reads the same time. */
+    expect(JSON.parse(await persistence.prepare(response)).conversationCreatedAt).toBe(
+      conversationCreatedAt,
+    );
+  }),
+);
+
+it('preserves an authorized document on the retained owner row and rechecks trash before replay', async () => {
+  await scoped(async () => {
+    const expiredAt = new Date(Date.now() + 3600000);
+    const fileId = new mongoose.Types.ObjectId().toString();
+    await mongoose.models.File.collection.insertOne({
+      file_id: fileId,
+      user: new mongoose.Types.ObjectId(owner.userId),
+      tenantId: owner.tenantId,
+      filename: 'note.txt',
+      type: 'text/plain',
+      bytes: 5,
+      filepath: fileId,
+      source: 'local',
+      trashedAt: null,
+    });
+    const config = { provider: 'anthropic', endpoint: 'anthropic' };
+    const read = jest.fn(async () => Readable.from(['works']));
+    const host = {
+      getFileCipher,
+      req: { config: {} } as ServerRequest,
+      principal: owner,
+      primaryConfig: config,
+      recipients: [config],
+      getOwnedFiles: db.getOwnedFiles,
+      getStrategyFunctions: () => ({ getDownloadStream: read }),
+    };
+    const input: InputItem[] = [
+      { role: 'user', content: [{ type: 'input_file', file_id: fileId }] },
+    ];
+    const submitted = convertInputToMessages(input);
+    const chain = buildResponseInputChain(submitted, '00000000-0000-0000-0000-000000000000');
+    const initial = await prepareStoredResponseFileTurn({
+      input,
+      submitted,
+      chain: chain.messages,
+      history: [],
+      store: true,
+      conversationId,
+      host,
+    });
+    await saveForegroundResponseInputs(
+      {
+        context: { userId: owner.userId, expiredAt },
+        conversationId,
+        messages: initial.messages,
+        agentId: 'agent',
+      },
+      db,
+    );
+    const filter = { conversationId, user: owner.userId };
+    expect((await db.getMessages(filter))?.[0]).not.toHaveProperty('responseFileReplay');
+    expect((await db.getMessages(filter, CLIENT_MESSAGE_SELECT))?.[0]).not.toHaveProperty(
+      'responseFileReplay',
+    );
+    const durable = (await db.getMessages(filter, '+responseFileReplay'))?.[0];
+    expect(durable?.responseFileReplay).toMatch(/^v1:/);
+    expect(durable?.expiredAt).toEqual(expiredAt);
+    const previous = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId },
+      db,
+    );
+    const next = {
+      input: 'continue',
+      submitted: convertInputToMessages('continue'),
+      chain: [],
+      history: previous,
+      store: false,
+      conversationId,
+      host,
+    };
+    expect((await prepareStoredResponseFileTurn(next)).previousMessages[0].content).toEqual(
+      initial.submitted[0].content,
+    );
+    await mongoose.models.File.collection.updateOne(
+      { file_id: fileId },
+      { $set: { trashedAt: new Date() } },
+    );
+    read.mockClear();
+    await expect(prepareStoredResponseFileTurn(next)).rejects.toMatchObject({ status: 404 });
+    expect(read).not.toHaveBeenCalled();
+    await mongoose.models.Message.collection.updateOne(
+      { messageId: chain.messages[0].messageId },
+      { $set: { expiredAt: new Date(Date.now() - 100) } },
+    );
+    await expect(
+      loadForegroundResponseHistory({ conversationId, userId: owner.userId }, db),
+    ).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+  });
+});

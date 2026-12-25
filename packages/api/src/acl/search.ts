@@ -241,10 +241,14 @@ async function findEntraPrincipals({
       }
     }
 
+    /** Two groups can share an address, so a group is matched by its directory id alone. */
     return graphResults.filter(
       (principal) =>
-        !(principal.email && localEmails.has(principal.email.toLowerCase())) &&
-        !(principal.idOnTheSource && localSourceIds.has(principal.idOnTheSource)),
+        !(
+          principal.type !== PrincipalType.GROUP &&
+          principal.email &&
+          localEmails.has(principal.email.toLowerCase())
+        ) && !(principal.idOnTheSource && localSourceIds.has(principal.idOnTheSource)),
     );
   } catch (error) {
     logger.warn(

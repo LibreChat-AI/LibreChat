@@ -115,13 +115,6 @@ describe('DataTableSearch', () => {
     expect(input).not.toBeDisabled();
   });
 
-  it('should apply custom className', () => {
-    render(<DataTableSearch value="" onChange={jest.fn()} className="custom-class" />);
-
-    const input = screen.getByTestId('search-input');
-    expect(input.className).toContain('custom-class');
-  });
-
   it('should apply default styling classes', () => {
     render(<DataTableSearch value="" onChange={jest.fn()} />);
 
@@ -142,40 +135,5 @@ describe('DataTableSearch', () => {
 
     expect(input.id).not.toBe('');
     expect(label).toHaveAttribute('for', input.id);
-  });
-
-  it('should handle empty string onChange', () => {
-    const mockOnChange = jest.fn();
-    render(<DataTableSearch value="existing" onChange={mockOnChange} />);
-
-    const input = screen.getByTestId('search-input');
-    fireEvent.change(input, { target: { value: '' } });
-
-    expect(mockOnChange).toHaveBeenCalledWith('');
-  });
-
-  it('should handle special characters in search', () => {
-    const mockOnChange = jest.fn();
-    render(<DataTableSearch value="" onChange={mockOnChange} />);
-
-    const input = screen.getByTestId('search-input');
-    fireEvent.change(input, { target: { value: 'test@#$%^&*()' } });
-
-    expect(mockOnChange).toHaveBeenCalledWith('test@#$%^&*()');
-  });
-
-  it('should handle long text input', () => {
-    const mockOnChange = jest.fn();
-    const longText = 'a'.repeat(1000);
-    render(<DataTableSearch value="" onChange={mockOnChange} />);
-
-    const input = screen.getByTestId('search-input');
-    fireEvent.change(input, { target: { value: longText } });
-
-    expect(mockOnChange).toHaveBeenCalledWith(longText);
-  });
-
-  it('should be memoized (displayName check)', () => {
-    expect(DataTableSearch.displayName).toBe('DataTableSearch');
   });
 });

@@ -1,7 +1,24 @@
 const { createSkillsHandlers } = require('@librechat/api');
 const { isValidObjectIdString } = require('@librechat/data-schemas');
 const { PermissionBits } = require('librechat-data-provider');
-const { createSkill, updateSkill, deleteSkillFile } = require('~/models');
+const {
+  createSkill,
+  updateSkill,
+  deleteSkillFile,
+  createPendingSkillRevision,
+  commitSkillRevision,
+  recoverSkillRevision,
+  discardSkillRevision,
+  trimSkillRevisions,
+  listSkillRevisions,
+  getSkillRevision,
+  deleteSkillRevision,
+  listSkillSuggestions,
+  getSkillSuggestion,
+  claimSkillSuggestion,
+  releaseSkillSuggestion,
+  deleteSkillSuggestion,
+} = require('~/models');
 const {
   findAccessibleResources,
   findPubliclyAccessibleResources,
@@ -14,6 +31,7 @@ const {
   getSkillStrategyFunctions,
 } = require('~/server/services/Endpoints/agents/skillDeps');
 const { deleteSkillById, deleteSkillForLegacy } = require('./deletion');
+const { getContentDisposition } = require('~/server/utils/files');
 
 function getSkillsHandlers() {
   const skillDbMethods = getSkillDbMethods();
@@ -26,6 +44,19 @@ function getSkillsHandlers() {
     deleteSkillById,
     listSkillFiles: skillDbMethods.listSkillFiles,
     deleteSkillFile,
+    createPendingSkillRevision,
+    commitSkillRevision,
+    recoverSkillRevision,
+    discardSkillRevision,
+    trimSkillRevisions,
+    listSkillRevisions,
+    getSkillRevision,
+    deleteSkillRevision,
+    listSkillSuggestions,
+    getSkillSuggestion,
+    claimSkillSuggestion,
+    releaseSkillSuggestion,
+    deleteSkillSuggestion,
     getSkillFileByPath: skillDbMethods.getSkillFileByPath,
     updateSkillFileContent: skillDbMethods.updateSkillFileContent,
     getStrategyFunctions: getSkillStrategyFunctions,
@@ -43,6 +74,7 @@ function getSkillsHandlers() {
           hasPublicPermission(params)
         : hasPublicPermission(params),
     grantPermission,
+    getContentDisposition,
     isValidObjectIdString,
   });
 }

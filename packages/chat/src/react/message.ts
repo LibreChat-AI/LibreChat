@@ -1,6 +1,11 @@
 import { createContext, createElement, useContext, useMemo } from 'react';
 import type { Context, ReactNode } from 'react';
 
+/** Indexed by artifact position within the message. */
+export const ArtifactRevisionsContext: Context<Record<string, number> | undefined> = createContext<
+  Record<string, number> | undefined
+>(undefined);
+
 /** The message a part renders in, as the view rendering it reports. */
 export type MessageContext = {
   messageId: string;

@@ -1,5 +1,3 @@
-import { cn } from '@librechat/client';
-
 export type GaugeTone = 'normal' | 'warning' | 'danger';
 
 const SIZE = 20;
@@ -79,7 +77,8 @@ export default function Gauge({ percent, indeterminate, tone }: GaugeProps): Rea
         strokeDasharray={CIRCUMFERENCE}
         strokeDashoffset={indeterminate ? CIRCUMFERENCE : offset}
         strokeLinecap="round"
-        className={cn('transition-all duration-300', getStrokeClass(percent, indeterminate, tone))}
+        data-usage-gauge-fill
+        className={getStrokeClass(percent, indeterminate, tone)}
       />
     </svg>
   );

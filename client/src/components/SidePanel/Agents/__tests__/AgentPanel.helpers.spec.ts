@@ -1,7 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import { Constants, EModelEndpoint, bedrockInputParser } from 'librechat-data-provider';
+import {
+  Constants,
+  MemoryScope,
+  MemoryAccess,
+  EModelEndpoint,
+  bedrockInputParser,
+} from 'librechat-data-provider';
 import type {
   AgentCreateParams,
   AgentUpdateParams,
@@ -278,6 +284,48 @@ describe('composeAgentUpdatePayload', () => {
     });
 
     expect(payload.git_identity).toBeUndefined();
+  });
+
+  it.each([true, false])('sends the text-only switch as %s', (textOnly) => {
+    const form = createForm();
+    form.text_only = textOnly;
+
+    const { payload } = composeAgentUpdatePayload(form, 'agent_123', undefined, {
+      instructionsPromptChanged: false,
+    });
+
+    expect(payload.text_only).toBe(textOnly);
+  });
+
+  it.each([true, false, undefined])('sends what callers may change as %s', (allowed) => {
+    const form = createForm();
+    form.allow_parameter_overrides = allowed;
+    form.allow_caller_instructions = allowed;
+
+    const { payload } = composeAgentUpdatePayload(form, 'agent_123', undefined, {
+      instructionsPromptChanged: false,
+    });
+
+    expect(payload.allow_parameter_overrides).toBe(allowed);
+    expect(payload.allow_caller_instructions).toBe(allowed);
+  });
+
+  it.each([
+    [MemoryAccess.read, MemoryScope.agent],
+    [MemoryAccess.none, MemoryScope.user],
+    [undefined, MemoryScope.agent],
+  ])('sends the memory choice %s and keeps the scope %s', (access, scope) => {
+    const form = createForm();
+    form.memory = false;
+    form.memory_access = access;
+    form.memory_scope = MemoryScope.agent;
+
+    const { payload } = composeAgentUpdatePayload(form, 'agent_123', undefined, {
+      instructionsPromptChanged: false,
+    });
+
+    expect(payload.memory_access).toBe(access);
+    expect(payload.memory_scope).toBe(scope);
   });
 
   it('persists standalone skill authoring separately from catalog access', () => {
@@ -634,6 +682,23 @@ describe('persistAvatarChanges', () => {
     const callArgs = uploadAvatar.mock.calls[0][0];
     expect(callArgs.agent_id).toBe('agent_123');
     expect(callArgs.formData).toBeInstanceOf(FormData);
+  });
+
+  it('URI-encodes avatar filenames containing % for multer decoding', async () => {
+    const uploadAvatar = jest.fn().mockResolvedValue({} as Agent);
+    const file = new File(['avatar'], '50% logo.png', { type: 'image/png' });
+
+    const result = await persistAvatarChanges({
+      agentId: 'agent_123',
+      avatarActionState: 'upload',
+      avatarFile: file,
+      uploadAvatar,
+    });
+
+    expect(result).toBe(true);
+    const uploaded = uploadAvatar.mock.calls[0][0].formData.get('file') as File;
+    expect(uploaded.name).toBe(encodeURIComponent('50% logo.png'));
+    expect(decodeURIComponent(uploaded.name)).toBe('50% logo.png');
   });
 });
 

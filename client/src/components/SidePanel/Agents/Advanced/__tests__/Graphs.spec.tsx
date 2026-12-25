@@ -240,7 +240,10 @@ test.each([49, 50])('validates unique graph members including ordinary targets a
   const subagents = { ...initialSubagents, agent_ids: ['ordinary'], graphs: [first, second] };
   render(<Harness subagents={subagents} />);
   fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_edit' })[1]);
-  fireEvent.change(screen.getByLabelText('com_ui_agent_graphs_name'), {
+  /** The label lookup is O(labels x elements) in jsdom and took 13 seconds on this graph; the label's
+   * own `control` is the same input without it. */
+  const name = screen.getByText('com_ui_agent_graphs_name', { selector: 'label' });
+  fireEvent.change((name as HTMLLabelElement).control as HTMLInputElement, {
     target: { value: 'Changed second' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_save' }));
