@@ -170,7 +170,8 @@ describe('armed-engine retained-job recovery', () => {
 });
 
 describe('runTick misfire skip-forward', () => {
-  it('advances a stale occurrence to the next future one', async () => {
+  it('advances a stale occurrence to the next one that may still start', async () => {
+    const latestStart = Date.now() - LIMITS.startWithinMinutes * 60_000;
     const schedule = makeClaimedSchedule({ nextRunAt: staleAt() });
     const methods = makeMethods(schedule);
     const fetchSpy = jest.fn();
@@ -183,7 +184,7 @@ describe('runTick misfire skip-forward', () => {
     const [id, next, expectedFrom, token] = methods.advanceSchedule.mock.calls[0];
     expect(id).toBe('sched-1');
     expect(next).toBeInstanceOf(Date);
-    expect(next?.getTime()).toBeGreaterThan(Date.now());
+    expect(next?.getTime()).toBeGreaterThan(latestStart);
     // Fenced on the claimed occurrence and the claim token, so a re-claim or an
     // owner edit is not clobbered.
     expect(expectedFrom).toBe(schedule.nextRunAt);
