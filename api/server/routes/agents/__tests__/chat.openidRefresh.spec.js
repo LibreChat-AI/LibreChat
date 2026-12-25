@@ -164,7 +164,8 @@ beforeAll(async () => {
 
   mongo = await MongoMemoryServer.create();
   mongoose = require('mongoose');
-  await mongoose.connect(mongo.getUri());
+  /** The turn waits for the few indexes it needs, not behind those of every other model. */
+  await mongoose.connect(mongo.getUri(), { autoIndex: false });
   const schemas = require('@librechat/data-schemas');
   schemas.createModels(mongoose);
   const models = require('~/models');
@@ -228,6 +229,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   mockIdp.refreshTokenGrant.mockReset();
+  mockTurnWaiters.length = 0;
 });
 
 /** Signs in with an access token that has already expired, as a session left idle has. */
