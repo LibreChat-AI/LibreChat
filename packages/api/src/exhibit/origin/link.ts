@@ -2,7 +2,7 @@ import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { SlotGrant, SlotTicket, ViewGrant } from './token';
 import type { ContentAddress, Shown } from './content';
-import { isLegacyCredential } from '~/credentials';
+import { isLegacyCredential } from '../../credentials';
 import { resolveArtifactOrigin } from './address';
 import { createViewTokens } from './token';
 import { contentOf } from './content';
