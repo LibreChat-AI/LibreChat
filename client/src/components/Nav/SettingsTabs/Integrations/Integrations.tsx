@@ -404,7 +404,7 @@ export default function Integrations() {
       : [
           <h3
             key={`heading-${key}`}
-            className={cn(labelVariants({ variant: 'section' }), 'px-1', after && 'mt-3')}
+            className={cn(labelVariants({ variant: 'section' }), after && 'mt-3')}
           >
             {label}
           </h3>,

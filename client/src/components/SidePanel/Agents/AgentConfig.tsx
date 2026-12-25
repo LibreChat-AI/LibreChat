@@ -231,13 +231,16 @@ export default function AgentConfig({
           *
         </span>
       </Label>
-      <AgentCategorySelector
-        className="w-full rounded-lg"
-        /* On a row of its own it lines up with the field above. */
-        variant={isRemote ? 'field' : undefined}
-        labelledBy="agent-category-label"
-        required={true}
-      />
+      {/* The compact select insets itself; pulled out, it lines up with its label and Model. */}
+      <div className={isRemote ? undefined : '-mx-1'}>
+        <AgentCategorySelector
+          className="w-full rounded-lg"
+          /* On a row of its own it lines up with the field above. */
+          variant={isRemote ? 'field' : undefined}
+          labelledBy="agent-category-label"
+          required={true}
+        />
+      </div>
     </div>
   );
   const modelFields = (

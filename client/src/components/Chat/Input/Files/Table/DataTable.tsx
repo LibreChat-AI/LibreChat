@@ -51,7 +51,7 @@ function columnWidth(id: string, size: number, narrow: boolean) {
   if (id === 'actions') {
     return narrow
       ? 'calc(var(--theme-button-height-xs, 1.75rem) + 1rem)'
-      : 'calc(var(--theme-icon-button-size-sm, 2rem) + 2rem)';
+      : 'calc(var(--theme-icon-button-size-sm, 2rem) + 3.25rem)';
   }
   if (id === 'select' && narrow) {
     return 'calc(var(--theme-checkbox-size, 1rem) + 1rem)';

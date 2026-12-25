@@ -480,7 +480,6 @@ function AvailableAutomations({
                   icon={tileIcon(item)}
                   title={item.name}
                   description={`${item.when} · ${nameOf(item.agentId)}`}
-                  singleLine={true}
                   badge={renderTileBadge(item, localize)}
                   actionsGutter="pe-20"
                   actions={
@@ -527,7 +526,6 @@ function AvailableAutomations({
                 icon={tileIcon(item)}
                 title={item.name}
                 description={`${item.when} · ${nameOf(item.agentId)}`}
-                singleLine={true}
                 badge={renderTileBadge(item, localize)}
                 onClick={() => handleOpenItem(item)}
               />
