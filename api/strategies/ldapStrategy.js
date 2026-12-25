@@ -11,6 +11,7 @@ const {
   enableLdapUpgrade,
   provisionLdapUser,
   isEmailDomainAllowed,
+  shouldVerifyLdapCertificate,
   resolvePreAuthAppConfig,
   resolveAppConfigForUser,
 } = require('@librechat/api');
@@ -69,7 +70,6 @@ if (LDAP_USERNAME) {
 if (LDAP_EMAIL) {
   searchAttributes.push(LDAP_EMAIL);
 }
-const rejectUnauthorized = isEnabled(LDAP_TLS_REJECT_UNAUTHORIZED);
 const startTLS = isEnabled(LDAP_STARTTLS);
 
 const ldapOptions = {
@@ -82,7 +82,7 @@ const ldapOptions = {
     searchAttributes: [...new Set(searchAttributes)],
     ...(LDAP_CA_CERT_PATH && {
       tlsOptions: {
-        rejectUnauthorized,
+        rejectUnauthorized: shouldVerifyLdapCertificate(LDAP_TLS_REJECT_UNAUTHORIZED),
         ca: (() => {
           try {
             return [fs.readFileSync(LDAP_CA_CERT_PATH)];

@@ -13,6 +13,11 @@ import type {
 import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
 
+/** Verify the directory certificate unless the operator explicitly opts out. */
+export function shouldVerifyLdapCertificate(value?: string): boolean {
+  return value?.trim().toLowerCase() !== 'false';
+}
+
 /** Attributes that can hold the account id, tried in order after the one `LDAP_ID` names. */
 const LDAP_ID_ATTRIBUTES = ['uid', 'sAMAccountName', 'mail'];
 
