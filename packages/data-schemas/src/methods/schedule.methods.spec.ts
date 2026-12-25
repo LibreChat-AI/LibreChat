@@ -4278,3 +4278,62 @@ describe('schedules made from one chat', () => {
     expect(await create(user, 'chat-1', 1)).not.toBe('chat_limit');
   });
 });
+
+describe('getScheduledChats', () => {
+  const user = new mongoose.Types.ObjectId();
+  const soon = new Date('2026-08-01T10:00:00Z');
+  const later = new Date('2026-08-02T10:00:00Z');
+  let slot = 0;
+  const plan = (targetConversationId: string, overrides: Partial<ISchedule> = {}) =>
+    Schedule.create({
+      ...scheduleData({ user, target: 'fixed', targetConversationId, nextRunAt: soon }),
+      slot: slot++,
+      ...overrides,
+    });
+
+  it('names each chat once, with its next planned run', async () => {
+    await plan('chat-1', { nextRunAt: later });
+    await plan('chat-1');
+    await plan('chat-2', { nextRunAt: later });
+    expect(await methods.getScheduledChats(user)).toEqual([
+      { conversationId: 'chat-1', nextRunAt: soon },
+      { conversationId: 'chat-2', nextRunAt: later },
+    ]);
+  });
+
+  it('leaves out schedules that start new chats, are off, being deleted or not the caller’s', async () => {
+    await methods.createSchedule(scheduleData({ user }));
+    await plan('off', { enabled: false });
+    await plan('deleting', { deleting: true });
+    await plan('other', { user: new mongoose.Types.ObjectId() });
+    expect(await methods.getScheduledChats(user)).toEqual([]);
+  });
+
+  it('marks a run from its reservation to its outcome, also once nothing more is planned', async () => {
+    const once = await plan('chat-1');
+    const scheduledFor = soon;
+    await methods.reserveStartedRun(
+      runData(once, { scheduledFor, conversationId: 'chat-1', fixedScheduleTarget: 'chat-1' }),
+    );
+    expect(await methods.getScheduledChats(user)).toEqual([
+      { conversationId: 'chat-1', nextRunAt: soon, running: true },
+    ]);
+
+    await Schedule.updateOne({ id: once.id }, { $unset: { nextRunAt: 1 } });
+    expect(await methods.getScheduledChats(user)).toEqual([
+      { conversationId: 'chat-1', running: true },
+    ]);
+
+    await ScheduleRun.updateOne({ scheduleId: once.id }, { status: 'success' });
+    expect(await methods.getScheduledChats(user)).toEqual([]);
+  });
+
+  it('reads no runs for an owner whose schedules start new chats', async () => {
+    const schedule = await methods.createSchedule(scheduleData({ user, slot: slot++ }));
+    await methods.reserveStartedRun(runData(schedule, { conversationId: 'new-chat' }));
+    const runs = jest.spyOn(ScheduleRun, 'find');
+    expect(await methods.getScheduledChats(user)).toEqual([]);
+    expect(runs).not.toHaveBeenCalled();
+    runs.mockRestore();
+  });
+});

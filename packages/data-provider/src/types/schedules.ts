@@ -277,6 +277,15 @@ export type TSchedule = {
   updatedAt: string;
 };
 
+/** An existing chat that schedules write into. */
+export type TScheduledChat = {
+  conversationId: string;
+  /** When the next run is planned. In the past while that run waits for its start. */
+  nextRunAt?: string;
+  /** Set while a run is going on. */
+  running?: boolean;
+};
+
 /** One fired run in an owner's history across their schedules. */
 export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
   id: string;

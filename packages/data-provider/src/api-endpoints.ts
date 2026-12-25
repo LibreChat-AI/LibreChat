@@ -664,7 +664,9 @@ export const fixedScheduleStream = (conversationId: string) =>
 
 export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
 
-export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
+/** With `scheduled`, the answer also names the chats that schedules write into. */
+export const activeJobs = (params: { scheduled?: boolean } = {}) =>
+  `${BASE_URL}/api/agents/chat/active${buildQuery(params)}`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2 | 3) =>

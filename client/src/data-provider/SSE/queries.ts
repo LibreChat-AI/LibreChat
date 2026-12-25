@@ -8,7 +8,12 @@ import {
   getRetryAfterDelay,
   isServerNotReadyError,
 } from '@librechat/chat';
-import type { ChatEvent, ChatTransport, TConversation } from 'librechat-data-provider';
+import type {
+  ChatEvent,
+  ChatTransport,
+  TConversation,
+  TScheduledChat,
+} from 'librechat-data-provider';
 import type { StreamStatusResponse } from '@librechat/chat';
 import type { QueryClient } from '@tanstack/react-query';
 import {
@@ -18,6 +23,7 @@ import {
   findManualConvoTitleInAllQueries,
 } from '~/utils';
 import { generationProtocolHeaders, withGenerationProtocolQuery } from './protocol';
+import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useGetStartupConfig } from '../Endpoints';
 
 export type { StreamStatusResponse } from '@librechat/chat';
@@ -73,6 +79,8 @@ export const titleStreamUrl = (conversationId: string) =>
 /** Response type for active jobs query */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** The chats schedules write into; absent when the server did not say. */
+  scheduled?: TScheduledChat[];
 }
 
 /** Module-level queue for title generation (survives re-renders).
@@ -483,9 +491,13 @@ export function getActiveJobsRefetchInterval(
  * affects only the caller that knows.
  */
 export function useActiveJobs(enabled = true, expectsSuccessor = false) {
+  const { data: config } = useGetStartupConfig();
+  /** Which chats schedules write into comes with the same answer, and is only looked up where
+   *  a schedule can continue a chat. Until the config is here, it is asked for. */
+  const scheduled = config == null || fixedSchedulesEnabled(config.interface?.schedules);
   return useQuery({
     queryKey: [QueryKeys.activeJobs],
-    queryFn: () => dataService.getActiveJobs(),
+    queryFn: () => dataService.getActiveJobs(scheduled ? { scheduled } : undefined),
     enabled,
     staleTime: 5_000,
     refetchOnMount: true,

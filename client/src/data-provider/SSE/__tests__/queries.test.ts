@@ -36,7 +36,7 @@ jest.mock('../../Endpoints', () => ({
 }));
 
 import { useQuery } from '@tanstack/react-query';
-import { request } from 'librechat-data-provider';
+import { request, dataService } from 'librechat-data-provider';
 import {
   fetchStreamStatus,
   useStreamStatus,
@@ -52,6 +52,7 @@ import {
   ACTIVE_JOBS_POLL_MS,
   ACTIVE_JOBS_SUCCESSOR_GRACE_MS,
 } from '../queries';
+import { useGetStartupConfig } from '../../Endpoints';
 
 describe('fetchStreamStatus generation protocol advertisement', () => {
   it('starts a separate status query for each detached visit, including while a previous read is pending', () => {
@@ -120,6 +121,24 @@ describe('useActiveJobs focus behaviour', () => {
 
     const options = (useQuery as jest.Mock).mock.calls[0][0];
     expect(options.refetchInterval({ activeJobIds: ['convo-1'] })).toBe(ACTIVE_JOBS_POLL_MS);
+  });
+});
+
+describe('useActiveJobs scheduled chats', () => {
+  const useAsked = (schedules?: object) => {
+    jest
+      .mocked(useGetStartupConfig as jest.Mock)
+      .mockReturnValueOnce({ data: schedules && { interface: { schedules } } });
+    useActiveJobs();
+    jest.mocked(useQuery as jest.Mock).mock.lastCall?.[0].queryFn();
+    return jest.mocked(dataService.getActiveJobs).mock.lastCall;
+  };
+
+  it('asks for them where a schedule can continue a chat, and until that is known', () => {
+    expect(useAsked()).toEqual([{ scheduled: true }]);
+    expect(useAsked({ use: true, fixed: true })).toEqual([{ scheduled: true }]);
+    expect(useAsked({ use: true })).toEqual([undefined]);
+    expect(useAsked({ use: false, fixed: true })).toEqual([undefined]);
   });
 });
 
