@@ -357,7 +357,6 @@ export default function ProjectsView() {
       hasMoreResults={(hasNextPage === true && shown !== 'shared') || isSharedCut}
       containerClassName="min-w-0 flex-1"
       className="min-w-0"
-      size={workspace ? 'default' : 'sm'}
     />
   );
   const paging = {

@@ -1027,7 +1027,7 @@ const ChatFilterMenu = ({
             /** Matches the Projects heading's actions — it sits beside a section heading too. */
             className={cn(
               field
-                ? buttonVariants({ variant: 'outline-toggle', size: 'icon' })
+                ? buttonVariants({ variant: 'outline-toggle', size: 'icon-button-sm' })
                 : buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
               /** Active filters stay marked at rest, or the shortened list has no explanation. */
               !field &&
