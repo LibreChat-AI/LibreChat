@@ -39,11 +39,73 @@ function refusal(error: unknown): string | undefined {
 }
 
 /**
+ * A message only one person may read. In a direct chat a normal message is just as private, and
+ * Slack keeps it; elsewhere it is a private reply.
+ */
+export async function sendPrivate(
+  slack: SlackClient,
+  token: string,
+  { user, ...message }: Parameters<SlackClient['ephemeral']>[1],
+  signal?: AbortSignal,
+): Promise<void> {
+  if (isDirectMessage(message.channel)) await slack.postMessage(token, message, signal);
+  else await slack.ephemeral(token, { ...message, user }, signal);
+}
+
+/**
+ * Says a notice Slack refused where the person wrote in their own chat with the app, which only
+ * they read.
+ */
+async function redirect(
+  slack: SlackClient,
+  token: string,
+  { channel, user, text, blocks }: Notice,
+  refused: string,
+  log: Logger,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const own = await slack.openConversation(token, user, signal);
+    if (!isDirectMessage(own)) {
+      log.warn('slack_notice_undelivered', { reason: 'no_direct_message' });
+      return false;
+    }
+    // The refusal came from this very chat, so there is nowhere else to say it.
+    if (own === channel) {
+      log.warn('slack_notice_undelivered', { reason: refused });
+      return false;
+    }
+    const about = isDirectMessage(channel) ? 'another conversation' : `<#${channel}>`;
+    await slack.postMessage(
+      token,
+      {
+        channel: own,
+        text,
+        blocks: [
+          {
+            type: 'context',
+            elements: [{ type: 'mrkdwn', text: `About your message in ${about}:` }],
+          },
+          ...(blocks ?? [{ type: 'section', text: { type: 'plain_text', text } }]),
+        ],
+      },
+      signal,
+    );
+    return true;
+  } catch (error) {
+    const reason = refusal(error);
+    if (!reason) throw error;
+    log.warn('slack_notice_undelivered', { reason });
+    return false;
+  }
+}
+
+/**
  * A direct message is answered with a normal message, which Slack keeps and always delivers.
  * A channel gets a private reply, and never a message everyone reads, since a notice can carry
- * an account-link ticket.
+ * an account-link ticket. One Slack refuses for good goes to the person's own chat with the app.
  *
- * Returns false when Slack refuses the notice for good. Every other failure is thrown, also one
+ * Returns false when Slack refuses it there too. Every other failure is thrown, also one
  * that leaves open whether Slack received it: a notice is better said twice than never.
  */
 export async function sendNotice(
@@ -57,22 +119,28 @@ export async function sendNotice(
   const { channel, user, text, blocks, thread, channelThread } = notice;
   const direct = isDirectMessage(channel);
   const threadTs = direct ? thread : channelThread;
-  const message = {
-    channel,
-    text,
-    ...(blocks ? { blocks } : {}),
-    ...(threadTs ? { thread_ts: threadTs } : {}),
-  };
+  let refused: string;
   try {
-    if (direct) await slack.postMessage(token, message, signal);
-    else await slack.ephemeral(token, { ...message, user }, signal);
+    await sendPrivate(
+      slack,
+      token,
+      {
+        channel,
+        user,
+        text,
+        ...(blocks ? { blocks } : {}),
+        ...(threadTs ? { thread_ts: threadTs } : {}),
+      },
+      signal,
+    );
     return true;
   } catch (error) {
     const reason = refusal(error);
     if (!reason) throw error;
-    log.warn(direct ? 'slack_notice_undelivered' : 'slack_private_reply_refused', { reason });
-    return false;
+    log.warn('slack_private_reply_refused', { reason });
+    refused = reason;
   }
+  return redirect(slack, token, notice, refused, log, signal);
 }
 
 /**

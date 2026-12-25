@@ -40,8 +40,8 @@ import {
 } from './render';
 import { approvalCardMessage, simpleToolApproval } from './review';
 import { ServiceError, lastingRefusal } from './transport';
-import { isDirectMessage, sendNotice } from './notice';
 import { SlackClient, SlackWriteError } from './slack';
+import { sendNotice, sendPrivate } from './notice';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 
@@ -590,6 +590,7 @@ export class ChannelWorker {
           native = true;
         else if (terminalSnapshot(current) || Date.now() >= sessionRetry) {
           const target = address(current);
+          const { appId, teamId } = current.admission.actor;
           const title =
             current.sequence === 1
               ? deriveThreadTitle(
@@ -613,9 +614,18 @@ export class ChannelWorker {
             sessionUpdated = Date.now();
             sessionRetry = 0;
             native = true;
-          } catch {
+            this.slack.conditions.over('native_status_unavailable', appId, teamId);
+          } catch (error) {
             sessionRetry = Date.now() + 60000;
-            this.log.warn('native_status_unavailable');
+            const lasting = error instanceof SlackWriteError && error.outcome === 'permanent';
+            if (lasting && error.platform)
+              this.slack.conditions.holds(
+                'native_status_unavailable',
+                appId,
+                teamId,
+                error.platform,
+              );
+            else this.log.warn('native_status_unavailable');
           }
           if (!threadTitled && current.sequence === 1 && title && target.channel.startsWith('D')) {
             threadTitled = true;
@@ -893,7 +903,8 @@ export class ChannelWorker {
     if (!terminalStates.has(run.state) || (deliveryFailed && run.state !== 'failed'))
       throw new Error('Commit not confirmed');
     // Release the lane before the best-effort failure notice.
-    if (deliveryFailed) await this.reportUndelivered(run, token, signal);
+    if (deliveryFailed)
+      await this.reportUndelivered(run, token, bundle.gateway.nativeSessions, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
     if (left.length) {
       const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
@@ -1401,26 +1412,33 @@ export class ChannelWorker {
     }
   }
 
-  /** The status message is the only place left to say that a finished answer did not arrive. */
+  /**
+   * Says that a finished answer did not arrive: in the status message, or, since native sessions
+   * have none, in a short message in the thread.
+   */
   private async reportUndelivered(
     run: ChannelRunView,
     token: string,
+    native: boolean,
     signal: AbortSignal,
   ): Promise<void> {
     const { progress } = run;
     const key = progress?.externalMessageKey;
-    if (run.snapshot?.status !== 'completed' || !key || progress.outcome !== 'confirmed') return;
+    if (run.snapshot?.status !== 'completed') return;
+    if (progress ? !key || progress.outcome !== 'confirmed' : !native) return;
+    const text = ':warning: The agent completed, but Slack could not deliver the reply.';
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]);
     try {
+      if (!progress) {
+        await this.slack.postMessage(token, { ...address(run), text }, bounded);
+        return;
+      }
       if (run.receipts.some((receipt) => receipt.externalMessageKey === key))
         throw new Error('Progress address overlaps answer');
       await this.slack.updateMessageOnce(
         token,
-        {
-          ...progressAddress(run),
-          text: ':warning: The agent completed, but Slack could not deliver the reply.',
-          blocks: [],
-        },
-        AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]),
+        { ...progressAddress(run), text, blocks: [] },
+        bounded,
       );
     } catch {
       this.log.warn('optional_progress_cleanup_unavailable');
@@ -1927,20 +1945,12 @@ export class ChannelWorker {
       }
       markHandled();
       try {
-        // In a direct message a normal message is just as private, and Slack keeps it.
-        if (isDirectMessage(target.channel))
-          await this.slack.postMessage(bundle.credentials.botToken, { ...target, ...card }, signal);
-        else
-          await this.slack.ephemeral(
-            bundle.credentials.botToken,
-            {
-              channel: target.channel,
-              user: run.admission.actor.externalUserId,
-              thread_ts: target.thread_ts,
-              ...card,
-            },
-            signal,
-          );
+        await sendPrivate(
+          this.slack,
+          bundle.credentials.botToken,
+          { ...target, user: run.admission.actor.externalUserId, ...card },
+          signal,
+        );
       } catch (error) {
         if (error instanceof SlackWriteError && error.outcome === 'retryable') {
           if (error.retryAfterMs > 0) markHandled(Date.now() + error.retryAfterMs);

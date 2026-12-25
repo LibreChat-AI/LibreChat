@@ -14,7 +14,7 @@ import type {
 import type { SlackClient, SlackBlocks } from './slack';
 import type { ChannelBundle, Logger } from './types';
 import type { ChannelClient } from './client';
-import { UNDELIVERED, sendNotice, told } from './notice';
+import { UNDELIVERED, sendNotice, sendPrivate, told } from './notice';
 import { expectedServiceFailure } from './transport';
 import { logger } from './types';
 
@@ -213,15 +213,43 @@ export class IdentityFlow {
   ): Promise<void> {
     await this.slack.ephemeral(
       bundle.credentials.botToken,
-      {
-        channel: channelId,
-        user: actorId,
-        ...(threadTs ? { thread_ts: threadTs } : {}),
-        text: escaped(text),
-        blocks: noticeBlocks(text, button),
-      },
+      this.reply(channelId, actorId, text, button, threadTs),
       signal,
     );
+  }
+
+  /** Like `notify`, for what the person acts on or looks up again: see `sendPrivate`. */
+  async keep(
+    channelId: string,
+    actorId: string,
+    text: string,
+    bundle: ChannelBundle,
+    button?: Button,
+    signal?: AbortSignal,
+    threadTs?: string,
+  ): Promise<void> {
+    await sendPrivate(
+      this.slack,
+      bundle.credentials.botToken,
+      this.reply(channelId, actorId, text, button, threadTs),
+      signal,
+    );
+  }
+
+  private reply(
+    channel: string,
+    user: string,
+    text: string,
+    button?: Button,
+    threadTs?: string,
+  ): Parameters<SlackClient['ephemeral']>[1] {
+    return {
+      channel,
+      user,
+      ...(threadTs ? { thread_ts: threadTs } : {}),
+      text: escaped(text),
+      blocks: noticeBlocks(text, button),
+    };
   }
 
   /** Only this user sees it. Their message was not run and is not kept, so they send it again. */
@@ -240,6 +268,25 @@ export class IdentityFlow {
       'This bot needs its own sign-in to act as you while you are not in LibreChat. Yours is missing or has ended. Sign in, then send your message again.',
       bundle,
       { label: 'Sign in', action: 'channel_sign_in_open', url },
+      signal,
+      thread,
+    );
+  }
+
+  /** The person's message was not run, and no later try of it would be. */
+  refused(
+    channelId: string,
+    actorId: string,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+    thread?: string,
+  ): Promise<boolean> {
+    return this.answer(
+      channelId,
+      actorId,
+      'LibreChat could not accept this message, so it was not run. Ask your LibreChat administrator to check this Slack connection.',
+      bundle,
+      undefined,
       signal,
       thread,
     );

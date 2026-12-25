@@ -36,7 +36,7 @@ import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { INLINE_APPROVAL_ACTION_IDS, ReviewFlow } from './review';
 import { Answers, UNDELIVERED, sendNotice, told } from './notice';
 import { EventRecord, ignoredReason, recorded } from './record';
-import { ServiceError } from './transport';
+import { ADMISSION_REFUSALS, ServiceError } from './transport';
 import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
@@ -581,7 +581,9 @@ export class GatewayApp {
       } else if (!event.admission.input && !event.admission.files?.length) {
         // The notice is all this message gets, so its failure reaches Slack for another try.
         const decision = await this.answers.once(this.answerKey(event.admission), () =>
-          told(this.attachmentNotice(event, bundle, signal), 'attachment_notice'),
+          event.unreadableFiles
+            ? told(this.attachmentNotice(event, bundle, signal), 'attachment_notice')
+            : told(this.say(event, 'How can I help?', bundle, signal), 'asked_for_question'),
         );
         line.decide(decision ?? 'already_answered');
       } else {
@@ -615,8 +617,8 @@ export class GatewayApp {
   }
 
   /**
-   * Asks the sender to sign in or to link, once for each event. Any other refusal is thrown, so
-   * that Slack sends the event again.
+   * Says why LibreChat did not run a message, once for each event. Anything a later try may get
+   * past is thrown, so that Slack sends the event again.
    */
   private async answerRefusal(
     error: unknown,
@@ -628,7 +630,8 @@ export class GatewayApp {
     if (!(error instanceof ServiceError)) throw error;
     const signIn = error.code === CHANNEL_SIGN_IN_REQUIRED ? error.url : undefined;
     const unlinked = error.code === 'channel_link_required';
-    if (!signIn && !unlinked) throw error;
+    const final = error.status === 413 || ADMISSION_REFUSALS.has(error.code);
+    if (!signIn && !unlinked && !final) throw error;
     const { externalChannelId: channel, actor } = admission;
     const thread = threadOf(admission);
     const decision = await this.answers.once(this.answerKey(admission), async () => {
@@ -643,10 +646,13 @@ export class GatewayApp {
         );
         return told(sent, 'asked_to_sign_in');
       }
-      return this.identity.prompt(channel, actor.externalUserId, bundle, signal, {
-        ...link,
-        thread,
-      });
+      if (unlinked)
+        return this.identity.prompt(channel, actor.externalUserId, bundle, signal, {
+          ...link,
+          thread,
+        });
+      const sent = this.identity.refused(channel, actor.externalUserId, bundle, signal, thread);
+      return told(sent, 'refused');
     });
     return decision ?? 'already_answered';
   }
@@ -738,15 +744,15 @@ export class GatewayApp {
     if (callback.callback_id !== SHORTCUT_CALLBACK_IDS.SUMMARIZE)
       throw new Error('Unsupported Slack message shortcut');
     const notice = async (text: string) => {
-      line.decide('not_summarized');
       try {
-        await sendNotice(
+        const sent = sendNotice(
           this.slack,
           bundle.credentials.botToken,
           { channel: channelId, user: callback.user.id, text, thread: threadTs },
           this.log,
           signal,
         );
+        line.decide(await told(sent, 'not_summarized'));
       } catch {
         this.log.warn('slack_shortcut_notice_failed');
       }
@@ -902,9 +908,10 @@ export class GatewayApp {
     };
   }
 
-  /** Said to the sender alone: see `sendNotice` for what it returns and throws. */
-  private attachmentNotice(
+  /** Said to the sender alone, about the message they sent. */
+  private say(
     { admission }: SlackMessage,
+    text: string,
     bundle: ChannelBundle,
     signal: AbortSignal,
   ): Promise<boolean> {
@@ -915,9 +922,7 @@ export class GatewayApp {
       {
         channel: admission.externalChannelId,
         user: admission.actor.externalUserId,
-        text: admission.input
-          ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
-          : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.',
+        text,
         thread,
         // Slack shows a private message in a thread only once the thread has replies.
         ...(admission.externalThreadKey !== admission.externalMessageKey && {
@@ -927,6 +932,17 @@ export class GatewayApp {
       this.log,
       signal,
     );
+  }
+
+  private attachmentNotice(
+    message: SlackMessage,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const text = message.admission.input
+      ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
+      : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.';
+    return this.say(message, text, bundle, signal);
   }
 
   bindSocketApp(appId: string): void {

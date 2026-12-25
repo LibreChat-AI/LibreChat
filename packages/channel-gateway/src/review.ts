@@ -7,6 +7,7 @@ import type { ChannelBundle, Review } from './types';
 import type { ChannelClient } from './client';
 import { ServiceError, expectedServiceFailure as expectedFailure } from './transport';
 import { IdentityFlow, safePrivateURL } from './identity';
+import { sendPrivate } from './notice';
 
 type PendingAction = NonNullable<Review['pendingAction']>;
 type Question = Agents.AskUserQuestionRequest &
@@ -640,7 +641,8 @@ export class ReviewFlow {
           const card = approvalCardMessage(ref, review.pendingAction, review.url, this.appTitle);
           if (card) {
             try {
-              await this.slack.ephemeral(
+              await sendPrivate(
+                this.slack,
                 bundle.credentials.botToken,
                 {
                   channel: ref.channelId,
@@ -653,7 +655,7 @@ export class ReviewFlow {
               return;
             } catch (error) {
               if (signal?.aborted) throw error;
-              // Fall through to the modal or actor-private browser path when ephemeral delivery fails.
+              // Fall through to the modal or actor-private browser path when delivery fails.
             }
           }
         }
@@ -699,7 +701,7 @@ export class ReviewFlow {
       }
       if (!safePrivateURL(review.url) || !review.actionId)
         throw new Error('Invalid private review link');
-      await this.identity.notify(
+      await this.identity.keep(
         interaction.channelId,
         interaction.actorId,
         `Review this request in ${this.appTitle}. Approval or sign-in happens there; no action was approved in Slack.`,
@@ -755,7 +757,8 @@ export class ReviewFlow {
     const blocks: SlackBlocks = [{ type: 'section', text: plain(question.question) }];
     if (question.description) blocks.push({ type: 'section', text: plain(question.description) });
     blocks.push({ type: 'actions', elements: buttons });
-    await this.slack.ephemeral(
+    await sendPrivate(
+      this.slack,
       bundle.credentials.botToken,
       {
         channel: ref.channelId,
@@ -892,7 +895,7 @@ export class ReviewFlow {
         }
       }
       await this.identity
-        .notify(
+        .keep(
           ref.channelId,
           ref.actorId,
           confirmation,

@@ -704,6 +704,40 @@ describe('durable Channels worker', () => {
     expect(f.paths().some((path) => path.endsWith('/commit'))).toBe(false);
   });
 
+  test('says in the thread that a reply was not delivered, without a progress message', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.savedPlan(false, 'answer');
+    f.hooks.slack = async (method, body) =>
+      method === 'chat.postMessage' && !body.get('text')?.includes('could not deliver')
+        ? json({ ok: false, error: 'channel_not_found' })
+        : slackOK({ channel: 'C1', ts: '123.789' });
+    await f.execute();
+    expect(f.state.state).toBe('failed');
+    const last = f.slackRequests.filter(({ method }) => method === 'chat.postMessage').at(-1)!;
+    expect(last.body.get('text')).toContain('Slack could not deliver the reply');
+    expect(last.body.get('thread_ts')).toBe('123.456');
+  });
+
+  test('writes a missing Stop subscription once, however often the status is tried', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.hooks.slack = async (method) =>
+      method === 'agents.sessions.setStatus'
+        ? slackOK({ warnings: ['missing_agent_session_stopped_event_subscription'] })
+        : slackOK({ channel: 'C1', ts: '123.789' });
+    await f.execute();
+    const tries = f.slackRequests.filter(({ method }) => method === 'agents.sessions.setStatus');
+    expect(tries.length).toBeGreaterThan(1);
+    const warned = jest.mocked(f.log.warn).mock.calls;
+    expect(warned.filter(([name]) => name === 'native_status_unavailable')).toEqual([
+      [
+        'native_status_unavailable',
+        { app: 'A1', reason: 'missing_agent_session_stopped_event_subscription' },
+      ],
+    ]);
+  });
+
   test.each(['delivered', 'failed'] as const)(
     'commits an oversized reply as %s after Slack rejects its blocks',
     async (state) => {

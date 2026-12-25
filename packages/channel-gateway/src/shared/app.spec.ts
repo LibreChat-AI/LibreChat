@@ -244,7 +244,7 @@ function parity(enabled: boolean | undefined) {
       },
       channel: 'D1',
       thread: '1.000001',
-      input: 'hi <@UBOT>',
+      input: 'hi',
     },
   ])(
     'preserves admission and lookup identities for $input without extra HTTP calls',
@@ -413,7 +413,6 @@ function parity(enabled: boolean | undefined) {
   });
   it.each([
     { user: 'UBOT' },
-    { text: ' <@UBOT> ' },
     { bot_id: 'B1' },
     { subtype: 'message_changed' },
     { type: 'message', channel_type: 'channel' },
@@ -521,6 +520,9 @@ function parity(enabled: boolean | undefined) {
     async (kind) => {
       current.setUnmapped(kind);
       const notice = jest.spyOn(SlackClient.prototype, 'ephemeral');
+      jest
+        .spyOn(SlackClient.prototype, 'openConversation')
+        .mockRejectedValue(new SlackWriteError('permanent'));
       for (const outcome of ['permanent', 'retryable', 'unknown'] as const) {
         notice.mockRejectedValueOnce(new SlackWriteError(outcome));
         expect((await send({ ...envelope(), event_id: `event-${outcome}` })).status).toBe(
@@ -589,6 +591,13 @@ function parity(enabled: boolean | undefined) {
     'keeps a notice in a %s that is %s for redelivery unless Slack decided it (%i)',
     async (chat, failure, status, writes) => {
       current.setUnmapped();
+      // A refused notice is tried once more in the own chat, which the direct chat already is.
+      jest.spyOn(SlackClient.prototype, 'openConversation').mockResolvedValue('D1');
+      if (chat === 'channel')
+        jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+          channel: 'D1',
+          ts: '2.000002',
+        });
       const method = chat === 'direct chat' ? 'postMessage' : 'ephemeral';
       const real = SlackClient.prototype[method] as (...args: unknown[]) => Promise<never>;
       const write = jest.spyOn(SlackClient.prototype, method) as jest.Mock;
@@ -630,6 +639,41 @@ function parity(enabled: boolean | undefined) {
       expect(post).toHaveBeenCalledTimes(writes);
     },
   );
+  it('sends a refused private message to the direct chat, never to the channel', async () => {
+    current.setAdmission(403, { error: 'channel_link_required' });
+    jest
+      .spyOn(SlackClient.prototype, 'ephemeral')
+      .mockRejectedValue(new SlackWriteError('permanent', 0, '', 'user_not_in_channel'));
+    jest.spyOn(SlackClient.prototype, 'openConversation').mockResolvedValue('D9');
+    const post = jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+      channel: 'D9',
+      ts: '2.000002',
+    });
+    expect((await send(envelope())).status).toBe(200);
+    expect(post.mock.calls.map(([, message]) => message.channel)).toEqual(['D9']);
+    const blocks = JSON.stringify(post.mock.calls[0][1].blocks);
+    expect(blocks).toContain('channel_link_open');
+    expect(blocks).toContain('<#C1>');
+  });
+  it.each([
+    ['a bare mention', 'What is wanted', { text: ' <@UBOT> ' }, {}, 'How can I help?'],
+    [
+      'a refusal that stays',
+      'why it was not run',
+      {},
+      { status: 403, body: { error: 'channel_actor_mismatch' } },
+      'could not accept this message',
+    ],
+  ])('answers %s with %s', async (_case, _answer, event, refusal, text) => {
+    if ('status' in refusal) current.setAdmission(refusal.status, refusal.body);
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    expect((await send({ ...envelope(), event: { ...envelope().event, ...event } })).status).toBe(
+      200,
+    );
+    expect(reply.mock.calls.map(([, message]) => message.text)).toEqual([
+      expect.stringContaining(text),
+    ]);
+  });
   it.each(['file', 'file_comment', 'invalid'])(
     'acknowledges unsupported %s reactions without routing or admission',
     async (type) => {

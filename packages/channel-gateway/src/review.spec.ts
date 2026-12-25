@@ -798,6 +798,39 @@ describe('one-click key-value HITL approval cards', () => {
     expect(text).toContain('was not saved');
   });
 
+  test.each([
+    ['the approval card', 'channel_run_review', action],
+    ['the choice buttons', 'channel_run_review', question],
+    ['the link to the review', 'channel_native_write', action],
+    ['the confirmation after a decision', 'channel_native_approve_once', action],
+  ])('keeps %s in a direct chat as a normal message', async (_name, pressed, pending) => {
+    const { backend, slack, flow } = setup();
+    const reference = { ...ref(), channelId: 'D1' };
+    backend
+      .mockResolvedValueOnce(
+        json({
+          url: 'https://chat.example/review',
+          actionId: 'action',
+          pendingAction: pending(reference.expiresAt),
+        }),
+      )
+      .mockResolvedValueOnce(receipt());
+    slack.mockImplementation(async () => json({ ok: true, channel: 'D1', ts: '2.000002' }));
+    const press = { ...interaction(), channelId: 'D1', triggerId: undefined };
+    if (pressed === 'channel_native_approve_once')
+      await flow.decideInline(
+        pressed,
+        JSON.stringify({ ...reference, decision: 'approve', scope: 'once' }),
+        press,
+        bundle,
+      );
+    else
+      await flow.control(pressed, JSON.stringify({ runId: 'run', revision: 'r1' }), press, bundle);
+    expect(slack.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+      'chat.postMessage',
+    ]);
+  });
+
   test('one-click session approval is rejected when live allow_always is absent', async () => {
     const { backend, slack, flow } = setup();
     const reference = ref();

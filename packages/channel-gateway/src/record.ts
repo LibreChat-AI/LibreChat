@@ -11,6 +11,7 @@ const problems = new Set([
   'invalid_signature',
   'invalid_payload',
   'payload_too_large',
+  'notice_undelivered',
 ]);
 /** What a gateway ignores all day: its own and other bots' messages, edits and other events. */
 const routine = new Set(['own_message', 'bot_message', 'message_notice', 'unsupported_event']);
