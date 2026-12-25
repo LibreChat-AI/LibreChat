@@ -50,7 +50,10 @@ describe('parseMarkup', () => {
 });
 
 it('keeps only the names of HTML tags of a live page', () => {
-  const secret = { ...mark, inside: [{ name: 'balance-4711', text: 'x' }, { name: 'td.total' }] };
+  const secret = {
+    ...mark,
+    inside: [{ name: 'balance-4711', text: 'x' }, { name: 'td (2 of 7)' }],
+  };
   expect(withoutPageWords([secret, { type: 'pin', box: [1, 2, 0, 0] }])).toEqual([
     {
       type: 'box',

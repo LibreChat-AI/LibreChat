@@ -31,6 +31,9 @@ test.beforeAll(async () => {
     panel: true,
     versions: {
       prices: page(prices),
+      /** The same words three times, and a name that is no selector. */
+      twins: page(`<style>p,button{display:block;margin:0;height:80px;width:200px}</style>
+        <button>Order</button><button>Order</button><button>Order</button><o:p>Pro</o:p>`),
       /** Wants the keyboard, all the time, from when it is told to. */
       greedy: page(`${prices}<input id="trap"><script>
         const trap = document.getElementById('trap');
@@ -106,6 +109,23 @@ test('tells the agent which element a box is around', async ({ page: tab }) => {
   /** Nothing of the page is in the words of the person. */
   expect(message).not.toContain('Row 0');
   await expect(sketch).toBeHidden();
+});
+
+test('says which one it is of several that look the same', async ({ page: tab }) => {
+  const sketch = await open(tab, 'twins');
+  const word = await artifact(tab).getByText('Pro').boundingBox();
+  const area = await sketch.boundingBox();
+  const [x, y] = [word!.x - area!.x + 5, word!.y - area!.y + 5];
+  await button(tab, 'Point').click();
+  await drag(tab, sketch, [60, 200], [60, 200]);
+  await expect(button(tab, /^Mark 1: Point Order/)).toBeVisible();
+  await drag(tab, sketch, [x, y], [x, y]);
+  await expect(button(tab, /^Mark 2: Point Pro/)).toBeVisible();
+  const { marks } = await send(tab);
+  expect(marks.map(({ element }) => element)).toEqual([
+    { name: 'button (3 of 3)', text: 'Order' },
+    { name: 'o:p', text: 'Pro' },
+  ]);
 });
 
 test('keeps a mark on its element while the page scrolls and the panel changes', async ({

@@ -35,11 +35,19 @@
     }
     return node.querySelector('textarea,[contenteditable]') ? '' : (node.innerText ?? '');
   };
+  /** Three buttons can all say "Order". Compares what is in the page's source, not what was typed. */
+  const orderOf = (node) => {
+    const same = [...document.getElementsByTagName(node.localName)].filter(
+      ({ textContent }) => textContent === node.textContent,
+    );
+    return same.length > 1 ? ` (${same.indexOf(node) + 1} of ${same.length})` : '';
+  };
   const describe = (node) => {
     const id = node.id || node.getAttribute('name');
     const classes = [...node.classList].slice(0, 2).map((name) => `.${name}`);
     const name = [node.localName, id ? `#${id}` : '', ...classes].join('');
-    return { name: name.slice(0, MAX_TEXT), text: clean(textOf(node)) };
+    const order = orderOf(node);
+    return { name: name.slice(0, MAX_TEXT - order.length) + order, text: clean(textOf(node)) };
   };
   const boxOf = (node) => {
     const { x, y, width, height } = node.getBoundingClientRect();

@@ -67,7 +67,7 @@ const TAGS: ReadonlySet<string> = new Set(
   ).split(' '),
 );
 const tagOf = ({ name }: ArtifactMarkupElement): ArtifactMarkupElement => {
-  const [tag] = name.split(/[#.[]/);
+  const [tag] = name.split(/[#.[ ]/);
   return { name: TAGS.has(tag) ? tag : 'element' };
 };
 
@@ -100,7 +100,7 @@ const inWords = ({ name, text: said }: ArtifactMarkupElement): string =>
 
 /** Short notes were taken for the whole artifact: "rename" changed its title. */
 const HOW_TO_READ =
-  'Note n of the message is about the element of mark n, not about the artifact as a whole: "rename" there means the text of that element, not the title of the artifact. Handle every note.';
+  'Note n of the message is about the element of mark n, not about the artifact as a whole: "rename" there means the text of that element, not the title of the artifact. "button (3 of 4)" is the third of four buttons with the same text, in the order of the page. Handle every note.';
 
 /** What the agent reads about a drawing. The notes are in the person's message, by number. */
 export const describeMarkup = ({
