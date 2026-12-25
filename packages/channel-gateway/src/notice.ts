@@ -87,13 +87,16 @@ export class Answers {
     this.entries.delete(key);
   }
 
-  /** Runs `work` for a new key; a repeated one waits for the first and yields nothing. */
+  /**
+   * Runs `work` for a new key. A repeated one waits for the first and yields nothing, except that
+   * a caller waiting on a notice Slack refused learns that too.
+   */
   async once<T>(key: string, work: () => Promise<T>): Promise<T | undefined> {
     const now = Date.now();
     const known = this.entries.get(key);
     if (known && known.expiresAt > now) {
-      await known.work;
-      return undefined;
+      const first = await known.work;
+      return first === UNDELIVERED ? (first as T) : undefined;
     }
     // Room is made only for a new key, so a repeated one is never dropped before it is found.
     for (const [entry, { expiresAt }] of this.entries) {

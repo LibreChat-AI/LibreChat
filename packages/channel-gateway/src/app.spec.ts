@@ -673,7 +673,8 @@ test.each([
     response_action: 'errors',
     errors: { ask_prompt: expect.stringContaining('direct message') },
   };
-  await expect(app.dispatch(submission, true, undefined, bundle)).resolves.toEqual(shown);
+  const submit = () => app.dispatch(submission, true, undefined, bundle);
+  await expect(Promise.all([submit(), submit()])).resolves.toEqual([shown, shown]);
   // The window stays open, so its next submit is answered the same way.
   await expect(app.dispatch(submission, true, undefined, bundle)).resolves.toEqual(shown);
 });
