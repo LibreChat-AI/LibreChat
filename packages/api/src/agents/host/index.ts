@@ -7,7 +7,6 @@ export { createRunIntake, onlyQueued } from './intake';
 export { announceTurn } from './generation';
 export { createPersonTokens, createTurnSignInReader } from './person';
 export { createEventRowReader } from './answer';
-export { createApprovalReader } from './approvals';
 export { createRunGrantReader } from './grant';
 export { createRunPrivileges } from './rights';
 export { awaitRunStorage, buildRunHostStorage } from './storage';

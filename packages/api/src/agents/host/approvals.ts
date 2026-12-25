@@ -117,8 +117,12 @@ function digestApproved(
   return approved.length ? approved : undefined;
 }
 
-export interface ApprovalReaderDependencies {
-  jobs: Pick<typeof GenerationJobManager, 'getJob'>;
+/** Where the turns of the chats are looked up. */
+export type ApprovalJobs = Pick<typeof GenerationJobManager, 'getJob'>;
+
+/** A queued response that is handed over, and where its record is read. */
+export interface QueuedResponse {
+  claims: WorkerClaims;
   responses: Pick<ResponseStorage, 'read'>;
 }
 
@@ -127,13 +131,9 @@ export interface ApprovalReaderDependencies {
  * the paused job, a queued response's from its record. Nothing for a run that does not go on, and
  * where it cannot be read, so that the person is asked again next time.
  */
-export function createApprovalReader({
-  jobs,
-  responses,
-}: ApprovalReaderDependencies): (
-  req: RunHandoverRequest,
-  worker?: WorkerClaims,
-) => Promise<string[] | undefined> {
+export function createApprovalReader(
+  jobs: ApprovalJobs,
+): (req: RunHandoverRequest, queued?: QueuedResponse) => Promise<string[] | undefined> {
   async function ofTurn(req: RunHandoverRequest): Promise<string[] | undefined> {
     const conversationId: unknown = req.body?.conversationId;
     if (req.path !== '/resume' || typeof conversationId !== 'string') return undefined;
@@ -145,7 +145,7 @@ export function createApprovalReader({
     return digestApproved(conversationId, { bindings, decisions });
   }
 
-  async function ofResponse(claims: WorkerClaims): Promise<string[] | undefined> {
+  async function ofResponse({ claims, responses }: QueuedResponse): Promise<string[] | undefined> {
     if (claims.purpose !== 'responses_resume') return undefined;
     const { userId, tenantId, responseId } = claims;
     const record = await tenantStorage.run({ tenantId, userId }, async () =>
@@ -164,9 +164,9 @@ export function createApprovalReader({
     });
   }
 
-  return async (req, worker) => {
+  return async (req, queued) => {
     try {
-      return await (worker ? ofResponse(worker) : ofTurn(req));
+      return await (queued ? ofResponse(queued) : ofTurn(req));
     } catch (error) {
       logger.warn('[agent host] Approvals will not be remembered', getSafeErrorMetadata(error));
       return undefined;

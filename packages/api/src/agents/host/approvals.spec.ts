@@ -48,7 +48,8 @@ const decisions = [
 ];
 const getJob = jest.fn();
 const read = jest.fn();
-const readApproved = createApprovalReader({ jobs: { getJob }, responses: { read } });
+const readApproved = createApprovalReader({ getJob });
+const responses = { read };
 const db = {
   getToolApprovalGrants: jest.fn<
     ReturnType<RunApprovals['getToolApprovalGrants']>,
@@ -221,10 +222,12 @@ describe('the approvals in a ticket', () => {
     });
     const req = resume({}, '/');
     await expect(
-      readApproved(req, { ...claims, purpose: 'responses_background' }),
+      readApproved(req, { claims: { ...claims, purpose: 'responses_background' }, responses }),
     ).resolves.toBeUndefined();
     expect(read).not.toHaveBeenCalled();
-    await expect(readApproved(req, resumed)).resolves.toEqual(await readApproved(resume()));
+    await expect(readApproved(req, { claims: resumed, responses })).resolves.toEqual(
+      await readApproved(resume()),
+    );
     expect(read).toHaveBeenCalledWith(resumed, 'response-1');
   });
 });

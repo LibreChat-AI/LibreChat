@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import type { Request, RequestHandler, Response } from 'express';
+import type { RequestHandler, Response } from 'express';
 import type { RunHandover, RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { BackgroundResponseWorkerAuthDependencies } from '../responses/worker';
 import type { RunBalanceTerms, RunSignIn, RunTicketClaims } from './ticket';
 import type { EventRow, RunGrant, TurnGeneration } from './context';
-import type { WorkerClaims } from '../responses/worker';
+import type { ApprovalJobs } from './approvals';
 import type { RunHostTarget } from './client';
 import type { TicketLedger } from './ledger';
 import { rejectPrivateTextAdmission } from '~/protection/private/submission';
@@ -12,6 +13,7 @@ import { createRunHandover, packRunGrant } from './handover';
 import { refuseQueuedSession } from '../queuedSession';
 import { digestToken, mintRunTicket } from './ticket';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createApprovalReader } from './approvals';
 import { readTurnGeneration } from './generation';
 import { createTicketLedger } from './ledger';
 import { getBanIp } from '~/middleware/ban';
@@ -39,8 +41,8 @@ export interface RunIngressDependencies {
   readGrant: (owner: RunOwner) => Promise<RunStart>;
   /** Tells which event run a chat turn belongs to. */
   readEventRow?: (req: RunHandoverRequest) => Promise<EventRow | undefined>;
-  /** Tells what the person approved for later calls as they let a paused run go on. */
-  readApproved?: (req: RunHandoverRequest, worker?: WorkerClaims) => Promise<string[] | undefined>;
+  /** The paused turns, which tell what their person approved for later calls. */
+  jobs?: ApprovalJobs;
   /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
@@ -51,7 +53,7 @@ export interface RunIngress {
   /** Placed in a route where its execution begins: the rest of the route runs there. */
   handOver: (protocol: RunHandoverProtocol) => RequestHandler;
   /** Hands over a queued response whose worker token was checked; `false` when it runs here. */
-  handOverWorker: (req: Request, res: Response, claims: WorkerClaims) => Promise<boolean>;
+  handOverWorker: NonNullable<BackgroundResponseWorkerAuthDependencies['handOver']>;
 }
 
 /**
@@ -74,9 +76,10 @@ export function createRunIngress({
   readTurnSignIn,
   readGrant,
   readEventRow,
-  readApproved,
+  jobs,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
+  const readApproved = jobs && createApprovalReader(jobs);
   let target: RunHostTarget | undefined;
 
   /**
@@ -172,14 +175,14 @@ export function createRunIngress({
       if (!target || (protocol === 'responses' && req.body?.background === true)) return next();
       start(target, protocol, req as RunHandoverRequest, res).catch(next);
     },
-    handOverWorker: async (req, res, claims) => {
+    handOverWorker: async (req, res, claims, responses) => {
       if (!target) return false;
       const request = req as RunHandoverRequest;
       const { userId, tenantId, responseId: runId, sourceKeyId: keyId } = claims;
       const to = target;
       const [{ balance, ...grant }, approved] = await Promise.all([
         readGrant({ userId, tenantId }),
-        readApproved?.(request, claims),
+        readApproved?.(request, { claims, responses }),
       ]);
       await send(
         to,
