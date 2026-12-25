@@ -278,7 +278,7 @@ const buttonVariantRecipe = cva(
         'panel-back':
           'shrink-0 rounded-theme-control border border-border-light text-text-secondary hover:bg-surface-secondary hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent',
         'header-action':
-          'rounded-theme-control border border-border-light bg-presentation text-text-primary duration-0 hover:bg-surface-active-alt hover:text-text-primary popup-open:bg-surface-active-alt popup-open:text-text-primary',
+          'rounded-theme-control border border-border-light bg-presentation text-text-primary duration-0 hover:bg-surface-active-alt hover:text-text-primary popup-open:bg-surface-active-alt popup-open:text-text-primary data-[active]:bg-surface-active data-[active]:hover:bg-surface-active',
         /**
          * Text that turns into its own editor when activated, such as a workspace
          * title or description. It reads as the text it stands for, so the caller

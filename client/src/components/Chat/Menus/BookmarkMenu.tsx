@@ -2,12 +2,11 @@ import { useState, useId } from 'react';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
-import { DropdownPopup, TooltipAnchor, Spinner } from '@librechat/client';
+import { Button, DropdownPopup, TooltipAnchor, Spinner } from '@librechat/client';
 import type { FC } from 'react';
 import useBookmarkItems from '~/hooks/Sharing/useBookmarkItems';
 import { BookmarkContext } from '~/Providers/BookmarkContext';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 import store from '~/store';
 
 const BookmarkMenu: FC = () => {
@@ -47,13 +46,11 @@ const BookmarkMenu: FC = () => {
             description={localize('com_ui_bookmarks_add')}
             render={
               <Ariakit.MenuButton
+                render={<Button type="button" size="icon" variant="header-action" />}
                 id="bookmark-menu-button"
                 aria-label={triggerAriaLabel}
                 aria-pressed={hasBookmarks}
-                className={cn(
-                  'border-border-light bg-presentation hover:bg-surface-hover rounded-theme-control flex size-9 shrink-0 items-center justify-center gap-2 border text-sm transition-colors duration-200',
-                  isMenuOpen ? 'bg-surface-hover' : '',
-                )}
+                className="size-9 shrink-0"
                 data-testid="bookmark-menu"
               >
                 {renderButtonContent()}
