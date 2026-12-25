@@ -1706,7 +1706,7 @@ export async function initializeAgent(
         extraAllowedToolNames = union.extraToolNames;
       } else {
         const configs = user?.id
-          ? await db.getAccessibleMCPServers?.(user.id, user.role).catch(() => undefined)
+          ? await db.getAccessibleMCPServers?.(user.id, user.role)
           : undefined;
         const candidates = new Set(skillMcpTools);
         const allowed = new Set(filterDirectMcpToolAttachments(skillMcpTools, configs ?? {}));
