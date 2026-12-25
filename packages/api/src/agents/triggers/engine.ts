@@ -289,7 +289,7 @@ export interface AgentTriggerDeliveryEngineOptions {
   maxIdleTickMs?: number;
   /** How long a run nobody waits on in person may wait to start. Unset, such a delivery is
    *  refused, retried and given up like any other. */
-  startWithinMs?: number;
+  startWithinMs?: () => Promise<number>;
   /** How long a dead-lettered delivery is kept for review before it expires; unset keeps it until an operator acts. */
   deadLetterRetentionMs?: number;
 }
@@ -583,7 +583,7 @@ export function createAgentTriggerDeliveryEngine(
     const userId = String(delivery.user);
     const windowMs =
       startWithinMs != null && delivery.requiredWorkerCapability == null && waits(delivery.envelope)
-        ? startWithinMs
+        ? await startWithinMs()
         : undefined;
     /** What a release of a waiting delivery writes back, so that it keeps its turn. */
     const kept = (): { wait?: AgentTriggerWait } =>

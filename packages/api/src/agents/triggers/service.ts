@@ -38,10 +38,11 @@ import type {
   AgentTriggerExecutionResult,
 } from './host';
 import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from './delivery';
+import type { PlaceFreedListener } from '~/middleware/concurrency';
+import type { ReadWaitSettings, WaitSettings } from './wait';
 import type { KeyAuthority } from '../responses/authority';
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
-import type { WaitSettings } from './wait';
 import {
   waits,
   MAX_WAITING_DEFAULT,
@@ -68,7 +69,6 @@ import { selfOriginFromAddress } from '../../app/origin';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { WAITING_RETRY_CAP_MS } from './backoff';
-import { isEnabled } from '~/utils/common';
 
 /**
  * How long an event that cannot be put on record is tried again. After that it is dead without a
@@ -108,8 +108,6 @@ export interface AgentTriggerServiceOptions {
   completionReceiptBatching?: boolean;
   address?: BoundAddress | string | null;
   deadLetterRetentionDays?: number;
-  /** `endpoints.agents.events.runs`: how long an event's run waits to start, and how many may. */
-  eventRuns?: WaitSettings;
   /** The deployment-wide `eventDriven.idlePolling.maxIntervalMs`, when configured. It replaces the
    *  delivery claim and maintenance caps below, and `queuedTurnMaxIntervalMs` where the host
    *  starts the queued-turn loop. */
@@ -165,7 +163,9 @@ export interface AgentTriggerServiceDeps {
   /** Puts an event on record that will never get a run. Repeatable; a failure is tried again. */
   settleGivenUp?: (envelope: unknown, failure: AgentTriggerDeliveryFailure) => Promise<void>;
   /** Told whose run gave its place back, once the place is free. */
-  subscribePlaceFreed?: (listener: (userId: string) => void) => () => void;
+  subscribePlaceFreed?: (listener: PlaceFreedListener) => () => void;
+  /** `endpoints.agents.events.runs`: how long an event's run waits to start, and how many may. */
+  getEventRuns?: ReadWaitSettings;
   /** Whether an API key still holds. An event is checked against its key when its run starts. */
   authorizeKey?: (
     owner: { userId: string; tenantId?: string },
@@ -508,9 +508,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
   let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
-  let maxWaiting = MAX_WAITING_DEFAULT;
-  let maxWaitingPerUser = MAX_WAITING_PER_USER_DEFAULT;
-  let startWithinMs = START_WITHIN_MINUTES_DEFAULT * 60_000;
+  const eventRuns = async (): Promise<WaitSettings> => (await deps.getEventRuns?.()) ?? {};
+  const startWithinMs = async (): Promise<number> =>
+    ((await eventRuns()).startWithinMinutes ?? START_WITHIN_MINUTES_DEFAULT) * 60_000;
   let lineLoop: ReturnType<typeof createIdleRecoveryLoop> | undefined;
   /** The owner the last line pass stopped at; absent when it reached the end. */
   let lineCursor: string | undefined;
@@ -854,8 +854,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   );
 
   const hasRoom = async ({ envelope, user }: PreparedAgentTriggerDelivery): Promise<boolean> => {
-    // Without a limit on running answers nothing waits for a place; the queue only works through.
-    if (!isEnabled(process.env.LIMIT_CONCURRENT_MESSAGES)) return true;
+    const {
+      concurrent,
+      concurrentPerUser,
+      maxWaiting = MAX_WAITING_DEFAULT,
+      maxWaitingPerUser = MAX_WAITING_PER_USER_DEFAULT,
+    } = await eventRuns();
+    // Without a limit on event runs nothing waits for a place; the queue only works through.
+    if (concurrentPerUser === 0 && concurrent === 0) return true;
     const waiting = await deps.methods?.countWaitingAgentTriggerDeliveries?.({
       user,
       sourceId: envelope.event.source.id,
@@ -906,8 +912,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       return maintained(() => methods.enqueueAgentTriggerDelivery(delivery));
     });
 
-  /** Wakes the next waiting run: one owner's when a run of theirs ended, or a round of owners. */
-  const wakeWaiting = async (user?: string): Promise<boolean> => {
+  /**
+   * Wakes the next waiting run: one owner's when a run of theirs ended, or a round of owners.
+   * With `mayStart`, the place may go to anyone it answers true for, who waited longest first.
+   */
+  const wakeWaiting = async (
+    user?: string,
+    mayStart?: (userId: string) => Promise<boolean>,
+  ): Promise<boolean> => {
     const wakeParked = deps.methods?.wakeParkedAgentTriggerDeliveries;
     if (wakeParked == null || !deliveryReady || stopping) {
       return true;
@@ -917,7 +929,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       wakeParked({
         now: new Date(),
         limit: LINE_PASS_OWNERS,
-        ...(user != null && { user }),
+        ...(user != null && { user, mayStart }),
         ...(from != null && { after: from }),
       }),
     );
@@ -961,10 +973,6 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
         options.completionReceiptBatching ?? AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
-      startWithinMs =
-        (options.eventRuns?.startWithinMinutes ?? START_WITHIN_MINUTES_DEFAULT) * 60_000;
-      maxWaiting = options.eventRuns?.maxWaiting ?? MAX_WAITING_DEFAULT;
-      maxWaitingPerUser = options.eventRuns?.maxWaitingPerUser ?? MAX_WAITING_PER_USER_DEFAULT;
       completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
@@ -1047,8 +1055,8 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
           },
         );
         unsubscribePlaceFreed ??= deps.subscribePlaceFreed?.(
-          withDetachedTelemetry((userId: string) => {
-            void wakeWaiting(userId).catch((error) =>
+          withDetachedTelemetry<Parameters<PlaceFreedListener>, void>((userId, mayStart) => {
+            void wakeWaiting(userId, mayStart).catch((error) =>
               logger.warn('[agent-triggers] failed to wake a waiting run:', error),
             );
           }, 'trigger'),
@@ -1088,7 +1096,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
         ...(awaitTerminalHandling && { awaitTerminalHandling: true }),
         ...(prepared.requiredWorkerCapability == null &&
           waits(prepared.envelope) && {
-            wait: { by: new Date(prepared.availableAt.getTime() + startWithinMs), requeues: 0 },
+            wait: {
+              by: new Date(prepared.availableAt.getTime() + (await startWithinMs())),
+              requeues: 0,
+            },
           }),
       };
       await requireActivePrincipal(String(prepared.user));

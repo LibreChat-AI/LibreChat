@@ -13,6 +13,7 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './service';
+import type { PlaceFreedListener } from '~/middleware/concurrency';
 import type { AgentTriggerFetch } from './host';
 import { createBackgroundToolCompletionWakeupHandler } from '../backgroundCompletionWakeup';
 import { __resetShutdownStateForTests } from '../../app/shutdown';
@@ -32,14 +33,7 @@ beforeAll(async () => {
   createModels(mongoose);
 }, DB_SETUP_TIMEOUT_MS);
 
-const { LIMIT_CONCURRENT_MESSAGES } = process.env;
-
-beforeEach(() => {
-  process.env.LIMIT_CONCURRENT_MESSAGES = 'true';
-});
-
 afterEach(async () => {
-  process.env.LIMIT_CONCURRENT_MESSAGES = LIMIT_CONCURRENT_MESSAGES ?? '';
   await service?.stop();
   service = undefined;
   __resetShutdownStateForTests();
@@ -187,11 +181,9 @@ describe('durable trigger delivery integration', () => {
     const methods = createMethods(mongoose);
     service = createAgentTriggerService({
       methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      getEventRuns: async () => ({ maxWaiting: 2, maxWaitingPerUser: 3 }),
     });
-    await service.initialize({
-      address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
-      eventRuns: { maxWaiting: 2, maxWaitingPerUser: 3 },
-    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
     const later = new Date(Date.now() + 600_000);
     const send = async (id: string, key: string, user = owner) => {
       const { event, target, input } = envelope();
@@ -330,7 +322,7 @@ describe('durable trigger delivery integration', () => {
 
   it('wakes what waits for a place when one frees', async () => {
     const methods = createMethods(mongoose);
-    let freed: ((userId: string) => void) | undefined;
+    let freed: PlaceFreedListener | undefined;
     const wake = jest.spyOn(methods, 'wakeParkedAgentTriggerDeliveries');
     service = createAgentTriggerService({
       methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
@@ -341,8 +333,9 @@ describe('durable trigger delivery integration', () => {
     });
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
     const owner = new mongoose.Types.ObjectId().toString();
-    freed?.(owner);
-    expect(wake).toHaveBeenLastCalledWith(expect.objectContaining({ user: owner }));
+    const mayStart = async () => true;
+    freed?.(owner, mayStart);
+    expect(wake).toHaveBeenLastCalledWith(expect.objectContaining({ user: owner, mayStart }));
   });
 
   describe('events that arrive as the line fills up', () => {
@@ -368,17 +361,31 @@ describe('durable trigger delivery integration', () => {
       );
     };
 
-    const start = async (maxWaiting: number) => {
+    let settings: { maxWaiting: number; startWithinMinutes?: number };
+    const start = async (maxWaiting: number, limits = {}) => {
+      settings = { maxWaiting, ...limits };
       owner = new mongoose.Types.ObjectId().toString();
       const methods = createMethods(mongoose);
       service = createAgentTriggerService({
         methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+        getEventRuns: async () => settings,
       });
-      await service.initialize({
-        address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
-        eventRuns: { maxWaiting },
-      });
+      await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
     };
+
+    it('goes by the limits as they are now, not as they were at the start', async () => {
+      await start(1);
+      await send('one');
+      await expect(send('two')).rejects.toThrow(AgentTriggerQueueFullError);
+      settings = { maxWaiting: 2, startWithinMinutes: 5 };
+      await send('two');
+
+      const [one, two] = await mongoose.models.AgentTriggerDelivery.find({ user: owner })
+        .sort({ _id: 1 })
+        .lean<Array<{ availableAt: Date; wait: { by: Date } }>>();
+      expect(one.wait.by.getTime() - one.availableAt.getTime()).toBe(60 * 60_000);
+      expect(two.wait.by.getTime() - two.availableAt.getTime()).toBe(5 * 60_000);
+    });
 
     it('holds the limit for events that arrive at once', async () => {
       await start(3);
@@ -389,8 +396,7 @@ describe('durable trigger delivery integration', () => {
     });
 
     it('turns none away where runs need no place', async () => {
-      process.env.LIMIT_CONCURRENT_MESSAGES = 'false';
-      await start(1);
+      await start(1, { concurrentPerUser: 0, concurrent: 0 });
 
       await expect(Promise.all([send('one'), send('two')])).resolves.toHaveLength(2);
     });

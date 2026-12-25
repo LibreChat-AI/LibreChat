@@ -28,6 +28,7 @@ jest.mock('@librechat/api', () => ({
   createSessionStartAuthorization:
     jest.requireActual('@librechat/api').createSessionStartAuthorization,
   isEnabled: jest.requireActual('@librechat/api').isEnabled,
+  bindEventRunSettings: jest.fn(() => jest.fn()),
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
   createManualActivity: jest.fn(() => jest.fn()),
   createDeadLetters: (...args) => mockCreateDeadLetters(...args),

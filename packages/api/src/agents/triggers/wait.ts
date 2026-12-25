@@ -15,12 +15,17 @@ export const MAX_WAITING_DEFAULT = 50;
 /** The same for one person, over all their triggers and keys. */
 export const MAX_WAITING_PER_USER_DEFAULT = 200;
 
-/** How long event runs wait and how many may, as `endpoints.agents.events.runs` sets it. */
+/** How long event runs wait and how many may wait or run, as `endpoints.agents.events.runs` sets. */
 export interface WaitSettings {
+  concurrentPerUser?: number;
+  concurrent?: number;
   startWithinMinutes?: number;
   maxWaiting?: number;
   maxWaitingPerUser?: number;
 }
+
+/** Reads `endpoints.agents.events.runs` as it stands now, so that a change to it needs no restart. */
+export type ReadWaitSettings = () => Promise<WaitSettings | undefined>;
 
 /** An event turned away because as many runs already wait to start as may. */
 export class AgentTriggerQueueFullError extends Error {
@@ -36,6 +41,16 @@ export const STARTS_GIVEN_UP: ReadonlySet<string> = new Set([START_NO_CAPACITY, 
 /** How late a delivery that was never refused may still be tried, as after a server was away. */
 const UNTRIED_GRACE_MS = 5 * 60_000;
 
+/** Whether an outside system's event starts the run: one a key posted or a subscription matched. */
+export function fromOutside(event: unknown): boolean {
+  if (event == null || typeof event !== 'object') return false;
+  const { type, source } = event as { type?: unknown; source?: { type?: unknown } | null };
+  return (
+    source?.type === 'remote_api_key' ||
+    (source?.type === SUBSCRIPTION_SOURCE && type !== MANUAL_SUBSCRIPTION_EVENT)
+  );
+}
+
 /**
  * Whether a delivery starts a run that nobody is waiting on in person, so it waits for a free
  * place and is given up at its latest start. A manual run answers the person who asked for it,
@@ -43,16 +58,9 @@ const UNTRIED_GRACE_MS = 5 * 60_000;
  */
 export function waits(envelope: unknown): boolean {
   if (envelope == null || typeof envelope !== 'object') return false;
-  const { mode, event } = envelope as {
-    mode?: unknown;
-    event?: { type?: unknown; source?: { type?: unknown } };
-  };
+  const { mode, event } = envelope as { mode?: unknown; event?: unknown };
   if (mode !== 'fire' && mode !== 'continue') return false;
-  const source = event?.source?.type;
-  return (
-    source === 'remote_api_key' ||
-    (source === SUBSCRIPTION_SOURCE && event?.type !== MANUAL_SUBSCRIPTION_EVENT)
-  );
+  return fromOutside(event);
 }
 
 /** What a delivery's wait is judged by. */
