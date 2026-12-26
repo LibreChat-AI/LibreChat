@@ -10,8 +10,6 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 
-test.describe.configure({ mode: 'parallel' });
-
 async function enterPlayground(page: Page) {
   // A small screen folds the chat options into the header's "More options" menu.
   const chat = page.getByRole('button', { name: 'Chat options' });

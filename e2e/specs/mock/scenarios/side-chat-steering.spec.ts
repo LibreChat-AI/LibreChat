@@ -20,7 +20,6 @@ import {
  * gains nothing.
  */
 test.use(WIDE);
-test.describe.configure({ mode: 'parallel' });
 
 test.beforeEach(({ page }) => steerOnEnter(page));
 

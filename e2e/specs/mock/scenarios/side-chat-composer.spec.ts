@@ -19,7 +19,6 @@ import { openChatHistory } from './sidebar';
  * the chat on screen keeps its own.
  */
 test.use({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false });
-test.describe.configure({ mode: 'parallel' });
 
 const uniqueLabel = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

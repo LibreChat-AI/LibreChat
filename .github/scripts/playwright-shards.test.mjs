@@ -200,7 +200,7 @@ test('a listing with load errors, or a malformed shard, fails the plan', (t) => 
 });
 
 /** The body of playwright-mock.yml's sharded run step, with its matrix fields filled in. */
-function shardStep({ shard, project = 'chrome', workers = 2 }) {
+function shardStep({ shard }) {
   const lines = readFileSync(
     new URL('../workflows/playwright-mock.yml', import.meta.url),
     'utf8',
@@ -216,11 +216,7 @@ function shardStep({ shard, project = 'chrome', workers = 2 }) {
     }
     body.push(line.slice(indent));
   }
-  const stepScript = body
-    .join('\n')
-    .replaceAll('${{ matrix.shard }}', shard)
-    .replaceAll('${{ matrix.project }}', project)
-    .replaceAll('${{ matrix.workers }}', String(workers));
+  const stepScript = body.join('\n').replaceAll('${{ matrix.shard }}', shard);
   assert.doesNotMatch(
     stepScript,
     /\$\{\{/,
@@ -238,8 +234,6 @@ function runStep(
   {
     files,
     shard,
-    project = 'chrome',
-    workers = 2,
     reserve = '',
     status = 0,
     config = 'e2e/playwright.config.mock.ts',
@@ -273,7 +267,7 @@ function runStep(
   chmodSync(npx, 0o755);
   const result = spawnSync(
     'bash',
-    ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shardStep({ shard, project, workers })],
+    ['--noprofile', '--norc', '-eo', 'pipefail', '-c', shardStep({ shard })],
     {
       cwd: dir,
       encoding: 'utf8',
@@ -305,21 +299,19 @@ test('a shard the plan leaves empty passes without starting Playwright', (t) => 
   const loaded = runStep(t, { files: pair, shard: '2/2', reserve: '1:130' });
   assert.equal(loaded.status, 0, loaded.output);
   assert.deepEqual(loaded.runs, [
-    'playwright test --config=e2e/playwright.config.mock.ts --project=chrome --workers=2 --test-list=e2e/.generated/shard-tests.txt',
+    'playwright test --config=e2e/playwright.config.mock.ts --test-list=e2e/.generated/shard-tests.txt',
   ]);
 
-  /** A transport lane filters by its config testMatch and passes its project and workers. */
+  /** A transport lane filters by its config testMatch. */
   const transport = runStep(t, {
     files: pair,
     shard: '1/2',
-    project: 'chrome',
-    workers: 2,
     config: 'e2e/playwright.config.redis.ts',
     redisMatch: ['/a\\.spec\\.ts/', '/b\\.spec\\.ts/'],
   });
   assert.equal(transport.status, 0, transport.output);
   assert.deepEqual(transport.runs, [
-    'playwright test --config=e2e/playwright.config.redis.ts --project=chrome --workers=2 --test-list=e2e/.generated/shard-tests.txt',
+    'playwright test --config=e2e/playwright.config.redis.ts --test-list=e2e/.generated/shard-tests.txt',
   ]);
 });
 
