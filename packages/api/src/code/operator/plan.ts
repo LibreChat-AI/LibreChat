@@ -24,8 +24,8 @@ type Permissions = NonNullable<CodeEnvironmentUserConfigSchema['permissions']>;
 
 export interface SetupChoices {
   baseURL: string;
-  /** LibreChat's public address, or undefined when computers connect with a pairing code only. */
-  instance?: string;
+  /** Approval in the browser. Omitted keeps what the file has, where no setting means on. */
+  browserSetup?: { enabled: boolean; instance?: string };
   /** Omitted keeps the rules the file already has. */
   limit?: AccessLimit;
 }
@@ -127,10 +127,7 @@ export function planSessions(written: Sessions | undefined, choices: SetupChoice
   };
   const workers = written?.principalWorkers;
   const setup = workers?.browserSetup;
-  const browserSetup =
-    choices.instance != null
-      ? { ...setup, enabled: true, instance: choices.instance }
-      : setup != null && (setup.enabled === true ? { ...setup, enabled: false } : setup);
+  const browserSetup = choices.browserSetup == null ? setup : { ...setup, ...choices.browserSetup };
   const { maxPerUser, ...policy } = workers ?? {};
   const principalWorkers = {
     ...policy,

@@ -3,7 +3,12 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { createMethods, createModels, createBrowserSetupBackend } from '@librechat/data-schemas';
+import {
+  logger,
+  createMethods,
+  createModels,
+  createBrowserSetupBackend,
+} from '@librechat/data-schemas';
 import {
   browserSetupRequestHash,
   signBrowserSetupProof,
@@ -245,7 +250,9 @@ describe('browser setup HTTP protocol boundary', () => {
     await mongo?.stop();
   });
 
-  function app(options: { registrationUnavailable?: boolean; sweeps?: boolean } = {}) {
+  function app(
+    options: { registrationUnavailable?: boolean; sweeps?: boolean; publicURL?: string } = {},
+  ) {
     const lifetime = new AbortController();
     lifetimes.push(lifetime);
     if (options.sweeps === false) lifetime.abort();
@@ -262,6 +269,7 @@ describe('browser setup HTTP protocol boundary', () => {
       createCodeSetupRouter({
         backend,
         signal: lifetime.signal,
+        publicURL: options.publicURL,
         getAppConfig: async (options) => {
           if (options.refresh) refreshCount++;
           return base;
@@ -505,6 +513,69 @@ describe('browser setup HTTP protocol boundary', () => {
       503,
     );
   });
+
+  test('is on without a block, at the public address, only where computers may connect', async () => {
+    const path = '/api/code-environments/setup/capabilities';
+    const workers = base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!;
+    delete workers.browserSetup;
+    const server = app({ publicURL: `${instance}/` });
+    expect((await request(server).get(path)).status).toBe(200);
+    const started = await request(server)
+      .post('/api/code-environments/setup/start')
+      .set('Host', 'elsewhere.example.test')
+      .send(body(setupRequest()));
+    expect(started.status).toBe(200);
+    expect(started.body.verificationUrl).toMatch(`${instance}/code/setup/`);
+
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const addressless = app();
+    for (let count = 0; count < 2; count++)
+      expect((await request(addressless).get(path)).status).toBe(503);
+    expect(warn.mock.calls.filter(([line]) => String(line).includes('DOMAIN_CLIENT'))).toHaveLength(
+      1,
+    );
+    warn.mockRestore();
+
+    base.endpoints!.agents!.statefulCodeSessions!.environments![0].pairing!.allowPrincipalWorkers = false;
+    expect((await request(server).get(path)).status).toBe(503);
+    const refused = await request(server)
+      .post('/api/code-environments/setup/start')
+      .send(body(setupRequest()));
+    expect(refused.status).toBe(503);
+    base.endpoints!.agents!.statefulCodeSessions!.environments = [];
+    const reads = refreshCount;
+    expect((await request(server).get(path)).status).toBe(503);
+    expect(refreshCount).toBe(reads);
+  });
+
+  test.each([{ enabled: false }, { maxPerUser: 0 }])(
+    'without a block, a completed setup can be repeated after %j, and no new one starts',
+    async (withdrawal) => {
+      const workers = base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!;
+      delete workers.browserSetup;
+      const server = app({ sweeps: false, publicURL: instance });
+      const input = setupRequest();
+      const start = () =>
+        request(server).post('/api/code-environments/setup/start').send(body(setupRequest()));
+      expect(
+        (await request(server).post('/api/code-environments/setup/start').send(body(input))).status,
+      ).toBe(200);
+      await request(server)
+        .post(`/api/code-environments/setup/${input.attemptId}/approve`)
+        .set('Authorization', 'Bearer browser-session')
+        .set('Origin', 'https://chat.example.test')
+        .send({ controlPlaneId: 'code-api' });
+      const redemptionSignature = signBrowserEnrollmentRedemption(privateKey, approval!);
+      const first = await completeLikeCli(server, input, redemptionSignature);
+      expect(first.body.status).toBe('completed');
+
+      Object.assign(workers, withdrawal);
+      const again = await complete(server, input, redemptionSignature);
+      expect(again.status).toBe(200);
+      expect(again.body.credential).toEqual(first.body.credential);
+      expect((await start()).status).toBe(503);
+    },
+  );
 
   test('rate-limited and invalid machine requests never trigger a forced configuration reload', async () => {
     const server = app();

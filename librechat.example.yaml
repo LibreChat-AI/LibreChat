@@ -1587,6 +1587,15 @@ endpoints:
   #     principalWorkers:
   #       enabled: true
   #       maxPerUser: 25
+  #       # People approve a computer in the browser (`lc-code setup`) instead of copying a pairing
+  #       # code. On by default wherever people may connect computers, at the DOMAIN_CLIENT address
+  #       # from .env. Needs CODEAPI_BRIDGE_RECOVERY_SERVER_ID on Code API; without it, Settings
+  #       # offers only the pairing code. Set enabled to false to turn it off, here or for a role.
+  #       browserSetup:
+  #         enabled: true
+  #         instance: https://chat.example.com # overrides DOMAIN_CLIENT
+  #         readyWaitMs: 1000 # how long Settings waits for Code API to say it is ready
+  #         readyCacheMs: 300000 # how long a yes is kept; a no is kept for 30 seconds at most
   #     # An environment saved in the admin panel is used only when this list has one with the
   #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
