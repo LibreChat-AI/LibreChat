@@ -748,6 +748,28 @@ describe('Prompt method failure contracts', () => {
     await expect(methods.makePromptProduction(promptId)).rejects.toBe(dbError);
   });
 
+  it('can list without a database read only when there are no accessible IDs', async () => {
+    jest.spyOn(PromptGroup, 'find').mockImplementation(() => {
+      throw dbError;
+    });
+
+    const empty = {
+      object: 'list',
+      data: [],
+      first_id: null,
+      last_id: null,
+      has_more: false,
+      after: null,
+    };
+    await expect(methods.getListPromptGroupsByAccess({})).resolves.toEqual(empty);
+    await expect(
+      methods.getListPromptGroupsByAccess({ accessibleIds: [], limit: 1, after: 'invalid' }),
+    ).resolves.toEqual(empty);
+    await expect(
+      methods.getListPromptGroupsByAccess({ accessibleIds: [new mongoose.Types.ObjectId()] }),
+    ).rejects.toBe(dbError);
+  });
+
   it('filters the access listing by plain name and category inputs', async () => {
     const first = await createGroupWithPrompt('Listing Alpha (v1)', 'writing');
     const second = await createGroupWithPrompt('Listing Beta', '');

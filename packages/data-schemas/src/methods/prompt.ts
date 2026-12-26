@@ -478,6 +478,17 @@ export function createPromptMethods(
       }
     }
 
+    if (accessibleIds.length === 0) {
+      return {
+        object: 'list',
+        data: [],
+        first_id: null,
+        last_id: null,
+        has_more: false,
+        after: null,
+      };
+    }
+
     const findQuery = PromptGroup.find(matchQuery)
       .sort({ numberOfGenerations: -1, updatedAt: -1, _id: 1 })
       .select(
