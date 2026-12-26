@@ -5,6 +5,7 @@ on:
     paths: &install-inputs
       - '**/package.json'
       - 'bun.lock'
+      - 'package-lock.json'
       - '.bun-version'
       - '.npmrc'
       - 'bunfig.toml'
@@ -31,4 +32,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+      - name: Check that bun.lock matches package-lock.json
+        run: |
+          bun run b:lock
+          if ! git diff --exit-code --stat -- bun.lock; then
+            echo "::error file=bun.lock::bun.lock does not match package-lock.json. Run 'npm run b:lock' and commit bun.lock."
+            exit 1
+          fi
       - run: bun install --frozen-lockfile
