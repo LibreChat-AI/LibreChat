@@ -30,28 +30,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  client-package-target:
-    name: Build Docker client package target
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build client package target
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.multi
-          platforms: linux/amd64
-          push: false
-          target: client-package-build
-
   # The plain single-stage Dockerfile ships via dev-images/tag-images but had no
   # PR-time validation. The npm build pipeline itself is already smoked on every
-  # matching PR by the Dockerfile.multi jobs above, so the full build here is
+  # matching PR by the api-runtime-smoke job below, so the full build here is
   # gated to changes of the Dockerfile or the build-context definition.
   node-image-smoke:
     name: Node image smoke (plain Dockerfile builds)
@@ -74,7 +55,10 @@ jobs:
       - name: Set up Docker Buildx
         if: github.event_name == 'workflow_dispatch' || steps.paths.outputs.dockerfile == 'true'
         uses: docker/setup-buildx-action@v4
+        with:
+          cleanup: false
 
+      # Reuse the dev branch registry buildcache read-only (no cache-to on PRs).
       - name: Build node image
         if: github.event_name == 'workflow_dispatch' || steps.paths.outputs.dockerfile == 'true'
         uses: docker/build-push-action@v7
@@ -84,6 +68,7 @@ jobs:
           platforms: linux/amd64
           push: false
           target: node
+          cache-from: type=registry,ref=ghcr.io/librechat-ai/lc-dev:buildcache-amd64
 
   api-runtime-smoke:
     name: API runtime smoke (production image boots)
@@ -94,10 +79,14 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          cleanup: false
 
-      # Build the real production image (final `api-build` stage), which installs
-      # with `npm ci --omit=dev` — the same prune that, in prod, exposed runtime
-      # dependencies the tsdown bundle externalizes but were never declared.
+      # Build the real production image (final `api-build` stage), which
+      # unconditionally builds client-package-build -> client-build -> api-build
+      # and installs with `npm ci --omit=dev`, the same prune that in prod exposed
+      # runtime dependencies the tsdown bundle externalizes but never declared.
+      # Reuse the dev branch registry buildcache read-only (no cache-to on PRs).
       - name: Build production image
         uses: docker/build-push-action@v7
         with:
@@ -107,6 +96,7 @@ jobs:
           push: false
           load: true
           tags: librechat-api-smoke:ci
+          cache-from: type=registry,ref=ghcr.io/librechat-ai/lc-dev-api:buildcache-amd64
 
       # Loads the entire externalized require graph of the built @librechat/api
       # bundle inside the pruned production image. A missing or ESM-incompatible
