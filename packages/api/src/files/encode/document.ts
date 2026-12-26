@@ -9,6 +9,7 @@ import {
   isAnthropicDocumentType,
   isDocumentSupportedProvider,
   isAnthropicTextDocumentType,
+  mergeFileConfig,
 } from 'librechat-data-provider';
 import type { BedrockDocumentFormat } from 'librechat-data-provider';
 import type { PdfPageCountConfig } from 'librechat-data-provider';
@@ -18,12 +19,15 @@ import type {
   SharedDocumentBlock,
   AnthropicDocumentBlock,
   OpenAITextDocumentBlock,
+  AttachmentOmissionReason,
+  OmittedAttachment,
   StrategyFunctions,
   DocumentResult,
 } from '~/types';
 import type { ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
 import type { MissingAttachmentHandler } from './utils';
+import type { TextCaller } from '~/files/context';
 import type { TurnCaller } from '~/agents/scope';
 import {
   pdfPages,
@@ -34,24 +38,27 @@ import {
   getAnthropicPdfPageLimit,
 } from '~/files/validation';
 import {
-  CONTENT_TRAVERSAL_MAX_DEPTH,
-  CONTENT_TRAVERSAL_MAX_NODES,
-  ContentTraversalLimitError,
-} from '~/protection/adapters/nested';
-import {
   getFileStream,
   AttachmentSizeError,
   skipMissingAttachment,
   getConfiguredFileSizeLimit,
+  isConfiguredProviderMediaType,
 } from './utils';
+import {
+  CONTENT_TRAVERSAL_MAX_DEPTH,
+  CONTENT_TRAVERSAL_MAX_NODES,
+  ContentTraversalLimitError,
+} from '~/protection/adapters/nested';
 import { isGeneratedFileContext } from '~/files/upload/routing';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { configuredRequestBudget } from '~/utils/timeouts';
+import { processTextWithTokenLimit } from '~/utils/text';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isProviderEndpoint } from '~/files/route';
 import { isBinaryBuffer } from '~/skills/binary';
 import { runGuardedEncode } from './memoryGuard';
+import { countTokens } from '~/utils/tokenizer';
 
 export class DocumentValidationError extends Error {}
 
@@ -82,16 +89,15 @@ export type DocumentInputFile = Pick<
 };
 
 /** Whether this file was produced by code execution or another tool rather than uploaded. */
-function isGeneratedFile(file: DocumentInputFile): boolean {
+export function isGeneratedFile(file: {
+  context?: string | null;
+  metadata?: object | null;
+}): boolean {
   if (isGeneratedFileContext(file.context)) {
     return true;
   }
   const metadata = file.metadata as
-    | (IMongoFile['metadata'] & {
-        codeOutput?: unknown;
-        runFile?: unknown;
-        mcpFileTransfer?: unknown;
-      })
+    | { codeOutput?: unknown; runFile?: unknown; mcpFileTransfer?: unknown }
     | null
     | undefined;
   return (
@@ -315,6 +321,56 @@ function usesAnthropicDocumentCapabilities(provider: string, model?: string | nu
     provider === Providers.ANTHROPIC ||
     (isOpenAILikeProvider(provider) && (model?.toLowerCase().includes('claude') ?? false))
   );
+}
+
+const isGoogleProvider = (provider: Providers): boolean =>
+  provider === Providers.GOOGLE || provider === Providers.VERTEXAI;
+
+/**
+ * Whether the model behind this provider is Gemini, which rejects inline Office documents
+ * and textual `application/*` types (JSON, SQL) with a 400. OpenAI-compatible gateways
+ * report an OpenAI-like provider for Gemini models.
+ */
+function usesGeminiDocumentCapabilities(provider: Providers, model?: string): boolean {
+  return (
+    isGoogleProvider(provider) ||
+    (isOpenAILikeProvider(provider) && (model?.toLowerCase().includes('gemini') ?? false))
+  );
+}
+
+/**
+ * Textual types that OpenAI-compatible gateways reject as a `file` part on either API shape
+ * (Azure OpenAI answers 400 "Invalid file data" for these), so they go as text unless the
+ * endpoint lists them.
+ */
+const textPartApplicationTypes = new Set([
+  'application/sql',
+  'application/x-sh',
+  'application/xml',
+]);
+
+/**
+ * Whether a document goes as a text part because the endpoint's own `supportedMimeTypes`
+ * does not list it. Gemini accepts `text/*` inline but rejects every textual
+ * `application/*` type (JSON, YAML, XML, SQL, CoffeeScript). OpenAI chat completions
+ * accepts only PDF as `file.file_data` and answers 400 for `text/plain`, CSV, HTML and
+ * JSON, while Azure OpenAI accepts those; a text part is read by both. The responses API
+ * documents textual `input_file` types, so it keeps them. "Textual" is the same
+ * classification that routes a file to the provider (`isNativelyReadableText`).
+ */
+function sendsAsTextWithoutOptIn(
+  provider: Providers,
+  mimeType: string,
+  useResponsesApi: boolean | undefined,
+  model?: string,
+): boolean {
+  if (usesGeminiDocumentCapabilities(provider, model)) {
+    return !mimeType.startsWith('text/') && isNativelyReadableText(mimeType);
+  }
+  if (textPartApplicationTypes.has(mimeType)) {
+    return true;
+  }
+  return !useResponsesApi && isNativelyReadableText(mimeType);
 }
 
 /** A textual document as a text part, which every provider reads as it is. */
@@ -583,6 +639,9 @@ async function validateForReaders(
 /**
  * Formats a base64-encoded document into the appropriate provider-specific block.
  * Returns `null` when the provider has no matching handler.
+ *
+ * `optedIn` is true when the endpoint's own `supportedMimeTypes` lists the type, rather
+ * than the built-in list it inherits.
  */
 function formatDocumentBlock(
   provider: Providers,
@@ -591,6 +650,7 @@ function formatDocumentBlock(
   filename: string | undefined,
   useResponsesApi: boolean | undefined,
   model?: string,
+  optedIn = false,
   isGenerated = false,
 ): DocumentBlock | null {
   if (provider === Providers.ANTHROPIC) {
@@ -612,15 +672,19 @@ function formatDocumentBlock(
     return document;
   }
 
-  if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
+  const resolvedFilename = filename ?? 'document';
+
+  if (!optedIn && sendsAsTextWithoutOptIn(provider, mimeType, useResponsesApi, model)) {
+    return formatTextDocument(content, resolvedFilename);
+  }
+
+  if (isGoogleProvider(provider)) {
     return {
       type: 'media',
       mimeType,
       data: content,
     };
   }
-
-  const resolvedFilename = filename ?? 'document';
 
   /* A gateway translates an OpenAI `file` part into a base64 document with the file's own
    * media type, which Claude rejects for anything but PDF. Send textual files as text. */
@@ -661,62 +725,128 @@ function formatDocumentBlock(
 /**
  * Filters out files the provider's document path cannot send to the model.
  * Claude rejects non-PDF binary documents with a 400 that recurs on every retry,
- * including when it is reached through an OpenAI-compatible gateway. OpenAI Chat
- * Completions accepts only PDF as `file.file_data`, so generated non-PDF binaries
- * (code outputs, tool artifacts) are also skipped there while Responses API keeps
- * its existing behavior.
+ * including when it is reached through an OpenAI-compatible gateway. Gemini rejects
+ * inline Office documents the same way, so for Gemini a type other than PDF or text
+ * goes only when the endpoint lists it. OpenAI Chat Completions accepts only PDF as
+ * `file.file_data`, so generated non-PDF binaries (code outputs, tool artifacts) are
+ * also skipped there while Responses API keeps its existing behavior. Unsupported types
+ * are skipped instead of bricking the conversation, and returned so the caller can report them.
  */
 function filterProviderDocumentFiles(
   provider: Providers,
   files: DocumentInputFile[],
-  model?: string,
+  model: string | undefined,
+  isOptedIn: (mimeType: string) => boolean,
   useResponsesApi?: boolean | null,
-): DocumentInputFile[] {
+): { processable: DocumentInputFile[]; skipped: DocumentInputFile[] } {
+  const isChatCompletions = isOpenAIChatCompletions(provider, useResponsesApi, model);
+  let label: string;
+  let isSupported: (file: DocumentInputFile) => boolean;
   if (provider === Providers.BEDROCK) {
-    return files.filter((file) => isBedrockDocumentType(file.type));
-  }
-
-  if (usesAnthropicDocumentCapabilities(provider, model)) {
-    const processable: DocumentInputFile[] = [];
-    const skipped: string[] = [];
-    for (const file of files) {
-      if (isAnthropicDocumentType(file.type)) {
-        processable.push(file);
-      } else {
-        skipped.push(`"${file.filename}" (${file.type})`);
-      }
-    }
-
-    if (skipped.length) {
-      console.warn(
-        `Skipping attachment(s) unsupported by Claude document input: ${skipped.join(', ')}`,
-      );
-    }
-
-    return processable;
-  }
-
-  if (!isOpenAIChatCompletions(provider, useResponsesApi, model)) {
-    return files;
+    label = 'Bedrock';
+    isSupported = (file) => isBedrockDocumentType(file.type);
+  } else if (usesAnthropicDocumentCapabilities(provider, model)) {
+    label = 'Claude';
+    isSupported = (file) => isAnthropicDocumentType(file.type);
+  } else if (usesGeminiDocumentCapabilities(provider, model)) {
+    label = 'Gemini';
+    isSupported = (file) =>
+      (file.type === 'application/pdf' ||
+        isNativelyReadableText(file.type ?? '') ||
+        isOptedIn(file.type ?? '')) &&
+      !(isChatCompletions && isUnsupportedGeneratedChatCompletionsDocument(file));
+  } else if (isChatCompletions) {
+    label = 'OpenAI Chat Completions';
+    isSupported = (file) => !isUnsupportedGeneratedChatCompletionsDocument(file);
+  } else {
+    return { processable: files, skipped: [] };
   }
 
   const processable: DocumentInputFile[] = [];
-  const skipped: string[] = [];
+  const skipped: DocumentInputFile[] = [];
   for (const file of files) {
-    if (isUnsupportedGeneratedChatCompletionsDocument(file)) {
-      skipped.push(`"${file.filename}" (${file.type})`);
-    } else {
+    if (isSupported(file)) {
       processable.push(file);
+    } else {
+      skipped.push(file);
     }
   }
 
   if (skipped.length) {
-    logger.warn(
-      `Skipping generated binary attachment(s) unsupported by OpenAI Chat Completions: ${skipped.join(', ')}`,
+    console.warn(
+      `Skipping attachment(s) unsupported by ${label} document input: ${skipped
+        .map((file) => `"${file.filename}" (${file.type})`)
+        .join(', ')}`,
     );
   }
 
-  return processable;
+  return { processable, skipped };
+}
+
+const toOmittedAttachment = (
+  file: Pick<IMongoFile, 'file_id' | 'filename' | 'type'>,
+  reason: AttachmentOmissionReason,
+): OmittedAttachment => ({
+  ...(file.file_id && { file_id: file.file_id }),
+  filename: file.filename ?? 'document',
+  type: file.type ?? '',
+  reason,
+});
+
+/**
+ * Decoded file text already sent per request. `fileContextCharLimit` then spans every
+ * encoder call of one request: the current turn, history replay and child runs.
+ */
+const decodedTextCharsByRequest = new WeakMap<object, number>();
+
+/**
+ * Bounds decoded file text with the limits that govern extracted file text:
+ * `fileTokenLimit` per file and `fileContextCharLimit` across the request.
+ * Returns `null` when the request's character budget is already spent.
+ */
+async function limitDecodedText(req: TextCaller, text: string): Promise<string | null> {
+  const fileConfig = mergeFileConfig(req.config?.fileConfig);
+  const charLimit = fileConfig.fileContextCharLimit;
+  const used = decodedTextCharsByRequest.get(req) ?? 0;
+  let limited = text;
+  if (charLimit) {
+    const remaining = charLimit - used;
+    if (remaining <= 0) {
+      return null;
+    }
+    /* Cut to the character budget first, so the token count never runs on the whole file. */
+    limited = limited.slice(0, remaining);
+  }
+  const tokenLimit = req.body?.fileTokenLimit ?? fileConfig.fileTokenLimit;
+  if (tokenLimit) {
+    ({ text: limited } = await processTextWithTokenLimit({
+      text: limited,
+      tokenLimit,
+      tokenCountFn: countTokens,
+    }));
+  }
+  decodedTextCharsByRequest.set(req, used + limited.length);
+  return limited;
+}
+
+/**
+ * Applies {@link limitDecodedText} to a block that carries decoded file text: the text
+ * part fallback, and the plain-text source of a native Anthropic document. Other blocks
+ * pass through. Returns `null` when no budget is left for the text.
+ */
+async function limitTextBlock(
+  req: TextCaller,
+  block: DocumentBlock,
+): Promise<DocumentBlock | null> {
+  if (block.type === 'text') {
+    const text = await limitDecodedText(req, block.text);
+    return text == null ? null : { ...block, text };
+  }
+  if (block.type === 'document' && 'source' in block && block.source.type === 'text') {
+    const data = await limitDecodedText(req, block.source.data);
+    return data == null ? null : { ...block, source: { ...block.source, data } };
+  }
+  return block;
 }
 
 function getBase64DecodedByteCount(content: string): number {
@@ -740,15 +870,24 @@ function getBase64DecodedByteCount(content: string): number {
  * - **Bedrock**: Only encodes types in `bedrockDocumentFormats`; all others are skipped.
  * - **Anthropic**: Only encodes PDFs (base64 source) and textual types (plain-text source);
  *   all others are skipped.
+ * - **Google/Vertex**: Encodes PDFs and textual types; all others are skipped. The native
+ *   API's limits do not change with the upload allowlist, so `supportedMimeTypes` widens
+ *   only Gemini behind a gateway.
  * - **PDF**: Validated via `validatePdf` before encoding.
- * - **Generic types**: Encoded with a provider-specific size check.
+ * - **Generic types**: Encoded with a provider-specific size check. Textual types a
+ *   provider can reject as a file part go as a text part unless the endpoint lists them.
  * - **Shared history**: When `recipients` need another block than the primary agent's own,
  *   every document becomes a block each of them can read (`formatSharedDocumentBlock`).
  * - **Recipients' limits**: Each document also passes the checks of every recipient whose
  *   limits differ from the primary agent's (`getReaderChecks`).
+ * - **Decoded text**: Bounded by `fileTokenLimit` per file and `fileContextCharLimit`
+ *   across the request.
+ *
+ * Skipped uploads are returned in `omitted`, so the caller can reject or report them. A
+ * generated file of a type the model cannot read is skipped without a report.
  */
 export async function encodeAndFormatDocuments(
-  req: TurnCaller,
+  req: TextCaller,
   files: DocumentInputFile[],
   params: {
     provider: Providers;
@@ -782,6 +921,11 @@ export async function encodeAndFormatDocuments(
     return result;
   }
 
+  /* An admin's allowlist can widen what a gateway forwards, but not what the native
+   * Google/Vertex API accepts. */
+  const isOptedIn = (mimeType: string) =>
+    !isGoogleProvider(provider) &&
+    isConfiguredProviderMediaType(req, { provider, endpoint }, mimeType);
   const readers = Array.from(recipients ?? []);
   const formats = getReaderFormats(getDocumentFormat(provider, useResponsesApi, model), readers);
   /** Agents on another provider or API read the history too, so no one agent's block serves all. */
@@ -801,12 +945,23 @@ export async function encodeAndFormatDocuments(
           filename,
           useResponsesApi,
           model,
+          isOptedIn(mimeType),
           isGenerated,
         );
-  const processableFiles = filterSharedDocumentFiles(
-    filterProviderDocumentFiles(provider, files, model, useResponsesApi),
-    formats,
+  const { processable, skipped } = filterProviderDocumentFiles(
+    provider,
+    files,
+    model,
+    isOptedIn,
+    useResponsesApi,
   );
+  /* The user did not attach a generated file, so one the model cannot read is left out without
+   * failing the turn. */
+  const unreadable = skipped.filter((file) => !isGeneratedFile(file));
+  if (unreadable.length) {
+    result.omitted = unreadable.map((file) => toOmittedAttachment(file, 'unsupported_type'));
+  }
+  const processableFiles = filterSharedDocumentFiles(processable, formats);
 
   if (
     params.requireAll &&
@@ -817,8 +972,14 @@ export async function encodeAndFormatDocuments(
           reader.provider as Providers,
           processableFiles,
           reader.model_parameters?.model ?? reader.model ?? undefined,
+          (mimeType) =>
+            isConfiguredProviderMediaType(
+              req,
+              { provider: reader.provider as Providers, endpoint: reader.endpoint ?? undefined },
+              mimeType,
+            ),
           reader.model_parameters?.useResponsesApi === true,
-        ).length !== processableFiles.length,
+        ).processable.length !== processableFiles.length,
     )
   )
     throw new DocumentValidationError('A recipient cannot read one of the documents.');
@@ -1009,10 +1170,16 @@ export async function encodeAndFormatDocuments(
       }
       await validateForReaders(readerChecks, mimeType, decodedByteCount);
 
-      const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
+      const formatted = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
+      if (!formatted) {
+        continue;
+      }
+      const block = await limitTextBlock(req, formatted);
       if (block) {
         result.documents.push(block);
         result.files.push(metadata);
+      } else {
+        (result.omitted ??= []).push(toOmittedAttachment(file, 'text_limit'));
       }
     }
   }
