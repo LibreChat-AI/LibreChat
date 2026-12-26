@@ -2,7 +2,8 @@
 # gate's `needs`, or a job that skips on `merge_group`, would let the queue pass without running
 # it. merge-gate.test.mjs reads every workflow and fails on either. The Playwright shards run the
 # same test, which is what holds it in the merge group; this workflow covers the pull requests
-# that only touch workflow files, where Playwright does not start.
+# that only touch workflow files, where Playwright does not start. The tests of closed-runs.mjs,
+# which cancels the runs of closed pull requests, run here too.
 name: Merge Gate Tests
 
 on:
@@ -10,6 +11,7 @@ on:
     paths:
       - '.github/workflows/**'
       - '.github/scripts/merge-gate*.mjs'
+      - '.github/scripts/closed-runs*.mjs'
 
 permissions:
   contents: read
@@ -55,4 +57,4 @@ jobs:
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - run: node --test .github/scripts/merge-gate.test.mjs
+      - run: node --test .github/scripts/merge-gate.test.mjs .github/scripts/closed-runs.test.mjs
