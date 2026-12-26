@@ -255,7 +255,7 @@ const TwoFactorAuthentication: React.FC = () => {
       <OGDialogContent className="w-11/12 max-w-lg">
         <div id="two-factor-authentication-dialog" className="space-y-6">
           <OGDialogHeader>
-            <OGDialogTitle>
+            <OGDialogTitle className="me-10">
               {user?.twoFactorEnabled
                 ? localize('com_ui_2fa_disable')
                 : localize('com_ui_2fa_setup')}

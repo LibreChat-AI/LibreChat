@@ -25,7 +25,7 @@ export function Stepper({ steps, current, label, done, className }: StepperProps
             key={step}
             aria-current={index === current ? 'step' : undefined}
             className={cn(
-              'text-text-primary font-medium transition-opacity duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+              'text-text-primary text-center font-medium transition-opacity duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] first:text-start last:text-end motion-reduce:transition-none',
               index > current && 'opacity-70',
             )}
           >
