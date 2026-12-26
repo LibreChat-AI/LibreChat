@@ -1912,6 +1912,14 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           codeWorkspaces: req.body.codeWorkspaces ?? req.resolvedConversation?.codeWorkspaces,
           parentMessageId: job.metadata.userMessage?.messageId ?? Constants.NO_PARENT,
         });
+      const startPublic = () =>
+        execution.beginPublic(
+          req.config?.endpoints?.agents?.redisGenerationLease,
+          req.config?.endpoints?.agents?.redisFinalizationRecoveryTimeoutMs,
+        );
+      /** The lease covers the setup, which can wait for a sign-in. An event agent starts after it:
+       * a claimed suspension is given back only while its run has no start. */
+      if (eventActorResumePromise == null) await startPublic();
       const result = await execution.save(() =>
         initializeClient({
           executionContext: restoreExecutionContext(req, job.metadata),
@@ -1988,11 +1996,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           // An owner's resume keeps following the mode they choose; an unattended run's does not.
           followsCodeApprovalMode: !isUnattendedRun(job.metadata),
         });
-      const startPublic = execution.beginPublic(
-        req.config?.endpoints?.agents?.redisGenerationLease,
-        req.config?.endpoints?.agents?.redisFinalizationRecoveryTimeoutMs,
-      );
-      if (startPublic) await startPublic;
+      if (eventActorResumePromise != null) await startPublic();
 
       await applyInteractiveResumeCodeApproval(
         {

@@ -601,6 +601,137 @@ describe('a run whose process is gone', () => {
   });
 });
 
+describe('a run whose process is gone before it started', () => {
+  const recovery = { ...policy, recoverAfterMs: 500, startWithinMs: 1_500 };
+  const jobKey = (stream: string) => `stream:{${stream}}:job`;
+
+  async function create(lease: Parameters<typeof replica>[1] = recovery) {
+    const dead = await replica(redis.url, lease);
+    const server = await replica(directUrl(), lease);
+    const stream = randomUUID();
+    const job = await dead.manager.createJob(stream, owner, stream, options);
+    return { dead, server, stream, job, provider: job.metadata.providerExecutionId! };
+  }
+
+  /** Looks once the run has been without a start for too long. */
+  async function lookLate({
+    stream,
+    server,
+  }: Pick<Awaited<ReturnType<typeof create>>, 'stream' | 'server'>) {
+    const [createdAt, activeAt] = await redis.admin.hmget(
+      jobKey(stream),
+      'createdAt',
+      'lastActiveAt',
+    );
+    await waitForRedisTime(Number(activeAt ?? createdAt) + recovery.startWithinMs + 1_000);
+    await redis.admin.del('stream:lost_provider_sweep');
+    await server.manager.endLostRuns();
+    return (await server.store.getJob(stream))?.status;
+  }
+
+  test('ends as failed, and is not marked as started', async () => {
+    const run = await create();
+    await redis.admin.del('stream:lost_provider_sweep');
+    await run.server.manager.endLostRuns();
+    expect((await run.server.store.getJob(run.stream))?.status).toBe('running');
+    expect(await lookLate(run)).toBe('error');
+    const ended = await run.server.store.getJob(run.stream);
+    expect(ended).toMatchObject({ error: LOST_JOB_ERROR, providerDrained: true });
+    expect(ended?.providerExecutionStartedId).toBeUndefined();
+  });
+
+  test.each(['chat', 'api'] as const)(
+    'can no longer be started by its own server once it was taken over (%s)',
+    async (kind) => {
+      await withGenerationWrites(async () => {
+        const run = await create();
+        const { dead, server, stream, job, provider } = run;
+        const starts: boolean[] = [];
+        const start = async () =>
+          starts.push(
+            kind === 'api'
+              ? await dead.manager.beginProviderExecution(stream, job.createdAt, provider)
+              : await dead.manager.beginFencedChatProvider(
+                  stream,
+                  job.createdAt,
+                  provider,
+                  undefined,
+                  policy,
+                ),
+          );
+        const release = server.store.releaseLostProvider.bind(server.store);
+        jest.spyOn(server.store, 'releaseLostProvider').mockImplementation(async (...args) => {
+          await start();
+          const released = await release(...args);
+          await start();
+          return released;
+        });
+        expect(await lookLate(run)).toBe('error');
+        await start();
+        expect(starts).toEqual([false, false, false]);
+      });
+    },
+  );
+
+  test('is taken over again when the server that was ending it dies too', async () => {
+    const run = await create();
+    const failing = jest.fn().mockRejectedValue(new Error('gone as well'));
+    run.server.manager.setLostRunHandler(failing);
+    expect(await lookLate(run)).toBe('running');
+    expect(await lookLate(run)).toBe('running');
+    expect(failing).toHaveBeenCalledTimes(1);
+    run.server.manager.setLostRunHandler(undefined);
+    await redis.admin.hset(jobKey(run.stream), 'providerLossClaimedUntil', '1');
+    expect(await lookLate(run)).toBe('error');
+  });
+
+  const resumed = { preResumeProvenance: '{}' };
+  test.each([
+    ['has started', { providerExecutionStartedId: 'started', providerDrained: '0' }],
+    ['waits for a decision', { status: 'requires_action' }],
+    ['is the stream of a subagent', { subagentTaskId: 'task' }],
+    ['is a resumed event agent', { ...resumed, agentEventDeliveryKey: 'delivery' }],
+    [
+      'is a resumed event agent of an earlier call',
+      { ...resumed, agentEventInvocationKey: 'call' },
+    ],
+    ['is a resumed background response', { ...resumed, terminalPersistenceOwner: 'external' }],
+  ])('is left alone when it %s', async (_name, fields) => {
+    const run = await create();
+    const before = String(fields['status' as keyof typeof fields] ?? 'running');
+    await redis.admin.hset(jobKey(run.stream), fields);
+    expect(await lookLate(run)).toBe(before);
+    expect(await redis.admin.hexists(jobKey(run.stream), 'providerLeaseRevoked')).toBe(0);
+  });
+
+  test.each([
+    ['a new event agent', { agentEventDeliveryKey: 'delivery' }],
+    ['a new background response', { terminalPersistenceOwner: 'external' }],
+    ['a resumed chat', resumed],
+  ])('is ended when it is %s', async (_name, fields) => {
+    const run = await create();
+    const ended: string[] = [];
+    run.server.manager.setLostRunHandler(async ({ streamId }) => void ended.push(streamId));
+    await redis.admin.hset(jobKey(run.stream), fields);
+    await lookLate(run);
+    expect(ended).toEqual([run.stream]);
+  });
+
+  test('counts from the last approval', async () => {
+    const run = await create();
+    await sleep(recovery.startWithinMs);
+    await redis.admin.hset(jobKey(run.stream), 'lastActiveAt', String(Date.now()));
+    await redis.admin.del('stream:lost_provider_sweep');
+    await run.server.manager.endLostRuns();
+    expect((await run.server.store.getJob(run.stream))?.status).toBe('running');
+    expect(await lookLate(run)).toBe('error');
+  });
+
+  test('is left alone when leases are switched off', async () => {
+    expect(await lookLate(await create(false))).toBe('running');
+  });
+});
+
 test('a newer replica cannot take over an undrained legacy owner without a lease', async () => {
   const stream = randomUUID();
   const legacy = await replica();

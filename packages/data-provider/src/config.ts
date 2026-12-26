@@ -2411,10 +2411,12 @@ export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{
   ttlMs: number;
   graceMs: number;
   recoverAfterMs: number;
+  startWithinMs: number;
 }> = {
   ttlMs: 10_000,
   graceMs: 2_000,
   recoverAfterMs: 30_000,
+  startWithinMs: 120_000,
 };
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
@@ -3036,6 +3038,13 @@ export const agentsEndpointSchema = baseEndpointSchema
               .min(5_000)
               .max(600_000)
               .default(DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs),
+            /** How long a run may exist before its first lease. After that its server counts as gone. At least one look for such runs (15 s) and the time a server has to end one (60 s). */
+            startWithinMs: z
+              .number()
+              .int()
+              .min(75_000)
+              .max(1_200_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.startWithinMs),
           }),
         ])
         .default(DEFAULT_REDIS_GENERATION_LEASE),

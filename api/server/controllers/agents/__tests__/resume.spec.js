@@ -3213,7 +3213,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
       expect(
         mockGenerationJobManager.beginProviderExecution.mock.invocationCallOrder[0],
-      ).toBeGreaterThan(mockInitializeClient.mock.invocationCallOrder[0]);
+      ).toBeLessThan(mockInitializeClient.mock.invocationCallOrder[0]);
     });
   });
 
@@ -4089,7 +4089,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(resumedClient.resumeCompletion).toHaveBeenCalledTimes(1);
     });
 
-    it('fails before provider execution when the approved stateful code target changed', async () => {
+    it('never resumes the model when the approved stateful code target changed', async () => {
       const pausedAgent = statefulCodeAgent('worker-a');
       const codeExecutionBinding = captureCodeExecutionApprovalBinding([pausedAgent]);
       mockGenerationJobManager.getJob.mockResolvedValue(
@@ -4106,8 +4106,8 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await settled;
       await flush();
 
-      expect(mockGenerationJobManager.beginProviderExecution).not.toHaveBeenCalled();
       expect(resumedClient.resumeCompletion).not.toHaveBeenCalled();
+      expect(mockGenerationJobManager.markProviderExecutionDrained).toHaveBeenCalledTimes(1);
       expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
         CONVO_ID,
         expect.stringContaining('Retry the request and review the action again'),

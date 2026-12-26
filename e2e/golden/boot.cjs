@@ -35,6 +35,20 @@ if (drainMs > 0) {
   };
 }
 
+/** Holds every run just before it starts, once the file is there, and counts them in it. */
+if (process.env.GOLDEN_HOLDS === 'true') {
+  const { GenerationJobManager } = require('@librechat/api');
+  const hold = path.join(process.env.GOLDEN_HOME, 'hold');
+  for (const name of ['beginProviderExecution', 'beginFencedChatProvider']) {
+    const start = GenerationJobManager[name].bind(GenerationJobManager);
+    GenerationJobManager[name] = async (...args) => {
+      if (!fs.existsSync(hold)) return start(...args);
+      fs.appendFileSync(hold, '.');
+      return new Promise(() => {});
+    };
+  }
+}
+
 /** What a server under load may do at any time: it lets go of the parts of a run that goes on. */
 if (process.env.GOLDEN_FORGETS === 'true') {
   const { deref } = WeakRef.prototype;

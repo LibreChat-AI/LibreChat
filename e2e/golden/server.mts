@@ -183,6 +183,8 @@ export interface Setup {
   queryMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
+  /** Runs can be held just before they start (`hold`), and count as lost after 75 seconds. */
+  holds?: boolean;
   /** A run's server never finds the running answer in its memory (`rebuilt.test.mts`). */
   forgets?: boolean;
   /**
@@ -348,6 +350,7 @@ export class Server {
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
       ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
+      ...(this.setup.holds && { GOLDEN_HOLDS: 'true' }),
       ...(this.setup.forgets && { GOLDEN_FORGETS: 'true' }),
       ...(this.setup.limited && {
         AGENT_RUN_KEY_MAX: '20',
@@ -406,6 +409,16 @@ export class Server {
   /** Ends it as a crash does, with no time to finish anything. */
   killHost(): Promise<void> {
     return crash(this.runner);
+  }
+
+  /** With `holds`: from now on no run of this server gets to its start. */
+  hold(): void {
+    fs.writeFileSync(path.join(this.home, 'hold'), '');
+  }
+
+  /** How many runs wait there. */
+  get held(): number {
+    return fs.statSync(path.join(this.home, 'hold')).size;
   }
 
   /** Ends every process of this server as a crash does. */

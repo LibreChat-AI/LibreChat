@@ -1161,8 +1161,11 @@ class GenerationJobManagerClass {
   private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   private conversationClaims?: ConversationClaims;
   private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
-  private providerLease: false | ProviderLeasePolicy = DEFAULT_REDIS_GENERATION_LEASE;
+  private providerLease: false | (ProviderLeasePolicy & { startWithinMs?: number }) =
+    DEFAULT_REDIS_GENERATION_LEASE;
+
   private recoverAfterMs: number = DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs;
+  private startWithinMs: number | undefined = DEFAULT_REDIS_GENERATION_LEASE.startWithinMs;
 
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
@@ -1306,7 +1309,9 @@ class GenerationJobManagerClass {
     maxRuntimeReconcileAttempts?: number;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
     /** The sign of life of every run on Redis; `false` starts runs without one. */
-    providerLease?: false | (ProviderLeasePolicy & { recoverAfterMs?: number });
+    providerLease?:
+      | false
+      | (ProviderLeasePolicy & { recoverAfterMs?: number; startWithinMs?: number });
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
@@ -1380,6 +1385,10 @@ class GenerationJobManagerClass {
     this.recoverAfterMs =
       (services.providerLease && services.providerLease.recoverAfterMs) ||
       DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs;
+    const lease = this.providerLease;
+    this.startWithinMs = lease
+      ? (lease.startWithinMs ?? DEFAULT_REDIS_GENERATION_LEASE.startWithinMs)
+      : undefined;
     this.conversationClaims = services.conversationClaims;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
@@ -1495,6 +1504,7 @@ class GenerationJobManagerClass {
       },
       fence: this.generationFence,
       afterMs: this.recoverAfterMs,
+      startWithinMs: this.startWithinMs,
       stopping: () => this.shuttingDown,
       end: ({ streamId, createdAt, provider }) => this.endLostRun(streamId, createdAt, provider),
     });
