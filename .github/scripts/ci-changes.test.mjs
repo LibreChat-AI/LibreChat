@@ -606,6 +606,99 @@ test('resolveChangedFiles works on a fetch-depth=2 sparse pull_request merge che
   assert.deepEqual(flagsOf(mismatched), ALL_TRUE);
 });
 
+test('resolveChangedFiles includes both source and destination paths when moving files across workspaces', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-changes-rename-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const git = (args) => {
+    const result = spawnSync('git', args, {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'ci',
+        GIT_AUTHOR_EMAIL: 'ci@example.invalid',
+        GIT_COMMITTER_NAME: 'ci',
+        GIT_COMMITTER_EMAIL: 'ci@example.invalid',
+      },
+    });
+    assert.equal(result.status, 0, `git ${args.join(' ')}\n${result.stderr}`);
+    return result.stdout.trim();
+  };
+
+  const write = (rel, content) => {
+    mkdirSync(join(dir, rel, '..'), { recursive: true });
+    writeFileSync(join(dir, rel), content);
+  };
+
+  git(['init', '-q', '-b', 'dev']);
+  write('package.json', JSON.stringify({ workspaces: ['api', 'client', 'packages/*'] }));
+  write(
+    'api/package.json',
+    JSON.stringify({
+      name: '@librechat/backend',
+      dependencies: { '@librechat/api': '*', '@librechat/data-schemas': '*' },
+    }),
+  );
+  write('client/package.json', JSON.stringify({ name: '@librechat/frontend' }));
+  write(
+    'packages/api/package.json',
+    JSON.stringify({ name: '@librechat/api', dependencies: { '@librechat/data-schemas': '*' } }),
+  );
+  write('packages/data-schemas/package.json', JSON.stringify({ name: '@librechat/data-schemas' }));
+  write(
+    '.github/guard-specs.json',
+    JSON.stringify({
+      guards: {
+        'packages/data-schemas/src/methods/documentdb.spec.ts': ['api/', 'packages/api/src/'],
+      },
+    }),
+  );
+  write(
+    'api/server/utils/staticCache.js',
+    'module.exports = function staticCache() { return 1; };\n',
+  );
+  write('client/src/utils/.keep', '');
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'base']);
+  const baseSha = git(['rev-parse', 'HEAD']);
+
+  git(['checkout', '-q', '-b', 'move-file']);
+  git(['mv', 'api/server/utils/staticCache.js', 'client/src/utils/moved.js']);
+  git(['commit', '-q', '-m', 'move staticCache across workspaces']);
+
+  const changed = resolveChangedFiles({ cwd: dir, baseSha });
+  assert.deepEqual([...changed].sort(), [
+    'api/server/utils/staticCache.js',
+    'client/src/utils/moved.js',
+  ]);
+
+  const detected = detectChanges({ repoRoot: dir, eventName: 'pull_request', baseSha });
+  assert.deepEqual(flagsOf(detected), {
+    api: true,
+    data_schemas: true,
+    packages_api: true,
+    golden: true,
+    chat: false,
+    client: true,
+    full: false,
+  });
+
+  // Even without guard-specs watching api/, moving staticCache.js still selects api + packages/api + client.
+  const graph = loadWorkspaceGraph(dir);
+  assert.deepEqual(flagsOf(classifyFiles(changed, graph, [])), {
+    api: true,
+    data_schemas: false,
+    packages_api: true,
+    golden: true,
+    chat: false,
+    client: true,
+    full: false,
+  });
+});
+
 test('CLI writes expected key=value lines to GITHUB_OUTPUT', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ci-changes-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

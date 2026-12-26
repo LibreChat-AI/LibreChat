@@ -338,7 +338,9 @@ export function resolveChangedFiles({ cwd, baseSha = '' }) {
     diffBase = parentSha;
   }
 
-  const diff = runGit(['diff', '-z', '--name-only', diffBase, 'HEAD'], cwd);
+  // Disable rename detection so cross-workspace moves emit both the removed source path
+  // and the added destination path; -z keeps paths null-delimited without C-quoting.
+  const diff = runGit(['diff', '--no-renames', '-z', '--name-only', diffBase, 'HEAD'], cwd);
   if (diff.status !== 0) {
     throw new Error(`git diff failed: ${(diff.stderr || '').trim() || `exit ${diff.status}`}`);
   }
