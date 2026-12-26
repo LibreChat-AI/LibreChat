@@ -175,4 +175,56 @@ describe('resolveErrorEndpoint', () => {
       resolveErrorEndpoint({ endpoint: 'assistants' }, undefined, on).compactionAvailable,
     ).toBe(false);
   });
+
+  it.each([
+    ['remote A2A', { runtime: 'a2a' as const }, 'a2a' as const],
+    ['coding runtime (list)', { runtime: 'other' as const }, 'other' as const],
+    [
+      'coding runtime (binding)',
+      { sdk_runtime: { id: 'codex', protocolVersion: 1 as const } },
+      'other' as const,
+    ],
+  ])(
+    'ignores the unused stored provider and model for a %s agent while keeping its name and record',
+    (_label, extra, expectedRuntime) => {
+      const runtimeAgent = {
+        id: 'agent_remote',
+        name: 'Atlas Remote',
+        provider: 'openAI',
+        model: 'gpt-x',
+        ...extra,
+      } as unknown as Agent;
+      const env = environment({
+        agentsMap: { agent_remote: runtimeAgent },
+        savedAgents: { agent_remote: runtimeAgent },
+      });
+
+      const resolved = resolveErrorEndpoint(
+        { endpoint: EModelEndpoint.agents, model: 'agent_remote' },
+        undefined,
+        env,
+      );
+      expect(resolved).toMatchObject({
+        endpoint: undefined,
+        endpointType: undefined,
+        provider: undefined,
+        model: undefined,
+        agentName: 'Atlas Remote',
+        runtime: expectedRuntime,
+        userProvidesCredentials: false,
+      });
+      expect(resolved.agent).toBe(runtimeAgent);
+
+      const withPayload = resolveErrorEndpoint(
+        { endpoint: EModelEndpoint.agents, model: 'agent_remote' },
+        'proxy',
+        env,
+      );
+      expect(withPayload).toMatchObject({
+        endpoint: 'proxy',
+        provider: 'proxy',
+        userProvidesCredentials: true,
+      });
+    },
+  );
 });

@@ -333,6 +333,97 @@ describe('error text', () => {
     const action = screen.getByRole('button');
     expect(action).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
   });
+
+  it('names a remote A2A or coding runtime agent instead of its unused stored provider', () => {
+    const a2aAgent = {
+      id: 'agent_a2a',
+      name: 'Atlas Live A2A',
+      provider: 'openAI',
+      model: 'gpt-x',
+      runtime: 'a2a',
+    } as unknown as Agent;
+    const codingAgent = {
+      id: 'agent_coding',
+      name: 'Codex Runner',
+      provider: 'openAI',
+      model: 'gpt-x',
+      runtime: 'other',
+    } as unknown as Agent;
+    const unnamedA2A = {
+      id: 'agent_a2a_unnamed',
+      name: '  ',
+      provider: 'openAI',
+      model: 'gpt-x',
+      runtime: 'a2a',
+    } as unknown as Agent;
+    const normalAgent = {
+      id: 'agent_normal',
+      name: 'Local Helper',
+      provider: 'openAI',
+      model: 'gpt-x',
+    } as Agent;
+    const agentsMap = {
+      agent_a2a: a2aAgent,
+      agent_coding: codingAgent,
+      agent_a2a_unnamed: unnamedA2A,
+      agent_normal: normalAgent,
+    };
+    const host = {
+      useErrorEnvironment: () => environment({ agentsMap, savedAgents: agentsMap }),
+      renderSetKeyDialog: () => <div role="dialog">key dialog</div>,
+    };
+
+    const expiry = 'Approval expired before a decision was made';
+    const { rerender } = draw(
+      <ErrorText text={expiry} message={{ endpoint: EModelEndpoint.agents, model: 'agent_a2a' }} />,
+      host,
+    );
+    expect(screen.getByText('Atlas Live A2A could not complete this request.')).toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI/)).not.toBeInTheDocument();
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost(host)}>
+        <ErrorText
+          text={expiry}
+          message={{ endpoint: EModelEndpoint.agents, model: 'agent_coding' }}
+        />
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByText('Codex Runner could not complete this request.')).toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI/)).not.toBeInTheDocument();
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost(host)}>
+        <ErrorText
+          text={expiry}
+          message={{ endpoint: EModelEndpoint.agents, model: 'agent_a2a_unnamed' }}
+        />
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByText('The remote agent could not complete the task.')).toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI/)).not.toBeInTheDocument();
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost(host)}>
+        <ErrorText
+          text={text({ type: ErrorTypes.NO_USER_KEY })}
+          message={{ endpoint: EModelEndpoint.agents, model: 'agent_a2a' }}
+        />
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByText('An API key is required to send messages.')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost(host)}>
+        <ErrorText
+          text={expiry}
+          message={{ endpoint: EModelEndpoint.agents, model: 'agent_normal' }}
+        />
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByText('OpenAI could not complete this request.')).toBeInTheDocument();
+  });
 });
 
 describe('a turn that never reached the server', () => {
