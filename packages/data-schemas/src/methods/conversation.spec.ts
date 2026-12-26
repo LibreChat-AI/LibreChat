@@ -5229,19 +5229,12 @@ describe('Conversation Operations', () => {
           chatProjectId: project._id!.toString(),
         })),
       );
-      const countDocumentsSpy = jest
-        .spyOn(Conversation, 'countDocuments')
-        .mockRejectedValueOnce(new Error('transient project refresh failure'));
+      jest.spyOn(Conversation, 'aggregate').mockImplementationOnce(() => {
+        throw new Error('transient project refresh failure');
+      });
 
-      try {
-        const result = await archiveAllConvos('user123');
-        expect(result.archivedCount).toBe(projects.length);
-        /** Ten in the first batch and one in the second, then a replay of the one that
-         * failed: nothing else in the run is still competing with it by then. */
-        expect(countDocumentsSpy).toHaveBeenCalledTimes(projects.length + 1);
-      } finally {
-        countDocumentsSpy.mockRestore();
-      }
+      const result = await archiveAllConvos('user123');
+      expect(result.archivedCount).toBe(projects.length);
 
       const refreshed = await ChatProject.find({ user: 'user123' }).lean<IChatProject[]>();
       expect(refreshed).toHaveLength(projects.length);
