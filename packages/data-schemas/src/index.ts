@@ -54,7 +54,7 @@ export {
   ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
-export { slackShareKey, SlackBotSharingError } from './methods/slackBotAccess';
+export { slackShareKey, isSlackShareHeld, SlackBotSharingError } from './methods/slackBotAccess';
 export type {
   SlackBotShare,
   SlackBotSharing,
