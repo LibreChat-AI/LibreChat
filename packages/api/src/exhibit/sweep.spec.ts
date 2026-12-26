@@ -11,6 +11,8 @@ function makeDeps(isShuttingDown?: () => boolean) {
     condemnArtifactBlob: jest.fn(async () => null),
     removeArtifactBlob: jest.fn(async () => undefined),
     deferArtifactBlob: jest.fn(async () => undefined),
+    listDueArtifactMarkup: jest.fn(async () => []),
+    checkArtifactMarkup: jest.fn(async () => undefined),
   };
   const store = { remove: jest.fn(async () => undefined) };
   const logger = { error: jest.fn() };

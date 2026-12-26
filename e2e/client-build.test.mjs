@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
@@ -431,3 +432,50 @@ document.body.append(frame);`,
     }
   });
 }
+
+const markup = path.join(root, 'client/src/components/Exhibit/markup');
+
+test('the layer that people draw on artifacts with stays small', async () => {
+  const outDir = await mkdtemp(path.join(tmpdir(), 'librechat-markup-'));
+  try {
+    await build({
+      root: markup,
+      configFile: false,
+      logLevel: 'silent',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      /** The configuration of the client leaves JSX to a plugin. */
+      oxc: { jsx: { runtime: 'automatic' } },
+      build: {
+        outDir,
+        lib: { entry: path.join(markup, 'Layer.tsx'), formats: ['es'], fileName: 'layer' },
+        rollupOptions: {
+          /** Only what is in this folder. The app has loaded the rest before. */
+          external: (id) => !id.startsWith('.') && !path.isAbsolute(id),
+          output: { codeSplitting: false },
+        },
+        minify: 'oxc',
+      },
+    });
+    const size = gzipSync(await readFile(path.join(outDir, 'layer.js'))).length;
+    assert.ok(size > 1024, `only ${size} bytes: the build has left something out`);
+    assert.ok(size <= 12 * 1024, `${size} bytes gzip, and 12 KB are the most`);
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+test('nothing but the layer itself is loaded from its folder, and only on demand', async () => {
+  const source = path.join(root, 'client/src');
+  const found = [];
+  for (const file of await readdir(source, { recursive: true })) {
+    const full = path.join(source, file);
+    if (!/\.tsx?$/.test(file) || /__tests__/.test(file) || full.startsWith(markup)) {
+      continue;
+    }
+    const text = await readFile(full, 'utf8');
+    const lines = text.match(/.*['"][^'"]*(?:Exhibit|\.)\/markup\/[^'"]*['"].*/g) ?? [];
+    /** A type loads nothing. */
+    found.push(...lines.filter((line) => !line.startsWith('import type ')));
+  }
+  assert.deepEqual(found, ["const Layer = lazyWithRecovery(() => import('./markup/Layer'));"]);
+});

@@ -14,6 +14,7 @@ import type {
 import type { ExhibitCollectMethods, ExhibitDeps } from './collect';
 import type { ExhibitPublishMethods } from './publish';
 import type { ExhibitConsentMethods } from './consent';
+import type { ExhibitMarkupMethods } from './markup';
 import type { ExhibitReportMethods } from './report';
 import type { ExhibitServeMethods } from './serve';
 import type { ExhibitLinkMethods } from './link';
@@ -23,6 +24,7 @@ import { parseDescription, parseLabel, parseTitle } from './manifest';
 import { createExhibitPublishMethods } from './publish';
 import { createExhibitCollectMethods } from './collect';
 import { createExhibitConsentMethods } from './consent';
+import { createExhibitMarkupMethods } from './markup';
 import { createExhibitReportMethods } from './report';
 import { audienceOf, isOnlyKeeper } from './audience';
 import { createExhibitServeMethods } from './serve';
@@ -35,6 +37,7 @@ export interface ExhibitMethods
     ExhibitServeMethods,
     ExhibitReportMethods,
     ExhibitConsentMethods,
+    ExhibitMarkupMethods,
     ExhibitLinkMethods {
   /** How widely an artifact is shared. Takes the database id, which its grants are stored under. */
   getArtifactAudience: (id: string) => Promise<ArtifactAudience>;
@@ -149,6 +152,7 @@ export function createExhibitMethods(
     ...createExhibitServeMethods(reads),
     ...createExhibitReportMethods(mongoose),
     ...createExhibitConsentMethods(mongoose),
+    ...createExhibitMarkupMethods(mongoose),
     ...createExhibitLinkMethods(mongoose, reads),
     updateArtifact,
     getArtifactAudience,

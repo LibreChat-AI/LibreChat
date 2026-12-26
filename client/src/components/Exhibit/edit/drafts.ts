@@ -4,14 +4,18 @@ import type { Draft, DraftFile } from './store';
 import { AuthContext } from '~/hooks/AuthContext';
 import { changedOf, draftsAtom } from './store';
 
+/**
+ * What is not saved is kept per account, so another account that signs in in this tab cannot read
+ * it. A session restored on load names the account `_id` until the account has been asked for.
+ */
+export function useAccount(): string | undefined {
+  const user: { id?: string; _id?: string } | undefined = useContext(AuthContext)?.user;
+  return user?.id ?? user?._id;
+}
+
 export function useDraft(artifactId: string) {
   const [drafts, setDrafts] = useAtom(draftsAtom);
-  /**
-   * Text is kept per account, so another account that signs in in this tab cannot read it. A
-   * session restored on load names the account `_id` until the account has been asked for.
-   */
-  const user: { id?: string; _id?: string } | undefined = useContext(AuthContext)?.user;
-  const account = user?.id ?? user?._id;
+  const account = useAccount();
   const key = `${account}/${artifactId}`;
   const draft: Draft | undefined = drafts[key];
   const put = useCallback(

@@ -23,7 +23,7 @@ import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilte
 import { showFilesDialogAtom, filesDialogTriggerAtom } from '~/store/filesDialog';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { cancelAllUploads } from '~/hooks/Files/useFileHandling';
-import { draftsAtom } from '~/components/Exhibit/edit/store';
+import { dropUnsentAtom } from '~/components/Exhibit/unsent';
 import { activeRunFamily } from '~/hooks/SSE/atoms';
 import { resetMCPStateAtom } from '~/store/mcp';
 import store from '~/store';
@@ -62,7 +62,7 @@ export default function useClearStates() {
           jotaiStore.set(resetChatFilterSessionAtom);
           jotaiStore.set(resetMCPStateAtom);
           jotaiStore.set(resetFacetsAtom);
-          jotaiStore.set(draftsAtom, {});
+          jotaiStore.set(dropUnsentAtom);
           clearPendingReasoningOverrides(jotaiStore);
           clearPendingComposerContext(jotaiStore);
           if (!preserveStorage) {

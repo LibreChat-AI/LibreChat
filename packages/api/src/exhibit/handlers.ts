@@ -19,6 +19,7 @@ import {
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { credentialsOf } from './origin/viewer';
+import { parseMarkup } from './markup';
 import { parseReport } from './report';
 
 /** Codes that are not simply a bad request. */
@@ -30,6 +31,8 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   not_found: 404,
   version_not_found: 404,
   report_too_large: 413,
+  markup_too_large: 413,
+  markup_disabled: 403,
   version_conflict: 409,
   revision_conflict: 409,
   live_disabled: 403,
@@ -81,6 +84,8 @@ export interface ArtifactHandlers {
   label: Handler;
   /** Keeps what the panel found out when it displayed a version. */
   report: Handler;
+  /** Keeps where the person marked a version, for their agent. */
+  markup: Handler;
   getFile: Handler;
 }
 
@@ -284,6 +289,13 @@ export function createArtifactHandlers({
         return;
       }
       res.status(204).end();
+    }),
+    markup: handleNumber('Markup', async (req, res, caller, number) => {
+      const input = parseMarkup(req.body);
+      const saved = input.ok
+        ? await service.markup(caller, param(req, 'id'), number, input.value)
+        : input;
+      send(res, saved, 201);
     }),
     getFile: handleNumber('File', async (req, res, caller, number) => {
       const file = await service.getFile(caller, param(req, 'id'), number, param(req, 'path'));

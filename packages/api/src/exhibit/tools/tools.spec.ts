@@ -1140,6 +1140,58 @@ describe('a React artifact', () => {
   });
 });
 
+describe('a drawing on an artifact', () => {
+  const marks = [
+    { type: 'box' as const, box: [20, 140, 900, 240], element: { name: 'h1', text: 'Sales' } },
+  ];
+  const draw = (user: string, artifactId: string, number = 1) =>
+    db.saveArtifactMarkup({ artifactId, number, user, size: [800, 600], marks });
+
+  beforeEach(() => {
+    settings = { markup: { enabled: true } };
+  });
+
+  it('is described with the version that it was made on', async () => {
+    const { user, artifact_id } = await setup();
+    const markup = await draw(user, artifact_id);
+    await update(as(user), { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] });
+    const answer = await read(as(user), { artifact_id, markup });
+    expect(answer).toMatchObject({ version: 1, live_version: 2, trust: 'untrusted', text: PAGE });
+    expect(answer.markup).toMatchObject({
+      id: markup,
+      version: 1,
+      marks: [{ n: 1, kind: 'box', place: 'upper center', element: 'h1', text: 'Sales' }],
+    });
+    expect((await read(as(user), { artifact_id, markup, version: 2 })).version).toBe(2);
+  });
+
+  it('does not keep the artifact from being read when it is gone or of somebody else', async () => {
+    const { user, artifact_id } = await setup();
+    const { artifact_id: another } = await create(as(user));
+    const missing = [
+      'mk_0000000000000000',
+      await draw(newUser(), artifact_id),
+      await draw(user, another),
+    ];
+    for (const markup of missing) {
+      const answer = await read(as(user), { artifact_id, markup });
+      expect(answer).toMatchObject({ version: 1, text: PAGE });
+      expect(answer.markup).toEqual({
+        id: markup,
+        missing: expect.stringContaining('the notes in the message'),
+      });
+    }
+  });
+
+  it('opens no artifact that the person cannot see', async () => {
+    const { artifact_id } = await setup();
+    const user = newUser();
+    const markup = await draw(user, artifact_id);
+    const { error } = await read(as(user), { artifact_id, markup });
+    expect(error.code).toBe('not_found');
+  });
+});
+
 describe('read_artifact', () => {
   it('returns text that can be copied into an edit, marked as data', async () => {
     const { user, artifact_id } = await setup();
@@ -1352,6 +1404,16 @@ describe('an agent that has the marker', () => {
     isCapable = true;
     agentId = 'agent_1';
     channel = undefined;
+  });
+
+  it('offers to read drawings only where people can draw', async () => {
+    const reading = async () => {
+      const { toolRegistry } = await offer(member());
+      return JSON.stringify(toolRegistry.get('read_artifact'));
+    };
+    expect(await reading()).not.toContain('markup');
+    settings = { ...settings, markup: { enabled: true } };
+    expect(await reading()).toContain('names a markup id');
   });
 
   const member = (id = newUser(), role: string = SystemRoles.USER) => ({ id, role }) as IUser;

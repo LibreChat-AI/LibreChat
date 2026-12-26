@@ -4,6 +4,7 @@ const {
   removePorts,
   generateCheckAccess,
   createArtifactReportLimiter,
+  createArtifactMarkupLimiter,
   createLinkLimiters,
   createLiveLimiter,
   createSlotLimiter,
@@ -24,6 +25,7 @@ const router = express.Router();
 const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
 const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
 const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
+const limitMarkup = createArtifactMarkupLimiter({ limiterCache, removePorts });
 const { changes: limitLinks } = createLinkLimiters({ limiterCache, removePorts });
 const limitLive = createLiveLimiter({ limiterCache, removePorts });
 const limitSlots = createSlotLimiter({ limiterCache, removePorts });
@@ -65,6 +67,7 @@ router.get('/:id/versions/:number', handlers.getVersion);
 router.get('/:id/versions/:number/view', handlers.view);
 router.get('/:id/versions/:number/embeds', linkHandlers.hidden);
 router.post('/:id/versions/:number/report', limitReports, handlers.report);
+router.post('/:id/versions/:number/markup', limitMarkup, handlers.markup);
 router.post('/:id/versions/:number/calls', limitLive, liveHandlers.run);
 router.get('/:id/versions/:number/consent', limitLive, liveHandlers.ask);
 router.post('/:id/versions/:number/consent', limitLive, liveHandlers.answer);

@@ -21,6 +21,7 @@ import type {
   IAgentQueuedTurnSequence,
   IAgentQueuedTurnSequenceDocument,
 } from '~/types/queuedTurn';
+import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { createIndexesWithRetry } from '~/utils/retry';
 
 const DUPLICATE_KEY = 11000;
@@ -1271,6 +1272,9 @@ export function createAgentQueuedTurnMethods(
         return { turn: toRecord(existing), replayed: true };
       }
     }
+    const { user, conversationId } = scope;
+    const ids = mentionedMarkup(normalized);
+    await keepMarkup(mongoose, [{ user, conversationId, ids }]);
 
     return serializeLocalLane(input, async () => {
       const writer = await acquireLaneWriter(input);

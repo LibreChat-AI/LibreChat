@@ -26,6 +26,8 @@ import type { TPreset } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import { draftsAtom } from '~/components/Exhibit/edit/store';
+import { emptyBook } from '~/components/Exhibit/markup/book';
+import { bookAtom } from '~/components/Exhibit/unsent';
 import useClearStates from '../useClearStates';
 import store from '~/store';
 
@@ -171,7 +173,7 @@ describe('useClearStates', () => {
     );
   });
 
-  it('clears queued messages, first-turn queues, steer atoms, pending composer text, and artifact drafts', async () => {
+  it('clears queued messages, first-turn queues, steer atoms, pending composer text, and unsent artifact work', async () => {
     const jotaiStore = createStore();
     jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), [
       { id: 'q-1', text: 'first turn follow-up', createdAt: 1 },
@@ -185,6 +187,7 @@ describe('useClearStates', () => {
     ]);
     jotaiStore.set(liveAppliedSteerIdsAtom, ['s-live']);
     jotaiStore.set(draftsAtom, { 'artifact-1': 'unsaved text' } as never);
+    jotaiStore.set(bookAtom, emptyBook('account/one:1', { width: 800, height: 600 }));
     jotaiStore.set(pendingComposerTextByConvoId('convo-1'), 'unsent handoff');
 
     const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -207,6 +210,7 @@ describe('useClearStates', () => {
     expect(jotaiStore.get(pendingSteersByConvoId('convo-1'))).toEqual([]);
     expect(jotaiStore.get(liveAppliedSteerIdsAtom)).toEqual([]);
     expect(jotaiStore.get(draftsAtom)).toEqual({});
+    expect(jotaiStore.get(bookAtom)).toBeNull();
     expect(jotaiStore.get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
   });
 
