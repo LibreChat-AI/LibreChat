@@ -44,6 +44,7 @@ import type { ExecutionContext, SavedRun } from '~/agents/authority/context';
 import type { SubscriptionHost, SubscriptionInput } from './subject';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { AgentAccess } from '~/schedules/access';
+import type { EventRow } from '~/agents/host/context';
 import type { EventProjectRequest } from './project';
 import type { EventSettings } from './settings';
 import type { ReplyResult } from './provider';
@@ -72,11 +73,17 @@ import {
   parseAgentTriggerEnvelope,
 } from '~/agents/triggers/envelope';
 import {
+  awaitsReply,
+  createAnswerReader,
+  createReplySources,
+  FAILED_REPLY,
+  STOPPED_REPLY,
+} from './reply';
+import {
   AgentTriggerExecutionError,
   createAgentTriggerExecutionHost,
 } from '~/agents/triggers/host';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
-import { createAnswerReader, createReplySources, FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
 import { createManualActivity, createManualCapSettlement, manualEnvelope } from './manual';
 import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
@@ -94,8 +101,11 @@ import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { createRunPolicy } from '~/agents/authority/run';
+import { createRunSecrets } from '~/agents/host/secret';
 import { createSubscriptionHandlers } from './handlers';
 import { readChatTurnState } from '~/agents/chat/state';
+import { RUN_ANSWER_PATH } from '~/agents/host/answer';
+import { withRunTicket } from '~/agents/host/context';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
@@ -455,6 +465,7 @@ describe('signed Linear Stop before run admission', () => {
         reply: {
           answer: async () => '',
           source: async () => ({ admit: () => null, reply: { awaits: () => true, post } }) as never,
+          awaits: () => true,
         },
       });
       const id = envelope.event.source.id;
@@ -1867,6 +1878,7 @@ describe('an event that was queued and never gets a run', () => {
       reply: {
         answer: async () => '',
         source: async () => ({ admit: () => null, reply: { awaits: () => true, post } }) as never,
+        awaits: () => true,
       },
     });
     let tried = 0;
@@ -1971,6 +1983,7 @@ describe('an event that was queued and never gets a run', () => {
       reply: {
         answer: async () => '',
         source: async () => ({ admit: () => null, reply: { awaits: () => true, post } }) as never,
+        awaits: () => true,
       },
     });
     const envelope = queued(subscription, 'awaiting');
@@ -3125,11 +3138,11 @@ describe("a subscription's runs on record", () => {
         ...overrides,
         reply: {
           answer,
+          awaits: () => awaits,
           source: async () =>
             ({
               admit: () => null,
               reply: {
-                awaits: () => awaits,
                 post: async (...args: unknown[]) => {
                   const result = await post(...args);
                   done();
@@ -3254,6 +3267,79 @@ describe("a subscription's runs on record", () => {
       expect((await reply(subscription, req))?.reply).toMatchObject({ state: 'sent' });
     });
 
+    describe('of a run that was handed over', () => {
+      /** A started run, and how its end is settled in a process that has the web process post. */
+      async function handedOver() {
+        const { post, sent } = replying();
+        const subscription = await subscriptions.create(OWNER, {
+          ...draft,
+          connection: connectionId,
+          after: [{ kind: 'reply' }],
+        });
+        const { req, input } = await delivered(subscription);
+        const ask = jest.fn(async (_path: string, _question: object): Promise<unknown> => ({}));
+        const settle = () =>
+          withRunTicket('ticket', () => settled(input), { secrets: createRunSecrets(ask) });
+        const isMarked = async () => {
+          const deliveryKey = String(req.body?.clientRequestId);
+          const own = { subject: subscription.id, deliveryKey };
+          const found = await mongoose.models.ScheduleRun.findOne(own).lean<{
+            bookkept?: boolean;
+          }>();
+          return found?.bookkept;
+        };
+        return { post, sent, req, subscription, ask, settle, isMarked };
+      }
+
+      it('is posted once, by the web process, which the row then waits for', async () => {
+        const { post, sent, req, subscription, ask, settle, isMarked } = await handedOver();
+        const row = {
+          subscription: subscription.id,
+          key: String(req.body?.clientRequestId),
+          occurredAt: expect.any(Number),
+        };
+        ask.mockImplementation(async (_path, question) => {
+          expect(await isMarked()).toBe(false);
+          await host.takeAnswer((question as { row: EventRow }).row, OWNER);
+          return {};
+        });
+        await settle();
+        await sent;
+        expect(ask).toHaveBeenCalledWith(RUN_ANSWER_PATH, { row });
+        expect(await isMarked()).toBe(true);
+        await settle();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(post).toHaveBeenCalledTimes(1);
+      });
+
+      it('is posted by the sweep when the web process could not be asked', async () => {
+        const { post, sent, req, subscription, ask, settle, isMarked } = await handedOver();
+        ask.mockRejectedValue(new Error('unavailable'));
+        await expect(settle()).rejects.toThrow('unavailable');
+        expect(await isMarked()).toBe(false);
+        expect(post).not.toHaveBeenCalled();
+        await mongoose.models.ScheduleRun.updateOne(
+          { subject: subscription.id, deliveryKey: String(req.body?.clientRequestId) },
+          { $set: { settledAt: new Date(Date.now() - 3 * 3_600_000) } },
+        );
+        await expect(host.reconcile()).resolves.toBe(1);
+        await sent;
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(await isMarked()).toBe(true);
+      });
+
+      it('fails to be taken on when the claim cannot be written', async () => {
+        const { post, req, subscription } = await handedOver();
+        jest.spyOn(mongoose.models.ScheduleRun, 'findOneAndUpdate').mockImplementationOnce(() => {
+          throw new Error('database');
+        });
+        const key = String(req.body?.clientRequestId);
+        const row = { subscription: subscription.id, key, occurredAt: NOW };
+        await expect(host.takeAnswer(row, OWNER)).rejects.toThrow('database');
+        expect(post).not.toHaveBeenCalled();
+      });
+    });
+
     it.each(['refresh', 'replacement'] as const)(
       'keeps a signed Linear reply bound to its original install after a %s',
       async (change) => {
@@ -3355,6 +3441,7 @@ describe("a subscription's runs on record", () => {
               env,
               providers,
             }),
+            awaits: awaitsReply,
             answer: async (...args) => {
               const answer = await readAnswer(...args);
               // Change the binding after the claim and connection read, before the post.

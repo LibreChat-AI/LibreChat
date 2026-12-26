@@ -8,6 +8,9 @@ import {
 } from './utils/windowsPrivate';
 import { cleanClientVariables } from './utils/sendable';
 
+export { reserveWebSecrets } from './agents/host/secrets';
+export { cleanClientVariables };
+
 export const credentialNames = [
   'CREDS_KEY',
   'CREDS_IV',

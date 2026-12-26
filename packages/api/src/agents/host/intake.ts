@@ -1,29 +1,20 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { BackgroundResponseWorkerAdmission } from '../responses/worker';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { TurnDependencies } from './turn';
+import type { RunSecrets } from './context';
+import { openRunGrant, parseRunHandover, restoreRunRequest } from './handover';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
-import { parseRunHandover, restoreRunRequest } from './handover';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isTurn, restoreTurn } from './turn';
+import { withRunTicket } from './context';
 
 /** The shortest service token accepted, in characters. */
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
-
-const tickets = new AsyncLocalStorage<string>();
-
-/** The ticket of the run this code belongs to, its background tools included. */
-export function getRunTicket(): string | undefined {
-  return tickets.getStore();
-}
-
-/** Runs `work`, and everything it starts, as part of the run the ticket was issued for. */
-export function withRunTicket<T>(ticket: string, work: () => T): T {
-  return tickets.run(ticket, work);
-}
 
 /** Refuses tokens that are easy to guess or that a header cannot carry, before any is used. */
 export function assertServiceTokens(tokens: readonly string[]): void {
@@ -69,6 +60,9 @@ export function onlyQueued(checks: readonly RequestHandler[]): RequestHandler[] 
 export interface RunIntakeDependencies {
   findUser: (userId: string) => Promise<IUser | null>;
   admitWorker: BackgroundResponseWorkerAdmission;
+  turns: TurnDependencies;
+  /** What a run asks the web process to open or sign. Unset: before the settings were read. */
+  secrets?: () => RunSecrets | undefined;
 }
 
 /**
@@ -79,6 +73,8 @@ export interface RunIntakeDependencies {
 export function createRunIntake({
   findUser,
   admitWorker,
+  turns,
+  secrets,
 }: RunIntakeDependencies): (protocol: RunHandoverProtocol) => RequestHandler {
   const refuse = (res: Response, status: number, code: string): void => {
     res.status(status).json({ error: { code, message: 'The agent run was not accepted.' } });
@@ -96,10 +92,13 @@ export function createRunIntake({
     const handover = parsed.value;
     if (handover.protocol !== protocol) return refuse(res, 400, 'invalid_run_handover');
     const request = req as RunHandoverRequest;
-    const { caller, worker, ticket } = handover;
+    const { caller, worker, ticket, turn } = handover;
     restoreRunRequest(request, handover);
+    const lent = { grant: openRunGrant(handover.grant), secrets: secrets?.() };
     try {
-      if (worker) return await withRunTicket(ticket, () => admitWorker(req, res, next, worker));
+      if (worker) {
+        return await withRunTicket(ticket, () => admitWorker(req, res, next, worker), lent);
+      }
       if (!caller) return refuse(res, 400, 'invalid_run_handover');
       const { userId, tenantId, token } = caller;
       const found = await tenantStorage.run({ tenantId, userId }, async () => findUser(userId));
@@ -111,7 +110,14 @@ export function createRunIntake({
       });
       request.user = user;
       if (tenantId) request.tenantId = tenantId;
-      withRunTicket(ticket, () => tenantContextMiddleware(request, res, next));
+      withRunTicket(
+        ticket,
+        () => {
+          if (turn && isTurn(protocol)) restoreTurn(request, turn, turns, protocol, userId);
+          tenantContextMiddleware(request, res, next);
+        },
+        lent,
+      );
     } catch (error) {
       logger.error('[agent host] A run could not be admitted', getSafeErrorMetadata(error));
       refuse(res, 503, 'run_admission_unavailable');

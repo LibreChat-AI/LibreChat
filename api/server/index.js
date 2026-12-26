@@ -82,6 +82,7 @@ const {
   createAzureReplacer,
   handleUncaughtErrors,
   createRunQueueRouter,
+  createAutomationCaller,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -434,6 +435,22 @@ const startServer = async () => {
       signingSecret,
       settings: () => readHostSettings(appConfig),
       service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
+      signIn: require('./services/Agents/signin'),
+      secrets: require('./services/Agents/secrets'),
+      servers: require('./services/Agents/servers'),
+      events: {
+        takeAnswer: (...run) => require('./services/Events/subject').takeAnswer(...run),
+        locate: (...asked) => require('./services/Events/watch').locate(...asked),
+      },
+      automations: {
+        automate: createAutomationCaller({
+          app,
+          getAppConfig,
+          getRoleByName,
+          schedules: () => require('./services/Schedules/write').scheduleTools,
+          subscriptions: () => require('./services/Events/subscribe'),
+        }),
+      },
     }),
   );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));

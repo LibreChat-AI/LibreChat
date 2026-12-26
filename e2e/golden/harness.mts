@@ -12,6 +12,7 @@ import { Provider } from './provider.mts';
 import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
 import { Search } from './search.mts';
+import { Identity } from './idp.mts';
 import { HOSTED, Server } from './server.mts';
 import { countFenced, eitherFirst, settle as timeless } from './redis.mts';
 import { text } from './json.mts';
@@ -40,6 +41,7 @@ export class Harness {
   readonly mcp = new Mcp(this.timeline);
   readonly code = new Code();
   readonly search = new Search();
+  readonly identity = new Identity();
   readonly server: Server;
   readonly client = new Client(() => this.server.origin, this.timeline);
   private stored: Store | undefined;
@@ -68,6 +70,9 @@ export class Harness {
       mcp: await this.mcp.start(),
       ...(this.setup.code && { code: await this.code.start() }),
       ...(this.setup.search && { search: await this.search.start() }),
+      ...(this.setup.signIn && {
+        identity: { issuer: await this.identity.start(), ca: this.identity.ca },
+      }),
     };
     await this.server.start(this.urls);
     this.stored = new Store(this.server.mongo);
@@ -92,6 +97,7 @@ export class Harness {
         this.mcp.stop(),
         this.code.stop(),
         this.search.stop(),
+        this.identity.stop(),
       ]);
     }
   }
@@ -140,10 +146,14 @@ export class Case {
   }
 
   /** Creates an agent through the app's own route and returns its id. */
-  async agent(label: string, options: Json & { model?: Model } = {}): Promise<string> {
+  async agent(
+    label: string,
+    options: Json & { model?: Model } = {},
+    token = this.harness.owner.token,
+  ): Promise<string> {
     const { model = 'main', ...rest } = options;
     const created = await this.harness.client.expect('/api/agents', {
-      token: this.harness.owner.token,
+      token,
       body: {
         name: `Golden ${label}`,
         provider: ENDPOINTS[model] ?? PROVIDER,

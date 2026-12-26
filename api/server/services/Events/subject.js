@@ -11,6 +11,7 @@ const {
 const {
   createProviders,
   createReplySources,
+  awaitsReply,
   createAnswerReader,
   getAgentCheckpointer,
   GenerationJobManager,
@@ -92,6 +93,7 @@ module.exports = createSubscriptionHost({
   // Posting a run's answer back where its event came from, in the install's name.
   reply: {
     answer: createAnswerReader(methods.getRunAnswer),
+    awaits: awaitsReply,
     source: createReplySources({
       getAppConfig,
       env: process.env,

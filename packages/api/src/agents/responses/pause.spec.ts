@@ -1652,7 +1652,7 @@ it('uses production validation for a real retained question and rejects changed 
         getActions: async () => [],
         getUserMemories: async () => [],
         getRoleByName: async () => ({ name: 'USER', permissions: {} }) as IRole,
-        decryptMetadata: async (metadata) => metadata,
+        openActionMetadata: async ({ metadata }) => metadata,
       },
     });
     const paused = (await storage.read(owner, responseId))!;

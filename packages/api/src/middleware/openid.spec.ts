@@ -5,13 +5,19 @@ import { logger } from '@librechat/data-schemas';
 import type { AppConfig, IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
 import type { ErrorRequestHandler, Response } from 'express';
+import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
 import type { ServerRequest } from '~/types/http';
+import {
+  bindUpstreamTokens,
+  readUpstreamSource,
+  readUpstreamTokens,
+  refuseUpstreamTokens,
+} from '~/auth/openid/upstream';
 import {
   createOpenIDTokenRefresh,
   createSpeechOpenIDTokenRefresh,
   refreshUploadSpeechOpenIDToken,
 } from './openid';
-import { bindUpstreamTokens, readUpstreamSource, readUpstreamTokens } from '~/auth/openid/upstream';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { processMCPEnv, resolveHeaders } from '~/utils/env';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
@@ -107,6 +113,19 @@ function queued(options: Parameters<typeof makeReq>[0] = {}) {
     triggered: true,
     body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
   });
+  return { req, user };
+}
+
+/** A person's turn in a process that has no tokens of theirs and asks for them. */
+function handedOver(
+  provide: UpstreamTokenProvider,
+  options: Parameters<typeof makeReq>[0] = {},
+): { req: ServerRequest; user: IUser } {
+  const user = makeUser();
+  user.federatedTokens = undefined;
+  const req = makeReq({ ...options, user });
+  captureChatTurnOrigin(req, { triggered: false });
+  bindUpstreamTokens(req, 'user-1', provide);
   return { req, user };
 }
 
@@ -316,6 +335,50 @@ describe('createOpenIDTokenRefresh', () => {
       await expect(readUpstreamTokens(req, user)?.()).resolves.toEqual(current);
     },
   );
+
+  describe('for a person whose turn runs in another process', () => {
+    it('asks for their tokens where the endpoint needs them', async () => {
+      const { run, provider } = setup(async () => null);
+      const provide = jest.fn(async () => FRESH);
+      const { req, user } = handedOver(provide);
+      await expect(run(req)).resolves.toBeUndefined();
+      expect(user.federatedTokens).toMatchObject({ access_token: 'fresh-access-token' });
+      expect(provide).toHaveBeenCalledTimes(1);
+      expect(provider).not.toHaveBeenCalled();
+    });
+
+    it('sends the browser to sign in again, not the trigger host', async () => {
+      const { run } = setup(async () => null);
+      const failing = handedOver(async () => {
+        throw new Error('gone');
+      });
+      await expect(run(failing.req)).resolves.toMatchObject({ statusCode: 401 });
+    });
+
+    it('asks once where only a title or a child may need them, and goes on without', async () => {
+      const { run } = setup(async () => null);
+      const provide = jest.fn(async (): Promise<OIDCTokens> => {
+        throw new Error('gone');
+      });
+      await expect(run(handedOver(provide, { provider: 'plain' }).req)).resolves.toBeUndefined();
+      expect(provide).toHaveBeenCalledTimes(1);
+
+      const endpoints = { custom: [custom('plain')] } as Endpoints;
+      const none = handedOver(provide, { provider: 'plain', endpoints });
+      await expect(run(none.req)).resolves.toBeUndefined();
+      expect(provide).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses an OBO tool at once when their session has no tokens', async () => {
+      const { run } = setup(async () => null);
+      const turn = (tool: string) =>
+        handedOver(refuseUpstreamTokens, { provider: 'plain', tools: [tool] }).req;
+      await expect(run(turn('read_mcp_other'))).resolves.toBeUndefined();
+      await expect(run(turn('read_mcp_team_mcp_docs!'))).resolves.toMatchObject({
+        statusCode: 401,
+      });
+    });
+  });
 
   it('asks the browser to refresh before accepting an OBO turn after the session lapses', async () => {
     const { run } = setup(async () => null);

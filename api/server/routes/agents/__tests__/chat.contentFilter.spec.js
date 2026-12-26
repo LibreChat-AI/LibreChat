@@ -40,6 +40,7 @@ jest.mock('@librechat/api', () => ({
   getSafeErrorMetadata: mockGetSafeErrorMetadata,
 }));
 
+jest.mock('~/server/services/Agents/host', () => ({ runSignIn: { client: jest.fn() } }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
 }));

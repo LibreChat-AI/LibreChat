@@ -1,18 +1,23 @@
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { test } from 'node:test';
+import jwt from 'jsonwebtoken';
 import { ask, received, Remote, ROUTES } from './remote.mts';
+import type { Json } from './json.mts';
 import { Case, setup } from './harness.mts';
+import { Chat } from './chat.mts';
 import { Gate } from './timeline.mts';
-import { at } from './json.mts';
+import { at, text } from './json.mts';
 
 /**
- * API runs in a process of their own. What such a run does is compared with the recordings by
+ * Runs in a process of their own. What such a run does is compared with the recordings by
  * `npm run e2e:golden:host`; these cases show that it does happen there, and what its caller is
  * told when that process is not.
  */
 const harness = setup({ redis: true, host: true });
 const remote = new Remote(harness);
+const chat = new Chat(harness);
 const PATHS = ['/api/agents/v1/chat/completions', '/api/agents/v1/responses'];
 
 for (const route of ROUTES) {
@@ -53,6 +58,28 @@ for (const route of ROUTES) {
     assert.equal((await remote.post(route, ask(route, agent, 'Hi'))).status, 200);
   });
 }
+
+test('a chat turn waits for that process and starts once, under the same request id', async () => {
+  harness.provider.clear();
+  await harness.server.killHost();
+  const run = new Case(harness);
+  const turn = chat.turn(await run.agent('main'), 'Hi');
+  const refused = await chat.start(turn);
+  assert.equal(refused.reply.status, 503);
+  /* The code after which the web client asks again. */
+  assert.equal(at(refused.reply.body, 'code'), 'SERVER_NOT_READY');
+  assert.equal(harness.provider.attempts.length, 0);
+
+  await harness.server.startHost();
+  run.script('main', { text: ['Back'] });
+  const { started, seen } = await chat.run(turn);
+  assert.equal(started.reply.status, 200);
+  assert.ok(JSON.stringify(seen).includes('Back'));
+  const again = await chat.start(turn);
+  assert.equal(again.reply.status, 200);
+  assert.equal(again.conversation, started.conversation);
+  assert.equal(harness.provider.attempts.length, 1);
+});
 
 /**
  * Playground edits are published by the web process while a run may be reading the same chat. The
@@ -111,7 +138,7 @@ test('a caller who leaves while being signed in starts no run', async () => {
 
 test('it answers nobody without the service token, a user with a valid key included', async () => {
   harness.provider.clear();
-  for (const path of PATHS) {
+  for (const path of [...PATHS, '/api/agents/chat']) {
     for (const authorization of ['', `Bearer ${harness.owner.key}`]) {
       const response = await fetch(`${harness.server.host}${path}`, {
         method: 'POST',
@@ -129,4 +156,51 @@ test('the web process queues work only for the holder of the token', async () =>
     const reply = await harness.client.send(path, { token: harness.owner.token, body: {} });
     assert.equal(reply.status, 401);
   }
+});
+
+test('nothing in its environment signs a login that the web process accepts', async () => {
+  const login = (secret: string) =>
+    harness.client.send('/api/user', {
+      method: 'GET',
+      token: jwt.sign({ id: harness.owner.id }, secret, { expiresIn: '1m' }),
+    });
+  const { env, hostEnv } = harness.server;
+  assert.ok(env.JWT_SECRET);
+  assert.equal((await login(env.JWT_SECRET)).status, 200, 'the login itself is a valid one');
+
+  const values = Object.entries(hostEnv).filter(([, value]) => value);
+  assert.ok(values.some(([name]) => name === 'AGENT_SIGNING_KEY'));
+  for (const [name, value] of values) {
+    assert.equal((await login(String(value))).status, 401, `${name} signed a login`);
+  }
+});
+
+test('the web process takes the answer of an event run, and looks up an item, for the run asking', async () => {
+  const { env, config, origin } = harness.server;
+  const token = fs.readFileSync(text(config, 'endpoints', 'agents', 'host', 'tokenFile'), 'utf8');
+  const row = { subscription: 'golden-subscription', key: 'golden-delivery', occurredAt: 1 };
+  const claims = { runId: 'golden-run', userId: harness.owner.id, event: row };
+  const ticket = jwt.sign(claims, text(env, 'JWT_SECRET'), {
+    audience: 'librechat-agent-run',
+    jwtid: 'golden-ticket',
+    expiresIn: '1m',
+  });
+  const post = async (call: string, question: Json) => {
+    const response = await fetch(`${origin}/api/agents/host/${call}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token.trim()}` },
+      body: JSON.stringify({ ticket, ...question }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  assert.deepEqual(await post('answer', { row }), { status: 200, body: {} });
+  assert.deepEqual(await post('answer', { row: { ...row, key: 'another' } }), {
+    status: 403,
+    body: { error: { code: 'event_not_allowed' } },
+  });
+  assert.deepEqual(await post('find', { item: 'golden/repository#1' }), {
+    status: 200,
+    body: { ok: false, reason: 'not_accessible' },
+  });
 });

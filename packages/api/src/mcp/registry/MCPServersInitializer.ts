@@ -4,8 +4,8 @@ import type * as t from '~/mcp/types';
 import { registryStatusCache as statusCache } from './cache/RegistryStatusCache';
 import { resolveServerInstructions, sanitizeUrlForLogging } from '~/mcp/utils';
 import { MCPServersRegistry } from './MCPServersRegistry';
+import { isLeader, isLeaderCandidate } from '~/cluster';
 import { withTimeout } from '~/utils';
-import { isLeader } from '~/cluster';
 
 const DEFAULT_MCP_INIT_TIMEOUT_MS = 30_000;
 const DEFAULT_FOLLOWER_RETRY_MS = 3000;
@@ -71,6 +71,8 @@ export class MCPServersInitializer {
    *   When complete, the leader signals completion via `statusCache`, allowing followers to proceed.
    * - Followers wait and poll `statusCache` until the leader finishes, ensuring only one node
    *   performs the expensive initialization operations.
+   * - A process that never stands for leader never writes the registry either. After the same wait it
+   *   goes on with the registry as it is, and sees the leader's as soon as that is written.
    */
   private static hasInitializedThisProcess = false;
 
@@ -103,6 +105,12 @@ export class MCPServersInitializer {
       const followerWaitMs = performance.now() - followerWaitStartedAt;
       const followerMaxWaitMs = MCPServersInitializer.followerMaxWaitMs();
       if (followerWaitMs >= followerMaxWaitMs) {
+        if (!isLeaderCandidate()) {
+          logger.warn(
+            '[MCP] No leader has initialized the registry for the current config fingerprint yet; continuing with the registry as it is',
+          );
+          return;
+        }
         logger.warn(
           '[MCP] Timed out waiting for leader to initialize registry for current config fingerprint; initializing on this instance',
         );

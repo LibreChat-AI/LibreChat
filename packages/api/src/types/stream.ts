@@ -53,6 +53,8 @@ export interface GenerationJobMetadata {
   previewTasks?: ChannelRunLiveTask[];
   /** The messages of an A2A client that answered a question, so that a repeat answers no other. */
   a2aAnswers?: string;
+  /** The ticket this run was handed over with, ended for it if its process dies. */
+  runTicketId?: string;
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;

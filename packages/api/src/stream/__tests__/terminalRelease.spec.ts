@@ -68,6 +68,18 @@ describe('finishProviderTerminalPersistence', () => {
     await expect(store.getJob(id)).resolves.not.toBeNull();
   });
 
+  it('needs no second mark for a run that was taken over, whose owner may set none', async () => {
+    const { reader } = await finished();
+    const job = await store.getJob(id);
+    jest
+      .spyOn(store, 'getJob')
+      .mockResolvedValueOnce(job && { ...job, providerLeaseRevoked: job.providerExecutionId });
+    const mark = jest.spyOn(store, 'markProviderExecutionDrained').mockResolvedValue(false);
+
+    await expect(reader()).resolves.toBe(true);
+    expect(mark).not.toHaveBeenCalled();
+  });
+
   it('passes on a storage failure while releasing', async () => {
     const { worker } = await finished();
     jest

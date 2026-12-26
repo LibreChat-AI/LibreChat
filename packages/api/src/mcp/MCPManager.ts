@@ -133,6 +133,7 @@ import { MCPConnection } from './connection';
 import { isEnabled } from '~/utils/common';
 import { observeToolCall } from './usage';
 import { mcpConfig } from './mcpConfig';
+import { openServer } from './sealed';
 
 function createOboToolCallErrorMessage(
   logPrefix: string,
@@ -2042,7 +2043,7 @@ export class MCPManager extends UserConnectionManager {
         /** Folded in before scope detection, Graph preprocessing and
          *  direct-bearer resolution, so this pipeline sees the same single
          *  header map the factory does. */
-        const rawConfig = declaredConfig && applyRequestHeaders(declaredConfig);
+        const rawConfig = declaredConfig && (await openServer(applyRequestHeaders(declaredConfig)));
         if (!rawConfig || !declaredConfig) {
           throw new McpError(
             ErrorCode.InvalidRequest,
@@ -2088,7 +2089,7 @@ export class MCPManager extends UserConnectionManager {
           config:
             scheduledConfig === declaredConfig
               ? graphProcessedConfig
-              : applyRequestHeaders(scheduledConfig),
+              : applyRequestHeaders(await openServer(scheduledConfig)),
           upstreamTokenProvider,
           resolvedConfig: directBearerRecoveryState.resolvedConfig,
           signal: options?.signal,
@@ -2129,6 +2130,7 @@ export class MCPManager extends UserConnectionManager {
           try {
             oboTokens = await getServerToken({
               user,
+              serverName,
               forceRefresh,
               server: rawConfig,
               scopes: oboConfig.scopes,
@@ -3230,13 +3232,13 @@ export class MCPManager extends UserConnectionManager {
   }
 
   /** What a person's consent remembers the server by. Undefined without a key to make it with. */
-  identifyServer(target: MCPDirectTarget): string | undefined {
+  identifyServer(target: MCPDirectTarget): readonly string[] | undefined {
     const { serverConfig } = target.connectionTarget;
-    const id = this.appBindingCodec?.identify(this.getDirectSubject(target, serverConfig));
+    const ids = this.appBindingCodec?.identify(this.getDirectSubject(target, serverConfig));
     const scopes = getExchangedScopes(serverConfig);
     /** These are not in the configuration of the server. */
     const graph = scopes === 'refused' ? undefined : scopes?.graph;
-    return id && graph ? JSON.stringify([id, graph]) : id;
+    return graph ? ids?.map((id) => JSON.stringify([id, graph])) : ids;
   }
 
   private getExchange({
@@ -3265,6 +3267,7 @@ export class MCPManager extends UserConnectionManager {
         exchangeAll(scopes, {
           user,
           signal,
+          serverName,
           forceRefresh,
           identityContext,
           upstreamTokenProvider,

@@ -9,8 +9,10 @@ import type { CodeWorkspaceSelection } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { createAppConfigService } from '~/app/service';
+import type { WorkerQuestion } from '~/agents/host/context';
 import type { CodeBridgeWorkerStatus } from './bridge';
 import { resolveCodeExecutionContext } from '~/agents/execution';
+import { getRunSecrets } from '~/agents/host/context';
 export type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 export { CodeWorkspaceSelectionError } from './errors';
 import { CodeWorkspaceSelectionError } from './errors';
@@ -61,10 +63,25 @@ async function readAuthorizedAttachedWorkerStatus(
   getAppConfig: CodeCapabilityConfigLoader | undefined,
   bypassCache?: boolean,
 ): Promise<CodeBridgeWorkerStatus> {
-  if (context.environmentType !== 'attached' || !context.bridgeWorkerId) {
+  const { environmentId, bridgeWorkerId: workerId, baseUrl } = context;
+  if (context.environmentType !== 'attached' || !workerId) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
-  const selected = environments?.find((environment) => environment.id === context.environmentId);
+  const question = { environmentId, workerId, baseUrl, bypassCache };
+  const secrets = getRunSecrets();
+  if (!secrets) return readWorkerStatus(question, environments, getAppConfig);
+  const status = await secrets.worker(question);
+  if (!status) throw new CodeWorkspaceSelectionError('worker_unavailable');
+  return status;
+}
+
+/** Asks the bridge about a worker that is among these environments, with the operator's token. */
+async function readWorkerStatus(
+  { environmentId, workerId, baseUrl, bypassCache }: WorkerQuestion,
+  environments: readonly CodeEnvironmentConfig[] | undefined,
+  getAppConfig: CodeCapabilityConfigLoader | undefined,
+): Promise<CodeBridgeWorkerStatus> {
+  const selected = environments?.find((environment) => environment.id === environmentId);
   const controlPlaneId = selected?.controlPlaneId ?? selected?.id;
   const effectiveControlPlane = environments?.find(
     (environment) =>
@@ -84,10 +101,9 @@ async function readAuthorizedAttachedWorkerStatus(
   );
   if (
     !controlPlane ||
-    (selected?.workerId ?? selected?.pairing?.workerId) !== context.bridgeWorkerId ||
-    (selected?.owner === 'deployment' &&
-      controlPlane.pairing?.workerId !== context.bridgeWorkerId) ||
-    normalizeCodeBaseURL(controlPlane.baseURL) !== normalizeCodeBaseURL(context.baseUrl)
+    (selected?.workerId ?? selected?.pairing?.workerId) !== workerId ||
+    (selected?.owner === 'deployment' && controlPlane.pairing?.workerId !== workerId) ||
+    normalizeCodeBaseURL(controlPlane.baseURL) !== normalizeCodeBaseURL(baseUrl)
   ) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
@@ -96,13 +112,27 @@ async function readAuthorizedAttachedWorkerStatus(
   if (!token) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
-  return await pollWorkerStatus({
-    baseURL: controlPlane.baseURL,
-    workerId: context.bridgeWorkerId,
-    token,
-    bypassCache,
-  });
+  return await pollWorkerStatus({ baseURL: controlPlane.baseURL, workerId, token, bypassCache });
 }
+
+export type WorkerStatusReader = (
+  question: WorkerQuestion,
+  environments: readonly CodeEnvironmentConfig[] | undefined,
+) => Promise<CodeBridgeWorkerStatus | null>;
+
+/** For a run that executes elsewhere. Null where its user has no such worker or it cannot be reached. */
+export const createWorkerStatusReader =
+  (getAppConfig: CodeCapabilityConfigLoader): WorkerStatusReader =>
+  async (question, environments) => {
+    try {
+      return await readWorkerStatus(question, environments, getAppConfig);
+    } catch (error) {
+      const isKnown = error instanceof CodeBridgeStatusError;
+      if (!isKnown && !(error instanceof CodeWorkspaceSelectionError)) throw error;
+      logger.warn('[codeCapabilities] A run got no status of a worker', { reason: error.reason });
+      return null;
+    }
+  };
 
 /** Resolves an immutable conversation selection into a live worker capability. */
 export async function resolveCodeExecutionWorkspaceContext({

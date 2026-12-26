@@ -318,10 +318,12 @@ describe('Redis generation lease', () => {
     expect(agentsEndpointSchema.parse({}).redisGenerationLease).toEqual({
       ttlMs: 10000,
       graceMs: 2000,
+      recoverAfterMs: 30000,
     });
     expect(
-      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000 } }).redisGenerationLease,
-    ).toEqual({ ttlMs: 5000, graceMs: 2000 });
+      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000, recoverAfterMs: 60000 } })
+        .redisGenerationLease,
+    ).toEqual({ ttlMs: 5000, graceMs: 2000, recoverAfterMs: 60000 });
     expect(agentsEndpointSchema.parse({ redisGenerationLease: false }).redisGenerationLease).toBe(
       false,
     );
@@ -5086,7 +5088,12 @@ describe('endpoints.agents.host', () => {
 
   it('is optional and complete when it is set', () => {
     expect(parse().success).toBe(true);
-    expect(parse(host).data?.endpoints?.agents?.host).toEqual({ ...host, queueTimeoutMs: 30000 });
+    expect(parse(host).data?.endpoints?.agents?.host).toEqual({
+      ...host,
+      queueTimeoutMs: 30_000,
+      tokenTimeoutMs: 60_000,
+      ticketGraceMs: 3_600_000,
+    });
   });
 
   it.each([
@@ -5094,6 +5101,8 @@ describe('endpoints.agents.host', () => {
     ['webUrl', { ...host, webUrl: undefined }],
     ['tokenFile', { ...host, tokenFile: '' }],
     ['queueTimeoutMs', { ...host, queueTimeoutMs: 0 }],
+    ['tokenTimeoutMs', { ...host, tokenTimeoutMs: 0 }],
+    ['ticketGraceMs', { ...host, ticketGraceMs: -1 }],
     ['an unknown field', { ...host, token: 'in the file by mistake' }],
   ])('is refused over %s', (_field, value) => {
     expect(parse(value).success).toBe(false);

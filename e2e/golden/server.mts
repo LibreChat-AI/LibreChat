@@ -2,18 +2,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
 import { createFolder, stopMongo } from '../setup/mongo.js';
+import { Link } from './link.mts';
 import { at, parse } from './json.mts';
+import { CLIENT } from './idp.mts';
 
 const STARTUP_MS = 180_000;
-/** Ports tried for one server before its start fails. */
+/** Ports tried for one server or database before its start fails. */
 const PORT_TRIES = 3;
+/**
+ * Below the ports that Linux, macOS and Windows give to connections and to listeners that ask for
+ * any port. The system gives none of these away while the process that had it is started again.
+ */
+const PORTS = { from: 20_000, to: 32_768 };
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
@@ -34,7 +42,7 @@ export const REDIS_KEY_PREFIX = REDIS.REDIS_KEY_PREFIX;
 /** Runs of the agents API execute in a second process, in every file (`npm run e2e:golden:host`). */
 export const HOSTED = process.env.GOLDEN_HOST === 'true';
 
-/** What a handed-over run may look for on its request and not find. */
+/** What a handed-over run may look for on its request, or in its settings, and not find. */
 const UNSET = new Set<string>([
   /* Sent along when the web process has them (`RunCaller`); a queued run has a stored key. */
   'field tenantId',
@@ -42,6 +50,8 @@ const UNSET = new Set<string>([
   'field apiKeyBound',
   'field apiKeyMCPStrict',
   'field apiKeyOwnChatsOnly',
+  /* Handed over when the caller sends it there. The web chat uses the body and a header. */
+  'query generationProtocolVersion',
   /* Set by the run itself, after the place where it is handed over. */
   'field observedHistory',
   'field chatProjectContext',
@@ -52,9 +62,17 @@ const UNSET = new Set<string>([
   'field chatProjectFiles',
   'field chatProjectFilesPromise',
   'field chatProjectContextResourcesPromise',
+  'field chatProjectContextPromise',
+  'field turnContextUpdates',
+  'field resumeReplayed',
+  'field historyBranch',
+  'field resolvedAddedAgent',
+  'field _agentEventActionObserver',
   /* Kept for one request, and filled again on the other side. */
   'field __librechatRequestRoleCache',
   'field __librechatRequestPermissionCache',
+  /* A browser's session stays in the web process, which is asked for its tokens. */
+  'field session',
   /* Nothing sets it; the id of a request is `requestId`. */
   'field id',
   /* Set only where a person calls a tool without a run. */
@@ -62,6 +80,11 @@ const UNSET = new Set<string>([
   /* Node asks every stream whether it can be written to, and a request cannot. */
   'field writable',
   'field _writableState',
+  /* Looked at as the process starts, which it does not do with one of them. */
+  'setting OPENID_CLIENT_SECRET',
+  'setting OPENID_SESSION_SECRET',
+  /* Read as the service that renews a session is loaded. Its use would read OPENID_REUSE_TOKENS. */
+  'setting OPENID_REFRESH_BRIDGE_GRACE_MS',
 ]);
 
 const secret = (bytes: number) => randomBytes(bytes).toString('hex');
@@ -72,14 +95,62 @@ const SECRETS = {
   JWT_SECRET: secret(32),
   JWT_REFRESH_SECRET: secret(32),
 };
+/** What signs people in, and what opens stored secrets. The process that executes runs refuses it. */
+const LOGIN = {
+  CREDS_KEY: undefined,
+  CREDS_IV: undefined,
+  JWT_SECRET: undefined,
+  JWT_REFRESH_SECRET: undefined,
+  RAG_JWT_SECRET: undefined,
+  CODEAPI_JWT_PRIVATE_KEY: undefined,
+};
+/** The settings of the OpenID sign-in, which is the web process's as well. */
+const signsIn = (name: string) => name.startsWith('OPENID_') || name.startsWith('ALLOW_SOCIAL_');
+/** Signs people in to the code service, where a setup has it check them. */
+const CODE_KEY = generateKeyPairSync('ed25519')
+  .privateKey.export({ type: 'pkcs8', format: 'pem' })
+  .toString();
+const SIGNING = { AGENT_SIGNING_KEY: secret(32), RAG_JWT_SECRET: secret(32) };
 
 export async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  if (address == null || typeof address === 'string') throw new Error('No free port');
-  return address.port;
+  for (let tries = 1; ; tries++) {
+    const port = randomInt(PORTS.from, PORTS.to);
+    const server = net.createServer().listen(port, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+    } catch (error) {
+      if (tries === 20) throw error;
+      continue;
+    }
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
+}
+
+/** Starts a database, which picks a port that another process can take before it is bound. */
+export async function startDatabase<T>(create: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await create();
+    } catch (error) {
+      if (tries === PORT_TRIES || !portTaken(error)) throw error;
+    }
+  }
+}
+
+/** MongoDB prints that the port is in use and exits with 48. Whichever is seen first is reported. */
+const portTaken = (error: unknown): boolean =>
+  error instanceof Error &&
+  /^Port "\d+" already in use$|^Instance closed unexpectedly with code "48"/.test(error.message);
+
+/** What the server talks to. */
+export interface Urls {
+  provider: string;
+  mcp: string;
+  code?: string;
+  search?: string;
+  /** Its OpenID provider, and the certificate that one shows. */
+  identity?: { issuer: string; ca: string };
 }
 
 /** How a file's server differs from the plain one. */
@@ -118,6 +189,10 @@ export interface Setup {
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
   root?: string;
+  /** With `host`: the connections to that process can be cut (`link.mts`). */
+  linked?: boolean;
+  /** Messages a person may send in a minute. */
+  messages?: number;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
   /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
@@ -126,6 +201,10 @@ export interface Setup {
   search?: boolean;
   /** Model specs are enforced, and only one names an agent: `OFFERED` in `config.mts`. */
   enforced?: boolean;
+  /** People can sign in with OpenID (`idp.mts`), and an MCP server wants their token exchanged. */
+  signIn?: boolean;
+  /** A person's own provider key (`OWN` in `config.mts`), actions, and a signed-in code service. */
+  stored?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -137,11 +216,15 @@ export class Server {
   origin = '';
   /** Where the process that executes API runs listens, with `host`. */
   host = '';
+  /** With `linked`: stands before `host`. */
+  link: Link | undefined;
   mongo = '';
   /** Runs one pass of the schedule engine. */
   tick = '';
   /** The environment the server was started with, and the configuration it read. */
   env: Record<string, string | undefined> = {};
+  /** What the process that executes runs was started with, when there is one. */
+  hostEnv: Record<string, string | undefined> = {};
   config: unknown;
   private home = '';
   private child: ChildProcess | undefined;
@@ -156,10 +239,7 @@ export class Server {
   }
 
   /** With `first`, it is another server of the same installation: same database, same secrets. */
-  async start(
-    urls: { provider: string; mcp: string; code?: string; search?: string },
-    first?: Server,
-  ): Promise<void> {
+  async start(urls: Urls, first?: Server): Promise<void> {
     this.home = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-'));
     const dist = path.join(this.home, 'dist');
     fs.mkdirSync(dist);
@@ -167,7 +247,16 @@ export class Server {
       path.join(dist, 'index.html'),
       '<!doctype html><html lang="en-US"><head><base href="/" /></head><body></body></html>',
     );
-    if (this.setup.host) fs.writeFileSync(this.tokenFile, secret(32));
+    if (this.setup.host) {
+      fs.writeFileSync(this.tokenFile, secret(32));
+      /* The web process's own file, which the other process must not read. */
+      const file = Object.entries(SECRETS).map(([name, value]) => `${name}=${value}\n`);
+      fs.writeFileSync(path.join(this.home, '.env'), file.join(''));
+    }
+    if (this.setup.linked) {
+      this.link = new Link(() => this.host);
+      await this.link.start();
+    }
     this.mongo = first ? first.mongo : await this.createDatabase();
 
     const pick = this.setup.port ?? freePort;
@@ -180,10 +269,7 @@ export class Server {
   }
 
   /** False when another process holds a port. Any other failure to start throws. */
-  private async launch(
-    port: number,
-    urls: { provider: string; mcp: string; code?: string; search?: string },
-  ): Promise<boolean> {
+  private async launch(port: number, urls: Urls): Promise<boolean> {
     this.origin = `http://127.0.0.1:${port}`;
     if (this.setup.host) this.host = `http://127.0.0.1:${await freePort()}`;
     /* `boot.cjs` makes this link, and fails on one that an earlier try left. */
@@ -193,7 +279,9 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: host, webUrl: origin, tokenFile } : undefined,
+      host
+        ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs: 0 }
+        : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -213,11 +301,25 @@ export class Server {
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && REDIS),
+      ...(this.setup.host && SIGNING),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
       }),
+      ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
+      ...(urls.identity && {
+        NODE_EXTRA_CA_CERTS: urls.identity.ca,
+        ALLOW_SOCIAL_LOGIN: 'true',
+        ALLOW_SOCIAL_REGISTRATION: 'true',
+        OPENID_ISSUER: urls.identity.issuer,
+        OPENID_CLIENT_ID: CLIENT.id,
+        OPENID_CLIENT_SECRET: CLIENT.secret,
+        OPENID_SESSION_SECRET: SECRETS.JWT_REFRESH_SECRET,
+        OPENID_SCOPE: 'openid profile email',
+        OPENID_REUSE_TOKENS: 'true',
+        OPENID_CALLBACK_URL: '/oauth/openid/callback',
+      }),
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
       ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
@@ -227,6 +329,10 @@ export class Server {
         OPENAI_MODERATION: 'true',
         OPENAI_MODERATION_API_KEY: 'golden-provider-key',
         OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
+      }),
+      ...(this.setup.messages && {
+        LIMIT_MESSAGE_USER: 'true',
+        MESSAGE_USER_MAX: String(this.setup.messages),
       }),
       ...(this.setup.counted && COUNTED.env),
     };
@@ -243,7 +349,10 @@ export class Server {
   /** Starts the process that executes API runs, at the address the server knows. */
   private launchHost(): Promise<boolean> {
     const { port } = new URL(this.host);
-    this.runner = this.run({ ...this.env, PORT: port, GOLDEN_ENTRY: 'agent-host' });
+    const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
+    const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
+    this.hostEnv = { ...Object.fromEntries(shared), ...own };
+    this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
 
@@ -253,12 +362,13 @@ export class Server {
   }
 
   /** Ends it as a crash does, with no time to finish anything. */
-  async killHost(): Promise<void> {
-    const { runner } = this;
-    if (!runner || runner.exitCode != null) return;
-    const exited = new Promise((resolve) => runner.once('exit', resolve));
-    runner.kill('SIGKILL');
-    await exited;
+  killHost(): Promise<void> {
+    return crash(this.runner);
+  }
+
+  /** Ends every process of this server as a crash does. */
+  async kill(): Promise<void> {
+    await Promise.all([this.child, this.runner].map(crash));
   }
 
   private run(env: NodeJS.ProcessEnv): ChildProcess {
@@ -290,16 +400,19 @@ export class Server {
   }
 
   private async createDatabase(): Promise<string> {
-    const dbPath = await createFolder();
-    this.database = this.setup.replicated
-      ? await MongoMemoryReplSet.create({
-          replSet: { count: 1, ip: '127.0.0.1' },
-          instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
-        })
-      : await MongoMemoryServer.create({
-          instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
-        });
-    return this.database.getUri('golden');
+    const database = await startDatabase<MongoMemoryServer | MongoMemoryReplSet>(async () => {
+      const dbPath = await createFolder();
+      return this.setup.replicated
+        ? MongoMemoryReplSet.create({
+            replSet: { count: 1, ip: '127.0.0.1' },
+            instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
+          })
+        : MongoMemoryServer.create({
+            instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
+          });
+    });
+    this.database = database;
+    return database.getUri('golden');
   }
 
   /** Everything the server printed. */
@@ -336,6 +449,7 @@ export class Server {
 
   async stop(): Promise<void> {
     await Promise.all([this.runner, this.child].map(end));
+    await this.link?.stop();
     if (this.database) await stopMongo(this.database);
     if (this.host) this.checkRequest();
     if (process.env.GOLDEN_KEEP === 'true') {
@@ -344,6 +458,13 @@ export class Server {
     }
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+}
+
+async function crash(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode != null || child.signalCode != null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGKILL');
+  await exited;
 }
 
 async function end(child: ChildProcess | undefined): Promise<void> {

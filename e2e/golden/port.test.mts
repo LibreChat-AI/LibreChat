@@ -4,7 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { freePort, Server } from './server.mts';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { freePort, Server, startDatabase } from './server.mts';
 import { Harness } from './harness.mts';
 
 /** Holds a port, as a process that bound it first would, and answers every request with `status`. */
@@ -33,6 +34,31 @@ test('a server whose port was taken starts on another one', { timeout: 400_000 }
     await harness.stop();
     await Promise.all(holders.map((holder) => holder.close()));
   }
+});
+
+test('a database whose port was taken starts on another one', { timeout: 240_000 }, async (t) => {
+  const holder = await occupy(200);
+  t.after(holder.close);
+  let tries = 0;
+  /* Told to use the first port as it is, as if it had been free when the database chose it. */
+  const database = await startDatabase(() =>
+    MongoMemoryServer.create({
+      instance: tries++ ? {} : { port: holder.port, portGeneration: false },
+    }),
+  );
+  t.after(() => database.stop());
+  assert.equal(tries, 2);
+  assert.notEqual(database.instanceInfo?.port, holder.port);
+});
+
+test('any other failure of a database is not tried again', async () => {
+  let tries = 0;
+  const create = () => {
+    tries++;
+    return Promise.reject(new Error('No such binary'));
+  };
+  await assert.rejects(startDatabase(create), /No such binary/);
+  assert.equal(tries, 1);
 });
 
 test('any other failure to start is not tried again', { timeout: 240_000 }, async () => {

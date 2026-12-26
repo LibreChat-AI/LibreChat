@@ -20,14 +20,18 @@ export const digestPage = (publisher: string, calls: Iterable<TLiveCall>): strin
 
 /**
  * What a person agrees to when they allow a call: everything that they were shown about it, and
- * which server it was. If any of it changes, it is another call, and they are asked again.
+ * which server it was. If any of it changes, it is another call, and they are asked again. The first
+ * of these is stored; a stored one may be any of them, as the server's identity may.
  */
 export const digestSeen = (
   publisher: string,
   call: TLiveCall,
-  { owner, identity }: Pick<LiveServer, 'owner' | 'identity'>,
+  { owner, identities }: Pick<LiveServer, 'owner' | 'identities'>,
   kind: ToolKind,
-): string => digest({ publisher, call: digestCall(call), owner, identity, kind });
+): string[] =>
+  identities.map((identity) =>
+    digest({ publisher, call: digestCall(call), owner, identity, kind }),
+  );
 
 /**
  * Stands for a question as a whole, so that an answer cannot be about anything else, nor take the

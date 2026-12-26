@@ -7,7 +7,10 @@ import type { RunHandover, RunHandoverProtocol } from './handover';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { createErrorResponse } from '../openai/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { TURN_GENERATION_HEADER } from './generation';
+import { releaseAgentStartup } from '../startup';
 import { RUN_HANDOVER_PATHS } from './handover';
+import { isTurn } from './turn';
 
 /** Where runs execute, and the secret both sides know. */
 export interface RunHostTarget {
@@ -45,6 +48,12 @@ function refuse(
     sendResponsesErrorResponse(res, status, message, 'server_error', code);
     return;
   }
+  if (isTurn(protocol)) {
+    /** The code the browser waits and asks again for, with the same request id. */
+    const waits = status === 503;
+    res.status(status).json({ code: waits ? 'SERVER_NOT_READY' : code, error: message });
+    return;
+  }
   res.status(status).json(createErrorResponse(message, 'server_error', code));
 }
 
@@ -56,12 +65,16 @@ export function refuseUnavailable(res: Response, protocol: RunHandoverProtocol):
 
 function copyHeaders(headers: IncomingHttpHeaders, res: Response): void {
   for (const [name, value] of Object.entries(headers)) {
-    if (value != null && !CONNECTION_HEADERS.has(name)) res.setHeader(name, value);
+    if (value == null || CONNECTION_HEADERS.has(name) || name === TURN_GENERATION_HEADER) continue;
+    /** The web process may have set cookies of its own on this answer. */
+    if (name === 'set-cookie') res.append(name, value);
+    else res.setHeader(name, value);
   }
 }
 
 /** Writes the host's bytes as they arrive, no faster than the caller reads them. */
 function relay(answer: IncomingMessage, res: Response, done: () => void): void {
+  releaseAgentStartup(res.req);
   res.status(answer.statusCode ?? 502);
   copyHeaders(answer.headers, res);
   res.flushHeaders();
@@ -82,12 +95,14 @@ function relay(answer: IncomingMessage, res: Response, done: () => void): void {
  *
  * `node:http` rather than `fetch`, which gives up on an answer that takes over five minutes to
  * begin; a run that is not streamed may. Each run gets its own connection, because one that was
- * kept open can turn out closed only after the run was written to it.
+ * kept open can turn out closed only after the run was written to it. `onAnswer` gets the
+ * headers of the answer as soon as it begins.
  */
 export function sendRun(
   target: RunHostTarget,
   handover: RunHandover,
   res: Response,
+  onAnswer?: (headers: IncomingHttpHeaders) => void,
 ): Promise<void> {
   return new Promise((resolve) => {
     /** Its 'close' has been, so nobody would stop the run. A queued response is delivered again. */
@@ -113,7 +128,10 @@ export function sendRun(
         connected = true;
       });
     });
-    upstream.once('response', (answer) => relay(answer, res, resolve));
+    upstream.once('response', (answer) => {
+      onAnswer?.(answer.headers);
+      relay(answer, res, resolve);
+    });
     upstream.once('error', (error) => {
       if (left || res.headersSent) {
         if (!res.writableEnded) res.destroy();
@@ -123,7 +141,9 @@ export function sendRun(
         ...getSafeErrorMetadata(error),
         connected,
       });
-      if (connected) {
+      /** A chat turn with a request id starts once, however often it is asked for. */
+      const repeatable = isTurn(protocol) && typeof handover.body.clientRequestId === 'string';
+      if (connected && !repeatable) {
         refuse(
           res,
           protocol,

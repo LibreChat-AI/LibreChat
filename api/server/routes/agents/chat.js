@@ -18,6 +18,7 @@ const {
   createQueuedSessionMiddleware,
   createKeyRunResume,
   createImageAreaGate,
+  readTextKey,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -32,6 +33,7 @@ const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSe
 const { negotiateExistingGenerationProtocol } = require('~/server/controllers/agents/protocol');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const backgroundSignIn = require('~/server/services/BackgroundSignIn');
+const { runSignIn } = require('~/server/services/Agents/host');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
@@ -61,7 +63,7 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
 const restoreResumeContext = createChatResumeContext({
   jobs: GenerationJobManager,
   resolveFixed: createFixedApprovalResolver({
-    getKey: () => process.env.CREDS_KEY,
+    getKey: readTextKey,
     registry: { getFixedScheduleJob },
     canAccess: require('~/server/services/Schedules/pause'),
     jobs: GenerationJobManager,
@@ -92,6 +94,7 @@ router.use(guardSubagentThreadTurn);
 router.use(
   createQueuedSessionMiddleware({
     getKey: () => process.env.CREDS_KEY,
+    remote: runSignIn.client,
     getQueuedOpenIDSession,
     createOpenIDSessionTokenProvider,
   }),

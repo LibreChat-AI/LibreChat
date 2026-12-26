@@ -1232,7 +1232,10 @@ endpoints:
   # agents:
   #   # Execute agents API runs in a second process, started with `npm run agent-host` and a PORT of
   #   # its own (3081 by default). Unset, they execute in the web process. Both processes read this
-  #   # file at startup and need the same environment, USE_REDIS and USE_REDIS_STREAMS included.
+  #   # file at startup. The second one reads its environment from .env.agent-host: a copy of .env
+  #   # without what only the web process uses (JWT_SECRET, OPENID_CLIENT_SECRET, EMAIL_PASSWORD,
+  #   # RAG_JWT_SECRET, CODEAPI_JWT_PRIVATE_KEY and the like), with which it does not start. Both
+  #   # need the same AGENT_SIGNING_KEY, USE_REDIS and USE_REDIS_STREAMS.
   #   # Neither address is for the public: use a private network, or https between machines.
   #   host:
   #     url: http://localhost:3081      # where the web process reaches the second one
@@ -1241,6 +1244,8 @@ endpoints:
   #     # user. Every line is accepted and the first is sent, so a secret can be replaced in steps.
   #     tokenFile: /run/secrets/agent-host-token
   #     # queueTimeoutMs: 30000         # how long the second one waits for work to be queued
+  #     # tokenTimeoutMs: 60000         # how long it waits for a token of the run's user
+  #     # ticketGraceMs: 3600000        # how long a run may still ask for one after its end
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:
@@ -1317,6 +1322,15 @@ endpoints:
   #   # long tool runs), so proxies with an idle timeout (Cloudflare 100 s, nginx 60 s) keep it
   #   # open. Defaults to 25000 ms; 0 disables.
   #   streamKeepaliveIntervalMs: 25000
+  #   # With Redis, each run shows that its server is alive. When that server is gone, another one
+  #   # ends the run, keeps the part of the answer that arrived and tells the user to try again.
+  #   # The lease runs out `ttlMs` after the last sign of life, and the run is ended
+  #   # `recoverAfterMs` later (default 30000, 5000 to 600000). Keep `recoverAfterMs` longer than a
+  #   # Redis failover takes, or runs that are still alive end with it. `false` turns leases off.
+  #   redisGenerationLease:
+  #     ttlMs: 10000
+  #     graceMs: 2000
+  #     recoverAfterMs: 30000
   #   # (optional) Default recursion depth for agents, defaults to 25
   #   recursionLimit: 50
   #   # Maximum provider error characters retained without content protection (0 hides detail).

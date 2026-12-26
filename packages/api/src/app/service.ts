@@ -28,8 +28,9 @@ import type { EnvReferencePolicy } from './allowlist';
 import type { SecretRebinding } from './rebinding';
 import type { ServerRequest } from '~/types/http';
 import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './overrides';
+import { listRunSecrets, resolveRuntimeConfigSecrets } from '~/admin/secrets';
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
-import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
+import { getRunGrant, getRunSecrets } from '~/agents/host/context';
 import { normalizeEndpointReferences } from './references';
 import { reportRefusedReference } from './destinations';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -583,6 +584,8 @@ export interface GetAppConfigOptions {
    * `refresh`, the YAML base config is not reloaded.
    */
   bypassOverrideCache?: boolean;
+  /** Leave stored credentials as stored, for a reader that opens the ones it needs itself. */
+  sealed?: boolean;
 }
 
 /** What `resolveConfigLayers` resolves: one set of override documents, as `getAppConfig` merges them. */
@@ -780,19 +783,58 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   const scopeVersions = new WeakMap<AppConfig, string>();
   const warnRebinding = createRebindingWarner();
   const runtimeConfigs = new WeakMap<AppConfig, AppConfig>();
+  const runConfigs = new WeakMap<object, WeakMap<AppConfig, AppConfig>>();
+  const unopenedSecrets = new WeakMap<object, Set<string>>();
 
   /**
    * A merged config with its stored credentials decrypted for runtime readers. The override cache
    * (shared through Redis when `APP_CONFIG` is not kept in memory) holds the config as merged,
-   * with ciphertext; each read decrypts it, once per cached object.
+   * with ciphertext; each read decrypts it, once per cached object. What a run was handed over is
+   * kept for that run only.
    */
   function withRuntimeSecrets(merged: AppConfig): AppConfig {
-    let resolved = runtimeConfigs.get(merged);
+    const grant = getRunGrant();
+    let configs = grant ? runConfigs.get(grant) : runtimeConfigs;
+    if (grant && !configs) {
+      configs = new WeakMap();
+      runConfigs.set(grant, configs);
+    }
+    let resolved = configs?.get(merged);
     if (!resolved) {
       resolved = resolveRuntimeConfigSecrets(merged);
-      runtimeConfigs.set(merged, resolved);
+      configs?.set(merged, resolved);
     }
     return resolved;
+  }
+
+  /**
+   * Sees to it that a run that was handed over can open every credential of `merged`. An
+   * administrator may have replaced one since, and either process can be the first to read it, so
+   * the web process is asked again. False when one is still missing. Then a cached `merged` is out
+   * of date, and what is missing from one just read opens nowhere and is not asked for again.
+   */
+  async function bringSecrets(merged: AppConfig, isFresh: boolean): Promise<boolean> {
+    const grant = getRunGrant();
+    if (!grant) return true;
+    const unopened = unopenedSecrets.get(grant) ?? new Set<string>();
+    const listMissing = () =>
+      listRunSecrets(merged).filter((it) => !grant.settings.has(it) && !unopened.has(it));
+    if (listMissing().length === 0) return true;
+    try {
+      const settings = await getRunSecrets()?.settings();
+      settings?.forEach((secret, stored) => grant.settings.set(stored, secret));
+      /** What was decrypted before may lack a credential that is known only now. */
+      runConfigs.delete(grant);
+    } catch (error) {
+      logger.warn("[getAppConfig] A run's settings were not opened", getSafeErrorMetadata(error));
+      return false;
+    }
+    const missing = listMissing();
+    if (isFresh) {
+      missing.forEach((stored) => unopened.add(stored));
+      unopenedSecrets.set(grant, unopened);
+    }
+    return missing.length === 0;
   }
 
   /**
@@ -1079,7 +1121,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       resolvedPrincipals,
       skipRuntimeAugmentation,
       bypassOverrideCache,
+      sealed,
     } = options;
+    const withSecrets = sealed ? (config: AppConfig) => config : withRuntimeSecrets;
 
     const ambientTenantId = getTenantId();
     const requestedTenantId = tenantId === SYSTEM_TENANT_ID ? undefined : tenantId;
@@ -1181,11 +1225,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           getSafeErrorMetadata(error),
         );
       }
-      if (cachedMerged) {
-        if (cachedMerged === BASE_OVERRIDE_SENTINEL) {
-          return await augment(withRuntimeSecrets(scopedBaseConfig));
-        }
-        return await augment(withRuntimeSecrets(cachedMerged));
+      if (cachedMerged === BASE_OVERRIDE_SENTINEL) {
+        return await augment(withSecrets(scopedBaseConfig));
+      }
+      if (cachedMerged && (sealed || (await bringSecrets(cachedMerged, false)))) {
+        return await augment(withSecrets(cachedMerged));
       }
     }
 
@@ -1256,7 +1300,8 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
         );
       }
     }
-    return await augment(withRuntimeSecrets(merged));
+    if (!sealed) await bringSecrets(merged, true);
+    return await augment(withSecrets(merged));
   }
 
   /**

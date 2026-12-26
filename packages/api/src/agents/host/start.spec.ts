@@ -11,7 +11,14 @@ import { startRunHost } from './start';
 const token = 'service-token-'.repeat(4);
 const config = { endpoints: {} } as AppConfig;
 const target = { url: 'http://127.0.0.1:1', token };
-const settings = { tokens: [token], host: target, web: target, queueTimeoutMs: 1000 };
+const settings = {
+  tokens: [token],
+  host: target,
+  web: target,
+  queueTimeoutMs: 1000,
+  tokenTimeoutMs: 1000,
+  ticketGraceMs: 1000,
+};
 
 let steps: string[];
 let server: Server | undefined;
@@ -60,6 +67,33 @@ afterEach(async () => {
 });
 
 describe('startRunHost', () => {
+  it('does nothing at all with a secret of the web process, and names it without its value', async () => {
+    deps.env = { ...deps.env, JWT_SECRET: 'the-value', OPENID_CLIENT_SECRET: ' ' };
+    const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const failure = await startRunHost(deps).catch((error: Error) => error);
+    expect(steps).toEqual([]);
+    if (failure instanceof Error) {
+      expect(failure.message).toContain('JWT_SECRET');
+      expect(failure.message).not.toContain('the-value');
+      expect(failure.message).not.toContain('OPENID_CLIENT_SECRET');
+    } else expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('does not take runs with the token for workers, whatever the configuration calls it', async () => {
+    const pairing = { allowPrincipalWorkers: true, tokenEnv: 'MY_WORKERS' };
+    const environments = [{ id: 'own', type: 'attached', pairing }];
+    deps.loadConfig = async () =>
+      ({ endpoints: { agents: { statefulCodeSessions: { environments } } } }) as never;
+    deps.env = { ...deps.env, MY_WORKERS: 'the-value' };
+    const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const failure = await startRunHost(deps).catch((error: Error) => error);
+    expect(steps).not.toContain('mount');
+    if (failure instanceof Error) {
+      expect(failure.message).toContain('MY_WORKERS');
+      expect(failure.message).not.toContain('the-value');
+    } else expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it('is alive, but not ready, until everything a run uses is connected', async () => {
     const during: number[] = [];
     deps.open = async () => {
@@ -87,7 +121,11 @@ describe('startRunHost', () => {
       server = await startRunHost(deps);
       expect(early[0].status).toBe(503);
       expect(early[0].headers.get('retry-after')).toBe('1');
-      expect(await early[0].json()).toMatchObject({ error: { code: RUN_HOST_UNAVAILABLE } });
+      expect(await early[0].json()).toMatchObject(
+        path === RUN_HANDOVER_PATHS.chat || path === RUN_HANDOVER_PATHS.handoff
+          ? { code: 'SERVER_NOT_READY' }
+          : { error: { code: RUN_HOST_UNAVAILABLE } },
+      );
       expect(ran).not.toHaveBeenCalled();
       expect((await send()).status).toBe(200);
     },

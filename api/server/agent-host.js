@@ -1,5 +1,10 @@
 /** Wiring of the process that executes agent runs (`endpoints.agents.host`). */
-require('../config/credentials');
+/* Not the web process's file, which holds secrets this process refuses to start with. */
+process.env.LIBRECHAT_ENV_PATH ||= '.env.agent-host';
+require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH });
+const { reserveWebSecrets, cleanClientVariables } = require('@librechat/api/credentials');
+reserveWebSecrets();
+cleanClientVariables();
 
 const telemetry = require('./telemetry');
 const path = require('path');
@@ -19,7 +24,10 @@ const {
   getAgentCheckpointer,
   performStartupChecks,
   registerShutdownTask,
+  createRunAsker,
+  createRunSecrets,
   createRunQueueClient,
+  createRunSignInClient,
   handleUncaughtErrors,
   waitForKeyvRedisClient,
   loadConfiguredToolApprovalHooks,
@@ -47,10 +55,13 @@ const { closeArtifactChecker } = require('./services/Exhibits');
 const { attachAuditPolicy, getAppConfig } = require('./services/Config');
 const initializeMCPs = require('./services/initializeMCPs');
 const { getAccessibleMCPServers } = require('./services/MCP');
-const { readHostSettings } = require('./services/Agents/host');
+const { readHostSettings, runSignIn } = require('./services/Agents/host');
 
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();
+
+/** Asks the web process, once the settings that say where it is were read. */
+let ask;
 
 const prepare = async (app, appConfig) => {
   /* Also tells history reads here to check for an edit that the web process is publishing. */
@@ -71,6 +82,9 @@ const mount = (app, appConfig) => {
   /* Loaded late, as in the web process: their rate limiters read `rateLimits` as they load. */
   const { chatCompletion, response } = require('./routes/agents/execution');
   const { checkRemoteAgentsFeature } = require('./routes/agents/middleware');
+  const { handedOver } = require('./routes/agents/turn');
+  const { firstTurn } = require('./routes/agents/sessionHandoff');
+  const chat = require('./routes/agents/chat');
   const {
     checkBan,
     agentRunLimiters,
@@ -81,6 +95,8 @@ const mount = (app, appConfig) => {
   const intake = createRunIntake({
     admitWorker: admitBackgroundResponse,
     findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
+    turns: { signIn: runSignIn.client },
+    secrets: () => ask && createRunSecrets(ask),
   });
 
   if (telemetry.enabled) app.use(telemetry.telemetryMiddleware);
@@ -105,6 +121,14 @@ const mount = (app, appConfig) => {
     ...onlyQueued(agentRunLimiters),
     ...response,
   );
+  app.post('/api/agents/chat', intake('chat'), tracking, ...handedOver, chat);
+  app.post(
+    '/api/agents/session-handoff/confirmations',
+    intake('handoff'),
+    tracking,
+    strictConfigMiddleware,
+    ...firstTurn,
+  );
   if (telemetry.enabled) app.use(telemetry.telemetryErrorMiddleware);
   app.use(ErrorController);
 
@@ -120,8 +144,10 @@ const mount = (app, appConfig) => {
 
 const open = async ({ config, settings, address }) => {
   const { agents } = config.endpoints;
+  runSignIn.use(createRunSignInClient(settings));
+  ask = createRunAsker(settings);
   await runAsSystem(async () => {
-    await initializeMCPs();
+    await initializeMCPs({ sealed: true });
     await initializeOAuthReconnectManager();
   });
   initializeBackgroundResponses(address);

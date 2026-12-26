@@ -13,15 +13,18 @@ import {
 import type { TAutomationLimits, TScheduleToolsConfig } from 'librechat-data-provider';
 import type { AppConfig, ISchedule } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
+import type { AutomationCall } from '~/agents/automations/call';
+import type { RunSecrets } from '~/agents/host/context';
 import type { ScheduleWriteDeps } from './write';
 import type { ScheduleToolDeps } from './tools';
 import type { ScheduleLimits } from './types';
 import type { ServerRequest } from '~/types';
+import { createScheduleCaller, createScheduleToolResolver, registerScheduleTools } from './tools';
 import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
-import { createScheduleToolResolver, registerScheduleTools } from './tools';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { applyTurnMemoryPolicy } from '~/agents/chat/policy';
+import { withRunTicket } from '~/agents/host/context';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { DEFAULT_SCHEDULE_LIMITS } from './types';
 import { createScheduleWriter } from './write';
@@ -77,6 +80,12 @@ interface Setup {
   locals?: Record<string, string>;
   deps?: Partial<ScheduleWriteDeps>;
   conversationId?: string;
+  /** What the web process has, for a run that was handed over. */
+  web?: {
+    role?: Partial<Record<Permissions, boolean>>;
+    schedule?: TScheduleToolsConfig;
+    state?: string;
+  };
 }
 
 /** Ends a schedule as the engine does once nothing is left to run. */
@@ -130,6 +139,12 @@ async function open(setup: Setup = {}) {
     await methods.eraseScheduleIfDrained(id);
     return 'deleted' as const;
   });
+  const deps = {
+    writer,
+    methods,
+    deleteSchedule,
+    clientUrl: 'https://chat.example.com/',
+  } as ScheduleToolDeps;
   const toolRegistry: LCToolRegistry = new Map();
   const { toolNames, toolDefinitions } = await registerScheduleTools({
     req,
@@ -141,14 +156,32 @@ async function open(setup: Setup = {}) {
   const resolve = createScheduleToolResolver({
     getRoleByName,
     checkCapability: async () => setup.capability ?? true,
-    getDeps: () =>
-      ({
-        writer,
-        methods,
-        deleteSchedule,
-        clientUrl: 'https://chat.example.com/',
-      }) as ScheduleToolDeps,
+    getDeps: () => {
+      if (setup.web) throw new Error('Only the web process has these');
+      return deps;
+    },
   });
+  const { web } = setup;
+  const execute = createScheduleCaller({
+    app: {
+      locals: { scheduleEngineState: web?.state ?? 'armed' },
+    } as unknown as ServerRequest['app'],
+    getDeps: () => deps,
+    getAppConfig: async () =>
+      ({
+        endpoints: {
+          agents: { schedule: web?.schedule, capabilities: [AgentCapabilities.schedule] },
+        },
+      }) as unknown as AppConfig,
+    getRoleByName: async () =>
+      ({
+        permissions: { [PermissionTypes.SCHEDULES]: { USE: true, CREATE: true, ...web?.role } },
+      }) as never,
+  });
+  const automate = jest.fn((asked: AutomationCall) =>
+    execute(req.user!, JSON.parse(JSON.stringify(asked))),
+  );
+  const secrets = { automate } as unknown as RunSecrets;
   const agent = {
     id: AGENT,
     tool_options: { [AgentCapabilities.schedule]: { limits: setup.agentLimits } },
@@ -161,20 +194,23 @@ async function open(setup: Setup = {}) {
   ): Promise<Outcome> => {
     const tool = await resolve({ tool: name, req, agent, toolRegistry })?.();
     if (!tool) throw new Error(`${name} was not loaded`);
-    const result = await tool.invoke(
-      { id: toolCallId, name, args, type: 'tool_call' },
-      {
-        configurable: {
-          requestBody: { messageId, conversationId: setup.conversationId ?? CHAT },
+    const invoke = () =>
+      tool.invoke(
+        { id: toolCallId, name, args, type: 'tool_call' },
+        {
+          configurable: {
+            requestBody: { messageId, conversationId: setup.conversationId ?? CHAT },
+          },
         },
-      },
-    );
+      );
+    const result = await (setup.web ? withRunTicket('ticket', invoke, { secrets }) : invoke());
     return JSON.parse(String(result.content ?? result));
   };
   return {
     call,
     req,
     userId,
+    automate,
     toolNames,
     toolRegistry,
     toolDefinitions,
@@ -185,6 +221,60 @@ async function open(setup: Setup = {}) {
     stored: (): Promise<ISchedule[]> => methods.getSchedulesByUser(userId),
   };
 }
+
+describe('a run that was handed over', () => {
+  it('has the web process create, list and cancel, with what its request says', async () => {
+    /** Only the web process knows whether schedules run. */
+    const locals = { scheduleEngineState: 'starting' };
+    const { create, call, automate, stored } = await open({ web: {}, locals });
+    const { created } = await create({ in_minutes: 120 });
+    expect(automate.mock.calls[0][0]).toMatchObject({
+      tool: CREATE_SCHEDULE,
+      agentId: AGENT,
+      conversationId: CHAT,
+      timezone: 'Europe/Berlin',
+      isShared: false,
+      inChannel: false,
+    });
+    expect(await stored()).toEqual([
+      expect.objectContaining({ id: created?.id, timezone: 'Europe/Berlin' }),
+    ]);
+    expect((await call(LIST_SCHEDULES, {})).schedules).toHaveLength(1);
+    expect(await call(CANCEL_SCHEDULE, { id: created?.id })).toMatchObject({
+      cancelled: { id: created?.id },
+    });
+  });
+
+  it('creates one schedule for a call that it executes again', async () => {
+    const { create, stored } = await open({ web: {} });
+    const [first, second] = [
+      await create({ in_minutes: 120 }, { toolCallId: 'same' }),
+      await create({ in_minutes: 120 }, { toolCallId: 'same' }),
+    ];
+    expect(second.created?.id).toBe(first.created?.id);
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('is refused by the role the person has in the web process', async () => {
+    const { create, stored } = await open({ web: { role: { [Permissions.CREATE]: false } } });
+    expect((await create({ in_minutes: 120 })).error?.code).toBe('not_permitted');
+    expect(await stored()).toHaveLength(0);
+  });
+
+  it('keeps to the limits of the web process, and to stricter ones of the agent', async () => {
+    const hourly = { cron: '0 * * * *' };
+    const operator = await open({ web: { schedule: { minIntervalMinutes: 120 } } });
+    expect((await operator.create(hourly)).error?.code).toBe('interval_too_short');
+    const agent = await open({ web: {}, agentLimits: { minIntervalMinutes: 120 } });
+    expect((await agent.create(hourly)).error?.code).toBe('interval_too_short');
+  });
+
+  it('creates nothing while the web process runs no schedules', async () => {
+    const { create, stored } = await open({ web: { state: 'unavailable' } });
+    expect((await create({ in_minutes: 120 })).error?.code).toBe('unavailable');
+    expect(await stored()).toHaveLength(0);
+  });
+});
 
 describe('create_schedule', () => {
   it('schedules one run a number of minutes from now, in a new chat', async () => {

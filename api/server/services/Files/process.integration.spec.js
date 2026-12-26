@@ -30,6 +30,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createToolValueReader: () => jest.fn(),
   ...jest.requireActual('../../../../packages/api/src/agents/chat/state'),
   ...jest.requireActual('../../../../packages/api/src/files/finalize'),
   ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),

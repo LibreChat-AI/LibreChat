@@ -22,6 +22,7 @@ import type { NextFunction, Response } from 'express';
 import type { OpenIDRequest, TokenPreference } from '~/auth/openid/types';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
 import type { RequestUser, ServerRequest } from '~/types/http';
+import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
 import type { LoadAddedAgentDeps } from '~/agents/added';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
@@ -30,9 +31,13 @@ import {
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
+import {
+  bindUpstreamTokens,
+  readUpstreamTokens,
+  refuseUpstreamTokens,
+} from '~/auth/openid/upstream';
 import { getUploadExtractedTextPlan, UPLOAD_EXTRACTED_TEXT_PLANS } from '~/protection/files';
 import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
-import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
 import { mergeHeaders, filterUnshadowedHeaders } from '~/utils/headers';
 import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
 import { isRetryableOboExchangeError } from '~/mcp/oauth/obo';
@@ -165,14 +170,14 @@ function getTargetHeaders(
   }
 }
 
-/** Browser requests already carry the ID token. A queued request must load it even
- * when the model forwards only the ID token. The header resolver checks its expiry. */
+/** Browser requests already carry the ID token. A request that has to ask for its tokens must
+ * load it even when the model forwards only the ID token. The header resolver checks its expiry. */
 function headerCredential(
   headers: Record<string, string> | undefined,
-  queued: boolean,
+  asks: boolean,
 ): TokenPreference | undefined {
   if (
-    queued &&
+    asks &&
     Object.values(headers ?? {}).some(
       (value) =>
         typeof value === 'string' &&
@@ -183,7 +188,7 @@ function headerCredential(
   if (needsOpenIDAccessToken(headers)) return 'access_token';
 }
 
-function anyForwardsOpenIDToken(endpoints: Endpoints, queued: boolean): boolean {
+function allHeaders(endpoints: Endpoints): (Record<string, string> | undefined)[] {
   return [
     endpoints.all?.headers,
     endpoints.openAI?.headers,
@@ -193,7 +198,27 @@ function anyForwardsOpenIDToken(endpoints: Endpoints, queued: boolean): boolean 
       (group) => group?.additionalHeaders,
     ),
     ...(endpoints.custom ?? []).map((config) => config.headers),
-  ].some((headers) => headerCredential(headers, queued) != null);
+  ];
+}
+
+function anyForwardsOpenIDToken(endpoints: Endpoints, asks: boolean): boolean {
+  return allHeaders(endpoints).some((headers) => headerCredential(headers, asks) != null);
+}
+
+/** Whether any model endpoint is configured to be sent the user's ID token. */
+export function forwardsIdToken(endpoints: Endpoints): boolean {
+  return allHeaders(endpoints).some((headers) => headerCredential(headers, true) === 'id_token');
+}
+
+/**
+ * Where a turn asks for tokens its request does not carry: the browser session a queued turn was
+ * sent from, or the web process, for a person whose turn runs in another one.
+ */
+function readTurnTokens(req: TurnRequest): UpstreamTokenProvider | undefined {
+  const kind = readTurnKind(req);
+  if (kind !== 'queued' && kind !== 'user') return undefined;
+  const source = readUpstreamTokens(req, req.user);
+  return source === refuseUpstreamTokens ? undefined : source;
 }
 
 /**
@@ -238,7 +263,7 @@ async function getTurnTargets(
     savedAgentId ? resolveAddedAgent(req, savedAgentId, getAgent) : undefined,
   ]);
   const targets: Target[] = [];
-  const summary = readTurnKind(req) === 'queued' ? req.config?.summarization : undefined;
+  const summary = readTurnTokens(req) ? req.config?.summarization : undefined;
   const add = (endpoint?: string | null, model?: string | null) => {
     if (endpoint) {
       targets.push({ endpoint, model: model ?? undefined });
@@ -302,9 +327,9 @@ async function getTurnTargets(
  * read from the session at authentication, and the header resolver refuses an expired or missing
  * access token only once the turn is running. The session reuses its live token or refreshes it
  * through the IdP, as for MCP bearer headers; when it cannot, the request ends with a 401 before
- * the turn starts, so the client refreshes its session and retries. A queued turn has a separate source
- * bound at admission. Model and MCP templates need a snapshot before substitution.
- * OBO exchanges still fetch the live session at tool invocation.
+ * the turn starts, so the client refreshes its session and retries. A queued turn, and a person's
+ * that runs in another process, have a separate source bound at admission. Model and MCP templates
+ * need a snapshot before substitution. OBO exchanges still fetch the live session at tool invocation.
  */
 export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
   return async function refreshOpenIDToken(
@@ -314,18 +339,23 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
   ): Promise<void> {
     const user = req.user;
     const endpoints = req.config?.endpoints;
-    const queued = readTurnKind(req) === 'queued' ? readUpstreamTokens(req, user) : undefined;
-    if (user == null || (!queued && req.authStrategy !== 'openidJwt')) {
+    const source = readTurnTokens(req);
+    /** The browser renews its session and asks again. No one is there to do that for a queued turn. */
+    const isPerson = readTurnKind(req) === 'user';
+    if (user == null || (!source && req.authStrategy !== 'openidJwt')) {
       return next();
     }
     let check: ((server: ParsedServerConfig) => TokenPreference | undefined) | undefined;
-    if (queued && !user.federatedTokens?.access_token) {
+    if (source && !user.federatedTokens?.access_token) {
       check = getOpenIDCredential;
-    } else if (!queued && req.session != null && !req.session.openidTokens) {
+    } else if (
+      !source &&
+      (readUpstreamTokens(req, user) || (req.session != null && !req.session.openidTokens))
+    ) {
       // A still-valid ID bearer can outlive the session that supplies OBO's access token.
       check = (server) => (server.obo != null ? 'access_token' : undefined);
     }
-    const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!queued);
+    const forwards = endpoints != null && anyForwardsOpenIDToken(endpoints, !!source);
     const tokenInfo = forwards ? extractOpenIDTokenInfo(user) : null;
     const needsHeader = endpoints != null && tokenInfo != null && !isOpenIDTokenValid(tokenInfo);
     if (!check && !needsHeader) {
@@ -339,7 +369,7 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       if (endpoints && (needsHeader || child)) {
         for (const target of turn.targets) {
           if (required === 'id_token') break;
-          required = headerCredential(getTargetHeaders(endpoints, target), !!queued) ?? required;
+          required = headerCredential(getTargetHeaders(endpoints, target), !!source) ?? required;
         }
       }
       return required;
@@ -349,8 +379,12 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
       const current = extractOpenIDTokenInfo(user);
       return isOpenIDTokenValid(current) && (required !== 'id_token' || isIdTokenCurrent(current));
     };
+    const reauthRequired = (cause?: unknown) => {
+      const Failure = isPerson ? OpenIDReauthRequiredError : QueuedReauthRequiredError;
+      return Object.assign(new Failure(REAUTH_MESSAGE), { cause });
+    };
     const hydrate = async (required: TokenPreference) => {
-      if (!queued) {
+      if (!source) {
         const error = await refreshSessionAccessToken({
           req,
           res,
@@ -365,14 +399,14 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
 
       let tokens;
       try {
-        tokens = await queued();
+        tokens = await source();
         // Access and ID tokens can expire independently. Only renew an ID token a template needs.
         if (
           required === 'id_token' &&
           tokens &&
           !isIdTokenCurrent(extractOpenIDTokenInfo({ provider: 'openid', federatedTokens: tokens }))
         ) {
-          tokens = await queued({ forceRefresh: true });
+          tokens = await source({ forceRefresh: true });
         }
       } catch (error) {
         logger.warn(
@@ -382,9 +416,7 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
         if (isRetryableOboExchangeError(error)) {
           throw new MCPAuthenticationRefreshError(error);
         }
-        const failure = new QueuedReauthRequiredError(REAUTH_MESSAGE);
-        failure.cause = error;
-        throw failure;
+        throw reauthRequired(error);
       }
 
       if (tokens?.access_token) {
@@ -395,15 +427,15 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
         };
       }
       if (!ready(required)) {
-        throw new QueuedReauthRequiredError(REAUTH_MESSAGE);
+        throw reauthRequired();
       }
     };
 
-    if (queued && check) {
+    if (source && check) {
       // Siblings share the request user. Serialize snapshot updates so an older access-only
       // read cannot overwrite a newer ID-token renewal. OBO always calls the live provider.
       let pending = Promise.resolve();
-      bindUpstreamTokens(req, user.id, queued, async (child) => {
+      bindUpstreamTokens(req, user.id, source, async (child) => {
         const required = await requirement(child);
         if (!required) return;
         const ensure = async () => {
@@ -416,7 +448,12 @@ export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
     }
     try {
       const required = await requirement();
-      if (required) await hydrate(required);
+      if (required) {
+        await hydrate(required);
+      } else if (isPerson && source && forwards && !ready('access_token')) {
+        /** For a title or a memory step, which goes without the token as it would with none. */
+        await hydrate('access_token').catch(() => undefined);
+      }
     } catch (error) {
       if (error instanceof QueuedReauthRequiredError) {
         res.status(error.statusCode).json({ code: error.code, message: error.message });

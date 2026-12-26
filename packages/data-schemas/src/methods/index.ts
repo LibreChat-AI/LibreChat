@@ -85,7 +85,7 @@ import { createUserMethods, DEFAULT_SESSION_EXPIRY, type UserMethods } from './u
 import { createTokenMethods, type TokenMethods } from './token';
 import { createTokenListMethods, type TokenListMethods } from './tokenList';
 import { createRoleMethods, RoleConflictError, RoleDeletionError } from './role';
-import { createKeyMethods, type KeyMethods } from './key';
+import { createKeyMethods, type KeyDeps, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
@@ -463,7 +463,7 @@ export type AllMethods = {
   SessionReadStorage;
 
 /** Dependencies injected from the api layer into createMethods */
-export interface CreateMethodsDeps extends FixedScheduleWrites {
+export interface CreateMethodsDeps extends FixedScheduleWrites, KeyDeps {
   toolFavorites?: ToolFavoriteMethods;
   getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
   /** Matches a model name to a canonical key. From @librechat/api. */
@@ -697,7 +697,7 @@ export function createMethods(
     ...createPasskeyMethods(mongoose),
     withRoleRecovery,
     ...roleMethods,
-    ...createKeyMethods(mongoose),
+    ...createKeyMethods(mongoose, deps),
     ...createFileMethods(mongoose),
     ...createFileStorageMethods(mongoose),
     ...createMemoryMethods(mongoose),

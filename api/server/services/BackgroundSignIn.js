@@ -1,5 +1,6 @@
 const client = require('openid-client');
 const {
+  readOpenIDLogin,
   buildOpenIDRefreshParams,
   createBackgroundSignInHost,
   createOpenIDBackgroundProvider,
@@ -8,11 +9,10 @@ const { createChannelRunStorage } = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
 const flights = require('~/server/services/OpenIDRefreshFlight');
 const readSlackProfile = require('./SlackProfile');
+const { runSignIn } = require('./Agents/host');
 const methods = require('~/models');
 
-const redirectUri = `${process.env.DOMAIN_SERVER || 'http://localhost:3080'}${
-  process.env.OPENID_CALLBACK_URL || '/oauth/openid/callback'
-}`;
+const getLogin = () => readOpenIDLogin(process.env);
 
 module.exports = createBackgroundSignInHost({
   methods,
@@ -22,13 +22,12 @@ module.exports = createBackgroundSignInHost({
   getAppConfig: (options) => require('~/server/services/Config').getAppConfig(options),
   readChannelRun: createChannelRunStorage(mongoose).read,
   readSlackProfile,
-  redirectUri,
+  getLogin,
+  remote: runSignIn.client,
   clientUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   provider: createOpenIDBackgroundProvider({
     client,
-    redirectUri,
-    scope: process.env.OPENID_SCOPE,
-    audience: process.env.OPENID_AUDIENCE,
+    getLogin,
     getRefreshParams: () => buildOpenIDRefreshParams(),
     getConfig: () => require('~/strategies/openidStrategy').getOpenIdConfig(),
   }),

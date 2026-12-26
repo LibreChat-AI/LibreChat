@@ -47,7 +47,6 @@ function setup(options: {
         posts.push(args);
         return { ok: true };
       }),
-    ...(options.awaits != null && { awaits: () => options.awaits === true }),
   };
   const conversationId = options.conversationId ?? 'convo-1';
   const claimed: TriggerRunAnswering = {
@@ -62,6 +61,7 @@ function setup(options: {
       }),
     },
     answer: jest.fn(async () => options.answer ?? 'The fix looks right.'),
+    awaits: () => options.awaits === true,
     source: jest.fn(async () =>
       options.source === 'none' ? null : ({ admit: () => null, reply } as unknown as Source),
     ),
