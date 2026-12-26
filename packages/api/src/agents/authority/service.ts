@@ -9,8 +9,9 @@ import {
   MAX_RUN_GRANT_AGENTS,
   codeWorkspaceDefaultsSchema,
   runGrantTargetSchema,
-  splitMCPToolKey,
-  buildServerNameAliases,
+  isUnclearGrantItem,
+  createGrantItemReader,
+  isGrantGroup,
 } from 'librechat-data-provider';
 import type {
   CodeWorkspaceSelection,
@@ -27,11 +28,14 @@ import type {
   ConfirmRunGrant,
 } from 'librechat-data-provider';
 import type { RunGrantExtension, RunGrantSnapshot, RunGrantStorage } from '@librechat/data-schemas';
-import type { RunGrantAuthority, RunGrantFailureReason } from './contract';
+import type { RunGrantAuthority, RunGrantFailureReason, RunGrantGroups } from './contract';
 import { getRunGrantPolicyRevision } from './policy';
 import { failureFixtures } from './failures';
 
 const HOUR_MS = 3_600_000;
+
+/** For what an item is, not for which server it is on. */
+const readItem = createGrantItemReader();
 
 export interface RunGrantLimits {
   enabled: boolean;
@@ -68,6 +72,12 @@ export type RunGrantToolsResolver<Identity extends RunGrantIdentity = ScheduledM
   options: { signal?: AbortSignal },
 ) => Promise<readonly RunGrantToolSelection[]>;
 
+/** What the agents' selections of a whole server or of all skills stand for now, where a grant names each. */
+export type RunGrantGroupsResolver<Identity extends RunGrantIdentity = ScheduledMCPIdentity> = (
+  identity: Identity,
+  options: { signal?: AbortSignal },
+) => Promise<RunGrantGroups | undefined>;
+
 /** The name of every MCP server the agents select a tool on, whether or not it can be offered. */
 export type RunGrantServersResolver<Identity extends RunGrantIdentity = ScheduledMCPIdentity> = (
   identity: Identity,
@@ -91,6 +101,8 @@ export interface RunGrantServiceDeps<Identity extends RunGrantIdentity = Schedul
   resolveTools?: RunGrantToolsResolver<Identity>;
   /** The servers in use, for telling a server that lost its declaration from one that is gone. */
   resolveServers?: RunGrantServersResolver<Identity>;
+  /** Absent, a selection of a whole server or of all skills is offered as one item. */
+  resolveGroups?: RunGrantGroupsResolver<Identity>;
   /** Whether a run of this subject can pause for the owner's approval here. Absent, it cannot. */
   canPause?: (identity: Identity) => Promise<boolean>;
   /** Moves a grant's end on when its owner signs in (`refresh`). Absent, it runs out. */
@@ -306,6 +318,42 @@ function keepsResources(
   });
 }
 
+/**
+ * What a view says of the groups: names for their items, the ones that could not be read, and
+ * the servers of `items` that no agent uses, so that each item is shown on the server a run
+ * takes it for.
+ */
+function shownGroups(
+  groups: RunGrantGroups | undefined,
+  items: readonly string[],
+  used: readonly string[],
+): Pick<RunGrantView['tools'], 'labels' | 'unread' | 'unclear' | 'unusedServers'> {
+  const unread = groups ? toolNames(groups.unread) : [];
+  const unused = groups?.serversOf(items).filter((name) => !used.includes(name)) ?? [];
+  return {
+    ...(unused.length > 0 && { unusedServers: unused }),
+    ...(groups && Object.keys(groups.labels).length > 0 && { labels: groups.labels }),
+    ...(unread.length > 0 && { unread }),
+    ...(groups && groups.unclear.length > 0 && { unclear: groups.unclear }),
+  };
+}
+
+/** Whether the agents select something that is not on offer, which the owner is told about. */
+const leftOut = (groups: RunGrantGroups | undefined): boolean =>
+  groups != null && groups.unread.length + groups.unclear.length > 0;
+
+/** The groups with a name for each skill among `items` that is not on offer now. */
+async function nameKept(
+  groups: RunGrantGroups | undefined,
+  items: readonly string[],
+): Promise<RunGrantGroups | undefined> {
+  const unnamed = [...new Set(items)].filter(
+    (item) => groups?.labels[item] == null && readItem(item).kind === 'skill',
+  );
+  if (!groups?.name || unnamed.length === 0) return groups;
+  return { ...groups, labels: { ...groups.labels, ...(await groups.name(unnamed)) } };
+}
+
 /** Every tool named in a set of per-agent selections, once. */
 function toolNames(selections: readonly RunGrantToolSelection[]): string[] {
   return [...new Set(selections.flatMap((selection) => selection.tools))].sort();
@@ -330,15 +378,25 @@ function selectTools(
 /**
  * Of the tools on offer, the ones the stored grant already allows the same agent. An agent
  * that took up a tool since is not given it because another agent was allowed one of that name.
+ * A server or the skills held as a whole stand for what is there now, unless the owner took the
+ * access back: then nothing they did not name is theirs to keep.
  */
 function heldTools(
   offered: readonly RunGrantToolSelection[],
-  stored: readonly RunGrantToolSelection[],
+  enrollment: RunGrant<RunGrantIdentity> | null | undefined,
+  groups?: RunGrantGroups,
 ): RunGrantToolSelection[] {
+  const includes = enrollment && !grantLifetime(enrollment).revoked ? groups?.includes : undefined;
   return offered
     .map(({ agentId, tools }) => {
-      const held = stored.find((selection) => selection.agentId === agentId);
-      return { agentId, tools: tools.filter((tool) => covers(held, tool)) };
+      const held = enrollment?.tools?.find((selection) => selection.agentId === agentId);
+      return {
+        agentId,
+        tools: tools.filter(
+          (tool) =>
+            covers(held, tool) || held?.tools.some((item) => includes?.(item, tool)) === true,
+        ),
+      };
     })
     .filter((selection) => selection.tools.length > 0);
 }
@@ -361,10 +419,57 @@ function keptTools(
   return toolNames(offered).filter((tool) => !missing.has(tool));
 }
 
+/**
+ * The offer with what the stored grant already allows of each group that could not be read:
+ * that much stays the owner's to keep, and nothing is added. A grant that holds the group as
+ * a whole keeps it so only to the end it has already ({@link wholeUntil}).
+ */
+function keepUnread(
+  offered: readonly RunGrantToolSelection[],
+  enrollment: RunGrant<RunGrantIdentity> | null | undefined,
+  groups: RunGrantGroups | undefined,
+  now: number,
+): readonly RunGrantToolSelection[] {
+  if (!enrollment || !groups?.unread.length) return offered;
+  const { revoked, expiresAtMs } = grantLifetime(enrollment);
+  const lasts = !revoked && expiresAtMs > now;
+  const kept = new Map(offered.map(({ agentId, tools }) => [agentId, new Set(tools)]));
+  for (const { agentId, tools: unread } of groups.unread) {
+    const stored = enrollment.tools?.find((selection) => selection.agentId === agentId)?.tools;
+    const tools = kept.get(agentId) ?? new Set<string>();
+    for (const group of unread) {
+      if (lasts && (enrollment.everything === true || stored?.includes(group))) tools.add(group);
+      for (const item of stored ?? []) if (groups.includes(group, item)) tools.add(item);
+    }
+    if (tools.size > 0) kept.set(agentId, tools);
+  }
+  return [...kept]
+    .map(([agentId, tools]) => ({ agentId, tools: [...tools].sort() }))
+    .sort((a, b) => a.agentId.localeCompare(b.agentId));
+}
+
+/** Whether some agent is allowed a whole server or all skills, not each tool by itself. */
+const holdsGroup = (selections: readonly RunGrantToolSelection[] | undefined): boolean =>
+  selections?.some(({ tools }) => tools.some((tool) => isGrantGroup(readItem(tool)))) === true;
+
+/**
+ * When a new grant has to end that still holds a whole group, where grants name each tool: with
+ * the grant it replaces. What the group gains later is never allowed for longer than it was.
+ */
+function wholeUntil(
+  others: readonly RunGrantToolSelection[],
+  enrollment: RunGrant<RunGrantIdentity> | null | undefined,
+  groups: RunGrantGroups | undefined,
+): number | undefined {
+  if (!groups || !enrollment || !holdsGroup(others)) return undefined;
+  return grantLifetime(enrollment).expiresAtMs;
+}
+
 /** What a renewal carries on, and for how long. */
 interface Held {
   others: readonly RunGrantToolSelection[];
   lifetimeHours: number;
+  untilMs?: number;
 }
 
 /**
@@ -379,6 +484,7 @@ function heldGrant<Identity extends RunGrantIdentity>(input: {
   snapshot: RunGrantSnapshot<Identity>;
   scope: string | undefined;
   others: readonly RunGrantToolSelection[];
+  groups?: RunGrantGroups;
   maxLifetimeHours: number;
 }): Held | null {
   const { enrollment, review } = input.snapshot;
@@ -387,12 +493,15 @@ function heldGrant<Identity extends RunGrantIdentity>(input: {
   const workspaces = enrollment.version === 2 ? enrollment.workspaceDigest : undefined;
   if (revoked || workspaces !== input.scope) return null;
   const others =
-    enrollment.everything === true ? input.others : heldTools(input.others, enrollment.tools ?? []);
+    enrollment.everything === true
+      ? input.others
+      : heldTools(input.others, enrollment, input.groups);
   if (others.length === 0) return null;
   const hours = Math.floor((expiresAtMs - (enrollment.grantedAtMs ?? expiresAtMs)) / 3_600_000);
   return {
     others,
     lifetimeHours: Math.max(1, Math.min(input.maxLifetimeHours, hours)),
+    untilMs: wholeUntil(others, enrollment, input.groups),
   };
 }
 
@@ -619,6 +728,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       servers: readonly RunGrantTarget[];
       enrollment?: RunGrant<Identity> | null;
       used?: readonly string[];
+      groups?: RunGrantGroups;
     }
   >();
 
@@ -664,7 +774,10 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     const allowedByServer = allowedTools(granted);
     const changedByServer = changedTools(enrollment?.consents ?? []);
     const askingByServer = askingTools(enrollment?.consents ?? []);
-    const allowedOther = toolNames(enrollment?.tools ?? []);
+    let allowedOther = toolNames(enrollment?.tools ?? []);
+    // A run uses none of these where a grant names its tools.
+    if (deps.listed === true) allowedOther = allowedOther.filter((key) => !isUnclearGrantItem(key));
+    let groups: RunGrantGroups | undefined;
     let offeredOther: readonly RunGrantToolSelection[] = [];
     let servers: readonly RunGrantTarget[] = [];
     let used: readonly string[] = [];
@@ -695,11 +808,22 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     if (allowed && limits.enabled && deps.resolveEnrollment) {
       let resolved: readonly RunGrantTarget[];
       try {
-        [servers, offeredOther, used] = await Promise.all([
+        [servers, offeredOther, used, groups] = await Promise.all([
           deps.resolveEnrollment(identity, options),
           deps.resolveTools?.(identity, options) ?? [],
           deps.resolveServers?.(identity, options) ?? [],
+          deps.resolveGroups?.(identity, options),
         ]);
+        offeredOther = keepUnread(offeredOther, enrollment, groups, now());
+        // A group the grant holds as a whole allows each of its tools on offer.
+        if (groups)
+          allowedOther = [
+            ...new Set([
+              ...allowedOther,
+              ...toolNames(heldTools(offeredOther, enrollment, groups)),
+            ]),
+          ].sort();
+        groups = await nameKept(groups, [...allowedOther, ...toolNames(offeredOther)]);
         resolved = servers;
       } catch (error) {
         if (!(error instanceof RunGrantError) || !enrollment) throw error;
@@ -722,7 +846,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       // Nothing the owner could allow: no MCP tool on a declared server, no other tool, and
       // not a grant that can be made for the whole agent whatever it has.
       // A server in use that cannot be offered is something to look into, not nothing.
-      const bare = resolved.length === 0 && offeredOther.length === 0;
+      const bare = resolved.length === 0 && offeredOther.length === 0 && !leftOut(groups);
       if (bare && !standing && (deps.listed !== true || (!enrollment && used.length === 0)))
         return {
           state: enrollment ? 'changed' : 'unsupported',
@@ -768,16 +892,12 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
           limits.declaredServers.filter((name) => used.includes(name) && !bound.has(name)),
         );
         if (missing.size) {
-          const aliases = buildServerNameAliases(used);
-          const names = [...new Set([...used, ...aliases.keys()])];
+          const read = createGrantItemReader(used);
           if (
             whole ||
             allowedOther.some((key) => {
-              const [, name] = splitMCPToolKey(key, names);
-              return (
-                name != null &&
-                missing.has(used.includes(name) ? name : (aliases.get(name) ?? name))
-              );
+              const item = read(key);
+              return (item.kind === 'mcp' || item.kind === 'server') && missing.has(item.server);
             })
           )
             state = 'changed';
@@ -791,6 +911,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         ? heldGrant({
             snapshot,
             scope,
+            groups,
             others: offeredOther,
             maxLifetimeHours: limits.maxLifetimeHours,
           })
@@ -800,7 +921,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       offer?.renewsFromHours != null &&
       enrollment != null &&
       // Made before its subject had to name its tools: it runs out, for its owner to name them.
-      !(deps.listed === true && enrollment.everything === true) &&
+      !(deps.listed === true && (enrollment.everything === true || holdsGroup(enrollment.tools))) &&
       grantLength(enrollment) >= offer.renewsFromHours * HOUR_MS;
     const result: RunGrantView = {
       state,
@@ -815,9 +936,10 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         offered: toolNames(offeredOther),
         allowed: allowedOther,
         ...(deps.listed === true && {
-          kept: keptTools(offeredOther, heldTools(offeredOther, enrollment?.tools ?? [])),
+          kept: keptTools(offeredOther, heldTools(offeredOther, enrollment, groups)),
         }),
         ...(used.length > 0 && { servers: [...used] }),
+        ...shownGroups(groups, [...allowedOther, ...toolNames(offeredOther)], used),
       },
       everything: whole,
       approval,
@@ -828,11 +950,12 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         renewal: {
           lifetimeHours: held.lifetimeHours,
           tools: toolNames(held.others),
+          ...(held.untilMs !== undefined && { expiresAtMs: held.untilMs }),
         },
       }),
       ...(selections !== undefined && { codeWorkspaces: selections }),
     };
-    offers.set(result, { others: offeredOther, servers: listed, used, enrollment });
+    offers.set(result, { others: offeredOther, servers: listed, used, groups, enrollment });
     return result;
   }
 
@@ -844,6 +967,8 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     identity: Identity;
     configRevision: number;
     lifetimeHours: number;
+    /** An end the grant may not outlast, whatever its lifetime. */
+    untilMs?: number;
     chosen: readonly RunGrantTarget[];
     others: readonly RunGrantToolSelection[];
     asking: Record<string, string[]>;
@@ -858,7 +983,10 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     )
       throw new RunGrantError('consent_limit');
     const grantedAtMs = now();
-    const absoluteExpiresAtMs = grantedAtMs + input.lifetimeHours * 3_600_000;
+    const absoluteExpiresAtMs = Math.min(
+      grantedAtMs + input.lifetimeHours * 3_600_000,
+      input.untilMs ?? Infinity,
+    );
     const revision = randomUUID();
     return {
       ...(input.workspaceDigest === undefined
@@ -926,13 +1054,14 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       offer: null,
     };
     if (!limits.enabled || !deps.resolveEnrollment) return none;
-    const [servers, others, used] = await Promise.all([
+    const [servers, others, used, groups] = await Promise.all([
       deps.resolveEnrollment(identity, options),
       deps.resolveTools?.(identity, options) ?? [],
       deps.resolveServers?.(identity, options) ?? [],
+      deps.resolveGroups?.(identity, options),
     ]);
     const resolved = servers;
-    if (resolved.length === 0 && others.length === 0 && !standing) return none;
+    if (resolved.length === 0 && others.length === 0 && !standing && !leftOut(groups)) return none;
     const targets = canonicalTargets(resolved, { empty: true });
     const subject = {
       ownerId: identity.ownerId,
@@ -949,6 +1078,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
         offered: toolNames(others),
         allowed: [],
         ...(used.length > 0 && { servers: [...used] }),
+        ...shownGroups(groups, toolNames(others), used),
       },
       offer: {
         digest: offerDigest(subject, 0, targets, {}, others, scope, deps.listed),
@@ -1034,7 +1164,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     // and become what the new grant is taken to replace.
     if ((snapshot.enrollment?.revision ?? null) !== input.expectedRevision)
       throw new RunGrantError('consent_changed');
-    const { others: offered = [], servers = [], used = [] } = offers.get(current) ?? {};
+    const { others: offered = [], servers = [], used = [], groups } = offers.get(current) ?? {};
     // Recompute the digest with the final observed row so an edit cannot reuse an old offer.
     const scope = workspaceScope(options.codeWorkspaces, snapshot.codeWorkspaces);
     const digest = offerDigest(
@@ -1047,7 +1177,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       deps.listed,
     );
     if (digest !== input.offerDigest) throw new RunGrantError('consent_changed');
-    return { current, offer: current.offer, snapshot, offered, servers, used, scope };
+    return { current, offer: current.offer, snapshot, offered, servers, used, groups, scope };
   }
 
   /** The grant a confirmation asks for, checked against the stored subject. Stores nothing. */
@@ -1056,7 +1186,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     input: ConfirmRunGrant,
     options: GrantOfferOptions = {},
   ): Promise<{ enrollment: RunGrant<Identity>; snapshot: RunGrantSnapshot<Identity> }> {
-    const { current, offer, snapshot, offered, servers, scope } = await checked(
+    const { current, offer, snapshot, offered, servers, groups, scope } = await checked(
       identity,
       input,
       options,
@@ -1071,7 +1201,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       // A choice that does not say keeps what each agent is allowed, for the tools still on offer.
       others = input.tools
         ? selectTools(offered, input.tools)
-        : heldTools(offered, snapshot.enrollment?.tools ?? []);
+        : heldTools(offered, snapshot.enrollment, groups);
     // A grant allows something: the whole agent, an MCP tool, or one of the other tools.
     if (!everything && chosen.length === 0 && others.length === 0)
       throw new RunGrantError('consent_invalid');
@@ -1098,6 +1228,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       configRevision: snapshot.configRevision,
       workspaceDigest: scope,
       lifetimeHours: input.lifetimeHours,
+      untilMs: wholeUntil(others, snapshot.enrollment, groups),
       chosen,
       others,
       asking,
@@ -1147,11 +1278,12 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     revision: number,
     options: GrantOfferOptions = {},
   ): Promise<{ enrollment: RunGrant<Identity>; basis: RunGrant<Identity> }> {
-    const { offer, snapshot, offered, scope } = await checked(identity, input, options);
+    const { offer, snapshot, offered, groups, scope } = await checked(identity, input, options);
     const basis = snapshot.enrollment;
     const held = heldGrant({
       snapshot,
       scope,
+      groups,
       others: offered,
       maxLifetimeHours: offer.maxLifetimeHours,
     });
@@ -1162,6 +1294,7 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
       configRevision: revision,
       workspaceDigest: scope,
       lifetimeHours: held.lifetimeHours,
+      untilMs: held.untilMs,
       chosen: [],
       others: held.others,
       asking: {},

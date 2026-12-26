@@ -75,6 +75,14 @@ it('offers the tool choice in place, then to go on with the event', async () => 
   );
 });
 
+it('names access that ended as such, and still offers the choice', () => {
+  mockState = 'expired';
+  show();
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_grant_expired');
+  expect(screen.getByRole('status')).not.toHaveTextContent('com_ui_events_notice_no_tools');
+  expect(screen.getByRole('button', { name: 'com_ui_events_notice_choose' })).toBeInTheDocument();
+});
+
 it('says nothing when the runs may use tools', () => {
   mockState = 'active';
   expect(show().container).toBeEmptyDOMElement();

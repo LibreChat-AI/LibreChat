@@ -35,6 +35,7 @@ import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { RowHead } from '~/components/Workspace/Page/Section';
 import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
@@ -417,30 +418,43 @@ export function EventDeliveryFields({
 export function EventRecentRuns({
   subscription,
   headingId,
+  page = false,
 }: {
   subscription: Subscription;
   headingId: string;
+  /** On the full page the heading is a row like the others of its section. */
+  page?: boolean;
 }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const hour12 = useClockFormat();
   const runs = useEventRuns(subscription.id, 3);
   const items = runs.data ?? [];
+  const title = localize('com_ui_automations_recent_runs');
+  const all = (
+    <Button asChild variant={page ? 'ghost' : 'section-add'} size="xs">
+      <GuardedLink
+        to={activityHref(`automation=${encodeURIComponent(`event:${subscription.id}`)}`)}
+      >
+        {localize('com_ui_automations_view_all')}
+      </GuardedLink>
+    </Button>
+  );
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <Label id={headingId} variant="section">
-          {localize('com_ui_automations_recent_runs')}
-        </Label>
-        <Button asChild variant="section-add" size="xs">
-          <GuardedLink
-            to={activityHref(`automation=${encodeURIComponent(`event:${subscription.id}`)}`)}
-          >
-            {localize('com_ui_automations_view_all')}
-          </GuardedLink>
-        </Button>
-      </div>
+      {page ? (
+        <RowHead id={headingId} label={title}>
+          {all}
+        </RowHead>
+      ) : (
+        <div className="flex items-center justify-between gap-2">
+          <Label id={headingId} variant="section">
+            {title}
+          </Label>
+          {all}
+        </div>
+      )}
       {runs.isLoading && (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_events_run_loading')}

@@ -529,7 +529,7 @@ function EventPageBody({
 
                     <EventAccess f={f} readOnly={readOnly} />
 
-                    <EventRecentRuns subscription={current} headingId={runsHeadingId} />
+                    <EventRecentRuns subscription={current} headingId={runsHeadingId} page />
                   </div>
                 </Section>
               )}

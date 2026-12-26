@@ -40,7 +40,7 @@ import {
 import { MCPConfigInitializationCanceledError } from '~/mcp/registry/MCPServersRegistry';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
-import { RunGrantPolicyError, listedMCPKeys } from './policy';
+import { RunGrantPolicyError, listedMCPKeys, listedSingles } from './policy';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { mcpFailure, PreflightError } from './readiness';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
@@ -154,6 +154,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
               manual: options.manual === true,
               // The owner the check was asked about; the user loaded below must be this one.
               principal: actingPrincipal(principal),
+              ...(signal && { signal }),
             })
           : undefined;
     } catch (error) {
@@ -297,7 +298,13 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         ((owner, server, tool) =>
           options.grant?.everything === true ||
           pending.get(server)?.get(owner)?.has(tool) === true ||
-          listedMCPKeys(server, tool).some((key) => listed.get(owner)?.has(key) === true));
+          listedMCPKeys(server, tool).some((key) => listed.get(owner)?.has(key) === true) ||
+          // Asked for the server as a whole, as a run is: it is needed for any tool named there.
+          (tool === Constants.mcp_all &&
+            listedSingles(
+              listed.get(owner) ?? [],
+              `${Constants.mcp_all}${Constants.mcp_delimiter}${server}`,
+            ).length > 0));
     // A run under a grant needs the permission only for the MCP tools the grant allows, so
     // it is held to it below, once the tools the owner left out are set aside.
     if (!permitted && !grants) refuse();

@@ -4,7 +4,6 @@ import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import type { RunGrantView } from 'librechat-data-provider';
-import { splitToolKey } from '~/components/MCP/GrantTools';
 import Consent from '../Consent';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
@@ -547,29 +546,6 @@ it('lists a tool on a server the operator did not declare by its name and server
     ),
   );
 });
-it('reads the tool and the server out of a key against the servers in use, not by position', () => {
-  // A server name may contain the delimiter. So may a tool's.
-  expect(splitToolKey('lookup_mcp_Finance_mcp_EU', ['Finance_mcp_EU', 'EU'])).toEqual({
-    name: 'lookup',
-    server: 'Finance_mcp_EU',
-  });
-  expect(splitToolKey('read_mcp_log_mcp_notes', ['notes'])).toEqual({
-    name: 'read_mcp_log',
-    server: 'notes',
-  });
-  // The agent may have the key under the normalized spelling of the server.
-  expect(splitToolKey('lookup_mcp_My_Notes', ['My Notes'])).toEqual({
-    name: 'lookup',
-    server: 'My Notes',
-  });
-  // A selection of a whole server is told by its marker even with no server to match.
-  expect(splitToolKey('sys__all__sys_mcp_Finance_mcp_EU', [])).toEqual({
-    name: 'sys__all__sys',
-    server: 'Finance_mcp_EU',
-  });
-  expect(splitToolKey('send_action_mail.example', ['notes'])).toBeUndefined();
-});
-
 it('offers a selection of a whole server as its own item, which ticks and locks each named tool', async () => {
   const whole: RunGrantView = {
     ...view,

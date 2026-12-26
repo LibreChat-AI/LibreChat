@@ -1,7 +1,12 @@
 import { useState, useId } from 'react';
 import { isAxiosError } from 'axios';
-import { Tools, MAX_RUN_GRANT_ITEMS } from 'librechat-data-provider';
 import { Button, Input, Label, Spinner, OGDialog, OGDialogTemplate } from '@librechat/client';
+import {
+  Tools,
+  isGrantGroup,
+  MAX_RUN_GRANT_ITEMS,
+  createGrantItemReader,
+} from 'librechat-data-provider';
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
 import type { MutableRefObject, ReactNode } from 'react';
@@ -9,6 +14,10 @@ import type { TranslationKeys } from '~/hooks';
 import GrantTools, { grantEnd, useGrantChoice } from './GrantTools';
 import RenewalNote from './RenewalNote';
 import { useLocalize } from '~/hooks';
+
+const HOUR_MS = 3_600_000;
+/** For what an item is, not for which server it is on. */
+const readItem = createGrantItemReader();
 
 /** Where a grant is read and written: a schedule's, or an API key's for one agent. */
 export interface GrantSource {
@@ -145,11 +154,21 @@ function Grant({
     data?.offer != null &&
     (data.offer.everything === true || data.targets.length > 0 || data.tools.offered.length > 0);
   const choosing = canConfirm && offered;
-  const shown =
-    data?.state === 'missing' && data.offer != null && !offered ? 'unsupported' : data?.state;
+  /** A server that could not be asked is not the same as an agent with nothing to allow. */
+  const bare =
+    data?.offer != null && !offered && !data.tools.unread?.length && !data.tools.unclear?.length;
+  const shown = data?.state === 'missing' && bare ? 'unsupported' : data?.state;
   const state = useGrantChoice(data, listed);
   /** There is a grant to take back. */
   const held = Boolean(data?.revision) && data?.state !== 'revoked';
+  /**
+   * Where a grant names its tools, one that still holds a whole server or all skills ends no
+   * later than the grant it replaces, however many hours are asked for.
+   */
+  const heldUntilMs =
+    listed && state.other.some((item) => isGrantGroup(readItem(item))) ? data?.expiresAtMs : null;
+  const cutAtMs =
+    heldUntilMs != null && heldUntilMs < Date.now() + hours * HOUR_MS ? heldUntilMs : null;
   const needsCode =
     data?.codeWorkspaces != null && !state.everything && !state.other.includes(Tools.execute_code);
   const commit = () => {
@@ -196,7 +215,7 @@ function Grant({
           <p role="status" className="text-sm">
             {localize(copy.status?.[shown] ?? statusKeys[shown])}
           </p>
-          {data.required && (
+          {data.required && !(listed && shown === 'unsupported') && (
             <p className="text-status-warning text-sm">
               {localize(copy.required ?? 'com_ui_schedule_consent_required')}
             </p>
@@ -237,7 +256,15 @@ function Grant({
                 aria-describedby={`${inputId}-renewal`}
                 onChange={(event) => setHours(Number(event.target.value))}
               />
-              <RenewalNote id={`${inputId}-renewal`} hours={hours} offer={data.offer} />
+              {cutAtMs != null && (
+                <p role="status" className="text-text-secondary text-xs">
+                  {grantEnd(cutAtMs, localize)}
+                </p>
+              )}
+              {/* Signing in renews no grant that still holds a whole group. */}
+              {heldUntilMs == null && (
+                <RenewalNote id={`${inputId}-renewal`} hours={hours} offer={data.offer} />
+              )}
               {needsCode && (
                 <p className="text-text-secondary text-xs">
                   {localize('com_ui_schedule_workspaces_code_required')}
