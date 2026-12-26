@@ -76,10 +76,14 @@ export default function useKeptPauseText(
 
     const answerId = getAskAnswerDraftId(actionId);
     const answers = store.get(askAnswerTextAtom);
+    const moved = store.get(expandedAskActionsAtom).includes(actionId);
+    const saved = saveDrafts ? getDraft(answerId) : '';
+    /** The card's text is this tab's own, while the saved draft is shared by every tab on the
+     *  chat. A question moved to the composer is typed into the draft alone, so there the draft
+     *  is the newer of the two. */
+    const typed = moved ? saved || answers[actionId] : (answers[actionId] ?? saved);
     /** With drafts off, a question moved to the composer left its answer there already. */
-    const inComposer = !saveDrafts && store.get(expandedAskActionsAtom).includes(actionId);
-    const typed = (saveDrafts ? getDraft(answerId) : '') || answers[actionId];
-    const answer = inComposer ? '' : (typed ?? '');
+    const answer = moved && !saveDrafts ? '' : (typed ?? '');
     setDraft({ id: answerId, value: '' });
     if (answers[actionId] != null) {
       const { [actionId]: _taken, ...others } = answers;

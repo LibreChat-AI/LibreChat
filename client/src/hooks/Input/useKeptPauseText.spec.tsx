@@ -6,6 +6,7 @@ import {
   AskAnswerHostProvider,
   approvalTextAtom,
   askAnswerTextAtom,
+  expandedAskActionsAtom,
   pendingApprovalActionFamily,
 } from '@librechat/chat/react';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -176,6 +177,27 @@ describe('useKeptPauseText', () => {
     const { rerender } = mount();
     setDraft({ id: getPauseDraftId('chat-1'), value: 'a2' });
     setDraft({ id: getAskAnswerDraftId('a2'), value: 'a ripe mango' });
+
+    expire(rerender);
+
+    expect(mockComposer).toBe('a ripe mango');
+  });
+
+  it('keeps what this tab typed in the card when another tab saved something after it', () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a green pear' });
+    const { rerender } = mount();
+
+    expire(rerender);
+
+    expect(mockComposer).toBe('a ripe mango');
+  });
+
+  it('takes the saved answer of a question moved to the composer, newer than the card text', () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe' });
+    store.set(expandedAskActionsAtom, ['a1']);
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const { rerender } = mount();
 
     expire(rerender);
 
