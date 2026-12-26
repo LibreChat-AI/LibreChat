@@ -1791,7 +1791,8 @@ export class MCPConnectionFactory {
    * Drops any cached COMPLETED `mcp_oauth` flow state so that
    * `handleOAuthRequired`'s recent-completion fast path can't re-serve the
    * tokens that the resource server just rejected. When none were `refused`, the sign-in can have
-   * ended since the caller found no tokens: then these are returned, and the state is kept.
+   * ended since the caller found no tokens: then these are returned, and the state is kept. It is
+   * also kept, and the error thrown, when the stored tokens cannot be read.
    */
   protected async invalidateCompletedOAuthFlow(refused = true): Promise<MCPOAuthTokens | null> {
     if (!this.flowManager || !this.userId) {
@@ -1810,7 +1811,7 @@ export class MCPConnectionFactory {
         );
         return null;
       }
-      const tokens = refused ? null : await this.getOAuthTokens().catch(() => null);
+      const tokens = refused ? null : await this.getOAuthTokens();
       if (tokens) {
         return tokens;
       }
@@ -1824,7 +1825,10 @@ export class MCPConnectionFactory {
       if (oldState && result === 'updated') {
         await MCPOAuthHandler.deleteStateMapping(oldState, this.flowManager);
       }
-    } catch {
+    } catch (error) {
+      if (this.signal?.aborted || MCPConnectionFactory.isRefreshUnavailable(error)) {
+        throw error;
+      }
       logger.debug(`${this.logPrefix} Failed to invalidate completed mcp_oauth cache`);
     }
     return null;
@@ -2411,9 +2415,15 @@ export class MCPConnectionFactory {
       // `handleOAuthRequired`'s recent-completion fast path can't re-serve the
       // tokens the resource server just rejected (see the `PENDING_STALE_MS`
       // window in `handleOAuthRequired`).
-      const signedInMeanwhile = await this.invalidateCompletedOAuthFlow(
-        data.skipSilentRefresh !== true || isRequestRecovery,
-      );
+      let signedInMeanwhile: MCPOAuthTokens | null;
+      try {
+        signedInMeanwhile = await this.invalidateCompletedOAuthFlow(
+          data.skipSilentRefresh !== true || isRequestRecovery,
+        );
+      } catch (error) {
+        connection.emit('oauthFailed', error);
+        return;
+      }
       if (signedInMeanwhile) {
         connection.setOAuthTokens(signedInMeanwhile);
         connection.emit('oauthHandled', 'interactive' satisfies t.OAuthHandledSource);

@@ -8,6 +8,7 @@ import {
   MCPTokenStorage,
   OboTokenResolutionError,
   ReauthenticationRequiredError,
+  MCPTokenStorageUnavailableError,
 } from '~/mcp/oauth';
 import {
   MCPAuthenticationRejectedError,
@@ -6649,6 +6650,31 @@ describe('MCPConnectionFactory', () => {
       );
 
       expect(mockConnectionInstance.setOAuthTokens).toHaveBeenCalledWith(tokens);
+      expect(mockFlowManager.deleteFlowIfCurrent).not.toHaveBeenCalled();
+      expect(mockMCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
+    });
+
+    it('should keep a finished sign-in whose tokens cannot be read', async () => {
+      const serverConfig = makeOAuthServerConfig();
+      const unavailable = new MCPTokenStorageUnavailableError('bigquery', new Error('down'));
+      mockProcessMCPEnv.mockReturnValue(serverConfig);
+      mockFlowManager.createFlowWithHandler
+        .mockResolvedValueOnce(null)
+        .mockRejectedValue(unavailable);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow-bq');
+      mockFlowManager.getFlowState.mockResolvedValue({
+        type: 'mcp_oauth',
+        status: 'COMPLETED',
+        metadata: { state: 'state-xyz' },
+        createdAt: Date.now(),
+        completedAt: Date.now(),
+      });
+      wireEventHandlers(mockConnectionInstance);
+
+      await expect(
+        MCPConnectionFactory.create({ serverName: 'bigquery', serverConfig }, makeOAuthOptions()),
+      ).rejects.toBe(unavailable);
+
       expect(mockFlowManager.deleteFlowIfCurrent).not.toHaveBeenCalled();
       expect(mockMCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
     });
