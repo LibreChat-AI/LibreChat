@@ -210,6 +210,7 @@
     "@eslint/compat": "^1.2.6",
     "@eslint/eslintrc": "^3.3.4",
     "@eslint/js": "^9.20.0",
+    "@opentelemetry/sdk-trace-base": "2.7.1",
     "@playwright/test": "^1.62.1",
     "@shadcn/lint": "^0.1.0",
     "@stryker-mutator/api": "10.1.1",
