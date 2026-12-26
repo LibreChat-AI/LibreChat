@@ -93,9 +93,11 @@ export default function useHandsFree({
   }, []);
 
   /* Another turn, however it was sent, or a take started by hand: the reply awaited is no longer
-     the one that will be heard. Before the effect below, which starts waiting for a new one. */
+     the one that will be heard. Before the effect below, which starts waiting for a new one.
+     `useNewConvo` clears the atom to `{}` rather than `null`, so only a real submission with a
+     user message counts as a new turn. */
   useEffect(() => {
-    if (submission != null && submission !== awaitedRef.current) {
+    if (submission?.userMessage != null && submission !== awaitedRef.current) {
       interrupt();
     }
   }, [submission, interrupt]);
@@ -121,7 +123,9 @@ export default function useHandsFree({
   useEffect(() => {
     const previous = previousIdRef.current;
     previousIdRef.current = conversationId;
-    const sent = submissionRef.current ?? awaitedRef.current;
+    const sent =
+      (submissionRef.current?.userMessage != null ? submissionRef.current : null) ??
+      awaitedRef.current;
     if (previous === conversationId || (previous === Constants.NEW_CONVO && sent != null)) {
       return;
     }

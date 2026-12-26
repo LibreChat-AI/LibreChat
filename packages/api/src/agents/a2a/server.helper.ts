@@ -123,6 +123,8 @@ export interface A2AServer {
   stream?: string;
   /** Breaks every open connection, as a proxy or a restart does. */
   cut(): void;
+  /** Optional custom handler for `GET /files/:name`. */
+  fileHandler?: express.RequestHandler;
   close(): Promise<void>;
 }
 
@@ -196,7 +198,11 @@ export async function startA2AServer(
   app.use('/card.json', agentCardHandler({ agentCardProvider: requestHandler }));
   app.use('/rpc', jsonRpcHandler({ requestHandler, userBuilder }));
   app.use('/rest', restHandler({ requestHandler, userBuilder }));
-  app.get('/files/:name', (req, res) => {
+  app.get('/files/:name', (req, res, next) => {
+    if (running.fileHandler) {
+      running.fileHandler(req, res, next);
+      return;
+    }
     res.type('text/csv').send(`file ${req.params.name}`);
   });
   app.get('/moved', (req, res) => res.redirect(String(req.query.to)));

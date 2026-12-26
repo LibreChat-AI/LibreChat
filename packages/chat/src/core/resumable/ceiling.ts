@@ -8,8 +8,8 @@ import {
   clearAttachedGenerationCreatedAt,
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
+import { readTerminalHistory, showHistory } from './history';
 import { completedResponseMessageId } from './messages';
-import { readTerminalHistory } from './history';
 import { getRecoverySteerId } from './start';
 
 /**
@@ -144,7 +144,7 @@ export async function settleAfterRetryCeiling(ctx: TerminalContext): Promise<voi
     return;
   }
   if (persistedMessages) {
-    host.messages.set(persistedMessages);
+    showHistory(host, sub.userMessage?.messageId, persistedMessages);
   }
   sub.retired = true;
   host.pane.setIsSubmitting(false);

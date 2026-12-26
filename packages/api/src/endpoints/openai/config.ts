@@ -18,6 +18,7 @@ import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { constructAzureResponsesURL, getAzureTargetURL } from '~/utils/azure';
 import { isOpenAIHost, getStoredTransport } from '~/endpoints/address';
+import { withoutOpenAIVariables } from '~/endpoints/environment';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { rememberOpenAITransport } from './transportIdentity';
 import { transformToOpenAIConfig } from './transform';
@@ -274,7 +275,7 @@ export function getOpenAIConfig(
     llmConfig.includeReasoningContent = true;
   }
 
-  const configOptions: t.OpenAIConfiguration = {};
+  let configOptions: NonNullable<t.OpenAIConfiguration> = {};
   let defaultHeaders: Record<string, string> | undefined;
   if (baseURL) {
     configOptions.baseURL = baseURL;
@@ -370,12 +371,12 @@ export function getOpenAIConfig(
     constructAzureResponsesApi();
   }
 
-  if (process.env.OPENAI_ORGANIZATION && !isAnthropic) {
-    /** Unset, the client would read the variable itself: `null` keeps it off a stored address. */
-    configOptions.organization =
-      isStored && !isOpenAIHost(configOptions.baseURL)
-        ? null
-        : toHeaderText(process.env.OPENAI_ORGANIZATION);
+  /** Only `OPENAI_ORGANIZATION` is LibreChat's own, for OpenAI at an address the server sets. */
+  const isForeign = shouldProtectUserBaseURL || !isOpenAIHost(configOptions.baseURL);
+  const withholds =
+    options.withholdVariables === true || shouldProtectUserBaseURL || (isStored && isForeign);
+  if (process.env.OPENAI_ORGANIZATION && !isAnthropic && !(withholds && isForeign)) {
+    configOptions.organization = toHeaderText(process.env.OPENAI_ORGANIZATION);
   }
 
   if (storedTransport?.fetch) {
@@ -409,6 +410,16 @@ export function getOpenAIConfig(
         redirect: shouldProtectUserBaseURL ? 'error' : undefined,
       }) as unknown as Fetch;
     }
+  }
+
+  if (withholds) {
+    /** The Responses API has no Azure client. */
+    const usesAzureClient = !!azure && !isAnthropic && llmConfig.useResponsesApi !== true;
+    configOptions = withoutOpenAIVariables(
+      configOptions,
+      usesAzureClient ? { 'api-key': apiKey } : { authorization: `Bearer ${apiKey}` },
+      process.env.OPENAI_CUSTOM_HEADERS,
+    );
   }
 
   rememberOpenAITransport(configOptions, {

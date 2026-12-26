@@ -45,7 +45,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({
     }
 
     const observer = new IntersectionObserver(
-      ([entry]) => setIsCodeBarVisible(entry.isIntersecting),
+      (entries) => setIsCodeBarVisible(entries[entries.length - 1].isIntersecting),
       { root: null, threshold: 0 },
     );
     observer.observe(el);

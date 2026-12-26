@@ -76,6 +76,21 @@ describe('createLogoutCookieClearing', () => {
     expect(cleared).toEqual(['refreshToken', 'session_hint']);
   });
 
+  it('ends the OAuth sign-ins the browser still has under way', () => {
+    const { res } = run({ oauth_session: 'bound' });
+
+    const cleared = (res.clearCookie as jest.Mock).mock.calls.map(
+      ([name, options]) => `${name} ${options.path}`,
+    );
+    expect(cleared).toEqual([
+      'oauth_session /api',
+      'oauth_csrf /api/mcp',
+      'oauth_csrf /api/actions',
+      'oauth_csrf /api/integrations/oauth/callback',
+      'oauth_csrf /api/pull-requests/oauth/callback',
+    ]);
+  });
+
   it('drops a later clear of a session cookie the browser did not send', () => {
     const { res, setHeader } = run({ refreshToken: 'refresh', 'connect.sid': 's%3Aold' });
 

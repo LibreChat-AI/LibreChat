@@ -73,8 +73,9 @@ def fixtures():
             'Golden agent runs (shard 1/3)',
         ],
         'frontend-review.yml': [
-            'Build packages',
-            'Tests: Ubuntu (shard 1/2)',
+            'Checks: build, typecheck, client package tests, Vite build',
+            *[f'Tests: @librechat/chat (shard {n}/2)' for n in range(1, 3)],
+            *[f'Tests: Ubuntu (shard {n}/4)' for n in range(1, 5)],
         ],
     }
     for index, (filename, (workflow_id, required)) in enumerate(POLICY.CI.items(), 1):
@@ -269,34 +270,60 @@ class PolicyTests(unittest.TestCase):
             self.refuse()
             self.data['actions/runs/1'][key] = old
 
-    def test_gate_job_and_every_suite_job_must_exist_and_succeed(self):
+    def test_every_required_shard_must_exist_and_succeed(self):
         for index, (filename, (_, required)) in enumerate(POLICY.CI.items(), 1):
             jobs = self.ci_jobs(index)
             original = copy.deepcopy(jobs)
-            # Missing gate job refuses even when all suite shards succeeded.
+            # Missing required job (including the frontend gate job) refuses even when all other jobs succeeded.
             for name in required:
-                with self.subTest(workflow=filename, missing_gate=name):
+                with self.subTest(workflow=filename, missing=name):
                     jobs['jobs'] = [job for job in original['jobs'] if job['name'] != name]
                     jobs['total_count'] = len(jobs['jobs'])
                     self.refuse()
             jobs.update(copy.deepcopy(original))
-            # Gate job alone with no suite jobs refuses.
+            # Required job(s) alone with no additional suite jobs refuses.
             jobs['jobs'] = [job for job in original['jobs'] if job['name'] in required]
             jobs['total_count'] = len(jobs['jobs'])
             self.refuse()
             jobs.update(copy.deepcopy(original))
-            # Non-success gate job refuses.
+            # Non-success required/gate job refuses.
             for conclusion in ('skipped', 'cancelled', 'neutral', 'failure', None):
-                with self.subTest(workflow=filename, gate_conclusion=conclusion):
+                with self.subTest(workflow=filename, required_conclusion=conclusion):
                     jobs['jobs'][0]['conclusion'] = conclusion
                     self.refuse()
             jobs.update(copy.deepcopy(original))
-            # Failed, cancelled, or skipped shard refuses even when the gate job succeeded.
+            # Failed, cancelled, or skipped suite/shard job refuses even when the gate job succeeded.
+            suite_index = len(required)
             for conclusion in ('failure', 'cancelled', 'skipped', 'neutral', None):
-                with self.subTest(workflow=filename, shard_conclusion=conclusion):
-                    jobs['jobs'][1]['conclusion'] = conclusion
+                with self.subTest(workflow=filename, suite_conclusion=conclusion):
+                    jobs['jobs'][suite_index]['conclusion'] = conclusion
                     self.refuse()
             jobs.update(copy.deepcopy(original))
+
+    def test_frontend_gate_policy_rejects_missing_gate_failed_shard_and_cancelled_job(self):
+        self.assertEqual(POLICY.CI['frontend-review.yml'][1], {'frontend'})
+        jobs = self.ci_jobs(2)
+        original = copy.deepcopy(jobs)
+
+        # Missing frontend gate job refuses even when every shard and consolidated check succeeded.
+        jobs['jobs'] = [job for job in original['jobs'] if job['name'] != 'frontend']
+        jobs['total_count'] = len(jobs['jobs'])
+        self.refuse()
+        jobs.update(copy.deepcopy(original))
+
+        # Failed frontend shard refuses even when the frontend gate job succeeded.
+        for job in jobs['jobs']:
+            if job['name'] == 'Tests: Ubuntu (shard 4/4)':
+                job['conclusion'] = 'failure'
+        self.refuse()
+        jobs.update(copy.deepcopy(original))
+
+        # Cancelled frontend job refuses even when the frontend gate job succeeded.
+        for job in jobs['jobs']:
+            if job['name'] == 'Tests: @librechat/chat (shard 2/2)':
+                job['conclusion'] = 'cancelled'
+        self.refuse()
+        jobs.update(copy.deepcopy(original))
 
     def test_duplicate_incomplete_wrong_sha_and_failed_extra_jobs_refuse(self):
         jobs = self.ci_jobs()

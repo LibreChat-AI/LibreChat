@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 import { getAccessToken, requestJson, MOCK_ENDPOINTS, NEW_CHAT_PATH } from '../helpers';
+import { openSettings } from './ui-scale.helpers';
 
 /** A menu inside a dialog has to stay in it, or the dialog takes the focus back from the rows. */
 test('the Tool Library create menu is driven with the keyboard @scenario:tool-library-create-menu-keys', async ({
@@ -88,4 +89,35 @@ test('a menu in a short dialog keeps the room of the window @scenario:dialog-men
   } finally {
     await cleanupAgent(page, agent.id);
   }
+});
+
+/** Settings scrolls its own content, so a list drawn inside that box was cut to it. */
+test('a list in a dialog keeps the room of the window @scenario:dialog-select-full-height', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await page.goto(NEW_CHAT_PATH);
+  await openSettings(page);
+  const field = page.getByTestId('notification-position-selector');
+  const list = page.getByRole('listbox');
+  await field.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+
+  await field.focus();
+  await page.keyboard.press('Enter');
+  await expect(list).toBeVisible();
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight))
+    .toBeLessThanOrEqual(1);
+
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await expect(field).toBeFocused();
+
+  /* The last row can hang outside the box, and a click on it is not a click outside. */
+  await field.click();
+  const last = list.getByRole('option').last();
+  const name = (await last.innerText()).trim();
+  await last.click();
+  await expect(list).toBeHidden();
+  await expect(field).toContainText(name);
 });

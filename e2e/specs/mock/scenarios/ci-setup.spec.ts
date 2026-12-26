@@ -230,6 +230,7 @@ test.describe('the shared installed dependency tree', () => {
     const expected = installedDirectories();
     const pathLists = new Set<string>();
     const participants: string[] = [];
+    const writers: string[] = [];
 
     for (const file of readdirSync(WORKFLOWS).filter((name) => name.endsWith('.yml'))) {
       for (const [name, job] of Object.entries(workflow(file).jobs ?? {})) {
@@ -264,17 +265,31 @@ test.describe('the shared installed dependency tree', () => {
         expect(install?.if, where).toBe(`${guard}steps.${restore.id}.outputs.cache-hit != 'true'`);
 
         if (restore.uses?.startsWith('actions/cache/restore@')) {
-          const save = steps.find((step) => step.uses?.startsWith('actions/cache/save@'));
-          expect(save, `${where} saves what it installed`).toBeDefined();
-          expect(save?.with?.key, where).toBe(
+          // Restore-only jobs (such as PR shards and auxiliary E2E lanes) intentionally omit a
+          // save step to avoid lock contention and PR cache eviction. When a job does save this
+          // cache, it must still save the exact same paths and key right after a successful npm ci.
+          const save = steps.find(
+            (step) =>
+              step.uses?.startsWith('actions/cache/save@') &&
+              (step.with?.key === `\${{ steps.${restore.id}.outputs.cache-primary-key }}` ||
+                lines(step.with?.path).includes('node_modules')),
+          );
+          if (!save) {
+            continue;
+          }
+          writers.push(where);
+          expect(save.with?.key, where).toBe(
             `\${{ steps.${restore.id}.outputs.cache-primary-key }}`,
           );
-          expect(lines(save?.with?.path), where).toEqual(lines(restore.with?.path));
+          expect(lines(save.with?.path), where).toEqual(lines(restore.with?.path));
           expect(install?.id, `${where} names its install step`).toBeDefined();
-          expect(save?.if, `${where} saves only a finished install`).toBe(
-            `steps.${install?.id}.outcome == 'success'`,
-          );
-          expect(steps.indexOf(save!), where).toBe(steps.indexOf(install!) + 1);
+          const saveCondition = String(save.if ?? '');
+          const installSuccess = `steps.${install?.id}.outcome == 'success'`;
+          const clauses = saveCondition.split('&&').map((part) => part.trim());
+          expect(clauses, `${where} saves only a finished install`).toContain(installSuccess);
+          expect(steps.indexOf(save), where).toBe(steps.indexOf(install!) + 1);
+        } else {
+          writers.push(where);
         }
       }
     }
@@ -287,6 +302,9 @@ test.describe('the shared installed dependency tree', () => {
     ]) {
       expect(participants).toContain(required);
     }
+    expect(writers, 'playwright-mock.yml e2e_shards saves the shared tree on push').toContain(
+      'playwright-mock.yml e2e_shards',
+    );
     expect([...pathLists]).toHaveLength(1);
   });
 });

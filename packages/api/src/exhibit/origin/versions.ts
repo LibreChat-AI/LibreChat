@@ -19,9 +19,9 @@ import type { OpenPublicLink, PublicArtifact } from '../public';
 import type { OpenChatArtifact } from '../chat';
 import type { ViewerDeps } from './viewer';
 import { createRecent, createViewerAccess } from './viewer';
+import { ANSWER_MS, createFindPublisher } from '../public';
 import { resolveStrictAppConfig } from '~/app/service';
 import { embedSettingsOf } from '../embed/settings';
-import { createFindPublisher } from '../public';
 import { isRead } from './content';
 
 /**
@@ -39,6 +39,8 @@ const RECENT = { maxAge: 30_000, maxCount: 500 };
  */
 const PAGE = { maxAge: 5_000, maxCount: 500 };
 const PLACE = { maxAge: RECENT.maxAge - PAGE.maxAge, maxCount: 500 };
+/** For what an open page asks about itself, which has to hear of an end as soon as a link does. */
+const OPEN = { maxAge: ANSWER_MS, maxCount: 1_000 };
 
 export interface ServedVersionDeps extends Omit<ViewerDeps, 'db'> {
   db: ViewerDeps['db'] &
@@ -72,6 +74,11 @@ export interface ServedVersions {
   load: (grant: ServedGrant) => Promise<ServedArtifact | null>;
   /** What a place shows now. Null for every reason there is, and always asked anew. */
   openSlot: (ticket: SlotTicket) => Promise<OpenedSlot | null>;
+  /**
+   * Whether what a public link or a shared chat showed at an address would still be shown to
+   * whoever it was made for. An open page asks this, so it is decided as recently as for a link.
+   */
+  isShownStill: (grant: ServedGrant) => Promise<boolean>;
 }
 
 /**
@@ -127,7 +134,8 @@ export function createServedVersions(deps: ServedVersionDeps): ServedVersions {
   const pages = createRecent<ReadPage>(PAGE);
   const shown = createRecent<ServedArtifact>(RECENT);
   const chats = createRecent<ServedArtifact>(RECENT);
-  const links = createRecent<string>(RECENT);
+  const links = createRecent<string>(OPEN);
+  const still = createRecent<true>(OPEN);
 
   const read = (key: ServedArtifactKey): Promise<ServedArtifact | null> =>
     inTenantOf(key, () => db.getServedArtifact(key));
@@ -281,8 +289,31 @@ export function createServedVersions(deps: ServedVersionDeps): ServedVersions {
     return opened && { ...opened, inner: within(opened.outer, opened.inner) };
   }
 
+  async function isStillThere(grant: ServedGrant): Promise<true | null> {
+    if ('slot' in grant) {
+      const opened = await open(grant, grant.version);
+      return opened?.embed.artifactId === grant.artifactId ? true : null;
+    }
+    if ('linkId' in grant) {
+      return (await loadShown(grant)) ? true : null;
+    }
+    return 'shareId' in grant && (await loadIncluded(grant)) ? true : null;
+  }
+
+  async function isShownStill(grant: ServedGrant): Promise<boolean> {
+    const viewer = 'slot' in grant ? grant.outer : grant;
+    /** The link is remembered already, and two memories would add up. */
+    if ('linkId' in viewer) {
+      return (await isStillThere(grant)) === true;
+    }
+    const place = 'slot' in grant ? [grant.slot, viewer.artifactId, viewer.version] : [];
+    const key = keyOf(forWhom(viewer), grant.tenantId, grant.artifactId, grant.version, place);
+    return (await still(key, () => isStillThere(grant))) === true;
+  }
+
   return {
     openSlot: (ticket) => open(ticket),
+    isShownStill,
 
     load(grant) {
       const { tenantId, artifactId, version } = grant;

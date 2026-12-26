@@ -1,10 +1,12 @@
 name: Restore or build workspace packages
 description: >-
   Puts each requested workspace package's dist in place: restored from the build cache when an
-  entry for its sources exists, built and saved otherwise. A job that calls this needs no build
-  job ahead of it, so it starts on its own instead of waiting a second time for a runner. The
-  cache keys match the ones the Playwright shards use, so every workflow shares one entry per
-  source state. node_modules must already be installed.
+  entry for its sources exists, or built on a miss. By default, cache saves run only on push to
+  dev or main so pull requests and parallel shards stay restore-only and avoid parallel save
+  collisions and cache eviction. A job that calls this needs no build job ahead of it, so it
+  starts on its own instead of waiting a second time for a runner. The cache keys match the ones
+  the Playwright shards use, so every workflow shares one entry per source state. node_modules
+  must already be installed.
 
 inputs:
   packages:
@@ -13,6 +15,13 @@ inputs:
       chat. List every package the job reads, dependencies included; each is built after the
       ones before it in that order.
     required: true
+  save:
+    description: >-
+      Whether to save built package outputs to the Actions cache on a cache miss: 'auto'
+      (default) saves only on push to refs/heads/dev or refs/heads/main; 'true' always saves on
+      miss; 'false' never saves.
+    required: false
+    default: 'auto'
 
 runs:
   using: composite
@@ -20,64 +29,126 @@ runs:
     - name: Restore data-provider build cache
       id: data-provider
       if: contains(format(' {0} ', inputs.packages), ' data-provider ')
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: packages/data-provider/dist
         key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
     - name: Build data-provider
+      id: build-data-provider
       if: contains(format(' {0} ', inputs.packages), ' data-provider ') && steps.data-provider.outputs.cache-hit != 'true'
       shell: bash
       run: npm run build:data-provider
 
+    - name: Save data-provider build cache
+      if: >-
+        steps.build-data-provider.outcome == 'success' &&
+        (inputs.save == 'true' || (inputs.save == 'auto' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')))
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: packages/data-provider/dist
+        key: ${{ steps.data-provider.outputs.cache-primary-key }}
+
     - name: Restore data-schemas build cache
       id: data-schemas
       if: contains(format(' {0} ', inputs.packages), ' data-schemas ')
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: packages/data-schemas/dist
         key: build-data-schemas-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
     - name: Build data-schemas
+      id: build-data-schemas
       if: contains(format(' {0} ', inputs.packages), ' data-schemas ') && steps.data-schemas.outputs.cache-hit != 'true'
       shell: bash
       run: npm run build:data-schemas
 
+    - name: Save data-schemas build cache
+      if: >-
+        steps.build-data-schemas.outcome == 'success' &&
+        (inputs.save == 'true' || (inputs.save == 'auto' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')))
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: packages/data-schemas/dist
+        key: ${{ steps.data-schemas.outputs.cache-primary-key }}
+
     - name: Restore api build cache
       id: api
       if: contains(format(' {0} ', inputs.packages), ' api ')
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: packages/api/dist
         key: build-api-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/api/src/**', 'packages/api/tsconfig*.json', 'packages/api/tsdown.config.mjs', 'packages/api/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json') }}
 
     - name: Build api
+      id: build-api
       if: contains(format(' {0} ', inputs.packages), ' api ') && steps.api.outputs.cache-hit != 'true'
       shell: bash
       run: npm run build:api
 
+    - name: Save api build cache
+      if: >-
+        steps.build-api.outcome == 'success' &&
+        (inputs.save == 'true' || (inputs.save == 'auto' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')))
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: packages/api/dist
+        key: ${{ steps.api.outputs.cache-primary-key }}
+
     - name: Restore client-package build cache
       id: client-package
       if: contains(format(' {0} ', inputs.packages), ' client-package ')
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: packages/client/dist
         key: build-client-package-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/client/src/**', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
+    # Restored archives preserve build-time mtimes that predate git checkout; refresh them so
+    # freshness checks (such as scripts/static-checks.mts) do not rebuild an exact-key cache hit.
+    - name: Refresh restored client-package dist timestamps
+      if: contains(format(' {0} ', inputs.packages), ' client-package ') && steps.client-package.outputs.cache-hit == 'true'
+      shell: bash
+      run: find packages/client/dist -type f -exec touch {} +
+
     - name: Build client-package
+      id: build-client-package
       if: contains(format(' {0} ', inputs.packages), ' client-package ') && steps.client-package.outputs.cache-hit != 'true'
       shell: bash
       run: npm run build:client-package
 
+    - name: Save client-package build cache
+      if: >-
+        steps.build-client-package.outcome == 'success' &&
+        (inputs.save == 'true' || (inputs.save == 'auto' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')))
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: packages/client/dist
+        key: ${{ steps.client-package.outputs.cache-primary-key }}
+
     - name: Restore chat package build cache
       id: chat
       if: contains(format(' {0} ', inputs.packages), ' chat ')
-      uses: actions/cache@v5
+      uses: actions/cache/restore@v5
       with:
         path: packages/chat/dist
         key: build-chat-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/chat/src/**', 'packages/chat/tsconfig*.json', 'packages/chat/tsdown.config.mjs', 'packages/chat/package.json') }}
 
     - name: Build chat package
+      id: build-chat
       if: contains(format(' {0} ', inputs.packages), ' chat ') && steps.chat.outputs.cache-hit != 'true'
       shell: bash
       run: npm run build:chat
+
+    - name: Save chat package build cache
+      if: >-
+        steps.build-chat.outcome == 'success' &&
+        (inputs.save == 'true' || (inputs.save == 'auto' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')))
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: packages/chat/dist
+        key: ${{ steps.chat.outputs.cache-primary-key }}

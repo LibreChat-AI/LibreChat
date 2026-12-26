@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { Button, Dropdown, Input, Radio, Spinner } from '@librechat/client';
+import { Button, Dropdown, Input, Radio, Spinner, useToastContext } from '@librechat/client';
 import type { TArtifactKind, TArtifactLink } from 'librechat-data-provider';
+import type { MouseEvent, RefObject } from 'react';
 import {
   artifactError,
   useArtifactLinkQuery,
@@ -57,6 +58,7 @@ export default function Section({
   artifactId: string;
 }) {
   const localize = useLocalize();
+  const { showToast } = useToastContext();
   const id = useId();
   const isOffered = usePublicLinksOffered();
   /** Making or changing a link needs the role's permission. Seeing and withdrawing one only
@@ -73,6 +75,29 @@ export default function Section({
   const [end, setEnd] = useState(KEEP);
   const [notice, setNotice] = useState<Notice>(null);
   const [isWithdrawing, setWithdrawing] = useState(false);
+  const isBusy = save.isLoading || withdraw.isLoading;
+  const address = useRef<HTMLInputElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  /** Takes the focus as soon as it is there and can. `from` is the button that was used. */
+  const [next, setNext] = useState<{ to: RefObject<HTMLElement>; from?: Element } | null>(null);
+
+  /**
+   * Moves the focus on from the button that was used, or from where it falls when that button is
+   * turned off or taken away, unless the person has moved on.
+   */
+  useEffect(() => {
+    const element = next?.to.current;
+    if (!element || isBusy) {
+      return;
+    }
+    const held = document.activeElement;
+    if (!held || held === next?.from || held.contains(element) || held.matches(':disabled')) {
+      element.focus();
+    }
+    setNext(null);
+  }, [next, isBusy, link]);
 
   /** What is on screen follows the link whenever it changes, here or elsewhere. */
   useEffect(() => {
@@ -107,10 +132,10 @@ export default function Section({
     })),
     { value: NO_END, label: localize('com_ui_exhibit_public_end_none') },
   ];
-  const isBusy = save.isLoading || withdraw.isLoading;
   const isChanged = !link || choice !== choiceOf(link, shown) || end !== KEEP;
 
-  const run = (replace = false) => {
+  const run = (event: MouseEvent<HTMLButtonElement>, replace = false) => {
+    const from = event.currentTarget;
     setNotice(null);
     save.mutate(
       {
@@ -120,7 +145,17 @@ export default function Section({
         ...(replace && { replace }),
       },
       {
+        onSuccess: () => {
+          setNext({ to: address, from });
+          if (replace) {
+            showToast({
+              status: 'success',
+              message: localize('com_ui_exhibit_public_replaced'),
+            });
+          }
+        },
         onError: (error) => {
+          setNext({ to: { current: from }, from });
           const failure = artifactError(error);
           if (failure?.code === 'link_conflict') {
             setNotice('conflict');
@@ -177,6 +212,7 @@ export default function Section({
           {link && (
             <div className="flex items-center gap-2">
               <Input
+                ref={address}
                 readOnly
                 value={publicUrl(link.linkId)}
                 aria-label={localize('com_ui_exhibit_public_address')}
@@ -248,7 +284,13 @@ export default function Section({
           )}
           <div className="flex flex-wrap items-center gap-2">
             {mayPublish && (
-              <Button type="button" size="sm" disabled={isBusy || !isChanged} onClick={() => run()}>
+              <Button
+                ref={primary}
+                type="button"
+                size="sm"
+                disabled={isBusy || !isChanged}
+                onClick={run}
+              >
                 {localize(link ? 'com_ui_exhibit_public_save' : 'com_ui_exhibit_public_make')}
               </Button>
             )}
@@ -258,18 +300,22 @@ export default function Section({
                 size="sm"
                 variant="outline"
                 disabled={isBusy}
-                onClick={() => run(true)}
+                onClick={(event) => run(event, true)}
               >
                 {localize('com_ui_exhibit_public_replace')}
               </Button>
             )}
             {link && !isWithdrawing && (
               <Button
+                ref={opener}
                 type="button"
                 size="sm"
                 variant="outline"
                 disabled={isBusy}
-                onClick={() => setWithdrawing(true)}
+                onClick={() => {
+                  setWithdrawing(true);
+                  setNext({ to: cancel });
+                }}
               >
                 {localize('com_ui_exhibit_public_withdraw')}
               </Button>
@@ -284,10 +330,14 @@ export default function Section({
               <p className="text-sm">{localize('com_ui_exhibit_public_withdraw_info')}</p>
               <div className="flex gap-2">
                 <Button
+                  ref={cancel}
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => setWithdrawing(false)}
+                  onClick={() => {
+                    setWithdrawing(false);
+                    setNext({ to: opener });
+                  }}
                 >
                   {localize('com_ui_cancel')}
                 </Button>
@@ -296,12 +346,19 @@ export default function Section({
                   size="sm"
                   variant="destructive"
                   disabled={isBusy}
-                  onClick={() =>
+                  onClick={(event) => {
+                    const from = event.currentTarget;
                     withdraw.mutate(undefined, {
-                      onSuccess: () => setWithdrawing(false),
-                      onError: () => setNotice('failed'),
-                    })
-                  }
+                      onSuccess: () => {
+                        setWithdrawing(false);
+                        setNext({ to: primary, from });
+                      },
+                      onError: () => {
+                        setNotice('failed');
+                        setNext({ to: { current: from }, from });
+                      },
+                    });
+                  }}
                 >
                   {localize('com_ui_exhibit_public_withdraw_confirm')}
                 </Button>

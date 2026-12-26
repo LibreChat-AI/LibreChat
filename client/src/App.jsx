@@ -1,13 +1,12 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { RouterProvider } from 'react-router-dom';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { LazyImportProvider } from '@librechat/chat/react';
 import { IconMotion, ToastProvider, useInputModality } from '@librechat/client';
-import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, MutationCache } from '@tanstack/react-query';
 import { FilesHostProvider, appFilesHost } from '~/Providers/FilesHostContext';
-import { ScreenshotProvider, useApiErrorBoundary } from './hooks';
 import WakeLockManager from '~/components/System/WakeLockManager';
 import QueryDevtoolsGate from '~/components/QueryDevtoolsGate';
 import LanguageSync from '~/components/System/LanguageSync';
@@ -18,15 +17,13 @@ import { importWithRecovery } from '~/lib/assets/lazy';
 import { initializeFontSize } from '~/store/fontSize';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import Direction from '~/Providers/Direction';
+import { ScreenshotProvider } from './hooks';
 import { LiveAnnouncer } from '~/a11y';
 import { router } from './routes';
 import '~/Providers/MessagePartsHostContext';
 import '~/Providers/SubagentsHostContext';
 
-const App = () => {
-  const { setError } = useApiErrorBoundary();
-  useInputModality();
-
+const createQueryClient = () => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -38,19 +35,20 @@ const App = () => {
         networkMode: 'always',
       },
     },
-    queryCache: new QueryCache({
-      onError: (error) => {
-        if (error?.response?.status === 401) {
-          setError(error);
-        }
-      },
-    }),
     mutationCache: new MutationCache({
       onError: (error) => {
         reopenTermsOnRefusal(queryClient, error?.response?.data);
       },
     }),
   });
+  return queryClient;
+};
+
+const App = () => {
+  useInputModality();
+  /** One client for the whole page load: a mounted view stays subscribed to the client it
+   * mounted with, so a replacement would split it from every later cache write. */
+  const [queryClient] = useState(createQueryClient);
 
   useEffect(() => {
     initializeFontSize();

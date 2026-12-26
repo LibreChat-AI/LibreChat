@@ -146,6 +146,9 @@ export default function WorkspaceChannel({
     (workspace.data != null &&
       (!workspace.data.configured || workspace.data.workspace.status !== 'active'));
   const accessDenied = status === 401 || status === 403;
+  /** 404 means the connection was removed, or this person does not manage the bot; disconnecting
+   *  a workspace ends its bot managers. */
+  const hidden = status === 404;
   const available = Boolean(
     !unavailable &&
       !accessDenied &&
@@ -306,7 +309,13 @@ export default function WorkspaceChannel({
             action={{ label: localize('com_ui_retry'), onClick: () => void workspace.refetch() }}
           />
         )}
-        {unavailable && (
+        {hidden && (
+          <Alert variant="warning">
+            <span>{localize('com_ui_channels_workspace_not_visible')}</span>{' '}
+            {ownsChannel && <span>{localize('com_ui_channels_workspace_keep_control')}</span>}
+          </Alert>
+        )}
+        {unavailable && !hidden && (
           <Alert variant="warning">
             <span>{localize('com_ui_channels_workspace_unavailable')}</span>{' '}
             <span>{localize('com_ui_channels_workspace_reconnect_help')}</span>
@@ -542,7 +551,7 @@ export default function WorkspaceChannel({
             >
               {localize('com_ui_channels_workspace_delete_connection')}
             </Button>
-            {available && channel.status === 'active' && (
+            {(available || (hidden && ownsChannel)) && channel.status === 'active' && (
               <Button
                 type="button"
                 variant="outline"

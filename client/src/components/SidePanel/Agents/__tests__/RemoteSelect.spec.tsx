@@ -1,6 +1,6 @@
 import userEvent from '@testing-library/user-event';
 import { FormProvider, useForm } from 'react-hook-form';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { EModelEndpoint, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Agent } from 'librechat-data-provider';
@@ -79,6 +79,38 @@ describe('RemoteSelect', () => {
     expect(getCard).toHaveBeenCalledTimes(2);
   });
 
+  it('waits out the server cooldown before enabling Retry again', async () => {
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      getCard
+        .mockRejectedValueOnce({ response: { status: 503, data: { retryAfterSeconds: 3 } } })
+        .mockResolvedValue(card);
+      render(<Harness saved="travel" />);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/could not be reached/);
+      const retry = screen.getByRole('button', { name: 'Retry in 3s' });
+      expect(retry).toBeDisabled();
+      expect(screen.getByRole('alert')).not.toHaveTextContent(/3s/);
+
+      act(() => {
+        jest.advanceTimersByTime(2000);
+      });
+      expect(screen.getByRole('button', { name: 'Retry in 1s' })).toBeDisabled();
+
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      const ready = screen.getByRole('button', { name: 'Retry' });
+      expect(ready).toBeEnabled();
+
+      await user.click(ready);
+      expect(await screen.findByText('Books trains')).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('says before the save what a switch removes', async () => {
     getCard.mockResolvedValue(card);
     render(
@@ -115,5 +147,11 @@ describe('RemoteSelect', () => {
     await pick('A model you set up here');
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(screen.getByText('null')).toBeInTheDocument();
+  });
+
+  it('keeps the refused-tools warning in sight on an unlisted remote agent that carries tools', async () => {
+    render(<Harness saved="gone" tools={['web_search']} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('"gone" is not one of the remote agents');
+    expect(screen.getByText(/cannot run with: Tools\./)).toBeInTheDocument();
   });
 });

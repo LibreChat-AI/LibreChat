@@ -7,7 +7,7 @@ const {
   mintCodeApiToken,
   isCodeApiJwtAuthEnabled,
   assertCodeApiJwtSigningReady,
-} = require('@librechat/api');
+} = require('@librechat/api/cli');
 const { askQuestion, exitWhenFlushed } = require('./helpers');
 
 runCodeSetupCommand(process.argv.slice(2), {

@@ -81,6 +81,9 @@ const CREDENTIAL_ROUTES = [
   /\/api\/artifacts\/embeds\/?$/i,
   /\/api\/share\/artifact\/[^/]+\/embeds\/?$/i,
   /\/api\/share\/[^/]+\/artifacts\/embeds\/?$/i,
+  // An open page sends the signed addresses of what it shows, to ask whether it may go on.
+  /\/api\/share\/artifact\/[^/]+\/check\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/[^/]+\/versions\/[^/]+\/check\/?$/i,
   // A report holds what the page says, which can include that address. The server removes it later.
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
   // What a live artifact reads for a person, and what it asks them.

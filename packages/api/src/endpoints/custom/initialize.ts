@@ -205,6 +205,7 @@ function buildAnthropicCustomConfig({
     proxy: PROXY ?? undefined,
     reverseProxyUrl: baseURL,
     baseURLIsUserProvided: userProvidesURL,
+    withholdVariables: true,
     storedEndpoint,
     allowedAddresses,
     headers: userProvidesURL ? undefined : endpointConfig.headers,
@@ -406,6 +407,7 @@ export async function initializeCustom(
   const clientOptions: Record<string, unknown> = {
     reverseProxyUrl: baseURL ?? null,
     baseURLIsUserProvided: userProvidesURL,
+    withholdVariables: true,
     storedEndpoint,
     allowedAddresses,
     transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),

@@ -8,6 +8,7 @@ export * from './origin/mount';
 export * from './public';
 export * from './chat';
 export * from './links';
+export * from './check';
 export * from './embed/handlers';
 export * from './embed/hidden';
 export { createServedVersions } from './origin/versions';

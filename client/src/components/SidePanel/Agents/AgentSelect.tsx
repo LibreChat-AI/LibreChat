@@ -130,14 +130,17 @@ function AgentSelect({
       });
 
       const instructionsPrompt = fullAgent.instructionsPrompt ?? null;
+      const placeholderModel =
+        fullAgent.sdk_runtime?.id != null &&
+        (!update.model || update.model === fullAgent.sdk_runtime.id);
 
       const formValues: Partial<AgentForm & TAgentCapabilities> = {
         ...capabilities,
         agent: update,
         /** The name of the remote agent stands in for a model that was never chosen. */
-        model: update.model === fullAgent.sdk_runtime?.id ? '' : update.model,
+        model: placeholderModel ? '' : update.model,
         sdk_runtime: fullAgent.sdk_runtime ?? null,
-        provider: createProviderOption(fullAgent.provider),
+        provider: placeholderModel ? '' : createProviderOption(fullAgent.provider),
         model_parameters: fullAgent.model_parameters,
         agent_ids: fullAgent.agent_ids,
         edges: fullAgent.edges,

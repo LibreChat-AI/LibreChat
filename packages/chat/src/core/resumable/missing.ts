@@ -9,8 +9,8 @@ import {
   clearAttachedGenerationCreatedAt,
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
-import { isInitialNewConversation } from './messages';
-import { readTerminalHistory } from './history';
+import { completedResponseMessageId, isInitialNewConversation } from './messages';
+import { readTerminalHistory, showHistory } from './history';
 import { getRecoverySteerId } from './start';
 
 /**
@@ -156,7 +156,25 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
     return;
   }
   if (persistedMessages) {
-    host.messages.set(persistedMessages);
+    showHistory(host, sub.userMessage?.messageId, persistedMessages);
+  }
+  const recoveredResponseId =
+    status?.active === false && outcome === 'complete'
+      ? completedResponseMessageId(
+          persistedMessages,
+          sub.userMessage?.messageId,
+          status.terminalOutcome?.responseMessageId ??
+            status.resumeState?.responseMessageId ??
+            sub.submission.initialResponse?.messageId,
+        )
+      : undefined;
+  const recoveredReply =
+    recoveredResponseId != null
+      ? persistedMessages?.find((message) => message.messageId === recoveredResponseId)
+      : undefined;
+  if (recoveredReply != null && recoveredReply.unfinished !== true && !run.activeRunRenewed) {
+    run.activeRunRenewed = true;
+    host.pane.renewActiveRun();
   }
   sub.retired = true;
   host.pane.setIsSubmitting(false);

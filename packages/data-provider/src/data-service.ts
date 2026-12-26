@@ -2524,6 +2524,27 @@ export function openSharedEmbed(shareId: string, ticket: string): Promise<ex.TAr
   return request.post(endpoints.sharedArtifactEmbeds(shareId), { ticket });
 }
 
+/** A check that takes this long is given up, so that the next one can ask. */
+const CHECK_TIMEOUT_MS = 10_000;
+
+export function checkPublicArtifact(
+  linkId: string,
+  shown: ex.TArtifactCheckRequest,
+): Promise<ex.TArtifactCheck> {
+  return request.post(endpoints.publicArtifactCheck(linkId), shown, { timeout: CHECK_TIMEOUT_MS });
+}
+
+export function checkSharedArtifact(
+  shareId: string,
+  artifactId: string,
+  version: number,
+  shown: ex.TArtifactCheckRequest,
+): Promise<ex.TArtifactCheck> {
+  return request.post(endpoints.sharedArtifactCheck(shareId, artifactId, version), shown, {
+    timeout: CHECK_TIMEOUT_MS,
+  });
+}
+
 export function listArtifactVersions(
   id: string,
   params?: ex.TArtifactVersionListParams,

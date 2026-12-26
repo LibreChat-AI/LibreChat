@@ -3,7 +3,7 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { recoverStuckCodeUploads } = require('@librechat/data-schemas');
-const { runCodeUploadRecoveryCommand } = require('@librechat/api');
+const { runCodeUploadRecoveryCommand } = require('@librechat/api/cli');
 const { exitWhenFlushed } = require('./helpers');
 
 runCodeUploadRecoveryCommand(process.argv.slice(2), {

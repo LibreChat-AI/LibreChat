@@ -468,4 +468,66 @@ describe('attachment settle lifecycle and reduced motion', () => {
     const chevron = container.querySelector('svg.lucide-chevron-down');
     expect(chevron?.getAttribute('class')).toContain('motion-reduce:transition-none');
   });
+
+  it('shows dropped A2A returned files visibly with localized reasons alongside saved files', () => {
+    renderRow(
+      <AttachmentGroup
+        attachments={[
+          file({ file_id: 'saved-1', filename: 'report-a.txt' }),
+          {
+            type: 'a2a_dropped_file' as unknown as TAttachment['type'],
+            filename: 'report-b.txt',
+            droppedReason: 'total_limit',
+            conversationId: 'c1',
+            messageId: 'm1',
+            toolCallId: 'tc1',
+          } as TAttachment,
+          {
+            type: 'a2a_dropped_file' as unknown as TAttachment['type'],
+            filename: 'huge.zip',
+            droppedReason: 'too_large',
+            conversationId: 'c1',
+            messageId: 'm1',
+            toolCallId: 'tc1',
+          } as TAttachment,
+          {
+            type: 'a2a_dropped_file' as unknown as TAttachment['type'],
+            filename: 'broken.bin',
+            droppedReason: 'store_failed',
+            conversationId: 'c1',
+            messageId: 'm1',
+            toolCallId: 'tc1',
+          } as TAttachment,
+          {
+            type: 'a2a_dropped_file' as unknown as TAttachment['type'],
+            filename: 'app.exe',
+            droppedReason: 'type_not_allowed',
+            conversationId: 'c1',
+            messageId: 'm1',
+            toolCallId: 'tc1',
+          } as TAttachment,
+          {
+            type: 'a2a_dropped_file' as unknown as TAttachment['type'],
+            filename: 'missing.pdf',
+            droppedReason: 'fetch_failed',
+            conversationId: 'c1',
+            messageId: 'm1',
+            toolCallId: 'tc1',
+          } as TAttachment,
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'report-a.txt' })).toBeInTheDocument();
+    expect(screen.getByText('report-b.txt')).toHaveAttribute('title', 'report-b.txt');
+    expect(screen.getByText('Not saved, total file size limit exceeded')).toBeInTheDocument();
+    expect(screen.getByText('huge.zip')).toBeInTheDocument();
+    expect(screen.getByText('Not saved, file is too large')).toBeInTheDocument();
+    expect(screen.getByText('broken.bin')).toBeInTheDocument();
+    expect(screen.getByText('Not saved, something went wrong')).toBeInTheDocument();
+    expect(screen.getByText('app.exe')).toBeInTheDocument();
+    expect(screen.getByText('Not saved, file type not allowed')).toBeInTheDocument();
+    expect(screen.getByText('missing.pdf')).toBeInTheDocument();
+    expect(screen.getByText('Not saved, could not be fetched')).toBeInTheDocument();
+  });
 });

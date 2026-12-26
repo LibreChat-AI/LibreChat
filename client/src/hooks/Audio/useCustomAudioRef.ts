@@ -31,6 +31,8 @@ export default function useCustomAudioRef({
     let sameTimeUpdateCount = 0;
 
     const handleEnded = () => {
+      lastTimeUpdate = null;
+      sameTimeUpdateCount = 0;
       setIsPlaying(false);
       console.log('global audio ended');
       if (audioRef.current) {
@@ -42,6 +44,8 @@ export default function useCustomAudioRef({
     };
 
     const handleStart = () => {
+      lastTimeUpdate = null;
+      sameTimeUpdateCount = 0;
       setIsPlaying(true);
       console.log('global audio started');
     };
@@ -51,22 +55,23 @@ export default function useCustomAudioRef({
     };
 
     const handleTimeUpdate = () => {
-      if (audioRef.current) {
-        const currentTime = audioRef.current.currentTime;
+      if (!audioRef.current || audioRef.current.paused || audioRef.current.currentTime === 0) {
+        return;
+      }
+      const currentTime = audioRef.current.currentTime;
 
-        if (currentTime === lastTimeUpdate) {
-          sameTimeUpdateCount += 1;
-        } else {
-          sameTimeUpdateCount = 0;
-        }
+      if (currentTime === lastTimeUpdate) {
+        sameTimeUpdateCount += 1;
+      } else {
+        sameTimeUpdateCount = 0;
+      }
 
-        lastTimeUpdate = currentTime;
+      lastTimeUpdate = currentTime;
 
-        if (sameTimeUpdateCount >= 1) {
-          console.log('Detected end of audio based on time update');
-          audioRef.current.pause();
-          handleEnded();
-        }
+      if (sameTimeUpdateCount >= 1) {
+        console.log('Detected end of audio based on time update');
+        audioRef.current.pause();
+        handleEnded();
       }
     };
 

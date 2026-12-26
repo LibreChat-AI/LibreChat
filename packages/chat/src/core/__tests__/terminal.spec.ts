@@ -3,14 +3,16 @@ import type { TConversation, TMessage, TSubmission } from 'librechat-data-provid
 import type { TerminalContext, StreamStatusResponse } from '../resumable';
 import {
   ResumableRun,
-  handoffToReplacement,
   withStatusDeadline,
+  handoffToReplacement,
+  recoverMissingStream,
   ResumableSubscription,
   STATUS_READ_TIMEOUT_MS,
   StatusReadTimeoutError,
   authorizeTerminalTeardown,
   reconcileGenerationLifecycle,
 } from '../resumable';
+import { clearMatchingDrainAfterAbort, matchesInterruptArm } from '../steer/drain';
 import { createHost, createScheduler } from '../__fixtures__/resumable';
 
 const submission = {
@@ -266,6 +268,184 @@ describe('reconcileGenerationLifecycle', () => {
     expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
       expect.objectContaining({ outcome: 'aborted' }),
     );
+  });
+
+  it('renews the active run when a completed lifecycle frame reconciles without prior created', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    const persisted = [
+      {
+        messageId: 'r-1',
+        parentMessageId: 'u-1',
+        conversationId: 'c-1',
+        isCreatedByUser: false,
+      } as TMessage,
+    ];
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue(persisted);
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+    expect(host.pane.renewActiveRun).toHaveBeenCalledTimes(1);
+    expect((host.pane.renewActiveRun as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.pane.setIsSubmitting as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not renew the active run when completed reconciliation has no reply for this turn', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    const olderTurnOnly = [
+      {
+        messageId: 'old-reply',
+        parentMessageId: 'old-user',
+        conversationId: 'c-1',
+        isCreatedByUser: false,
+      } as TMessage,
+    ];
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue(olderTurnOnly);
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+    expect(host.pane.renewActiveRun).not.toHaveBeenCalled();
+  });
+
+  it('renews the active run when a 404 stream recovery confirms completion without prior created', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    const persisted = [
+      {
+        messageId: 'r-1',
+        parentMessageId: 'u-1',
+        conversationId: 'c-1',
+        isCreatedByUser: false,
+      } as TMessage,
+    ];
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue(persisted);
+    fetchStatus.mockResolvedValue({
+      active: false,
+      status: 'complete',
+      generationProtocolVersion: 2,
+    });
+    await recoverMissingStream(ctx);
+    expect(host.pane.renewActiveRun).toHaveBeenCalledTimes(1);
+    expect((host.pane.renewActiveRun as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.pane.setIsSubmitting as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not renew the active run when 404 recovery finds no persisted reply for this turn', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([]);
+    fetchStatus.mockResolvedValue({
+      active: false,
+      status: 'complete',
+      generationProtocolVersion: 2,
+    });
+    await recoverMissingStream(ctx);
+    expect(host.pane.renewActiveRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('reconcileGenerationLifecycle for a chat the pane just created', () => {
+  const sent = { ...submission.userMessage, parentMessageId: Constants.NO_PARENT } as TMessage;
+  const placeholder = { ...submission.initialResponse, parentMessageId: 'u-1' } as TMessage;
+  const failed = { ...placeholder, messageId: 'r-1', error: true } as TMessage;
+  const saved = { conversationId: 'c-1', title: 'New Chat' } as TConversation;
+
+  const create = () => {
+    const clock = createScheduler();
+    const fetchStatus = jest.fn<Promise<StreamStatusResponse>, [string]>();
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    const host = createHost(fetchStatus);
+    host.messages.set([sent, placeholder]);
+    jest.mocked(host.cache.fetchConversation).mockResolvedValue(saved);
+    const run = new ResumableRun(clock.scheduler);
+    run.optimisticStreamIds.add('c-1');
+    const target = { ...submission, userMessage: sent };
+    run.submission = target;
+    const sub = new ResumableSubscription(run, host, {
+      streamId: 'c-1',
+      submission: target,
+      isResume: false,
+      generationCreatedAt: 2000,
+      generationProtocolVersion: 2,
+    });
+    sub.claim();
+    const ctx: TerminalContext = { sub, host, applyPendingAction: jest.fn() };
+    return { host, run, ctx };
+  };
+
+  it('leaves no interrupt armed under the new chat when abort persistence failed', async () => {
+    const { host, ctx } = create();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent]);
+    let armed: Parameters<typeof matchesInterruptArm>[0] = {
+      conversationId: String(Constants.NEW_CONVO),
+      generationCreatedAt: 2000,
+    };
+    jest.mocked(host.pane.clearDrainAfterAbort).mockImplementation((conversationId, createdAt) => {
+      armed = clearMatchingDrainAfterAbort(armed, conversationId, createdAt as number);
+    });
+    await reconcileGenerationLifecycle(ctx, {
+      terminalStatus: 'aborted',
+      reconcileReason: 'abort_persistence_failed',
+    });
+
+    const [end] = jest.mocked(host.pane.publishRunEnd).mock.calls[0];
+    expect(matchesInterruptArm(armed, end)).toBe(false);
+  });
+
+  it('shows the saved error reply and takes the conversation in', async () => {
+    const { ctx, host } = create();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent, failed]);
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+
+    expect(host.messages.get()).toEqual([sent, failed]);
+    expect(host.cache.upsertConversation).toHaveBeenCalledWith(saved);
+    expect(host.cache.refreshConversation).not.toHaveBeenCalled();
+    expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'completed', startedAsNewConvo: true }),
+    );
+  });
+
+  it('keeps the typed message when history does not hold the turn', async () => {
+    const { ctx, host } = create();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([]);
+    await reconcileGenerationLifecycle(ctx, {
+      terminalStatus: 'aborted',
+      reconcileReason: 'abort_persistence_failed',
+    });
+
+    expect(host.messages.get()).toEqual([sent, placeholder]);
+  });
+
+  it('keeps a streamed reply when only the sent message was saved', async () => {
+    const { ctx, host } = create();
+    const streamed = { ...placeholder, text: 'half an ans' } as TMessage;
+    host.messages.set([sent, streamed]);
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent]);
+    await reconcileGenerationLifecycle(ctx, {
+      terminalStatus: 'aborted',
+      reconcileReason: 'abort_persistence_failed',
+    });
+
+    expect(host.messages.get()).toEqual([sent, streamed]);
+  });
+
+  it('replaces a streamed reply with the one the server saved', async () => {
+    const { ctx, host } = create();
+    host.messages.set([sent, { ...placeholder, text: 'half an ans' } as TMessage]);
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent, failed]);
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'aborted' });
+
+    expect(host.messages.get()).toEqual([sent, failed]);
+  });
+
+  it('writes nothing once the pane has moved on', async () => {
+    const { ctx, host, run } = create();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent, failed]);
+    jest.mocked(host.cache.fetchConversation).mockImplementation(async () => {
+      run.submission = submission;
+      return saved;
+    });
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+
+    expect(host.messages.get()).toEqual([sent, placeholder]);
+    expect(host.cache.upsertConversation).not.toHaveBeenCalled();
   });
 });
 

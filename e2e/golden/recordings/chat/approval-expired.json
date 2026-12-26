@@ -331,6 +331,10 @@
               "type": "tool_call"
             },
             "type": "tool_call"
+          },
+          {
+            "error": "Approval expired before a decision was made",
+            "type": "error"
           }
         ],
         "conversationId": "<id:1>",

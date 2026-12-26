@@ -4010,6 +4010,23 @@ describe('Agent Methods', () => {
       expect((await getAgent({ id }))?.sdk_runtime).toEqual(binding);
     });
 
+    test('restores model_parameters and clears them when reverting to a version without any', async () => {
+      const id = `agent_${uuidv4()}`;
+      await createAgent({
+        id,
+        name: 'Param Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await updateAgent({ id }, { model_parameters: { temperature: 0.7 } });
+      expect((await getAgent({ id }))?.model_parameters).toEqual({ temperature: 0.7 });
+      await revertAgentVersion({ id }, 0);
+      expect((await getAgent({ id }))?.model_parameters ?? {}).toEqual({});
+      await revertAgentVersion({ id }, 1);
+      expect((await getAgent({ id }))?.model_parameters).toEqual({ temperature: 0.7 });
+    });
+
     test('should unset a linked prompt-group instructions selection absent from the restored version', async () => {
       const agentId = `agent_${uuidv4()}`;
       const authorId = new mongoose.Types.ObjectId();

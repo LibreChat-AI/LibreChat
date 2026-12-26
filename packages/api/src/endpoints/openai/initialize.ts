@@ -261,6 +261,7 @@ export async function initializeOpenAI(
         });
         clientOptions.baseURLIsUserProvided = true;
       }
+      clientOptions.withholdVariables = true;
     }
     // A caller-owned Azure instance must not receive operator headers.
     if (globalHeaders && trustedAzureURL) {

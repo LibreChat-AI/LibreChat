@@ -35,6 +35,12 @@ export function getRemoteChoice(
   return { options, picked, unlisted: picked ? undefined : binding?.id };
 }
 
+/** Whether the agent is bound to a remote server, whether or not this editor may pick it. */
+export const isRemoteChoice = ({
+  picked,
+  unlisted,
+}: Pick<RemoteChoice, 'picked' | 'unlisted'>): boolean => picked != null || Boolean(unlisted);
+
 /** Whether a save would change what the stored agent runs on. */
 export const isRuntimeChanged = ({
   agent,
@@ -79,9 +85,10 @@ export function listRefused(
  * that its run is refused for stay in sight, so that they can be removed.
  */
 export const showsLocalTools = (
-  { picked }: RemoteChoice,
+  choice: Pick<RemoteChoice, 'picked' | 'unlisted'>,
   form: Pick<AgentForm, 'agent' | 'sdk_runtime'>,
-): boolean => !picked || (!isRuntimeChanged(form) && listRefused(form.agent).length > 0);
+): boolean =>
+  !isRemoteChoice(choice) || (!isRuntimeChanged(form) && listRefused(form.agent).length > 0);
 
 /** The form fields behind `listCleared`. */
 export const CLEARED_FIELDS = [
@@ -117,12 +124,18 @@ export function composeRuntimePayload(
   const changed = isRuntimeChanged(form);
   if (!binding) return { provider, model, tools, ...(changed && { sdk_runtime: null }) };
   /** An agent is not stored without them, and one that never had a model has none in the form. */
-  const stored = { provider: provider || EModelEndpoint.openAI, model: model || binding.id };
-  if (!picked) return { ...stored, tools, ...(changed && { sdk_runtime: binding }) };
-  if (!changed) {
-    /** Attached files would switch their tools on again, which the remote agent cannot have. */
+  const stored = {
+    provider: provider || form.agent?.provider || EModelEndpoint.openAI,
+    model: model || binding.id,
+  };
+  if (!changed || !picked) {
+    /** Attached files or unlisted bindings must not add tools onto a remote agent. */
     const kept = new Set(form.agent?.tools);
-    return { ...stored, tools: tools.filter((name) => kept.has(name)) };
+    return {
+      ...stored,
+      tools: tools.filter((name) => kept.has(name)),
+      ...(changed && { sdk_runtime: binding }),
+    };
   }
   return {
     ...stored,

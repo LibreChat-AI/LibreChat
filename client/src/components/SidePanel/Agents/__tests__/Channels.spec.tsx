@@ -1815,6 +1815,10 @@ describe('organization workspace connections', () => {
   test.each([404, 410])(
     'shows an unavailable connection for HTTP %s without fetching assignments',
     async (status) => {
+      const notice =
+        status === 404
+          ? 'com_ui_channels_workspace_not_visible'
+          : 'com_ui_channels_workspace_unavailable';
       rows = [{ ...configured, status: 'disabled' }];
       jest.mocked(dataService.getSlackWorkspace).mockRejectedValue({
         isAxiosError: true,
@@ -1824,7 +1828,7 @@ describe('organization workspace connections', () => {
       renderChannels();
       await openConnection(user, 'disabled');
       const dialog = screen.getByRole('dialog');
-      await within(dialog).findByText('com_ui_channels_workspace_unavailable');
+      await within(dialog).findByText(notice);
       expect(dialog).toHaveFocus();
       expect(within(dialog).queryByRole('tooltip')).not.toBeInTheDocument();
       expect(
@@ -1932,7 +1936,7 @@ describe('organization workspace connections', () => {
     await act(async () => {
       await client.invalidateQueries([QueryKeys.slackWorkspaces]);
     });
-    await screen.findByText('com_ui_channels_workspace_unavailable');
+    await screen.findByText('com_ui_channels_workspace_not_visible');
     expect(screen.getByRole('dialog')).toHaveTextContent('Engineering');
     expect(
       screen.queryByRole('group', { name: 'com_ui_channels_workspace_target' }),
@@ -1940,9 +1944,8 @@ describe('organization workspace connections', () => {
     expect(
       screen.queryByRole('button', { name: 'com_ui_channels_workspace_assign' }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'com_ui_channels_disable' }),
-    ).not.toBeInTheDocument();
+    /* Someone who lost management of the bot can still stop their own connection. */
+    expect(screen.getByRole('button', { name: 'com_ui_channels_disable' })).toBeEnabled();
     expect(dataService.getAgentChannelWorkspaceRoutes).toHaveBeenCalledTimes(routeReads);
     expect(dataService.getAgentChannelWorkspaceTarget).toHaveBeenCalledTimes(targetReads);
     expect(
@@ -1964,7 +1967,7 @@ describe('organization workspace connections', () => {
     const user = userEvent.setup();
     renderChannels();
     await openConnection(user, 'disabled');
-    await screen.findByText('com_ui_channels_workspace_unavailable');
+    await screen.findByText('com_ui_channels_workspace_not_visible');
     const remove = screen.getByRole('button', {
       name: 'com_ui_channels_workspace_delete_connection',
     });

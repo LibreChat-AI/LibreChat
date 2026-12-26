@@ -28,7 +28,7 @@
   margin-inline-end: -2px;
 }
 
-/* The wrapper of a menu raised to the top layer from a dialog: without the browser's own popover
+/* The wrapper of a list or menu raised to the top layer from a dialog: without the browser's own popover
  * frame, and placed by Ariakit alone. */
 .popover-raised {
   inset: auto;

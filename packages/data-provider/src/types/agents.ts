@@ -29,6 +29,12 @@ export {
 } from '../stateful-code';
 export type { StatefulCodeEnvironment } from '../stateful-code';
 
+/**
+ * Why a run ended when a question or approval was left unanswered past its deadline. It is the
+ * text of the live error and of the error saved on the paused reply, so both read the same.
+ */
+export const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
+
 export namespace Agents {
   export interface TerminalOutcome {
     createdAt: number;
@@ -1428,5 +1434,8 @@ export type AgentFile = {
 };
 
 /** Display identity shared by saved agents and model-spec transcript targets. */
-export type AgentDisplay = Pick<Agent, 'id' | 'name' | 'provider' | 'model' | 'avatar'>;
+export type AgentDisplay = Pick<
+  Agent,
+  'id' | 'name' | 'provider' | 'model' | 'avatar' | 'runtime' | 'sdk_runtime'
+>;
 export type ModelSpecHandoffTarget = AgentDisplay;

@@ -27,6 +27,8 @@ type Speech = {
   /** Lets the browser voice finish what it is reading. */
   finish: () => void;
   reading: boolean;
+  /** How many replies the global external audio element has finished playing. */
+  heard: number;
 };
 
 declare global {
@@ -151,6 +153,7 @@ async function openChat(page: Page, engine: Engine, handsFree = true) {
 
       window.handsFree = {
         reading: false,
+        heard: 0,
         finish: () => settle((spoken) => spoken.onend?.()),
         say: async (words) => {
           recognizer?.hear(words, false);
@@ -162,12 +165,22 @@ async function openChat(page: Page, engine: Engine, handsFree = true) {
           }
         },
       };
+      document.addEventListener(
+        'ended',
+        (event) => {
+          if ((event.target as Element | null)?.id === 'global-audio') {
+            window.handsFree.heard += 1;
+          }
+        },
+        true,
+      );
     },
     { engine, handsFree, voice: VOICE },
   );
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
 
+  let expectedReplies = 0;
   const composer = page.locator('form:has(#prompt-textarea)');
   const microphone = composer.getByRole('button', { name: en.com_ui_use_micrphone, exact: true });
   const stop = composer.getByRole('button', { name: en.com_ui_stop, exact: true });
@@ -192,9 +205,8 @@ async function openChat(page: Page, engine: Engine, handsFree = true) {
     /** The external voice is a real recording in a real audio element, which ends by itself. */
     hearReply: async () => {
       if (engine === 'external') {
-        await page.waitForFunction(
-          () => document.querySelector<HTMLAudioElement>('#global-audio')?.ended,
-        );
+        expectedReplies += 1;
+        await page.waitForFunction((count) => window.handsFree.heard >= count, expectedReplies);
         return;
       }
       await page.waitForFunction(() => window.handsFree.reading);

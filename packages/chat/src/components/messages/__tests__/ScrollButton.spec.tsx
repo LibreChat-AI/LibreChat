@@ -37,9 +37,10 @@ class MockIntersectionObserver {
     MockIntersectionObserver.instances.push(this);
   }
 
-  trigger(isIntersecting: boolean) {
+  /** The browser hands over every change since the last delivery, oldest first. */
+  trigger(...changes: boolean[]) {
     this.callback(
-      [{ isIntersecting } as IntersectionObserverEntry],
+      changes.map((isIntersecting) => ({ isIntersecting }) as IntersectionObserverEntry),
       this as unknown as IntersectionObserver,
     );
   }
@@ -113,6 +114,30 @@ describe('ScrollButton', () => {
 
     scrollAway();
     expect(button()).toBeInTheDocument();
+  });
+
+  /* A busy page holds a delivery back until the end has left and come back, or the other way
+     round: only the last of those says where the reader is now. */
+  describe('when the end moved twice before the browser could say so', () => {
+    const deliver = (...changes: boolean[]) =>
+      act(() => {
+        MockIntersectionObserver.last().trigger(...changes);
+        jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1);
+      });
+
+    it('goes when the reader is back on the end', () => {
+      renderButton();
+      scrollAway();
+      deliver(false, true);
+      finishExit();
+      expect(button()).toBeNull();
+    });
+
+    it('appears when the reader has left the end', () => {
+      renderButton();
+      deliver(true, false);
+      expect(button()).toBeInTheDocument();
+    });
   });
 
   describe('while the reader is taken to the end', () => {

@@ -31,6 +31,7 @@ const {
   prepareResultToolCallPreviews,
   createBaseConfigMiddleware,
   createSlotLimiter,
+  createCheckLimiter,
   limiterCache,
   removePorts,
 } = require('@librechat/api');
@@ -57,7 +58,12 @@ const {
   getMessages,
   getRoleByName,
 } = db;
-const { slotHandlers, chatArtifacts, chatArtifactHandlers } = require('~/server/services/Exhibits');
+const {
+  slotHandlers,
+  checkHandlers,
+  chatArtifacts,
+  chatArtifactHandlers,
+} = require('~/server/services/Exhibits');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const canAccessSharedLink = require('~/server/middleware/canAccessSharedLink');
@@ -193,6 +199,7 @@ if (allowSharedLinks) {
   const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
   const { shareIpLimiter, shareUserLimiter } = createShareLimiters();
   const limitSlots = createSlotLimiter({ limiterCache, removePorts });
+  const limitChecks = createCheckLimiter({ limiterCache, removePorts });
 
   router.get(
     '/:shareId/config',
@@ -283,6 +290,14 @@ if (allowSharedLinks) {
     createBaseConfigMiddleware(() => getAppConfig({ baseOnly: true }), logger),
     limitSlots,
     slotHandlers.forReader,
+  );
+
+  router.post(
+    '/:shareId/artifacts/:artifactId/versions/:version/check',
+    optionalJwtAuth,
+    createBaseConfigMiddleware(() => getAppConfig({ baseOnly: true }), logger),
+    limitChecks,
+    checkHandlers.forReader,
   );
 
   router.post(

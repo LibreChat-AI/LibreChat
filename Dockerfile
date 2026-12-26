@@ -35,7 +35,7 @@ COPY --chown=node:node packages/api/package.json ./packages/api/package.json
 COPY --chown=node:node vendor/code ./vendor/code
 COPY --chown=node:node packages/chat/package.json ./packages/chat/package.json
 
-RUN \
+RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000 \
     # Allow mounting of these files, which have no default
     touch .env ; \
     # Create directories for the volumes to inherit the correct permissions
