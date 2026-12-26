@@ -864,7 +864,7 @@ function OwnedChannels({
             restoreFocusRef.current = true;
           }}
         >
-          <div className="flex max-h-[80dvh] min-w-0 flex-col gap-4">
+          <div className="flex max-h-[calc(90dvh-3rem)] min-w-0 flex-col gap-4">
             <div className={cn('flex items-center gap-3', closable && 'pe-10')}>
               {dialog !== 'add' && selected && (
                 <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
