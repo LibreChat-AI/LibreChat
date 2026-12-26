@@ -23,7 +23,6 @@ import type {
 import type { RunServerQuestion, RunServers, RunTokenQuestion } from '~/agents/host/context';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { FlowStateManager } from '~/flow/manager';
-import type { ProgramStarter } from './program';
 import type { FlowState } from '~/flow/types';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -120,14 +119,6 @@ export class MCPConnectionFactory {
   protected readonly serverConfig: t.MCPOptions;
   /** Unresolved definition used for lifecycle fencing across request-specific substitutions. */
   protected readonly serverDefinition: t.MCPOptions;
-  /** Set at start in a web process whose programs run in the agent host. */
-  private static programs?: ProgramStarter;
-
-  /** Has the programs of all MCP servers started this way from now on, instead of in this process. */
-  static runProgramsWith(programs: ProgramStarter): void {
-    MCPConnectionFactory.programs = programs;
-  }
-
   protected readonly startProgram?: (server: StdioServerParameters) => Transport;
   protected readonly logPrefix: string;
   protected readonly useOAuth: boolean;
@@ -764,11 +755,10 @@ export class MCPConnectionFactory {
 
   /** Unset where the program runs in this process, and for a server that is no program. */
   private static placeProgram(
-    { serverName, serverConfig, serverDefinition }: t.BasicConnectionOptions,
+    { serverName, serverConfig, serverDefinition, programs }: t.BasicConnectionOptions,
     filled: t.MCPOptions,
     context?: t.UserConnectionContext,
   ): ((server: StdioServerParameters) => Transport) | undefined {
-    const { programs } = MCPConnectionFactory;
     const declared = serverDefinition ?? serverConfig;
     if (!programs || !isStdioOptions(filled)) return;
     if (!isStdioOptions(declared) || !isStdioOptions(serverConfig)) return;

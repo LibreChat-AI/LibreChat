@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { logger } = require('@librechat/data-schemas');
 const { resolveMCPAppsPolicy } = require('librechat-data-provider');
 const {
+  publishAppTools,
   agentSigningKeys,
   registerShutdownTask,
   setMCPToolsChangedHandler,
@@ -113,6 +114,7 @@ async function initializeMCPs({ sealed, programs } = {}) {
         appConfig?.mcpAppSandbox?.operationLimits,
       ),
       sealed,
+      programs?.start,
     );
   } catch (error) {
     logger.error('[MCP] Failed to initialize MCPServersRegistry:', error);
@@ -127,7 +129,6 @@ async function initializeMCPs({ sealed, programs } = {}) {
 
   try {
     const mcpManager = await createMCPManager(mcpServers || {}, {
-      programs: programs?.start,
       catalogRecoveryMaxStateEntries: appConfig?.mcpSettings?.catalogRecovery?.maxStateEntries,
       catalogRecoveryMaxDetachedDiscoveries:
         appConfig?.mcpSettings?.catalogRecovery?.maxDetachedDiscoveries,
@@ -153,17 +154,13 @@ async function initializeMCPs({ sealed, programs } = {}) {
     registerShutdownTask('MCP app connections', () => mcpManager.disconnectAppServers());
 
     if (mcpServers && Object.keys(mcpServers).length > 0) {
-      const publish = async () => {
-        const mcpTools = (await mcpManager.getAppToolFunctions()) || {};
-        try {
-          await mergeAppTools(mcpTools, appConfig.availableTools || {});
-        } finally {
-          await mcpManager.connectAppServers();
-        }
-        return mcpTools;
-      };
-      const mcpTools = await publish();
-      programs?.recover({ servers: mcpServers, registry: getMCPServersRegistry(), publish });
+      const mcpTools = await publishAppTools({
+        programs,
+        servers: mcpServers,
+        manager: mcpManager,
+        registry: getMCPServersRegistry,
+        merge: (tools) => mergeAppTools(tools, appConfig.availableTools || {}),
+      });
       const serverCount = Object.keys(mcpServers).length;
       const toolCount = Object.keys(mcpTools).length;
       logger.info(

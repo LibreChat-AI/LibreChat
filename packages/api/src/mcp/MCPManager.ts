@@ -43,7 +43,6 @@ import type { ExchangedTokens } from './oauth/exchange';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
-import type { ProgramStarter } from './program';
 import type { MCPOAuthTokens } from './oauth';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -272,12 +271,9 @@ export class MCPManager extends UserConnectionManager {
       catalogRecoveryMaxStateEntries?: number;
       catalogRecoveryMaxDetachedDiscoveries?: number;
       appBindingCodec?: MCPAppBindingCodec;
-      /** Starts the programs of `stdio` servers somewhere else than in this process. */
-      programs?: ProgramStarter;
     },
   ): Promise<MCPManager> {
     if (MCPManager.instance) throw new Error('MCPManager has already been initialized.');
-    if (options?.programs) MCPConnectionFactory.runProgramsWith(options.programs);
     MCPManager.instance = new MCPManager(
       options?.catalogRecoveryMaxStateEntries,
       options?.catalogRecoveryMaxDetachedDiscoveries,
@@ -827,6 +823,7 @@ export class MCPManager extends UserConnectionManager {
       allowedAddresses,
       ...(user && { cycles: this.cycles.for(user.id, serverName) }),
       listingRefusals: this.listingRefusals,
+      ...(registry.programs && { programs: registry.programs }),
       capabilityProfile,
       ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
         operationLimits: mcpApps.operationLimits,

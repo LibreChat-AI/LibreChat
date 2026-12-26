@@ -1,38 +1,10 @@
 import { extractEnvVariable } from 'librechat-data-provider';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { IUser } from '@librechat/data-schemas';
-import type { MCPOptions, StdioOptions } from './types';
+import type { MCPOptions, ProgramValues, StdioOptions } from './types';
 import type { RequestBody } from '~/types';
 import { ALLOWED_BODY_FIELDS, isPluginSourced, processMCPEnv } from '~/utils/env';
 import { GRAPH_TOKEN_PLACEHOLDER, OPENID_TOKEN_FIELDS } from '~/utils/oidc';
-
-/**
- * What the settings of a program ask for by name, as this process has it. Whoever fills the
- * settings in elsewhere gets these and not the finished command.
- */
-export interface ProgramValues {
-  /** The person's own values, by their name in the server's `customUserVars`. */
-  saved?: Record<string, string>;
-  /** What the request says of its chat. Unset without a request. */
-  body?: Pick<RequestBody, (typeof ALLOWED_BODY_FIELDS)[number] | 'agentId'>;
-  /** Every name of the person's sign-in the settings hold; `null` where the person has none. */
-  signIn: Record<string, string | null>;
-}
-
-/** An MCP server that runs as a program (`type: stdio`), about to be started. */
-export interface ProgramStart {
-  serverName: string;
-  /** For whom it runs. Unset for a program that everyone shares. */
-  user?: Partial<IUser>;
-  /** What to run, with all settings filled in. */
-  server: StdioServerParameters;
-  values: ProgramValues;
-}
-
-/** Makes the connection to a program that runs somewhere else than in this process. */
-export type ProgramStarter = (start: ProgramStart) => Transport;
 
 /** How the program of these settings is started, wherever it runs. */
 export const readProgramParameters = (options: StdioOptions): StdioServerParameters => ({

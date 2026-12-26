@@ -10,7 +10,7 @@ import {
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { ClientRequest, IncomingMessage } from 'node:http';
-import type { ProgramStart, ProgramStarter, ProgramValues } from '~/mcp/program';
+import type { ProgramStart, ProgramStarter, ProgramValues } from '~/mcp/types';
 import type { RunHostSettings } from './settings';
 import type { RunHostTarget } from './client';
 import { createLineReader } from './lines';

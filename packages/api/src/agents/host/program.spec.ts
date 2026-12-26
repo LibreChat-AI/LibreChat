@@ -8,7 +8,7 @@ import type { MCPOptions } from 'librechat-data-provider';
 import type { IncomingMessage, Server } from 'node:http';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
-import type { ProgramStart } from '~/mcp/program';
+import type { ProgramStart } from '~/mcp/types';
 import type { ProgramRunner } from './runner';
 import { createProgramStarter, PROGRAM_PATHS } from './program';
 import { createProgramRunner } from './runner';

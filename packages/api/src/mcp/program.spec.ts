@@ -1,8 +1,7 @@
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { IUser } from '@librechat/data-schemas';
-import type { ProgramStart } from './program';
-import type { StdioOptions } from './types';
+import type { ProgramStart, ProgramStarter, StdioOptions } from './types';
 import { fillProgram, namesAccount, readProgramValues, readSignInNames } from './program';
 import { MCP_PLUGIN_SOURCE, processMCPEnv } from '~/utils/env';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
@@ -158,11 +157,11 @@ describe('where a program starts', () => {
     serverConfig: program({ args: ['{{MINE}}'], cwd: 'somewhere', env: { ONE: '1' } }),
   };
   const context = { user, customUserVars: { MINE: 'mine' }, connectionTimeout: 2000 };
-  const make = () => MCPConnectionFactory.create(basic, context).catch((error: Error) => error);
+  const make = (programs?: ProgramStarter) =>
+    MCPConnectionFactory.create({ ...basic, programs }, context).catch((error: Error) => error);
   const MockTransport = jest.mocked(StdioClientTransport);
 
   afterEach(() => {
-    Object.assign(MCPConnectionFactory, { programs: undefined });
     MockTransport.mockClear();
     starts.length = 0;
   });
@@ -186,11 +185,11 @@ describe('where a program starts', () => {
   });
 
   it('is up to what was handed in for every program, and only for programs', async () => {
-    MCPConnectionFactory.runProgramsWith((start) => {
+    const handedIn: ProgramStarter = (start) => {
       starts.push(start);
       return refusing;
-    });
-    expect(await make()).toBeInstanceOf(Error);
+    };
+    expect(await make(handedIn)).toBeInstanceOf(Error);
     expect(MockTransport).not.toHaveBeenCalled();
     expect(starts[0]).toMatchObject({
       user,

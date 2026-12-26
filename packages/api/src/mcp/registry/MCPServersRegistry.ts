@@ -356,6 +356,8 @@ export class MCPServersRegistry {
     mcpApps: TMCPAppsPolicy = resolveMCPAppsPolicy(),
     private readonly sealed = false,
     private readonly sealer?: Sealer | undefined,
+    /** Starts the programs of `stdio` servers. Unset where they run in this process. */
+    public readonly programs?: t.ProgramStarter | undefined,
   ) {
     this.dbConfigsRepo = new ServerConfigsDB(mongoose, sealed);
     this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false, sealer);
@@ -396,6 +398,7 @@ export class MCPServersRegistry {
    * @param sealed For a process that cannot open stored credentials. It holds their marks, reads
    * nothing from the caches that are encrypted, and leaves inspecting a server to the web process.
    * @param sealer Encrypts the credentials of a sign-in where inspected servers are shared.
+   * @param programs Starts the programs of `stdio` servers somewhere else than in this process.
    */
   public static createInstance(
     mongoose: typeof import('mongoose'),
@@ -405,6 +408,7 @@ export class MCPServersRegistry {
     mcpApps?: TMCPAppsPolicy,
     sealed?: boolean,
     sealer?: Sealer,
+    programs?: t.ProgramStarter,
   ): MCPServersRegistry {
     if (!mongoose) {
       throw new Error(
@@ -425,6 +429,7 @@ export class MCPServersRegistry {
       mcpApps,
       sealed,
       sealer,
+      programs,
     );
     return MCPServersRegistry.instance;
   }
@@ -435,6 +440,21 @@ export class MCPServersRegistry {
       throw new Error('MCPServersRegistry has not been initialized.');
     }
     return MCPServersRegistry.instance;
+  }
+
+  private inspect(
+    serverName: string,
+    config: t.MCPOptions,
+    { allowedDomains, allowedAddresses }: ResolvedMCPAllowlists,
+  ): Promise<t.ParsedServerConfig> {
+    return MCPServerInspector.inspect(
+      serverName,
+      config,
+      undefined,
+      allowedDomains,
+      allowedAddresses,
+      ...(this.programs ? [this.programs] : []),
+    );
   }
 
   /** YAML base allowlist (boot/fallback). For request-time decisions use {@link resolveAllowlists}. */
@@ -937,13 +957,10 @@ export class MCPServersRegistry {
     const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId });
     let parsedConfig: t.ParsedServerConfig;
     try {
-      parsedConfig = await MCPServerInspector.inspect(
-        serverName,
-        configForInspection,
-        undefined,
+      parsedConfig = await this.inspect(serverName, configForInspection, {
         allowedDomains,
         allowedAddresses,
-      );
+      });
     } catch (error) {
       logger.error(`[MCPServersRegistry] Failed to inspect server "${serverName}":`, error);
       if (isMCPDomainNotAllowedError(error)) {
@@ -1229,13 +1246,7 @@ export class MCPServersRegistry {
     const { inspectionFailed: _, ...configForInspection } = stub;
     let parsedConfig: t.ParsedServerConfig;
     try {
-      parsedConfig = await MCPServerInspector.inspect(
-        serverName,
-        configForInspection,
-        undefined,
-        allowlists.allowedDomains,
-        allowlists.allowedAddresses,
-      );
+      parsedConfig = await this.inspect(serverName, configForInspection, allowlists);
     } catch (error) {
       logger.error('[MCPServersRegistry] Server reinspection failed');
       if (isMCPDomainNotAllowedError(error)) {
@@ -1376,12 +1387,10 @@ export class MCPServersRegistry {
     const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId });
     let parsedConfig: t.ParsedServerConfig;
     try {
-      parsedConfig = await MCPServerInspector.inspect(
+      parsedConfig = await this.inspect(
         serverName,
         { ...configForInspection, source } as t.ParsedServerConfig,
-        undefined,
-        allowedDomains,
-        allowedAddresses,
+        { allowedDomains, allowedAddresses },
       );
     } catch (error) {
       logger.error(`[MCPServersRegistry] Failed to inspect server "${serverName}":`, error);
@@ -1612,13 +1621,7 @@ export class MCPServersRegistry {
       const configForInspection = { ...rawConfig, source } as t.ParsedServerConfig;
       const { allowedDomains, allowedAddresses } = allowlists;
       const inspected = await withTimeout(
-        MCPServerInspector.inspect(
-          serverName,
-          configForInspection,
-          undefined,
-          allowedDomains,
-          allowedAddresses,
-        ),
+        this.inspect(serverName, configForInspection, { allowedDomains, allowedAddresses }),
         CONFIG_SERVER_INIT_TIMEOUT_MS,
         `${prefix} Server initialization timed out`,
       );

@@ -62,9 +62,9 @@ function getActionFlowStateManager(flowsCache) {
 
 /**
  * The registry of MCP servers. Inspected servers are shared, with their sign-in credentials sealed.
- * @param {Parameters<typeof MCPServersRegistry.createInstance>} args all but the sealer
+ * @param {Parameters<typeof MCPServersRegistry.createInstance>} args without the sealer
  */
-function createMCPServersRegistry(mongoose, domains, addresses, resolver, apps, sealed) {
+function createMCPServersRegistry(mongoose, domains, addresses, resolver, apps, sealed, programs) {
   return MCPServersRegistry.createInstance(
     mongoose,
     domains,
@@ -73,6 +73,7 @@ function createMCPServersRegistry(mongoose, domains, addresses, resolver, apps, 
     apps,
     sealed,
     getSealer(),
+    programs,
   );
 }
 
