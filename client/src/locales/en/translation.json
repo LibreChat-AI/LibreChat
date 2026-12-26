@@ -2944,6 +2944,7 @@
   "com_ui_exhibit_public_notice": "Made by a user of {{0}}. Not checked by {{0}}.",
   "com_ui_exhibit_public_old_versions": "A page someone already has open keeps its version for up to 2 hours after a newer one is published. To take a version back, withdraw the link or pin it to another version: that ends it within 30 seconds, also on open pages. Replacing the address does the same for the old address.",
   "com_ui_exhibit_public_replace": "Replace address",
+  "com_ui_exhibit_public_replaced": "The link has a new address.",
   "com_ui_exhibit_public_save": "Save link",
   "com_ui_exhibit_public_shows": "Shows version {{0}}",
   "com_ui_exhibit_public_title": "Shared artifact",
