@@ -125,6 +125,7 @@ import {
 } from '~/agents/hitl/byom';
 import {
   getEndpointURLs,
+  isOpenAIHost,
   isStoredEndpoint,
   getAzureGroupURLs,
   getAzureGroupLabel,
@@ -215,6 +216,11 @@ import {
   hasFixedAzureOrigin,
   getPromptCacheRetention,
 } from '~/endpoints/openai/initialize';
+import {
+  leavesVariablesOut,
+  withoutOpenAIVariables,
+  withoutAnthropicVariables,
+} from '~/endpoints/environment';
 import {
   mergeHeaders,
   mergeGoogleHeaders,
@@ -1301,6 +1307,7 @@ function resolveOpenAISummarization(
   );
   const ownAddress =
     getBuiltInBaseURL(EModelEndpoint.openAI) ?? getStandardAddress(process.env, Providers.OPENAI);
+  const leavesOwn = baseURL != null && !isSameAddress(baseURL, ownAddress);
   let headers = merged;
   if (isStored) {
     headers = withoutConfiguredHeaders(
@@ -1308,13 +1315,14 @@ function resolveOpenAISummarization(
       configured?.all?.headers,
       configured?.openAI?.headers,
     );
-  } else if (baseURL != null && !isSameAddress(baseURL, ownAddress)) {
+  } else if (leavesOwn) {
     headers = undefined;
   }
   const { llmConfig, configOptions } = getOpenAIConfig(
     apiKey,
     {
       storedEndpoint: isStored ? SUMMARIZATION_ADDRESS : undefined,
+      withholdVariables: leavesOwn && !isOpenAIHost(baseURL),
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
       modelOptions: {
@@ -1700,6 +1708,7 @@ function resolveAzureSummarization(
       proxy: process.env.PROXY ?? undefined,
       baseURLIsUserProvided: userSelectedOrigin && !overridden,
       storedEndpoint: overridden ? SUMMARIZATION_ADDRESS : storedGroup,
+      withholdVariables: leavesHeaders || leavesVariablesOut(sourceOptions),
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       headers:
         serverless || sourceOptions != null
@@ -1830,11 +1839,51 @@ function clearAgentTransport(agent: RunAgent | undefined): Record<string, undefi
 }
 
 /**
- * Anthropic's client sends `ANTHROPIC_AUTH_TOKEN` along with any key unless it is told not to, and
- * that token belongs to the Anthropic endpoint of the server.
+ * The options of a summary's client without the library variables, which are for the built-in
+ * endpoint of the provider. `inherited` are the agent's, which the SDK falls back to.
  */
-function withoutServerToken(clientOptions?: unknown): Record<string, unknown> {
-  return { authToken: null, ...(isPlainObject(clientOptions) && clientOptions) };
+function withoutServerVariables(
+  provider: string,
+  options: Record<string, unknown> = {},
+  inherited: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const merged = { ...inherited, ...options };
+  const { createClient, clientOptions, configuration } = merged;
+  const isAnthropic = provider === Providers.ANTHROPIC;
+  const isAzure = provider === Providers.AZURE;
+  /** Without a key in its options, a client takes the one of its variable. */
+  const serverKey = isAnthropic ? process.env.ANTHROPIC_API_KEY : process.env.OPENAI_API_KEY;
+  const key = [
+    isAzure && merged.azureOpenAIApiKey,
+    merged.apiKey,
+    isAnthropic && merged.anthropicApiKey,
+    !isAzure && serverKey,
+  ].find(isNonEmptyString);
+  if (isAnthropic) {
+    /** A client factory with a sign-in of its own takes care of this itself. */
+    return createClient != null
+      ? options
+      : {
+          ...options,
+          clientOptions: withoutAnthropicVariables(
+            isPlainObject(clientOptions) ? clientOptions : undefined,
+            key ? { 'x-api-key': key } : {},
+            process.env.ANTHROPIC_CUSTOM_HEADERS,
+          ),
+        };
+  }
+  if (!isOpenAILikeProvider(provider)) {
+    return options;
+  }
+  const credential = isAzure ? 'api-key' : 'authorization';
+  return {
+    ...options,
+    configuration: withoutOpenAIVariables(
+      isPlainObject(configuration) ? configuration : {},
+      key ? { [credential]: isAzure ? key : `Bearer ${key}` } : {},
+      process.env.OPENAI_CUSTOM_HEADERS,
+    ),
+  };
 }
 
 /**
@@ -1876,7 +1925,7 @@ function getAddressedOptions(
     proxy: env.PROXY ?? undefined,
     reverseProxyUrl: address,
   });
-  return { apiKey, clientOptions: withoutServerToken(llmConfig.clientOptions) };
+  return { apiKey, clientOptions: llmConfig.clientOptions };
 }
 
 /**
@@ -1919,6 +1968,8 @@ function resolveSummarizationProvider(
   unavailable?: boolean;
   /** Whether the client is the named custom endpoint's own, at the address set for it. */
   isCustom?: boolean;
+  /** Whether the address is another one than that of the provider's built-in endpoint. */
+  isForeign?: boolean;
 } {
   if (!appConfig || !isNonEmptyString(rawProvider)) {
     return { provider: rawProvider };
@@ -2002,6 +2053,11 @@ function resolveSummarizationProvider(
         );
       }
       const { value } = credentials;
+      /** An address that repeats the provider's or the server's own for it is no other one. */
+      const isForeign =
+        own != null &&
+        !isOpenAIHost(own) &&
+        !isSameAddress(own, getProviderAddress(appConfig, overrideProvider));
       if (sharesClient && own != null && CLIENT_ADDRESSES[overrideProvider] != null) {
         const clientOverrides = getAddressedOptions(
           process.env,
@@ -2013,7 +2069,7 @@ function resolveSummarizationProvider(
           value.options,
         );
         return clientOverrides
-          ? { provider: overrideProvider, clientOverrides }
+          ? { provider: overrideProvider, clientOverrides, isForeign }
           : refuse(overrideProvider === Providers.VERTEXAI ? NO_VERTEX_KEY : NO_SUMMARY_KEY);
       }
       const overrides = resolveBuiltInClientOverrides(
@@ -2030,6 +2086,7 @@ function resolveSummarizationProvider(
         }
         return {
           provider: overrideProvider,
+          isForeign,
           clientOverrides: {
             ...replaceAgentOptions({ ...overrides, apiKey }),
             /** Not `false`, which would keep a model that needs the Responses API from it. */
@@ -2037,15 +2094,12 @@ function resolveSummarizationProvider(
           },
         };
       }
-      const leavesAnthropic = overrideProvider === Providers.ANTHROPIC && own != null;
-      const transport = leavesAnthropic ? { clientOptions: withoutServerToken() } : undefined;
       return {
         model: value.model,
         provider: value.provider ?? overrideProvider,
+        isForeign,
         clientOverrides:
-          overrides || value.options || transport
-            ? { ...overrides, ...value.options, ...transport }
-            : undefined,
+          overrides || value.options || isForeign ? { ...overrides, ...value.options } : undefined,
       };
     }
     let rawApiKey = customEndpointConfig.apiKey ?? '';
@@ -2130,6 +2184,7 @@ function resolveSummarizationProvider(
         modelOptions: {},
         proxy: process.env.PROXY ?? undefined,
         reverseProxyUrl: baseURL,
+        withholdVariables: true,
         storedEndpoint,
         allowedAddresses,
         headers: resolvedHeaders,
@@ -2142,17 +2197,19 @@ function resolveSummarizationProvider(
         string,
         unknown
       >;
-      const clientOverrides: SummarizationClientOverrides = {
-        ...llmConfigOverrides,
-        clientOptions: withoutServerToken(llmConfigOverrides.clientOptions),
-      };
+      const clientOverrides: SummarizationClientOverrides = { ...llmConfigOverrides };
       if (typeof resolvedApiKey === 'string') {
         clientOverrides.apiKey = resolvedApiKey;
       }
       /** Strip the default model so the user-supplied `summarization.model` wins. */
       delete clientOverrides.model;
       delete clientOverrides.modelName;
-      return { provider: Providers.ANTHROPIC, clientOverrides, isCustom: true };
+      return {
+        provider: Providers.ANTHROPIC,
+        clientOverrides,
+        isCustom: true,
+        isForeign: true,
+      };
     }
 
     /**
@@ -2175,6 +2232,7 @@ function resolveSummarizationProvider(
         requestIdentity: { userId: headerContext.user?.id, tenantId: headerContext.user?.tenantId },
         ...(isGpt6Cyber(target.model) ? { modelOptions: { model: target.model } } : {}),
         proxy: process.env.PROXY ?? null,
+        withholdVariables: true,
         storedEndpoint,
         allowedAddresses,
         headers: resolvedHeaders,
@@ -2221,7 +2279,7 @@ function resolveSummarizationProvider(
     if (provider === target.agentProvider) {
       replaceAgentOptions(clientOverrides);
     }
-    return { provider, clientOverrides, isCustom: own == null };
+    return { provider, clientOverrides, isCustom: own == null, isForeign: true };
   } catch (error) {
     logger.warn(
       `[resolveSummarizationProvider] failed to resolve "${rawProvider}"; falling back to raw provider`,
@@ -2501,7 +2559,7 @@ function shapeSummarizationConfig(
       );
     }
   }
-  const resolvedTarget = ownTarget ?? selectedTarget;
+  const resolvedTarget: typeof selectedTarget = ownTarget ?? selectedTarget;
   const isWithheld = withheld != null && ownTarget == null;
   const { provider, clientOverrides } = resolvedTarget;
   const targetUnavailable =
@@ -2826,7 +2884,7 @@ function shapeSummarizationConfig(
     }
   }
 
-  const guardedParameters = storedTransport
+  const guarded = storedTransport
     ? guardSummarizationOptions({
         provider,
         options: parameters,
@@ -2835,6 +2893,23 @@ function shapeSummarizationConfig(
         allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       })
     : parameters;
+  /** The SDK replaces the agent's client options with these one by one, not what is in them. */
+  const replacesClient =
+    provider === fallbackProvider &&
+    clientOverrides == null &&
+    leavesVariablesOut(inheritedParameters) &&
+    ['apiKey', 'azureOpenAIApiKey', 'configuration', 'clientOptions'].some(
+      (option) => guarded?.[option] != null,
+    );
+  /** The Azure client prefers this key to the one its new options were set up with. */
+  const replacesAzureKey =
+    provider === Providers.AZURE &&
+    isNonEmptyString(guarded?.azureOpenAIApiKey) &&
+    leavesVariablesOut(guarded ?? undefined);
+  const guardedParameters =
+    guarded !== null && (resolvedTarget.isForeign === true || replacesClient || replacesAzureKey)
+      ? withoutServerVariables(provider, guarded, inheritedParameters)
+      : guarded;
 
   return {
     enabled:

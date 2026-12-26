@@ -19,6 +19,7 @@ import { formattedResponseItems, indexSubmittedItems, isResponseItemId } from '.
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
 import { getAnthropicBearerClientTarget } from '~/endpoints/anthropic/bearer';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { getWrappedFetch } from '~/endpoints/environment';
 import { responsePrivateReasoning } from './types';
 import { writeEvent } from './handlers';
 
@@ -192,7 +193,10 @@ function providerTarget(agent: AgentView, provider: string, model: string): stri
       const descriptor = Object.getOwnPropertyDescriptor(object(source), name);
       if (!descriptor) continue;
       if (!('value' in descriptor)) return;
-      const transportValue = getOpenAITransportTarget(object(source), name, descriptor.value);
+      const current = name === 'fetch' ? getWrappedFetch(descriptor.value) : descriptor.value;
+      /** `null` only keeps a library from reading its variable: the target is the same as unset. */
+      if (current == null) continue;
+      const transportValue = getOpenAITransportTarget(object(source), name, current);
       const value =
         name === 'createClient' ? getAnthropicBearerClientTarget(transportValue) : transportValue;
       if (!stableTransportValue(value)) return;
