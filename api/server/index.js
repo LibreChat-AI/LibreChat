@@ -83,6 +83,7 @@ const {
   handleUncaughtErrors,
   createRunQueueRouter,
   createAutomationCaller,
+  createHostPrograms,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -437,6 +438,8 @@ const startServer = async () => {
       service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
       signIn: require('./services/Agents/signin'),
       secrets: require('./services/Agents/secrets'),
+      approvals: require('./services/Agents/secrets'),
+      owners: require('./services/Agents/secrets'),
       servers: require('./services/Agents/servers'),
       events: {
         takeAnswer: (...run) => require('./services/Events/subject').takeAnswer(...run),
@@ -451,6 +454,8 @@ const startServer = async () => {
           subscriptions: () => require('./services/Events/subscribe'),
         }),
       },
+      charges: require('./services/Agents/secrets'),
+      violations: require('./services/Agents/secrets'),
     }),
   );
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
@@ -643,7 +648,7 @@ const startServer = async () => {
      */
     try {
       await runAsSystem(async () => {
-        await initializeMCPs();
+        await initializeMCPs({ programs: createHostPrograms(readHostSettings(appConfig)) });
         await initializeOAuthReconnectManager();
       });
       /** Logs only, so readiness never waits on reading every config document. */

@@ -20,7 +20,12 @@ export {
   MAX_THINK_REPLAY_CHARS,
 } from './providerItems';
 export type { ThinkReplayItem } from './providerItems';
-export { buildIndexWithRetry, createIndexesWithRetry, isIndexBuildInProgress } from './retry';
+export {
+  checkIndexesOnly,
+  buildIndexWithRetry,
+  createIndexesWithRetry,
+  isIndexBuildInProgress,
+} from './retry';
 export { isFieldNameRejection } from './fields';
 export type { IndexBuildOptions } from './retry';
 

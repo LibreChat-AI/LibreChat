@@ -88,10 +88,73 @@ export async function retryWithBackoff<T>(
   );
 }
 
-interface IndexedModel {
+type DeclaredIndex = [keys: object, options?: { unique?: boolean | [true, string] }];
+
+export interface IndexedModel {
   createIndexes: () => Promise<unknown>;
   init?: () => Promise<unknown>;
   modelName: string;
+  /** What `createIndexes` builds and where, for a process that only checks that it is there. */
+  schema?: { indexes: () => DeclaredIndex[] };
+  collection?: Pick<Collection, 'listIndexes'>;
+}
+
+/** An index is not there, in a process that may not build it. */
+export class MissingIndexError extends Error {
+  readonly code = 'INDEX_MISSING';
+
+  constructor(
+    readonly modelName: string,
+    readonly indexes: string[],
+  ) {
+    super(`${modelName} has no index ${indexes.join(', ')}`);
+    this.name = 'MissingIndexError';
+  }
+}
+
+let checksOnly = false;
+
+/**
+ * Has this process check indexes where it would build them, because its database login may not
+ * build any. Another process builds them first (`buildRunStorage`).
+ */
+export function checkIndexesOnly(only = true): void {
+  checksOnly = only;
+}
+
+/** Whether this process leaves indexes as they are. */
+export const leavesIndexes = (): boolean => checksOnly;
+
+/** MongoDB's code for a collection that is not there yet. */
+const NAMESPACE_NOT_FOUND = 26;
+
+/** The declared indexes that the database does not have, by their keys. */
+export async function findMissingIndexes(model: IndexedModel): Promise<string[]> {
+  const { schema, collection, modelName } = model;
+  if (!schema || !collection) throw new Error(`The indexes of ${modelName} cannot be checked`);
+  const found = await collection
+    .listIndexes()
+    .toArray()
+    .catch((error: { code?: number }) => {
+      if (error.code === NAMESPACE_NOT_FOUND) return [];
+      throw error;
+    });
+  const present = new Map(found.map(({ key, unique }) => [JSON.stringify(key), unique === true]));
+  return schema
+    .indexes()
+    .map(([keys, options]) => ({ keys: JSON.stringify(keys), unique: Boolean(options?.unique) }))
+    .filter(({ keys, unique }) => !present.has(keys) || (unique && !present.get(keys)))
+    .map(({ keys }) => keys);
+}
+
+/** Builds the indexes of a model once, or checks them where this process may not build any. */
+export async function settleIndexes(model: IndexedModel): Promise<void> {
+  if (!checksOnly) {
+    await model.createIndexes();
+    return;
+  }
+  const missing = await findMissingIndexes(model);
+  if (missing.length > 0) throw new MissingIndexError(model.modelName, missing);
 }
 
 export interface IndexBuildOptions extends RetryOptions {
@@ -196,11 +259,18 @@ export async function buildIndexWithRetry<T>(
  */
 export function collectionIndex(
   name: string,
-  collection: () => Pick<Collection, 'createIndex'>,
-  keys: IndexSpecification,
+  collection: () => Pick<Collection, 'createIndex' | 'listIndexes'>,
+  keys: IndexSpecification & object,
   options?: CreateIndexesOptions,
 ): IndexedModel {
-  return { modelName: name, createIndexes: () => collection().createIndex(keys, options) };
+  return {
+    modelName: name,
+    createIndexes: () => collection().createIndex(keys, options),
+    schema: { indexes: () => [[keys, options]] },
+    get collection() {
+      return collection();
+    },
+  };
 }
 
 /**
@@ -213,7 +283,7 @@ export async function createIndexesWithRetry(
 ): Promise<void> {
   await settleAutomaticIndexBuild(model);
   await buildIndexWithRetry(
-    () => model.createIndexes(),
+    () => settleIndexes(model),
     `createIndexes(${model.modelName})`,
     options,
   );

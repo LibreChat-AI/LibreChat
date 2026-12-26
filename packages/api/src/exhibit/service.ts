@@ -1,8 +1,6 @@
 import { hasLiveEmbed, NO_ARTIFACT_CALLS, SystemCapabilities } from '@librechat/data-schemas';
 import {
   ResourceType,
-  AccessRoleIds,
-  PrincipalType,
   PermissionBits,
   EXHIBITS_CONFIG_KEY,
   exhibitsConfigSchema,
@@ -54,6 +52,7 @@ import type {
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
+import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactBuilder } from './builder';
 import type { ArtifactNotes } from './notes';
 import type { ArtifactStore } from './store';
@@ -68,6 +67,7 @@ import { reportSettingsOf, withoutWords } from './report';
 import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createEmbedReview } from './embed/review';
+import { grantOwner } from '~/agents/host/own';
 import { createArtifactNotes } from './notes';
 import { buildSettingsOf } from './builder';
 import { findLinks } from './live/links';
@@ -153,14 +153,7 @@ export interface ArtifactServiceDeps {
   builder: ArtifactBuilder;
   /** Tells who manages artifacts: they may archive and delete one without a grant on it. */
   hasCapability: HasCapabilityFn;
-  grantPermission: (grant: {
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: ResourceType;
-    resourceId: string;
-    accessRoleId: AccessRoleIds;
-    grantedBy: string;
-  }) => Promise<unknown>;
+  grantPermission: GrantPermission;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -538,15 +531,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     };
   }
 
-  const grantOwnership = (userId: string, resourceId: string) =>
-    deps.grantPermission({
-      principalType: PrincipalType.USER,
-      principalId: userId,
-      resourceType: ResourceType.ARTIFACT,
-      resourceId,
-      accessRoleId: AccessRoleIds.ARTIFACT_OWNER,
-      grantedBy: userId,
-    });
+  const grantOwnership = (userId: string, id: string) =>
+    grantOwner(deps.grantPermission, { type: ResourceType.ARTIFACT, id, userId });
 
   /**
    * A repeated create gives its caller the artifact only if the first attempt ended before it

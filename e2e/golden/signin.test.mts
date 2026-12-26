@@ -8,6 +8,7 @@ import { Case, setup } from './harness.mts';
 import { Gate } from './timeline.mts';
 import { HOSTED } from './server.mts';
 import { at, parse, text } from './json.mts';
+import { Browser } from './browser.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -21,38 +22,7 @@ const chat = new Chat(harness);
 const remote = new Remote(harness);
 const TOOL = 'echo_mcp_exchanged';
 
-/** A browser of the person who signs in at the provider. */
-class Browser {
-  private cookies = new Map<string, string>();
-
-  async open(path: string, options: Parameters<typeof harness.client.request>[1] = {}) {
-    const cookie = [...this.cookies].map((pair) => pair.join('=')).join('; ');
-    const response = await harness.client.request(path, {
-      ...options,
-      headers: {
-        ...options.headers,
-        cookie,
-        origin: harness.server.origin,
-        'sec-fetch-site': 'same-origin',
-      },
-    });
-    for (const line of response.headers.getSetCookie()) {
-      const [name, value] = line.split(';')[0].split(/=(.*)/s);
-      this.cookies.set(name, value);
-    }
-    return response;
-  }
-
-  /** Signs in at the provider's address and comes back with its answer. */
-  async agree(address: string | null): Promise<string> {
-    assert.ok(address && address.startsWith(harness.identity.issuer), `sent to ${address}`);
-    const back = await this.open(harness.identity.agree(address));
-    assert.equal(back.status, 302);
-    return back.headers.get('location') ?? '';
-  }
-}
-
-const browser = new Browser();
+const browser = new Browser(harness);
 let session = '';
 let key = '';
 
@@ -110,10 +80,7 @@ async function wait(path: string, done: (body: unknown) => boolean): Promise<voi
 }
 
 test('a person signs in and leaves the sign-in for their API keys', async () => {
-  const start = await browser.open('/oauth/openid');
-  await browser.agree(start.headers.get('location'));
-  const refreshed = await browser.open('/api/auth/refresh', { method: 'POST' });
-  session = text(await refreshed.json(), 'token');
+  session = await browser.signIn();
   const made = await browser.open('/api/api-keys', { token: session, body: { name: 'mine' } });
   key = text(await made.json(), 'key');
 

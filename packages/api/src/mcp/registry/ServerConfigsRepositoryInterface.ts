@@ -62,6 +62,9 @@ export interface IServerConfigsRepositoryInterface {
    */
   getCurrent?(serverName: string, userId?: string): Promise<ParsedServerConfig | undefined>;
 
+  /** Whether this process can open every stored entry. Optional: stores that seal nothing omit it. */
+  isReadable?(): Promise<boolean>;
+
   //ACL Entry get all accessible mcp config definitions + any mcp configured with agents
   getAll(userId?: string, role?: string): Promise<Record<string, ParsedServerConfig>>;
 

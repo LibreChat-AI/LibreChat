@@ -41,6 +41,7 @@ import type {
 } from '~/types/schedule';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { runAsSystem } from '~/config/tenantContext';
+import { leavesIndexes } from '~/utils/retry';
 import logger from '~/config/winston';
 
 /** A verified connection's immutable subscription IDs and the original Stop event time. */
@@ -503,6 +504,11 @@ export type TriggerRuns = {
    */
   recorded: () => Promise<boolean>;
   /**
+   * Makes the collection hold a subscription's row, as its first write otherwise does: for a
+   * process that writes none itself, beside one whose login may not drop an index.
+   */
+  prepare: () => Promise<boolean>;
+  /**
    * Claims the right to count a run into its subject's own tally, once: `true` for the one
    * caller whose write marked the row, `false` for every later one and for a ref no row is
    * kept under. Mark first, count after: a crash between the two leaves the run uncounted,
@@ -656,6 +662,14 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
    */
   async function retire(names: ReadonlySet<string | undefined>): Promise<void> {
     if (Date.now() - refusedAt < RETIRE_RETRY_MS) return;
+    if (leavesIndexes()) {
+      refusedAt = Date.now();
+      rejected = true;
+      logger.error(
+        '[events] event subscription runs are refused until the web process has dropped the run indexes earlier releases declared',
+      );
+      return;
+    }
     const again = dropped;
     for (const name of RETIRED_RUN_INDEXES) {
       if (!names.has(name)) continue;
@@ -1781,5 +1795,6 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     delivered,
     onRecord,
     recorded,
+    prepare: () => runAsSystem(writable),
   };
 }

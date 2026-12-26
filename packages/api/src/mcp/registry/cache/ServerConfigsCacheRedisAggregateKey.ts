@@ -1,8 +1,11 @@
 import type Keyv from 'keyv';
 import type { IServerConfigsRepositoryInterface } from '~/mcp/registry/ServerConfigsRepositoryInterface';
 import type { ParsedServerConfig, AddServerResult } from '~/mcp/types';
+import type { StoredServerConfig } from './seal';
+import type { Sealer } from '~/crypto/sealer';
 import { cacheConfig, evalKeyvRedisScript, keyvRedisClient, standardCache } from '~/cache';
 import { PRESERVE_EMPTY_ARRAYS_LUA } from './preserveEmptyArraysLua';
+import { markSignInSecrets, sealServer, unsealServer } from './seal';
 import { BaseRegistryCache } from './BaseRegistryCache';
 
 /**
@@ -23,8 +26,15 @@ import { BaseRegistryCache } from './BaseRegistryCache';
  * All mutations use Redis-side Lua when Redis backs this cache. This keeps
  * simultaneous replicas from losing one another's changes and makes
  * `resolvedInstructions` first-write-wins.
+ *
+ * The credentials that only a sign-in sends are encrypted here. The snapshot holds them opened, so
+ * they are decrypted once for each read of the key.
  */
 const AGGREGATE_KEY = '__all__';
+/** Ends the namespaces whose entries `seal.ts` writes. */
+export const SEALED_SUFFIX = '-sealed';
+/** Longer than a rolling deployment takes. */
+const FORMER_KEY_TTL_S = 24 * 60 * 60;
 
 const MUTATE_AGGREGATE_ENTRY = `
 ${PRESERVE_EMPTY_ARRAYS_LUA}
@@ -107,7 +117,12 @@ export class ServerConfigsCacheRedisAggregateKey
 
   private readonly namespace: string;
 
-  constructor(namespace: string, leaderOnly: boolean) {
+  /** @param sealer What the credentials of a sign-in are encrypted and opened with here. */
+  constructor(
+    namespace: string,
+    leaderOnly: boolean,
+    private readonly sealer?: Sealer | undefined,
+  ) {
     super(leaderOnly);
     this.namespace = namespace;
     this.cache = standardCache(`${this.PREFIX}::Servers::${namespace}`);
@@ -127,17 +142,17 @@ export class ServerConfigsCacheRedisAggregateKey
     );
   }
 
-  private aggregateRedisKey(): string {
+  private aggregateRedisKey(namespace = this.cache.namespace): string {
     const prefix = cacheConfig.REDIS_KEY_PREFIX
       ? `${cacheConfig.REDIS_KEY_PREFIX}${cacheConfig.GLOBAL_PREFIX_SEPARATOR}`
       : '';
-    return `${prefix}${this.cache.namespace}:${AGGREGATE_KEY}`;
+    return `${prefix}${namespace}:${AGGREGATE_KEY}`;
   }
 
   private async mutateRedisEntry(
     operation: 'add' | 'update' | 'upsert' | 'remove' | 'replaceStub',
     serverName: string,
-    config?: ParsedServerConfig,
+    config?: StoredServerConfig,
     updatedAt?: number,
     stubUpdatedAt?: number,
   ): Promise<number> {
@@ -175,6 +190,32 @@ export class ServerConfigsCacheRedisAggregateKey
     }
   }
 
+  private async readStored(): Promise<Record<string, StoredServerConfig>> {
+    return (await this.cache.get<Record<string, StoredServerConfig>>(AGGREGATE_KEY)) ?? {};
+  }
+
+  /** Whether this process opens every stored server. Another `CREDS_KEY` may have sealed them. */
+  public async isReadable(): Promise<boolean> {
+    const stored = await this.readStored();
+    const opened = await this.getCurrentAll();
+    return Object.keys(stored).every((name) => opened[name] != null);
+  }
+
+  private getCurrentAll(): Promise<Record<string, ParsedServerConfig>> {
+    this.invalidateLocalSnapshot();
+    return this.getAll();
+  }
+
+  /**
+   * Versions before the sealing read and write the key without the namespace's suffix. They may
+   * still run while this one starts, so what they stored runs out instead of being deleted.
+   */
+  private async retireFormerKey(): Promise<void> {
+    if (!this.usesRedisStore() || !this.namespace.endsWith(SEALED_SUFFIX)) return;
+    const former = `${this.PREFIX}::Servers::${this.namespace.slice(0, -SEALED_SUFFIX.length)}`;
+    await keyvRedisClient?.expire(this.aggregateRedisKey(former), FORMER_KEY_TTL_S);
+  }
+
   public async getAll(): Promise<Record<string, ParsedServerConfig>> {
     const ttl = cacheConfig.MCP_REGISTRY_CACHE_TTL;
     if (ttl > 0) {
@@ -184,9 +225,14 @@ export class ServerConfigsCacheRedisAggregateKey
       }
     }
 
-    const result =
-      ((await this.cache.get(AGGREGATE_KEY)) as Record<string, ParsedServerConfig> | undefined) ??
-      {};
+    const stored = Object.entries(await this.readStored());
+    const opened = await Promise.all(
+      stored.map(([name, config]) => unsealServer(name, config, this.sealer)),
+    );
+    const result: Record<string, ParsedServerConfig> = {};
+    opened.forEach((config, index) => {
+      if (config) result[stored[index][0]] = config;
+    });
 
     if (ttl > 0) {
       this.localSnapshot = result;
@@ -202,20 +248,23 @@ export class ServerConfigsCacheRedisAggregateKey
 
   /** Reads past the local snapshot, which can lag another replica's write by up to its TTL. */
   public async getCurrent(serverName: string): Promise<ParsedServerConfig | undefined> {
-    this.invalidateLocalSnapshot();
-    const all = await this.getAll();
+    const all = await this.getCurrentAll();
     return all[serverName];
   }
 
   public async add(serverName: string, config: ParsedServerConfig): Promise<AddServerResult> {
     if (this.leaderOnly) await this.leaderCheck('add MCP servers');
     return this.withWriteLock(async () => {
-      const storedConfig = { ...config, updatedAt: Date.now() };
+      const storedConfig = {
+        ...markSignInSecrets(serverName, config, this.sealer),
+        updatedAt: Date.now(),
+      };
+      const sealed = await sealServer(storedConfig, this.sealer);
       if (this.usesRedisStore()) {
         const result = await this.mutateRedisEntry(
           'add',
           serverName,
-          storedConfig,
+          sealed,
           storedConfig.updatedAt,
         );
         if (result === -1) {
@@ -230,13 +279,13 @@ export class ServerConfigsCacheRedisAggregateKey
       // not a snapshot that may predate this write. Distinct from the finally-block
       // invalidation which cleans up after the write completes or throws.
       this.invalidateLocalSnapshot();
-      const all = await this.getAll();
+      const all = await this.readStored();
       if (all[serverName]) {
         throw new Error(
           `Server "${serverName}" already exists in cache. Use update() to modify existing configs.`,
         );
       }
-      const newAll = { ...all, [serverName]: storedConfig };
+      const newAll = { ...all, [serverName]: sealed };
       const success = await this.cache.set(AGGREGATE_KEY, newAll);
       this.successCheck(`add ${this.namespace} server "${serverName}"`, success);
       return { serverName, config: storedConfig };
@@ -247,8 +296,12 @@ export class ServerConfigsCacheRedisAggregateKey
     if (this.leaderOnly) await this.leaderCheck('update MCP servers');
     return this.withWriteLock(async () => {
       const updatedAt = Date.now();
+      const sealed = await sealServer(
+        markSignInSecrets(serverName, config, this.sealer),
+        this.sealer,
+      );
       if (this.usesRedisStore()) {
-        const result = await this.mutateRedisEntry('update', serverName, config, updatedAt);
+        const result = await this.mutateRedisEntry('update', serverName, sealed, updatedAt);
         if (result === 0) {
           throw new Error(
             `Server "${serverName}" does not exist in cache. Use add() to create new configs.`,
@@ -258,13 +311,13 @@ export class ServerConfigsCacheRedisAggregateKey
         return;
       }
       this.invalidateLocalSnapshot(); // Force fresh Redis read (see add() comment)
-      const all = await this.getAll();
+      const all = await this.readStored();
       if (!all[serverName]) {
         throw new Error(
           `Server "${serverName}" does not exist in cache. Use add() to create new configs.`,
         );
       }
-      const newAll = { ...all, [serverName]: { ...config, updatedAt } };
+      const newAll = { ...all, [serverName]: { ...sealed, updatedAt } };
       const success = await this.cache.set(AGGREGATE_KEY, newAll);
       this.successCheck(`update ${this.namespace} server "${serverName}"`, success);
     });
@@ -274,14 +327,18 @@ export class ServerConfigsCacheRedisAggregateKey
     if (this.leaderOnly) await this.leaderCheck('upsert MCP servers');
     return this.withWriteLock(async () => {
       const updatedAt = Date.now();
+      const sealed = await sealServer(
+        markSignInSecrets(serverName, config, this.sealer),
+        this.sealer,
+      );
       if (this.usesRedisStore()) {
-        const result = await this.mutateRedisEntry('upsert', serverName, config, updatedAt);
+        const result = await this.mutateRedisEntry('upsert', serverName, sealed, updatedAt);
         this.successCheck(`upsert ${this.namespace} server "${serverName}"`, result === 1);
         return;
       }
       this.invalidateLocalSnapshot();
-      const all = await this.getAll();
-      const newAll = { ...all, [serverName]: { ...config, updatedAt } };
+      const all = await this.readStored();
+      const newAll = { ...all, [serverName]: { ...sealed, updatedAt } };
       const success = await this.cache.set(AGGREGATE_KEY, newAll);
       this.successCheck(`upsert ${this.namespace} server "${serverName}"`, success);
     });
@@ -308,7 +365,7 @@ export class ServerConfigsCacheRedisAggregateKey
         return result === 1;
       }
       this.invalidateLocalSnapshot(); // Force fresh Redis read (see add() comment)
-      const all = await this.getAll();
+      const all = await this.readStored();
       const existing = all[serverName];
       if (!existing) {
         return false;
@@ -336,24 +393,28 @@ export class ServerConfigsCacheRedisAggregateKey
   ): Promise<ParsedServerConfig | undefined> {
     if (this.leaderOnly) await this.leaderCheck('replace MCP server stubs');
     return this.withWriteLock(async () => {
-      const storedConfig = { ...config, updatedAt: Date.now() };
+      const storedConfig = {
+        ...markSignInSecrets(serverName, config, this.sealer),
+        updatedAt: Date.now(),
+      };
+      const sealed = await sealServer(storedConfig, this.sealer);
       if (this.usesRedisStore()) {
         const result = await this.mutateRedisEntry(
           'replaceStub',
           serverName,
-          storedConfig,
+          sealed,
           storedConfig.updatedAt,
           stubUpdatedAt,
         );
         return result === 1 ? storedConfig : undefined;
       }
       this.invalidateLocalSnapshot(); // Force fresh Redis read (see add() comment)
-      const all = await this.getAll();
+      const all = await this.readStored();
       const existing = all[serverName];
       if (existing?.inspectionFailed !== true || existing.updatedAt !== stubUpdatedAt) {
         return undefined;
       }
-      const success = await this.cache.set(AGGREGATE_KEY, { ...all, [serverName]: storedConfig });
+      const success = await this.cache.set(AGGREGATE_KEY, { ...all, [serverName]: sealed });
       this.successCheck(`replace ${this.namespace} server stub "${serverName}"`, success);
       return storedConfig;
     });
@@ -371,7 +432,7 @@ export class ServerConfigsCacheRedisAggregateKey
         return;
       }
       this.invalidateLocalSnapshot(); // Force fresh Redis read (see add() comment)
-      const all = await this.getAll();
+      const all = await this.readStored();
       if (!all[serverName]) {
         throw new Error(`Failed to remove server "${serverName}" in cache.`);
       }
@@ -395,6 +456,7 @@ export class ServerConfigsCacheRedisAggregateKey
       await this.leaderCheck(`reset ${this.namespace} MCP servers cache`);
     }
     await this.cache.delete(AGGREGATE_KEY);
+    await this.retireFormerKey();
     this.invalidateLocalSnapshot();
   }
 }

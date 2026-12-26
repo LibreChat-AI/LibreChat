@@ -1,5 +1,6 @@
 import type { Collection, Filter } from 'mongodb';
 import type { ResponseOwner, StoredResponseRecord } from '~/models/response';
+import type { IndexedModel } from '~/utils/retry';
 import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
 import { createOptionalIndexGate } from '~/utils/gate';
@@ -45,20 +46,20 @@ export function responseTickets(mongoose: typeof import('mongoose')): Collection
 }
 
 /** A ticket is unique by its `_id`; these indexes only speed up repair and erasure. */
+export function ticketIndexes(mongoose: typeof import('mongoose')): IndexedModel[] {
+  const tickets = () => responseTickets(mongoose);
+  return [
+    collectionIndex('chatpublicationrepairs.recheckAt', tickets, { recheckAt: 1 }),
+    collectionIndex('chatpublicationrepairs.user', tickets, { user: 1, conversationId: 1 }),
+  ];
+}
+
 export async function ensureTicketIndexes(mongoose: typeof import('mongoose')): Promise<void> {
   const database = mongoose.connection.db;
   if (!database) throw new Error('Response ticket storage unavailable');
   let ready = indexes.get(database);
   if (!ready) {
-    const tickets = () => responseTickets(mongoose);
-    const gates = [
-      createOptionalIndexGate(() =>
-        collectionIndex('chatpublicationrepairs.recheckAt', tickets, { recheckAt: 1 }),
-      ),
-      createOptionalIndexGate(() =>
-        collectionIndex('chatpublicationrepairs.user', tickets, { user: 1, conversationId: 1 }),
-      ),
-    ];
+    const gates = ticketIndexes(mongoose).map((index) => createOptionalIndexGate(() => index));
     ready = async () => {
       await Promise.all(gates.map((gate) => gate()));
     };

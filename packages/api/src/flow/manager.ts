@@ -2,7 +2,7 @@ import { Keyv } from 'keyv';
 import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import type { StoredDataNoRaw } from 'keyv';
-import type { FlowState, FlowMetadata, FlowManagerOptions } from './types';
+import type { FlowSeal, FlowState, FlowMetadata, FlowManagerOptions } from './types';
 import { registerShutdownTask } from '../app/shutdown';
 import { math } from '~/utils/math';
 
@@ -234,6 +234,7 @@ export class FlowStateManager<T = unknown> {
   private retainedFailureTypes: Set<string>;
   private intervals: Set<NodeJS.Timeout>;
   private redisScriptExecutor?: FlowManagerOptions['redisScriptExecutor'];
+  private seal?: FlowSeal;
 
   constructor(store: Keyv, options?: FlowManagerOptions) {
     if (!options) {
@@ -245,6 +246,7 @@ export class FlowStateManager<T = unknown> {
       monitorTimeout = ttl,
       retainedFailureTypes = [],
       redisScriptExecutor,
+      seal,
     } = options;
 
     if (!ci && !(store instanceof Keyv)) {
@@ -255,6 +257,7 @@ export class FlowStateManager<T = unknown> {
     this.monitorTimeout = monitorTimeout;
     this.retainedFailureTypes = new Set(retainedFailureTypes);
     this.redisScriptExecutor = redisScriptExecutor;
+    this.seal = seal;
     this.keyv = store;
     this.intervals = new Set();
 
@@ -282,6 +285,36 @@ export class FlowStateManager<T = unknown> {
    */
   private getFlowKey(flowId: string, type: string): string {
     return `${type}:${flowId}`;
+  }
+
+  /** A flow whose credentials cannot be opened any more is dropped, so the next attempt starts anew. */
+  private async read(flowKey: string): Promise<FlowState<T> | null> {
+    const stored = (await this.keyv.get(flowKey)) as FlowState<T> | null;
+    if (!stored || !this.seal) return stored;
+    try {
+      return (await this.seal.open(stored)) as FlowState<T>;
+    } catch {
+      logger.warn(`[${flowKey}] The credentials of this flow cannot be opened; dropping it`);
+      const state = stored.metadata?.state;
+      await this.deleteFlowIfCurrent(
+        flowKey.slice(stored.type.length + 1),
+        stored.type,
+        stored.createdAt,
+        typeof state === 'string' ? state : '',
+      );
+      return null;
+    }
+  }
+
+  private async write(flowKey: string, state: FlowState, ttl: number): Promise<void> {
+    await this.keyv.set(flowKey, this.seal ? await this.seal.seal(state) : state, ttl);
+  }
+
+  /** A result as it is stored, for the writes that change only a part of the flow. */
+  private async toStored(type: string, result: T): Promise<unknown> {
+    if (!this.seal) return result;
+    const state: FlowState = { type, status: 'COMPLETED', metadata: {}, createdAt: 0, result };
+    return (await this.seal.seal(state)).result;
   }
 
   /** Reads the generation used to reject work that crossed a teardown boundary. */
@@ -450,7 +483,7 @@ export class FlowStateManager<T = unknown> {
   private getInMemoryEntry(flowKey: string): {
     store: Map<string, string>;
     key: string;
-    envelope: { value: FlowState<T>; expires?: number };
+    envelope: { value: FlowState; expires?: number };
   } | null {
     if (!(this.keyv instanceof Keyv) || !(this.keyv.store instanceof Map)) {
       return null;
@@ -460,7 +493,7 @@ export class FlowStateManager<T = unknown> {
     if (typeof raw !== 'string') {
       return null;
     }
-    const envelope = JSON.parse(raw) as { value: FlowState<T>; expires?: number };
+    const envelope = JSON.parse(raw) as { value: FlowState; expires?: number };
     if (envelope.expires != null && envelope.expires <= Date.now()) {
       this.keyv.store.delete(key);
       return null;
@@ -503,7 +536,8 @@ export class FlowStateManager<T = unknown> {
       return memoryEntry.store.delete(memoryEntry.key) ? 'updated' : 'missing';
     }
 
-    const current = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    /** As stored: only which attempt it is counts here. */
+    const current = (await this.keyv.get(flowKey)) as FlowState | undefined;
     if (!current) {
       return 'missing';
     }
@@ -560,7 +594,7 @@ export class FlowStateManager<T = unknown> {
       return 'updated';
     }
 
-    const current = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    const current = await this.read(flowKey);
     if (!current) {
       return 'missing';
     }
@@ -577,7 +611,7 @@ export class FlowStateManager<T = unknown> {
       errorName,
       failedAt,
     };
-    await this.keyv.set(flowKey, updatedState, ttl);
+    await this.write(flowKey, updatedState, ttl);
     return 'updated';
   }
 
@@ -591,12 +625,13 @@ export class FlowStateManager<T = unknown> {
   ): Promise<GuardedMutationResult> {
     const flowKey = this.getFlowKey(flowId, type);
     const completedAt = Date.now();
+    const stored = await this.toStored(type, result);
     const redisKey = this.getRedisKey(flowKey);
     if (redisKey) {
       const guardedResult = await this.evalRedisScript(GUARDED_COMPLETE_FLOW, redisKey, [
         String(expectedCreatedAt),
         expectedState,
-        JSON.stringify(result) ?? 'null',
+        JSON.stringify(stored) ?? 'null',
         String(completedAt),
         String(this.ttl),
       ]);
@@ -612,13 +647,18 @@ export class FlowStateManager<T = unknown> {
       if (current.status !== 'PENDING') {
         return 'stale';
       }
-      memoryEntry.envelope.value = { ...current, status: 'COMPLETED', result, completedAt };
+      memoryEntry.envelope.value = {
+        ...current,
+        status: 'COMPLETED',
+        result: stored,
+        completedAt,
+      };
       memoryEntry.envelope.expires = completedAt + this.ttl;
       memoryEntry.store.set(memoryEntry.key, JSON.stringify(memoryEntry.envelope));
       return 'updated';
     }
 
-    const current = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    const current = await this.read(flowKey);
     if (!current) {
       return 'missing';
     }
@@ -628,11 +668,7 @@ export class FlowStateManager<T = unknown> {
     if (current.status !== 'PENDING') {
       return 'stale';
     }
-    await this.keyv.set(
-      flowKey,
-      { ...current, status: 'COMPLETED', result, completedAt },
-      this.ttl,
-    );
+    await this.write(flowKey, { ...current, status: 'COMPLETED', result, completedAt }, this.ttl);
     return 'updated';
   }
 
@@ -647,27 +683,28 @@ export class FlowStateManager<T = unknown> {
   ): Promise<GuardedMutationResult> {
     const flowKey = this.getFlowKey(flowId, type);
     const completedAt = Date.now();
+    const stored = await this.toStored(type, result);
     const redisKey = this.getRedisKey(flowKey);
     if (redisKey) {
       const guardedResult = await this.evalRedisScript(GUARDED_SETTLE_FLOW, redisKey, [
         String(expectedCreatedAt),
         expectedState,
-        JSON.stringify(result) ?? 'null',
+        JSON.stringify(stored) ?? 'null',
         String(completedAt),
         String(this.ttl),
       ]);
       return FlowStateManager.guardedResult(guardedResult);
     }
 
-    const settle = (current: FlowState<T>): FlowState<T> | null => {
+    const settle = (current: FlowState, value: unknown): FlowState | null => {
       if (!FlowStateManager.isCurrentAttempt(current, expectedCreatedAt, expectedState)) {
         return null;
       }
-      return { ...current, status: 'COMPLETED', result, completedAt };
+      return { ...current, status: 'COMPLETED', result: value, completedAt };
     };
     const memoryEntry = this.getInMemoryEntry(flowKey);
     if (memoryEntry) {
-      const updated = settle(memoryEntry.envelope.value);
+      const updated = settle(memoryEntry.envelope.value, stored);
       if (updated == null) {
         return 'stale';
       }
@@ -677,19 +714,19 @@ export class FlowStateManager<T = unknown> {
       return 'updated';
     }
 
-    const current = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    const current = await this.read(flowKey);
     if (!current) {
       return 'missing';
     }
-    const updated = settle(current);
+    const updated = settle(current, result);
     if (updated == null) {
       return 'stale';
     }
-    await this.keyv.set(flowKey, updated, this.ttl);
+    await this.write(flowKey, updated, this.ttl);
     return 'updated';
   }
 
-  private isTokenExpired(flowState: FlowState<T> | undefined): boolean {
+  private isTokenExpired(flowState: FlowState<T> | null | undefined): boolean {
     if (!flowState?.result || typeof flowState.result !== 'object') {
       return false;
     }
@@ -721,7 +758,7 @@ export class FlowStateManager<T = unknown> {
       createdAt: Date.now(),
     };
     logger.debug(`[${flowKey}] Storing initial flow state`);
-    await this.keyv.set(flowKey, initialState, this.ttl);
+    await this.write(flowKey, initialState, this.ttl);
   }
 
   /** Installs an authorization attempt without replacing a concurrent winner. */
@@ -778,11 +815,12 @@ export class FlowStateManager<T = unknown> {
     const cutoff = Date.now() - PENDING_STALE_MS;
     const redisKey = this.getRedisKey(flowKey);
     if (redisKey) {
+      const claimed: FlowState = { ...observed, callbackClaimed: true };
       const result = await this.evalRedisScript(CLAIM_CALLBACK, redisKey, [
         String(createdAt),
         state,
         String(cutoff),
-        JSON.stringify({ ...observed, callbackClaimed: true }),
+        JSON.stringify(this.seal ? await this.seal.seal(claimed) : claimed),
       ]);
       if (result === 1) return 'claimed';
       return result === 2 ? 'completed' : 'unavailable';
@@ -816,7 +854,7 @@ export class FlowStateManager<T = unknown> {
   ): Promise<T> {
     const flowKey = this.getFlowKey(flowId, type);
 
-    let existingState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    let existingState = await this.read(flowKey);
     if (existingState) {
       logger.debug(`[${flowKey}] Flow already exists`);
       return this.monitorFlow(flowKey, type, signal);
@@ -824,7 +862,7 @@ export class FlowStateManager<T = unknown> {
 
     await new Promise((resolve) => setTimeout(resolve, 250));
 
-    existingState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    existingState = await this.read(flowKey);
     if (existingState) {
       logger.debug(`[${flowKey}] Flow exists on 2nd check`);
       return this.monitorFlow(flowKey, type, signal);
@@ -842,7 +880,7 @@ export class FlowStateManager<T = unknown> {
     };
 
     logger.debug(`[${flowKey}] Creating initial flow state`);
-    await this.keyv.set(flowKey, initialState, this.ttl);
+    await this.write(flowKey, initialState, this.ttl);
     return this.monitorFlow(flowKey, type, signal);
   }
 
@@ -907,7 +945,7 @@ export class FlowStateManager<T = unknown> {
         if (isCleanedUp || isRetrying) return;
 
         try {
-          let flowState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+          let flowState = await this.read(flowKey);
 
           if (!flowState) {
             if (!missingStateRetried) {
@@ -917,7 +955,7 @@ export class FlowStateManager<T = unknown> {
                 `[${flowKey}] Flow state not found, retrying once after 500ms (race recovery)`,
               );
               await new Promise((r) => setTimeout(r, 500));
-              flowState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+              flowState = await this.read(flowKey);
               isRetrying = false;
             }
 
@@ -998,7 +1036,7 @@ export class FlowStateManager<T = unknown> {
    */
   async completeFlow(flowId: string, type: string, result: T): Promise<boolean> {
     const flowKey = this.getFlowKey(flowId, type);
-    const flowState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    const flowState = await this.read(flowKey);
 
     if (!flowState) {
       logger.warn(
@@ -1029,7 +1067,7 @@ export class FlowStateManager<T = unknown> {
       completedAt: Date.now(),
     };
 
-    await this.keyv.set(flowKey, updatedState, this.ttl);
+    await this.write(flowKey, updatedState, this.ttl);
 
     logger.debug('[FlowStateManager] Flow completed successfully', {
       flowId,
@@ -1052,7 +1090,7 @@ export class FlowStateManager<T = unknown> {
     staleThresholdMs: number = PENDING_STALE_MS,
   ): Promise<{ isStale: boolean; age: number; status?: string }> {
     const flowKey = this.getFlowKey(flowId, type);
-    const flowState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    const flowState = await this.read(flowKey);
 
     if (!flowState) {
       return { isStale: false, age: 0 };
@@ -1084,7 +1122,7 @@ export class FlowStateManager<T = unknown> {
    */
   async failFlow(flowId: string, type: string, error: Error | string): Promise<boolean> {
     const flowKey = this.getFlowKey(flowId, type);
-    const flowState = (await this.keyv.get(flowKey)) as FlowState | undefined;
+    const flowState = await this.read(flowKey);
 
     if (!flowState) {
       return false;
@@ -1109,7 +1147,7 @@ export class FlowStateManager<T = unknown> {
       failedAt: Date.now(),
     };
 
-    await this.keyv.set(flowKey, updatedState, this.ttl);
+    await this.write(flowKey, updatedState, this.ttl);
     return true;
   }
 
@@ -1118,7 +1156,7 @@ export class FlowStateManager<T = unknown> {
    */
   async getFlowState(flowId: string, type: string): Promise<StoredDataNoRaw<FlowState<T>> | null> {
     const flowKey = this.getFlowKey(flowId, type);
-    return this.keyv.get(flowKey);
+    return this.read(flowKey);
   }
 
   /**
@@ -1135,7 +1173,7 @@ export class FlowStateManager<T = unknown> {
     signal?: AbortSignal,
   ): Promise<T> {
     const flowKey = this.getFlowKey(flowId, type);
-    let observed = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+    let observed = await this.read(flowKey);
     let joined = this.joinExistingFlow(flowKey, type, observed, signal);
     if (joined) {
       return joined;
@@ -1144,7 +1182,7 @@ export class FlowStateManager<T = unknown> {
     if (!this.claimsAtomically(flowKey)) {
       await new Promise((resolve) => setTimeout(resolve, 250));
 
-      observed = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+      observed = await this.read(flowKey);
       joined = this.joinExistingFlow(flowKey, type, observed, signal);
       if (joined) {
         return joined;
@@ -1166,7 +1204,7 @@ export class FlowStateManager<T = unknown> {
     try {
       const result = await handler();
       await this.completeFlowIfCurrent(flowId, type, initialState.createdAt, '', result);
-      const completedState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+      const completedState = await this.read(flowKey);
       if (completedState?.status === 'COMPLETED' && completedState.result !== undefined) {
         return completedState.result;
       }
@@ -1179,7 +1217,7 @@ export class FlowStateManager<T = unknown> {
         '',
         error instanceof Error ? error : new Error(String(error)),
       );
-      const settledState = (await this.keyv.get(flowKey)) as FlowState<T> | undefined;
+      const settledState = await this.read(flowKey);
       if (
         settledState?.status === 'COMPLETED' &&
         settledState.result !== undefined &&
@@ -1199,7 +1237,7 @@ export class FlowStateManager<T = unknown> {
   private joinExistingFlow(
     flowKey: string,
     type: string,
-    existingState: FlowState<T> | undefined,
+    existingState: FlowState<T> | null | undefined,
     signal?: AbortSignal,
   ): Promise<T> | undefined {
     if (!existingState || this.isTokenExpired(existingState)) {
@@ -1235,12 +1273,12 @@ export class FlowStateManager<T = unknown> {
   private async claimFlow(
     flowKey: string,
     initialState: FlowState,
-    observed: FlowState<T> | undefined,
+    observed: FlowState<T> | null | undefined,
   ): Promise<boolean> {
     const observedState =
       typeof observed?.metadata?.state === 'string' ? observed.metadata.state : '';
     const envelope = JSON.stringify({
-      value: initialState,
+      value: this.seal ? await this.seal.seal(initialState) : initialState,
       expires: initialState.createdAt + this.ttl,
     });
     const redisKey = this.getRedisKey(flowKey);
@@ -1276,7 +1314,7 @@ export class FlowStateManager<T = unknown> {
       return true;
     }
 
-    await this.keyv.set(flowKey, initialState, this.ttl);
+    await this.write(flowKey, initialState, this.ttl);
     return true;
   }
 

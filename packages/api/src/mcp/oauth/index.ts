@@ -5,6 +5,7 @@ export * from './detectOAuth';
 export * from './methods';
 export * from './obo';
 export * from './pending';
+export * from './seal';
 export * from './events';
 export * from './unattended';
 export * from './resume';

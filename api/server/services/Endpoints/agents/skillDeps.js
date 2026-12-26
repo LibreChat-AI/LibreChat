@@ -15,6 +15,7 @@ const {
   writeSandboxFile,
 } = require('~/server/services/Files/Code/process');
 const {
+  grantOwner,
   checkAccess,
   isMemoryEnabled,
   canAuthorSkillFiles,
@@ -34,8 +35,6 @@ const {
   Permissions,
   ResourceType,
   PermissionBits,
-  AccessRoleIds,
-  PrincipalType,
   PermissionTypes,
   AgentCapabilities,
 } = require('librechat-data-provider');
@@ -114,13 +113,10 @@ function canEditSkill({ req, skillId }) {
 }
 
 function grantSkillOwner({ req, skillId }) {
-  return grantPermission({
-    principalType: PrincipalType.USER,
-    principalId: req.user.id,
-    resourceType: ResourceType.SKILL,
-    resourceId: skillId,
-    accessRoleId: AccessRoleIds.SKILL_OWNER,
-    grantedBy: req.user.id,
+  return grantOwner(grantPermission, {
+    type: ResourceType.SKILL,
+    id: String(skillId),
+    userId: req.user.id,
   });
 }
 

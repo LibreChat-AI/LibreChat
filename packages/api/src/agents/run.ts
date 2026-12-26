@@ -294,6 +294,7 @@ import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { getToolNameAliases } from '~/mcp/alias';
 import { reportCauses } from '~/insights/tools';
+import { getRunSecrets } from './host/context';
 import { skillPrimeBody } from './skills';
 
 /** Expected shape of JSON tool search results */
@@ -5138,10 +5139,13 @@ export async function createRun({
       ASK_USER_QUESTION_TOOL_NAME,
     );
   const nativeEditFileAgentIds = collectNativeEditFileAgentIds(agents);
+  /** A run whose caller cannot be asked has no storage, wherever it executes. */
+  const approvalStorage =
+    toolApprovalStorage && (getRunSecrets()?.approvals ?? toolApprovalStorage);
   const agentApprovalSession = createAgentToolApprovalSession({
     agents: [...codeFileAgents.values()],
-    storage: toolApprovalPolicy?.agentModes === true ? toolApprovalStorage : undefined,
-    authorizationStorage: toolApprovalStorage,
+    storage: toolApprovalPolicy?.agentModes === true ? approvalStorage : undefined,
+    authorizationStorage: approvalStorage,
     reviewed: reviewedToolApprovals,
     policy: effectiveToolApprovalPolicy,
     lookupTimeoutMs: toolApprovalPolicy?.grantLookupTimeoutMs,
