@@ -9,6 +9,7 @@ import mongoMeili, {
   buildExcludedIndexedQuery,
 } from '~/models/plugins/mongoMeili';
 import { createConversationModel } from '~/models/convo';
+import { tenantStorage } from '~/config/tenantContext';
 import { createMessageModel } from '~/models/message';
 import meiliLogger from '~/config/meiliLogger';
 
@@ -1785,6 +1786,53 @@ describe('Meilisearch Mongoose plugin', () => {
         _meiliIndexVersion: latestVersion,
         _meiliCleanupVersion: 1,
       });
+    });
+
+    test('getSyncProgress preserves flag equality and counts cleanup even without eligible rows', async () => {
+      const model = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
+      const version = MEILI_INDEX_SCHEMA_VERSION;
+      const progress = (tenantId: string) =>
+        tenantStorage.run({ tenantId }, () => model.getSyncProgress());
+      const future = new Date(Date.now() + 60_000);
+      const rows = [
+        {
+          _meiliIndex: [false, true],
+          _meiliIndexSchemaVersion: [0, version],
+          _meiliIndexAttempted: true,
+        },
+        { _meiliIndex: true, _meiliIndexSchemaVersion: String(version) },
+        { _meiliIndex: null, _meiliIndexAttempted: [true] },
+        { _meiliIndex: 'true', _meiliIndexAttempted: 1 },
+        { _meiliIndex: true, isTemporary: false, expiredAt: future },
+        { _meiliIndex: true, isTemporary: true, expiredAt: future },
+        { _meiliIndex: true, expiredAt: future },
+        { _meiliIndex: true, privacyRevision: 'withheld' },
+        { _meiliIndex: true, subagentTask: {}, tenantId: 'cleanup-only' },
+      ];
+      await model.collection.insertMany(
+        rows.map((row) => ({
+          messageId: new mongoose.Types.ObjectId().toString(),
+          user: 'progress-owner',
+          tenantId: 'mixed',
+          ...row,
+        })),
+      );
+
+      expect(await progress('mixed')).toEqual({
+        totalDocuments: 5,
+        totalProcessed: 1,
+        pendingIndexing: 3,
+        pendingCleanup: 1,
+        isComplete: false,
+      });
+      expect(await progress('cleanup-only')).toEqual({
+        totalDocuments: 0,
+        totalProcessed: 0,
+        pendingIndexing: 0,
+        pendingCleanup: 1,
+        isComplete: false,
+      });
+      expect(await progress('empty')).toMatchObject({ pendingCleanup: 0, isComplete: true });
     });
 
     test('getSyncProgress returns accurate progress information', async () => {

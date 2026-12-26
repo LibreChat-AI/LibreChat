@@ -322,6 +322,15 @@ const createDetachedMeiliRunner = () => {
   };
 };
 
+// Match query equality on legacy arrays as well as scalar fields.
+const matchesFlag = (field: string, value: boolean | number) => ({
+  $cond: [
+    { $isArray: field },
+    { $in: [value, field] },
+    { $eq: [{ $ifNull: [field, null] }, value] },
+  ],
+});
+
 const buildRetentionIndexableQuery = (schema: Schema): QueryFilter<unknown> => {
   if (hasSchemaPath(schema, 'isTemporary')) {
     return buildRetentionVisibilityFilter();
@@ -821,37 +830,32 @@ const createMeiliMongooseModel = ({
     static async getSyncProgress(this: SchemaWithMeiliMethods): Promise<SyncProgress> {
       const indexableQuery = getIndexableQuery();
       const excludedIndexedQuery = getExcludedIndexedQuery();
-      const needsIndexingQuery: QueryFilter<unknown> = {
-        $and: [
-          indexableQuery,
+      const indexed = matchesFlag('$_meiliIndex', true);
+      const current = matchesFlag('$_meiliIndexSchemaVersion', MEILI_INDEX_SCHEMA_VERSION);
+      const attempted = matchesFlag('$_meiliIndexAttempted', true);
+      const pending = { $cond: [indexed, { $not: [current] }, attempted] };
+      type Counts = Pick<SyncProgress, 'totalDocuments' | 'totalProcessed' | 'pendingIndexing'>;
+
+      const [[counts], pendingCleanup] = await Promise.all([
+        this.aggregate<Counts>([
+          { $match: indexableQuery },
           {
-            $or: [
-              { _meiliIndex: { $ne: true }, _meiliIndexAttempted: true },
-              {
-                _meiliIndex: true,
-                _meiliIndexSchemaVersion: { $ne: MEILI_INDEX_SCHEMA_VERSION },
+            $group: {
+              _id: null,
+              totalDocuments: { $sum: 1 },
+              totalProcessed: { $sum: { $cond: [{ $and: [indexed, current] }, 1, 0] } },
+              pendingIndexing: {
+                $sum: { $cond: [pending, 1, 0] },
               },
-            ],
-          },
-        ],
-      };
-      const [totalDocuments, totalProcessed, pendingIndexing, pendingCleanup] = await Promise.all([
-        this.countDocuments(indexableQuery),
-        this.countDocuments({
-          $and: [
-            indexableQuery,
-            {
-              _meiliIndex: true,
-              _meiliIndexSchemaVersion: MEILI_INDEX_SCHEMA_VERSION,
             },
-          ],
-        }),
-        this.countDocuments(needsIndexingQuery),
+          },
+        ]),
         excludedIndexedQuery == null
           ? Promise.resolve(0)
           : this.countDocuments(excludedIndexedQuery),
       ]);
 
+      const { totalDocuments = 0, totalProcessed = 0, pendingIndexing = 0 } = counts ?? {};
       return {
         totalProcessed,
         totalDocuments,
