@@ -24,6 +24,14 @@ on:
       - 'api/server/experimental.js'
       - '.github/workflows/cache-integration-tests.yml'
       - '.github/actions/redis-binaries/**'
+      - '.github/actions/mongodb-binary/**'
+      - '.github/actions/package-builds/**'
+      - '!packages/*/src/**/*.spec.ts'
+      - '!packages/*/src/**/*.test.ts'
+      - 'packages/api/src/**/*.integration.*'
+      - 'packages/api/src/**/*.cache_integration.*'
+      - 'packages/api/src/**/*.stream_integration.*'
+      - 'packages/api/src/**/roles.redis.spec.ts'
       - '!**.md'
   # The merge queue tests the commit about to land on dev. It has no path filter and no
   # selection: every job below runs in full.
@@ -39,9 +47,25 @@ concurrency:
 
 jobs:
   cache_integration_tests:
-    name: Integration Tests that use actual Redis Cache
-    timeout-minutes: 30
+    name: 'Integration Tests that use actual Redis Cache (${{ matrix.label }})'
+    timeout-minutes: 20
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: single
+            shard: '1/2'
+            label: 'Single Redis 1/2'
+          - mode: single
+            shard: '2/2'
+            label: 'Single Redis 2/2'
+          - mode: cluster
+            shard: '1/2'
+            label: 'Redis Cluster 1/2'
+          - mode: cluster
+            shard: '2/2'
+            label: 'Redis Cluster 2/2'
 
     steps:
       - name: Checkout repository
@@ -53,6 +77,7 @@ jobs:
           node-version: '24.24.0'
 
       - name: Test Redis binary provisioning
+        if: matrix.mode == 'single' && matrix.shard == '1/2'
         run: node --test .github/actions/redis-binaries/provision.test.mjs
 
       # The pinned redis-server and redis-cli come from the Actions cache, or
@@ -63,6 +88,9 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/redis-binaries
 
+      # Some suites explicitly test both topologies (single Redis on 6379 and
+      # Redis Cluster on 7001-7003) regardless of the lane's primary USE_REDIS_CLUSTER
+      # mode, so every shard starts both services.
       - name: Start Single Redis Instance
         run: |
           redis-server --daemonize yes --port 6379
@@ -83,7 +111,7 @@ jobs:
 
       - name: Restore node_modules cache
         id: cache-node-modules
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             node_modules
@@ -94,52 +122,51 @@ jobs:
           key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
+        id: install-node-modules
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Restore data-provider build cache
-        id: cache-data-provider
-        uses: actions/cache@v5
+      - name: Save node_modules cache
+        if: >-
+          steps.install-node-modules.outcome == 'success' &&
+          matrix.mode == 'single' &&
+          matrix.shard == '1/2' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v5
         with:
-          path: packages/data-provider/dist
-          key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
 
-      - name: Build data-provider
-        if: steps.cache-data-provider.outputs.cache-hit != 'true'
-        run: npm run build:data-provider
-
-      - name: Restore data-schemas build cache
-        id: cache-data-schemas
-        uses: actions/cache@v5
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          path: packages/data-schemas/dist
-          key: build-data-schemas-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+          packages: data-provider data-schemas api
 
-      - name: Build data-schemas
-        if: steps.cache-data-schemas.outputs.cache-hit != 'true'
-        run: npm run build:data-schemas
+      - name: Provision MongoDB memory-server binary
+        uses: ./.github/actions/mongodb-binary
 
-      - name: Restore api build cache
-        id: cache-api
-        uses: actions/cache@v5
-        with:
-          path: packages/api/dist
-          key: build-api-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/api/src/**', 'packages/api/tsconfig*.json', 'packages/api/tsdown.config.mjs', 'packages/api/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json') }}
-
-      - name: Build api
-        if: steps.cache-api.outputs.cache-hit != 'true'
-        run: npm run build:api
-
-      - name: Run all cache integration tests (Single Redis Node)
+      - name: Run cache integration tests (Single Redis ${{ matrix.shard }})
+        if: matrix.mode == 'single'
         working-directory: packages/api
         env:
           NODE_ENV: test
           USE_REDIS: true
           USE_REDIS_CLUSTER: false
           REDIS_URI: redis://127.0.0.1:6379
-        run: npm run test:cache-integration
+        run: >-
+          npx jest
+          --testPathPatterns='\.(cache_integration|stream_integration)\.(spec|test)\.ts$'
+          --coverage=false --runInBand --forceExit
+          --shard=${{ matrix.shard }}
 
       - name: Start three independent regional Redis instances
+        if: matrix.mode == 'single' && matrix.shard == '1/2'
         run: |
           for port in 6380 6381 6382; do
             redis-server --daemonize yes --port "$port" --save '' --appendonly no
@@ -155,10 +182,8 @@ jobs:
             fi
           done
 
-      - name: Provision MongoDB memory-server binary
-        uses: ./.github/actions/mongodb-binary
-
       - name: Test role changes across three regional caches
+        if: matrix.mode == 'single' && matrix.shard == '1/2'
         working-directory: packages/api
         env:
           NODE_ENV: test
@@ -167,14 +192,19 @@ jobs:
           ROLE_CACHE_REDIS_URLS: redis://127.0.0.1:6380,redis://127.0.0.1:6381,redis://127.0.0.1:6382
         run: npm run test:roles-integration
 
-      - name: Run all cache integration tests (Redis Cluster)
+      - name: Run cache integration tests (Redis Cluster ${{ matrix.shard }})
+        if: matrix.mode == 'cluster'
         working-directory: packages/api
         env:
           NODE_ENV: test
           USE_REDIS: true
           USE_REDIS_CLUSTER: true
           REDIS_URI: redis://127.0.0.1:7001,redis://127.0.0.1:7002,redis://127.0.0.1:7003
-        run: npm run test:cache-integration
+        run: >-
+          npx jest
+          --testPathPatterns='\.(cache_integration|stream_integration)\.(spec|test)\.ts$'
+          --coverage=false --runInBand --forceExit
+          --shard=${{ matrix.shard }}
 
       - name: Stop Redis Cluster
         if: always()
@@ -186,7 +216,7 @@ jobs:
         run: redis-cli -p 6379 shutdown || true
 
       - name: Stop regional Redis instances
-        if: always()
+        if: always() && matrix.mode == 'single' && matrix.shard == '1/2'
         run: |
           for port in 6380 6381 6382; do
             redis-cli -p "$port" shutdown || true
