@@ -37,6 +37,8 @@ jest.mock('@librechat/api', () => ({
 
 const request = require('supertest');
 const express = require('express');
+const { createAppRevision } = require('@librechat/api');
+const { APP_REVISION_HEADER } = require('librechat-data-provider');
 const { SystemCapabilities, configCapability } = require('@librechat/data-schemas');
 const configRoute = require('../config');
 
@@ -128,6 +130,26 @@ afterEach(() => {
 });
 
 describe('GET /api/config', () => {
+  it('names the settings a signed-in person gets, and none on a signed-out reply', async () => {
+    mockGetAppConfig.mockResolvedValue({ ...baseAppConfig, revision: 'r1' });
+    const read = async (user) => {
+      const app = createApp(user);
+      app.locals.appRevision = createAppRevision({
+        html: '<head></head>',
+        secret: 'test-secret',
+        startup: configRoute.buildStartupPayload(baseAppConfig),
+      });
+      const { headers } = await request(app).get('/api/config');
+      return headers[APP_REVISION_HEADER];
+    };
+    expect(await read(null)).toBeUndefined();
+    const code = await read(mockUser);
+    expect(code).toMatch(/^[0-9a-f]{12}\.[0-9a-f]{12}$/);
+    expect(await read(mockUser)).toBe(code);
+    process.env.HELP_AND_FAQ_URL = 'https://example.com/help';
+    expect(await read(mockUser)).not.toBe(code);
+  });
+
   it('reports clustered unavailability only on the signed-in, non-cacheable config', async () => {
     mockGetAppConfig.mockResolvedValue(baseAppConfig);
     const [anonymous, standard, clustered] = await Promise.all([

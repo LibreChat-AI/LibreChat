@@ -337,6 +337,27 @@ export const useAutoSave = ({
     [saveDrafts, activeStorageId, _conversationId, index],
   );
 
+  /** Whether a reload brings these words and files back. Read from what is stored: the setting, a
+   * temporary chat, another tab's claim and words put in by code all end up there or do not. */
+  const isStored = useCallback(
+    (text: string, attached: Map<string, ExtendedFile>) => {
+      if (!saveDrafts || !activeStorageId) {
+        return { text: false, files: false };
+      }
+      const draft = getFilesDraft(activeStorageId);
+      const owned = isFilesDraftOwnedByThisTab(draft);
+      return {
+        text: getDraft(activeStorageId) === text,
+        files: Array.from(attached).every(
+          ([id, file]) =>
+            owned &&
+            (draft.pendingPastes[id] != null || (draft.fileIds.includes(id) && file.progress >= 1)),
+        ),
+      };
+    },
+    [saveDrafts, activeStorageId],
+  );
+
   /** Only autosave knows whether a foreign tab kept this composer on the
    * pending key. Submission consumes that actual key under its ownership guard. */
   const consumeDraft = useCallback(() => {
@@ -789,5 +810,5 @@ export const useAutoSave = ({
     _conversationId,
   ]);
 
-  return { consumeDraft, preserveText, settleText };
+  return { consumeDraft, preserveText, settleText, isStored };
 };

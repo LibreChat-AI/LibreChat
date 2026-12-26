@@ -674,6 +674,16 @@ export function _resetOverrideStrictCache(): void {
   _warnedNoTenantInStrictMode = false;
 }
 
+/** Names what a config was built from, derived settings and override policy included, never the values. */
+function hashRevision(...sources: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(sources)).digest('hex');
+}
+
+/** The same for stored overrides on top of a base, in whatever order the store returned them. */
+function hashOverrides(base: string, configs: readonly unknown[]): string {
+  return hashRevision(base, configs.map((config) => JSON.stringify(config)).sort());
+}
+
 /** Versioned so older replicas expecting config objects cannot read base-config sentinels. */
 function overrideCacheKey(
   role: string | undefined,
@@ -780,7 +790,6 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   const cache = getCache(cacheKeys.APP_CONFIG);
   const envAllowlist = parseEnvAllowlist(overrideEnvAllowlist);
   const envPolicies = new WeakMap<AppConfig, Map<string, EnvReferencePolicy>>();
-  const scopeVersions = new WeakMap<AppConfig, string>();
   const warnRebinding = createRebindingWarner();
   const runtimeConfigs = new WeakMap<AppConfig, AppConfig>();
   const runConfigs = new WeakMap<object, WeakMap<AppConfig, AppConfig>>();
@@ -996,6 +1005,8 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     }
 
     const baseConfig = completeEffectiveConfig(loaded);
+    baseConfig.revision = undefined;
+    baseConfig.revision = hashRevision(baseConfig, rederiveEndpoints, overrideEnvAllowlist);
     if (generation !== baseGeneration) {
       return baseConfig;
     }
@@ -1197,14 +1208,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       }
     };
 
-    let scopeVersion = scopeVersions.get(baseConfig);
-    if (!scopeVersion) {
-      // Hash once per local base, including derived settings and override policy, never values in keys.
-      scopeVersion = createHash('sha256')
-        .update(JSON.stringify([baseConfig, rederiveEndpoints, overrideEnvAllowlist]))
-        .digest('hex');
-      scopeVersions.set(baseConfig, scopeVersion);
-    }
+    const scopeVersion = baseConfig.revision ?? '';
     const cacheKey = overrideCacheKey(role, userId, cacheTenantId, scopeVersion);
     /**
      * The key names a role and user, not a principal set: principals resolved elsewhere are
@@ -1266,11 +1270,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           hiddenEndpoints,
         );
         /** Spec-dependent controls follow the specs served once tenant scoping has settled them. */
-        merged = withSpecInterface(
-          scopedMerge,
-          raw.interface,
-          getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
-        );
+        merged = {
+          ...withSpecInterface(
+            scopedMerge,
+            raw.interface,
+            getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
+          ),
+          revision: hashOverrides(scopeVersion, configs),
+        };
         merged = (await onConfigMerged?.(merged)) ?? merged;
       }
       // Cached merges include role, group and user choices. Only the deployment
@@ -1365,11 +1372,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     const explicit = resolution.raw.interface;
     return {
       yaml,
-      merged: withSpecInterface(
-        scopedMerge,
-        explicit,
-        getChangedSpecFields(scopedBaseConfig, scopedMerge, explicit),
-      ),
+      merged: {
+        ...withSpecInterface(
+          scopedMerge,
+          explicit,
+          getChangedSpecFields(scopedBaseConfig, scopedMerge, explicit),
+        ),
+        revision: hashOverrides(baseConfig.revision ?? '', configs),
+      },
       resolved,
       layers: resolution.layers,
     };

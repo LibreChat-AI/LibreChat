@@ -1,5 +1,4 @@
 import Keyv from 'keyv';
-import { createHash } from 'node:crypto';
 import {
   FileSources,
   PrincipalType,
@@ -193,6 +192,44 @@ describe('the settings of a run that was handed over', () => {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    describe('revision', () => {
+      const override = (configVersion: number, modelSelect: boolean) => ({
+        principalType: 'role',
+        principalId: 'USER',
+        priority: 1,
+        configVersion,
+        overrides: { interface: { modelSelect } },
+      });
+      const read = async (overrides = {}) => {
+        const { getAppConfig } = createAppConfigService(createDeps(overrides));
+        const first = await getAppConfig({ role: 'USER' });
+        const cached = await getAppConfig({ role: 'USER' });
+        expect(cached.revision).toBe(first.revision);
+        return first.revision;
+      };
+
+      it('is the same on every instance that serves the same settings', async () => {
+        const base = await read();
+        expect(base).toMatch(/^[0-9a-f]{64}$/);
+        expect(await read()).toBe(base);
+        const stored = { getApplicableConfigs: jest.fn().mockResolvedValue([override(1, false)]) };
+        expect(await read(stored)).toBe(await read(stored));
+      });
+
+      it('changes with librechat.yaml and with a stored override', async () => {
+        const base = await read();
+        const yaml = jest.fn().mockResolvedValue({ interfaceConfig: { modelSelect: false } });
+        expect(await read({ loadBaseConfig: yaml })).not.toBe(base);
+        const one = await read({
+          getApplicableConfigs: jest.fn().mockResolvedValue([override(1, false)]),
+        });
+        const two = await read({
+          getApplicableConfigs: jest.fn().mockResolvedValue([override(2, true)]),
+        });
+        expect(new Set([base, one, two]).size).toBe(3);
+      });
+    });
+
     it('hands a config merged from stored overrides on once, and not the base config', async () => {
       const onConfigMerged = jest.fn();
       const deps = createDeps({ onConfigMerged });
@@ -1383,9 +1420,7 @@ describe('createAppConfigService', () => {
           const deps = createDeps({ getCache: () => cache });
           const service = createAppConfigService(deps);
           const base = await service.getAppConfig({ baseOnly: true });
-          const scopeVersion = createHash('sha256')
-            .update(JSON.stringify([base, false, undefined]))
-            .digest('hex');
+          const scopeVersion = base.revision;
           const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
           const legacyKey = `_OVERRIDE_:${tenant}:USER:uid1:base-v2:${scopeVersion}`;
           const options = { role: 'USER', userId: 'uid1', tenantId };

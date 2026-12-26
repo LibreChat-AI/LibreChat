@@ -19,6 +19,8 @@ export * from './shutdown';
 export * from './uncaught';
 export * from './server';
 export * from './readiness';
+export * from './revision';
+export { buildStartupSettings } from './startup';
 export * from './origin';
 export * from './agents';
 export { applyLoadedConfig, recordLoadedConfig } from './runtime';

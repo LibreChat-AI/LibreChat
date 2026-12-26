@@ -144,6 +144,7 @@ import {
   responseCancelReceiptSchema,
 } from './types/responseReview';
 import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema } from './handoff';
+import { parseAppRevision, reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import * as permissions from './accessPermissions';
@@ -1025,12 +1026,35 @@ export const getStartupConfig = (
   }
 > => {
   return request
-    .get<config.TStartupConfig>(endpoints.config(options?.context))
-    .then((startupConfig) => {
+    .getResponse<config.TStartupConfig>(endpoints.config(options?.context))
+    .then(({ data: startupConfig, headers }) => {
       setClientLimits(startupConfig?.clientLimits);
+      if (options?.context == null) {
+        reportAppRevision(headers?.[APP_REVISION_HEADER], true);
+      }
       return startupConfig;
     });
 };
+
+/** What the server would send now and the settings it was made from. */
+export interface SettingsPeek<T> {
+  data: T;
+  settings?: string;
+}
+
+/** Reads a settings route to compare: nothing in the app starts using the reply. */
+const peek = async <T>(url: string): Promise<SettingsPeek<T>> => {
+  const { data, headers } = await request.getResponse<T>(url);
+  return { data, settings: parseAppRevision(headers?.[APP_REVISION_HEADER])?.settings };
+};
+
+export const peekStartupConfig = (): Promise<SettingsPeek<config.TStartupConfig>> =>
+  peek(endpoints.config());
+
+export const peekEndpoints = (): Promise<SettingsPeek<t.TEndpointsConfig>> =>
+  peek(endpoints.aiEndpoints());
+
+export const peekModels = (): Promise<SettingsPeek<t.TModelsConfig>> => peek(endpoints.models());
 
 export const getAIEndpoints = (): Promise<t.TEndpointsConfig> => {
   return request.get(endpoints.aiEndpoints());

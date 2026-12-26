@@ -5245,6 +5245,8 @@ export const interfaceSchema = z
     /** Tool keys (and `'mcp'` or an MCP server name) pinned to the prompt bar by default */
     defaultPinnedTools: z.array(z.string()).optional(),
     buildInfo: z.boolean().optional(),
+    /** Offers a reload in tabs whose app files or settings are older than the server's. */
+    updateNotice: z.boolean().optional(),
     /** Allows Lia, the welcome screen mascot. Users still opt in from Settings. */
     mascot: z.boolean().optional(),
     remoteAgents: z
@@ -5550,6 +5552,7 @@ export const interfaceSchema = z
     fileSearch: true,
     fileCitations: true,
     buildInfo: true,
+    updateNotice: true,
     mascot: true,
     landingHeading: 'entity',
     landingFooter: true,
