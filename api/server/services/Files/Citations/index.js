@@ -1,14 +1,12 @@
 const { nanoid } = require('nanoid');
-const { checkAccess } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { applyCitationLimits, selectFileCitationSources } = require('@librechat/api');
 const {
-  Tools,
-  Permissions,
-  FileSources,
-  EModelEndpoint,
-  PermissionTypes,
-} = require('librechat-data-provider');
+  checkAccess,
+  applyCitationLimits,
+  selectFileCitationSources,
+  enrichFileCitations,
+} = require('@librechat/api');
+const { Tools, Permissions, EModelEndpoint, PermissionTypes } = require('librechat-data-provider');
 const { getRoleByName, getFiles } = require('~/models');
 
 /**
@@ -86,41 +84,8 @@ async function processFileCitations({ user, appConfig, toolArtifact, toolCallId,
   }
 }
 
-/**
- * Enhance sources with file metadata from database
- * @param {Array} sources - Selected sources
- * @param {AppConfig} appConfig - Custom configuration
- * @returns {Promise<Array>} Enhanced sources
- */
-async function enhanceSourcesWithMetadata(sources, appConfig) {
-  const fileIds = [...new Set(sources.map((source) => source.fileId))];
-
-  let fileMetadataMap = {};
-  try {
-    const files = await getFiles({ file_id: { $in: fileIds } });
-    fileMetadataMap = files.reduce((map, file) => {
-      map[file.file_id] = file;
-      return map;
-    }, {});
-  } catch (error) {
-    logger.error('[enhanceSourcesWithMetadata] Error looking up file metadata:', error);
-  }
-
-  return sources.map((source) => {
-    const fileRecord = fileMetadataMap[source.fileId] || {};
-    const configuredStorageType = fileRecord.source || appConfig?.fileStrategy || FileSources.local;
-
-    return {
-      ...source,
-      fileName: fileRecord.filename || source.fileName || 'Unknown File',
-      metadata: {
-        ...source.metadata,
-        storageType: configuredStorageType,
-        fileType: fileRecord.type || undefined,
-        fileBytes: fileRecord.bytes || undefined,
-      },
-    };
-  });
+function enhanceSourcesWithMetadata(sources, appConfig) {
+  return enrichFileCitations(sources, appConfig, getFiles);
 }
 
 module.exports = {
