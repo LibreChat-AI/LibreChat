@@ -17,6 +17,11 @@ Agent runs execute in {{ include "librechat.agentHost.fullname" . }} once librec
 
 {{ include "librechat.agentHost.exampleConfig" . }}
 
+If you add or change this after the upgrade, restart both processes together. The run process gets ready only
+once the web process has started with it:
+
+  kubectl rollout restart --namespace {{ .Release.Namespace }} deployment/{{ include "librechat.fullname" . }} deployment/{{ include "librechat.agentHost.fullname" . }}
+
 {{ end -}}
 1. Get the application URL by running these commands:
 {{- if .Values.ingress.enabled }}

@@ -98,6 +98,7 @@ export function createConfig(
     stable,
     enforced,
     stored,
+    holds,
     granted,
     rare,
     programs,
@@ -232,6 +233,7 @@ export function createConfig(
       ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),
       agents: {
         ...(runHost && { host: runHost }),
+        ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...(granted && { events: { enabled: true } }),
         capabilities: [
           'deferred_tools',

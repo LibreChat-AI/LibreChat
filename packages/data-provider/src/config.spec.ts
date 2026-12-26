@@ -319,11 +319,15 @@ describe('Redis generation lease', () => {
       ttlMs: 10000,
       graceMs: 2000,
       recoverAfterMs: 30000,
+      startWithinMs: 120000,
     });
     expect(
       agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000, recoverAfterMs: 60000 } })
         .redisGenerationLease,
-    ).toEqual({ ttlMs: 5000, graceMs: 2000, recoverAfterMs: 60000 });
+    ).toEqual({ ttlMs: 5000, graceMs: 2000, recoverAfterMs: 60000, startWithinMs: 120000 });
+    const startWithin = (startWithinMs: number) =>
+      agentsEndpointSchema.safeParse({ redisGenerationLease: { startWithinMs } }).success;
+    expect([74999, 75000, 1200000, 1200001].map(startWithin)).toEqual([false, true, true, false]);
     expect(agentsEndpointSchema.parse({ redisGenerationLease: false }).redisGenerationLease).toBe(
       false,
     );

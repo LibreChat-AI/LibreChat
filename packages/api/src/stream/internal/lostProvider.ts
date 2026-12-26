@@ -11,7 +11,7 @@ const LOST_PROVIDER_LOOK_MS = 10_000;
 /** How long a server has to end a run it took over before another one may. */
 export const LOST_PROVIDER_CLAIM_MS = 60_000;
 
-/** One start of a run whose process stopped renewing its lease. */
+/** One start of a run whose process stopped renewing its lease, or died before it had one. */
 export interface LostProvider {
   streamId: string;
   createdAt: number;
@@ -30,10 +30,19 @@ interface OwnedJob {
 }
 
 export interface LostProviderStore {
-  /** Empty for every server but one per `everyMs`. */
-  findLostProviders(afterMs: number, everyMs: number): Promise<LostProvider[]>;
-  /** One winner. From here on the old owner can neither renew nor drain. */
-  claimLostProvider(lost: LostProvider, afterMs: number, claimMs: number): Promise<boolean>;
+  /** Empty for every server but one per `everyMs`. Without `startWithinMs`, only started runs. */
+  findLostProviders(
+    afterMs: number,
+    everyMs: number,
+    startWithinMs?: number,
+  ): Promise<LostProvider[]>;
+  /** One winner. From here on the old owner can neither start, renew nor drain. */
+  claimLostProvider(
+    lost: LostProvider,
+    afterMs: number,
+    claimMs: number,
+    startWithinMs?: number,
+  ): Promise<boolean>;
   /** Counts the provider as drained, once `epoch` keeps its owner from saving. */
   releaseLostProvider(lost: LostProvider, epoch?: number): Promise<boolean>;
   getJob(streamId: string): Promise<OwnedJob | null>;
@@ -42,17 +51,32 @@ export interface LostProviderStore {
 /**
  * A lease that ran out for `ARGV[3]` ms belongs to a process that is gone, or to one cut off for
  * so long that its next renewal is refused. A run whose own rescuer died is claimed again.
+ *
+ * A run without a start has no lease. It is claimed `ARGV[5]` ms after it was created or resumed,
+ * except where living runs may take longer: the stream of a subagent, which never starts one, a
+ * resumed event agent, which starts after its setup, and a resumed background response, which its
+ * queue starts again. It is not marked as started, since it tells others that nothing has run.
  */
 export const CLAIM_LOST_PROVIDER_LUA: string =
   PROVIDER_LEASE_CLOCK_LUA +
   `
 if redis.call('HGET', KEYS[1], 'createdAt') ~= ARGV[1] or
    redis.call('HGET', KEYS[1], 'status') ~= 'running' or
-   redis.call('HGET', KEYS[1], 'providerExecutionId') ~= ARGV[2] or
-   redis.call('HGET', KEYS[1], 'providerExecutionStartedId') ~= ARGV[2] then return 0 end
+   redis.call('HGET', KEYS[1], 'providerExecutionId') ~= ARGV[2] then return 0 end
+local started = redis.call('HGET', KEYS[1], 'providerExecutionStartedId')
+if started and started ~= ARGV[2] then return 0 end
 if redis.call('HGET', KEYS[1], 'providerLeaseRevoked') == ARGV[2] then
   local claimed = tonumber(redis.call('HGET', KEYS[1], 'providerLossClaimedUntil'))
   if not claimed or now < claimed then return 0 end
+elseif not started then
+  local function has(name) return redis.call('HEXISTS', KEYS[1], name) == 1 end
+  if ARGV[5] == '' or redis.call('HGET', KEYS[1], 'providerDrained') ~= '1' or
+     has('subagentTaskId') then return 0 end
+  if has('preResumeProvenance') and (has('agentEventDeliveryKey') or has('agentEventInvocationKey') or
+     redis.call('HGET', KEYS[1], 'terminalPersistenceOwner') == 'external') then return 0 end
+  local since = tonumber(redis.call('HGET', KEYS[1], 'lastActiveAt') or ARGV[1])
+  if not since or now < since + tonumber(ARGV[5]) then return 0 end
+  redis.call('HSET', KEYS[1], 'providerDrained', '0')
 else
   local expires = tonumber(redis.call('HGET', KEYS[1], 'providerLeaseExpiresAt'))
   if redis.call('HGET', KEYS[1], 'providerDrained') ~= '0' or
@@ -94,12 +118,15 @@ export async function endLostProviders({
   store,
   fence,
   afterMs,
+  startWithinMs,
   stopping,
   end,
 }: {
   store: LostProviderStore;
   fence?: Pick<GenerationFenceStorage, 'advance'>;
   afterMs: number;
+  /** How long a run may go without a first lease. Unset where runs have none. */
+  startWithinMs?: number;
   /** Set when this server shuts down: the runs it has not taken over yet are left to another. */
   stopping: () => boolean;
   end: (lost: LostProvider) => Promise<void>;
@@ -108,11 +135,12 @@ export async function endLostProviders({
     logger.warn(
       `[GenerationJobManager] A run whose process is gone is left for later, ${reason}: ${streamId}`,
     );
-  const found = await store.findLostProviders(afterMs, LOST_PROVIDER_LOOK_MS);
+  const found = await store.findLostProviders(afterMs, LOST_PROVIDER_LOOK_MS, startWithinMs);
   for (const lost of found) {
     if (stopping()) return;
     try {
-      if (!(await store.claimLostProvider(lost, afterMs, LOST_PROVIDER_CLAIM_MS))) continue;
+      if (!(await store.claimLostProvider(lost, afterMs, LOST_PROVIDER_CLAIM_MS, startWithinMs)))
+        continue;
       const job = await store.getJob(lost.streamId);
       if (job?.createdAt !== lost.createdAt) continue;
       const epoch = job.providerWritesFenced ? await fenceOwner(job, fence) : undefined;

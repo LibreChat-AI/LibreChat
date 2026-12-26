@@ -930,6 +930,7 @@ const PROVIDER_BEGIN_LUA =
   'if redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[2] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return 0 end ' +
+  'if redis.call("HGET", KEYS[1], "providerLeaseRevoked") == ARGV[2] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerDrained") ~= "1" then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionStartedId") == ARGV[2] ' +
   'and (ARGV[4] ~= "" or redis.call("HEXISTS", KEYS[1], "providerLeaseToken") == 1) then return 0 end ' +
@@ -3114,7 +3115,11 @@ export class RedisJobStore implements IJobStoreV2 {
     );
   }
 
-  async findLostProviders(afterMs: number, everyMs: number): Promise<LostProvider[]> {
+  async findLostProviders(
+    afterMs: number,
+    everyMs: number,
+    startWithinMs?: number,
+  ): Promise<LostProvider[]> {
     if ((await this.redis.set(KEYS.lostProviderSweep, '1', 'PX', everyMs, 'NX')) == null) return [];
     const [streamIds, [seconds]] = await Promise.all([
       this.redis.smembers(KEYS.runningJobs),
@@ -3122,15 +3127,22 @@ export class RedisJobStore implements IJobStoreV2 {
     ]);
     const now = Number(seconds) * 1000;
     const read = async (streamId: string): Promise<LostProvider | null> => {
-      const [createdAt, provider, expires, revoked] = await this.redis.hmget(
+      const [createdAt, started, expires, revoked, reserved, activeAt] = await this.redis.hmget(
         KEYS.job(streamId),
         'createdAt',
         'providerExecutionStartedId',
         'providerLeaseExpiresAt',
         'providerLeaseRevoked',
+        'providerExecutionId',
+        'lastActiveAt',
       );
-      if (!createdAt || !provider || !expires) return null;
-      if (revoked !== provider && now < Number(expires) + afterMs) return null;
+      const provider = started ?? reserved;
+      if (!createdAt || !provider) return null;
+      /** The claim decides which of the runs without a start are lost. */
+      const end = started
+        ? expires && Number(expires) + afterMs
+        : startWithinMs && Number(activeAt ?? createdAt) + startWithinMs;
+      if (!end || (revoked !== provider && now < end)) return null;
       return { streamId, createdAt: Number(createdAt), provider };
     };
     const lost: LostProvider[] = [];
@@ -3146,6 +3158,7 @@ export class RedisJobStore implements IJobStoreV2 {
     { streamId, createdAt, provider }: LostProvider,
     afterMs: number,
     claimMs: number,
+    startWithinMs?: number,
   ): Promise<boolean> {
     const claimed = await this.redis.eval(
       CLAIM_LOST_PROVIDER_LUA,
@@ -3155,6 +3168,7 @@ export class RedisJobStore implements IJobStoreV2 {
       provider,
       String(afterMs),
       String(claimMs),
+      startWithinMs == null ? '' : String(startWithinMs),
     );
     return claimed === 1;
   }

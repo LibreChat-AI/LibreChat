@@ -87,6 +87,15 @@ folder layout and does not work with it; the Helm chart can use either. The rele
    docker compose -f docker-compose.yml -f docker-compose.agent-host.yml up -d
    ```
 
+Keep this order: `librechat.yaml` first, then the start. The web process builds what the run process
+needs in the database, and only when it starts with `host` in its configuration. `up -d` does not
+restart a running container when only `librechat.yaml` changed, so after a later change to it
+restart both:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.agent-host.yml restart api agent-host
+```
+
 ## MCP servers of type `stdio`
 
 The run process starts the programs of these servers, also for tool lists and MCP Apps. The web
@@ -184,5 +193,6 @@ new web process knows only the old servers until the web process is up.
 `/livez` answers as soon as the run process listens. `/readyz` also needs Redis, the indexes that the
 web process builds and a view `run_users` that leaves out all that this release leaves out. It
 returns 503 during shutdown. While an index, the view or a right is missing, the log of the run
-process names it. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
+process names it. If it stays that way, restart the web process: it builds them only when it starts
+with `host` in `librechat.yaml`. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
 `agents` network that sends it as a bearer token.
