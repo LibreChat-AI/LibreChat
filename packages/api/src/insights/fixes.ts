@@ -15,7 +15,9 @@ type Rules = Omit<TInsightsFixes, 'minDoubt'>;
 
 /** As many as an administrator can take in at a glance above the charts. */
 const LINES = 5;
-/** Misses belong to an agent when it makes nearly all of them, but less than half of the calls. */
+/** Misses belong to an agent when it makes nearly all of them, but less than half of the calls.
+ *  Fixed, unlike the limits in `interface.insights.fixes`: those decide what makes a line, while
+ *  these only choose whether the line names the agent or the tool. The misses show either way. */
 const AGENT_MISSES = 0.8;
 const AGENT_CALLS = 0.5;
 
