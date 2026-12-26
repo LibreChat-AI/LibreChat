@@ -132,14 +132,8 @@ export function readsAsMCPSignIn(error: unknown, requiresOAuth?: boolean): boole
   return typeof message === 'string' && /OAuth|authentication|401/.test(message);
 }
 
-/**
- * Whether the server asked for a sign-in (401), or the connection stopped to let the person sign in.
- * On a server that offers one this is a normal state; a 403 or any other answer is not.
- */
+/** Whether the server itself asked for a sign-in (401). A 403 or any other answer does not. */
 export function isSignInChallenge(error: unknown): boolean {
-  if (error instanceof MCPOAuthDeferredError || error instanceof UnauthorizedError) {
-    return true;
-  }
   if (getMCPServerStatus(error) === 401) {
     return true;
   }

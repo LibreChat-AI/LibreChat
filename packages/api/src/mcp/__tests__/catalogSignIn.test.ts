@@ -38,6 +38,7 @@ describe('listing tools of servers that offer a sign-in', () => {
   let anonymous: Record<string, Anonymous>;
   let requests: Record<string, string[]>;
   let tokenReplies: Record<string, number>;
+  let tokenErrors: Record<string, { error: string; error_description?: string }>;
   let store: InMemoryTokenStore;
   let tokenMethods: NonNullable<ToolDiscoveryOptions['tokenMethods']>;
 
@@ -55,7 +56,7 @@ describe('listing tools of servers that offer a sign-in', () => {
           JSON.stringify(
             status === 200
               ? { access_token: 'good', token_type: 'Bearer', expires_in: 3600 }
-              : { error: 'invalid_grant' },
+              : (tokenErrors[name] ?? { error: 'invalid_grant' }),
           ),
         );
         return;
@@ -101,13 +102,19 @@ describe('listing tools of servers that offer a sign-in', () => {
 
   let manager: MCPManager;
   let discovery: Partial<ToolDiscoveryOptions>;
+  let flowManager: FlowStateManager<MCPOAuthTokens | null>;
 
   beforeEach(() => {
     jest.clearAllMocks();
     anonymous = {};
     requests = {};
     tokenReplies = {};
+    tokenErrors = {};
     discovery = {};
+    flowManager = new FlowStateManager<MCPOAuthTokens | null>(new Keyv(), {
+      ttl: 60_000,
+      ci: true,
+    });
     store = new InMemoryTokenStore();
     tokenMethods = store as unknown as typeof tokenMethods;
     (MCPServersRegistry.getInstance as jest.Mock).mockReturnValue({
@@ -179,10 +186,6 @@ describe('listing tools of servers that offer a sign-in', () => {
     userVars: Record<string, Record<string, string>> = {},
     recoveryPolicy?: { reauthRetryMs: number },
   ) => {
-    const flowManager = new FlowStateManager<MCPOAuthTokens | null>(new Keyv(), {
-      ttl: 60_000,
-      ci: true,
-    });
     const result = await loadMCPServerCatalogs(
       { user, servers, recoveryPolicy },
       {
@@ -351,10 +354,7 @@ describe('listing tools of servers that offer a sign-in', () => {
       user: person(),
       serverName: connected.serverName,
       configServers: { [connected.serverName]: connected.serverConfig },
-      flowManager: new FlowStateManager<MCPOAuthTokens | null>(new Keyv(), {
-        ttl: 60_000,
-        ci: true,
-      }),
+      flowManager,
       tokenMethods,
     });
     edited.serverConfig.updatedAt = Date.now();
@@ -432,14 +432,18 @@ describe('listing tools of servers that offer a sign-in', () => {
       requiresOAuth: false,
       obo: { scopes: 'api://made-up/.default' },
     });
-    discovery = { oboTokenResolver: jest.fn() };
+    discovery = {
+      oboTokenResolver: jest.fn(),
+      upstreamTokenProvider: jest.fn().mockResolvedValue(null) as never,
+    };
     const first = await list(person(), [entry]);
     expect(requests[entry.serverName]).toEqual(['initialize']);
 
     requests = {};
     expect(await list(person(), [entry])).toEqual(first);
     expect(requests).toEqual({});
-    expect(loud()).toEqual([]);
+    /** The missing login itself stays a warning: it can also mean the login is set up wrong. */
+    expect(loud().filter(([message]) => !message.startsWith('[OBO] No valid OpenID'))).toEqual([]);
   });
 
   it('keeps a refused company token a fault', async () => {
@@ -460,6 +464,62 @@ describe('listing tools of servers that offer a sign-in', () => {
     await list(person(), [entry]);
 
     expect(discovery.oboTokenResolver).toHaveBeenCalled();
+    expect(loud()).not.toEqual([]);
+  });
+
+  it.each([
+    { error: 'invalid_client', error_description: 'invalid_grant for this client' },
+    { error: 'unauthorized_client', error_description: 'invalid_grant' },
+    { error: 'invalid_grant', error_description: 'client_id mismatch' },
+    { error: 'invalid_scope', error_description: 'not covered by the invalid_grant policy' },
+  ])('keeps a setup error a fault although the answer names the grant: $error', async (body) => {
+    const entry = server('client', 'challenge');
+    tokenReplies[entry.serverName] = 400;
+    tokenErrors[entry.serverName] = body;
+    await signIn(person(), entry, { access: 'old', expiresIn: -60, refresh: 'renew' });
+
+    await list(person(), [entry]);
+
+    const refresh = loud().filter(([message]) => message.includes('Failed to refresh tokens'));
+    expect(refresh).not.toEqual([]);
+  });
+
+  it.each(['Authorization', 'authorization'])(
+    'keeps a refused key from the configuration a fault and asks again: %s',
+    async (header) => {
+      const entry = server('key', 'challenge', { headers: { [header]: 'Bearer wrong-key' } });
+
+      const result = await list(person(), [entry]);
+
+      expect(result).toEqual({ tools: [], needsSignIn: [entry.serverName] });
+      expect(loud()).not.toEqual([]);
+
+      anonymous[entry.serverName] = 'lists';
+      expect((await list(person('bob'), [entry])).tools).toHaveLength(1);
+    },
+  );
+
+  it.each<[string, Partial<ParsedServerConfig>]>([
+    ['sign-in', {}],
+    ['company', { obo: { scopes: 'api://made-up/.default' } }],
+  ])('keeps a refused token that is still valid a fault: %s', async (_label, overrides) => {
+    const entry = server('valid', 'challenge', overrides);
+    if (overrides.obo) {
+      discovery = {
+        oboTokenResolver: jest.fn().mockResolvedValue({
+          access_token: 'refused',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: '',
+        }),
+        upstreamTokenProvider: jest.fn().mockResolvedValue({ access_token: 'login' }) as never,
+      };
+    } else {
+      await signIn(person(), entry, { access: 'refused' });
+    }
+
+    await list(person(), [entry]);
+
     expect(loud()).not.toEqual([]);
   });
 });

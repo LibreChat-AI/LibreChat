@@ -77,11 +77,13 @@ import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
 import { isOAuthServer, isToolAllowed } from './utils';
+import { normalizeExpiresAt } from '~/flow/manager';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
 import { countCycle, releaseCycle } from './cycles';
 import { isOwnedAbortError } from '~/utils/errors';
 import { mediaTypeEssence } from '~/utils/headers';
+import { getAuthorizationHeader } from './openid';
 import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
@@ -1784,11 +1786,21 @@ export class MCPConnection extends EventEmitter {
     return withMCPRequestSignal(signal, request, this.resolveRequestHeaders != null);
   }
 
-  /** A missing or expired sign-in is a normal state of a server that offers one, not a fault. */
+  /**
+   * A missing or expired sign-in is a normal state of a server that offers one. A server that
+   * refuses a configured key or a token which is still valid may be set up wrong, so that stays a
+   * fault.
+   */
   private getSignInLogLevel<T extends 'warn' | 'error'>(error: unknown, fault: T): 'info' | T {
-    const lacksCompanyLogin =
-      'obo' in this.options && this.options.obo != null && !this.oauthTokens;
-    return (this.usesOAuth() || lacksCompanyLogin) && isSignInChallenge(error) ? 'info' : fault;
+    const offersSignIn = this.usesOAuth() || ('obo' in this.options && this.options.obo != null);
+    if (!offersSignIn || !isSignInChallenge(error)) {
+      return fault;
+    }
+    if (this.oauthTokens == null) {
+      return getAuthorizationHeader(this.options) ? fault : 'info';
+    }
+    const expiry = this.oauthTokens.expires_at;
+    return expiry != null && normalizeExpiresAt(expiry) <= Date.now() ? 'info' : fault;
   }
 
   private emitError(error: unknown, errorContext: string): void {

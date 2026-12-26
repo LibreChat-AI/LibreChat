@@ -12,9 +12,9 @@ import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
 import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
+import { getSafeOAuthError, isExpiredGrantMessage } from './errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
-import { getSafeOAuthError } from './errors';
 import { isSystemUserId } from '~/mcp/enum';
 
 export class ReauthenticationRequiredError extends Error {
@@ -1894,7 +1894,7 @@ export class MCPTokenStorage {
       let level: 'info' | 'warn' | 'error' = 'error';
       if (
         refreshError instanceof ReauthenticationRequiredError ||
-        (answered && normalizedErrorMessage.includes('invalid_grant'))
+        (answered && isExpiredGrantMessage(errorMessage))
       ) {
         /** An expired or revoked grant is a normal state: the user signs in again. */
         level = 'info';

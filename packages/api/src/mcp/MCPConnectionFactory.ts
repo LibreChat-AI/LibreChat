@@ -49,15 +49,16 @@ import {
   toCatalogConnectionConfig,
 } from './utils';
 import {
-  resolveScheduledMCPBearerConfig,
-  createScheduledMCPBearerHeaderResolver,
-  isScheduledMCPBearer,
-} from '~/schedules/bearer';
-import {
+  getAuthorizationHeader,
   isDirectOpenIDBearerRecoveryEnabled,
   resolveDirectOpenIDBearerConfig,
   usesDirectOpenIDBearerRecovery,
 } from './openid';
+import {
+  resolveScheduledMCPBearerConfig,
+  createScheduledMCPBearerHeaderResolver,
+  isScheduledMCPBearer,
+} from '~/schedules/bearer';
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { refuseUnattendedOAuth } from './oauth/unattended';
@@ -660,6 +661,13 @@ export class MCPConnectionFactory {
     }
   }
 
+  /** A refused key from the configuration is a fault and no missing sign-in: it is asked again. */
+  private rememberRefusal(): void {
+    if (!getAuthorizationHeader(this.serverConfig)) {
+      this.listingRefusals?.add(this.serverConfig);
+    }
+  }
+
   protected async attemptUnauthenticatedToolListing(signal?: AbortSignal): Promise<Tool[] | null> {
     const unauthConnection = new MCPConnection({
       serverName: this.serverName,
@@ -684,7 +692,7 @@ export class MCPConnectionFactory {
         unauthConnection.emit('oauthFailed', new Error(message));
         return;
       }
-      this.listingRefusals?.add(this.serverConfig);
+      this.rememberRefusal();
       unauthConnection.emit('oauthFailed', new MCPOAuthDeferredError(message));
     });
 
@@ -699,7 +707,7 @@ export class MCPConnectionFactory {
           return snapshot.tools;
         }
         if (isSignInChallenge(snapshot.authenticationError)) {
-          this.listingRefusals?.add(this.serverConfig);
+          this.rememberRefusal();
         }
         return null;
       }
@@ -713,7 +721,7 @@ export class MCPConnectionFactory {
 
     /** Some servers accept `initialize` from anybody and ask for the sign-in from the health check on. */
     if (isSignInChallenge(unauthConnection.getLastConnectionCheckError())) {
-      this.listingRefusals?.add(this.serverConfig);
+      this.rememberRefusal();
     }
     await this.disposeQuietly(unauthConnection);
 

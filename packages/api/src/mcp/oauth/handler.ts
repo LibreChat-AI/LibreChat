@@ -34,10 +34,10 @@ import {
   selectRegistrationAuthMethod,
   inferClientAuthMethod,
 } from './methods';
+import { getSafeOAuthError, getSafeOAuthErrorCode, isExpiredGrantMessage } from './errors';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
-import { getSafeOAuthError, getSafeOAuthErrorCode } from './errors';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -76,7 +76,7 @@ class MCPTokenRefreshRejectedError extends Error {
 
   /** An expired or revoked grant is a normal state; any other rejection points at the setup. */
   get level(): 'info' | 'warn' {
-    return this.message.toLowerCase().includes('invalid_grant') ? 'info' : 'warn';
+    return isExpiredGrantMessage(this.message) ? 'info' : 'warn';
   }
 }
 
