@@ -65,6 +65,11 @@ export default function useKeptPauseText(
       }
       return;
     }
+    /** The notice can be drawn a render before the pause is cleared. Acting then would write into
+     *  a composer autosave is still about to take back from the question. */
+    if (pending != null) {
+      return;
+    }
     /** The saved record is the newest pause; this tab's own is for when another tab took it. */
     const actionId =
       getDraft(pauseId) || (seen.current?.scope === scope ? seen.current.actionId : '');
@@ -79,11 +84,10 @@ export default function useKeptPauseText(
     const moved = store.get(expandedAskActionsAtom).includes(actionId);
     const saved = saveDrafts ? getDraft(answerId) : '';
     /** The card's text is this tab's own, while the saved draft is shared by every tab on the
-     *  chat. A question moved to the composer is typed into the draft alone, so there the draft
-     *  is the newer of the two. */
-    const typed = moved ? saved || answers[actionId] : (answers[actionId] ?? saved);
+     *  chat. A question moved to the composer is typed into the draft alone, and autosave writes
+     *  the composer there once more as the card closes, so there the draft holds even when empty. */
     /** With drafts off, a question moved to the composer left its answer there already. */
-    const answer = moved && !saveDrafts ? '' : (typed ?? '');
+    const answer = (moved ? saved : (answers[actionId] ?? saved)) ?? '';
     setDraft({ id: answerId, value: '' });
     if (answers[actionId] != null) {
       const { [actionId]: _taken, ...others } = answers;
