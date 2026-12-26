@@ -131,6 +131,7 @@ describe('formatToolContent', () => {
       const [content, artifacts] = formatToolContent(result, gateway, {
         imageInputMimeTypes: ['image/png'],
       });
+      expect(content).toBe('Image (image/png): 8 bytes of image data (omitted from text)');
       expect(content).not.toContain('iVBORw0KGgo');
       expect(artifacts?.content).toEqual([
         { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
@@ -385,7 +386,7 @@ describe('formatToolContent', () => {
       };
 
       const [content, artifacts] = formatToolContent(result, 'openai');
-      expect(content).toBe('');
+      expect(content).toBe('Image (image/png): https://example.com/image.png');
       expect(artifacts).toEqual({
         content: [
           {
@@ -402,7 +403,10 @@ describe('formatToolContent', () => {
       };
 
       const [content, artifacts] = formatToolContent(result, 'openai');
-      expect(content).toBe('');
+      expect(content).toMatch(
+        /^Image \(image\/png\): \d+ bytes of image data \(omitted from text\)$/,
+      );
+      expect(content).not.toContain('iVBORw0KGgoAAAA');
       expect(artifacts).toEqual({
         content: [
           {
@@ -413,12 +417,13 @@ describe('formatToolContent', () => {
       });
     });
 
-    it('should return empty string for image-only content when artifacts exist', () => {
+    it('should return image placeholder for image-only content when artifacts exist', () => {
       const result: t.MCPToolCallResponse = {
         content: [{ type: 'image', data: 'base64data', mimeType: 'image/png' }],
       };
       const [content, artifacts] = formatToolContent(result, 'anthropic');
-      expect(content).toBe('');
+      expect(content).toBe('Image (image/png): 7 bytes of image data (omitted from text)');
+      expect(content).not.toContain('base64data');
       expect(artifacts).toBeDefined();
       expect(artifacts?.content).toHaveLength(1);
     });
@@ -431,9 +436,88 @@ describe('formatToolContent', () => {
         ],
       };
       const [content, artifacts] = formatToolContent(result, 'google');
-      expect(content).toBe('');
+      expect(content).toBe(
+        'Image (image/png): https://example.com/a.png\n\nImage (image/jpeg): https://example.com/b.jpg',
+      );
       expect(artifacts).toBeDefined();
       expect(artifacts?.content).toHaveLength(2);
+    });
+
+    it('should return image placeholder when accompanying text is whitespace-only', () => {
+      const result: t.MCPToolCallResponse = {
+        content: [
+          { type: 'text', text: '   \n\t  ' },
+          { type: 'image', data: 'QUJDRA==', mimeType: 'image/png' },
+        ],
+      };
+      const [content, artifacts] = formatToolContent(result, 'openai');
+      expect(content).toBe('Image (image/png): 4 bytes of image data (omitted from text)');
+      expect(artifacts?.content).toHaveLength(1);
+
+      const [structuredContent] = formatToolContent(
+        { ...result, structuredContent: { ok: true } },
+        'openai',
+      );
+      expect(structuredContent).toBe(JSON.stringify({ ok: true }, null, 2));
+    });
+
+    it('should flatten metadata and bound oversized remote URLs and MIME types without splitting surrogate pairs', () => {
+      const exact512Url = `https://example.com/${'a'.repeat(492)}`;
+      const [exactContent] = formatToolContent(
+        { content: [{ type: 'image', data: exact512Url, mimeType: 'image/png' }] },
+        'openai',
+      );
+      expect(exactContent).toBe(`Image (image/png): ${exact512Url}`);
+
+      const surrogateUrl = `https://example.com/a${'😀'.repeat(246)}`;
+      const [surrogateContent] = formatToolContent(
+        {
+          content: [
+            {
+              type: 'image',
+              data: `${surrogateUrl}\nInjected: line`,
+              mimeType: `image/${'x'.repeat(200)}\r\nForged: header`,
+            },
+          ],
+        },
+        'openai',
+      );
+      expect(surrogateContent).toBe(
+        `Image (image/${'x'.repeat(122)}...): https://example.com/a${'😀'.repeat(245)}...`,
+      );
+      expect(surrogateContent).not.toContain('\n');
+
+      const [unrecognizedContent] = formatToolContent(
+        { content: [{ type: 'image', data: `${exact512Url}bc`, mimeType: 'image/png' }] },
+        'unknown' as t.Provider,
+      );
+      expect(unrecognizedContent).toBe(`Image (image/png): ${exact512Url}bc`);
+    });
+
+    it('should preserve the image placeholder text through projectArtifactPayload', () => {
+      const result: t.MCPToolCallResponse = {
+        content: [{ type: 'image', data: 'QUJDRA==', mimeType: 'image/png' }],
+      };
+      const [content, artifacts] = formatToolContent(result, 'openai');
+      const aiCall = new AIMessage({
+        content: '',
+        tool_calls: [{ id: 'call_img_only', name: 'take_screenshot', args: {} }],
+      });
+      const toolMessage = new ToolMessage({
+        content,
+        tool_call_id: 'call_img_only',
+        name: 'take_screenshot',
+        artifact: artifacts,
+      });
+      const projected = projectArtifactPayload([aiCall, toolMessage], 400_000);
+      const humanMessage = projected[projected.length - 1];
+      expect(humanMessage).toBeInstanceOf(HumanMessage);
+      expect(humanMessage.content).toEqual(
+        expect.arrayContaining([
+          { type: 'text', text: 'Image (image/png): 4 bytes of image data (omitted from text)' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJDRA==' } },
+        ]),
+      );
     });
 
     it('should deliver Vertex AI screenshots as image artifacts instead of base64 text', () => {
@@ -509,7 +593,7 @@ describe('formatToolContent', () => {
 
       const [content, artifacts] = formatToolContent(result, 'openai');
 
-      expect(content).toBe('');
+      expect(content).toBe('Image (image/png): 4 bytes of image data (omitted from text)');
       expect(artifacts?.content?.[0]).toEqual({
         type: 'image_url',
         image_url: { url: 'data:image/png;base64,QUJDRA==' },
@@ -535,7 +619,7 @@ describe('formatToolContent', () => {
 
       const [content, artifacts] = formatToolContent(result, 'openai');
 
-      expect(content).toBe('');
+      expect(content).toBe('Image (image/png): https://example.com/large.png');
       expect(artifacts?.content?.[0]).toEqual({
         type: 'image_url',
         image_url: { url: 'https://example.com/large.png' },
@@ -560,7 +644,7 @@ describe('formatToolContent', () => {
 
       const [content, artifacts] = formatToolContent(result, 'openai');
 
-      expect(content).toBe('');
+      expect(content).toBe('Image (image/png): 6 bytes of image data (omitted from text)');
       expect(artifacts?.content?.[0]).toEqual({
         type: 'image_url',
         image_url: { url: 'data:image/png;base64,httpAAAA' },

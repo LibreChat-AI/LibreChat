@@ -287,16 +287,35 @@ function describeBinaryResource(bytes: number): string {
   return `Resource Content: ${bytes} bytes of binary data (omitted; not UTF-8 text)`;
 }
 
+const MAX_IMAGE_PLACEHOLDER_URL_LENGTH = 512;
+const MAX_IMAGE_PLACEHOLDER_MIME_LENGTH = 128;
+
+function truncateMetadata(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  const code = value.charCodeAt(maxLength - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? maxLength - 1 : maxLength;
+  return `${value.slice(0, end)}...`;
+}
+
 /**
- * Stands in for image data in the text a provider without image input receives. A model cannot
- * read an image from base64, and a ~650 KB browser screenshot is ~280,000 tokens, more than
- * many models' context window. The image itself still reaches the user as an attachment
- * (`imageAttachments`). A remote image keeps its URL, which is short and can be referenced.
+ * Produces a concise text description for an image content block without embedding base64 bytes.
+ * Used for non-vision providers (alongside `imageAttachments`) and as a fallback placeholder when
+ * a recognized provider receives image-only tool output with no text or `structuredContent`.
+ * Optional `bounds` cap metadata lengths for the recognized-provider fallback path without altering
+ * existing full-URL output for unrecognized providers.
  */
-function describeImageForText(item: t.ImageContent): string {
-  const mimeType = flattenMetadata(item.mimeType ?? '').trim() || 'unknown type';
+function describeImageForText(
+  item: t.ImageContent,
+  bounds?: { maxUrlLength: number; maxMimeLength: number },
+): string {
+  const rawMime = flattenMetadata(item.mimeType ?? '').trim() || 'unknown type';
+  const mimeType = bounds ? truncateMetadata(rawMime, bounds.maxMimeLength) : rawMime;
   if (isRemoteImageUrl(item.data)) {
-    return `Image (${mimeType}): ${flattenMetadata(item.data)}`;
+    const rawUrl = flattenMetadata(item.data);
+    const url = bounds ? truncateMetadata(rawUrl, bounds.maxUrlLength) : rawUrl;
+    return `Image (${mimeType}): ${url}`;
   }
   return `Image (${mimeType}): ${estimateBase64ImageBytes(item.data)} bytes of image data (omitted from text)`;
 }
@@ -483,6 +502,7 @@ export function formatToolContent(
   }
 
   const imageUrls: t.FormattedContent[] = [];
+  const recognizedImages: t.ImageContent[] = [];
   const uiResources: UIResource[] = [];
   const mcpFiles: TFile[] = [];
   let placementMarkerCount = 0;
@@ -507,6 +527,9 @@ export function formatToolContent(
     const formattedImage = formatter(formattedInput);
     if (formattedImage.type === 'image_url') {
       imageUrls.push(formattedImage);
+      if (isRecognizedProvider) {
+        recognizedImages.push(formattedInput);
+      }
     }
   };
 
@@ -759,10 +782,22 @@ UI Resource Markers Available:
     };
   }
 
-  return [
-    currentTextBlock ||
-      stringifyStructuredContent(result) ||
-      (artifacts !== undefined ? '' : '(No response)'),
-    artifacts,
-  ];
+  if (currentTextBlock && (currentTextBlock.trim().length > 0 || recognizedImages.length === 0)) {
+    return [currentTextBlock, artifacts];
+  }
+  const structuredText = stringifyStructuredContent(result);
+  if (structuredText) {
+    return [structuredText, artifacts];
+  }
+  if (recognizedImages.length > 0) {
+    const bounds = {
+      maxUrlLength: MAX_IMAGE_PLACEHOLDER_URL_LENGTH,
+      maxMimeLength: MAX_IMAGE_PLACEHOLDER_MIME_LENGTH,
+    };
+    return [
+      recognizedImages.map((img) => describeImageForText(img, bounds)).join('\n\n'),
+      artifacts,
+    ];
+  }
+  return [artifacts !== undefined ? '' : '(No response)', artifacts];
 }
