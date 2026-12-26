@@ -36,6 +36,14 @@ export type TPullRequestConnectStart = {
   flowId?: string;
 };
 
+/** The provider account a user signed in with, as far as the provider named it. */
+export type TPullRequestAccount = {
+  login?: string;
+  name?: string;
+  /** Address of the account's picture; always https. */
+  avatar?: string;
+};
+
 /** Whether the signed-in user has connected their own account for pull request lookups. */
 export type TPullRequestConnection = {
   /** Whether users can connect an account on this deployment at all. */
@@ -46,6 +54,13 @@ export type TPullRequestConnection = {
   connected: boolean;
   /** The sign-in that produced the stored grant, so replacing it with another is a change. */
   flowId?: string;
+  /** The provider ended the sign-in (`connected` is false) and the user can reconnect. Known for a
+   *  day; after that, and from a server that predates it, the account reads as not connected. */
+  expired?: boolean;
+  /** Who signed in, or had. Absent until the provider said so, and when it did not. */
+  account?: TPullRequestAccount;
+  /** The provider is being asked who signed in, so the next read may name the account. */
+  naming?: boolean;
 };
 
 /** Most conversations one batch lookup may name. It bounds the fan-out to GitHub of a single

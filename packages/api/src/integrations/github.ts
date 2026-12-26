@@ -3,6 +3,7 @@ import type { PullRequestFetch } from '~/pulls/shared';
 import type { GitHubIntegration } from './settings';
 import { pullRequestGrants, oauthEndpoints } from '~/pulls/oauth';
 import { fetchWithSecret, isRecord } from '~/pulls/shared';
+import { parseProfile } from '~/pulls/profile';
 import { gitHubApiBase } from '~/pulls/github';
 
 const USER_AGENT = 'LibreChat-Integrations';
@@ -104,13 +105,8 @@ export async function fetchGitHubProfile(
   if (!response.ok || !isRecord(user) || (typeof id !== 'number' && typeof id !== 'string')) {
     throw new Error(`GitHub user lookup answered ${response.status}`);
   }
-  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.slice(0, 256) : undefined);
-  const fields = { login: text(user.login), name: text(user.name), avatar: text(user.avatar_url) };
   return {
-    account: {
-      id: String(id),
-      ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v != null)),
-    },
+    account: { id: String(id), ...parseProfile('github', user) },
     scopes: parseScopes(response.headers.get('x-oauth-scopes')),
   };
 }

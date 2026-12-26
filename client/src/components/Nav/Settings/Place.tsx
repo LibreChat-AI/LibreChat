@@ -1,0 +1,131 @@
+import { useState } from 'react';
+import { Spinner } from '@librechat/client';
+import { Building2, User } from 'lucide-react';
+import { resolveAppUrl } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { cn } from '~/utils';
+
+/** One part of a provider's window: what it is, what it does in one line, and what is in it. */
+export function Part({
+  id,
+  title,
+  about,
+  action,
+  children,
+}: {
+  /** Names the part's own actions, together with their labels. */
+  id?: string;
+  title: string;
+  about: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-2.5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 id={id} className="text-text-primary text-sm font-medium">
+            {title}
+          </h3>
+          <p className="text-text-secondary text-xs">{about}</p>
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** One account or organization: its picture, its name with what is off about it, its actions. */
+export function Line({
+  id,
+  picture,
+  name,
+  note,
+  muted = false,
+  live = false,
+  children,
+}: {
+  /** Names the actions of the line, through `aria-labelledby` or `aria-describedby`. */
+  id?: string;
+  picture: ReactNode;
+  name: ReactNode;
+  note?: ReactNode;
+  /** The name says what is missing rather than who is there. */
+  muted?: boolean;
+  /** Announces the name and the note as they change. */
+  live?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
+      {picture}
+      <div className="min-w-24 flex-1" role={live ? 'status' : undefined}>
+        <p
+          id={id}
+          className={cn('truncate text-sm', muted ? 'text-text-secondary' : 'text-text-primary')}
+        >
+          {name}
+        </p>
+        {note != null && <p className="text-text-secondary text-xs">{note}</p>}
+      </div>
+      <span className="ms-auto flex flex-wrap items-center justify-end gap-2">{children}</span>
+    </div>
+  );
+}
+
+const shape = (square: boolean) => (square ? 'rounded-md' : 'rounded-full');
+
+/** The picture of a person (round) or an organization (square), or initials without one. */
+export function Picture({
+  name,
+  avatar,
+  square = false,
+  dim = false,
+}: {
+  name: string;
+  avatar?: string;
+  square?: boolean;
+  dim?: boolean;
+}) {
+  const [failed, setFailed] = useState<string>();
+  const src = resolveAppUrl(avatar);
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center overflow-hidden text-xs font-medium uppercase',
+        shape(square),
+        dim && 'opacity-50 grayscale',
+      )}
+    >
+      {src != null && src !== failed ? (
+        <img
+          src={src}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="size-full object-cover"
+          onError={() => setFailed(src)}
+        />
+      ) : (
+        name.replace(/^[@#]/, '').slice(0, 2)
+      )}
+    </span>
+  );
+}
+
+/** The place something takes once it is connected. */
+export function Blank({ square = false, busy = false }: { square?: boolean; busy?: boolean }) {
+  const Icon = square ? Building2 : User;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'border-border-heavy text-text-tertiary flex size-8 shrink-0 items-center justify-center border border-dashed',
+        shape(square),
+      )}
+    >
+      {busy ? <Spinner className="size-4" /> : <Icon className="size-4" />}
+    </span>
+  );
+}

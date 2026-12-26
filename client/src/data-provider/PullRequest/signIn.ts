@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { TPullRequestConnection } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
@@ -75,6 +76,38 @@ const signIns = new Set<() => void>();
 export function onSignInSessionEnd(stop: () => void): () => void {
   signIns.add(stop);
   return () => signIns.delete(stop);
+}
+
+/** Which sign-in a window is open for: the pull request one, or a provider account's. */
+type SignInKind = 'pulls' | 'account';
+const opened: Record<SignInKind, number> = { pulls: 0, account: 0 };
+const listeners = new Set<() => void>();
+
+/** Counts a sign-in as open until the returned function is called, however often it is. */
+export function trackSignIn(kind: SignInKind): () => void {
+  const count = (change: number) => {
+    opened[kind] += change;
+    for (const listener of listeners) listener();
+  };
+  let open = true;
+  count(1);
+  return () => {
+    if (!open) return;
+    open = false;
+    count(-1);
+  };
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/** Whether a sign-in of that kind is still open in another window, also after Settings closed. */
+export function useSignInOpen(kind: SignInKind): boolean {
+  return useSyncExternalStore(subscribe, () => opened[kind] > 0);
 }
 
 /** The current session; a sign-in started now is watched only while this stays current. */
@@ -237,6 +270,7 @@ export function watchPullRequestSignIn(
   /** Stops polling and focus checks, keeping the announcement channel open. */
   function quiet() {
     lapsed = true;
+    closed();
     clearTimeout(timer);
     window.removeEventListener('focus', onSignal);
   }
@@ -254,6 +288,7 @@ export function watchPullRequestSignIn(
 
   function stop() {
     stopped = true;
+    closed();
     clearTimeout(timer);
     clearTimeout(expiry);
     window.removeEventListener('focus', onSignal);
@@ -263,6 +298,7 @@ export function watchPullRequestSignIn(
     }
   }
 
+  const closed = trackSignIn('pulls');
   const watch: Watch = { stop };
   watches.set(queryClient, watch);
   schedule();

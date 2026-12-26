@@ -109,6 +109,10 @@ export function syncPullRequestConnection(
 const isConnectionKnowable = (startupConfig?: Partial<TStartupConfig>): boolean =>
   startupConfig?.pullRequestsEnabled === true || startupConfig?.pullRequestsConnect != null;
 
+/** How soon a status is read again while the provider is being asked who signed in. The server
+ *  says so only until its request times out, so this ends by itself. */
+const NAMING_POLL_MS = 1000;
+
 /**
  * Whether the signed-in user has connected their own account. Asked on a deployment with pull
  * requests on, and again when the window regains focus; a sign-in in progress is
@@ -116,7 +120,7 @@ const isConnectionKnowable = (startupConfig?: Partial<TStartupConfig>): boolean 
  * swaps the token the server looks pull requests up with, so every cached pull request is
  * refetched.
  */
-export const usePullRequestConnectionQuery = () => {
+export const usePullRequestConnectionQuery = ({ naming = false }: { naming?: boolean } = {}) => {
   const queryClient = useQueryClient();
   statusClients.add(queryClient);
   const { data: startupConfig } = useGetStartupConfig();
@@ -130,6 +134,8 @@ export const usePullRequestConnectionQuery = () => {
       /** The row renders inside Settings, whose visibility check (`usePullRequestConnectionStatus`)
        *  asks as Settings mounts; the row reuses that answer instead of asking again. */
       refetchOnMount: false,
+      /** `naming` for the one place that shows the name, so its rows do not each ask again. */
+      refetchInterval: (status) => (naming && status?.naming === true ? NAMING_POLL_MS : false),
     },
   );
 
@@ -191,7 +197,10 @@ export const useDisconnectPullRequestAccountMutation = () => {
       }
       const status = queryClient.setQueryData<TPullRequestConnection>(
         [QueryKeys.pullRequestConnection],
-        (current) => (current == null ? current : { ...current, connected: false }),
+        (current) =>
+          current == null
+            ? current
+            : { configured: current.configured, provider: current.provider, connected: false },
       );
       queryClient.invalidateQueries([QueryKeys.pullRequestConnection]);
       refreshAccounts(queryClient);

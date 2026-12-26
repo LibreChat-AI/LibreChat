@@ -272,15 +272,7 @@ export function createIntegrationService({
       );
     } catch (error) {
       if (error instanceof GrantRejectedError) {
-        const { clientId, lineage, generation } = grant;
-        const refused = { refused: true as const, clientId, lineage };
-        const ended = await write(
-          userId,
-          id,
-          generation != null ? { ...refused, generation } : refused,
-          gh,
-          claimed,
-        );
+        const ended = await write(userId, id, pullRequestGrants.refusalOf(grant), gh, claimed);
         /** A sign-in that replaced the claimed grant meanwhile stands: answer from it instead. */
         if (ended == null)
           return attempt < 2 ? resolve(userId, id, gh, attempt + 1) : fail('pending');
@@ -656,15 +648,7 @@ export function createIntegrationService({
             return;
           continue;
         }
-        const { clientId, lineage, generation } = record;
-        const refused = { refused: true as const, clientId, lineage };
-        const ended = await write(
-          userId,
-          id,
-          generation != null ? { ...refused, generation } : refused,
-          gh,
-          row.raw,
-        );
+        const ended = await write(userId, id, pullRequestGrants.refusalOf(record), gh, row.raw);
         if (ended == null) continue;
         await mark(userId, held, 'expired', 'unauthorized');
         return;
