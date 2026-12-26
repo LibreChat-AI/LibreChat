@@ -10,6 +10,10 @@ export interface SlackWorkspaceRecord extends Omit<SlackWorkspace, 'lastEventAt'
   lastEventAt?: Date;
   installOrder: number;
   removedAt?: Date;
+  /** Who set the workspace up; unknown for those from before it was stored. */
+  createdBy?: string;
+  /** Shares that a save has taken away, or is replacing, and whose entries may still be stored. */
+  revoking?: string[];
   /** Raised to change the document, so that an older server's transaction on it conflicts. */
   authorityWrites?: number;
   /**
@@ -79,6 +83,8 @@ export function createSlackWorkspaceModel(
       installOrder: { type: Number, required: true },
       authorityWrites: { type: Number, default: 0 },
       removedAt: Date,
+      createdBy: String,
+      revoking: { type: [String], default: undefined },
       managers: {
         type: new Schema(
           {

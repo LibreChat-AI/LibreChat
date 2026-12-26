@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
 import { Types } from 'mongoose';
+import { createHash } from 'node:crypto';
 import {
   PermissionBits,
   PrincipalModel,
@@ -7,18 +8,24 @@ import {
   ResourceType,
 } from 'librechat-data-provider';
 import type { SlackBotManager } from 'librechat-data-provider';
+import type { ClientSession } from 'mongoose';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
 import type { IUser } from '~/types';
 import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createResponseScopeModel } from '~/models/responseScope';
+import { getTransactionSupport } from '~/utils/transactions';
+import { createResourceLockMethods } from './resourceLock';
 import { createChannelIndexGate } from './channelIndexes';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { buildUserSearchFilter } from '~/utils/search';
 import { permissionBitSupersets } from './aclEntry';
+import { createGroupModel } from '~/models/group';
+import { withStoredLease } from '~/utils/lease';
 import { createUserModel } from '~/models/user';
+import logger from '~/config/winston';
 
 export type BotManagerWriteResult =
   | { ok: true; revision: string }
@@ -32,20 +39,130 @@ export interface BotManagerUpdate {
   maxManagers: number;
 }
 
+/** A group, a role or everyone, as one who manages a bot. */
+export interface SlackBotShare {
+  type: PrincipalType;
+  /** The group's id or the role's name; none for everyone. */
+  id: string | null;
+}
+
+/** The transaction a save runs in, where the database has them. */
+export type SlackBotShareSession = ClientSession;
+
+export interface BotSharingUpdate extends BotManagerUpdate {
+  /** The groups, roles and everyone to be in effect after this save. */
+  granted?: SlackBotShare[];
+  /** The groups, roles and everyone that this save takes away. */
+  revoked?: SlackBotShare[];
+  /**
+   * Writes the share entries, after what the save takes away is out of effect and before anything
+   * new takes effect. `held` is everything out of effect: its entries go unless granted again.
+   */
+  write?: (held: SlackBotShare[], session?: SlackBotShareSession) => Promise<void>;
+}
+
+/**
+ * A save that failed after it began to write. `workspace_changed`: the transaction was undone and
+ * nothing changed. `incomplete`: what was taken away stays away, and nothing new is in effect.
+ */
+export class SlackBotSharingError extends Error {
+  readonly cause?: unknown;
+
+  constructor(
+    readonly code: 'workspace_changed' | 'incomplete',
+    cause?: unknown,
+  ) {
+    super(`Saving who manages a Slack bot failed: ${code}`);
+    this.name = 'SlackBotSharingError';
+    this.cause = cause;
+  }
+}
+
+/**
+ * Marks the revision a save holds while it writes entries. Another save may build on it only once
+ * that save is over, so it has to take the same lock first.
+ */
+const SAVING = 'saving-';
+
+/** One share as it is named on the workspace while it is out of effect. */
+export function slackShareKey(type: string, id?: string | Types.ObjectId | null): string {
+  const value = id == null ? '' : String(id);
+  return `${type}:${type === PrincipalType.GROUP ? value.toLowerCase() : value}`;
+}
+
+const shareOf = (key: string): SlackBotShare => {
+  const split = key.indexOf(':');
+  return {
+    type: key.slice(0, split) as PrincipalType,
+    id: key.slice(split + 1) || null,
+  };
+};
+
+/**
+ * Whether a held share names something whose entry can be removed. One that does not is dropped,
+ * or every later save would fail on it.
+ */
+function canRemove(key: string): boolean {
+  const { type, id } = shareOf(key);
+  if (type === PrincipalType.PUBLIC) return id == null;
+  if (type === PrincipalType.ROLE) return Boolean(id?.trim());
+  return type === PrincipalType.GROUP && /^[a-f\d]{24}$/.test(id ?? '');
+}
+
+/** The single people who manage a connected workspace, and where its other managers are filed. */
+export interface SlackBotSharing {
+  revision: string;
+  managers: SlackBotManager[];
+  /** The resource id of the entries for its groups, roles and everyone. */
+  resourceId: string;
+  /** The keys of the shares that are out of effect, whose entries count for nothing. */
+  revoking: string[];
+}
+
 interface SlackBotAccess {
   /** The workspaces that this person manages. */
   allowedResources(userId: string): Promise<Set<string>>;
   /** Decides for the workspace as it was read, so a decision that counts needs a fresh one. */
   allows(record: Workspace, userId: string): Promise<boolean>;
   read(workspaceId: string): Promise<{ revision: string; managers: SlackBotManager[] } | null>;
+  sharing(workspaceId: string): Promise<SlackBotSharing | null>;
+  /** Removes the groups, roles and everyone of a workspace that is no longer connected. */
+  unshare(workspaceId: string): Promise<void>;
   search(workspaceId: string, query: string, limit: number): Promise<SlackBotManager[] | null>;
-  set(input: BotManagerUpdate): Promise<BotManagerWriteResult>;
+  /** Saves who manages a bot. `ok: false` means that nothing was written. */
+  set(input: BotSharingUpdate): Promise<BotManagerWriteResult>;
 }
 
 type Workspace = Pick<
   SlackWorkspaceRecord,
-  'workspaceId' | 'tenantId' | 'revision' | 'managers'
+  'workspaceId' | 'tenantId' | 'revision' | 'managers' | 'status' | 'removedAt' | 'revoking'
 > & { _id: Types.ObjectId };
+
+const SHARED_WITH = [PrincipalType.GROUP, PrincipalType.ROLE, PrincipalType.PUBLIC];
+
+/**
+ * Where the groups, roles and everyone who manage a workspace are filed. It follows `workspaceId`,
+ * which a workspace keeps while it stays connected and gets anew when it is connected again after a
+ * disconnect or removal. It is never the row's own id: `settleBotManagers`, also that of an older
+ * server, removes every entry under that id which is not a single person on the list.
+ */
+function shareId(workspaceId: string): Types.ObjectId {
+  const hash = createHash('sha256').update(`slack-bot-share:${workspaceId}`).digest();
+  return new Types.ObjectId(hash.subarray(0, 12));
+}
+
+/** Removes the groups, roles and everyone of workspaces whose connection has ended. */
+export async function eraseBotShares(
+  mongoose: typeof import('mongoose'),
+  { tenantId, workspaceIds }: { tenantId?: string; workspaceIds: string[] },
+): Promise<void> {
+  if (!workspaceIds.length) return;
+  await createAclEntryModel(mongoose).deleteMany({
+    tenantId: tenantId || { $in: [null, ''] },
+    resourceType: ResourceType.SLACK_BOT,
+    resourceId: { $in: workspaceIds.map(shareId) },
+  });
+}
 
 /** The managers that the workspace names itself; undefined if only its permission entries do. */
 export function listedManagers({
@@ -78,10 +195,13 @@ export async function settleBotManagers(
   for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
     const current = await workspaces.findOne({ _id }).read('primary').lean();
     if (!current) return false;
-    const { revision, tenantId } = current;
+    const { revision, tenantId, workspaceId, status } = current;
     const userIds = listedManagers(current);
     // After a missed attempt the entries need another look, even if someone else was done before.
     if (attempt === 0 && !current.unchecked) return userIds != null;
+    // A disconnect that stopped before it removed these is finished here.
+    if (status !== 'active')
+      await eraseBotShares(mongoose, { tenantId, workspaceIds: [workspaceId] });
     if (userIds) {
       const entries = {
         resourceType: ResourceType.SLACK_BOT,
@@ -179,6 +299,10 @@ export async function eraseBotManagers(
 /** An entry that allows managing a bot now. */
 const activeGrant = () => ({
   principalType: PrincipalType.USER,
+  ...editGrant(),
+});
+
+const editGrant = () => ({
   permBits: { $in: permissionBitSupersets(PermissionBits.EDIT) },
   $or: [{ expiredAt: { $exists: false } }, { expiredAt: null }, { expiredAt: { $gt: new Date() } }],
 });
@@ -188,6 +312,9 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
   const workspaces = createSlackWorkspaceModel(mongoose);
   const acl = createAclEntryModel(mongoose);
   const users = createUserModel(mongoose);
+  const groups = createGroupModel(mongoose);
+  const locks = createResourceLockMethods(mongoose);
+  let transactions: boolean | null = null;
   const manager = (user: Pick<IUser, '_id' | 'name' | 'email' | 'avatar'>): SlackBotManager => ({
     id: String(user._id),
     name: user.name,
@@ -211,31 +338,262 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
     ...activeGrant(),
   });
 
+  /** The entries in effect for the groups, roles and everyone of these workspaces. */
+  async function shareEntries(records: Workspace[]) {
+    if (!records.length) return [];
+    const filed = new Map(records.map((record) => [`${shareId(record.workspaceId)}`, record]));
+    const entries = await acl
+      .find({
+        tenantId: scope() ?? null,
+        resourceType: ResourceType.SLACK_BOT,
+        resourceId: { $in: [...filed.keys()].map((id) => new Types.ObjectId(id)) },
+        principalType: { $in: SHARED_WITH },
+        ...editGrant(),
+      })
+      .select('resourceId principalType principalId')
+      .read('primary')
+      .lean();
+    return entries.flatMap((entry) => {
+      const record = filed.get(String(entry.resourceId));
+      const { principalType, principalId } = entry;
+      const key = slackShareKey(principalType, principalId);
+      return !record || record.revoking?.includes(key)
+        ? []
+        : [{ workspace: String(record._id), type: principalType, key }];
+    });
+  }
+
+  /**
+   * The one decision of who manages which bot, for the workspaces as they were read. A person on the
+   * list of a workspace does, and so does whoever a connected workspace is shared with, as long as
+   * their account is not being deleted. Role and groups are read now, so leaving either counts with
+   * the next request, and once for all workspaces together. Slack administrators are decided by
+   * their capabilities, beside this.
+   */
+  async function manageable(userId: string, records: Workspace[]): Promise<Set<string>> {
+    const managed = new Set<string>();
+    if (!Types.ObjectId.isValid(userId)) return managed;
+    const tenantId = scope() ?? null;
+    const unlisted: Types.ObjectId[] = [];
+    const others: Workspace[] = [];
+    for (const record of records) {
+      const userIds = listedManagers(record);
+      if (userIds?.includes(userId)) {
+        managed.add(String(record._id));
+        continue;
+      }
+      if (!userIds) unlisted.push(record._id);
+      if (record.status === 'active' && !record.removedAt) others.push(record);
+    }
+    const [entries, shares] = await Promise.all([
+      unlisted.length
+        ? acl
+            .find({
+              ...managerFilter(),
+              resourceId: { $in: unlisted },
+              principalId: new Types.ObjectId(userId),
+            })
+            .select('resourceId')
+            .read('primary')
+            .lean()
+        : [],
+      shareEntries(others),
+    ]);
+    for (const entry of entries) managed.add(String(entry.resourceId));
+    if (!managed.size && !shares.length) return managed;
+    const user = await users
+      .findOne({ _id: userId, tenantId, agentTriggerDeletionStartedAt: { $exists: false } })
+      .select('role idOnTheSource')
+      .read('primary')
+      .lean();
+    if (!user) return new Set<string>();
+    const member = shares.some((share) => share.type === PrincipalType.GROUP)
+      ? await groups
+          .find({ tenantId, memberIds: user.idOnTheSource || userId })
+          .select('_id')
+          .read('primary')
+          .lean()
+      : [];
+    const held = new Set(member.map((group) => slackShareKey(PrincipalType.GROUP, group._id)));
+    held.add(slackShareKey(PrincipalType.PUBLIC));
+    if (user.role) held.add(slackShareKey(PrincipalType.ROLE, user.role));
+    for (const share of shares) if (held.has(share.key)) managed.add(share.workspace);
+    return managed;
+  }
+
+  /** The list of a workspace; one written before lists were stored there has only its entries. */
+  async function listOf(workspace: Workspace): Promise<string[]> {
+    const listed = listedManagers(workspace);
+    if (listed) return listed;
+    const entries = await acl
+      .find({ ...managerFilter(), resourceId: workspace._id })
+      .select('principalId')
+      .read('primary')
+      .lean();
+    return entries.map((entry) => String(entry.principalId ?? ''));
+  }
+
+  async function read(workspaceId: string): Promise<{
+    _id: Types.ObjectId;
+    revision: string;
+    revoking: string[];
+    managers: SlackBotManager[];
+  } | null> {
+    const tenantId = scope();
+    const workspace = await workspaces
+      .findOne({ workspaceId, tenantId: tenantId ?? null, status: 'active' })
+      .read('primary')
+      .lean();
+    if (!workspace) return null;
+    const userIds = await listOf(workspace);
+    const records = await users
+      .find({
+        _id: { $in: userIds.filter((id) => Types.ObjectId.isValid(id)) },
+        tenantId: tenantId ?? null,
+        agentTriggerDeletionStartedAt: { $exists: false },
+      })
+      .select('_id name email avatar')
+      .read('primary')
+      .lean();
+    const { _id, revision, revoking = [] } = workspace;
+    return { _id, revision, revoking: [...revoking], managers: records.map(manager) };
+  }
+
+  const connected = (workspaceId: string) => ({
+    workspaceId,
+    tenantId: scope() ?? null,
+    status: 'active' as const,
+  });
+
+  /** A save of the list alone: one write decides, and whoever is not on it manages nothing. */
+  async function replaceList(
+    input: BotManagerUpdate,
+    userIds: string[],
+  ): Promise<BotManagerWriteResult> {
+    const revision = nanoid();
+    const changed = await workspaces
+      .findOneAndUpdate(
+        { ...connected(input.workspaceId), revision: input.revision },
+        { $set: { revision, managers: { revision, userIds }, unchecked: true } },
+        { returnDocument: 'after' },
+      )
+      .lean();
+    if (!changed) return { ok: false, code: 'workspace_changed' };
+    const listed = await settle(changed._id, input.actorId);
+    return listed ? { ok: true, revision } : { ok: false, code: 'workspace_changed' };
+  }
+
+  /** The entries for older servers follow a committed list; a failure here does not undo it. */
+  async function settle(_id: Types.ObjectId, actorId: string): Promise<boolean> {
+    try {
+      return await settleBotManagers(mongoose, _id, actorId);
+    } catch {
+      /* The workspace stays marked, so the maintenance run settles them. */
+      logger.warn('[SlackBotAccess] The managers were saved; their entries are settled later');
+      return true;
+    }
+  }
+
+  /**
+   * A save that changes shares too, so it cannot be one write. The first write takes the revision
+   * and puts out of effect everything taken away, people and shares alike, and every share not in
+   * effect yet; then the entries are written; then the last write adds the people and puts the new
+   * shares in effect. A transaction makes the three one, and without one a stop halfway leaves
+   * less access than chosen.
+   */
+  async function replaceSharing(
+    input: BotSharingUpdate,
+    userIds: string[],
+    write: NonNullable<BotSharingUpdate['write']>,
+  ): Promise<BotManagerWriteResult> {
+    const own = connected(input.workspaceId);
+    transactions = await getTransactionSupport(mongoose, transactions);
+    const session = transactions ? await mongoose.startSession() : undefined;
+    let claimed = false;
+    let saved: { _id: Types.ObjectId; revision: string };
+    try {
+      session?.startTransaction({ readPreference: 'primary' });
+      const current = await workspaces
+        .findOne({ ...own, revision: input.revision })
+        .session(session ?? null)
+        .read('primary')
+        .lean();
+      const listed = current ? await listOf(current) : [];
+      const keys = (shares: SlackBotShare[] = []) =>
+        shares.map(({ type, id }) => slackShareKey(type, id));
+      const left = current?.revoking ?? [];
+      const dropped = left.filter((key) => !canRemove(key));
+      if (dropped.length) {
+        logger.warn(
+          `[SlackBotAccess] Dropped ${dropped.length} held share(s) that name nothing to remove`,
+        );
+      }
+      const active = new Set(
+        current ? (await shareEntries([current])).map((share) => share.key) : [],
+      );
+      const held = [
+        ...new Set([
+          ...left.filter(canRemove),
+          ...keys(input.revoked),
+          ...keys(input.granted).filter((key) => !active.has(key)),
+        ]),
+      ];
+      const claim = `${SAVING}${nanoid()}`;
+      const taken =
+        current &&
+        (await workspaces.updateOne(
+          { ...own, revision: input.revision },
+          {
+            $set: {
+              revision: claim,
+              managers: { revision: claim, userIds: userIds.filter((id) => listed.includes(id)) },
+              unchecked: true,
+              ...(held.length && { revoking: held }),
+            },
+          },
+          { session },
+        ));
+      if (!current || !taken?.matchedCount) {
+        await session?.abortTransaction();
+        return { ok: false, code: 'workspace_changed' };
+      }
+      claimed = true;
+      await write(held.map(shareOf), session);
+      const revision = nanoid();
+      const done = await workspaces.updateOne(
+        { ...own, revision: claim },
+        {
+          $set: { revision, managers: { revision, userIds }, unchecked: true },
+          $unset: { revoking: 1 },
+        },
+        { session },
+      );
+      if (!done.matchedCount) throw new SlackBotSharingError('incomplete');
+      await session?.commitTransaction();
+      saved = { _id: current._id, revision };
+    } catch (error) {
+      if (session?.inTransaction()) await session.abortTransaction();
+      if (error instanceof mongoose.mongo.MongoError) {
+        if (error.hasErrorLabel('TransientTransactionError'))
+          throw new SlackBotSharingError('workspace_changed', error);
+      }
+      if (claimed && !session) throw new SlackBotSharingError('incomplete', error);
+      throw error;
+    } finally {
+      await session?.endSession();
+    }
+    await settle(saved._id, input.actorId);
+    return { ok: true, revision: saved.revision };
+  }
+
   return {
     async allowedResources(userId) {
-      if (!Types.ObjectId.isValid(userId)) return new Set<string>();
-      const entries = await acl
-        .find({ ...managerFilter(), principalId: new Types.ObjectId(userId) })
-        .select('resourceId')
-        .read('primary')
-        .lean();
-      const granted = entries.map((entry) => entry.resourceId);
       const records = await workspaces
-        .find({
-          tenantId: scope() ?? null,
-          $or: [{ 'managers.userIds': userId }, { _id: { $in: granted } }],
-        })
-        .select('revision managers')
+        .find({ tenantId: scope() ?? null, removedAt: { $exists: false } })
+        .select('workspaceId status revision managers revoking')
         .read('primary')
         .lean();
-      const known = new Set(granted.map(String));
-      return new Set(
-        records
-          .filter(
-            (record) => listedManagers(record)?.includes(userId) ?? known.has(`${record._id}`),
-          )
-          .map((record) => String(record._id)),
-      );
+      return manageable(userId, records);
     },
     async search(workspaceId, query, limit) {
       const tenantId = scope();
@@ -262,44 +620,24 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
       return candidates.map(manager);
     },
     async allows(record, userId) {
-      if (!Types.ObjectId.isValid(userId)) return false;
-      const userIds = listedManagers(record);
-      if (userIds) return userIds.includes(userId);
-      const grant = await acl
-        .exists({
-          ...managerFilter(),
-          resourceId: record._id,
-          principalId: new Types.ObjectId(userId),
-        })
-        .read('primary');
-      return grant != null;
+      return (await manageable(userId, [record])).has(String(record._id));
     },
     async read(workspaceId) {
+      const current = await read(workspaceId);
+      return current && { revision: current.revision, managers: current.managers };
+    },
+    async sharing(workspaceId) {
+      const current = await read(workspaceId);
+      if (!current) return null;
+      const { revision, managers, revoking } = current;
+      return { revision, managers, revoking, resourceId: `${shareId(workspaceId)}` };
+    },
+    async unshare(workspaceId) {
       const tenantId = scope();
-      const workspace = await workspaces
-        .findOne({ workspaceId, tenantId: tenantId ?? null, status: 'active' })
-        .read('primary')
-        .lean();
-      if (!workspace) return null;
-      const entries = listedManagers(workspace)
-        ? []
-        : await acl
-            .find({ ...managerFilter(), resourceId: workspace._id })
-            .select('principalId')
-            .read('primary')
-            .lean();
-      const userIds =
-        listedManagers(workspace) ?? entries.map((entry) => String(entry.principalId ?? ''));
-      const records = await users
-        .find({
-          _id: { $in: userIds.filter((id) => Types.ObjectId.isValid(id)) },
-          tenantId: tenantId ?? null,
-          agentTriggerDeletionStartedAt: { $exists: false },
-        })
-        .select('_id name email avatar')
-        .read('primary')
-        .lean();
-      return { revision: workspace.revision, managers: records.map(manager) };
+      const connected = await workspaces
+        .exists({ workspaceId, tenantId: tenantId ?? null, status: 'active' })
+        .read('primary');
+      if (!connected) await eraseBotShares(mongoose, { tenantId, workspaceIds: [workspaceId] });
     },
     async set(input) {
       const tenantId = scope();
@@ -323,23 +661,29 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         subjects.map((userId) => openChannelOwner(mongoose, { userId, tenantId })),
       );
       if (!open.every(Boolean)) return { ok: false, code: 'principal_unavailable' };
-      // This write decides: whoever is not on the list manages nothing from here on.
-      const revision = nanoid();
-      const changed = await workspaces
-        .findOneAndUpdate(
+      const { write } = input;
+      // A list alone, on a finished state, is one write and needs no lock.
+      if (!write && !input.revision.startsWith(SAVING)) return replaceList(input, ids);
+      const busy = new Error('Who manages this bot is being saved');
+      try {
+        // One save at a time, so that none builds on what another has half written.
+        return await withStoredLease(
+          locks,
+          `slack-bot-managers:${input.workspaceId}`,
+          () => (write ? replaceSharing(input, ids, write) : replaceList(input, ids)),
           {
-            workspaceId: input.workspaceId,
-            tenantId: tenantId ?? null,
-            revision: input.revision,
-            status: 'active',
+            busy: () => busy,
+            unavailable: () => {
+              throw new Error('Slack bot manager lock is unavailable');
+            },
+            releaseFailure: () =>
+              logger.warn('[SlackBotAccess] Could not release the manager lock'),
           },
-          { $set: { revision, managers: { revision, userIds: ids }, unchecked: true } },
-          { returnDocument: 'after' },
-        )
-        .lean();
-      if (!changed) return { ok: false, code: 'workspace_changed' };
-      const listed = await settleBotManagers(mongoose, changed._id, input.actorId);
-      return listed ? { ok: true, revision } : { ok: false, code: 'workspace_changed' };
+        );
+      } catch (error) {
+        if (error === busy) return { ok: false, code: 'workspace_changed' };
+        throw error;
+      }
     },
   };
 }

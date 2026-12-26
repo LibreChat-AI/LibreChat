@@ -1,4 +1,5 @@
 import { nanoid } from 'nanoid';
+import { Types } from 'mongoose';
 import { slackAppNameSchema } from 'librechat-data-provider';
 import type { SlackWorkspace, SlackAppRegistration } from 'librechat-data-provider';
 import type { SlackBotManager } from 'librechat-data-provider';
@@ -8,7 +9,7 @@ import type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from '~/models/slackWorkspace';
-import type { BotManagerWriteResult, BotManagerUpdate } from './slackBotAccess';
+import type { BotManagerWriteResult, BotSharingUpdate, SlackBotSharing } from './slackBotAccess';
 import type { SlackConnection } from './slackLinks';
 import {
   SLACK_APP_OWNER_PARTITION,
@@ -16,8 +17,13 @@ import {
   createSlackWorkspaceModel,
   createSlackInstallGenerationModel,
 } from '~/models/slackWorkspace';
+import {
+  createSlackBotAccess,
+  settleBotManagers,
+  listedManagers,
+  eraseBotShares,
+} from './slackBotAccess';
 import { isChannelOwnerClosed, isChannelOwnerOpen, openChannelOwner } from './channelOwner';
-import { createSlackBotAccess, listedManagers, settleBotManagers } from './slackBotAccess';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { createChannelIndexGate } from './channelIndexes';
@@ -97,7 +103,9 @@ export interface SlackWorkspaceStorage {
     query: string,
     limit: number,
   ): Promise<SlackBotManager[] | null>;
-  setBotManagers(input: BotManagerUpdate): Promise<BotManagerWriteResult>;
+  setBotManagers(input: BotSharingUpdate): Promise<BotManagerWriteResult>;
+  botSharing(workspaceId: string): Promise<SlackBotSharing | null>;
+  unshareBot(workspaceId: string): Promise<void>;
   disconnect(workspaceId: string, expectedRevision?: string): Promise<boolean>;
   /** Hide a retired installation while retaining its callback and ownership fences. */
   remove(workspaceId: string, expectedRevision: string): Promise<boolean>;
@@ -162,6 +170,15 @@ export function createSlackWorkspaceStorage(
     endSlackLinks(mongoose, { ...connection, tenantId: tenant() }).catch((error) =>
       logger.warn('[slackWorkspace] Account links of an ended workspace connection not ended', {
         workspaceId: connection.workspaceId,
+        error: error instanceof Error ? error.name : 'unknown',
+      }),
+    );
+
+  /* Filed under the ended connection's id, which no later one takes, so what stays counts for nothing. */
+  const endShares = (tenantId: string | undefined, workspaceIds: string[]) =>
+    eraseBotShares(mongoose, { tenantId, workspaceIds }).catch((error) =>
+      logger.warn('[slackWorkspace] Bot shares of an ended workspace connection not removed', {
+        workspaceIds,
         error: error instanceof Error ? error.name : 'unknown',
       }),
     );
@@ -367,6 +384,8 @@ export function createSlackWorkspaceStorage(
     botManagers: botAccess.read,
     searchBotManagers: botAccess.search,
     setBotManagers: botAccess.set,
+    botSharing: botAccess.sharing,
+    unshareBot: botAccess.unshare,
     async app(appId) {
       return generations
         .findOne({
@@ -519,8 +538,13 @@ export function createSlackWorkspaceStorage(
         const revision = nanoid();
         return { revision, managers: { revision, userIds: [] } };
       };
+      const disconnected = await workspaces.find(inactive).select('workspaceId').lean();
       // One that was checked before either misses its row now, or is active already.
       await workspaces.updateMany(inactive, { $set: renew() });
+      await endShares(
+        tenant(),
+        disconnected.map((workspace) => workspace.workspaceId),
+      );
       if (await isActive(appId)) return 'workspace_in_use';
       // An installation that started since the fence counts as a write, and keeps the app.
       const removed = await generations.updateOne(
@@ -615,6 +639,8 @@ export function createSlackWorkspaceStorage(
       return runAsSystem(async () => {
         const myTenant = tenantId || '_';
         let ownerRevision: string | undefined;
+        /** Earlier connections of this organization, which the new one replaces. */
+        const ended = new Set<string>();
         const fail = async (
           code: 'stale_install' | 'workspace_in_use' | 'workspace_changed',
         ): Promise<SlackWorkspaceInstallResult> => {
@@ -674,6 +700,8 @@ export function createSlackWorkspaceStorage(
               status: 'active',
               installOrder,
               ...(userIds && { managers: { revision, userIds } }),
+              ...(active.createdBy && { createdBy: active.createdBy }),
+              ...(active.revoking?.length && { revoking: active.revoking }),
               ...(active.unchecked && { unchecked: true }),
             };
             // A disconnect that comes later finds the new revision and starts over.
@@ -694,6 +722,14 @@ export function createSlackWorkspaceStorage(
           // The row comes first, without credentials, so that every disconnect and removal from
           // here on finds it and makes the last write miss.
           const { encryptedBotToken, ...details } = input;
+          // Whoever sets a workspace up manages it. Connecting it again is not setting it up, so
+          // someone an administrator took off the list stays off. A disconnected row lists nobody,
+          // so a list here is that of an attempt which never got as far as connecting.
+          const added =
+            !current || !isOwn || current.removedAt != null || !!listedManagers(current)?.length;
+          const createdBy = added ? flow.userId : current.createdBy;
+          const installer = Types.ObjectId.isValid(flow.userId) ? [flow.userId] : [];
+          if (current && isOwn) ended.add(current.workspaceId);
           const claimed: SlackWorkspaceRecord = {
             ...details,
             tenantId,
@@ -701,7 +737,8 @@ export function createSlackWorkspaceStorage(
             revision,
             status: 'disconnected',
             installOrder,
-            managers: { revision, userIds: [] },
+            ...(createdBy && { createdBy }),
+            managers: { revision, userIds: added ? installer : [] },
             unchecked: true,
           };
           const own = { appId, teamId, workspaceId: claimed.workspaceId, revision };
@@ -787,6 +824,7 @@ export function createSlackWorkspaceStorage(
             }
             await confirmAppOwner(appId, myTenant, ownerRevision);
             await settleBotManagers(mongoose, installed._id);
+            await endShares(tenantId, [...ended]);
             return { ok: true, workspace: metadata(installed) };
           } catch (error) {
             if (isOccupied(mongoose, error)) {
@@ -885,6 +923,7 @@ export function createSlackWorkspaceStorage(
         );
         if (!disconnected.matchedCount) continue;
         await endLinks({ appId: current.appId, teamId: current.teamId, workspaceId, endedAt });
+        await endShares(tenant(), [workspaceId]);
         await settleBotManagers(mongoose, current._id);
         await createSlackUserPreferenceModel(mongoose).deleteMany({
           tenantId: tenant() || '_',
@@ -925,6 +964,7 @@ export function createSlackWorkspaceStorage(
         .lean();
       if (!removed) return false;
       await endLinks({ appId: removed.appId, teamId: removed.teamId, workspaceId, endedAt });
+      await endShares(tenant(), [workspaceId]);
       await createSlackUserPreferenceModel(mongoose).deleteMany({
         tenantId: tenant() || '_',
         workspaceId,

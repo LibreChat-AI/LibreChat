@@ -50,6 +50,13 @@ const DEFAULT_ACCESS_ROLES = [
     permBits: RoleBits.OWNER,
   },
   {
+    accessRoleId: AccessRoleIds.SLACK_BOT_MANAGER,
+    name: 'com_ui_slack_bot_role_manager',
+    description: 'com_ui_slack_bot_role_manager_desc',
+    resourceType: ResourceType.SLACK_BOT,
+    permBits: RoleBits.EDITOR,
+  },
+  {
     accessRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
     name: 'com_ui_role_viewer',
     description: 'com_ui_role_viewer_desc',

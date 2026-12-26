@@ -77,7 +77,7 @@ const setManagers = async (userIds: string[], revision?: string) => {
 const managers = async () => {
   const { workspaceId, status } = await workspace();
   const found: string[] = [];
-  for (const userId of [anna, ben]) {
+  for (const userId of [anna, ben, admin]) {
     const [view, list] = await Promise.all([
       store.metadata(workspaceId, userId),
       store.list(undefined, 50, userId),
@@ -285,7 +285,13 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               status: 'active',
               encryptedBotToken: 'again',
             });
-            expect(await managers()).toEqual(name === 'a connected workspace' ? [anna] : []);
+            /* Whoever sets a workspace up manages it; connecting it again adds nobody. */
+            const kept = {
+              'a new workspace': [admin],
+              'a disconnected workspace': [],
+              'a connected workspace': [anna],
+            };
+            expect(await managers()).toEqual(kept[name]);
             await maintain();
             expect(await entries()).toEqual(await managers());
             expect(await rows('SlackWorkspace').countDocuments({ unchecked: true })).toBe(0);

@@ -190,6 +190,7 @@ describe('AccessRole Model Tests', () => {
           AccessRoleIds.SKILL_EDITOR,
           AccessRoleIds.SKILL_OWNER,
           AccessRoleIds.SKILL_VIEWER,
+          AccessRoleIds.SLACK_BOT_MANAGER,
         ].sort(),
       );
 

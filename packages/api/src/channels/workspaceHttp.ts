@@ -328,6 +328,8 @@ export function createSlackWorkspaceHandlers(deps: {
       res.json({
         configured: settings.configured,
         canManage,
+        /* Only Slack administrators share who manages the bot; the screen hides it from others. */
+        canShare: canManage,
         ...(settings.configured && gatewaySeen !== undefined ? { gatewaySeen } : {}),
         workspace: {
           ...workspace,

@@ -95,6 +95,10 @@ export const ROLE_LOCALIZATIONS: Record<AccessRoleIds, RoleKeys> = {
     name: 'com_ui_role_owner',
     description: 'com_ui_code_environment_role_owner_desc',
   },
+  slackBot_manager: {
+    name: 'com_ui_slack_bot_role_manager',
+    description: 'com_ui_slack_bot_role_manager_desc',
+  },
   eventConnection_viewer: {
     name: 'com_ui_role_viewer',
     description: 'com_ui_events_connection_role_viewer_desc',
