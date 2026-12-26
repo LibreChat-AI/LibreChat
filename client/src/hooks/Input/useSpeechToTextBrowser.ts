@@ -271,6 +271,10 @@ const useSpeechToTextBrowser = (
     }
     lastTranscript.current = null;
     lastInterim.current = null;
+    /** Another composer holds the shared browser recognizer; never abort its take. */
+    if (!isMicrophoneFree(self)) {
+      return;
+    }
     if (hasSpeechRecognitionController(SpeechRecognition)) {
       if (typeof SpeechRecognition.abortListening === 'function') {
         SpeechRecognition.abortListening();
@@ -280,7 +284,7 @@ const useSpeechToTextBrowser = (
     }
     resetTranscript();
     setOwns(false);
-  }, [resetTranscript, setOwns]);
+  }, [self, resetTranscript, setOwns]);
 
   /**
    * The recognizer reports words, never silence, and with Auto-transcribe on the library starts it

@@ -179,6 +179,7 @@ export default function useDictation({
       if (takeId != null && takeId !== takeIdRef.current) {
         return;
       }
+      openingRef.current = false;
       const mode = modeRef.current;
 
       if (text) {
@@ -235,6 +236,7 @@ export default function useDictation({
   const [settling, setSettling] = useState(false);
   const onTranscriptionSettled = useCallback((takeId?: number) => {
     if (takeId == null || takeId === takeIdRef.current) {
+      openingRef.current = false;
       setSettling(false);
     }
   }, []);
@@ -273,10 +275,15 @@ export default function useDictation({
   const [unattended, setUnattended] = useState(false);
   /** Outlives the recording: the words of the take can still be on their way. */
   const startedByAppRef = useRef(false);
+  /** Covers async mic startup (e.g. permission prompt) before `active` turns true. */
+  const openingRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
   const isLoadingRef = useRef(isLoading === true);
   isLoadingRef.current = isLoading === true;
+  if (active || isLoading === true) {
+    openingRef.current = false;
+  }
   const settlingRef = useRef(settling);
   settlingRef.current = settling;
   const pendingSendRef = useRef(pendingSend);
@@ -288,6 +295,7 @@ export default function useDictation({
     takeIdRef.current += 1;
     modeRef.current = 'drop';
     spentRef.current = true;
+    openingRef.current = false;
     setDiscarded(true);
     setSettling(false);
     setPendingSend(false);
@@ -304,10 +312,10 @@ export default function useDictation({
     }
     previousAnswerDraftIdRef.current = next;
     /** Switching between a normal message and a question's answer box changes who owns
-     *  the composer. Only abort the speech engine while this composer actually owns an
-     *  active or in-flight take (so another pane's browser recognizer is never aborted);
-     *  otherwise invalidate stale callbacks without touching the engine. */
+     *  the composer. Abort the speech engine when this composer has an opening, active,
+     *  or in-flight take; otherwise invalidate stale callbacks without touching the engine. */
     if (
+      openingRef.current ||
       activeRef.current ||
       isLoadingRef.current ||
       settlingRef.current ||
@@ -360,6 +368,7 @@ export default function useDictation({
       heardRef.current = false;
       stoppedRef.current = false;
       startedByAppRef.current = startedByApp;
+      openingRef.current = true;
       setUnattended(startedByApp);
       setDiscarded(false);
       setPendingSend(false);

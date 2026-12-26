@@ -714,4 +714,20 @@ describe('useDictation', () => {
     expect(ask).not.toHaveBeenCalled();
     expect(currentText()).toBe('');
   });
+
+  it('aborts a pending microphone startup when answer mode changes before listening begins', () => {
+    const { result, rerender, setAnswerDraftId } = setup({
+      draft: '',
+      answerDraftId: 'ask-answer:a1',
+    });
+    // Mic permission is still pending, so isListening and isLoading are both false.
+    act(() => result.current.start());
+    expect(mockIsListening).toBe(false);
+    mockAbort.mockClear();
+
+    setAnswerDraftId(null);
+    act(() => rerender());
+
+    expect(mockAbort).toHaveBeenCalledTimes(1);
+  });
 });
