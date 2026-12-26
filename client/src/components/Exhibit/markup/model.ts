@@ -43,7 +43,6 @@ export interface Mark extends Shape {
 /** The server takes no more. */
 export const MAX_MARKS = 30;
 export const MAX_NOTE = 500;
-const MAX_POINTS = 2_000;
 /** Of what is visible: a line this close to another looks the same. */
 const CLOSE = 0.002;
 
@@ -88,10 +87,6 @@ export function simplify(points: readonly Point[]): readonly Point[] {
     ? [first, last]
     : [...simplify(points.slice(0, index + 1)).slice(0, -1), ...simplify(points.slice(index))];
 }
-
-/** A line while it is drawn. A very long one goes on with its end only. */
-export const extend = (points: readonly Point[], next: Point): readonly Point[] =>
-  points.length < MAX_POINTS ? [...points, next] : [...points.slice(0, -1), next];
 
 /** How far a mark has moved with the page since it was drawn, in pixels. */
 export const driftOf = ({ scroll, look }: Mark, now: Scroll): number =>

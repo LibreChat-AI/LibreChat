@@ -258,6 +258,7 @@ export default function Layer({
               scale={scale}
               driftOf={drawing.drift}
               chosen={drawing.chosen}
+              noteOf={({ id }) => notes[id]}
               onDraw={drawing.add}
               onMove={drawing.place}
               onChoose={drawing.choose}

@@ -129,6 +129,44 @@ beforeEach(() => {
   save.mockResolvedValue({ markupId: 'mk_0123456789abcdef' });
 });
 
+it('shows a note at its place on the page, and the one of the chosen mark', async () => {
+  await open();
+  const page = within(screen.getByTestId('exhibit-sketch'));
+  await press('Point');
+  draw([200, 200]);
+  await userEvent.type(note(1), 'Name the plants');
+  await press('Box');
+  draw([300, 300], [500, 400]);
+  await userEvent.type(note(2), 'With returns?');
+  expect(page.getByText('Name the plants')).toBeInTheDocument();
+  expect(page.getByText('With returns?')).toBeInTheDocument();
+  await userEvent.click(note(1));
+  await userEvent.click(screen.getByRole('button', { name: /^Mark 1/ }));
+  expect(page.queryByText('With returns?')).not.toBeInTheDocument();
+});
+
+it('gives a line its number when the pen comes off the page', async () => {
+  await open();
+  await press('Pen');
+  const sketch = screen.getByTestId('exhibit-sketch');
+  const at = (clientX: number) => ({
+    clientX,
+    clientY: 90,
+    pointerId: 1,
+    isPrimary: true,
+    button: 0,
+  });
+  fireEvent.pointerDown(sketch, at(60));
+  fireEvent.pointerMove(sketch, at(200));
+  const outline = () => sketch.querySelector('[data-ink]')?.getAttribute('d');
+  const live = outline();
+  expect(live).toMatch(/^M/);
+  expect(sketch.querySelector('[data-mark]')).toBeNull();
+  fireEvent.pointerUp(sketch, at(200));
+  expect(sketch.querySelector('[data-mark="1"]')).not.toBeNull();
+  expect(outline()).not.toBe(live);
+});
+
 it('puts the notes into a message, and only the places of the marks on the server', async () => {
   await open();
   await press('Box');

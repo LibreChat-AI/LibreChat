@@ -93,10 +93,11 @@ async function send(tab: Page) {
   return { marks, size, message: await tab.getByTestId('asked').innerText() };
 }
 
-/** How far the drawing of the first mark is from an element, in pixels. */
+/** How far the first mark, which is a chosen box, is from an element, in pixels. */
 async function distance(tab: Page, id: string): Promise<number> {
   const target = await artifact(tab).locator(id).boundingBox();
-  const mark = await tab.locator('[data-testid=exhibit-sketch] path').last().boundingBox();
+  /** Its area, as the pen goes a little over the edges. */
+  const mark = await tab.locator('[data-testid=exhibit-sketch] path').first().boundingBox();
   if (!target || !mark) {
     return Infinity;
   }
@@ -299,3 +300,41 @@ test('gives the page back for clicks, with its own cursor', async ({ page: tab }
   await artifact(tab).locator('#pro button').click();
   await expect(artifact(tab).locator('#pro button')).toHaveText('Sold');
 });
+
+test('writes a note beside its place, on the page', async ({ page: tab }) => {
+  const sketch = await open(tab, 'prices');
+  await button(tab, 'Point').click();
+  await drag(tab, sketch, [400, 200], [400, 200]);
+  await notes(tab).fill('Add the plant names');
+  const slip = sketch.getByText('Add the plant names');
+  await expect(slip).toBeVisible();
+  const [place, area] = [await slip.boundingBox(), await sketch.boundingBox()];
+  if (!place || !area) {
+    throw new Error('nothing to measure');
+  }
+  expect(place.x - area.x).toBeGreaterThan(411);
+  expect(place.x - area.x).toBeLessThan(450);
+  expect(Math.abs(place.y + place.height / 2 - area.y - 200)).toBeLessThan(8);
+});
+
+for (const [reducedMotion, count] of [
+  ['no-preference', 1],
+  ['reduce', 0],
+] as const) {
+  test(`moves nothing for who does not want it: ${reducedMotion}`, async ({ page: tab }) => {
+    await tab.emulateMedia({ reducedMotion });
+    const sketch = await open(tab, 'prices');
+    await tab.evaluate(() => {
+      document.addEventListener('animationstart', ({ target }) => {
+        if (target instanceof SVGElement) {
+          document.body.dataset.moved = `${Number(document.body.dataset.moved ?? 0) + 1}`;
+        }
+      });
+    });
+    await button(tab, 'Box').click();
+    await drag(tab, sketch, [40, 160], [280, 280]);
+    await expect(sketch.locator('[data-mark="1"]')).toBeVisible();
+    await tab.waitForTimeout(300);
+    expect(await tab.evaluate(() => Number(document.body.dataset.moved ?? 0))).toBe(count);
+  });
+}

@@ -62,6 +62,7 @@ export async function startExhibitServer({
 } = {}): Promise<ExhibitServer> {
   const vite = await createServer({
     root: root('packages/api'),
+    resolve: { alias: { '~': root('packages/api/src') } },
     configFile: false,
     logLevel: 'error',
     appType: 'custom',

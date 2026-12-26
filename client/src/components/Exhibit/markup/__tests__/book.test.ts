@@ -1,5 +1,5 @@
 import type { Mark, Point } from '../model';
-import { boxOf, driftOf, extend, shift, simplify, toSent } from '../model';
+import { boxOf, driftOf, shift, simplify, toSent } from '../model';
 import { change, emptyBook, learn, redo, undo } from '../book';
 
 const mark = (id: string, points: Point[], more: Partial<Mark> = {}): Mark => ({
@@ -59,14 +59,6 @@ it('leaves out the points of a line that make no difference', () => {
   const box = boxOf(simplify(circle));
   expect(box[2]).toBeCloseTo(0.4, 2);
   expect(box[3]).toBeCloseTo(0.4, 2);
-});
-
-it('ends a line that never ends', () => {
-  let line: readonly Point[] = [[0, 0]];
-  for (let i = 0; i < 2_500; i++) {
-    line = extend(line, [i / 2_500, 0]);
-  }
-  expect(line).toHaveLength(2_000);
 });
 
 it('follows the page, and the part in it that scrolls only from inside', () => {
