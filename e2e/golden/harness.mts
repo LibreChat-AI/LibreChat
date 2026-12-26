@@ -299,13 +299,19 @@ export function setup(options: Setup = {}): Harness {
 }
 
 /** As `setup`, with a second server of the same installation; `second` talks to that one. */
-export function pair(options: Setup): { harness: Harness; second: Client; log: () => string } {
+export function pair(
+  options: Setup,
+  { late = false } = {},
+): { harness: Harness; second: Client; log: () => string; join: () => Promise<void> } {
   const harness = new Harness(options);
   let other: Server | undefined;
+  const join = async () => {
+    ({ server: other } = await harness.beside(options));
+  };
   before(
     async () => {
       await harness.start();
-      ({ server: other } = await harness.beside(options));
+      if (!late) await join();
     },
     { timeout: 400_000 },
   );
@@ -324,5 +330,5 @@ export function pair(options: Setup): { harness: Harness; second: Client; log: (
     return other.origin;
   };
   const log = () => other?.tail() ?? '';
-  return { harness, second: new Client(origin, harness.timeline), log };
+  return { harness, second: new Client(origin, harness.timeline), log, join };
 }

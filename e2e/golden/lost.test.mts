@@ -11,7 +11,7 @@ import { at, text } from './json.mts';
  * A server dies in the middle of one run of each kind. Another server of the same installation
  * has to end them, without asking the model again. The times are the ones an installation has.
  */
-const { harness, second, log } = pair({ redis: true });
+const { harness, second, log, join } = pair({ redis: true }, { late: true });
 const chat = new Chat(harness, second);
 const HALF = 'Half an answer';
 /** A lease of 10 seconds, 30 seconds of patience, and a look every 15. */
@@ -55,11 +55,10 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
     return started;
   }
 
-  const turn = chat.turn(agent, 'A question');
-  const { talk, browser } = await half(async () => {
-    const talk = await chat.start(turn);
-    return { talk, browser: await chat.follow(talk) };
-  });
+  /*
+   * Any server may start a scheduled run or a background response. The second one joins after
+   * both, so that they are on the server that dies.
+   */
   const schedule = await half(async () => {
     const created = await harness.client.expect('/api/schedules', {
       token: token(),
@@ -78,6 +77,20 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
     await harness.client.expect(`/api/schedules/${id}/run`, { token: token(), body: {} });
     return id;
   });
+  const queued = await half(async () => {
+    const body: Json = ask('responses', agent, 'Hi', { background: true, store: true });
+    return text(
+      await harness.client.expect('/api/agents/v1/responses', { token: key(), body }),
+      'id',
+    );
+  });
+  await join();
+
+  const turn = chat.turn(agent, 'A question');
+  const { talk, browser } = await half(async () => {
+    const talk = await chat.start(turn);
+    return { talk, browser: await chat.follow(talk) };
+  });
   const api: { ended: Promise<unknown> }[] = [];
   for (const route of ROUTES)
     api.push(
@@ -88,13 +101,6 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
         ),
       ),
     );
-  const queued = await half(async () => {
-    const body: Json = ask('responses', agent, 'Hi', { background: true, store: true });
-    return text(
-      await harness.client.expect('/api/agents/v1/responses', { token: key(), body }),
-      'id',
-    );
-  });
   const asked = harness.provider.attempts.length;
   assert.equal(asked, 5);
 
