@@ -41,6 +41,7 @@ describe('useEventGrantStates', () => {
     mockGetGrants.mockReset().mockResolvedValue({
       states: { sub_1: 'missing', sub_2: 'active', sub_3: 'changed' },
       ends: { sub_2: 1000 },
+      given: { sub_2: 400 },
     });
     mockGetGrant.mockReset();
     mockConfirm.mockReset().mockResolvedValue({ state: 'active' });
@@ -51,7 +52,11 @@ describe('useEventGrantStates', () => {
     const { states } = setup();
     await waitFor(() => expect(states.result.current.size).toBe(3));
     expect(states.result.current.get('sub_1')?.state).toBe('missing');
-    expect(states.result.current.get('sub_2')).toEqual({ state: 'active', endsAt: 1000 });
+    expect(states.result.current.get('sub_2')).toEqual({
+      state: 'active',
+      endsAt: 1000,
+      givenAt: 400,
+    });
     expect(states.result.current.get('sub_3')?.state).toBe('changed');
     expect(mockGetGrants).toHaveBeenCalledTimes(1);
     expect(mockGetGrant).not.toHaveBeenCalled();

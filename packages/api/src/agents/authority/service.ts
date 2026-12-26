@@ -383,7 +383,7 @@ const renewalFloorHours = (maxLifetimeHours: number): number =>
   Math.min(maxLifetimeHours, DEFAULT_RUN_GRANT_LIFETIME_HOURS);
 
 /** How long a grant was made for. */
-function grantLength(grant: RunGrant<RunGrantIdentity>): number {
+export function grantLength(grant: RunGrant<RunGrantIdentity>): number {
   const grantedAtMs =
     grant.absoluteExpiresAtMs != null
       ? (grant.grantedAtMs ?? grant.absoluteExpiresAtMs)

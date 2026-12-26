@@ -126,6 +126,9 @@ describe('toWireSchedule', () => {
     const ends = (overrides: Partial<ISchedule>, given: typeof limits | object = limits) =>
       toWireSchedule(fullScheduleDoc(overrides), given).accessEndsAt;
     expect(ends(held)).toBe(endsAt.toISOString());
+    expect(toWireSchedule(fullScheduleDoc(held), limits).accessGivenAt).toBe(
+      new Date(1).toISOString(),
+    );
     expect(ends(held, {})).toBeUndefined();
     expect(ends({ mcpConsent: undefined })).toBeUndefined();
     // Withdrawn, or made for the schedule before an edit: not a matter of time.

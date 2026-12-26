@@ -62,8 +62,8 @@ import {
   getAgentTriggerIdempotencyKey,
   parseAgentTriggerEnvelope,
 } from '~/agents/triggers/envelope';
+import { grantLength, createRunGrantService, RunGrantError } from '~/agents/authority/service';
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
-import { createRunGrantService, RunGrantError } from '~/agents/authority/service';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { START_EXPIRED, START_NO_CAPACITY } from '~/agents/triggers/wait';
 import { JobCreationDeadlineError } from '~/stream/interfaces/IJobStore';
@@ -415,7 +415,7 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
   service: RunGrantService<SubscriptionIdentity>;
   /**
    * The state of the grant every subscription of one owner holds, by subscription id, as
-   * `service.view` would read each, and when each in force ends. A subscription whose grant
+   * `service.view` would read each, and from when until when each in force is. A subscription whose grant
    * cannot be read is left out.
    */
   grantStates: (owner: SubscriptionOwner) => Promise<SubscriptionGrantStates>;
@@ -669,21 +669,23 @@ export function createSubscriptionHost(deps: {
     const batch = batchService(owned, user);
     const states: SubscriptionGrantStates['states'] = {};
     const ends: Record<string, number> = {};
+    const given: Record<string, number> = {};
     await Promise.all(
-      owned.map(async ({ identity }) => {
+      owned.map(async ({ identity, snapshot }) => {
         try {
           const view = await batch.view(identity);
           const state = shownState(view);
           states[identity.subscriptionId] = state;
-          if (state === 'active' && view.expiresAtMs != null)
-            ends[identity.subscriptionId] = view.expiresAtMs;
+          if (state !== 'active' || view.expiresAtMs == null || !snapshot.enrollment) return;
+          ends[identity.subscriptionId] = view.expiresAtMs;
+          given[identity.subscriptionId] = view.expiresAtMs - grantLength(snapshot.enrollment);
         } catch (error) {
           // A grant its own read would refuse is left out, as that read leaves it unshown.
           if (!(error instanceof RunGrantError)) throw error;
         }
       }),
     );
-    return { states, ends };
+    return { states, ends, given };
   };
 
   const renewGrants: GrantRenewal = async (owner, { signal, concurrency }) => {

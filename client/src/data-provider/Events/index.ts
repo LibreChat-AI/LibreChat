@@ -317,10 +317,11 @@ export function useEventGrant(id: string, enabled = true) {
   );
 }
 
-/** How a grant stands, and when it ends while it is in force. */
+/** How a grant stands, and when it was given and ends while it is in force. */
 export interface GrantStanding {
   state: RunGrantView['state'];
   endsAt?: number;
+  givenAt?: number;
 }
 
 /**
@@ -339,7 +340,11 @@ export function useEventGrantStates(enabled = true): Map<string, GrantStanding> 
     const standings = new Map<string, GrantStanding>();
     if (!enabled || grants == null) return standings;
     for (const [id, state] of Object.entries(grants.states))
-      standings.set(id, { state, endsAt: grants.ends?.[id] });
+      standings.set(id, {
+        state,
+        endsAt: grants.ends?.[id],
+        givenAt: grants.given?.[id],
+      });
     return standings;
   }, [enabled, grants]);
 }

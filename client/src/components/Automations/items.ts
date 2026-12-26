@@ -21,7 +21,7 @@ import { resultWords } from './results';
 
 export type AutomationKind = 'schedule' | 'event';
 
-/** How long before tool access ends its owner is told: long enough to come back and renew it. */
+/** The longest before tool access ends that its owner is told: time to come back and renew it. */
 const ENDS_SOON_MS = 24 * 3_600_000;
 
 export interface AttentionState {
@@ -87,11 +87,19 @@ function missingNote(
   return localize('com_ui_automations_missed_server', { 0: name });
 }
 
-/** That tool access has ended, or will within a day. */
-function accessNote(endsAt: number, localize: LocalizeFunction): string | undefined {
+/**
+ * That tool access has ended, or is in the last quarter of its time and ends within a day.
+ * Access given for a day would otherwise be said to end soon from the moment it was given.
+ */
+function accessNote(
+  endsAt: number,
+  givenAt: number | undefined,
+  localize: LocalizeFunction,
+): string | undefined {
   const left = endsAt - Date.now();
   if (left <= 0) return localize('com_ui_events_grant_expired');
-  return left < ENDS_SOON_MS ? localize('com_ui_automations_access_ends_soon') : undefined;
+  const soon = givenAt == null ? ENDS_SOON_MS : Math.min(ENDS_SOON_MS, (endsAt - givenAt) / 4);
+  return left < soon ? localize('com_ui_automations_access_ends_soon') : undefined;
 }
 
 /** Whether the last run failed only because tool access had ended, and it is given again. */
@@ -147,7 +155,11 @@ export function scheduleItem(
 
   const access =
     attention == null && schedule.enabled && schedule.accessEndsAt != null
-      ? accessNote(new Date(schedule.accessEndsAt).getTime(), localize)
+      ? accessNote(
+          new Date(schedule.accessEndsAt).getTime(),
+          schedule.accessGivenAt == null ? undefined : new Date(schedule.accessGivenAt).getTime(),
+          localize,
+        )
       : undefined;
   if (access != null) attention = { tone: 'warning', label: access, detail: access };
 
@@ -180,7 +192,7 @@ export function eventItem(
   decided: readonly SubscriptionActors[] | undefined,
   connectionText: (connection: ConnectionChoice) => string,
   localize: LocalizeFunction,
-  { state: grantState, endsAt }: Partial<GrantStanding> = {},
+  { state: grantState, endsAt, givenAt }: Partial<GrantStanding> = {},
 ): AutomationItem {
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
@@ -218,7 +230,7 @@ export function eventItem(
   }
   const access =
     attention == null && subscription.enabled && endsAt != null
-      ? accessNote(endsAt, localize)
+      ? accessNote(endsAt, givenAt, localize)
       : undefined;
   if (access != null) attention = { tone: 'warning', label: access, detail: access };
 

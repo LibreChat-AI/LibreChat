@@ -37,8 +37,8 @@ import {
 } from './write';
 import { hasEnd, onceAt, readCadence, storeCadence, computeNextRunAt } from './cadence';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
+import { grantLength, RunGrantError } from '~/agents/authority/service';
 import { preflightCode } from '~/agents/authority/preflight';
-import { RunGrantError } from '~/agents/authority/service';
 
 export { computeCreateDigest } from './write';
 
@@ -103,7 +103,13 @@ export type WireSchedule = Pick<
 > &
   Pick<
     TSchedule,
-    'hasMCPConsent' | 'accessEndsAt' | 'cadence' | 'origin' | 'waiting' | 'mcpWait'
+    | 'hasMCPConsent'
+    | 'accessEndsAt'
+    | 'accessGivenAt'
+    | 'cadence'
+    | 'origin'
+    | 'waiting'
+    | 'mcpWait'
   > & {
     lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
@@ -176,11 +182,21 @@ function toWireWait({ mcpWait, nextRunAt }: ISchedule): TScheduleMCPWait | undef
   };
 }
 
-/** When the grant made for the schedule as it is now ends. One withdrawn has ended for good. */
-function accessEnd({ mcpConsent, configRevision }: ISchedule): number | undefined {
-  if (mcpConsent == null || mcpConsent.scheduleRevision !== (configRevision ?? 0)) return undefined;
+/**
+ * From when until when the grant made for the schedule as it is now allows anything. One
+ * withdrawn has ended for good.
+ */
+function accessTimes({
+  mcpConsent,
+  configRevision,
+}: ISchedule): Pick<WireSchedule, 'accessEndsAt' | 'accessGivenAt'> {
+  if (mcpConsent == null || mcpConsent.scheduleRevision !== (configRevision ?? 0)) return {};
   const { expiresAtMs, revoked } = grantLifetime(mcpConsent);
-  return revoked ? undefined : expiresAtMs;
+  if (revoked) return {};
+  return {
+    accessEndsAt: new Date(expiresAtMs).toISOString(),
+    accessGivenAt: new Date(expiresAtMs - grantLength(mcpConsent)).toISOString(),
+  };
 }
 
 function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
@@ -203,11 +219,10 @@ export function toWireSchedule(
 ): WireSchedule {
   const waiting = isWaiting(schedule, inFlight, limits);
   const mcpWait = waiting ? toWireWait(schedule) : undefined;
-  const accessEndsAt = limits?.mcpConsent?.enabled === true ? accessEnd(schedule) : undefined;
   return {
     id: schedule.id,
     ...(schedule.mcpConsent && { hasMCPConsent: true }),
-    ...(accessEndsAt != null && { accessEndsAt: new Date(accessEndsAt).toISOString() }),
+    ...(limits?.mcpConsent?.enabled === true && accessTimes(schedule)),
     user: schedule.user,
     name: schedule.name,
     prompt: schedule.prompt,

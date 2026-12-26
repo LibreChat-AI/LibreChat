@@ -2394,9 +2394,11 @@ describe("the owner's grant, made through the consent service", () => {
       mongoose.set('debug', false);
     }
 
-    const { states, ends } = grants;
+    const { states, ends, given } = grants;
     // Only a grant in force has an end to tell of.
     expect(Object.keys(ends ?? {})).toEqual([active.id]);
+    expect(Object.keys(given ?? {})).toEqual([active.id]);
+    expect(given![active.id]).toBeLessThan(ends![active.id]);
     expect(states).toEqual({
       [missing.id]: 'missing',
       [active.id]: 'active',
@@ -2420,7 +2422,7 @@ describe("the owner's grant, made through the consent service", () => {
   it('answers nothing for an owner with no subscription in their tenant, whoever else has one', async () => {
     host = served();
     await made(OTHER);
-    const none = { states: {}, ends: {} };
+    const none = { states: {}, ends: {}, given: {} };
     await expect(host.grantStates({ ownerId: OWNER, tenantId: null })).resolves.toEqual(none);
     await expect(host.grantStates({ ownerId: OTHER, tenantId: 'another-tenant' })).resolves.toEqual(
       none,

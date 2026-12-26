@@ -84,18 +84,23 @@ describe('Automations items', () => {
 
   describe('tool access about to end', () => {
     const HOUR = 3_600_000;
-    const event = (endsAt: number, overrides: Partial<Subscription> = {}) =>
+    const event = (endsAt: number, overrides: Partial<Subscription> = {}, givenAt?: number) =>
       eventItem(
         { ...baseSubscription, ...overrides },
         connections,
         ['write', 'any'],
         (c) => c.provider,
         localize,
-        { state: 'active', endsAt },
+        { state: 'active', endsAt, givenAt },
       ).attention?.label;
-    const timed = (endsAt: number, overrides: Partial<TSchedule> = {}) =>
+    const timed = (endsAt: number, overrides: Partial<TSchedule> = {}, givenAt?: number) =>
       scheduleItem(
-        { ...baseSchedule, accessEndsAt: new Date(endsAt).toISOString(), ...overrides },
+        {
+          ...baseSchedule,
+          accessEndsAt: new Date(endsAt).toISOString(),
+          ...(givenAt != null && { accessGivenAt: new Date(givenAt).toISOString() }),
+          ...overrides,
+        },
         localize,
         'en',
         true,
@@ -111,6 +116,22 @@ describe('Automations items', () => {
       expect(label(Date.now() - 1)).toBe('com_ui_events_grant_expired');
       // Paused by its owner: nothing runs, so nothing is asked of them.
       expect(label(Date.now() - 1, { enabled: false })).toBeUndefined();
+    });
+
+    it.each([
+      ['schedule', timed],
+      ['event', event],
+    ])('says nothing of a %s just given a day, until its last quarter', (_kind, label) => {
+      const at = (left: number, length: number) => {
+        const endsAt = Date.now() + left * HOUR;
+        return label(endsAt, {}, endsAt - length * HOUR);
+      };
+      expect(at(24, 24)).toBeUndefined();
+      expect(at(7, 24)).toBeUndefined();
+      expect(at(5, 24)).toBe('com_ui_automations_access_ends_soon');
+      // A week is still told of a day before, not a quarter of a week.
+      expect(at(25, 168)).toBeUndefined();
+      expect(at(23, 168)).toBe('com_ui_automations_access_ends_soon');
     });
 
     it('names an ended grant the same way when the server says it has ended', () => {
