@@ -3,7 +3,7 @@ import type { TArtifactError, TArtifactCheck } from 'librechat-data-provider';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { ChatGrant, ServedGrant, SlotGrant } from './origin';
+import type { ChatGrant, ReadAddress, ViewGrant } from './origin';
 import type { LimiterDependencies } from '~/middleware/limiter';
 import type { ServedVersions } from './origin/versions';
 import type { ServerRequest } from '~/types/http';
@@ -39,7 +39,7 @@ export interface CheckHandlerDeps {
   openLink: OpenPublicLink;
   versions: Pick<ServedVersions, 'isShownStill'>;
   /** What an address was made for, also after it has ended. */
-  read: (address: string) => ServedGrant | undefined;
+  read: (address: string) => ReadAddress | undefined;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -67,17 +67,23 @@ export function createCheckHandlers({
       }
     };
 
-  /** The indices of the places that have to be asked for again. */
+  /**
+   * The indices of the places that have to be asked for again. A place belongs to the page that
+   * asks only if it was made for the same version of the same artifact.
+   */
   async function findStale(
     addresses: string[],
-    isHere: (outer: SlotGrant['outer']) => boolean,
+    page: ViewGrant,
+    isHere: (outer: ViewGrant) => boolean,
   ): Promise<number[]> {
     const kept = await Promise.all(
       addresses.map(async (one) => {
-        const grant = read(one);
+        const grant = read(one)?.grant;
         return (
           grant !== undefined &&
           'slot' in grant &&
+          grant.outer.artifactId === page.artifactId &&
+          grant.outer.version === page.version &&
           isHere(grant.outer) &&
           versions.isShownStill(grant)
         );
@@ -95,8 +101,10 @@ export function createCheckHandlers({
       }
       const linkId = req.params.linkId ?? '';
       const found = read(asked.data.page);
-      const page = found && 'linkId' in found && found.linkId === linkId ? found : undefined;
-      if (!page || !(await openLink(linkId, page.revision))) {
+      const grant = found?.grant;
+      const page = grant && 'linkId' in grant && grant.linkId === linkId ? grant : undefined;
+      const link = page && (await openLink(linkId, page.revision));
+      if (!page || !link) {
         res.status(200).json({ page: 'gone', stale: [] } satisfies TArtifactCheck);
         return;
       }
@@ -107,8 +115,17 @@ export function createCheckHandlers({
       }
       const stale = await findStale(
         asked.data.places,
+        page,
         (outer) => 'linkId' in outer && outer.linkId === linkId,
       );
+      /**
+       * An address that has ended loads no place anew, and an older version stays no longer than
+       * its address, so then the page is loaded again.
+       */
+      if (found?.hasEnded && (stale.length > 0 || link.version !== page.version)) {
+        res.status(200).json({ page: 'replaced', stale: [] } satisfies TArtifactCheck);
+        return;
+      }
       res.status(200).json({ page: 'shown', stale } satisfies TArtifactCheck);
     }),
 
@@ -127,7 +144,8 @@ export function createCheckHandlers({
       const { shareId, artifactId, version } = req.params;
       const isHere = (grant: ChatGrant): boolean =>
         grant.shareId === shareId && isTheirs(grant, user);
-      const page = read(asked.data.page);
+      const found = read(asked.data.page);
+      const page = found?.grant;
       if (
         !page ||
         'slot' in page ||
@@ -142,8 +160,14 @@ export function createCheckHandlers({
       }
       const stale = await findStale(
         asked.data.places,
+        page,
         (outer) => 'shareId' in outer && isHere(outer),
       );
+      /** An address that has ended loads no place anew, so then the page is loaded again. */
+      if (found?.hasEnded && stale.length > 0) {
+        res.status(200).json({ page: 'replaced', stale: [] } satisfies TArtifactCheck);
+        return;
+      }
       res.status(200).json({ page: 'shown', stale } satisfies TArtifactCheck);
     }),
   };
@@ -168,6 +192,7 @@ export function createCheckLimiter({
       max: ({ config }: LimitedRequest) => publicLinkLimitsOf(config).opensPerMinute * 10,
       key: (req: Request & LimitedRequest) => req.user?.id ?? `address:${removePorts(req) ?? ''}`,
       handler: async (_req, res) => {
+        res.set('Cache-Control', 'private, no-store');
         res.status(429).json({ error: { code: 'too_many_checks' } } satisfies TArtifactError);
       },
     },

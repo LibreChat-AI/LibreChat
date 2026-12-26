@@ -69,15 +69,28 @@ export function createViewLinks(env: OriginEnv): ViewLinks {
 /** The token in an address of artifact content. */
 const TOKEN = /\/exhibit\/([\w.-]+)\//;
 
+/** An address that ends within this has as good as ended for a page that loads from it. */
+const SOON_MS = 60_000;
+
+/** What an address was made for, and whether it has ended. */
+export interface ReadAddress {
+  grant: ServedGrant;
+  hasEnded: boolean;
+}
+
 /**
  * What an address was made for, also after it has ended: an open page asks about what it shows,
  * and an address that is old is not one that was taken back. Nothing is served to it.
  */
-export function createAddressReader(env: OriginEnv): (url: string) => ServedGrant | undefined {
+export function createAddressReader(env: OriginEnv): (url: string) => ReadAddress | undefined {
   const tokens = configuredTokens(env);
   return (url) => {
     const token = TOKEN.exec(url)?.[1];
-    return token === undefined ? undefined : tokens?.verify(token, 0);
+    if (token === undefined || !tokens) {
+      return undefined;
+    }
+    const grant = tokens.verify(token, 0);
+    return grant && { grant, hasEnded: !tokens.verify(token, Date.now() + SOON_MS) };
   };
 }
 

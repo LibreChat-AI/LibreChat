@@ -782,6 +782,14 @@ describe('the address a visitor loads an artifact from', () => {
     ['the link is pinned to the version shown', 'shown', (s) => change(s, { version: 2 })],
     ['a newer version is published', 'shown', ({ id, owner }) => publish(id, 2, owner.id)],
     ['only the address has ended', 'shown', () => passTime(3 * 3_600_000)],
+    [
+      'a newer version was published and the address has ended',
+      'replaced',
+      async ({ id, owner }) => {
+        await publish(id, 2, owner.id);
+        passTime(3 * 3_600_000);
+      },
+    ],
   ])('tells an open page when %s: %s', async (_name, expected, act) => {
     const shared = await share({ version: null, days: 30 });
     const { visit, ask } = await start();

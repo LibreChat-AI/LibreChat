@@ -859,6 +859,35 @@ describe('an artifact in a page that a public link shows', () => {
     expect(await told()).toEqual({ page: 'shown', stale: [0, 1] });
   });
 
+  it('has an open page loaded anew when a place changes after its address ended', async () => {
+    await save(owner, inner);
+    const app = await start();
+    const revision = (await db.getArtifactLink(page.id))?.revision ?? 0;
+    const outer = { linkId, revision, newest: false, artifactId: page.id, version: 1 };
+    const shown = { page: app.addressOf(outer, 'view'), places: [(await visit(app)).body.url] };
+    const told = async () => (await app.ask('forVisitor', { linkId }, shown)).body;
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3 * 3_600_000);
+    expect(await told()).toEqual({ page: 'shown', stale: [] });
+    await db.withdrawArtifactLink(inner.id);
+    passTime();
+    expect(await told()).toEqual({ page: 'replaced', stale: [] });
+  });
+
+  it('takes a place made for another version than the page for one to ask for again', async () => {
+    await save(owner, inner);
+    await db.withdrawArtifactLink(page.id);
+    linkId = await save(owner, page, null);
+    const app = await start();
+    const outer = { linkId, revision: 1, newest: true, artifactId: page.id, version: 1 };
+    const placed = await app.exchange('forVisitor', await app.ticketOf(outer), { linkId });
+    const places = [urlOf(placed.body)];
+    await publish(owner, page, 'Board');
+    passTime();
+    const shown = { page: app.addressOf({ ...outer, version: 2 }, 'view'), places };
+    const { body } = await app.ask('forVisitor', { linkId }, shown);
+    expect(body).toEqual({ page: 'shown', stale: [0] });
+  });
+
   it('ends when one of the two links does', async () => {
     for (const lost of [inner, page]) {
       jest.restoreAllMocks();
@@ -1077,5 +1106,6 @@ describe('createCheckLimiter', () => {
     }
     const over = await request(app).post('/');
     expect([over.status, over.body]).toEqual([429, { error: { code: 'too_many_checks' } }]);
+    expect(over.headers['cache-control']).toBe('private, no-store');
   });
 });
