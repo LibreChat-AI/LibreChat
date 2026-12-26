@@ -7312,7 +7312,7 @@ export const exhibitsConfigSchema = z
         /** Kept notes on one artifact. Two people at the same moment can go over it a little. */
         maxNotes: z.number().int().min(1).max(2_000).default(500),
         /** Those of one person on one artifact. */
-        maxNotesPerPerson: z.number().int().min(1).max(2_000).default(100),
+        maxNotesPerPerson: z.number().int().min(1).max(500).default(100),
         /** The most days a drawing lasts, even if its chat is still there. Kept notes stay. */
         retentionDays: z.number().int().min(1).max(3_650).optional(),
         /** Drawings one person may send or keep in a minute. */

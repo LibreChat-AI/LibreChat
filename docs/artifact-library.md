@@ -128,8 +128,8 @@ who can open it reads them.
   next to `noteId` and `artifactId`.
 - A person deletes their own notes, and an editor any. They also end with the artifact and with the
   account of their author. `retentionDays` does not apply to them.
-- One person can have 100 notes on an artifact (`maxNotesPerPerson`), and all people together 500
-  (`maxNotes`). Both settings go up to 2,000. The list has all of them, so more make it slower.
+- One person can have 100 notes on an artifact (`maxNotesPerPerson`, at most 500), and all people
+  together 500 (`maxNotes`, at most 2,000). The list has all of them, so more make it slower.
   No note can be kept further down a page than about 32,000 pixels.
 - A note is on one version. The list has those of all versions, and shows a note on its own version.
 - Public links and copies of an artifact have no notes, and do not say that there are any. Whoever

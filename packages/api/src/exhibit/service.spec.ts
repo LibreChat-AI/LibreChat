@@ -246,6 +246,18 @@ describe('what a signed-in client is told', () => {
     expect(told({ enabled: true, keep: true })).toBe(true);
   });
 
+  it('has limits for kept notes that a deployment can raise only so far', () => {
+    const { markup } = exhibitsConfigSchema.shape;
+    expect(markup.parse(undefined)).toMatchObject({ maxNotes: 500, maxNotesPerPerson: 100 });
+    expect(markup.parse({ keep: true })).toMatchObject({ maxNotes: 500, maxNotesPerPerson: 100 });
+    const isTaken = (limits: object) => markup.safeParse(limits).success;
+    expect(isTaken({ maxNotes: 2_000, maxNotesPerPerson: 500 })).toBe(true);
+    expect([isTaken({ maxNotes: 2_001 }), isTaken({ maxNotesPerPerson: 501 })]).toEqual([
+      false,
+      false,
+    ]);
+  });
+
   it('has what the browser goes by for live data, only while that is on', () => {
     const told = (live: object) =>
       exhibitCapabilities({
