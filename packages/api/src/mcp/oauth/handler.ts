@@ -34,10 +34,10 @@ import {
   selectRegistrationAuthMethod,
   inferClientAuthMethod,
 } from './methods';
+import { getSafeOAuthError, getSafeOAuthErrorCode, isExpiredGrantMessage } from './errors';
 import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
-import { getSafeOAuthError, getSafeOAuthErrorCode } from './errors';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -72,6 +72,11 @@ class MCPTokenRefreshRejectedError extends Error {
   constructor(status: number, statusText: string, body: string) {
     super(`Token refresh failed: ${status} ${statusText} - ${body}`);
     this.name = 'MCPTokenRefreshRejectedError';
+  }
+
+  /** An expired or revoked grant is a normal state; any other rejection points at the setup. */
+  get level(): 'info' | 'warn' {
+    return isExpiredGrantMessage(this.message) ? 'info' : 'warn';
   }
 }
 
@@ -2479,7 +2484,7 @@ export class MCPOAuthHandler {
       return this.processRefreshResponse(tokens, metadata.serverName, 'auto-discovered OAuth');
     } catch (error) {
       /** A rejected grant sends the user back through authorization; outages stay errors. */
-      logger[error instanceof MCPTokenRefreshRejectedError ? 'warn' : 'error'](
+      logger[error instanceof MCPTokenRefreshRejectedError ? error.level : 'error'](
         `[MCPOAuth] Failed to refresh tokens for ${metadata.serverName}`,
         getSafeErrorMetadata(error),
       );

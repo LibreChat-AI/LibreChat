@@ -12,9 +12,9 @@ import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
 import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
+import { getSafeOAuthError, isExpiredGrantMessage } from './errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
-import { getSafeOAuthError } from './errors';
 import { isSystemUserId } from '~/mcp/enum';
 
 export class ReauthenticationRequiredError extends Error {
@@ -1890,17 +1890,22 @@ export class MCPTokenStorage {
       const errorMessage =
         refreshError instanceof Error ? refreshError.message : String(refreshError);
       const normalizedErrorMessage = errorMessage.toLowerCase();
-      /** An expired or revoked grant is routine: the user authorizes again, so it is not an error. */
-      const reauthorize =
+      const answered = !(refreshError instanceof MCPTokenRefreshUnavailableError);
+      let level: 'info' | 'warn' | 'error' = 'error';
+      if (
         refreshError instanceof ReauthenticationRequiredError ||
-        (!(refreshError instanceof MCPTokenRefreshUnavailableError) &&
-          (normalizedErrorMessage.includes('unauthorized_client') ||
-            normalizedErrorMessage.includes('invalid_grant') ||
-            isInvalidClientMessage(errorMessage)));
-      logger[reauthorize ? 'warn' : 'error'](
-        `${logPrefix} Failed to refresh tokens`,
-        getSafeErrorMetadata(refreshError),
-      );
+        (answered && isExpiredGrantMessage(errorMessage))
+      ) {
+        /** An expired or revoked grant is a normal state: the user signs in again. */
+        level = 'info';
+      } else if (
+        answered &&
+        (normalizedErrorMessage.includes('unauthorized_client') ||
+          isInvalidClientMessage(errorMessage))
+      ) {
+        level = 'warn';
+      }
+      logger[level](`${logPrefix} Failed to refresh tokens`, getSafeErrorMetadata(refreshError));
       if (
         refreshError instanceof ReauthenticationRequiredError ||
         refreshError instanceof MCPTokenRefreshUnavailableError

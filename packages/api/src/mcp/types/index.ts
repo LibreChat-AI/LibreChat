@@ -289,6 +289,8 @@ export interface BasicConnectionOptions {
   operationLimits?: TMCPAppOperationLimits;
   /** Counts this user's connection cycles apart from everyone else's. */
   cycles?: CycleCounter;
+  /** Which servers refuse to list tools without a sign-in, shared by everybody the owner serves. */
+  listingRefusals?: import('../catalog/refusal').ListingRefusals;
 }
 
 /** User context for placeholder resolution in MCP connections (non-OAuth and OAuth alike) */
@@ -317,6 +319,9 @@ export interface UserConnectionContext {
    *  only a single `connect()`, so a caller that must return within a fixed budget sets this to
    *  cap every segment, including `tools/list` pagination and the unauthenticated fallback. */
   deadlineMs?: number;
+  /** Set when a page only lists tools: a server that refused to list without a sign-in this recently
+   *  is not asked again. Unset when a person connects a server, which always asks it. */
+  refusalMaxAgeMs?: number;
   /** Advances application authorization state after OAuth token persistence succeeds. */
   onOAuthCredentialsChanged?: (scope: { userId: string; serverName: string }) => Promise<void>;
   /**
@@ -462,6 +467,7 @@ export interface ToolDiscoveryOptions {
   connectionTimeout?: number;
   /** Absolute epoch-ms bound on the whole discovery operation; see `UserConnectionContext`. */
   deadlineMs?: number;
+  refusalMaxAgeMs?: UserConnectionContext['refusalMaxAgeMs'];
   onOAuthCredentialsChanged?: (scope: { userId: string; serverName: string }) => Promise<void>;
   onOAuthCredentialsChanging?: UserConnectionContext['onOAuthCredentialsChanging'];
   /** Updates the discovery flight when it adopts credentials published by a peer. */

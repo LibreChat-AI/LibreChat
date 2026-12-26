@@ -917,10 +917,11 @@ describe('MCP OAuth Token Expiry Scenarios', () => {
         });
 
         expect(result).toBeNull();
-        expect(logger.warn).toHaveBeenCalledWith(
+        expect(logger.info).toHaveBeenCalledWith(
           expect.stringContaining('Failed to refresh tokens'),
           { type: 'Error' },
         );
+        expect(logger.warn).not.toHaveBeenCalled();
         expect(logger.error).not.toHaveBeenCalled();
       } finally {
         await server.close();

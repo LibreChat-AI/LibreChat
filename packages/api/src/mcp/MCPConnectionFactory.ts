@@ -38,6 +38,7 @@ import {
   MCPAuthenticationRejectedError,
   isMCPInitializationError,
   MCPOAuthDeferredError,
+  isSignInChallenge,
 } from './errors';
 import {
   isOAuthServer,
@@ -48,15 +49,16 @@ import {
   toCatalogConnectionConfig,
 } from './utils';
 import {
-  resolveScheduledMCPBearerConfig,
-  createScheduledMCPBearerHeaderResolver,
-  isScheduledMCPBearer,
-} from '~/schedules/bearer';
-import {
+  getAuthorizationHeader,
   isDirectOpenIDBearerRecoveryEnabled,
   resolveDirectOpenIDBearerConfig,
   usesDirectOpenIDBearerRecovery,
 } from './openid';
+import {
+  resolveScheduledMCPBearerConfig,
+  createScheduledMCPBearerHeaderResolver,
+  isScheduledMCPBearer,
+} from '~/schedules/bearer';
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { refuseUnattendedOAuth } from './oauth/unattended';
@@ -108,6 +110,7 @@ export class MCPConnectionFactory {
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   protected readonly capabilityProfile: t.BasicConnectionOptions['capabilityProfile'];
   protected readonly cycles: t.BasicConnectionOptions['cycles'];
+  protected readonly listingRefusals: t.BasicConnectionOptions['listingRefusals'];
   protected readonly operationLimits: t.BasicConnectionOptions['operationLimits'];
 
   // OAuth-related properties (only set when useOAuth is true)
@@ -121,6 +124,7 @@ export class MCPConnectionFactory {
   protected returnOnOAuth?: boolean;
   protected readonly connectionTimeout?: number;
   protected readonly deadlineMs?: number;
+  protected readonly refusalMaxAgeMs?: number;
   protected readonly onOAuthCredentialsChanged?: t.UserConnectionContext['onOAuthCredentialsChanged'];
   protected readonly onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
   protected readonly onDiscoveryDetached?: t.UserConnectionContext['onDiscoveryDetached'];
@@ -543,6 +547,14 @@ export class MCPConnectionFactory {
       return { tools: null, connection: null, oauthRequired, oauthUrl };
     }
 
+    if (
+      this.refusalMaxAgeMs != null &&
+      this.listingRefusals?.has(this.serverConfig, this.refusalMaxAgeMs)
+    ) {
+      logger.debug(`${this.logPrefix} [Discovery] Server lists no tools without a sign-in`);
+      return { tools: null, connection: null, oauthRequired, oauthUrl };
+    }
+
     try {
       const tools = await this.attemptUnauthenticatedToolListing(abortSignal);
       if (tools && tools.length > 0) {
@@ -649,6 +661,13 @@ export class MCPConnectionFactory {
     }
   }
 
+  /** A refused key from the configuration is a fault and no missing sign-in: it is asked again. */
+  private rememberRefusal(): void {
+    if (!getAuthorizationHeader(this.serverConfig)) {
+      this.listingRefusals?.add(this.serverConfig);
+    }
+  }
+
   protected async attemptUnauthenticatedToolListing(signal?: AbortSignal): Promise<Tool[] | null> {
     const unauthConnection = new MCPConnection({
       serverName: this.serverName,
@@ -664,14 +683,17 @@ export class MCPConnectionFactory {
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
     });
 
-    unauthConnection.on('oauthRequired', () => {
+    unauthConnection.on('oauthRequired', (event?: OAuthRequiredEvent) => {
       logger.debug(
         `${this.logPrefix} [Discovery] Unauthenticated connection requires OAuth, failing fast`,
       );
-      unauthConnection.emit(
-        'oauthFailed',
-        new Error('OAuth not supported in unauthenticated discovery'),
-      );
+      const message = 'OAuth not supported in unauthenticated discovery';
+      if (!isSignInChallenge(event?.error)) {
+        unauthConnection.emit('oauthFailed', new Error(message));
+        return;
+      }
+      this.rememberRefusal();
+      unauthConnection.emit('oauthFailed', new MCPOAuthDeferredError(message));
     });
 
     try {
@@ -680,7 +702,14 @@ export class MCPConnectionFactory {
       if (await unauthConnection.isConnected(signal)) {
         const snapshot = await unauthConnection.fetchOrderedToolsSnapshot(this.deadlineMs, signal);
         await this.disposeQuietly(unauthConnection);
-        return snapshot.complete ? snapshot.tools : null;
+        if (snapshot.complete) {
+          this.listingRefusals?.delete(this.serverConfig);
+          return snapshot.tools;
+        }
+        if (isSignInChallenge(snapshot.authenticationError)) {
+          this.rememberRefusal();
+        }
+        return null;
       }
     } catch (error) {
       if (isMCPInitializationError(error)) {
@@ -690,6 +719,10 @@ export class MCPConnectionFactory {
       logger.debug(`${this.logPrefix} [Discovery] Unauthenticated connection attempt failed`);
     }
 
+    /** Some servers accept `initialize` from anybody and ask for the sign-in from the health check on. */
+    if (isSignInChallenge(unauthConnection.getLastConnectionCheckError())) {
+      this.rememberRefusal();
+    }
     await this.disposeQuietly(unauthConnection);
 
     return null;
@@ -726,9 +759,11 @@ export class MCPConnectionFactory {
     );
     this.capabilityProfile = basic.capabilityProfile;
     this.cycles = basic.cycles;
+    this.listingRefusals = basic.listingRefusals;
     this.operationLimits = basic.operationLimits;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
+    this.refusalMaxAgeMs = options?.refusalMaxAgeMs;
     this.onOAuthCredentialsChanged = options?.onOAuthCredentialsChanged;
     this.onOAuthCredentialsChanging = options?.onOAuthCredentialsChanging;
     this.onDiscoveryDetached = options?.onDiscoveryDetached;
@@ -1239,7 +1274,7 @@ export class MCPConnectionFactory {
         throw error;
       }
       if (MCPConnectionFactory.isReauthenticationRequired(error)) {
-        logger.info(`${this.logPrefix} Reauthentication required; triggering OAuth flow`);
+        logger.info(`${this.logPrefix} No usable stored sign-in; the user has to sign in`);
         return null;
       }
       if (
