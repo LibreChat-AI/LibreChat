@@ -386,6 +386,7 @@ test.describe('the recorded design-rule backlog', () => {
         'packages/client/tsdown.config.mjs',
         'packages/client/tsconfig.json',
         'scripts/static-checks.mts',
+        'scripts/diagnostics-lint.mts',
         'packages/client/src/Primitive.tsx',
         'client/src/components/ui/Thing.tsx',
       ];
@@ -501,6 +502,10 @@ test.describe('the recorded design-rule backlog', () => {
     copyFileSync(
       resolve(repoRoot, 'scripts/diagnostics.mts'),
       join(emptyRoot, 'scripts/diagnostics.mts'),
+    );
+    copyFileSync(
+      resolve(repoRoot, 'scripts/diagnostics-lint.mts'),
+      join(emptyRoot, 'scripts/diagnostics-lint.mts'),
     );
     copyFileSync(
       resolve(repoRoot, 'scripts/diagnostics.test.mts'),
