@@ -222,6 +222,7 @@ export * from './channels/discord/personal';
 export * from './channels/discord/keys';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
+export * from './channels/sharing';
 export * from './channels/workspaceRuntime';
 export * from './channels/workspaceBindings';
 export * from './channels/workspaceAdmin';

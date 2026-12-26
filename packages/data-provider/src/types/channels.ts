@@ -226,6 +226,8 @@ export interface SlackWorkspaceStatus {
 export interface SlackWorkspaceDetail {
   configured: boolean;
   canManage: boolean;
+  /** Whether this person may change who manages the bot; an older server does not say. */
+  canShare?: boolean;
   workspace: SlackWorkspace;
   /** Whether a gateway checked in recently; only present for a configured deployment. */
   gatewaySeen?: boolean;
