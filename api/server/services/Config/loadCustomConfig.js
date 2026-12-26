@@ -4,7 +4,7 @@ const {
   recordLoadedConfig,
   redactConfigSecretMaps,
   createCustomConfigLoader,
-} = require('@librechat/api');
+} = require('@librechat/api/cli');
 
 const projectRoot = path.resolve(__dirname, '..', '..', '..', '..');
 const defaultConfigPath = path.resolve(projectRoot, 'librechat.yaml');

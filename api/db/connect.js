@@ -4,7 +4,7 @@ const {
   createMongoConnector,
   buildMongoConnectionOptions,
   instrumentMongooseQueryMetrics,
-} = require('@librechat/api');
+} = require('@librechat/api/cli');
 
 instrumentMongooseQueryMetrics(mongoose);
 
