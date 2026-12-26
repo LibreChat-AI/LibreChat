@@ -1,16 +1,16 @@
 import { useMemo } from 'react';
+import { useAtomValue } from 'jotai';
 import type { ScheduleMCPOutcome, TSchedule } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
-  recoveryOf,
-  isServerBack,
-  needsRunToTell,
-  scheduleLastRunKey,
-  scheduleMCPRecoveryOutcomes,
-} from './errors';
-import { getMCPConnectionView } from '~/hooks/MCP/connection';
+  getMCPConnectionView,
+  getMCPOwner,
+  reconcileMCPConnectResult,
+} from '~/hooks/MCP/connection';
+import { recoveryOf, isServerBack, needsRunToTell, scheduleMCPRecoveryOutcomes } from './errors';
+import { useAuthContext, useMCPConnectionStatus } from '~/hooks';
 import { useMCPServersQuery } from '~/data-provider';
-import { useMCPConnectionStatus } from '~/hooks';
+import { mcpConnectResultsAtom } from '~/store/mcp';
 
 /** The one step a list offers for a server: get it back, or make up for what it cost. */
 export interface MissingStep {
@@ -50,9 +50,9 @@ const rankOf = ({ status, step }: MissingServer): number => {
  */
 export default function useMissingServers(
   schedules?: readonly TSchedule[],
-  /** The last run of each schedule whose server the owner acted on from the list, by schedule
-   *  id. Its row stays once the server is back, to offer the run that missed it. */
-  acted?: ReadonlyMap<string, string>,
+  /** The servers the owner acted on from the list. The rows of the schedules that missed one
+   *  stay once it is back, to offer the run that went without it. */
+  acted?: ReadonlySet<string>,
 ): Map<string, MissingServer> {
   const missed = useMemo(() => {
     const found = new Map<string, ScheduleMCPOutcome[]>();
@@ -68,7 +68,10 @@ export default function useMissingServers(
   }, [schedules]);
   const waiting = schedules?.some((schedule) => schedule.mcpWait != null) === true;
   const { data: servers } = useMCPServersQuery({ enabled: waiting || missed.size > 0 });
-  const { connectionStatus } = useMCPConnectionStatus({ enabled: missed.size > 0 });
+  const { connectionStatus, readStartedAt } = useMCPConnectionStatus({ enabled: missed.size > 0 });
+  const { user } = useAuthContext();
+  const results = useAtomValue(mcpConnectResultsAtom);
+  const owner = getMCPOwner(user);
 
   return useMemo(() => {
     const named = new Map<string, MissingServer>();
@@ -87,12 +90,20 @@ export default function useMissingServers(
         label: passed ? 'com_ui_schedule_run_now' : 'com_ui_schedule_mcp_run_again',
       };
       const still = outcomes.flatMap((outcome): MissingServer[] => {
-        const { server, status } = outcome;
-        const view = getMCPConnectionView(connectionStatus?.[server], undefined, undefined, {
+        const { server } = outcome;
+        const status = connectionStatus?.[server];
+        const result = results[server];
+        // A server that connects when it is needed reads as idle again right after it was
+        // reached, so a try from here that worked counts by itself.
+        const operation =
+          result &&
+          reconcileMCPConnectResult(result, status, servers?.[server], owner, readStartedAt);
+        const view = getMCPConnectionView(status, undefined, operation, {
           requestScoped: servers?.[server]?.requestScoped,
+          readStartedAt,
         });
         if (isServerBack(outcome, view)) return [];
-        const missing = { server, status, name: nameOf(server) };
+        const missing = { server, status: outcome.status, name: nameOf(server) };
         // One this user cannot see is fixed on the agent, which the schedule itself points to.
         if (servers?.[server] == null) return [missing];
         return [{ ...missing, step: needsRunToTell(outcome, view) ? run : recoveryOf(outcome) }];
@@ -104,14 +115,15 @@ export default function useMissingServers(
         );
         continue;
       }
-      const { server, status } = outcomes[0];
+      const mended = outcomes.find((outcome) => acted?.has(outcome.server) === true);
+      const { server, status } = mended ?? outcomes[0];
       const back = { server, status, name: nameOf(server), back: true };
       if (turnedOff(schedule)) {
         named.set(id, { ...back, step: { kind: 'enable', label: 'com_ui_automations_turn_on' } });
-      } else if (passed || acted?.get(id) === scheduleLastRunKey(schedule)) {
+      } else if (passed || mended != null) {
         named.set(id, { ...back, step: run });
       }
     }
     return named;
-  }, [schedules, missed, servers, connectionStatus, acted]);
+  }, [schedules, missed, servers, connectionStatus, readStartedAt, results, owner, acted]);
 }

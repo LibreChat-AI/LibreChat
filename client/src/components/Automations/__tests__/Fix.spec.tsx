@@ -50,14 +50,14 @@ it('signs in to the server from the list', async () => {
   const onActed = show({ kind: 'connect', label: 'com_ui_mcp_sign_in' });
   await userEvent.click(screen.getByRole('button', { name: 'ClickStack: com_ui_mcp_sign_in' }));
   expect(mockConnect).toHaveBeenCalledWith('clickstack');
-  expect(onActed).toHaveBeenCalled();
+  expect(onActed).toHaveBeenCalledWith('clickstack');
 });
 
 it('opens the server settings', async () => {
   const onActed = show({ kind: 'configure', label: 'com_ui_schedule_mcp_set_up' });
   await userEvent.click(screen.getByRole('button'));
   expect(mockConfigure).toHaveBeenCalledWith('clickstack');
-  expect(onActed).toHaveBeenCalled();
+  expect(onActed).toHaveBeenCalledWith('clickstack');
 });
 
 it('makes up for the run, or turns the schedule back on, without touching the server', async () => {

@@ -29,8 +29,8 @@ interface RowProps {
   onOpen: (opener: HTMLButtonElement | null) => void;
   onDeleted: () => void;
   onError: (message: string | null) => void;
-  /** Called once the owner acts on the server this row names. */
-  onActed: () => void;
+  /** Called with a server the owner acts on from here. */
+  onActed: (server: string) => void;
 }
 
 /** Reserve the menu button's space so the status stays put on hover and focus. */

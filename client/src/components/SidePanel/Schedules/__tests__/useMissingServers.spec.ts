@@ -1,13 +1,21 @@
+import { getDefaultStore } from 'jotai';
 import { renderHook } from '@testing-library/react';
-import type { MCPServerStatus, ScheduleMCPOutcome, TSchedule } from 'librechat-data-provider';
+import type {
+  MCPServerStatus,
+  MCPServersListResponse,
+  ScheduleMCPOutcome,
+  TSchedule,
+} from 'librechat-data-provider';
+import { getMCPConnectKey, getMCPOwner } from '~/hooks/MCP/connection';
 import useMissingServers from '../useMissingServers';
-import { scheduleLastRunKey } from '../errors';
+import { mcpConnectResultsAtom } from '~/store/mcp';
 
 let mockStatus: Record<string, MCPServerStatus> | undefined;
 let mockServers: Record<string, { title: string; requestScoped?: boolean }> = {};
 const mockAsked = jest.fn();
 
 jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: { id: 'u1' } }),
   useMCPConnectionStatus: ({ enabled }: { enabled: boolean }) => {
     mockAsked(enabled);
     return { connectionStatus: mockStatus };
@@ -29,7 +37,7 @@ const schedule = (over: Partial<TSchedule> = {}) =>
     ...over,
   }) as TSchedule;
 
-const read = (schedules: TSchedule[], acted?: ReadonlyMap<string, string>) =>
+const read = (schedules: TSchedule[], acted?: ReadonlySet<string>) =>
   renderHook(() => useMissingServers(schedules, acted)).result.current;
 
 const names = (schedules: TSchedule[]) =>
@@ -40,6 +48,7 @@ const connected = { requiresOAuth: false, connectionState: 'connected' } as MCPS
 beforeEach(() => {
   mockAsked.mockClear();
   mockStatus = undefined;
+  getDefaultStore().set(mcpConnectResultsAtom, {});
   mockServers = { clickstack: { title: 'ClickStack' }, notion: { title: 'Notion' } };
 });
 
@@ -82,8 +91,7 @@ describe('the step it offers', () => {
     status: 'mcp_reauth_required',
     skipped: true,
   };
-  const stepOf = (item: TSchedule, acted?: ReadonlyMap<string, string>) =>
-    read([item], acted).get('s1');
+  const stepOf = (item: TSchedule, acted?: ReadonlySet<string>) => read([item], acted).get('s1');
 
   it('is a sign-in, the settings or another try, by what is wrong', () => {
     expect(stepOf(missed(signIn))?.step).toEqual({ kind: 'connect', label: 'com_ui_mcp_sign_in' });
@@ -112,16 +120,34 @@ describe('the step it offers', () => {
     expect(stepOf(missed({ ...down, status: 'mcp_permission_denied' }))?.step).toBeUndefined();
   });
 
-  it('is the missed run once the owner got the server back, until the schedule runs again', () => {
+  it('is the missed run once the owner got the server back, until a run has it again', () => {
     const item = missed(down);
     mockStatus = { clickstack: connected };
     expect(stepOf(item)).toBeUndefined();
-    const acted = new Map([['s1', scheduleLastRunKey(item)]]);
+    const acted = new Set(['clickstack']);
     expect(stepOf(item, acted)).toMatchObject({ back: true, step: { kind: 'run' } });
-    const rerun = schedule({
-      lastRun: { ...item.lastRun!, firedAt: '2026-12-25T15:00:00Z' },
+    expect(stepOf(missed(), acted)).toBeUndefined();
+  });
+
+  it('counts a try that reached a server which reads as idle right after', () => {
+    const configKey = getMCPConnectKey(
+      mockServers.clickstack as MCPServersListResponse[string],
+      getMCPOwner({ id: 'u1' }),
+    );
+    mockStatus = {
+      clickstack: {
+        requiresOAuth: false,
+        connectionState: 'disconnected',
+        connectionStateSource: 'unobserved',
+      } as MCPServerStatus,
+    };
+    const item = missed(down);
+    expect(stepOf(item)?.step?.label).toBe('com_ui_schedule_mcp_try_again');
+    getDefaultStore().set(mcpConnectResultsAtom, {
+      clickstack: { id: 'c1', configKey, state: 'connected', settledAt: 1 },
     });
-    expect(stepOf(rerun, acted)).toBeUndefined();
+    expect(stepOf(item)).toBeUndefined();
+    expect(stepOf(item, new Set(['clickstack']))?.step?.kind).toBe('run');
   });
 
   it('turns a schedule back on once the server that switched it off works', () => {

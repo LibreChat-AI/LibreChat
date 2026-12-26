@@ -24,8 +24,8 @@ export default function Fix({
   schedule: TSchedule;
   missing: MissingServer;
   step: MissingStep;
-  /** Called once the owner acts on the server itself. */
-  onActed: () => void;
+  /** Called with the server once the owner acts on it. */
+  onActed: (server: string) => void;
 }) {
   const localize = useLocalize();
   const actions = useScheduleActions(schedule);
@@ -39,7 +39,7 @@ export default function Fix({
   const act = (event: MouseEvent<HTMLButtonElement>) => {
     if (step.kind === 'run') return actions.runNow();
     if (step.kind === 'enable') return actions.toggle(true);
-    onActed();
+    onActed(missing.server);
     if (step.kind === 'configure') {
       return getServerStatusIconProps(missing.server).onConfigClick(event);
     }

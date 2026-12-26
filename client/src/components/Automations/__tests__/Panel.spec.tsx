@@ -196,8 +196,14 @@ jest.mock('~/components/SidePanel/Schedules/useMissingServers', () => ({
 
 jest.mock('../Fix', () => ({
   __esModule: true,
-  default: ({ missing, onActed }: { missing: MissingServer; onActed: () => void }) => (
-    <button type="button" onClick={onActed}>{`Fix ${missing.name}`}</button>
+  default: ({
+    missing,
+    onActed,
+  }: {
+    missing: MissingServer;
+    onActed: (server: string) => void;
+  }) => (
+    <button type="button" onClick={() => onActed(missing.server)}>{`Fix ${missing.name}`}</button>
   ),
 }));
 

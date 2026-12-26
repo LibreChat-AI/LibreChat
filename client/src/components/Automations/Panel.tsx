@@ -30,7 +30,6 @@ import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
-import { scheduleLastRunKey } from '~/components/SidePanel/Schedules/errors';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
@@ -177,12 +176,12 @@ function AvailableAutomations({
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const grantStates = useEventGrantStates(canEvents);
 
-  const [acted, setActed] = useState<ReadonlyMap<string, string>>(new Map());
+  const [acted, setActed] = useState<ReadonlySet<string>>(new Set());
   const missing = useMissingServers(canSchedules ? schedules.data?.schedules : undefined, acted);
-  const noteActed = ({ schedule }: AutomationItem) => {
-    if (schedule == null) return;
-    setActed((previous) => new Map(previous).set(schedule.id, scheduleLastRunKey(schedule)));
-  };
+  const noteActed = useCallback(
+    (server: string) => setActed((previous) => new Set(previous).add(server)),
+    [],
+  );
 
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
@@ -562,7 +561,7 @@ function AvailableAutomations({
                       schedule={item.schedule}
                       missing={item.missing}
                       step={item.missing.step}
-                      onActed={() => noteActed(item)}
+                      onActed={noteActed}
                     />
                   ) : undefined
                 }
@@ -596,7 +595,7 @@ function AvailableAutomations({
               onOpen={() => handleOpenItem(item)}
               onDeleted={() => focusAfterDelete(item.id, item.kind)}
               onError={setRowError}
-              onActed={() => noteActed(item)}
+              onActed={noteActed}
             />
           ))}
         </ul>
