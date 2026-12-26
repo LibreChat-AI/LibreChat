@@ -97,7 +97,14 @@ async function enhanceSourcesWithMetadata(sources, appConfig) {
 
   let fileMetadataMap = {};
   try {
-    const files = await getFiles({ file_id: { $in: fileIds } });
+    const files = await getFiles({ file_id: { $in: fileIds } }, null, {
+      file_id: 1,
+      filename: 1,
+      source: 1,
+      type: 1,
+      bytes: 1,
+      _id: 0,
+    });
     fileMetadataMap = files.reduce((map, file) => {
       map[file.file_id] = file;
       return map;

@@ -209,6 +209,8 @@ describe('processFileCitations', () => {
           file_id: 'file_123',
           filename: 'example_from_db.pdf',
           source: 's3',
+          type: 'application/pdf',
+          bytes: 1024,
         },
         {
           file_id: 'file_456',
@@ -219,7 +221,6 @@ describe('processFileCitations', () => {
 
       const result = await enhanceSourcesWithMetadata(sources, mockCustomConfig);
 
-      expect(getFiles).toHaveBeenCalledWith({ file_id: { $in: ['file_123', 'file_456'] } });
       expect(result).toHaveLength(2);
 
       expect(result[0]).toEqual({
@@ -229,6 +230,8 @@ describe('processFileCitations', () => {
         type: 'file',
         metadata: {
           storageType: 's3',
+          fileType: 'application/pdf',
+          fileBytes: 1024,
         },
       });
 
@@ -346,7 +349,14 @@ describe('processFileCitations', () => {
 
       await enhanceSourcesWithMetadata(sources, mockCustomConfig);
 
-      expect(getFiles).toHaveBeenCalledWith({ file_id: { $in: ['file_123', 'file_456'] } });
+      expect(getFiles).toHaveBeenCalledWith({ file_id: { $in: ['file_123', 'file_456'] } }, null, {
+        file_id: 1,
+        filename: 1,
+        source: 1,
+        type: 1,
+        bytes: 1,
+        _id: 0,
+      });
     });
   });
 });
