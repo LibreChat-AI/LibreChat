@@ -57,9 +57,13 @@ When a job has to run again (a runner failure, or a known flake this change does
 only the failed jobs: `gh run rerun <run-id> --failed`, or "Re-run failed jobs" in the Actions UI.
 Re-running the whole run repeats every job, about fifty in the Playwright workflow.
 
-Draft pull requests skip the Playwright e2e workflow; marking one ready runs it in full. To test a
-draft, run `gh workflow run playwright-mock.yml --ref <branch> -f coverage=pr`. A skipped `e2e` check
-is not a pass: merge only after it has run on the exact head.
+Open every pull request as a draft (`gh pr create --draft --base dev`) and do the review rounds on the
+draft. Drafts skip the Playwright browser tests, which take most of a pull request's machine time; all
+other checks run. Mark it ready (`gh pr ready <number>`) once the review is done and the head is final:
+that runs the full browser suite. Merge only when the suite is green on that exact head; a skipped `e2e`
+check is not a pass. Each push to a ready pull request runs the suite again, so go back to a draft
+(`gh pr ready <number> --undo`) before another review round. To run the suite on a draft, for example
+after a large UI change, use `gh workflow run playwright-mock.yml --ref <branch> -f coverage=pr`.
 
 A clean review is one completion signal, not the definition of done. Ship the observable experience
 — loading, empty, success, failure, cancellation, retry, restored session — with strings localized,
