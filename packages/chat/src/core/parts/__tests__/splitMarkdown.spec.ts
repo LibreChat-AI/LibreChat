@@ -82,6 +82,24 @@ describe('splitMarkdownIntoBlocks', () => {
       expect(incremental).toEqual(reference);
     });
 
+    it('reuses a completed table until a streamed definition requires the whole message', () => {
+      const split = createMarkdownSplitter();
+      const content = '| a | b |\n| - | - |\n| [docs][d] | 2 |\n\nSee';
+      const [table] = split(content);
+      const prose = `${content} below.`;
+      const blocks = split(prose);
+      expect(blocks).toEqual(splitMarkdownIntoBlocksUncached(prose));
+      expect(blocks[0]).toBe(table);
+
+      const defined = `${prose}\n\n[d]: https://example.com`;
+      expect(split(defined)).toEqual(splitMarkdownIntoBlocksUncached(defined));
+    });
+
+    it('reconsiders a provisional heading immediately after a table', () => {
+      const { incremental, reference } = streamed('| a | b |\n| - | - |\n| 1 | 2 |\n#hashtag');
+      expect(incremental).toEqual(reference);
+    });
+
     it('reuses blocks before the two-block tail', () => {
       const split = createMarkdownSplitter();
       const content = '# Stable heading\n\nEarlier paragraph.\n\nIntro\n***';
