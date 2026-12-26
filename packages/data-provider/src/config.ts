@@ -278,6 +278,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
+  'endpoints.agents.signInRenewal': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -3493,6 +3494,16 @@ export const agentsEndpointSchema = baseEndpointSchema
             .optional(),
         })
         .optional(),
+      /** Bounds the renewal of a person's automations that follows their sign-in. */
+      signInRenewal: z
+        .object({
+          /** Automations of one kind renewed at once for one sign-in. Default 4. */
+          concurrency: z.number().int().min(1).max(50).optional(),
+          /** Longest one sign-in's renewal may take, in seconds; what is left waits for the
+           *  next sign-in. Default 30. */
+          timeoutSeconds: z.number().int().min(1).max(600).optional(),
+        })
+        .optional(),
       /** Agent events: deliveries an outside service signs and posts, such as a review on a pull
        *  request, read into the events an agent can be subscribed to. Off unless `enabled` is
        *  true. Read from librechat.yaml only: the credentials named here belong to the whole
@@ -3679,6 +3690,10 @@ export const agentsEndpointSchema = baseEndpointSchema
               maxPerPass: z.number().int().min(1).max(1000).optional(),
             })
             .optional(),
+          /** Moves the end of the tool access an owner already gave a subscription each time they
+           *  sign in. Nothing new is allowed. Access given for less than 168 hours was made to
+           *  end and is left alone. Default true. */
+          renewGrantsOnSignIn: z.boolean().optional(),
           /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
            *  never retries one on its own. Runs only while events are on and `github` is
            *  configured, on one replica at a time. A redelivery arrives at the webhook signed,
@@ -5347,6 +5362,12 @@ export const interfaceSchema = z
             .object({
               enabled: z.boolean().optional(),
               maxLifetimeHours: z.number().int().min(1).max(8760).optional(),
+              /**
+               * Moves the end of what an owner already allowed each time they sign in. Nothing
+               * new is allowed. A grant shorter than `maxLifetimeHours` or 168 hours, whichever
+               * is less, was made to end and is left alone. Default true.
+               */
+              renewOnSignIn: z.boolean().optional(),
               /**
                * From this instant a schedule its owner never authorized can no longer use
                * MCP tools. Unset, such schedules keep running until their next edit.

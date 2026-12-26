@@ -358,6 +358,28 @@ form therefore sends a save that changes only the choice (tools, questions, the 
 the lifetime), or that finds the grant not in force, to the confirmation endpoint, and sends
 nothing when the grant in force is already what it shows.
 
+### Time that starts again when the owner signs in
+
+A grant ends, and its owner used to have to come back and confirm the same thing again. Each
+completed sign-in now moves the end on (`createSignInRenewal`, `createScheduleRenewal`, and
+`renewGrants` for event subscriptions). `refresh` moves `grantedAtMs` and `absoluteExpiresAtMs`
+and nothing else: the revision, tools, pins and asks stay, so it can never allow more.
+
+- Renewed: a grant that would be `active` if the clock were ignored, run out or not, for as long as
+  it was first given and never longer than today's maximum.
+- Left alone: a grant that is revoked, or changed in any way that asks the owner again; one of an
+  automation its owner paused, or that has no run left; and one given for less than 168 hours (or
+  the maximum, when that is less), which was made to end.
+- A schedule that was turned off only because its grant ran out (`consent_expired`) is turned on
+  again for its next time. Any other stop stays a stop.
+- The write is conditional on the grant that was judged (`extendRunGrant`), so a withdrawal or an
+  edit at the same moment wins.
+- A refreshed session is not a sign-in: an open tab refreshes with nobody there. The work starts
+  after the sign-in is answered and cannot delay or fail it.
+
+Operators turn it off with `interface.schedules.mcpConsent.renewOnSignIn: false` and
+`endpoints.agents.events.renewGrantsOnSignIn: false`.
+
 ### A tool that changes after it was allowed
 
 The owner allows a tool by name, so the grant also remembers what the tool was. The first

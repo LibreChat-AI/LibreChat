@@ -2412,13 +2412,18 @@ describe("the owner's grant, made through the consent service", () => {
     mongoose.set('debug', (collection: string, method: string) => {
       reads.push(`${collection}.${method}`);
     });
-    let states: Awaited<ReturnType<SubscriptionHost['grantStates']>>;
+    let grants: Awaited<ReturnType<SubscriptionHost['grantStates']>>;
     try {
-      states = await host.grantStates({ ownerId: OWNER, tenantId: null });
+      grants = await host.grantStates({ ownerId: OWNER, tenantId: null });
     } finally {
       mongoose.set('debug', false);
     }
 
+    const { states, ends, given } = grants;
+    // Only a grant in force has an end to tell of.
+    expect(Object.keys(ends ?? {})).toEqual([active.id]);
+    expect(Object.keys(given ?? {})).toEqual([active.id]);
+    expect(given![active.id]).toBeLessThan(ends![active.id]);
     expect(states).toEqual({
       [missing.id]: 'missing',
       [active.id]: 'active',
@@ -2442,10 +2447,181 @@ describe("the owner's grant, made through the consent service", () => {
   it('answers nothing for an owner with no subscription in their tenant, whoever else has one', async () => {
     host = served();
     await made(OTHER);
-    await expect(host.grantStates({ ownerId: OWNER, tenantId: null })).resolves.toEqual({});
+    const none = { states: {}, ends: {}, given: {} };
+    await expect(host.grantStates({ ownerId: OWNER, tenantId: null })).resolves.toEqual(none);
     await expect(host.grantStates({ ownerId: OTHER, tenantId: 'another-tenant' })).resolves.toEqual(
-      {},
+      none,
     );
+  });
+
+  describe('when the owner signs in', () => {
+    const DAY = 86_400_000;
+    const signedIn = { ownerId: OWNER, tenantId: null };
+    const bounds = { signal: new AbortController().signal, concurrency: 4 };
+    const allow = async (subscription: Subscription, lifetimeHours = 168) => {
+      const identity = identityOf(subscription);
+      const offered = await host.service.view(identity);
+      await host.service.confirm(identity, {
+        offerDigest: offered.offer!.digest,
+        expectedRevision: offered.revision,
+        lifetimeHours,
+        allow: {},
+        tools: offered.tools.offered,
+      });
+    };
+    /** Moves a grant back in time, as if it had been made that long ago. */
+    const age = async ({ id }: Subscription, ms: number) => {
+      const inc = { 'grant.grantedAtMs': -ms, 'grant.absoluteExpiresAtMs': -ms };
+      await mongoose.models.AgentEventSubscription.updateOne({ id }, { $inc: inc });
+    };
+    const stored = async ({ id }: Subscription) =>
+      mongoose.models.AgentEventSubscription.findOne({ id }).lean();
+
+    it('renews every grant that would still be in force, run out or not, and no other', async () => {
+      host = served();
+      const [ending, ended, paused, brief, edited, whole, theirs] = [
+        await made(),
+        await made(),
+        await made(),
+        await made(),
+        await made(),
+        await made(),
+        await made(OTHER),
+      ];
+      for (const subscription of [ending, ended, paused, edited, whole, theirs])
+        await allow(subscription);
+      await allow(brief, 24);
+      await subscriptions.update(paused.id, OWNER, { enabled: false });
+      await subscriptions.update(edited.id, OWNER, { prompt: 'Do something else.' });
+      // As stored before a grant had to name its tools.
+      await mongoose.models.AgentEventSubscription.updateOne(
+        { id: whole.id },
+        { $set: { 'grant.everything': true }, $unset: { 'grant.tools': 1 } },
+      );
+      for (const subscription of [ending, paused, edited, whole, theirs, brief])
+        await age(subscription, 6 * DAY);
+      await age(ended, 60 * DAY);
+      const others = [paused, brief, edited, whole, theirs];
+      const before = await Promise.all(others.map(stored));
+
+      await host.renewGrants(signedIn, bounds);
+
+      expect(await Promise.all(others.map(stored))).toEqual(before);
+      for (const subscription of [ending, ended]) {
+        const view = await host.service.view(identityOf(subscription));
+        expect(view).toMatchObject({ state: 'active', renewsOnSignIn: true });
+        expect(view.expiresAtMs! - Date.now()).toBeGreaterThan(6.9 * DAY);
+      }
+    });
+
+    it('keeps the tools the owner chose, whatever the agent has gained, until they choose again', async () => {
+      const tools = ['web_search', 'query_mcp_warehouse'];
+      const getNodes = async (ids: string[]) =>
+        ids.map((id) => ({
+          id,
+          provider: 'test',
+          model: 'test',
+          tools: [...tools],
+          agent_ids: [],
+        }));
+      host = served({ enrollment: enrollment(getNodes) });
+      const subscription = await made();
+      const identity = identityOf(subscription);
+      const choose = async (chosen: string[]) => {
+        const offered = await host.service.view(identity);
+        await host.service.confirm(identity, {
+          offerDigest: offered.offer!.digest,
+          expectedRevision: offered.revision,
+          lifetimeHours: 168,
+          allow: {},
+          tools: chosen,
+        });
+      };
+      await choose(['web_search']);
+      await age(subscription, 6 * DAY);
+      const before = await stored(subscription);
+      tools.push('list_mcp_warehouse');
+
+      await host.renewGrants(signedIn, bounds);
+
+      const after = await stored(subscription);
+      const { grantedAtMs, absoluteExpiresAtMs } = after!.grant!;
+      expect(absoluteExpiresAtMs).toBeGreaterThan(before!.grant!.absoluteExpiresAtMs!);
+      expect(after!.grant).toEqual({ ...before!.grant, grantedAtMs, absoluteExpiresAtMs });
+      expect(after!.grant!.tools).toEqual([{ agentId: AGENT, tools: ['web_search'] }]);
+      const { tools: shown } = await host.service.view(identity);
+      expect(shown.offered).toEqual(expect.arrayContaining(tools));
+      expect(shown.allowed).toEqual(['web_search']);
+
+      await choose(['web_search', 'list_mcp_warehouse']);
+      expect((await host.service.view(identity)).tools.allowed.sort()).toEqual([
+        'list_mcp_warehouse',
+        'web_search',
+      ]);
+    });
+
+    it('renews nothing where the operator turned it off, or another tenant is named', async () => {
+      host = served();
+      const subscription = await made();
+      await allow(subscription);
+      await age(subscription, 6 * DAY);
+      const before = await stored(subscription);
+      await host.renewGrants({ ...signedIn, tenantId: 'another-tenant' }, bounds);
+      const off = enrollment();
+      host = served({
+        enrollment: {
+          ...off,
+          getAppConfig: async (options) => {
+            const config = await off.getAppConfig(options);
+            const agents = config?.endpoints?.agents;
+            return {
+              ...config,
+              endpoints: { agents: { ...agents, events: { renewGrantsOnSignIn: false } } },
+            } as AppConfig;
+          },
+        },
+      });
+      await host.renewGrants(signedIn, bounds);
+      expect(await stored(subscription)).toEqual(before);
+    });
+
+    it('renews what a subscription the server stopped may use, and leaves it stopped', async () => {
+      host = served();
+      const stopped = await made();
+      await allow(stopped);
+      await age(stopped, 6 * DAY);
+      await subscriptions.tally(stopped.id, OWNER, { key: 'run-1', failed: true }, 1);
+      expect(await stored(stopped)).toMatchObject({ enabled: false, suspended: { failures: 1 } });
+      await host.renewGrants(signedIn, bounds);
+      const view = await host.service.view(identityOf(stopped));
+      expect(view.expiresAtMs! - Date.now()).toBeGreaterThan(6.9 * DAY);
+      expect(await stored(stopped)).toMatchObject({ enabled: false, suspended: { failures: 1 } });
+    });
+
+    it('looks nobody up when there is nothing to renew', async () => {
+      host = served();
+      await made();
+      findUser.mockClear();
+      await host.renewGrants(signedIn, bounds);
+      expect(findUser).not.toHaveBeenCalled();
+    });
+
+    it('goes on with the others when one cannot be judged', async () => {
+      host = served();
+      const [failing, fine] = [await made(OWNER, { agentId: 'agent_other' }), await made()];
+      for (const subscription of [failing, fine]) {
+        await allow(subscription);
+        await age(subscription, 6 * DAY);
+      }
+      access.mockImplementation(async (agentId) => {
+        if (agentId === 'agent_other') throw new Error('acl store down');
+        return 'ok';
+      });
+      await host.renewGrants(signedIn, bounds);
+      expect((await host.service.view(identityOf(fine))).expiresAtMs).toBeGreaterThan(
+        Date.now() + 6.9 * DAY,
+      );
+    });
   });
 
   it('lets an unexpected failure of one grant reach the caller as it is', async () => {
@@ -2946,7 +3122,7 @@ describe('saving a subscription, and the tool access it renews', () => {
       expect(await latest(bare)).not.toHaveProperty('withheld');
       // Which is also nothing for its owner to look into.
       expect(await host.grantStates({ ownerId: OWNER, tenantId: null })).toMatchObject({
-        [bare.id]: 'unsupported',
+        states: { [bare.id]: 'unsupported' },
       });
     });
   });

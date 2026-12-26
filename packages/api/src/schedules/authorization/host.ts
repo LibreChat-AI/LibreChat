@@ -5,7 +5,12 @@ import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
   scheduleOfferRequestSchema,
 } from 'librechat-data-provider';
-import type { ScheduleMCPConsentStorage, AppConfig, IUser } from '@librechat/data-schemas';
+import type {
+  ScheduleMCPConsentStorage,
+  RunGrantExtension,
+  AppConfig,
+  IUser,
+} from '@librechat/data-schemas';
 import type { ScheduledMCPIdentity, TCheckpointerConfig } from 'librechat-data-provider';
 import type {
   RunGrantToolsResolver,
@@ -56,7 +61,7 @@ export function createMCPUseCheck(
 
 export function createScheduleMCPConsentHost(deps: {
   /** Where a schedule's grant is kept: its own object, as an API key's is. */
-  storage: ScheduleMCPConsentStorage;
+  storage: ScheduleMCPConsentStorage & Partial<RunGrantExtension>;
   methods: Pick<SchedulesHandlersDeps['methods'], 'getScheduleById'>;
   getLimits: SchedulesHandlersDeps['getLimits'];
   findUser: (id: string) => Promise<IUser | null>;
@@ -87,6 +92,7 @@ export function createScheduleMCPConsentHost(deps: {
     return lookup;
   };
   const canUseMCP = createMCPUseCheck(deps.getRoleByName);
+  const extend = deps.storage.extendRunGrant;
   const service = createRunGrantService({
     storage: deps.storage,
     getLimits: async (identity) => {
@@ -104,6 +110,15 @@ export function createScheduleMCPConsentHost(deps: {
         }),
       };
     },
+    ...(extend && {
+      signIn: {
+        renews: async (identity: ScheduledMCPIdentity) => {
+          const user = await loadPrincipal(identity);
+          return user != null && (await deps.getLimits(user)).mcpConsent?.renewOnSignIn !== false;
+        },
+        extend,
+      },
+    }),
     canUse: async (identity) => {
       const user = await loadPrincipal(identity);
       if (!user) return false;
