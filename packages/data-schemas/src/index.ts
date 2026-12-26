@@ -355,6 +355,7 @@ export {
   isReservedTenantId,
 } from './config/tenantContext';
 export type { TenantContext, KeySpend } from './config/tenantContext';
+export { isTenantIsolationStrict, resetTenantStrictCache } from './tenant/policy';
 export {
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,

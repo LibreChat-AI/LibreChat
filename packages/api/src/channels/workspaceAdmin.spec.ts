@@ -16,6 +16,7 @@ import type { ChannelIdentityRecord } from '@librechat/data-schemas';
 import {
   createSlackChannelNamer,
   createSlackEventMarker,
+  createSlackGatewayPulse,
   createSlackWorkspaceAdminHandlers,
 } from './workspaceAdmin';
 import { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
@@ -289,4 +290,26 @@ describe('Slack workspace administration', () => {
     await expect(scoped(() => name(workspaceId, 'G2'))).resolves.toBe('sales-leads');
     await expect(scoped(() => name(workspaceId, 'G9'))).resolves.toBeUndefined();
   });
+});
+
+it('knows a gateway reads addresses without an app ID only after one has said so', async () => {
+  const values = new Map<string, number>();
+  let now = 1_000_000;
+  const pulse = createSlackGatewayPulse(
+    {
+      get: async (key: string) => values.get(key),
+      set: async (key: string, value: number) => {
+        values.set(key, value);
+        return true;
+      },
+    } as Parameters<typeof createSlackGatewayPulse>[0],
+    jest.fn(),
+    () => now,
+  );
+  pulse.beat();
+  expect([await pulse.seen(), await pulse.readsTenantAddresses()]).toEqual([true, false]);
+  pulse.beat({ tenantAddresses: true });
+  expect(await pulse.readsTenantAddresses()).toBe(true);
+  now += 60 * 60 * 1000;
+  expect(await pulse.readsTenantAddresses()).toBe(false);
 });

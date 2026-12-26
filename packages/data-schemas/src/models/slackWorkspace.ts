@@ -49,6 +49,10 @@ export interface SlackInstallGeneration {
   name?: string;
   encryptedClientSecret?: string;
   encryptedSigningSecret?: string;
+  /** When the app was last added, anew or again after removal. */
+  secretSavedAt?: Date;
+  /** When Slack's signed address check last matched `encryptedSigningSecret`. */
+  eventsVerifiedAt?: Date;
   /** Tenant owning active workspaces for this app on the global `#owner` sentinel row. */
   ownerTenant?: string;
   /** True while the first workspace activation or transfer for this app is still settling. */
@@ -142,6 +146,8 @@ export function createSlackInstallGenerationModel(
     name: { type: String, trim: true, maxlength: 100 },
     encryptedClientSecret: { type: String, select: false },
     encryptedSigningSecret: { type: String, select: false },
+    secretSavedAt: Date,
+    eventsVerifiedAt: Date,
     ownerTenant: String,
     unchecked: Boolean,
     claimExpiresAt: Date,
