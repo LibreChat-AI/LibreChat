@@ -7,7 +7,7 @@ import { InMemoryJobStore } from './implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from './GenerationJobManager';
 import { APPROVAL_EXPIRED_ERROR } from './interfaces/IJobStore';
 import { buildPendingAction } from '~/agents/hitl/policy';
-import { createApprovalExpiredHandler } from './expiry';
+import { createExpiryReasonWriter } from './expiry';
 
 jest.spyOn(console, 'log').mockImplementation();
 
@@ -17,9 +17,11 @@ const question: Agents.AskUserQuestionInterruptPayload = {
 };
 const notice = { type: 'error', error: APPROVAL_EXPIRED_ERROR };
 
-describe('createApprovalExpiredHandler', () => {
+describe('an approval that expires', () => {
   let server: MongoMemoryServer;
   let manager: GenerationJobManagerClass;
+  let store: InMemoryJobStore;
+  const settle = jest.fn();
   let methods: ReturnType<typeof createMethods>;
 
   beforeAll(async () => {
@@ -37,21 +39,29 @@ describe('createApprovalExpiredHandler', () => {
   beforeEach(async () => {
     await mongoose.models.Message.deleteMany({});
     manager = new GenerationJobManagerClass();
+    store = new InMemoryJobStore({ ttlAfterComplete: 60000 });
     manager.configure({
-      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60000 }),
+      jobStore: store,
       eventTransport: new InMemoryEventTransport(),
       isRedis: false,
       cleanupOnComplete: false,
     });
     manager.initialize();
+    settle.mockReset().mockResolvedValue(undefined);
+    manager.setApprovalExpiredHandler(settle);
+    manager.setExpiryReasonWriter(createExpiryReasonWriter(methods));
   });
 
   afterEach(async () => {
     await manager.destroy();
   });
 
-  const pause = async (streamId: string, ttlMs?: number) => {
-    await manager.createJob(streamId, 'user-1', streamId);
+  const pause = async (streamId: string, ttlMs?: number, isEnding = false) => {
+    const job = await manager.createJob(streamId, 'user-1', streamId);
+    if (isEnding) {
+      const executionId = job.metadata.providerExecutionId!;
+      await manager.beginProviderExecution(streamId, job.createdAt, executionId);
+    }
     await manager.updateMetadata(streamId, { responseMessageId: 'reply-1' });
     const action = buildPendingAction(question, {
       streamId,
@@ -82,9 +92,34 @@ describe('createApprovalExpiredHandler', () => {
         .lean<Array<{ tenantId?: string; content: unknown[] }>>(),
     );
 
+  /** Follows the stream, and reads the stored reply at the moment the error arrives. */
+  const follow = (streamId: string) => {
+    let attached: Promise<unknown> = Promise.resolve();
+    const content = new Promise<unknown[]>((resolve, reject) => {
+      const onError = () => void stored().then(([saved]) => resolve(saved.content), reject);
+      attached = manager.subscribe(streamId, () => undefined, undefined, onError);
+    });
+    return { attached, content };
+  };
+
+  /** Another server's clean-up found the pause expired. It can only change the job. */
+  const expireElsewhere = async (streamId: string) => {
+    const job = (await store.getJob(streamId))!;
+    await store.transitionStatus(streamId, {
+      from: 'requires_action',
+      to: 'aborted',
+      clear: ['pendingAction', 'pendingActionId'],
+      expectCreatedAt: job.createdAt,
+      patch: {
+        error: APPROVAL_EXPIRED_ERROR,
+        completedAt: Date.now(),
+        terminalHostActionPending: true,
+      },
+    });
+  };
+  const sweep = () => (manager as unknown as { cleanup(): Promise<void> }).cleanup();
+
   it("saves the reason once, on the paused reply of the job's own tenant", async () => {
-    const settle = jest.fn().mockResolvedValue(undefined);
-    manager.setApprovalExpiredHandler(createApprovalExpiredHandler(methods, settle));
     const tenant = { tenantId: 'tenant-a', userId: 'user-1' };
     await reply('conversation-expiry');
     await tenantStorage.run(tenant, () => reply('conversation-expiry'));
@@ -105,8 +140,6 @@ describe('createApprovalExpiredHandler', () => {
   });
 
   it('saves the reason when the answer arrives just after the deadline', async () => {
-    const settle = jest.fn().mockResolvedValue(undefined);
-    manager.setApprovalExpiredHandler(createApprovalExpiredHandler(methods, settle));
     await reply('conversation-late');
     const action = await pause('conversation-late', 60_000);
     const later = Date.now() + 120_000;
@@ -126,20 +159,54 @@ describe('createApprovalExpiredHandler', () => {
     const offline = new mongoose.Mongoose();
     offline.set('bufferCommands', false);
     createModels(offline);
-    const settle = jest.fn().mockResolvedValue(undefined);
-    const handler = createApprovalExpiredHandler(createMethods(offline), settle);
-    const job = {
-      streamId: 'c-1',
-      userId: 'user-1',
-      conversationId: 'c-1',
-      responseMessageId: 'reply-1',
-      createdAt: 1,
-      completedAt: 2,
-      syncSent: false,
-      status: 'aborted' as const,
-    };
+    manager.setExpiryReasonWriter(createExpiryReasonWriter(createMethods(offline)));
+    await reply('conversation-offline');
+    const action = await pause('conversation-offline');
+    const seen = follow('conversation-offline');
+    await seen.attached;
 
-    await expect(handler('c-1', job)).rejects.toThrow('bufferCommands');
-    expect(settle).toHaveBeenCalledWith('c-1', job);
+    await manager.expireApproval('conversation-offline', action.actionId);
+    expect(await seen.content).toHaveLength(1);
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(await store.getJob('conversation-offline')).toMatchObject({
+      terminalHostActionPending: true,
+    });
+
+    manager.setExpiryReasonWriter(createExpiryReasonWriter(methods));
+    await sweep();
+    expect((await stored())[0].content).toContainEqual(notice);
+    expect(await store.getJob('conversation-offline')).not.toHaveProperty(
+      'terminalHostActionPending',
+    );
+  });
+
+  describe('when the live stream ends with the reason', () => {
+    it('has saved it for a browser that follows a pause another server expired', async () => {
+      await reply('conversation-elsewhere');
+      await pause('conversation-elsewhere');
+      const seen = follow('conversation-elsewhere');
+      await seen.attached;
+      await expireElsewhere('conversation-elsewhere');
+      await sweep();
+      expect(await seen.content).toContainEqual(notice);
+    });
+
+    it('has saved it while the paused run is still ending', async () => {
+      await reply('conversation-ending');
+      await pause('conversation-ending', undefined, true);
+      const seen = follow('conversation-ending');
+      await seen.attached;
+      await expireElsewhere('conversation-ending');
+      await sweep();
+      expect(await seen.content).toContainEqual(notice);
+      expect(settle).not.toHaveBeenCalled();
+    });
+
+    it('has saved it for a browser that comes before the sweep', async () => {
+      await reply('conversation-reload');
+      await pause('conversation-reload');
+      await expireElsewhere('conversation-reload');
+      expect(await follow('conversation-reload').content).toContainEqual(notice);
+    });
   });
 });
