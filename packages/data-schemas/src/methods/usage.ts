@@ -3,6 +3,8 @@ import { usageKinds } from 'librechat-data-provider';
 import type {
   ItemUsage,
   ToolCause,
+  ToolFault,
+  ToolDoubt,
   UsagePage,
   UsageItem,
   UsageSection,
@@ -27,12 +29,18 @@ const batchSize = 100;
 type Item = { tenantId: string | undefined; kind: UsageKind; itemId: string };
 type Use = Omit<Item, 'kind'> & {
   kind: StoredKind;
+  /** The saved agent that made a `call`, or nothing in a chat without one. */
+  agentId?: string;
   userId: string;
   /** The deployment's key, or the one derived from it for this tenant (`deriveUsageKey`). */
   secret: string | Buffer;
   at?: Date;
   failed?: boolean;
   cause?: ToolCause;
+  /** What kind of error ended a `call`. */
+  fault?: ToolFault;
+  /** How many results of a `call` were rated, and the doubts among them. */
+  ratings?: Partial<Record<'rated' | ToolDoubt, number>>;
   /** 0 for the end of a call that was counted before. */
   uses?: 0 | 1;
   retentionDays?: number;
@@ -41,6 +49,12 @@ type Use = Omit<Item, 'kind'> & {
 type Report = Catalog & { start: Date; end: Date; now: Date; limit: number };
 type Detail = Item & ({ days: UsageDays; now?: Date } | Pick<Report, 'start' | 'end' | 'now'>);
 type Ranked = Omit<UsageRow, 'name' | 'lastUsed'> & { lastUsed: Date };
+
+/** The item of a `call` row. An agent's id has no slash, so the first one ends it. */
+function callItem(agentId: string | undefined, tool: string): string {
+  return `${agentId ?? ''}/${tool}`;
+}
+
 function empty(): ItemUsage {
   return { users: 0, uses: 0, failed: 0, lastUsed: null, daily: [] };
 }
@@ -58,7 +72,11 @@ export interface UsageMethods {
     at: Date,
     retentionDays: number | null,
   ): Promise<void>;
-  getUsageSince(tenantId: string | undefined, now?: Date, kind?: 'tool'): Promise<Date | null>;
+  getUsageSince(
+    tenantId: string | undefined,
+    now?: Date,
+    kind?: 'tool' | 'call',
+  ): Promise<Date | null>;
   resolveUsageItem(input: Catalog & Item & { ownerId?: string }): Promise<UsageItem | null>;
   getUsageComparison(
     input: Report & { page: number; kind?: UsageKind; order?: 'asc' | 'desc' },
@@ -101,7 +119,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     }
     const previous = await coverage.findOneAndUpdate(
       filter,
-      { $min: { retentionDays, tools: at }, $setOnInsert: { since: at } },
+      { $min: { retentionDays, tools: at, calls: at }, $setOnInsert: { since: at } },
       { upsert: true, returnDocument: 'before' },
     );
     if (!previous) observed.delete(filter.tenantId);
@@ -112,12 +130,17 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     }
   }
 
-  async function getUsageSince(tenantId: string | undefined, now = new Date(), kind?: 'tool') {
+  async function getUsageSince(
+    tenantId: string | undefined,
+    now = new Date(),
+    kind?: 'tool' | 'call',
+  ) {
     const row = await coverage
       .findOne({ tenantId: usagePartition(tenantId) })
       .read('primary')
       .lean();
-    if (!row || (kind && !row.tools)) return null;
+    const counted = kind === 'call' ? row?.calls : row?.tools;
+    if (!row || (kind && !counted)) return null;
     // The viewer may retain activity longer than the deployment. Only days
     // inside both the collection interval and the tenant TTL are complete.
     const today = midnight(now).getTime();
@@ -130,7 +153,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
         first = Math.max(first, Math.min(expired, window.last.getTime()) + dayMs);
       }
     }
-    const since = Math.max(row.since.getTime(), kind && row.tools ? row.tools.getTime() : 0);
+    const since = Math.max(row.since.getTime(), kind && counted ? counted.getTime() : 0);
     return new Date(Math.max(first, since));
   }
   const { resolveUsageItem, names, liveStages } = usageCatalog(mongoose);
@@ -171,6 +194,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
 
   async function prepare(input: Use) {
     const { userId, secret, at = new Date(), cause, uses = 1, retentionDays = 90 } = input;
+    const { kind, agentId, fault, ratings } = input;
     const failed = input.failed === true || cause === 'failed';
     if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 90) {
       throw new RangeError('Invalid usage retention');
@@ -178,9 +202,10 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     if (!secret || !userId) {
       throw new Error('Missing item usage identity');
     }
-    const item = identity(input);
+    const shared = kind === 'call';
+    const item = identity(shared ? { ...input, itemId: callItem(agentId, input.itemId) } : input);
     const key = typeof secret === 'string' ? deriveUsageKey(secret, item.tenantId) : secret;
-    const actor = createHmac('sha256', key).update(userId).digest('hex');
+    const actor = shared ? '' : createHmac('sha256', key).update(userId).digest('hex');
     const day = midnight(at);
     if (retentionDays < 90) await noteRetention(item.tenantId, retentionDays, day);
     return {
@@ -190,6 +215,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
           uses,
           failed: Number(failed),
           ...(cause && cause !== 'failed' && { [cause]: 1 }),
+          ...(shared && { ...ratings, ...(fault && { [fault]: 1 }) }),
         },
         $max: { lastUsed: at },
         // A change of policy can shorten a live bucket but never extend its lifetime.

@@ -5930,7 +5930,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
   } = handlerOptions;
   /** Kept by each task this run sends to the background, for the turn that reports it. */
   const trigger = captureTrigger(runContext);
-  const callTrack: CallTrack = { causes: new Map(), usage: handlerOptions.turnUsage };
+  const callTrack: CallTrack = { endings: new Map(), usage: handlerOptions.turnUsage };
 
   const handler: EventHandler = {
     handle: async (_event: string, data: ToolExecuteBatchRequest) => {
@@ -5992,7 +5992,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
        * {@link createSkillFilesHandoff}); `undefined` leaves every other batch
        * fully concurrent. */
       let skillFilesHandoff: SkillFilesHandoff | undefined;
-      const calls = trackCalls(callTrack, toolCalls, runSignal);
+      const calls = trackCalls(callTrack, { toolCalls, agentId, signal: runSignal });
       /** Reports a settled result so the agent graph can emit that call's
        * completion immediately instead of waiting for the whole batch;
        * `resolve` below remains the authoritative batch outcome. */

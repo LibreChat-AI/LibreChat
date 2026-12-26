@@ -9,15 +9,16 @@ import {
   parseCommandOutput,
   isMemoryFailureOutput,
 } from 'librechat-data-provider';
-import type { ToolCallRequest, ToolExecuteResult, EventHandler } from '@librechat/agents';
+import type { EventHandler, ToolExecuteResult, ToolExecuteBatchRequest } from '@librechat/agents';
 import type { ToolCause, ToolRatingEvent } from 'librechat-data-provider';
 import type { RatedCall } from '~/agents/rating/evidence';
 import type { ToolRater } from '~/agents/rating/rater';
-import type { TurnUsage } from './record';
+import type { EndedCall, TurnUsage } from './record';
 import { isInterruptedToolResult } from '~/agents/steering/tools';
 import { SEARCH_WORKSPACE_TOOL_NAME } from '~/agents/tools';
 import { workspaceCause } from '~/code/workspace';
 import { isAbortError } from '~/utils/errors';
+import { readFault } from './faults';
 
 const TIMED_OUT =
   /\btimed out\b|\b(?:due to|request) timeout\b|\btimeout of \d+ ?ms exceeded\b|\b(?:ETIMEDOUT|ECONNABORTED)\b/i;
@@ -47,9 +48,13 @@ function textCause(message: string): ToolCause {
   return TIMED_OUT.test(message.slice(0, HEAD)) ? 'timeout' : 'failed';
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** Why a call that threw gave no result. */
 function errorCause(error: unknown): ToolCause {
-  return workspaceCause(error) ?? textCause(error instanceof Error ? error.message : String(error));
+  return workspaceCause(error) ?? textCause(errorText(error));
 }
 
 /** A timeout is a cause; a stop by the user or a message sent meanwhile is not. */
@@ -97,12 +102,18 @@ function successCause(
   return nothing || (artifact == null && isEmpty(content)) ? 'empty' : undefined;
 }
 
-/** Why the calls of a run gave no result, by the step of each call, until that step closes. */
-type Causes = Map<string, ToolCause | undefined>;
+/** How a call ended. `call` is absent for one whose agent is not known, such as a subagent's. */
+interface Ending {
+  cause?: ToolCause;
+  call?: EndedCall;
+}
+
+/** How the calls of a run ended, by the step of each call, until that step closes. */
+type Endings = Map<string, Ending>;
 
 /** A step shows one call, so one that made several keeps no cause. */
-function keep(causes: Causes, stepId: string | undefined, cause: ToolCause | undefined): void {
-  if (stepId) causes.set(stepId, causes.has(stepId) ? undefined : cause);
+function keep(endings: Endings, stepId: string | undefined, ending: Ending): void {
+  if (stepId) endings.set(stepId, endings.has(stepId) ? {} : ending);
 }
 
 interface Call {
@@ -119,21 +130,21 @@ interface Call {
 
 /** What is known of the calls of one run. `usage` is absent while usage is not recorded. */
 export interface CallTrack {
-  causes: Causes;
+  endings: Endings;
   usage?: TurnUsage;
 }
 
 /**
  * Finds out how each tool call of one batch ended, for the chat and for the usage counts. Only the
- * tool's name and a fixed cause leave this function, never output, arguments or messages.
+ * tool's name, its agent and the names of fixed lists leave this function, never output, arguments
+ * or messages.
  */
 export function trackCalls(
-  { causes, usage }: CallTrack,
-  requests: readonly ToolCallRequest[],
-  signal?: AbortSignal,
+  { endings, usage }: CallTrack,
+  { toolCalls, agentId, signal }: Pick<ToolExecuteBatchRequest, 'toolCalls' | 'agentId' | 'signal'>,
 ) {
   const calls = new Map<string, Call>();
-  for (const { id, name, stepId } of requests) {
+  for (const { id, name, stepId } of toolCalls) {
     calls.set(id, {
       name,
       stepId,
@@ -166,8 +177,12 @@ export function trackCalls(
     if (!call || call.reported || call.name === Constants.CHECK_BACKGROUND_TASK) return;
     call.reported = true;
     const found = cause(call, result);
-    keep(causes, call.stepId, found);
-    usage?.tool(call.known ? call.name : UNKNOWN_TOOL, found);
+    const name = call.known ? call.name : UNKNOWN_TOOL;
+    keep(endings, call.stepId, { cause: found, call: { name, agentId, at: new Date() } });
+    usage?.tool(name, found, {
+      agentId,
+      fault: readFault(found, result.errorMessage ?? result.content),
+    });
   };
 
   return {
@@ -201,17 +216,19 @@ export function trackCalls(
       const call = calls.get(id);
       if (!call || !usage) return;
       const { name, at } = call;
-      const end = (found?: ToolCause) => usage.settle(name, found, at);
+      const end = (found?: ToolCause, text?: unknown) =>
+        usage.settle(name, found, at, { agentId, fault: readFault(found, text) });
       void execution.then(
         (result) =>
           end(
             result.status === 'error'
               ? failureCause(result)
               : successCause(name, result, call.command),
+            result.errorMessage ?? result.content,
           ),
         (error) => {
           if (source() === 'timeout') return end('timeout');
-          if (source() !== 'manual') end(errorCause(error));
+          if (source() !== 'manual') end(errorCause(error), errorText(error));
         },
       );
     },
@@ -284,7 +301,7 @@ export function reportCauses(
   const { [StepEvents.ON_TOOL_RATING]: own, ...handlers } = given;
   const track = execute && tracks.get(execute);
   if (!track) return handlers;
-  const { causes, usage } = track;
+  const { endings, usage } = track;
 
   const complete = (data: unknown): void => {
     if (!isCompletedStep(data)) return;
@@ -295,7 +312,7 @@ export function reportCauses(
     // A declined call was never made.
     if (output.startsWith('Blocked: ')) return;
     const cause = signal && isStopped(output, signal) ? abortCause(signal) : subagentCause(output);
-    keep(causes, id, cause);
+    keep(endings, id, { cause });
     usage?.tool(name, cause);
   };
   const rating: RatingHandler | undefined = own;
@@ -309,15 +326,20 @@ export function reportCauses(
     results.set(stepId, results.has(stepId) ? undefined : { ...tool_call, name, stepId });
   };
   /** Follows the close of the step, so neither the run nor the model's next turn waits for it. */
-  const rate = (call: RatedCall, ...rest: Rest): void => {
-    void rater?.rate(call, (found) =>
-      rating?.handle(StepEvents.ON_TOOL_RATING, { id: call.stepId, rating: found }, ...rest),
-    );
+  const rate = (result: RatedCall, call: Ending['call'], ...rest: Rest): void => {
+    void rater?.rate(result, (found) => {
+      if (call) usage?.rating(call, found);
+      return rating?.handle(
+        StepEvents.ON_TOOL_RATING,
+        { id: result.stepId, rating: found },
+        ...rest,
+      );
+    });
   };
   const close = <T>(data: T): T => {
     if (!isClosedStep(data)) return data;
-    const cause = causes.get(data.id);
-    causes.delete(data.id);
+    const cause = endings.get(data.id)?.cause;
+    endings.delete(data.id);
     return cause ? { ...data, cause } : data;
   };
   const reporting = { ...handlers };
@@ -338,10 +360,10 @@ export function reportCauses(
         const id = isClosedStep(data) ? data.id : '';
         const result = results.get(id);
         results.delete(id);
-        /** A call without a cause gave a result, and only a result can be rated. */
-        const call = causes.has(id) && !causes.get(id) ? result : undefined;
+        const ending = endings.get(id);
         await closed.handle(event, close(data), metadata, graph);
-        if (call) rate(call, metadata, graph);
+        /** A call without a cause gave a result, and only a result can be rated. */
+        if (result && ending && !ending.cause) rate(result, ending.call, metadata, graph);
       },
     };
   }

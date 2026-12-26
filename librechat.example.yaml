@@ -614,9 +614,14 @@ interface:
   # insights:
   #   enabled: true
   #   limit: 8
+  #   fixes:
+  #     # How sure a rating (endpoints.agents.toolRating) must be that a tool call missed before
+  #     # it is counted as a doubt (0.5 to 1). Changing it affects new calls only.
+  #     minDoubt: 0.7
   insights: true
-  # Record daily item usage, and how tool calls end, for 90 days. Only counts are kept. No
-  # historical activity is imported.
+  # Record daily item usage, and how tool calls end, for 90 days. Only counts are kept: per person
+  # and tool, and per agent and tool with the kind of error but without the person. No historical
+  # activity is imported.
   usageStats: false
   # Set a shorter lifetime for new buckets (1 to 90 UTC days).
   usageStatsRetentionDays: 90

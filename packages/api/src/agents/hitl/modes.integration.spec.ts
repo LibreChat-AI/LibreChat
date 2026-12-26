@@ -312,6 +312,7 @@ it('counts a call that waited for an approval once, after it ran', async () => {
   expect(write).toHaveBeenCalledTimes(1);
   expect(write.mock.calls[0]).toEqual([
     expect.objectContaining({ kind: 'tool', itemId: name, cause: undefined }),
+    expect.objectContaining({ kind: 'call', itemId: name, cause: undefined }),
   ]);
 });
 
