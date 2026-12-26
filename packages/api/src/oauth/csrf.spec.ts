@@ -1,5 +1,7 @@
 import crypto from 'crypto';
+import express from 'express';
 import jwt from 'jsonwebtoken';
+import request from 'supertest';
 import { SESSION_HINT_COOKIE } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import {
@@ -15,7 +17,9 @@ import {
   setOAuthSessionCookie,
   setOAuthSession,
   validateOAuthCsrf,
+  validateOAuthSession,
   generateOAuthCsrfToken,
+  endOtherOAuthSignIns,
 } from './csrf';
 
 describe('OAuth browser binding cookie paths', () => {
@@ -57,6 +61,13 @@ describe('OAuth browser binding cookie paths', () => {
       setOAuthSessionCookie(res, 'user-123');
       expect(res.cookie).toHaveBeenCalledWith(
         'oauth_session',
+        generateOAuthCsrfToken('user-123'),
+        expect.objectContaining({ path: `${basePath}/api`, httpOnly: true, sameSite: 'lax' }),
+      );
+      const req = { originalUrl: '/oauth/google/callback' };
+      endOtherOAuthSignIns({ ...res, req } as unknown as Response, 'user-123');
+      expect(res.cookie).toHaveBeenCalledWith(
+        'oauth_signed_in',
         generateOAuthCsrfToken('user-123'),
         expect.objectContaining({ path: `${basePath}/api`, httpOnly: true, sameSite: 'lax' }),
       );
@@ -334,10 +345,13 @@ describe('signing in while OAuth sign-ins are pending', () => {
     process.env.JWT_SECRET = previous;
   });
 
-  /** A browser that brings `oauth_session` of `holder`, or none. */
-  const browser = (holder?: string) => {
-    const cookies = holder ? { oauth_session: generateOAuthCsrfToken(holder) } : {};
-    const req = { cookies };
+  /** A browser that brings `oauth_session` of `holder`, `oauth_signed_in` of `named`, or neither. */
+  const browser = (holder?: string, named?: string) => {
+    const cookies = {
+      ...(holder && { oauth_session: generateOAuthCsrfToken(holder) }),
+      ...(named && { oauth_signed_in: generateOAuthCsrfToken(named) }),
+    };
+    const req = { cookies, originalUrl: '/api/auth/login' };
     const res = { req, cookie: jest.fn(), clearCookie: jest.fn() } as unknown as Response;
     return { req: req as unknown as Request, res };
   };
@@ -359,6 +373,7 @@ describe('signing in while OAuth sign-ins are pending', () => {
     expect(set(res)).not.toContain('oauth_session');
     expect(cleared(res)).toEqual([
       'oauth_session',
+      'oauth_signed_in',
       'oauth_csrf',
       'oauth_csrf',
       'oauth_csrf',
@@ -367,15 +382,26 @@ describe('signing in while OAuth sign-ins are pending', () => {
   });
 
   it.each([
-    ['the same person signs in again', 'first'],
-    ['the browser brings none', undefined],
-  ])('sets and clears nothing when %s', (_case, holder) => {
-    const { res } = browser(holder);
+    ['the same person signs in again', 'first', undefined],
+    ['the browser brings none', undefined, undefined],
+    ['a provider sign-in has only named them', undefined, 'first'],
+  ])('sets and clears nothing when %s', (_case, holder, named) => {
+    const { res } = browser(holder, named);
 
     signIn(res, 'first');
 
     expect(set(res)).not.toContain('oauth_session');
     expect(cleared(res)).toEqual([]);
+  });
+
+  it('takes an empty cookie for one that names nobody, not for none', () => {
+    const { req, res } = browser();
+    req.cookies = { oauth_session: generateOAuthCsrfToken('first'), oauth_signed_in: '' };
+    expect(validateOAuthSession(req, 'first')).toBe(false);
+
+    req.cookies = { oauth_session: '', oauth_signed_in: generateOAuthCsrfToken('second') };
+    signIn(res, 'second');
+    expect(cleared(res)).toContain('oauth_session');
   });
 
   it('keeps the owner for another day with every new start', () => {
@@ -385,6 +411,103 @@ describe('signing in while OAuth sign-ins are pending', () => {
     setOAuthSession(req, res, jest.fn());
 
     expect(set(res)).toContain('oauth_session');
+  });
+});
+
+describe('a sign-in and the connections under way in the browser', () => {
+  const previous = process.env;
+  beforeAll(() => {
+    process.env = { ...previous, JWT_SECRET: 'csrf-test-secret' };
+    delete process.env.DOMAIN_SERVER;
+  });
+  afterAll(() => {
+    process.env = previous;
+  });
+
+  type Issue = (res: Response, userId: string) => void;
+
+  const local: Issue = (res, userId) =>
+    setLocalSessionCookies(res, {
+      userId,
+      refreshToken: 'refresh',
+      expires: new Date(Date.now() + 3600000),
+    });
+  const openid: Issue = (res, userId) =>
+    setOpenIDMarkerCookies(res, {
+      userId,
+      expires: new Date(Date.now() + 3600000),
+      refreshExpiryMs: 3600000,
+      reuseTokens: false,
+    });
+
+  /** A browser that keeps cookies by path, in front of one sign-in route and two connections. */
+  const browser = (signInPath: string, issue: Issue) => {
+    const app = express();
+    app.use((req, _res, next) => {
+      const pairs = (req.headers.cookie ?? '').split('; ');
+      req.cookies = Object.fromEntries(pairs.map((pair) => pair.split('=')));
+      next();
+    });
+    app.post(`${signInPath}/:userId`, (req, res) => {
+      issue(res, req.params.userId);
+      res.end();
+    });
+    app.post('/api/mcp/start/:userId', (req, res) => {
+      const { userId } = req.params;
+      setOAuthSessionCookie(res, userId);
+      setOAuthCsrfCookie(res, `${userId}:either`, '/api/mcp');
+      setOAuthCsrfCookie(res, `${userId}:both`, '/api/mcp', undefined, 'oauth_csrf_flow');
+      res.end();
+    });
+    app.get('/api/mcp/finish/:userId', (req, res) => {
+      const { userId } = req.params;
+      res.json({
+        either:
+          validateOAuthCsrf(req, res, `${userId}:either`, '/api/mcp') ||
+          validateOAuthSession(req, userId),
+        both:
+          validateOAuthSession(req, userId) &&
+          validateOAuthCsrf(req, res, `${userId}:both`, '/api/mcp', 'oauth_csrf_flow'),
+      });
+    });
+    const agent = request.agent(app);
+    return {
+      signIn: (userId: string) => agent.post(`${signInPath}/${userId}`).expect(200),
+      start: (userId: string) => agent.post(`/api/mcp/start/${userId}`).expect(200),
+      finish: async (userId: string) => (await agent.get(`/api/mcp/finish/${userId}`)).body,
+    };
+  };
+
+  it.each<[string, string, Issue]>([
+    ['password, LDAP, passkey or two-factor', '/api/auth/login', local],
+    ['an admin panel password', '/api/admin/login/local', local],
+    ['a token refresh', '/api/auth/refresh', local],
+    ['an OpenID token refresh', '/api/auth/refresh', openid],
+    ['OpenID', '/oauth/openid/callback', openid],
+    ['OpenID with local tokens', '/oauth/openid/callback', local],
+    ['Google, GitHub, Discord or Facebook', '/oauth/google/callback', local],
+    ['SAML or Apple', '/oauth/saml/callback', local],
+  ])('by %s ends what another person started and keeps their own', async (_way, path, issue) => {
+    const other = browser(path, issue);
+    await other.start('first');
+    await other.signIn('second');
+    await expect(other.finish('first')).resolves.toEqual({ either: false, both: false });
+
+    const same = browser(path, issue);
+    await same.start('first');
+    await same.signIn('first');
+    await expect(same.finish('first')).resolves.toEqual({ either: true, both: true });
+  });
+
+  it('completes a connection started after a provider sign-in, across a refresh', async () => {
+    const { signIn, start, finish } = browser('/oauth/google/callback', local);
+    await signIn('first');
+    await signIn('second');
+
+    await start('second');
+    await signIn('second');
+
+    await expect(finish('second')).resolves.toEqual({ either: true, both: true });
   });
 });
 
