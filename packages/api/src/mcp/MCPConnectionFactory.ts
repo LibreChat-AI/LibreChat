@@ -160,9 +160,10 @@ export class MCPConnectionFactory {
   private static inflightSilentRefreshes = new Map<string, Promise<MCPOAuthTokens | null>>();
 
   /**
-   * Silent refresh is a best-effort optimization before interactive OAuth.
-   * Keep the cap short so a stalled refresh still leaves most of the factory
-   * connect budget for OAuth discovery, registration, and `oauthStart`.
+   * How long a request waits for the provider to issue new tokens. After that it waits up to
+   * `getSilentRefreshBudgetMs` in all, because the refresh has succeeded and only storing the
+   * tokens is left. Either limit ends only this wait and fails the connection as retryable, without
+   * a sign-in prompt: the shared refresh runs on, so a later request can find its tokens.
    */
   private static readonly SILENT_REFRESH_TIMEOUT_MS = 5_000;
   private static readonly SILENT_REFRESH_ABORT_GRACE_MS = 1_000;
@@ -1017,12 +1018,15 @@ export class MCPConnectionFactory {
     return Math.min(factoryConnectTimeout, connectionOAuthTimeout);
   }
 
+  /** The most a silent refresh may take of the connect timeout. */
+  private getSilentRefreshBudgetMs(): number {
+    return Math.max(1, Math.floor(this.getConnectionOAuthTimeoutMs() * 0.4));
+  }
+
   private getSilentRefreshTimeoutMs(): number {
-    const oauthTimeout = this.getConnectionOAuthTimeoutMs();
-    const silentRefreshBudgetMs = Math.floor(oauthTimeout * 0.4);
-    return Math.max(
-      1,
-      Math.min(MCPConnectionFactory.SILENT_REFRESH_TIMEOUT_MS, silentRefreshBudgetMs),
+    return Math.min(
+      MCPConnectionFactory.SILENT_REFRESH_TIMEOUT_MS,
+      this.getSilentRefreshBudgetMs(),
     );
   }
 
@@ -1332,17 +1336,25 @@ export class MCPConnectionFactory {
       return inflight;
     }
 
-    const timeoutMs = this.getSilentRefreshTimeoutMs();
+    const budgetMs = this.getSilentRefreshBudgetMs();
+    const providerMs = this.getSilentRefreshTimeoutMs();
     const abortController = new AbortController();
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let providerTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    let budgetTimeoutId: ReturnType<typeof setTimeout> | undefined;
     let abortGraceTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const clearTimeouts = () => {
+      clearTimeout(providerTimeoutId);
+      clearTimeout(budgetTimeoutId);
+    };
     const refreshPromise = this.runSilentRefresh(
       abortController.signal,
       bindingDigest,
+      () => clearTimeout(providerTimeoutId),
       rejectedCredentialSetId,
     );
     const promise = new Promise<MCPOAuthTokens | null>((resolve, reject) => {
-      timeoutId = setTimeout(() => {
+      const giveUp = (timeoutMs: number) => {
+        clearTimeouts();
         abortController.abort();
         abortGraceTimeoutId = setTimeout(
           releaseLock,
@@ -1357,7 +1369,9 @@ export class MCPConnectionFactory {
             new Error('Silent refresh timed out'),
           ),
         );
-      }, timeoutMs);
+      };
+      providerTimeoutId = setTimeout(giveUp, providerMs, providerMs);
+      budgetTimeoutId = setTimeout(giveUp, budgetMs, budgetMs);
 
       refreshPromise.then(resolve, (error: unknown) => {
         /** Every joiner waits on this same contended credential, so they share the retry. */
@@ -1370,11 +1384,7 @@ export class MCPConnectionFactory {
         );
         resolve(null);
       });
-    }).finally(() => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-    });
+    }).finally(clearTimeouts);
     function releaseLock() {
       if (abortGraceTimeoutId) {
         clearTimeout(abortGraceTimeoutId);
@@ -1397,6 +1407,7 @@ export class MCPConnectionFactory {
   private async runSilentRefresh(
     signal: AbortSignal,
     singleFlightScope: string,
+    onTokensIssued: () => void,
     rejectedCredentialSetId?: string | null,
   ): Promise<MCPOAuthTokens | null> {
     try {
@@ -1415,6 +1426,7 @@ export class MCPConnectionFactory {
           coordinateRefresh: this.serverConfig.oauthRefreshCoordination,
           persistenceWaitTimeoutMs: this.serverConfig.oauthPersistenceWaitTimeout,
           signal,
+          onTokensIssued,
           /**
            * Drop any previously cached `mcp_get_tokens` result so the next
            * `getOAuthTokens` reads the freshly persisted tokens rather than the
