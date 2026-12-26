@@ -92,12 +92,18 @@ const requireObjectId = (value: string, label: string): ObjectId => {
   return new ObjectId(value);
 };
 
+/** Leaves out the write epoch: on Redis every turn, one the filter rejects included, stamps its
+ *  conversation's stored rows with it so an older run can no longer write to them. */
 async function captureMongoSnapshot(selectors: MongoSnapshotSelector[]): Promise<MongoSnapshot> {
   return withMongo(async (db) => {
     const entries = await Promise.all(
       selectors.map(async ({ key, collection, filter }) => [
         key,
-        await db.collection(collection).find(filter).sort({ _id: 1 }).toArray(),
+        await db
+          .collection(collection)
+          .find(filter, { projection: { generationWriteEpoch: 0 } })
+          .sort({ _id: 1 })
+          .toArray(),
       ]),
     );
     return Object.fromEntries(entries) as MongoSnapshot;

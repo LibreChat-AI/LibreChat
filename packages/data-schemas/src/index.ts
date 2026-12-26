@@ -107,7 +107,11 @@ export {
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
-export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export type {
+  OwnedRunGrant,
+  RunGrantExtension,
+  SubscriptionGrantStorage,
+} from './methods/runGrant';
 export {
   fixedOccurrenceToken,
   withFixedScheduleWriter,
@@ -351,6 +355,7 @@ export {
   isReservedTenantId,
 } from './config/tenantContext';
 export type { TenantContext, KeySpend } from './config/tenantContext';
+export { isTenantIsolationStrict, resetTenantStrictCache } from './tenant/policy';
 export {
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,

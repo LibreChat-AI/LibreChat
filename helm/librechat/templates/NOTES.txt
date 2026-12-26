@@ -12,6 +12,12 @@ A pod killed before it finishes shutting down leaves its runs unclaimed until th
 loses queued steers. Set it above 60 (the chart default is 75), plus the duration of any preStop hook.
 
 {{ end -}}
+{{- if and .Values.agentHost.enabled .Values.librechat.existingConfigYaml }}
+Agent runs execute in {{ include "librechat.agentHost.fullname" . }} once librechat.yaml in ConfigMap {{ .Values.librechat.existingConfigYaml }} holds:
+
+{{ include "librechat.agentHost.exampleConfig" . }}
+
+{{ end -}}
 1. Get the application URL by running these commands:
 {{- if .Values.ingress.enabled }}
 {{- $covered := list }}

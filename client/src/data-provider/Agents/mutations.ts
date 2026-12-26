@@ -498,7 +498,15 @@ export const useRevertAgentVersionMutation = (
       });
     },
     {
-      onMutate: (variables) => options?.onMutate?.(variables),
+      onMutate: async (variables) => {
+        await Promise.all([
+          queryClient.cancelQueries([QueryKeys.agent, variables.agent_id]),
+          queryClient.cancelQueries([QueryKeys.agent, variables.agent_id, 'expanded']),
+          queryClient.cancelQueries([QueryKeys.agent, variables.agent_id, 'versions']),
+          queryClient.cancelQueries([QueryKeys.actions]),
+        ]);
+        return options?.onMutate?.(variables);
+      },
       onError: (error, variables, context) => options?.onError?.(error, variables, context),
       onSuccess: (revertedAgent, variables, context) => {
         queryClient.setQueryData<t.Agent>([QueryKeys.agent, variables.agent_id], revertedAgent);
@@ -507,6 +515,7 @@ export const useRevertAgentVersionMutation = (
           revertedAgent,
         );
         queryClient.invalidateQueries([QueryKeys.agent, variables.agent_id, 'versions']);
+        queryClient.invalidateQueries([QueryKeys.actions]);
 
         ((keys: t.AgentListParams[]) => {
           keys.forEach((key) => {

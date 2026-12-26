@@ -70,6 +70,7 @@ function resolve(github, { inputs = {}, coverage = {}, vars = {} } = {}) {
       recovery: runs('replica_recovery'),
       apps: runs('mcp_apps'),
       gate: runs('e2e'),
+      window: runs('window'),
     },
     matrix: interpolate(shards.strategy.matrix, context, functions),
     toolingMatrix: interpolate(workflow.jobs.e2e_tooling.strategy.matrix, context, functions),
@@ -86,6 +87,7 @@ const everyLane = {
   recovery: true,
   apps: true,
   gate: true,
+  window: false,
 };
 
 /** True when the gate's last step runs, which is the step that fails the required check. */
@@ -597,7 +599,7 @@ test('a push to dev runs every lane on the pull request matrix with nothing narr
   assert.deepEqual(workflow.on.push.branches, ['dev']);
   assert.deepEqual(workflow.on.push.paths, workflow.on.pull_request.paths);
   const { jobs, matrix } = resolve(pushToDev);
-  assert.deepEqual(jobs, everyLane);
+  assert.deepEqual(jobs, { ...everyLane, window: true });
   assert.deepEqual(matrix, prMatrix);
   assert.equal(gateFails({}), false);
   assert.equal(gateFails({ shards: 'failure' }), true);
@@ -631,6 +633,7 @@ function levels(github, options) {
     mcp_apps: jobs.apps,
     e2e_tooling: jobs.tooling,
     e2e: jobs.gate,
+    window: jobs.window,
   };
   assert.deepEqual(Object.keys(ids).sort(), Object.keys(workflow.jobs).sort());
   const depth = (id) => {
@@ -815,6 +818,69 @@ test('dev pushes never cancel each other and share no group with any other event
   assert.ok(others.every(({ cancels }) => cancels === true));
 });
 
+/** Runs a step of the window job against a fake `gh` and a `sleep` that records its argument. */
+function hold(t, id, gh) {
+  const scratch = mkdtempSync(join(scriptsDir, '.playwright-matrix-test-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  for (const file of ['summary', 'slept', 'asked']) writeFileSync(join(scratch, file), '');
+  const script = (name, body) =>
+    writeFileSync(join(scratch, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o700 });
+  script('gh', `echo "$2" >> asked\n${gh}`);
+  script('sleep', 'echo "$1" > slept');
+  const step = workflow.jobs.window.steps.find((entry) => entry.id === id);
+  assert.equal(step['continue-on-error'], true, id);
+  const result = spawnSync('bash', ['-e', '-c', step.run], {
+    cwd: scratch,
+    encoding: 'utf8',
+    timeout: 10000,
+    env: {
+      PATH: `${scratch}:${process.env.PATH}`,
+      REPO: 'fixture/repo',
+      SHA: 'b'.repeat(40),
+      JOBS: 'repos/fixture/repo/actions/runs/7/attempts/1/jobs',
+      WINDOW_MINUTES: String(step.env.WINDOW_MINUTES),
+      GITHUB_STEP_SUMMARY: join(scratch, 'summary'),
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const read = (file) => readFileSync(join(scratch, file), 'utf8').trim();
+  return { slept: Number(read('slept')), summary: read('summary'), asked: read('asked') };
+}
+
+test('a dev run stays in progress until an hour after its first job started', (t) => {
+  const { window } = workflow.jobs;
+  assert.deepEqual(window.needs, ['e2e']);
+  assert.match(window.if, /!cancelled\(\)/, 'a red run holds the window too');
+  assert.ok(window['timeout-minutes'] > 60);
+  const started = (minutes) =>
+    `echo ${new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+/, '')}`;
+  const near = (actual, minutes) =>
+    assert.ok(Math.abs(actual - minutes * 60) <= 15, `${actual}s is not about ${minutes} min`);
+  const held = hold(t, 'wait', started(20));
+  near(held.slept, 40);
+  assert.equal(held.asked, 'repos/fixture/repo/actions/runs/7/attempts/1/jobs?per_page=100');
+  /** A run that waited for runners past the hour lets the next one start. */
+  assert.equal(hold(t, 'wait', started(75)).slept, 0);
+  /** A failed or empty lookup still holds, for the rest of the hour after a usual run. */
+  near(hold(t, 'wait', 'exit 1').slept, 40);
+  near(hold(t, 'wait', 'true').slept, 40);
+});
+
+test('a dev run lists the merges since the last green one', (t) => {
+  const base = 'a'.repeat(40);
+  const listed = hold(
+    t,
+    'merges',
+    `case "$2" in *compare*) echo "- 1234567890 fix: One (#1)";; *) echo ${base};; esac`,
+  );
+  assert.deepEqual(listed.asked.split('\n'), [
+    'repos/fixture/repo/actions/workflows/playwright-mock.yml/runs?branch=dev&event=push&status=success&per_page=1',
+    `repos/fixture/repo/compare/${base}...${'b'.repeat(40)}`,
+  ]);
+  assert.match(listed.summary, /last green run on dev \(aaaaaaaaaa\):\n\n- 1234567890 fix: One/);
+  assert.equal(hold(t, 'merges', 'true').summary, '');
+});
+
 test('a draft runs no lane and no gate until it is marked ready', () => {
   assert.deepEqual(workflow.on.pull_request.types, [
     'opened',
@@ -854,6 +920,7 @@ test('pull request, nightly and manual runs resolve as they did without the push
     recovery: false,
     apps: false,
     gate: false,
+    window: false,
   });
   const sameRepositoryBot = resolve(pullRequest('opened', 'NONE'));
   assert.deepEqual(sameRepositoryBot.jobs, everyLane);

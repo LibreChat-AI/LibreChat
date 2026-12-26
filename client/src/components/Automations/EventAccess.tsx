@@ -2,6 +2,7 @@ import { Button, Spinner } from '@librechat/client';
 import type { EventFormModel } from './EventFields';
 import GrantTools, { grantEnd, grantToolLabel } from '~/components/MCP/GrantTools';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
+import RenewalNote from '~/components/MCP/RenewalNote';
 import { useLocalize } from '~/hooks';
 
 const HOUR_MS = 3_600_000;
@@ -40,6 +41,7 @@ export function NewEventAccess({ f }: { f: EventFormModel }) {
               time: new Date(Date.now() + hours * HOUR_MS).toLocaleString(),
             })}
       </p>
+      {f.allowing != null && <RenewalNote hours={f.allowing.maxLifetimeHours} offer={f.allowing} />}
     </div>
   );
 }
@@ -69,6 +71,7 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
       {data.state === 'active' && data.everything && (
         <p>{localize('com_ui_schedule_consent_everything_allowed')}</p>
       )}
+      {data.renewsOnSignIn && <p>{localize('com_ui_schedule_consent_renews')}</p>}
       {!readOnly && renewing != null && (
         <>
           <p>

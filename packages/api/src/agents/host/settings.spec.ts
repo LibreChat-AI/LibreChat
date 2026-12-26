@@ -46,6 +46,16 @@ describe('readRunHostSettings', () => {
     });
   });
 
+  it('takes the tokens from the environment without a token file', () => {
+    const absent = { host: { ...host, tokenFile: join(folder, 'absent') } };
+    expect(read(absent, true, { AGENT_HOST_TOKEN: `${next}\n${old}\n` })?.tokens).toEqual([
+      next,
+      old,
+    ]);
+    expect(() => read(absent, true, { AGENT_HOST_TOKEN: 'short' })).toThrow('at least 32');
+    expect(() => read(absent, true, { AGENT_HOST_TOKEN: ' ' })).toThrow('ENOENT');
+  });
+
   it('refuses a setup in which the web process could not follow a run', () => {
     writeFileSync(tokenFile, next);
     expect(() => read({ host }, false)).toThrow('USE_REDIS_STREAMS');

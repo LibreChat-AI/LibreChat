@@ -1,8 +1,12 @@
 import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
+import type {
+  SlackWorkspace,
+  SlackAppRegistration,
+  SlackWorkspaceManifest,
+} from 'librechat-data-provider';
 import type { SlackWorkspaceStorage, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
-import type { SlackWorkspace, SlackWorkspaceManifest } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
@@ -68,12 +72,13 @@ function missing(
 function appManifest(
   settings: { configured: boolean; nativeSessions: boolean; setup?: SlackWebhookSetup },
   tenantId: string | undefined,
-  appId: string,
+  { appId, name }: Pick<SlackAppRegistration, 'appId' | 'name'>,
 ): SlackWorkspaceManifest | undefined {
   const { setup } = settings;
   if (!settings.configured || !setup) return undefined;
   try {
     return buildSlackWorkspaceManifest({
+      name,
       redirectUri: setup.redirectUri,
       nativeSessions: settings.nativeSessions,
       tenantId: tenantId || '_',
@@ -255,13 +260,13 @@ export function createSlackWorkspaceHandlers(deps: {
         ? await deps.storage.apps(page.data.cursor, settings.pageSize)
         : { apps: [] };
       const apps = stored.apps.map((app) => {
-        const manifest = appManifest(settings, principal.tenantId, app.appId);
+        const manifest = appManifest(settings, principal.tenantId, app);
         return manifest ? { ...app, manifest } : app;
       });
       res.json({
         configured: settings.configured,
         canManage,
-        setup: settings.setup,
+        setup: canManage ? settings.setup : undefined,
         ...stored,
         apps,
       });
@@ -269,7 +274,12 @@ export function createSlackWorkspaceHandlers(deps: {
     configureApp: browser(async (req, res, principal) => {
       const input = configureBody.safeParse(req.body);
       if (!input.success) {
-        res.status(400).json({ ok: false, error: { code: 'invalid_install' } });
+        const long = input.error.issues.some(
+          ({ code, path }) => code === 'too_big' && path[0] === 'name',
+        );
+        res
+          .status(400)
+          .json({ ok: false, error: { code: long ? 'name_too_long' : 'invalid_install' } });
         return;
       }
       if (!(await deps.settings()).configured) {

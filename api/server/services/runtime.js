@@ -19,7 +19,7 @@ const {
   startRoleCacheInvalidation,
   reportRoleCacheInvalidation,
   initializeDeploymentPlugins,
-  createApprovalExpiredHandler,
+  createExpiryReasonWriter,
   registerDeploymentPluginHooks,
   registerBackgroundTaskShutdown,
   warnOnUnreachableDeliveryPaths,
@@ -48,9 +48,8 @@ const SHUTDOWN_TEARDOWN_RESERVE_MS = 10_000;
 /** Streams, approvals and recovery of the runs in this process. */
 const configureGenerationStreams = (appConfig) => {
   configureGenerationStorage(appConfig);
-  GenerationJobManager.setApprovalExpiredHandler(
-    createApprovalExpiredHandler(agentEventMethods, recordExpiredScheduleApproval),
-  );
+  GenerationJobManager.setExpiryReasonWriter(createExpiryReasonWriter(agentEventMethods));
+  GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
     createAgentEventTerminalHandler(agentEventMethods, {

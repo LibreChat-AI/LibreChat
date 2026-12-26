@@ -9,6 +9,8 @@ import type {
   SharedSlackRoute,
   SharedSlackRouteLookup,
   SharedSlackAppSecurity,
+  SharedSlackSignedRequest,
+  SharedSlackSigner,
   SlackHomeSnapshot,
   SlackAgentSwitchResult,
 } from 'librechat-data-provider';
@@ -31,6 +33,10 @@ const appSecuritySchema = z.object({
   appId: identifier,
   signingSecret: z.string().min(1).max(512),
 });
+const signerSchema = z.discriminatedUnion('signed', [
+  z.object({ signed: z.literal(false) }),
+  z.object({ signed: z.literal(true), appId: identifier.optional() }),
+]);
 const scopeSchema = z.object({ tenantId: tenantIdSchema, channelId: identifier });
 const workspaceSchema = z.object({
   tenantId: tenantIdSchema.optional(),
@@ -61,7 +67,10 @@ export class WorkspaceClient extends ServiceClient {
     super(config, transport);
   }
   async bootstrap(signal?: AbortSignal): Promise<SharedSlackGatewayBootstrap> {
-    const result = bootstrapSchema.parse(await this.request<unknown>(root, undefined, signal));
+    /* The server puts addresses without an app ID in a manifest only after this check-in. */
+    const result = bootstrapSchema.parse(
+      await this.request<unknown>(`${root}?tenantAddresses=1`, undefined, signal),
+    );
     if (
       result.gateway.transport !== 'webhook' ||
       (this.config.SLACK_TRANSPORT && this.config.SLACK_TRANSPORT !== 'webhook')
@@ -80,6 +89,9 @@ export class WorkspaceClient extends ServiceClient {
     if (result.tenantId !== tenantId || result.appId !== appId)
       throw new Error('Slack application scope changed');
     return result;
+  }
+  async signer(input: SharedSlackSignedRequest, signal?: AbortSignal): Promise<SharedSlackSigner> {
+    return signerSchema.parse(await this.request<unknown>(`${root}/signer`, input, signal));
   }
   async route(
     tenantId: string,

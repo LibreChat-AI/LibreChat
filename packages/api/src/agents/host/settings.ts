@@ -25,6 +25,7 @@ export interface RunHostSettings {
  * The deployment's `endpoints.agents.host`, or nothing when runs execute in the web process.
  * Both processes call this at start. Each refuses a token that the other would not accept, and a
  * setup in which the web process could not show, stop or resume a run that executes elsewhere.
+ * `AGENT_HOST_TOKEN`, where it is set, takes the place of the token file.
  */
 export function readRunHostSettings(
   agents: Pick<TAgentsEndpoint, 'host' | 'checkpointer'> | undefined,
@@ -45,7 +46,8 @@ export function readRunHostSettings(
     );
   }
   assertRunHostKeys(env);
-  const tokens = readFileSync(settings.tokenFile, 'utf8')
+  const given = env.AGENT_HOST_TOKEN?.trim() || readFileSync(settings.tokenFile, 'utf8');
+  const tokens = given
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);

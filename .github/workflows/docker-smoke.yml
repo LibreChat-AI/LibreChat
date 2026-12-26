@@ -8,6 +8,10 @@ on:
       - '.dockerignore'
       - 'Dockerfile'
       - 'Dockerfile.multi'
+      - 'docker-compose.yml'
+      - 'docker-compose.agent-host.yml'
+      - 'agent-host.env.example'
+      - '.github/scripts/agent-host-*'
       - 'package.json'
       - 'package-lock.json'
       - 'api/**'
@@ -107,6 +111,21 @@ jobs:
           docker run --rm librechat-api-smoke:ci \
             node -e "const api = require('@librechat/api'); require('@librechat/api/telemetry'); for (const name of ['withSkillUploadIntent', 'reserveSkillBlob', 'createSkillBlobReserver', 'createSkillStorageResolver', 'createSkillBufferWriter']) { if (typeof api[name] !== 'function') throw new Error('Missing Skill upload helper: ' + name); } console.log('module resolution and Skill exports OK')"
 
+      # The chart starts agent runs from a copy of `node` that can be started but not read, as user
+      # 1000. Without a database address the process loads, says so and ends.
+      - name: Verify the production image starts the agent host without root
+        run: |
+          set -euo pipefail
+          run() { docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges "$@"; }
+          copy=/usr/local/libexec/librechat/node
+          test "$(run librechat-api-smoke:ci stat -c '%a %U' "$copy")" = '111 root'
+          if output=$(run -e NODE_ENV=production librechat-api-smoke:ci "$copy" /app/api/server/agent-host.js 2>&1); then
+            echo '::error::The agent host started without its settings'
+            exit 1
+          fi
+          echo "$output"
+          test "$(grep -c 'Please define the MONGO_URI' <<<"$output")" != 0
+
       # Boot the real entrypoint against a real MongoDB so the *entire* server
       # require graph loads (api/db throws at module scope without MONGO_URI, and
       # is imported before models/services/routes), then gate on /readyz AND the
@@ -154,3 +173,127 @@ jobs:
             echo "::error::Production image failed to reach a ready /readyz within timeout"
             exit 1
           fi
+
+      # Both processes of docker-compose.agent-host.yml, from the image built above, on a database
+      # that was used without logins: the logins are made first, the health check passes, each
+      # process reaches the other, and a chat message is answered. The run process gets none of the
+      # web process's secrets, and in the database only the rights that its release lists.
+      - name: Start the agent host overlay and send a message
+        run: |
+          set -euo pipefail
+          docker tag librechat-api-smoke:ci ghcr.io/librechat-ai/librechat:smoke
+          cp .env.example .env
+          mkdir -p data-node images uploads logs
+          secret() { openssl rand -hex "$1"; }
+          cp agent-host.env.example .env.agent-host
+          cat >> .env <<EOF_ENV
+          CREDS_KEY=$(secret 32)
+          CREDS_IV=$(secret 16)
+          JWT_SECRET=$(secret 32)
+          JWT_REFRESH_SECRET=$(secret 32)
+          UID=$(id -u)
+          GID=$(id -g)
+          SEARCH=false
+          LIBRECHAT_IMAGE_TAG=smoke
+          AGENT_HOST_TOKEN=$(secret 32)
+          AGENT_SIGNING_KEY=$(secret 32)
+          MONGO_ROOT_PASSWORD=$(secret 16)
+          MONGO_APP_PASSWORD=$(secret 16)
+          MONGO_AGENT_HOST_PASSWORD=$(secret 16)
+          REDIS_PASSWORD=$(secret 16)
+          EOF_ENV
+          cat > librechat.yaml <<'EOF_YAML'
+          version: 1.3.19
+          endpoints:
+            agents:
+              host:
+                url: http://agent-host:3081
+                webUrl: http://api:3080
+                tokenFile: /run/secrets/agent-host-token
+            custom:
+              - name: Smoke
+                apiKey: smoke
+                baseURL: http://127.0.0.1:9000/v1
+                models: { default: [smoke], fetch: false }
+                titleConvo: false
+          EOF_YAML
+          # The Compose files are for the image of `Dockerfile`. The one built above has another
+          # working directory and start command, so both processes get those of `Dockerfile`.
+          cat > smoke-image.yml <<'EOF_YAML'
+          services:
+            api: { working_dir: /app, command: [npm, run, backend] }
+            agent-host: { working_dir: /app }
+            mongodb-logins: { working_dir: /app }
+          EOF_YAML
+          plain() { env -u UID docker compose -f docker-compose.yml "$@"; }
+          overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml -f smoke-image.yml "$@"; }
+          # Reads all of its input: with `pipefail`, `grep -q` can end the command before it.
+          contains() { test "$(grep -cE "$1")" != 0; }
+          ready() {
+            overlay exec -T "$1" node -e "fetch('$2/readyz',{signal:AbortSignal.timeout(4000)}).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))"
+          }
+          trap 'overlay ps -a; overlay logs --tail 60 api agent-host mongodb-logins; overlay down -v --remove-orphans' EXIT
+          password() { grep "^$1=" .env | tail -1 | cut -d= -f2; }
+          query() { overlay exec -T mongodb mongosh --quiet "mongodb://$1@127.0.0.1:27017/LibreChat?authSource=admin" --eval "$2"; }
+          plain up -d mongodb
+          for _ in $(seq 60); do plain exec -T mongodb mongosh --quiet --eval 'db.version()' && break; sleep 1; done
+          plain exec -T mongodb mongosh --quiet LibreChat --eval 'db.canary.insertOne({ _id: "old" })'
+          # With what it depends on; `api` without, since the RAG services are not needed here.
+          overlay up -d agent-host
+          overlay up -d --no-deps api
+          overlay up -d --no-deps --wait --wait-timeout 180 agent-host
+          for direction in 'api http://agent-host:3081' 'agent-host http://api:3080'; do
+            for _ in $(seq 60); do ready $direction && continue 2; sleep 2; done
+            echo "::error::Not ready: $direction"
+            exit 1
+          done
+          host=$(overlay ps -q agent-host)
+          test -z "$(docker port "$host")"
+          if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$host" | contains '^(JWT_(REFRESH_)?SECRET|CREDS_(KEY|IV))='; then
+            echo '::error::The run process has a secret of the web process'
+            exit 1
+          fi
+          if overlay logs api | contains '\[credentials\] (Using|Generated)'; then
+            echo '::error::The web process has not read .env'
+            exit 1
+          fi
+          # The model listens on the run process's own address, so only a run there can reach it.
+          overlay exec -d agent-host node -e "$(cat .github/scripts/agent-host-model.cjs)"
+          node .github/scripts/agent-host-message.mjs http://localhost:3080
+          if overlay logs agent-host | contains 'has no right for a command'; then
+            echo '::error::MongoDB refused the run process something that a message needs'
+            exit 1
+          fi
+          # Once more, as on every later start. Old data stays, for the web process alone.
+          overlay run --rm mongodb-logins
+          web="librechat:$(password MONGO_APP_PASSWORD)"
+          run="agent-host:$(password MONGO_AGENT_HOST_PASSWORD)"
+          test "$(query "$web" 'db.canary.countDocuments()')" = 1
+          test "$(query "$run" 'db.run_users.countDocuments()')" = 1
+          for refused in 'db.users.findOne()' 'db.canary.findOne()' 'db.createCollection("new")'; do
+            if query "$run" "$refused"; then
+              echo "::error::The run process may do this in the database: $refused"
+              exit 1
+            fi
+          done
+          if overlay exec -T mongodb mongosh --quiet LibreChat --eval 'db.canary.countDocuments()'; then
+            echo '::error::MongoDB answers without a login'
+            exit 1
+          fi
+          # A view of the users from an earlier release: the web process updates it as it starts.
+          hidden() { test "$(query "$run" '"password" in db.run_users.findOne()')" = false; }
+          hidden
+          query "$web" 'db.runCommand({ collMod: "run_users", viewOn: "users", pipeline: [] })'
+          if hidden; then echo '::error::The view was not changed for the test'; exit 1; fi
+          overlay restart api
+          for _ in $(seq 60); do hidden && break; sleep 2; done
+          if ! hidden; then echo '::error::The web process has not updated the view'; exit 1; fi
+          # Process 1 is the run process. A program of the same user reads the environment of the
+          # web process's `npm` there, but not of a process started from the copy of `node`.
+          overlay exec -T api sh -c 'cat /proc/1/environ > /dev/null'
+          for file in environ maps; do
+            if overlay exec -T agent-host sh -c "cat /proc/1/$file > /dev/null"; then
+              echo "::error::Another program can read $file of the run process"
+              exit 1
+            fi
+          done

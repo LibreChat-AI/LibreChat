@@ -235,7 +235,7 @@ export const GATE_FOOTER = [
   'run, a tool error, or a job timeout. A cancelled workflow keeps the gate closed. Scores are',
   'advisory. A change-risk file marked incomplete or unavailable, for example by a failed `api/`',
   'source-alias suite, does not close the gate. Mutation results never hold the gate: mutation runs',
-  'after merge on `dev`, and `/quality mutation` adds an advisory sample for this PR.',
+  'each night on `dev`, and `/quality mutation` adds an advisory sample for this PR.',
 ].join(' ');
 
 /** First line of the one advisory mutation-sample comment per PR. */
@@ -278,7 +278,7 @@ export function renderRequest(
   // Records from before mutation left the decision can still carry `both` or `mutation`.
   const mutation =
     request.check === 'risk'
-      ? 'not part of the decision. It runs after merge on `dev`; `/quality mutation` adds an advisory sample.'
+      ? 'not part of the decision. It runs each night on `dev`; `/quality mutation` adds an advisory sample.'
       : request.scopes.includes('data-schemas')
         ? 'data-schemas (four shards)'
         : 'none';

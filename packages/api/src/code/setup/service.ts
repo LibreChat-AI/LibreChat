@@ -18,6 +18,7 @@ import type { SetupPolicyReader, SetupConfig, ExistingSetupPolicy } from './poli
 import type { SetupBridge, SetupCredential } from './bridge';
 import { reportUntoldBridge } from '../revocation';
 import { setupRedemptionContract } from './bridge';
+import { readPlaneServer } from './readiness';
 import { SetupPolicyError } from './policy';
 
 export class SetupError extends Error {
@@ -106,15 +107,8 @@ export function createSetupService(deps: SetupServiceDependencies): {
   ): Promise<Array<{ id: string; name: string; serverId: string }>> {
     const results = await Promise.all(
       policy.planes.map(async (plane) => {
-        const secret = deps.readSecret(plane.pairing!.tokenEnv)?.trim();
-        const baseURL = plane.baseURL.replace(/\/+$/, '');
-        if (!secret || new URL(baseURL).protocol !== 'https:') return null;
-        try {
-          const serverId = await deps.bridge.capabilities(baseURL, secret);
-          return { id: plane.id, name: plane.name, serverId };
-        } catch {
-          return null;
-        }
+        const serverId = await readPlaneServer(plane, deps);
+        return serverId == null ? null : { id: plane.id, name: plane.name, serverId };
       }),
     );
     return results.filter((value): value is NonNullable<typeof value> => value != null);

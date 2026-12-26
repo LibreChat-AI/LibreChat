@@ -10,6 +10,7 @@ import type {
   IBalancePendingRefill,
   IBalanceReservation,
   IBalanceUpdate,
+  IBalanceDebit,
   TransactionData,
   RemoteTransaction,
   RemoteCharges,
@@ -99,8 +100,36 @@ export interface ChargeDeps {
   getRemoteCharges?: () => RemoteCharges | undefined;
 }
 
-/** Debits remembered per balance. One is sent again within a minute, long before this many more. */
-const MAX_APPLIED_DEBITS = 200;
+/** Most debits remembered per balance; about 120 KB. More only fit once earlier ones have expired. */
+const MAX_APPLIED_DEBITS = 2_000;
+
+/**
+ * The part of a write that remembers a debit. Expired ones are removed from the front, in the same
+ * write, and only while the list is still the one that was read: a position says nothing about a
+ * list that another debit changed. `prune` is false after such a conflict, so that debits which
+ * arrive together do not wait for each other; a later one removes them.
+ */
+function debitNote(debit: IBalanceDebit, known: IBalanceDebit[], prune: boolean) {
+  const now = Date.now();
+  const live = known.findIndex(({ until }) => until.getTime() > now);
+  const expired = live === -1 ? known.length : live;
+  const removing = prune && expired > 0;
+  const kept = removing ? known.length - expired + 1 : MAX_APPLIED_DEBITS;
+  return {
+    guard: {
+      'appliedDebits.id': { $ne: debit.id },
+      ...(removing && {
+        appliedDebits: { $size: known.length },
+        'appliedDebits.0.id': known[0].id,
+      }),
+    },
+    update: {
+      $push: {
+        appliedDebits: { $each: [debit], $slice: -Math.min(kept, MAX_APPLIED_DEBITS) },
+      },
+    },
+  };
+}
 
 function initialDebitBalance(balance: TxData['balance']): IBalanceUpdate | undefined {
   if (!balance?.enabled || balance.startBalance == null) {
@@ -156,13 +185,13 @@ export function createTransactionMethods(
     incrementValue,
     setValues,
     balanceConfig,
-    debitId,
+    debit,
   }: {
     user: string;
     incrementValue: number;
     setValues?: Omit<IBalanceUpdate, 'tokenCredits'>;
     balanceConfig?: TxData['balance'];
-    debitId?: string;
+    debit?: IBalanceDebit;
   }) => Promise<Pick<IBalance, 'tokenCredits'>>;
   bulkInsertTransactions: (docs: TransactionData[]) => Promise<void>;
   findBalanceByUser: (
@@ -329,21 +358,21 @@ export function createTransactionMethods(
    * the write makes the attempt repeat. Plain operators keep it portable to engines without
    * pipeline updates. Always returns an IBalance or throws after exhausting retries.
    *
-   * With a `debitId` the same write notes the id and matches only while it is not there, so that
-   * a debit whose answer was lost can be sent again and is applied once.
+   * With a `debit` the same write notes its id and matches only while it is not there, so that
+   * a debit whose answer was lost can be sent again until then and is applied once.
    */
   async function updateBalance({
     user,
     incrementValue,
     setValues,
     balanceConfig,
-    debitId,
+    debit,
   }: {
     user: string;
     incrementValue: number;
     setValues?: Omit<IBalanceUpdate, 'tokenCredits'>;
     balanceConfig?: TxData['balance'];
-    debitId?: string;
+    debit?: IBalanceDebit;
   }): Promise<Pick<IBalance, 'tokenCredits'>> {
     const remote = getRemoteCharges?.();
     if (remote) return { tokenCredits: await remote.debit(user, -incrementValue) };
@@ -356,7 +385,7 @@ export function createTransactionMethods(
       try {
         const record = await Balance.findOne({ user })
           .sort(oldestFirst)
-          .select(debitId ? '+appliedDebits' : '')
+          .select(debit ? '+appliedDebits' : '')
           .lean<IBalance & { _id: Types.ObjectId }>();
         if (!record) {
           await upsertBalanceRecord(
@@ -367,17 +396,14 @@ export function createTransactionMethods(
           continue;
         }
 
-        if (debitId && record.appliedDebits?.includes(debitId)) return record;
+        const known = record.appliedDebits ?? [];
+        if (debit && known.some(({ id }) => id === debit.id)) return record;
 
         const { guard, update } = balanceWrite(record.tokenCredits, incrementValue, setValues);
-        const noted = { appliedDebits: { $each: [debitId], $slice: -MAX_APPLIED_DEBITS } };
+        const note = debit && debitNote(debit, known, attempt === 1);
         const updated = await Balance.findOneAndUpdate(
-          {
-            _id: record._id,
-            tokenCredits: guard,
-            ...(debitId && { appliedDebits: { $ne: debitId } }),
-          },
-          { ...update, ...(debitId && { $push: noted }) },
+          { _id: record._id, tokenCredits: guard, ...note?.guard },
+          { ...update, ...note?.update },
           { returnDocument: 'after' },
         ).lean<IBalance & { _id: Types.ObjectId }>();
         if (updated) {

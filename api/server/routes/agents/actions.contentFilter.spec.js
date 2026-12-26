@@ -81,7 +81,9 @@ describe('agent action content filters', () => {
       author: 'owner-id',
     });
     db.getActions.mockResolvedValue([]);
-    db.getListAgentsByAccess.mockResolvedValue({ data: [{ id: 'agent-id' }] });
+    db.getListAgentsByAccess.mockResolvedValue({
+      data: [{ id: 'agent-id', actions: ['example---test_action_action-1'] }],
+    });
     findAccessibleResources.mockResolvedValue(['agent-object-id']);
     db.updateAgent.mockResolvedValue({ id: 'agent-id' });
     db.updateAction.mockResolvedValue({ metadata: { domain: 'example.test' } });

@@ -278,6 +278,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
+  'endpoints.agents.signInRenewal': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -2807,6 +2808,26 @@ export const toolRatingSchema = z.object({
 });
 export type TToolRating = z.infer<typeof toolRatingSchema>;
 
+/** Approval of a person's own computer in the browser. On wherever personal computers are allowed. */
+export const codeBrowserSetupSchema = z.object({
+  /** `false` keeps it off, also when only a role or a person has it in their own settings. */
+  enabled: z.boolean().optional().default(true),
+  /** Canonical public instance URL, including the deployment prefix. Defaults to DOMAIN_CLIENT. */
+  instance: z.string().url().optional(),
+  maxPending: z.number().int().min(1).max(512).optional().default(128),
+  maxPerIp: z.number().int().min(1).max(512).optional().default(5),
+  requestsPerMinute: z.number().int().min(1).max(20000).optional().default(1200),
+  requestsPerIpMinute: z.number().int().min(1).max(2000).optional().default(120),
+  proofWindowMs: z.number().int().min(10000).max(120000).optional().default(60000),
+  maxProofsPerAttempt: z.number().int().min(320).max(10000).optional().default(1024),
+  reconcileIntervalMs: z.number().int().min(1000).max(60000).optional().default(10000),
+  retentionMs: z.number().int().min(600000).max(604800000).optional().default(86400000),
+  /** How long Settings waits for Code API to say whether it can finish a setup. */
+  readyWaitMs: z.number().int().min(100).max(10000).optional().default(1000),
+  /** How long that answer is kept when it is yes. A no is kept for 30 seconds at most. */
+  readyCacheMs: z.number().int().min(1000).max(3600000).optional().default(300000),
+});
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -3277,39 +3298,7 @@ export const agentsEndpointSchema = baseEndpointSchema
               enabled: z.boolean().optional(),
               /** Defaults to five. Zero disables enrollment; existing machines remain usable. */
               maxPerUser: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-              browserSetup: z
-                .object({
-                  enabled: z.boolean().optional().default(false),
-                  /** Canonical public instance URL, including the deployment prefix. */
-                  instance: z.string().url(),
-                  maxPending: z.number().int().min(1).max(512).optional().default(128),
-                  maxPerIp: z.number().int().min(1).max(512).optional().default(5),
-                  requestsPerMinute: z.number().int().min(1).max(20000).optional().default(1200),
-                  requestsPerIpMinute: z.number().int().min(1).max(2000).optional().default(120),
-                  proofWindowMs: z.number().int().min(10000).max(120000).optional().default(60000),
-                  maxProofsPerAttempt: z
-                    .number()
-                    .int()
-                    .min(320)
-                    .max(10000)
-                    .optional()
-                    .default(1024),
-                  reconcileIntervalMs: z
-                    .number()
-                    .int()
-                    .min(1000)
-                    .max(60000)
-                    .optional()
-                    .default(10000),
-                  retentionMs: z
-                    .number()
-                    .int()
-                    .min(600000)
-                    .max(604800000)
-                    .optional()
-                    .default(86400000),
-                })
-                .optional(),
+              browserSetup: codeBrowserSetupSchema.optional(),
             })
             .optional(),
           /** Server-only policy letting a conversation's owner move its sealed attached decision
@@ -3514,6 +3503,16 @@ export const agentsEndpointSchema = baseEndpointSchema
             .optional(),
         })
         .optional(),
+      /** Bounds the renewal of a person's automations that follows their sign-in. */
+      signInRenewal: z
+        .object({
+          /** Automations of one kind renewed at once for one sign-in. Default 4. */
+          concurrency: z.number().int().min(1).max(50).optional(),
+          /** Longest one sign-in's renewal may take, in seconds; what is left waits for the
+           *  next sign-in. Default 30. */
+          timeoutSeconds: z.number().int().min(1).max(600).optional(),
+        })
+        .optional(),
       /** Agent events: deliveries an outside service signs and posts, such as a review on a pull
        *  request, read into the events an agent can be subscribed to. Off unless `enabled` is
        *  true. Read from librechat.yaml only: the credentials named here belong to the whole
@@ -3700,6 +3699,10 @@ export const agentsEndpointSchema = baseEndpointSchema
               maxPerPass: z.number().int().min(1).max(1000).optional(),
             })
             .optional(),
+          /** Moves the end of the tool access an owner already gave a subscription each time they
+           *  sign in. Nothing new is allowed. Access given for less than 168 hours was made to
+           *  end and is left alone. Default true. */
+          renewGrantsOnSignIn: z.boolean().optional(),
           /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
            *  never retries one on its own. Runs only while events are on and `github` is
            *  configured, on one replica at a time. A redelivery arrives at the webhook signed,
@@ -5368,6 +5371,12 @@ export const interfaceSchema = z
             .object({
               enabled: z.boolean().optional(),
               maxLifetimeHours: z.number().int().min(1).max(8760).optional(),
+              /**
+               * Moves the end of what an owner already allowed each time they sign in. Nothing
+               * new is allowed. A grant shorter than `maxLifetimeHours` or 168 hours, whichever
+               * is less, was made to end and is left alone. Default true.
+               */
+              renewOnSignIn: z.boolean().optional(),
               /**
                * From this instant a schedule its owner never authorized can no longer use
                * MCP tools. Unset, such schedules keep running until their next edit.
