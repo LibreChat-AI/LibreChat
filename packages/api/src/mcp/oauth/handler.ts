@@ -73,6 +73,11 @@ class MCPTokenRefreshRejectedError extends Error {
     super(`Token refresh failed: ${status} ${statusText} - ${body}`);
     this.name = 'MCPTokenRefreshRejectedError';
   }
+
+  /** An expired or revoked grant is a normal state; any other rejection points at the setup. */
+  get level(): 'info' | 'warn' {
+    return this.message.toLowerCase().includes('invalid_grant') ? 'info' : 'warn';
+  }
 }
 
 /**
@@ -2479,7 +2484,7 @@ export class MCPOAuthHandler {
       return this.processRefreshResponse(tokens, metadata.serverName, 'auto-discovered OAuth');
     } catch (error) {
       /** A rejected grant sends the user back through authorization; outages stay errors. */
-      logger[error instanceof MCPTokenRefreshRejectedError ? 'warn' : 'error'](
+      logger[error instanceof MCPTokenRefreshRejectedError ? error.level : 'error'](
         `[MCPOAuth] Failed to refresh tokens for ${metadata.serverName}`,
         getSafeErrorMetadata(error),
       );

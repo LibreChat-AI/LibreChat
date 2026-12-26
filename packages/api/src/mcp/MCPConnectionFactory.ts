@@ -38,6 +38,7 @@ import {
   MCPAuthenticationRejectedError,
   isMCPInitializationError,
   MCPOAuthDeferredError,
+  isSignInChallenge,
 } from './errors';
 import {
   isOAuthServer,
@@ -62,6 +63,7 @@ import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oau
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { preProcessGraphTokens } from '~/utils/graph';
+import { ListingRefusals } from './catalog/refusal';
 import { assertCredentialHosts } from './hosts';
 import { isAbortError } from '~/utils/errors';
 import { MCPConnection } from './connection';
@@ -121,6 +123,7 @@ export class MCPConnectionFactory {
   protected returnOnOAuth?: boolean;
   protected readonly connectionTimeout?: number;
   protected readonly deadlineMs?: number;
+  protected readonly refusalMaxAgeMs?: number;
   protected readonly onOAuthCredentialsChanged?: t.UserConnectionContext['onOAuthCredentialsChanged'];
   protected readonly onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
   protected readonly onDiscoveryDetached?: t.UserConnectionContext['onDiscoveryDetached'];
@@ -167,6 +170,9 @@ export class MCPConnectionFactory {
    */
   private static readonly SILENT_REFRESH_TIMEOUT_MS = 5_000;
   private static readonly SILENT_REFRESH_ABORT_GRACE_MS = 1_000;
+
+  /** Shared by everybody on this process: it says something about a server, not about a person. */
+  private static readonly listingRefusals = new ListingRefusals();
 
   /** Creates a new MCP connection with optional OAuth support */
   static async create(
@@ -543,6 +549,14 @@ export class MCPConnectionFactory {
       return { tools: null, connection: null, oauthRequired, oauthUrl };
     }
 
+    if (
+      this.refusalMaxAgeMs != null &&
+      MCPConnectionFactory.listingRefusals.has(this.serverConfig, this.refusalMaxAgeMs)
+    ) {
+      logger.debug(`${this.logPrefix} [Discovery] Server lists no tools without a sign-in`);
+      return { tools: null, connection: null, oauthRequired, oauthUrl };
+    }
+
     try {
       const tools = await this.attemptUnauthenticatedToolListing(abortSignal);
       if (tools && tools.length > 0) {
@@ -664,14 +678,18 @@ export class MCPConnectionFactory {
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
     });
 
-    unauthConnection.on('oauthRequired', () => {
+    const { listingRefusals } = MCPConnectionFactory;
+    unauthConnection.on('oauthRequired', (event?: OAuthRequiredEvent) => {
       logger.debug(
         `${this.logPrefix} [Discovery] Unauthenticated connection requires OAuth, failing fast`,
       );
-      unauthConnection.emit(
-        'oauthFailed',
-        new Error('OAuth not supported in unauthenticated discovery'),
-      );
+      const message = 'OAuth not supported in unauthenticated discovery';
+      if (!isSignInChallenge(event?.error)) {
+        unauthConnection.emit('oauthFailed', new Error(message));
+        return;
+      }
+      listingRefusals.add(this.serverConfig);
+      unauthConnection.emit('oauthFailed', new MCPOAuthDeferredError(message));
     });
 
     try {
@@ -680,7 +698,14 @@ export class MCPConnectionFactory {
       if (await unauthConnection.isConnected(signal)) {
         const snapshot = await unauthConnection.fetchOrderedToolsSnapshot(this.deadlineMs, signal);
         await this.disposeQuietly(unauthConnection);
-        return snapshot.complete ? snapshot.tools : null;
+        if (snapshot.complete) {
+          listingRefusals.delete(this.serverConfig);
+          return snapshot.tools;
+        }
+        if (isSignInChallenge(snapshot.authenticationError)) {
+          listingRefusals.add(this.serverConfig);
+        }
+        return null;
       }
     } catch (error) {
       if (isMCPInitializationError(error)) {
@@ -690,6 +715,10 @@ export class MCPConnectionFactory {
       logger.debug(`${this.logPrefix} [Discovery] Unauthenticated connection attempt failed`);
     }
 
+    /** Some servers accept `initialize` from anybody and ask for the sign-in from the health check on. */
+    if (isSignInChallenge(unauthConnection.getLastConnectionCheckError())) {
+      listingRefusals.add(this.serverConfig);
+    }
     await this.disposeQuietly(unauthConnection);
 
     return null;
@@ -729,6 +758,7 @@ export class MCPConnectionFactory {
     this.operationLimits = basic.operationLimits;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
+    this.refusalMaxAgeMs = options?.refusalMaxAgeMs;
     this.onOAuthCredentialsChanged = options?.onOAuthCredentialsChanged;
     this.onOAuthCredentialsChanging = options?.onOAuthCredentialsChanging;
     this.onDiscoveryDetached = options?.onDiscoveryDetached;
@@ -1239,7 +1269,7 @@ export class MCPConnectionFactory {
         throw error;
       }
       if (MCPConnectionFactory.isReauthenticationRequired(error)) {
-        logger.info(`${this.logPrefix} Reauthentication required; triggering OAuth flow`);
+        logger.info(`${this.logPrefix} No usable stored sign-in; the user has to sign in`);
         return null;
       }
       if (

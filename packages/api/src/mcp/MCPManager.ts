@@ -881,6 +881,7 @@ export class MCPManager extends UserConnectionManager {
       graphTokenResolver: args.graphTokenResolver,
       connectionTimeout: args.connectionTimeout,
       deadlineMs: args.deadlineMs,
+      refusalMaxAgeMs: args.refusalMaxAgeMs,
       onOAuthCredentialsChanged: args.onOAuthCredentialsChanged,
       onOAuthCredentialsAdopted: args.onOAuthCredentialsAdopted,
       onOAuthCredentialsChanging: args.onOAuthCredentialsChanging,

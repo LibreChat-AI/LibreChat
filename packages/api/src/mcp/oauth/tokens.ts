@@ -1890,17 +1890,22 @@ export class MCPTokenStorage {
       const errorMessage =
         refreshError instanceof Error ? refreshError.message : String(refreshError);
       const normalizedErrorMessage = errorMessage.toLowerCase();
-      /** An expired or revoked grant is routine: the user authorizes again, so it is not an error. */
-      const reauthorize =
+      const answered = !(refreshError instanceof MCPTokenRefreshUnavailableError);
+      let level: 'info' | 'warn' | 'error' = 'error';
+      if (
         refreshError instanceof ReauthenticationRequiredError ||
-        (!(refreshError instanceof MCPTokenRefreshUnavailableError) &&
-          (normalizedErrorMessage.includes('unauthorized_client') ||
-            normalizedErrorMessage.includes('invalid_grant') ||
-            isInvalidClientMessage(errorMessage)));
-      logger[reauthorize ? 'warn' : 'error'](
-        `${logPrefix} Failed to refresh tokens`,
-        getSafeErrorMetadata(refreshError),
-      );
+        (answered && normalizedErrorMessage.includes('invalid_grant'))
+      ) {
+        /** An expired or revoked grant is a normal state: the user signs in again. */
+        level = 'info';
+      } else if (
+        answered &&
+        (normalizedErrorMessage.includes('unauthorized_client') ||
+          isInvalidClientMessage(errorMessage))
+      ) {
+        level = 'warn';
+      }
+      logger[level](`${logPrefix} Failed to refresh tokens`, getSafeErrorMetadata(refreshError));
       if (
         refreshError instanceof ReauthenticationRequiredError ||
         refreshError instanceof MCPTokenRefreshUnavailableError
