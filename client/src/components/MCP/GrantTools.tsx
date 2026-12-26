@@ -118,7 +118,7 @@ export function GrantGroups({ data, kept = true }: { data: RunGrantView; kept?: 
         </p>
       )}
       {unclear.length > 0 && (
-        <p role="status" className="text-status-warning">
+        <p role="status" className="text-status-warning wrap-anywhere">
           {localize('com_ui_events_unclear', {
             names: unclear.map((item) => grantToolLabel(item, data.tools, localize)).join(', '),
           })}
