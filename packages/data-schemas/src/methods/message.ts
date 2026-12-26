@@ -2420,7 +2420,8 @@ export function createMessageMethods(
     const { matchedCount } = await Message.updateOne(
       { messageId, conversationId, user: userId, content: { $elemMatch: call('') } },
       { $inc: { __v: 1 }, $set: { 'content.$[part].tool_call.rating': rating } },
-      { arrayFilters: [call('part.')] },
+      /** A rating does not rewrite the reply, so the date of its last write stays. */
+      { arrayFilters: [call('part.')], timestamps: false },
     );
     return matchedCount > 0;
   }
@@ -2443,7 +2444,7 @@ export function createMessageMethods(
     const { matchedCount } = await Message.updateOne(
       { messageId, conversationId, user: userId, content: { $elemMatch: call('') } },
       { $inc: { __v: 1 }, $set: { 'content.$[part].tool_call.rating.accepted': true } },
-      { arrayFilters: [call('part.')] },
+      { arrayFilters: [call('part.')], timestamps: false },
     );
     return matchedCount > 0;
   }

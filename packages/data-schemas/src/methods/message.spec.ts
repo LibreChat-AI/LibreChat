@@ -2370,6 +2370,22 @@ describe('Message Operations', () => {
       expect(await ratings()).toEqual([undefined, rating, rating]);
     });
 
+    it('leaves a paused reply open for the reason that it ended', async () => {
+      const methods = createMessageMethods(mongoose);
+      const messageId = 'msg123';
+      const conversationId = String(mockMessageData.conversationId);
+      const content = [call('a', 's1')];
+      await saveMessage(mockCtx, { ...mockMessageData, unfinished: true, content });
+      const { updatedAt } = await Message.findOne({ messageId }).orFail();
+      const endedAt = updatedAt ?? new Date();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(await add('a', 's1')).toBe(true);
+      const named = { messageId, conversationId, toolCallId: 'a', stepId: 's1' };
+      expect(await methods.acceptToolRating({ ...named, userId: 'user123' })).toBe(true);
+      const reason = { user: 'user123', conversationId, messageId, error: 'expired', endedAt };
+      expect(await methods.appendPausedMessageError(reason)).toBe(true);
+    });
+
     it('is lost when the answer was written anew before it came', async () => {
       await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 'old')] });
       await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 'new'), call('a')] });
