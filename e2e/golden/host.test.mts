@@ -230,7 +230,7 @@ test('it takes no run until the indexes of runs are there', async () => {
     await harness.server.killHost();
     await locks.dropIndex('expiresAt_1');
     const started = harness.server.startHost();
-    await harness.server.said('has yet to build ResourceLock {"expiresAt":1}');
+    await harness.server.said('The database lacks ResourceLock {"expiresAt":1}');
     assert.equal((await fetch(`${harness.server.host}/readyz`)).status, 503);
     const agent = await new Case(harness).agent('main');
     assert.equal((await remote.post(ROUTES[0], ask(ROUTES[0], agent, 'Hi'))).status, 503);

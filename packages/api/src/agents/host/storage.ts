@@ -41,7 +41,9 @@ export async function awaitRunStorage(
     const missing = (await findMissingRunStorage(checkpoints)).join(', ');
     if (missing === '') return;
     if (missing !== named) {
-      logger.warn(`[agent host] Not ready: the web process has yet to build ${missing}`);
+      logger.warn(
+        `[agent host] Not ready. The database lacks ${missing}. The web process builds all but rights`,
+      );
       named = missing;
     }
     await new Promise((resolve) => setTimeout(resolve, recheckMs));

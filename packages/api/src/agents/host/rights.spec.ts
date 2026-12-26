@@ -28,6 +28,7 @@ const user = new Types.ObjectId().toString();
 const scope = { userId: user, conversationId: 'chat' };
 const day = 24 * 60 * 60 * 1000;
 let mongo: MongoMemoryReplSet;
+type Projection = { $project: Record<string, 0> };
 /** The same database twice: as the web process has it, and as the run process may use it. */
 let all: AllMethods;
 let run: AllMethods;
@@ -132,7 +133,10 @@ describe('with the rights of the run process', () => {
     const use = { ...item, userId: user, secret: 'secret' };
     await run.recordItemUsage(use);
     await run.recordItemUsage({ ...use, retentionDays: 30 });
-    expect(await rows('itemusages').findOne()).toMatchObject({ uses: 2 });
+    const tool = { ...use, kind: 'tool' as const };
+    await run.recordItemUsage({ ...tool, itemId: 'one' }, { ...tool, itemId: 'two' });
+    expect(await rows('itemusages').findOne({ kind: 'agent' })).toMatchObject({ uses: 2 });
+    expect(await rows('itemusages').countDocuments({ kind: 'tool' })).toBe(2);
     await run.updateUsageCoverage(undefined, new Date(), 90);
     await run.updateUsageCoverage(undefined, new Date(), null);
   });
@@ -362,6 +366,58 @@ describe('with the rights of the run process', () => {
       await expect(cursor.tryNext()).resolves.toBeNull();
     } finally {
       await cursor.close();
+    }
+  });
+});
+
+describe('the view of the users', () => {
+  const view = 'run_users';
+  const gaps = async (methods: AllMethods) =>
+    (await methods.findMissingRunStorage()).filter((name) => name.includes(view));
+  const change = async (edit: (hidden: Record<string, 0>) => object) => {
+    const [found] = await web.connection.db!.listCollections({ name: view }).toArray();
+    const { pipeline } = ('options' in found && found.options) as { pipeline: [Projection] };
+    const $project = edit({ ...pipeline[0].$project });
+    await web.connection.db!.command({
+      collMod: view,
+      viewOn: 'users',
+      pipeline: [{ $project }],
+    });
+  };
+
+  afterEach(() => all.buildRunStorage());
+
+  it('of an earlier version keeps the process from being ready until it is updated', async () => {
+    await change(({ password: _password, totpSecret: _totpSecret, ...hidden }) => hidden);
+    expect(await gaps(run)).toEqual([`the current view ${view} (password, totpSecret)`]);
+    await all.buildRunStorage();
+    expect(await gaps(run)).toEqual([]);
+  });
+
+  it('may leave out more, or a field with everything inside it', async () => {
+    await change((hidden) => ({ ...hidden, recoveryKey: 0 }));
+    expect(await gaps(run)).toEqual([]);
+  });
+
+  it('may not leave out what a run looks at', async () => {
+    await change((hidden) => ({ ...hidden, agentTriggerDeletionStartedAt: 0 }));
+    expect(await gaps(run)).toEqual([`the current view ${view} (agentTriggerDeletionStartedAt)`]);
+  });
+
+  it('is not trusted by a login that may not look at it', async () => {
+    const admin = web.connection.getClient().db('admin');
+    const privileges = createRunPrivileges('test').filter(({ resource }) => resource.collection);
+    await admin.command({ createRole: 'blind', privileges, roles: [] });
+    await admin.command({ createUser: 'blind', pwd: 'blind', roles: ['blind'] });
+    const blind = new Mongoose();
+    await blind.connect(as('blind'), { autoIndex: false, autoCreate: false });
+    try {
+      createModels(blind);
+      const methods = createMethods(blind);
+      await methods.useRunUsers();
+      expect(await gaps(methods)).toEqual([`the right listCollections to check the view ${view}`]);
+    } finally {
+      await blind.disconnect();
     }
   });
 });

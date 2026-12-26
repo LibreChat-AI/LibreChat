@@ -1,6 +1,6 @@
 import type { MongoCheckpointRepositoryOptions } from '~/checkpoints/mongo';
 import type { IndexedModel } from '~/utils/retry';
-import { buildUserView, isUserViewMissing, useUserView, USER_VIEW } from '~/models/userView';
+import { buildUserView, findUserViewGap, useUserView, USER_VIEW } from '~/models/userView';
 import { createIndexesWithRetry, findMissingIndexes } from '~/utils/retry';
 import { listCheckpointIndexes } from '~/checkpoints/mongo';
 import { publicationRepairIndex } from './chatPublication';
@@ -21,7 +21,7 @@ type CheckpointStorage = Pick<
 export interface RunStorageMethods {
   /** Builds all of it. What cannot be built is logged and does not hold back the rest. */
   buildRunStorage: (checkpoints?: CheckpointStorage) => Promise<void>;
-  /** Names what is not there: indexes by their collection and keys. */
+  /** Names what the database lacks: indexes by their collection and keys, the view of users. */
   findMissingRunStorage: (checkpoints?: CheckpointStorage) => Promise<string[]>;
   /** Has a process whose login may not read users look at them through a view. */
   useRunUsers: () => Promise<void>;
@@ -54,7 +54,7 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
     buildRunStorage: (checkpoints) =>
       runAsSystem(async () => {
         await buildUserView(mongoose).catch((error: Error) => {
-          logger.warn(`[agent host] The view ${USER_VIEW} was not created: ${error.message}`);
+          logger.error(`[agent host] The view ${USER_VIEW} was not created or updated`, error);
         });
         for (const index of list(checkpoints)) {
           await createIndexesWithRetry(index).catch((error: Error) => {
@@ -74,8 +74,8 @@ export function createRunStorageMethods(mongoose: typeof import('mongoose')): Ru
             (await findMissingIndexes(index)).map((keys) => `${index.modelName} ${keys}`),
           ),
         );
-        const view = (await isUserViewMissing(mongoose)) ? [USER_VIEW] : [];
-        return [...view, ...missing.flat()];
+        const gap = await findUserViewGap(mongoose);
+        return [...(gap ? [gap] : []), ...missing.flat()];
       }),
     useRunUsers: () => useUserView(mongoose),
   };

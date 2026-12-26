@@ -1,5 +1,12 @@
 /** The MongoDB actions a run needs. Creating or dropping a collection or an index is never one. */
-type Right = 'find' | 'insert' | 'update' | 'remove' | 'listIndexes' | 'changeStream';
+type Right =
+  | 'find'
+  | 'insert'
+  | 'update'
+  | 'remove'
+  | 'listIndexes'
+  | 'changeStream'
+  | 'listCollections';
 
 const READ: readonly Right[] = ['find'];
 const CHANGE: readonly Right[] = ['find', 'update'];
@@ -113,8 +120,11 @@ export interface RunPrivilege {
 }
 
 /** The same as MongoDB's `createRole` takes it. */
-export const createRunPrivileges = (db: string): RunPrivilege[] =>
-  Object.entries(RUN_RIGHTS).map(([collection, actions]) => ({
+export const createRunPrivileges = (db: string): RunPrivilege[] => [
+  /* The definition of a view is listed with the collections. The process checks that of `run_users`. */
+  { resource: { db, collection: '' }, actions: ['listCollections'] },
+  ...Object.entries(RUN_RIGHTS).map(([collection, actions]) => ({
     resource: { db, collection },
     actions: [...actions],
-  }));
+  })),
+];

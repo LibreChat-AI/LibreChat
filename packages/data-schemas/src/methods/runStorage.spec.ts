@@ -2,8 +2,8 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { IndexedModel } from '~/utils/retry';
 import { checkIndexesOnly, collectionIndex, findMissingIndexes } from '~/utils/retry';
+import { listHiddenUserFields, mergeHidden, USER_VIEW } from '~/models/userView';
 import { createMongoCheckpointRepository } from '~/checkpoints/mongo';
-import { listHiddenUserFields, USER_VIEW } from '~/models/userView';
 import { createRunStorageMethods } from './runStorage';
 import { createTriggerRuns } from './triggerRun';
 import { createIndexGate } from '~/utils/gate';
@@ -164,7 +164,7 @@ describe('the view of the users', () => {
     await mongoose.connection.collection('users').insertOne({ ...user, ...secrets });
     refuseUsers();
     await methods.useRunUsers();
-    expect(await methods.findMissingRunStorage(checkpoints)).toContain(USER_VIEW);
+    expect(await methods.findMissingRunStorage(checkpoints)).toContain(`the view ${USER_VIEW}`);
     await methods.buildRunStorage(checkpoints);
     await methods.buildRunStorage(checkpoints);
     expect(await methods.findMissingRunStorage(checkpoints)).toEqual([]);
@@ -174,16 +174,92 @@ describe('the view of the users', () => {
   it('is not used by a login that may read the users', async () => {
     await methods.useRunUsers();
     expect(mongoose.models.User.collection.name).toBe('users');
-    expect(await methods.findMissingRunStorage()).not.toContain(USER_VIEW);
+    expect((await methods.findMissingRunStorage()).join()).not.toContain(USER_VIEW);
   });
 
-  it('gets the fields of this version if an older one is there', async () => {
-    await mongoose.connection.collection('users').insertOne({ email: 'a@b.c', ...secrets });
-    const pipeline = [{ $project: { password: 0 } }];
-    await mongoose.connection.db!.createCollection(USER_VIEW, { viewOn: 'users', pipeline });
+  const create = (pipeline: object[], viewOn = 'users') =>
+    mongoose.connection.db!.createCollection(USER_VIEW, { viewOn, pipeline });
+  const hide = (...names: string[]) => [
+    { $project: Object.fromEntries(names.map((name) => [name, 0])) },
+  ];
+  /** The user that a run finds once the web process has started over the view. */
+  const rebuild = async (user: object) => {
+    await mongoose.connection
+      .collection('users')
+      .insertOne({ email: 'a@b.c', ...secrets, ...user });
     await methods.buildRunStorage();
     refuseUsers();
     await methods.useRunUsers();
-    expect(await readUser()).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+    expect((await methods.findMissingRunStorage()).join()).not.toContain(USER_VIEW);
+    return readUser();
+  };
+
+  it('gets the fields of this version if an older one is there', async () => {
+    await create(hide('password'));
+    expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+  });
+
+  it('keeps what a later version leaves out', async () => {
+    await create(hide('password', 'recoveryKey', 'personal.pin'));
+    const user = await rebuild({ recoveryKey: 'key', personal: { pin: 1, memories: true } });
+    expect(user).toEqual({
+      _id: expect.anything(),
+      email: 'a@b.c',
+      personal: { memories: true },
+    });
+  });
+
+  it('is not written again where it leaves out enough', async () => {
+    await methods.buildRunStorage();
+    const command = jest.spyOn(mongoose.connection.db!, 'command');
+    await methods.buildRunStorage();
+    const changed = command.mock.calls.filter(([asked]) => 'collMod' in asked);
+    command.mockRestore();
+    expect(changed).toEqual([]);
+  });
+
+  it.each([
+    ['already leaves out a field inside of one', ['a', 'b'], ['b.c'], ['a', 'b']],
+    ['already leaves out a field with all inside it', ['a', 'b.c'], ['b'], ['a', 'b']],
+    ['left out a field that runs need now', ['a'], ['need', 'b'], ['a', 'b']],
+    ['left out all that surrounds such a field', ['a'], ['deep', 'b'], ['a', 'b']],
+  ])('is accepted by MongoDB where it %s', async (_case, own, inherited, expected) => {
+    const merged = mergeHidden(own, inherited, ['need', 'deep.need']);
+    expect(merged.sort()).toEqual(expected);
+    await create(hide(...merged));
+    await expect(create(hide('b', 'b.c'), 'things')).rejects.toThrow();
+  });
+
+  it('shows again what this version needs', async () => {
+    const kept = 'agentTriggerDeletionStartedAt';
+    const at = new Date();
+    await create(hide('password', kept));
+    expect(await rebuild({ [kept]: at })).toMatchObject({ [kept]: at });
+  });
+
+  it.each([
+    ['nothing is left out', []],
+    ['other stages follow', [...hide('password'), { $limit: 1 }]],
+    ['fields are picked', [{ $project: { email: 1 } }]],
+    ['fields are made', [{ $set: { email: 'none' } }]],
+  ])('is written as this version has it where %s', async (_case, pipeline) => {
+    await create(pipeline);
+    expect(await rebuild({})).toEqual({ _id: expect.anything(), email: 'a@b.c' });
+  });
+
+  it('says so as an error when it cannot be written', async () => {
+    const error = jest.spyOn(logger, 'error').mockReturnValue(logger);
+    await mongoose.connection.db!.createCollection(USER_VIEW);
+    try {
+      await methods.buildRunStorage();
+      const text = expect.stringContaining(`${USER_VIEW} was not created or updated`);
+      expect(error).toHaveBeenCalledWith(text, expect.any(Error));
+      refuseUsers();
+      await methods.useRunUsers();
+      const missing = await methods.findMissingRunStorage();
+      expect(missing[0]).toContain(`the current view ${USER_VIEW} (`);
+    } finally {
+      error.mockRestore();
+    }
   });
 });
