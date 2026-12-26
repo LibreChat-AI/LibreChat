@@ -10,6 +10,7 @@ import {
   OPENID_USER_ID_COOKIE,
   TOKEN_PROVIDER_COOKIE,
   OAUTH_SESSION_COOKIE,
+  OAUTH_SIGNED_IN_COOKIE,
   REFRESH_TOKEN_COOKIE,
 } from '~/oauth/csrf';
 import { CLOUDFRONT_SCOPE_COOKIE, parseCloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
@@ -162,8 +163,11 @@ export function createLogoutCookieClearing(deps: LogoutCookieDependencies): Requ
     for (const name of held) {
       res.clearCookie(name);
     }
-    /** Every start renews this cookie, which outlives any sign-in: without it none is pending. */
-    if (cookies?.[OAUTH_SESSION_COOKIE] != null) {
+    /**
+     * Every start renews `oauth_session`, which outlives any sign-in, and a provider sign-in leaves
+     * a name beside it: without either there is nothing to end.
+     */
+    if (cookies?.[OAUTH_SESSION_COOKIE] != null || cookies?.[OAUTH_SIGNED_IN_COOKIE] != null) {
       clearOAuthFlowCookies(res);
     }
     keepWithdrawn(res, held);
