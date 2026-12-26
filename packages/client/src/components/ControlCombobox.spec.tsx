@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from './OriginalDialog';
 import ControlCombobox from './ControlCombobox';
 
@@ -552,5 +552,53 @@ describe('ControlCombobox search input accessible label', () => {
       trigger.click();
     });
     expect(screen.getByRole('dialog', { name: "Agent's category selector" })).toBeInTheDocument();
+  });
+});
+
+describe('ControlCombobox long labels', () => {
+  const long = 'A project name long enough that the trigger and its option row both truncate it';
+
+  const renderLong = (renderOption?: (item: { label?: string }) => React.ReactNode) =>
+    render(
+      <ControlCombobox
+        selectedValue="a"
+        displayValue={long}
+        items={[{ label: long, value: 'a', icon: <svg data-testid="option-icon" /> }]}
+        renderOption={renderOption}
+        setValue={() => undefined}
+        ariaLabel="Test combobox"
+        SelectIcon={<svg data-testid="trigger-icon" />}
+        isCollapsed={false}
+        showCarat
+      />,
+    );
+
+  it('keeps the trigger icon and caret at their size beside a truncated label', () => {
+    renderLong();
+
+    const trigger = screen.getByRole('combobox');
+    expect(screen.getByTestId('trigger-icon').parentElement).toHaveClass('shrink-0');
+    expect(trigger.querySelector('.lucide-chevron-down')).toHaveClass('shrink-0');
+  });
+
+  it('keeps an option icon at its size beside a truncated label', () => {
+    renderLong();
+    openPopover();
+
+    expect(screen.getByTestId('option-icon').parentElement).toHaveClass('shrink-0');
+  });
+
+  it('gives a truncated option label its full text as a title', () => {
+    renderLong();
+    openPopover();
+
+    expect(within(screen.getByRole('option')).getByText(long)).toHaveAttribute('title', long);
+  });
+
+  it('leaves the title of a custom option to its renderer', () => {
+    renderLong(({ label }) => <span data-testid="custom">{label}</span>);
+    openPopover();
+
+    expect(screen.getByTestId('custom').parentElement).not.toHaveAttribute('title');
   });
 });

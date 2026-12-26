@@ -481,7 +481,9 @@ const ProjectItem = memo(
             <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
               <ProjectIcon className="size-4" aria-hidden="true" />
             </span>
-            <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
+            <span className="max-w-full min-w-0 truncate wrap-anywhere" title={project.name}>
+              {project.name}
+            </span>
             {shared && (
               <span
                 className="text-text-tertiary shrink-0"

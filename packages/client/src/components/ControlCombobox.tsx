@@ -229,13 +229,13 @@ function ControlCombobox({
   }, [isCollapsed]);
 
   const selectIconClassName = cn(
-    'flex h-5 w-5 items-center justify-center overflow-hidden rounded-full',
+    'flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full',
     iconClassName,
   );
   /** The gap sits between the icon and the label, whichever side of it the icon takes. */
   const optionIconClassName = cn(
     iconSide === 'right' ? 'ms-2' : 'me-2',
-    'flex h-5 w-5 items-center justify-center overflow-hidden rounded-full',
+    'flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full',
     iconClassName,
   );
 
@@ -286,7 +286,7 @@ function ControlCombobox({
             {SelectIcon != null && iconSide === 'right' && (
               <div className={selectIconClassName}>{SelectIcon}</div>
             )}
-            {showCarat && <ChevronDown className="text-text-secondary size-theme-icon" />}
+            {showCarat && <ChevronDown className="text-text-secondary size-theme-icon shrink-0" />}
           </>
         )}
       </Ariakit.Select>
@@ -370,7 +370,10 @@ function ControlCombobox({
                   {icon != null && iconSide === 'left' && (
                     <div className={optionIconClassName}>{icon}</div>
                   )}
-                  <span className={cn('min-w-0 grow text-start', !renderOption && 'truncate')}>
+                  <span
+                    className={cn('min-w-0 grow text-start', !renderOption && 'truncate')}
+                    title={renderOption ? undefined : label}
+                  >
                     {renderOption ? renderOption({ value: value ?? null, icon, label }) : label}
                   </span>
                   {icon != null && iconSide === 'right' && (
