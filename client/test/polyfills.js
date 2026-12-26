@@ -1,6 +1,28 @@
 require('regenerator-runtime/runtime');
 const { TextEncoder, TextDecoder } = require('node:util');
 
+/** Tests assert en-US formatted strings; pin the default Intl locale so the host OS locale cannot change them. */
+const DEFAULT_TEST_LOCALE = 'en-US';
+for (const name of ['NumberFormat', 'DateTimeFormat']) {
+  const Formatter = Intl[name];
+  function LocalePinnedFormatter(locales, options) {
+    return new Formatter(locales ?? DEFAULT_TEST_LOCALE, options);
+  }
+  LocalePinnedFormatter.prototype = Formatter.prototype;
+  LocalePinnedFormatter.supportedLocalesOf = Formatter.supportedLocalesOf;
+  Intl[name] = LocalePinnedFormatter;
+}
+const numberToLocaleString = Number.prototype.toLocaleString;
+Number.prototype.toLocaleString = function (locales, options) {
+  return numberToLocaleString.call(this, locales ?? DEFAULT_TEST_LOCALE, options);
+};
+for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+  const original = Date.prototype[name];
+  Date.prototype[name] = function (locales, options) {
+    return original.call(this, locales ?? DEFAULT_TEST_LOCALE, options);
+  };
+}
+
 if (typeof globalThis.TextEncoder === 'undefined') {
   globalThis.TextEncoder = TextEncoder;
 }
