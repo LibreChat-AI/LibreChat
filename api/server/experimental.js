@@ -52,6 +52,7 @@ const {
   injectSidebarBootstrap,
   injectBrand,
   injectColorModeHandoff,
+  createAppRevision,
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
@@ -689,6 +690,14 @@ if (cluster.isMaster) {
     /** Load index.html for SPA serving */
     const indexPath = path.join(appConfig.paths.dist, 'index.html');
     let indexHTML = fs.readFileSync(indexPath, 'utf8');
+    const appRevision = createAppRevision({
+      html: indexHTML,
+      secret: process.env.JWT_SECRET,
+      startup: routes.config.buildStartupPayload(appConfig),
+      enabled: appConfig?.interfaceConfig?.updateNotice !== false,
+    });
+    app.locals.appRevision = appRevision;
+    indexHTML = appRevision.tag(indexHTML);
 
     /** Support serving in subdirectory if DOMAIN_CLIENT is set */
     if (process.env.DOMAIN_CLIENT) {
@@ -749,6 +758,7 @@ if (cluster.isMaster) {
       res.send(updatedIndexHtml);
     };
 
+    app.use(['/health', '/api'], appRevision.mark);
     /** Health check endpoint */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
     app.get('/readyz', readiness.handler);

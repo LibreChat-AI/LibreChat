@@ -49,6 +49,7 @@ const {
   injectSidebarBootstrap,
   injectBrand,
   injectColorModeHandoff,
+  createAppRevision,
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
@@ -338,6 +339,14 @@ const startServer = async () => {
 
   const indexPath = path.join(appConfig.paths.dist, 'index.html');
   let indexHTML = fs.readFileSync(indexPath, 'utf8');
+  const appRevision = createAppRevision({
+    html: indexHTML,
+    secret: process.env.JWT_SECRET,
+    startup: routes.config.buildStartupPayload(appConfig),
+    enabled: appConfig?.interfaceConfig?.updateNotice !== false,
+  });
+  app.locals.appRevision = appRevision;
+  indexHTML = appRevision.tag(indexHTML);
 
   // In order to provide support to serving the application in a sub-directory
   // We need to update the base href if the DOMAIN_CLIENT is specified and not the root path
@@ -400,6 +409,7 @@ const startServer = async () => {
     res.send(updatedIndexHtml);
   };
 
+  app.use(['/health', '/api'], appRevision.mark);
   app.get('/health', (_req, res) => res.status(200).send('OK'));
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get(

@@ -39,6 +39,7 @@ const {
   resolveCompactionCapabilities,
   resolveHandoffCapability,
   resolveBackgroundSignInOffer,
+  stampSettingsRevision,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -192,6 +193,77 @@ function buildPostLoginPayload(appConfig) {
   return payload;
 }
 
+/**
+ * Every field the signed-in reply takes from the environment and the config alone, without the
+ * request. The settings code tabs compare is made from this function too, so a switch added here
+ * reaches the tabs that are already open.
+ */
+function buildStartupPayload(appConfig) {
+  const codeEnvironmentDecisionVersion = resolveCodeEnvironmentDecisionVersion(
+    process.env.CODE_ENVIRONMENT_DECISION_VERSION,
+  );
+  const codeEnvironmentTransitionVersion = resolveCodeEnvironmentTransitionVersion(appConfig);
+  const cloudFront = buildCloudFrontStartupConfig();
+  const webSearch = buildWebSearchConfig(appConfig);
+
+  /** @type {Partial<TStartupConfig>} */
+  return {
+    ...buildPreLoginPayload(),
+    ...buildPublicSharePayload(),
+    ...buildPostLoginPayload(appConfig),
+    ...resolveHandoffCapability(appConfig),
+    ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
+    sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
+    socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
+    projects: appConfig?.projects,
+    interface: withSafePolicyLinks(appConfig?.interfaceConfig),
+    ...getUrlPromptCapabilities(appConfig?.interfaceConfig),
+    titleGenerationTiming: resolveTitleTiming({
+      appConfig,
+      endpoint: EModelEndpoint.agents,
+    }),
+    turnstile: appConfig?.turnstileConfig,
+    modelSpecs: sanitizeModelSpecs(excludeHiddenModelSpecs(appConfig?.modelSpecs)),
+    balance: getBalanceConfig(appConfig),
+    bundlerURL: process.env.SANDPACK_BUNDLER_URL,
+    staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
+    sharePointFilePickerEnabled,
+    sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
+    sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
+    conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
+      ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
+      : 0,
+    langfuseFanoutEnabled: isLangfuseFanoutEnabled(),
+    insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
+    /** Lets the client skip the pull request lookup entirely when the feature is off. */
+    ...resolvePullRequestCapabilities(appConfig, process.env),
+    /** Lets the client skip asking who may set agent events up when they are off. */
+    ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+    ...exhibitCapabilities(appConfig),
+    ...publicLinkCapabilities(appConfig, process.env),
+    ...resolveCompactionCapabilities(appConfig),
+    ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
+    mcpApps: resolveMCPAppsPolicy(
+      appConfig?.mcpSettings?.apps,
+      appConfig?.mcpAppSandbox ?? DEFAULT_MCP_APP_CSP_LIMITS,
+      appConfig?.mcpAppSandbox?.maxPersistedAppBytes,
+      appConfig?.mcpAppSandbox?.maxAdmissionRequestsPerMinute,
+      appConfig?.mcpAppSandbox?.url,
+      appConfig?.mcpAppSandbox?.maxActiveViews,
+      appConfig?.mcpAppSandbox?.maxActionPreviewChars,
+      appConfig?.mcpAppSandbox?.operationLimits,
+    ),
+    ...resolveCodeEnvironmentMoveCapabilities(appConfig),
+    ...resolveCodeWorkspaceInheritanceCapability(process.env.CODE_ENVIRONMENT_DECISION_VERSION),
+    ...(codeEnvironmentTransitionVersion != null ? { codeEnvironmentTransitionVersion } : {}),
+    ...(cloudFront ? { cloudFront } : {}),
+    clientLimits: getClientLimits(appConfig?.config?.clientLimits),
+    fileUploadSseEnabled: isEnabled(process.env.FILE_UPLOAD_SSE_ENABLED),
+    endpointsDropParamsMap: getEndpointsDropParamsMap(appConfig?.endpoints),
+    ...(webSearch ? { webSearch } : {}),
+  };
+}
+
 function buildBuildInfoPayload(interfaceConfig) {
   if (interfaceConfig?.buildInfo === false) {
     return undefined;
@@ -246,15 +318,12 @@ function buildCloudFrontStartupConfig() {
 
 router.get('/', async function (req, res) {
   try {
-    const preLoginPayload = buildPreLoginPayload();
-    const publicSharePayload = buildPublicSharePayload();
-
     if (!req.user) {
       const baseConfig = await resolvePreLoginAppConfig(getAppConfig);
 
       /** @type {Partial<TStartupConfig>} */
       const payload = {
-        ...preLoginPayload,
+        ...buildPreLoginPayload(),
         socialLogins: baseConfig?.registration?.socialLogins ?? defaultSocialLogins,
         turnstile: baseConfig?.turnstileConfig,
         productTracking: req.productTracking,
@@ -285,23 +354,13 @@ router.get('/', async function (req, res) {
       }),
       loadConversationListLimits(getAppConfig),
     ]);
+    stampSettingsRevision({ user: req.user, config: appConfig, app: req.app }, res);
     /** Started now so it overlaps the Langfuse capability reads below. */
     const marketplaceStartup = resolveMarketplaceStartup({
       config: appConfig?.config?.marketplace,
       user: req.user,
       hasCapability,
     });
-    const codeEnvironmentDecisionVersion = resolveCodeEnvironmentDecisionVersion(
-      process.env.CODE_ENVIRONMENT_DECISION_VERSION,
-    );
-    const codeEnvironmentMoveCapabilities = resolveCodeEnvironmentMoveCapabilities(appConfig);
-    const codeEnvironmentTransitionVersion = resolveCodeEnvironmentTransitionVersion(appConfig);
-
-    const endpointsDropParamsMap = getEndpointsDropParamsMap(appConfig?.endpoints);
-
-    const balanceConfig = getBalanceConfig(appConfig);
-    const cloudFront = buildCloudFrontStartupConfig();
-    const langfuseFanoutEnabled = isLangfuseFanoutEnabled();
     const langfuseSettingsAvailable = isLangfuseSettingsAvailable();
     let canManageLangfuse = false;
     // Running a sync also requires the prompt-management capability.
@@ -337,71 +396,15 @@ router.get('/', async function (req, res) {
 
     /** @type {TStartupConfig} */
     const payload = {
-      ...preLoginPayload,
-      ...publicSharePayload,
-      ...buildPostLoginPayload(appConfig),
-      ...resolveHandoffCapability(appConfig),
-      ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
+      ...buildStartupPayload(appConfig),
       conversationListLimits,
-      sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
-      socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
-      projects: appConfig?.projects,
-      interface: withSafePolicyLinks(appConfig?.interfaceConfig),
-      ...getUrlPromptCapabilities(appConfig?.interfaceConfig),
-      titleGenerationTiming: resolveTitleTiming({
-        appConfig,
-        endpoint: EModelEndpoint.agents,
-      }),
-      turnstile: appConfig?.turnstileConfig,
-      modelSpecs: sanitizeModelSpecs(excludeHiddenModelSpecs(appConfig?.modelSpecs)),
-      balance: balanceConfig,
-      bundlerURL: process.env.SANDPACK_BUNDLER_URL,
-      staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
-      sharePointFilePickerEnabled,
-      sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
-      sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
-      conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
-        ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
-        : 0,
-      langfuseFanoutEnabled,
       ...getLangfuseSettingsAccess(canManageLangfuse),
       langfusePromptManageAccess,
-      insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
-      /** Lets the client skip the pull request lookup entirely when the feature is off. */
-      ...resolvePullRequestCapabilities(appConfig, process.env),
-      /** Lets the client skip asking who may set agent events up when they are off. */
-      ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
-      ...exhibitCapabilities(appConfig),
-      ...publicLinkCapabilities(appConfig, process.env),
       ...(await marketplaceStartup),
       ...automations,
-      ...resolveCompactionCapabilities(appConfig),
-      ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
-      mcpApps: resolveMCPAppsPolicy(
-        appConfig?.mcpSettings?.apps,
-        appConfig?.mcpAppSandbox ?? DEFAULT_MCP_APP_CSP_LIMITS,
-        appConfig?.mcpAppSandbox?.maxPersistedAppBytes,
-        appConfig?.mcpAppSandbox?.maxAdmissionRequestsPerMinute,
-        appConfig?.mcpAppSandbox?.url,
-        appConfig?.mcpAppSandbox?.maxActiveViews,
-        appConfig?.mcpAppSandbox?.maxActionPreviewChars,
-        appConfig?.mcpAppSandbox?.operationLimits,
-      ),
-      ...codeEnvironmentMoveCapabilities,
-      ...resolveCodeWorkspaceInheritanceCapability(process.env.CODE_ENVIRONMENT_DECISION_VERSION),
-      ...(codeEnvironmentTransitionVersion != null ? { codeEnvironmentTransitionVersion } : {}),
-      ...(cloudFront ? { cloudFront } : {}),
       productTracking: req.productTracking,
       rum: getRumConfig(appConfig?.config?.telemetry),
-      clientLimits: getClientLimits(appConfig?.config?.clientLimits),
-      fileUploadSseEnabled: isEnabled(process.env.FILE_UPLOAD_SSE_ENABLED),
-      endpointsDropParamsMap: endpointsDropParamsMap,
     };
-
-    const webSearch = buildWebSearchConfig(appConfig);
-    if (webSearch) {
-      payload.webSearch = webSearch;
-    }
 
     const buildInfo = buildBuildInfoPayload(appConfig?.interfaceConfig);
     if (buildInfo) {
@@ -437,3 +440,4 @@ router.get('/', async function (req, res) {
 });
 
 module.exports = router;
+module.exports.buildStartupPayload = buildStartupPayload;

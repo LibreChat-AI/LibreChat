@@ -144,6 +144,7 @@ import {
   responseCancelReceiptSchema,
 } from './types/responseReview';
 import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema } from './handoff';
+import { parseAppRevision, reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import * as permissions from './accessPermissions';
@@ -1025,11 +1026,26 @@ export const getStartupConfig = (
   }
 > => {
   return request
-    .get<config.TStartupConfig>(endpoints.config(options?.context))
-    .then((startupConfig) => {
+    .getResponse<config.TStartupConfig>(endpoints.config(options?.context))
+    .then(({ data: startupConfig, headers }) => {
       setClientLimits(startupConfig?.clientLimits);
+      if (options?.context == null) {
+        reportAppRevision(headers?.[APP_REVISION_HEADER], true);
+      }
       return startupConfig;
     });
+};
+
+/** Reads the startup config the server has now, to compare: nothing in the app starts using it. */
+export const peekStartupConfig = async (): Promise<{
+  config: config.TStartupConfig;
+  settings?: string;
+}> => {
+  const { data, headers } = await request.getResponse<config.TStartupConfig>(endpoints.config());
+  return {
+    config: data,
+    settings: parseAppRevision(headers?.[APP_REVISION_HEADER])?.settings,
+  };
 };
 
 export const getAIEndpoints = (): Promise<t.TEndpointsConfig> => {

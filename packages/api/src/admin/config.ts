@@ -3616,7 +3616,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
       }
 
       const baseOnly = (req.query as Record<string, unknown>).baseOnly === 'true';
-      const [appConfig, yamlConfig] = await Promise.all([
+      const [{ revision: _revision, ...appConfig }, yamlConfig] = await Promise.all([
         getAppConfig({ tenantId: user.tenantId, baseOnly, bypassOverrideCache: true }),
         baseOnly ? undefined : getAppConfig({ tenantId: user.tenantId, baseOnly: true }),
       ]);

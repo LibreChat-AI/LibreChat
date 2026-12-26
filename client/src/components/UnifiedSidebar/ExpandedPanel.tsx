@@ -19,6 +19,7 @@ import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import { UpdateButton } from '~/components/Update';
 import Credits from '~/components/Balance/Credits';
 import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
@@ -365,6 +366,8 @@ function ExpandedPanel({
       <div className="shrink-0 empty:hidden">
         <Credits labels={showLabels} />
       </div>
+      {/* An open panel says it in a line of its own, beside the account button. */}
+      {(workspace || !expanded) && <UpdateButton labels={showLabels} />}
       <div className="shrink-0">
         <Suspense
           fallback={

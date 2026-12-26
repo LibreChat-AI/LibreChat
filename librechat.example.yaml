@@ -484,6 +484,9 @@ interface:
   # Allow the artifacts pane to be moved into its own browser window
   # (desktop only; the mobile sheet is unaffected). Default: true.
   artifactUndocking: true
+  # Tell people when the server was updated after their tab loaded, with a button that reloads the
+  # page. Off here also stops the server from sending the code that tabs compare. Default: true.
+  # updateNotice: true
   # Continue a subagent's thread as a chat in the side panel, beside the conversation,
   # instead of navigating to the new chat. Default: true.
   sideChat: true

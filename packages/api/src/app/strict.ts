@@ -4,6 +4,7 @@ import type { RequestHandler } from 'express';
 import type { AppConfigUserLike, GetAppConfigOptions } from './service';
 import { getAppConfigOptionsFromUser, resolveStrictAppConfig } from './service';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { stampSettingsRevision } from './revision';
 
 const strictConfig: unique symbol = Symbol('strictAppConfig');
 const identityKeys = ['userId', 'role', 'tenantId', 'idOnTheSource'] as const;
@@ -56,9 +57,10 @@ export function createReplayConfigLoader(
 }
 
 export function createStrictConfigMiddleware(getAppConfig: ConfigReader): RequestHandler {
-  return async (req: StrictConfigRequest & { path: string }, _res, next) => {
+  return async (req: StrictConfigRequest & { path: string }, res, next) => {
     try {
       req.config = await loadStrictAppConfig(req, getAppConfig);
+      stampSettingsRevision(req, res);
       next();
     } catch (error) {
       logger.error('Strict config middleware error:', {

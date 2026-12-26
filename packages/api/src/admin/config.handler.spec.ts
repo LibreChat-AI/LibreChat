@@ -282,6 +282,16 @@ describe('createAdminConfigHandlers', () => {
       expect(body[1].overrides).toEqual({ memory: { charLimit: 10 } });
     });
 
+    it('getBaseConfig: leaves out the code that names the settings', async () => {
+      const { handlers } = createHandlers({
+        getAppConfig: jest.fn().mockResolvedValue({ config: {}, revision: 'abc' }),
+      });
+      const res = mockRes();
+      await handlers.getBaseConfig(mockReq(), res);
+      expect(res.statusCode).toBe(200);
+      expect(res.body!.config).toEqual({ config: {} });
+    });
+
     it('getBaseConfig: strips top-level sections and the nested config field to only the held section', async () => {
       const appConfig = {
         memory: { charLimit: 500 },

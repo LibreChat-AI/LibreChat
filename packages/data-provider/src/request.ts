@@ -3,6 +3,7 @@ import axios, { AxiosHeaders } from 'axios';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type * as t from './types';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE, AUTH_SESSION_CHECK_UNAVAILABLE } from './config';
+import { reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { persistTwoFactorSetupToken } from './twoFactor';
 import { setTokenHeader } from './headers-helpers';
 import { getClientLimit } from './clientLimits';
@@ -856,12 +857,16 @@ if (typeof window !== 'undefined') {
   });
 
   axios.interceptors.response.use(
-    (response) => response,
+    (response) => {
+      reportAppRevision(response.headers?.[APP_REVISION_HEADER]);
+      return response;
+    },
     async (error) => {
       const originalRequest = error.config as RetryableAxiosRequestConfig | undefined;
       if (!error.response) {
         return Promise.reject(error);
       }
+      reportAppRevision(error.response.headers?.[APP_REVISION_HEADER]);
       if (!originalRequest) {
         return Promise.reject(error);
       }
