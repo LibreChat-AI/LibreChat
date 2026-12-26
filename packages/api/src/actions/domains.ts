@@ -35,7 +35,7 @@ export function actionOriginWithPort(serverUrl?: string): string | undefined {
 export interface ActionDomainDeps {
   allowedDomains?: string[] | null;
   allowedAddresses?: string[] | null;
-  domainParser: (domain: string, inverse?: boolean) => Promise<string>;
+  domainParser: (domain: string) => Promise<string>;
   isActionDomainAllowed: (
     domain?: string | null,
     allowedDomains?: string[] | null,
@@ -83,7 +83,7 @@ export function resolveActionDomains(
         action.metadata.raw_spec,
       );
       const [domain, allowed] = await Promise.all([
-        domainParser(action.metadata.domain, true),
+        domainParser(action.metadata.domain),
         destination && isActionDomainAllowed(destination.origin, allowedDomains, allowedAddresses),
       ]);
       return allowed && destination

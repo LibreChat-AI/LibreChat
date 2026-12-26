@@ -1236,6 +1236,10 @@ endpoints:
   #   # without what only the web process uses (JWT_SECRET, OPENID_CLIENT_SECRET, EMAIL_PASSWORD,
   #   # RAG_JWT_SECRET, CODEAPI_JWT_PRIVATE_KEY and the like), with which it does not start. Both
   #   # need the same AGENT_SIGNING_KEY, USE_REDIS and USE_REDIS_STREAMS.
+  #   # The second one can have a MongoDB login of its own in its MONGO_URI, with the privileges that
+  #   # `npm run --silent agent-host:rights -- <database>` prints. It then sees users without their
+  #   # passwords, second factors and sessions, through a view that the web process creates. Amazon
+  #   # DocumentDB 5 and older have no views, so there the login also needs `find` on `users`.
   #   # Neither address is for the public: use a private network, or https between machines.
   #   host:
   #     url: http://localhost:3081      # where the web process reaches the second one

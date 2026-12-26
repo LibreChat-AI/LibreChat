@@ -1,5 +1,6 @@
 import { Constants } from 'librechat-data-provider';
 import type { ClientSession, Types } from 'mongoose';
+import type { IndexedModel } from '~/utils/retry';
 import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createOptionalIndexGate } from '~/utils/gate';
 import { collectionIndex } from '~/utils/retry';
@@ -31,13 +32,23 @@ type Journal = {
 type Store = typeof import('mongoose');
 const expiryGates = new WeakMap<object, () => Promise<void>>();
 
+const entries = (mongoose: Store) =>
+  mongoose.connection.collection<Entry>('messageDeletionJournal');
+export const deletionJournalIndex = (mongoose: Store): IndexedModel =>
+  collectionIndex(
+    'messageDeletionJournal.expiredAt',
+    () => entries(mongoose),
+    { expiredAt: 1 },
+    { expireAfterSeconds: 0 },
+  );
+
 /** Only identifiers are persisted. The collection's unique primary key scopes every entry. */
 export function deletionJournal(
   mongoose: Store,
   scope: Scope,
   tenant: string | null = tenantStorage.getStore()?.tenantId ?? null,
 ): Journal {
-  const records = mongoose.connection.collection<Entry>('messageDeletionJournal');
+  const records = entries(mongoose);
   const partition = [tenant, scope.user, scope.conversationId];
   const key = (id?: string) => JSON.stringify(id == null ? partition : [...partition, id]);
   return {
@@ -47,14 +58,7 @@ export function deletionJournal(
       let ready = expiryGates.get(database);
       if (!ready) {
         /** An entry kept past its date only keeps refusing late writes, so nothing waits on it. */
-        ready = createOptionalIndexGate(() =>
-          collectionIndex(
-            'messageDeletionJournal.expiredAt',
-            () => records,
-            { expiredAt: 1 },
-            { expireAfterSeconds: 0 },
-          ),
-        );
+        ready = createOptionalIndexGate(() => deletionJournalIndex(mongoose));
         expiryGates.set(database, ready);
       }
       await ready();

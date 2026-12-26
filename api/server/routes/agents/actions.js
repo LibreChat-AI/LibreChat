@@ -111,7 +111,7 @@ router.post(
       const metadata = await encryptMetadata(removeNullishValues(_metadata, true));
       const appConfig = req.config;
 
-      const encodedDomain = await domainParser(metadata.domain, true);
+      const encodedDomain = await domainParser(metadata.domain);
 
       if (!encodedDomain) {
         return res.status(400).json({ message: 'No domain provided' });

@@ -100,6 +100,7 @@ type OAuthRequiredEvent = {
 export interface StoredSignIn {
   current: () => Promise<MCPOAuthTokens | null>;
   renew: (rejectedCredentialSetId?: string | null) => Promise<MCPOAuthTokens | null>;
+  reject: (credentialSetId: string) => Promise<void>;
   begin: () => Promise<string | null>;
 }
 
@@ -153,7 +154,7 @@ export class MCPConnectionFactory {
   /** Why the OBO re-exchange failed, when that is more actionable than the server's 401. */
   private oboRefreshError?: Error;
   /** Set for a run that was handed over: only the web process opens a stored sign-in. */
-  private readonly remote?: Pick<RunServers, 'tokens' | 'signIn'>;
+  private readonly remote?: Pick<RunServers, 'tokens' | 'reject' | 'signIn'>;
   private readonly requestBody?: RequestBody;
   private connectionReady = false;
   /**
@@ -813,6 +814,7 @@ export class MCPConnectionFactory {
         /** A connection's listeners run outside the run, whose ticket every question carries. */
         this.remote = {
           tokens: AsyncLocalStorage.bind(servers.tokens),
+          reject: AsyncLocalStorage.bind(servers.reject),
           signIn: AsyncLocalStorage.bind(servers.signIn),
         };
       }
@@ -1346,6 +1348,7 @@ export class MCPConnectionFactory {
     return {
       current: () => factory.getOAuthTokens(),
       renew: (rejected) => factory.attemptSilentTokenRefresh(rejected),
+      reject: (rejected) => factory.recordRejectedOAuthAuthorization(rejected),
       begin: () => factory.offerSignIn(),
     };
   }
@@ -2124,6 +2127,10 @@ export class MCPConnectionFactory {
       return;
     }
     try {
+      if (this.remote) {
+        await this.remote.reject({ ...this.getRemoteQuestion(), rejected: credentialSetId });
+        return;
+      }
       await this.runWithCapturedTenant(() =>
         MCPTokenStorage.markAuthorizationRejected({
           userId: this.userId!,

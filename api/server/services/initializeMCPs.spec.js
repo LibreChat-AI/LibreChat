@@ -259,6 +259,7 @@ describe('initializeMCPs', () => {
       await initializeMCPs({ sealed: true });
 
       expect(mockCreateMCPServersRegistry.mock.calls[0].at(-1)).toBe(true);
+      expect(mockStartMCPAuthorizationFenceRetryWorker).not.toHaveBeenCalled();
     });
 
     it('should handle undefined mcpSettings gracefully', async () => {

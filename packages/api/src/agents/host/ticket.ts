@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { createHash, randomUUID } from 'node:crypto';
+import { BALANCE_REFILL_MODES, REFILL_INTERVAL_UNITS } from 'librechat-data-provider';
+import type { BalanceConfig } from '@librechat/data-schemas';
 import type { BackgroundSignInTokens as OpenIDTokens } from '~/auth/background/service';
 import type { EventRow } from './context';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
@@ -42,6 +44,9 @@ export type RunSignIn =
   | { kind: 'automations' }
   | { kind: 'channels' };
 
+/** How a balance starts and refills, which decides what a charge finds there. */
+export type RunBalanceTerms = Omit<BalanceConfig, 'reservationTtlMs'>;
+
 /** Whose run a request from the run process belongs to, as the web process handed it over. */
 export interface RunTicketClaims {
   runId: string;
@@ -51,12 +56,19 @@ export interface RunTicketClaims {
   authStrategy?: string;
   /** Absent where the run has no tokens to ask for. A person's is sealed in the ticket. */
   signIn?: RunSignIn;
+  /** The address they called from, for a ban. Absent for a run nobody at an address asked for. */
+  ip?: string;
   /** A chat turn, answered as soon as it has begun, so the answer names what it began. */
   turn?: true;
   /** A queued response, stored as `runId`. */
   queued?: true;
   /** The event run this turn starts or resumes, whose answer the web process posts back. */
   event?: EventRow;
+  /**
+   * The balance settings the run starts with. They are signed here because a run may not say
+   * itself what is granted to its user. Absent where balances are off.
+   */
+  balance?: RunBalanceTerms;
 }
 
 /** A ticket as it was read. `ticketId` tells two hand-overs of one run apart. */
@@ -77,6 +89,17 @@ const personSchema: z.ZodType<PersonSignIn> = z.object({
   tokens: tokensSchema.optional(),
 });
 
+const balanceSchema: z.ZodType<RunBalanceTerms> = z.object({
+  enabled: z.boolean().optional(),
+  startBalance: z.number().optional(),
+  autoRefillEnabled: z.boolean().optional(),
+  refillIntervalValue: z.number().optional(),
+  refillIntervalUnit: z.enum(REFILL_INTERVAL_UNITS).optional(),
+  refillAmount: z.number().optional(),
+  refillMode: z.enum(BALANCE_REFILL_MODES).optional(),
+  refillAnchor: z.string().optional(),
+});
+
 /** As it is signed: what a person's sign-in says is only for the holder of the signing secret. */
 const claimsSchema = z.object({
   runId: z.string().min(1),
@@ -93,11 +116,13 @@ const claimsSchema = z.object({
       z.object({ kind: z.literal('channels') }),
     ])
     .optional(),
+  ip: z.string().min(1).optional(),
   turn: z.literal(true).optional(),
   queued: z.literal(true).optional(),
   event: z
     .object({ subscription: z.string().min(1), key: z.string().min(1), occurredAt: z.number() })
     .optional(),
+  balance: balanceSchema.optional(),
 });
 
 /** The signing secret can have any form, and the cipher derives its own key from this one. */

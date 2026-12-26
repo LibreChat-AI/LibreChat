@@ -16,6 +16,8 @@ export interface MongoConnectionOptions {
   waitQueueTimeoutMS?: number;
   autoIndex?: boolean;
   autoCreate?: boolean;
+  /** Has the driver report every command. Large results are then decoded twice. */
+  monitorCommands?: boolean;
 }
 
 export interface MongoConnectionLike {
@@ -199,7 +201,9 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
   uri,
   env,
   cacheHost,
-}: MongoConnectorConfig<TConn>): () => Promise<TConn> {
+}: MongoConnectorConfig<TConn>): (
+  extra?: Pick<MongoConnectionOptions, 'monitorCommands'>,
+) => Promise<TConn> {
   if (!uri) {
     throw new Error('Please define the MONGO_URI environment variable');
   }
@@ -212,7 +216,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
 
   attachConnectionListeners(mongoose.connection);
 
-  return async function connectDb(): Promise<TConn> {
+  return async function connectDb(extra): Promise<TConn> {
     if (cached.conn && cached.conn.readyState === 1) {
       return cached.conn;
     }
@@ -223,7 +227,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
     }
 
     if (!cached.promise) {
-      const opts = buildMongoConnectionOptions(env ?? process.env, uri);
+      const opts = { ...buildMongoConnectionOptions(env ?? process.env, uri), ...extra };
       logger.info('Mongo Connection options');
       logger.info(JSON.stringify(opts, null, 2));
       mongoose.set('strictQuery', true);

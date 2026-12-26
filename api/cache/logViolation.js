@@ -3,6 +3,7 @@ const {
   getViolationUser,
   appendViolationLog,
   incrementViolationCount,
+  createViolationLogger,
 } = require('@librechat/api');
 const { ViolationTypes } = require('librechat-data-provider');
 const getLogStores = require('./getLogStores');
@@ -42,4 +43,4 @@ const logViolation = async (req, res, type, errorMessage, score = 1) => {
   await appendViolationLog(logs, key, errorMessage, req.config?.violationLog?.maxEntries);
 };
 
-module.exports = logViolation;
+module.exports = createViolationLogger(logViolation);

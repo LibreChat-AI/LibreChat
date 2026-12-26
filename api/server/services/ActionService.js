@@ -65,51 +65,22 @@ function legacyDomainEncode(domain) {
 }
 
 /**
- * Encodes or decodes a domain name to/from base64, or replacing periods with a custom separator.
+ * Encodes the hostname of an action for the name of its tools, which may only have the characters
+ * of `[a-zA-Z0-9_-]` and 64 of them. Strips the protocol first, because all `https://` URLs share
+ * the same 10 characters in base64.
  *
- * Necessary due to `[a-zA-Z0-9_-]*` Regex Validation, limited to a 64-character maximum.
- * Strips protocol prefix before encoding to prevent base64 collisions
- * (all `https://` URLs share the same 10-char base64 prefix).
- *
- * @param {string} domain - The domain name to encode/decode.
- * @param {boolean} inverse - False to decode from base64, true to encode to base64.
- * @returns {Promise<string>} Encoded or decoded domain string.
+ * @param {string} domain
+ * @returns {Promise<string | undefined>}
  */
-async function domainParser(domain, inverse = false) {
+async function domainParser(domain) {
   if (!domain) {
     return;
   }
-
-  const domainsCache = getLogStores(CacheKeys.ENCODED_DOMAINS);
-
-  if (inverse) {
-    const hostname = stripProtocol(domain);
-    const cachedDomain = await domainsCache.get(hostname);
-    if (cachedDomain) {
-      return hostname;
-    }
-
-    if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH) {
-      return hostname.replace(/\./g, actionDomainSeparator);
-    }
-
-    const modifiedDomain = Buffer.from(hostname).toString('base64');
-    const key = modifiedDomain.substring(0, Constants.ENCODED_DOMAIN_LENGTH);
-    await domainsCache.set(key, modifiedDomain);
-    return key;
+  const hostname = stripProtocol(domain);
+  if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH) {
+    return hostname.replace(/\./g, actionDomainSeparator);
   }
-
-  const cachedDomain = await domainsCache.get(domain);
-  if (!cachedDomain) {
-    return domain.replace(replaceSeparatorRegex, '.');
-  }
-
-  try {
-    return Buffer.from(cachedDomain, 'base64').toString('utf-8');
-  } catch (error) {
-    logger.error(`Failed to parse domain (possibly not base64): ${domain}`, error);
-    return domain;
-  }
+  return Buffer.from(hostname).toString('base64').substring(0, Constants.ENCODED_DOMAIN_LENGTH);
 }
 
 /**
