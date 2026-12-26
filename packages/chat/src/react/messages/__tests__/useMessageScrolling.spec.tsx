@@ -805,6 +805,37 @@ describe('useMessageScrolling resize reconciliation', () => {
     expect(scrollable.scrollTop).toBe(864);
   });
 
+  it('follows terminal notice resize that lands right after submission ends', () => {
+    const view = renderScrolling({
+      contextOverrides: { isSubmitting: true, abortScroll: false },
+      messagesTree: [message],
+    });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 800;
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    // Commit 1: submission ends before the stopped notice mounts.
+    view.rerender(
+      <ScrollingInputsContext.Provider
+        value={createContextValue({ isSubmitting: false, abortScroll: false })}
+      >
+        <ScrollingHarness messagesTree={[message]} />
+      </ScrollingInputsContext.Provider>,
+    );
+    expect(scrollable.scrollTop).toBe(800);
+
+    // Follow-up ResizeObserver tick when UnfinishedMessage mounts.
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1064, configurable: true });
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+    expect(scrollable.scrollTop).toBe(864);
+  });
+
   it('does not pull a scrolled-up reader to the bottom when submission ends', () => {
     const view = renderScrolling({
       contextOverrides: { isSubmitting: true, abortScroll: false },
