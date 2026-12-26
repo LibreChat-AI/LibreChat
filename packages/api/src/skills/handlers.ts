@@ -59,6 +59,7 @@ import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { withSkillRevision, recoverSkillRevision } from './revisions';
+import { isStorageNotFoundError } from '~/files/encode/utils';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
@@ -1251,18 +1252,29 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       // with access to the user's session). Images stay inline for <img> rendering.
       if (req.query.raw === 'true') {
         const isImageMime = SAFE_INLINE_MIMES.has(file.mimeType);
+        const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
         res.setHeader('Content-Type', file.mimeType);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader(
           'Content-Disposition',
           deps.getContentDisposition(file.filename, isImageMime ? 'inline' : 'attachment'),
         );
-        const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
         stream.on('error', (err: Error) => {
-          logger.error('[downloadFile] Stream error:', err);
           if (!res.headersSent) {
+            res.removeHeader('Content-Type');
+            res.removeHeader('Content-Disposition');
+            if (isStorageNotFoundError(err)) {
+              logger.warn('[downloadFile] Stored skill file missing:', getSafeErrorMetadata(err));
+              res.status(404).json({ error: 'Skill file not found' });
+              return;
+            }
+            logger.error('[downloadFile] Stream error:', getSafeErrorMetadata(err));
             res.status(500).json({ error: 'Error streaming file' });
           } else {
+            logger.error(
+              '[downloadFile] Stream error after headers sent:',
+              getSafeErrorMetadata(err),
+            );
             res.destroy();
           }
         });
@@ -1351,7 +1363,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       }
       return res.status(200).json({ ...base, isBinary: false, content: text });
     } catch (error) {
-      logger.error('[GET /skills/:id/files/*relativePath] Error', error);
+      if (isStorageNotFoundError(error)) {
+        logger.warn(
+          '[GET /skills/:id/files/*relativePath] Stored skill file missing',
+          getSafeErrorMetadata(error),
+        );
+        return res.status(404).json({ error: 'Skill file not found' });
+      }
+      logger.error('[GET /skills/:id/files/*relativePath] Error', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Error downloading skill file' });
     }
   }

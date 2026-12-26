@@ -90,7 +90,7 @@ test('downloading a removed deployment skill file answers with an error that nam
       { headers: { Authorization: `Bearer ${token}` } },
     );
 
-    expect(response.status()).toBe(500);
-    expect(await response.json()).toEqual({ error: 'Error downloading skill file' });
+    expect(response.status()).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Skill file not found' });
   });
 });

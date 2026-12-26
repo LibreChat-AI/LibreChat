@@ -569,3 +569,154 @@ describe('skill patch handler learning mode', () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 });
+
+describe('skill file download handler', () => {
+  const skillId = new Types.ObjectId().toString();
+  const baseFile = {
+    file_id: 'file-1',
+    filepath: '/uploads/author-1/file-1__guide.txt',
+    filename: 'guide.txt',
+    relativePath: 'references/guide.txt',
+    mimeType: 'text/plain',
+    bytes: 12,
+    source: 'local',
+    author: new Types.ObjectId(),
+  } as ISkillFile & { _id: Types.ObjectId };
+
+  it.each([
+    ['local disk ENOENT', 'local', Object.assign(new Error('ENOENT'), { code: 'ENOENT' })],
+    [
+      'S3 NoSuchKey',
+      's3',
+      Object.assign(new Error('The specified key does not exist.'), {
+        name: 'NoSuchKey',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    ],
+    [
+      'Azure BlobNotFound',
+      'azure_blob',
+      Object.assign(new Error('BlobNotFound'), { code: 'BlobNotFound', statusCode: 404 }),
+    ],
+    [
+      'Firebase 404',
+      'firebase',
+      Object.assign(new Error('Request failed with status code 404'), {
+        response: { status: 404 },
+      }),
+    ],
+    [
+      'CloudFront 404',
+      'cloudfront',
+      Object.assign(new Error('CloudFront returned 404 Not Found'), { status: 404 }),
+    ],
+  ])(
+    'returns 404 in JSON mode when backing object is missing (%s)',
+    async (_label, source, err) => {
+      const handlers = createSkillsHandlers({
+        getSkillFileByPath: jest.fn(async () => ({ ...baseFile, source })),
+        getStrategyFunctions: () => ({
+          getDownloadStream: async () => {
+            throw err;
+          },
+        }),
+      } as unknown as SkillsHandlersDeps);
+      const req = {
+        params: { id: skillId, relativePath: 'references/guide.txt' },
+        query: {},
+        user: { id: 'user-1' },
+      } as unknown as ServerRequest;
+      const res = mockResponse();
+
+      await handlers.downloadFile(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Skill file not found' });
+    },
+  );
+
+  it('returns 404 in raw mode when local read stream emits ENOENT before headers are sent', async () => {
+    const stream = new Readable({
+      read() {
+        process.nextTick(() => {
+          this.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+        });
+      },
+    });
+    const handlers = createSkillsHandlers({
+      getSkillFileByPath: jest.fn(async () => baseFile),
+      getStrategyFunctions: () => ({
+        getDownloadStream: async () => stream,
+      }),
+      getContentDisposition: (name: string, disp: string) => `${disp}; filename="${name}"`,
+    } as unknown as SkillsHandlersDeps);
+    const req = {
+      params: { id: skillId, relativePath: 'references/guide.txt' },
+      query: { raw: 'true' },
+      user: { id: 'user-1' },
+    } as unknown as ServerRequest;
+    const res = {
+      ...mockResponse(),
+      headersSent: false,
+      setHeader: jest.fn(),
+      removeHeader: jest.fn(),
+      once: jest.fn(),
+      on: jest.fn(),
+      emit: jest.fn(),
+      write: jest.fn(),
+      end: jest.fn(),
+    } as unknown as Response;
+
+    await handlers.downloadFile(req, res);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Skill file not found' });
+  });
+
+  it.each([
+    [
+      'storage unreachable ECONNREFUSED',
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+    ],
+    ['permission denied EACCES', Object.assign(new Error('EACCES'), { code: 'EACCES' })],
+    [
+      'S3 missing bucket NoSuchBucket',
+      Object.assign(new Error('The specified bucket does not exist'), {
+        name: 'NoSuchBucket',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    ],
+    [
+      'Azure missing container ContainerNotFound',
+      Object.assign(new Error('ContainerNotFound'), {
+        code: 'ContainerNotFound',
+        statusCode: 404,
+      }),
+    ],
+    [
+      'upstream 503',
+      Object.assign(new Error('Service Unavailable'), { response: { status: 503 } }),
+    ],
+  ])('keeps 500 when storage fails operationally (%s)', async (_label, err) => {
+    const handlers = createSkillsHandlers({
+      getSkillFileByPath: jest.fn(async () => baseFile),
+      getStrategyFunctions: () => ({
+        getDownloadStream: async () => {
+          throw err;
+        },
+      }),
+    } as unknown as SkillsHandlersDeps);
+    const req = {
+      params: { id: skillId, relativePath: 'references/guide.txt' },
+      query: {},
+      user: { id: 'user-1' },
+    } as unknown as ServerRequest;
+    const res = mockResponse();
+
+    await handlers.downloadFile(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Error downloading skill file' });
+  });
+});

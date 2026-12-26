@@ -1,14 +1,8 @@
-import yaml from 'js-yaml';
 import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
-  escapeRegExp,
-  validateSkillBody,
-  validateSkillFrontmatter,
-  validateSkillDescription,
   inferSkillFileCategory,
-  normalizeSkillFrontmatterKeys,
   deriveStructuredFrontmatterFields,
 } from '@librechat/data-schemas';
 import {
@@ -152,6 +146,15 @@ import {
   markAutomaticWriteApplied,
 } from '~/skills/learning';
 import {
+  SKILL_MD,
+  MAX_AUTHORING_BYTES,
+  resolveSkillMdWrite,
+  splitSkillFrontmatter,
+  keepStoredFrontmatter,
+  validateSkillMdLimits,
+  parseSkillAuthoringPath,
+} from '~/skills/markdown';
+import {
   createCodeApiRateLimitBudget,
   isAbortError,
   isOwnedAbortError,
@@ -206,6 +209,7 @@ import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
 import { toolValidationFeedback } from './validationFeedback';
+import { isStorageNotFoundError } from '~/files/encode/utils';
 import { trackCalls, bindCallTrack } from '~/insights/tools';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
@@ -218,7 +222,6 @@ import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
-import { parseFrontmatter } from '../skills/import';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
 import { HostEditError } from './files/matching';
@@ -878,10 +881,8 @@ function truncateUtf8(value: string, maxBytes: number): string {
  */
 const MAX_SANDBOX_INLINE_IMAGE_BYTES = 1024 * 1024;
 const MAX_CACHE_BYTES = 512 * 1024;
-const MAX_AUTHORING_BYTES = 10 * 1024 * 1024;
 const MAX_TOOL_ERROR_MESSAGE_CHARS = 12_000;
 const MAX_TOOL_ERROR_STACK_CHARS = 4_000;
-const SKILL_MD = 'SKILL.md';
 const MAX_SKILL_AUTHORING_WARNINGS = 20;
 const MAX_SKILL_WARNING_FIELD_CHARS = 120;
 const MAX_SKILL_WARNING_CODE_CHARS = 64;
@@ -1293,12 +1294,6 @@ type AuthoringSkill = NonNullable<
 
 type AuthoringResult = Promise<ToolExecuteResult>;
 
-type ParsedSkillAuthoringPath = {
-  skillName: string;
-  relativePath: string;
-  displayPath: string;
-};
-
 type LoadedSkillText =
   | { status: 'loaded'; content: string; bytes: number; fileId?: string }
   | { status: 'missing' }
@@ -1639,286 +1634,6 @@ function surfaceSkillAuthoringWarnings(warnings: ValidationIssue[] | undefined):
 
 function guessMimeType(filename: string): string {
   return MIME_MAP[lowercaseExtension(filename)] ?? 'application/octet-stream';
-}
-
-function isValidSkillName(value: string): boolean {
-  return /^[a-z0-9][a-z0-9-]*$/.test(value);
-}
-
-function isValidSkillFileRelativePath(value: string): boolean {
-  if (!value || value.length > 500) {
-    return false;
-  }
-  if (value.startsWith('/') || value.startsWith('\\')) {
-    return false;
-  }
-  if (!/^[a-zA-Z0-9._\-/]+$/.test(value)) {
-    return false;
-  }
-  const segments = value.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return false;
-  }
-  return value !== SKILL_MD && segments[0] !== SKILL_MD;
-}
-
-function parseSkillAuthoringPath(filePath: string): ParsedSkillAuthoringPath | string {
-  if (!filePath.startsWith(SKILL_FILE_PREFIX)) {
-    return `Only skill file paths are supported. Use "skills/{skillName}/SKILL.md" or "skills/{skillName}/{path}".`;
-  }
-
-  const rest = filePath.slice(SKILL_FILE_PREFIX.length);
-  const slashIdx = rest.indexOf('/');
-  const skillName = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
-  const relativePath = slashIdx === -1 ? SKILL_MD : rest.slice(slashIdx + 1) || SKILL_MD;
-
-  if (!isValidSkillName(skillName)) {
-    return `Invalid skill name "${skillName}". Skill names must be kebab-case.`;
-  }
-  if (relativePath !== SKILL_MD && !isValidSkillFileRelativePath(relativePath)) {
-    return (
-      `Invalid skill file path "${relativePath}". ` +
-      'Paths must be relative and cannot contain empty, "." or ".." segments.'
-    );
-  }
-
-  return {
-    skillName,
-    relativePath,
-    displayPath: `${SKILL_FILE_PREFIX}${skillName}/${relativePath}`,
-  };
-}
-
-function deriveSkillDescription(body: string, skillName: string): string {
-  const fallback = `Use this skill for ${skillName.replace(/-/g, ' ')}.`;
-  const headingCandidates: string[] = [];
-  for (const line of body.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      continue;
-    }
-    const withoutMarkdown = trimmed
-      .replace(/^#{1,6}\s+/, '')
-      .replace(/^[*>-]\s+/, '')
-      .trim();
-    if (!withoutMarkdown) {
-      continue;
-    }
-    if (/^#{1,6}\s+/.test(trimmed)) {
-      headingCandidates.push(withoutMarkdown);
-      continue;
-    }
-    return truncateMiddle(withoutMarkdown.replace(/\s+/g, ' '), 180);
-  }
-  const heading = headingCandidates[0];
-  return heading ? truncateMiddle(heading.replace(/\s+/g, ' '), 180) : fallback;
-}
-
-function splitSkillFrontmatter(content: string):
-  | {
-      block: string;
-      body: string;
-      /** Each fence stands alone on its line, so every reader finds the same block. */
-      isFenced: boolean;
-    }
-  | { error: string }
-  | null {
-  const trimmed = content.trimStart();
-  if (!trimmed.startsWith('---')) {
-    return null;
-  }
-  const afterOpening = trimmed.slice(3);
-  const closingIdx = afterOpening.indexOf('\n---');
-  if (closingIdx === -1) {
-    return { error: `Invalid ${SKILL_MD} frontmatter: missing closing "---".` };
-  }
-  const afterClosing = afterOpening.slice(closingIdx + '\n---'.length);
-  return {
-    block: afterOpening.slice(0, closingIdx),
-    body: afterClosing.replace(/^[ \t]*\r?\n/, ''),
-    isFenced: /^[ \t]*\r?\n/.test(afterOpening) && /^[ \t]*(?:\r?\n|\r?$)/.test(afterClosing),
-  };
-}
-
-/**
- * `content` with the front matter text of `stored`, fences included. An automatic edit passes when
- * both blocks read the same as data, which comments and formatting do not show, so the edited text
- * of the block is never stored. A stored block with a malformed fence cannot be kept either: it is
- * written again from its values.
- */
-function keepStoredFrontmatter(stored: string, content: string): string {
-  const before = splitSkillFrontmatter(stored);
-  const after = splitSkillFrontmatter(content);
-  if (before == null || after == null || 'error' in before || 'error' in after) {
-    return content;
-  }
-  if (!before.isFenced) {
-    const { frontmatter } = parseStructuredSkillFrontmatter(content);
-    return frontmatter ? buildSkillMdContent(frontmatter, after.body) : content;
-  }
-  const head = stored.slice(0, stored.length - before.body.length);
-  const gap = after.body === '' || head.endsWith('\n') ? '' : '\n';
-  return `${head}${gap}${after.body}`;
-}
-
-function buildSkillMdContent(frontmatter: Record<string, unknown>, body: string): string {
-  const dumped = yaml.dump(frontmatter, { lineWidth: -1 }).trimEnd();
-  return `---\n${dumped}\n---\n${body}`;
-}
-
-function skillNameMismatchError(frontmatterName: string, skillName: string): string {
-  return `${SKILL_MD} frontmatter name "${frontmatterName}" must match path skill name "${skillName}". edit_file cannot rename skills; keep the name unchanged or create a new skills/{newName}/SKILL.md.`;
-}
-
-/**
- * Whether each boolean setting stands on a plain `key: true` line. Some readers look for the line
- * instead of parsing the YAML, and miss a quoted key, a value on the next line or a `{ }` mapping.
- */
-function hasPlainFlags(block: string, frontmatter: Record<string, unknown>): boolean {
-  return Object.entries(frontmatter).every(([key, value]) => {
-    const flag =
-      typeof value === 'boolean' || typeof value === 'string' ? `${value}`.toLowerCase() : '';
-    if (flag !== 'true' && flag !== 'false') {
-      return true;
-    }
-    const line = new RegExp(
-      `^\\s*${escapeRegExp(key)}\\s*:\\s*(["']?)${flag}\\1\\s*(?:#.*)?$`,
-      'i',
-    );
-    return block.split('\n').some((candidate) => line.test(candidate.trimEnd()));
-  });
-}
-
-function normalizeSkillMdContent(
-  content: string,
-  skillName: string,
-): { status: 'success'; content: string } | { status: 'error'; error: string } {
-  const split = splitSkillFrontmatter(content);
-  if (split && 'error' in split) {
-    return { status: 'error', error: split.error };
-  }
-
-  let normalizedContent = content;
-  if (!split) {
-    normalizedContent = buildSkillMdContent(
-      {
-        name: skillName,
-        description: deriveSkillDescription(content, skillName),
-      },
-      content.trimStart(),
-    );
-  } else {
-    const structured = parseStructuredSkillFrontmatter(content);
-    if (structured.error) {
-      return { status: 'error', error: structured.error };
-    }
-    const frontmatter = { ...(structured.frontmatter ?? {}) };
-    const parsed = parseFrontmatter(content);
-    const frontmatterName =
-      typeof frontmatter.name === 'string' ? frontmatter.name : parsed.name || undefined;
-    if (frontmatterName && frontmatterName !== skillName) {
-      return {
-        status: 'error',
-        error: skillNameMismatchError(frontmatterName, skillName),
-      };
-    }
-    /** A block that names and describes the skill, and that every reader can read, is kept as
-     *  written: writing it again from its parsed values would change quoting, comments and spacing
-     *  the edit never touched. */
-    const isComplete =
-      split.isFenced &&
-      typeof frontmatter.name === 'string' &&
-      typeof frontmatter.description === 'string' &&
-      frontmatter.description !== '' &&
-      hasPlainFlags(split.block, frontmatter);
-    if (!isComplete) {
-      frontmatter.name = skillName;
-      const frontmatterDescription =
-        typeof frontmatter.description === 'string'
-          ? frontmatter.description
-          : parsed.description || undefined;
-      frontmatter.description =
-        frontmatterDescription || deriveSkillDescription(split.body, skillName);
-      normalizedContent = buildSkillMdContent(frontmatter, split.body);
-    }
-  }
-
-  const parsed = parseFrontmatter(normalizedContent);
-  if (!parsed.name || !parsed.description) {
-    return {
-      status: 'error',
-      error: `${SKILL_MD} must include YAML frontmatter with "name" and "description".`,
-    };
-  }
-  if (parsed.name !== skillName) {
-    return {
-      status: 'error',
-      error: skillNameMismatchError(parsed.name, skillName),
-    };
-  }
-  if (parsed.invalidBooleans.length > 0) {
-    return {
-      status: 'error',
-      error: parsed.invalidBooleans
-        .map((key) => `"${key}" in ${SKILL_MD} frontmatter must be a boolean`)
-        .join('; '),
-    };
-  }
-  return { status: 'success', content: normalizedContent };
-}
-
-function extractSkillFrontmatterBlock(content: string): string | null {
-  const split = splitSkillFrontmatter(content);
-  if (!split || 'error' in split) {
-    return null;
-  }
-  return split.block;
-}
-
-function parseStructuredSkillFrontmatter(
-  content: string,
-):
-  | { frontmatter?: Record<string, unknown>; error?: undefined }
-  | { frontmatter?: undefined; error: string } {
-  const block = extractSkillFrontmatterBlock(content);
-  if (block == null) {
-    return {};
-  }
-  try {
-    const parsed = yaml.load(block);
-    if (parsed == null) {
-      return { frontmatter: {} };
-    }
-    if (typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { error: `${SKILL_MD} frontmatter must be a YAML mapping.` };
-    }
-    const normalized = normalizeSkillFrontmatterKeys(parsed as Record<string, unknown>);
-    if ('error' in normalized) {
-      return { error: `Invalid ${SKILL_MD} frontmatter: ${normalized.error}` };
-    }
-    return { frontmatter: normalized.frontmatter };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { error: `Invalid ${SKILL_MD} frontmatter: ${message}` };
-  }
-}
-
-function parseSkillMdUpdate(content: string): {
-  description: string;
-  frontmatter?: Record<string, unknown>;
-  alwaysApply?: boolean;
-} {
-  const parsed = parseFrontmatter(content);
-  const structured = parseStructuredSkillFrontmatter(content);
-  const structuredDescription =
-    typeof structured.frontmatter?.description === 'string'
-      ? structured.frontmatter.description
-      : undefined;
-  return {
-    description: structuredDescription ?? parsed.description,
-    ...(structured.frontmatter !== undefined ? { frontmatter: structured.frontmatter } : {}),
-    ...(parsed.alwaysApply !== undefined ? { alwaysApply: parsed.alwaysApply } : {}),
-  };
 }
 
 function getAuthorInfo(req: ServerRequest): {
@@ -2287,16 +2002,14 @@ function classifyImageReadFailure(reason: string): ImageReadFailureKind {
 }
 
 function isMissingStorageFileError(error: unknown): boolean {
+  if (isStorageNotFoundError(error)) {
+    return true;
+  }
   if (error != null && typeof error === 'object') {
+    const name = (error as { name?: unknown }).name;
     const code = (error as { code?: unknown }).code;
-    if (code === 'ENOENT' || code === 'NoSuchKey' || code === 'NotFound') {
-      return true;
-    }
-    const status =
-      (error as { status?: unknown; statusCode?: unknown }).status ??
-      (error as { statusCode?: unknown }).statusCode;
-    if (status === 404) {
-      return true;
+    if (name === 'NoSuchBucket' || code === 'NoSuchBucket' || code === 'ContainerNotFound') {
+      return false;
     }
   }
   return isMissingSandboxPathError(getThrownValueMessage(error));
@@ -3694,24 +3407,42 @@ async function loadSkillFileTextForAuthoring({
     return { status: 'error', message: 'Download is not supported for this storage backend.' };
   }
 
-  const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
+  let stream: NodeJS.ReadableStream;
   const chunks: Uint8Array[] = [];
-  let streamedBytes = 0;
-  for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-    streamedBytes += chunk.byteLength;
-    if (streamedBytes > MAX_CACHE_BYTES) {
-      if (
-        'destroy' in stream &&
-        typeof (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy === 'function'
-      ) {
-        (stream as NodeJS.ReadableStream & { destroy: () => void }).destroy();
+  try {
+    stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
+    let streamedBytes = 0;
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      streamedBytes += chunk.byteLength;
+      if (streamedBytes > MAX_CACHE_BYTES) {
+        if (
+          'destroy' in stream &&
+          typeof (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy === 'function'
+        ) {
+          (stream as NodeJS.ReadableStream & { destroy: () => void }).destroy();
+        }
+        return {
+          status: 'error',
+          message: `File "${relativePath}" exceeded edit limit (${MAX_CACHE_BYTES} bytes).`,
+        };
       }
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (isStorageNotFoundError(error)) {
       return {
         status: 'error',
-        message: `File "${relativePath}" exceeded edit limit (${MAX_CACHE_BYTES} bytes).`,
+        message: `File not found: "${relativePath}" in skill "${skill.name}"`,
       };
     }
-    chunks.push(chunk);
+    logger.warn(
+      '[loadSkillFileTextForAuthoring] Skill file read failed',
+      getSafeErrorMetadata(error),
+    );
+    return {
+      status: 'error',
+      message: `File "${relativePath}" could not be read from skill storage.`,
+    };
   }
 
   const buffer = Buffer.concat(chunks);
@@ -3843,23 +3574,29 @@ async function writeSkillMd({
   content: string;
   signal?: AbortSignal;
 }): AuthoringResult {
-  /** The text as the model wrote it, before a frontmatter block is generated for it. */
-  const raw = content;
-  const normalized = normalizeSkillMdContent(content, skillName);
-  if (normalized.status === 'error') {
-    return errorResult(tc, normalized.error);
+  const resolved = resolveSkillMdWrite({
+    content,
+    skillName,
+    existing: skill,
+  });
+  if (resolved.status === 'error') {
+    return errorResult(tc, resolved.error);
   }
-  content = normalized.content;
-  const structured = parseStructuredSkillFrontmatter(content);
-  if (structured.error) {
-    return errorResult(tc, structured.error);
-  }
-  let parsedContent = parseSkillMdUpdate(content);
+  content = resolved.content;
+  let parsedContent: {
+    description: string;
+    frontmatter?: Record<string, unknown>;
+    alwaysApply?: boolean;
+  } = {
+    description: resolved.description,
+    ...(resolved.frontmatter !== undefined ? { frontmatter: resolved.frontmatter } : {}),
+    ...(resolved.alwaysApply !== undefined ? { alwaysApply: resolved.alwaysApply } : {}),
+  };
   const filtered = filteredSkillResult(tc, req, {
     name: skillName,
     description: parsedContent.description,
     body: content,
-    frontmatter: structured.frontmatter,
+    frontmatter: resolved.parsedFrontmatter,
   });
   if (filtered != null) {
     return filtered;
@@ -3934,7 +3671,7 @@ async function writeSkillMd({
       primed: true,
     });
     const surfacedWarnings = surfaceSkillAuthoringWarnings(result.warnings);
-    const invocationHint = authoredSkillInvocationHint(structured.frontmatter);
+    const invocationHint = authoredSkillInvocationHint(resolved.parsedFrontmatter);
     return successResult(
       tc,
       `Created ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD} (${content.length} chars).${surfacedWarnings?.contentSuffix ?? ''}${invocationHint}`,
@@ -3995,19 +3732,6 @@ async function writeSkillMd({
     description: skill.description ?? parsedContent.description,
     alwaysApply: skill.alwaysApply === true,
   };
-  /**
-   * A skill stored without frontmatter keeps that shape, applied or queued: the generated block
-   * would carry a description derived from the new body, which an unreviewed edit must not set
-   * and a suggestion must not slip in beside the change it proposes.
-   */
-  if (
-    (reviewed?.automatic || reviewed?.suggest) &&
-    splitSkillFrontmatter(skill.body) == null &&
-    splitSkillFrontmatter(raw) == null
-  ) {
-    content = raw;
-    parsedContent = stored;
-  }
   if (reviewed?.automatic && revisions) {
     const split = (text: string) => {
       const parts = splitSkillFrontmatter(text);
@@ -4041,20 +3765,19 @@ async function writeSkillMd({
   }
   if (reviewed && revisions && userId && suggested != null) {
     /** The same limits `updateSkill` enforces, so a suggestion can always be approved as is. */
-    const invalid = [
-      ...validateSkillDescription(parsedContent.description),
-      ...validateSkillBody(content),
-      ...validateSkillFrontmatter(parsedContent.frontmatter),
-    ].filter((issue) => issue.severity !== 'warning');
-    if (invalid.length > 0) {
-      return errorResult(
-        tc,
-        `Invalid ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}: ${invalid.map((issue) => issue.message).join(' ')}`,
-      );
+    const limitError = validateSkillMdLimits({
+      skillName,
+      content,
+      description: parsedContent.description,
+      frontmatter: parsedContent.frontmatter,
+    });
+    if (limitError) {
+      return errorResult(tc, limitError);
     }
     if (!revisions.createSkillSuggestion) {
       return errorResult(tc, 'Skill history is not configured.');
     }
+    const proposedFrontmatter = parsedContent.frontmatter ?? skill.frontmatter;
     const stored = await storeSkillSuggestion(
       { createSkillSuggestion: revisions.createSkillSuggestion },
       {
@@ -4073,9 +3796,7 @@ async function writeSkillMd({
           name: skill.name,
           description: parsedContent.description,
           body: content,
-          ...(parsedContent.frontmatter !== undefined
-            ? { frontmatter: parsedContent.frontmatter }
-            : {}),
+          ...(proposedFrontmatter !== undefined ? { frontmatter: proposedFrontmatter } : {}),
           ...(parsedContent.alwaysApply !== undefined
             ? { alwaysApply: parsedContent.alwaysApply }
             : {}),
