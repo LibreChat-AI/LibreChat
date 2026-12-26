@@ -44,56 +44,59 @@ const normalizeAvatar = (value: unknown): { source: string; filepath: string } |
  */
 const UNSET_NULLABLE_FIELDS = [
   'sdk_runtime',
+  'recursion_limit',
+  'stateful_code_environment',
   'code_environment_id',
   'code_workspace_id',
   'repositoryInstructions',
   'git_identity',
   'skills_scope',
+  'memory_scope',
   'memory_access',
   'allow_parameter_overrides',
   'allow_caller_instructions',
 ] as const;
 
-const UNSET_BOOLEAN_FIELDS = ['text_only', 'skill_authoring_enabled'] as const;
-
-const UNSET_STRING_SET_FIELDS = ['code_environment_ids', 'code_additional_workspace_ids'] as const;
-
-/**
- * Fields that `revertAgentVersion` writes via `$set` only when present on the snapshot. An older
- * snapshot that omits them leaves the current agent's value alone, so it still matches.
- */
-const SET_SCALAR_FIELDS = [
-  'provider',
-  'model',
-  'recursion_limit',
-  'stateful_code_environment',
-  'memory_scope',
-] as const;
-
-const SET_BOOLEAN_FIELDS = [
+const UNSET_BOOLEAN_FIELDS = [
   'skills_enabled',
+  'skill_authoring_enabled',
   'hide_sequential_outputs',
   'end_after_tools',
+  'text_only',
   'stateful_code_sessions',
 ] as const;
 
-const SET_STRING_SET_FIELDS = ['skills', 'actions', 'agent_ids'] as const;
+const UNSET_STRING_SET_FIELDS = [
+  'skills',
+  'actions',
+  'agent_ids',
+  'code_environment_ids',
+  'code_additional_workspace_ids',
+] as const;
 
-const SET_ARRAY_FIELDS = ['conversation_starters', 'tool_kwargs'] as const;
+const UNSET_ARRAY_FIELDS = ['conversation_starters', 'tool_kwargs'] as const;
 
-const SET_OBJECT_FIELDS = ['support_contact', 'tool_options', 'subagents'] as const;
+const UNSET_OBJECT_FIELDS = [
+  'model_parameters',
+  'support_contact',
+  'tool_options',
+  'subagents',
+] as const;
+
+/**
+ * Required fields that `revertAgentVersion` writes via `$set` when present on the snapshot.
+ * Synthetic or legacy snapshots that omit them leave the current agent's value alone.
+ */
+const SET_SCALAR_FIELDS = ['provider', 'model'] as const;
 
 const restorableFieldsMatch = (
   version: VersionRecord,
   currentAgent: NonNullable<AgentState>,
 ): boolean => {
-  if (
-    !isEqual(
-      optionalObject(version.model_parameters),
-      optionalObject(currentAgent.model_parameters),
-    )
-  ) {
-    return false;
+  for (const field of UNSET_OBJECT_FIELDS) {
+    if (!isEqual(optionalObject(version[field]), optionalObject(currentAgent[field]))) {
+      return false;
+    }
   }
 
   for (const field of UNSET_NULLABLE_FIELDS) {
@@ -114,8 +117,8 @@ const restorableFieldsMatch = (
     }
   }
 
-  for (const field of SET_SCALAR_FIELDS) {
-    if (hasOwn(version, field) && !isEqual(version[field] ?? null, currentAgent[field] ?? null)) {
+  for (const field of UNSET_ARRAY_FIELDS) {
+    if (!isEqual(version[field] ?? [], currentAgent[field] ?? [])) {
       return false;
     }
   }
@@ -127,39 +130,12 @@ const restorableFieldsMatch = (
     return false;
   }
 
-  if (
-    hasOwn(version, 'category') &&
-    (version.category ?? 'general') !== (currentAgent.category ?? 'general')
-  ) {
+  if ((version.category ?? 'general') !== (currentAgent.category ?? 'general')) {
     return false;
   }
 
-  for (const field of SET_BOOLEAN_FIELDS) {
-    if (hasOwn(version, field) && Boolean(version[field]) !== Boolean(currentAgent[field])) {
-      return false;
-    }
-  }
-
-  for (const field of SET_STRING_SET_FIELDS) {
-    if (
-      hasOwn(version, field) &&
-      !isEqual(sortedStrings(version[field]), sortedStrings(currentAgent[field]))
-    ) {
-      return false;
-    }
-  }
-
-  for (const field of SET_ARRAY_FIELDS) {
-    if (hasOwn(version, field) && !isEqual(version[field] ?? [], currentAgent[field] ?? [])) {
-      return false;
-    }
-  }
-
-  for (const field of SET_OBJECT_FIELDS) {
-    if (
-      hasOwn(version, field) &&
-      !isEqual(optionalObject(version[field]), optionalObject(currentAgent[field]))
-    ) {
+  for (const field of SET_SCALAR_FIELDS) {
+    if (hasOwn(version, field) && !isEqual(version[field] ?? null, currentAgent[field] ?? null)) {
       return false;
     }
   }
@@ -229,14 +205,16 @@ export const isActiveVersion = (
     return versionIndex === 0;
   }
 
-  const matchesName = version.name === currentAgent.name;
-  const matchesDescription = version.description === currentAgent.description;
-  const matchesInstructions = version.instructions === currentAgent.instructions;
+  const matchesName = (version.name ?? null) === (currentAgent.name ?? null);
+  const matchesDescription = (version.description ?? null) === (currentAgent.description ?? null);
+  const matchesInstructions =
+    !hasOwn(version, 'instructions') ||
+    (version.instructions ?? null) === (currentAgent.instructions ?? null);
   const matchesInstructionsPrompt = instructionsPromptMatch(
     version.instructionsPrompt,
     currentAgent.instructionsPrompt,
   );
-  const matchesArtifacts = version.artifacts === currentAgent.artifacts;
+  const matchesArtifacts = (version.artifacts ?? null) === (currentAgent.artifacts ?? null);
   const matchesEdges = edgesMatch(version.edges, currentAgent.edges);
 
   const toolsMatch = () => {

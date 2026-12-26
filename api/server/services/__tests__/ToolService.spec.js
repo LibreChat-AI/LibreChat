@@ -5186,4 +5186,85 @@ describe('ToolService - Action Capability Gating', () => {
       ).rejects.toThrow();
     });
   });
+
+  describe('loadToolsForExecution: legacy action agents with InitializedAgent tools: []', () => {
+    it('loads unreferenced legacy actions using toolNames when InitializedAgent.tools is empty', async () => {
+      const capabilities = [AgentCapabilities.actions];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const encodedDomain = Buffer.from('api.weather.com').toString('base64').substring(0, 10);
+      const legacyToolName = `getWeather${actionDelimiter}${encodedDomain}`;
+      const rawSpec = JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'Weather API', version: '1.0.0' },
+        servers: [{ url: 'https://api.weather.com' }],
+        paths: {
+          '/weather': {
+            get: { operationId: 'getWeather', responses: { 200: { description: 'ok' } } },
+          },
+        },
+      });
+      mockLoadActionSets.mockResolvedValue([
+        {
+          action_id: 'act_legacy_exec',
+          agent_id: 'agent_legacy_exec',
+          metadata: { domain: 'api.weather.com', raw_spec: rawSpec, auth: { type: 'none' } },
+        },
+      ]);
+      mockOpenActionMetadata.mockImplementation(async (action) => action?.metadata);
+      mockDomainParser.mockResolvedValue(encodedDomain);
+      mockLegacyDomainEncode.mockReturnValue(encodedDomain);
+      const createdTool = { name: legacyToolName };
+      mockCreateActionTool.mockResolvedValue(createdTool);
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_legacy_exec', tools: [], actions: undefined },
+        toolNames: [legacyToolName],
+        actionsEnabled: true,
+      });
+
+      expect(mockLoadActionSets).toHaveBeenCalledWith({ agentId: 'agent_legacy_exec' });
+      expect(result.loadedTools).toContain(createdTool);
+    });
+
+    it('loads unreferenced legacy short-domain actions when model calls normalized underscore tool names', async () => {
+      const capabilities = [AgentCapabilities.actions];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const normalizedToolName = `get${actionDelimiter}wttr_in`;
+      const rawSpec = JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'Wttr API', version: '1.0.0' },
+        servers: [{ url: 'https://wttr.in' }],
+        paths: {
+          '/': {
+            get: { operationId: 'get', responses: { 200: { description: 'ok' } } },
+          },
+        },
+      });
+      mockLoadActionSets.mockResolvedValue([
+        {
+          action_id: 'act_short_exec',
+          agent_id: 'agent_short_exec',
+          metadata: { domain: 'wttr.in', raw_spec: rawSpec, auth: { type: 'none' } },
+        },
+      ]);
+      mockOpenActionMetadata.mockImplementation(async (action) => action?.metadata);
+      mockDomainParser.mockResolvedValue('wttr---in');
+      mockLegacyDomainEncode.mockReturnValue('wttr---in');
+      const createdTool = { name: normalizedToolName };
+      mockCreateActionTool.mockResolvedValue(createdTool);
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_short_exec', tools: [], actions: undefined },
+        toolNames: [normalizedToolName],
+        actionsEnabled: true,
+      });
+
+      expect(mockLoadActionSets).toHaveBeenCalledWith({ agentId: 'agent_short_exec' });
+      expect(result.loadedTools).toContain(createdTool);
+    });
+  });
 });

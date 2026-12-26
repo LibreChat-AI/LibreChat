@@ -38,7 +38,7 @@ export interface AgentToolLoad
   signal: AbortSignal;
   agent: Pick<
     LoadToolsInput,
-    'tools' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
+    'tools' | 'actions' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
   > & { id: string };
 }
 
@@ -132,6 +132,7 @@ export function createToolLoader(
 ): LoadTools {
   return async function loadTools({
     tools,
+    actions,
     model,
     agentId,
     provider,
@@ -144,7 +145,15 @@ export function createToolLoader(
     attachedEnvironmentOptOut,
     accessibleMcpServerNames,
   }) {
-    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
+    const agent = {
+      id: agentId,
+      tools,
+      actions,
+      provider,
+      model,
+      tool_options,
+      repositoryInstructions,
+    };
     try {
       return await load({
         agent,
