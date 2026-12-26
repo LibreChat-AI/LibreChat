@@ -9,6 +9,7 @@ export * from './events';
 export * from './unattended';
 export * from './resume';
 export * from './cleanup';
+export * from './rollback';
 export * from './target';
 export * from './access';
 export * from './publication';

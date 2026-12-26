@@ -1132,6 +1132,11 @@ actions:
 #     # The registered client determines subsequent token authentication.
 #     # oauth:
 #     #   registration_token_endpoint_auth_method: none
+#     #   # Set to false to only delete LibreChat's stored tokens when a user disconnects, a server or
+#     #   # account is removed, or a sign-in is cancelled. Use it for providers whose revocation ends
+#     #   # more than this connection: Google's removes all access to the Cloud project. The provider's
+#     #   # tokens then stay valid until they expire or the user removes the access there. Default: true.
+#     #   revoke_on_disconnect: false
 #     # Stage rollout with coordination disabled (the default). Once EVERY replica is upgraded,
 #     # pause MCP traffic and drain active refreshes/callbacks on EVERY replica before changing
 #     # this flag. Apply the same value everywhere while paused, then resume. For rollback, drain,

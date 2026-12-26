@@ -155,6 +155,20 @@ const OAuthOptionsBaseSchema = z.object({
    * user-managed servers.
    */
   skip_offline_access_consent_prompt: z.boolean().optional(),
+  /**
+   * Whether to revoke the user's tokens at the provider when LibreChat discards them: on
+   * disconnect, when the server or the account is removed, and when a sign-in is cancelled
+   * after its tokens were issued.
+   *
+   * Default: `true`. Set to `false` for providers whose revocation reaches past the one token:
+   * Google's removes everything the user granted to the Cloud project, which also signs them
+   * out of every other server that uses it. LibreChat's stored tokens are deleted either way;
+   * the provider's stay valid until they expire or the user removes the app's access there.
+   *
+   * This field is only accepted from trusted/admin MCP configuration and is rejected from
+   * user-managed servers.
+   */
+  revoke_on_disconnect: z.boolean().optional(),
   /** OAuth revocation endpoint (optional - can be auto-discovered) */
   revocation_endpoint: z
     .string()
@@ -193,6 +207,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   forward_audience_on_refresh: true,
   send_resource_parameter: true,
   skip_offline_access_consent_prompt: true,
+  revoke_on_disconnect: true,
   client_secretPreview: true,
 })
   .extend({
@@ -204,6 +219,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
     forward_audience_on_refresh: z.never().optional(),
     send_resource_parameter: z.never().optional(),
     skip_offline_access_consent_prompt: z.never().optional(),
+    revoke_on_disconnect: z.never().optional(),
   })
   .superRefine(validateOAuthClientCredentials);
 
