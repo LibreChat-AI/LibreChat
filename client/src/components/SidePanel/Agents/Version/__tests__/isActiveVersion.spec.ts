@@ -706,7 +706,6 @@ describe('isActiveVersion', () => {
       ['tool_options', { web_search: { defer_loading: true } }],
       ['subagents', { enabled: true, agent_ids: ['sub-1'] }],
       ['memory_scope', 'agent'],
-      ['avatar', { source: 'local', filepath: '/images/avatar.png' }],
     ])(
       'does not mark a minimal v0 without %s as current while currentAgent sets it',
       (field, value) => {
@@ -715,5 +714,15 @@ describe('isActiveVersion', () => {
         expect(findActiveVersion([v0], createAgentState())).toBe(v0);
       },
     );
+
+    test('still marks a minimal v0 without avatar as current when currentAgent has an uploaded avatar', () => {
+      const v0 = createVersion();
+      expect(
+        findActiveVersion(
+          [v0],
+          createAgentState({ avatar: { source: 'local', filepath: '/images/avatar.png' } }),
+        ),
+      ).toBe(v0);
+    });
   });
 });

@@ -13,9 +13,14 @@ import {
 import type { AgentToolOptions, AgentToolResources } from 'librechat-data-provider';
 import type { AgentMCPGrant, AppConfig } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import {
+  getActionDomainKeys,
+  getAttachedActionDomainKeys,
+  isActionToolForAttachedDomain,
+  legacyActionDomainEncode,
+} from '~/actions/update';
 import { extractActionIds, getSpecOperationNames, parseActionRef } from '~/actions/tools';
 import { resolveActionDestination } from '~/actions/domains';
-import { legacyActionDomainEncode } from '~/actions/update';
 import { normalizeToolResourceFiles } from './orphans';
 import { isActionDomainAllowed } from '~/auth/domain';
 import { getSdkAgentWriteErrorStatus } from './sdk';
@@ -305,6 +310,7 @@ async function resolveRestoredActions({
   agent,
   versionActions,
   snapshotTools,
+  explicitVersionTools,
   storedActions = [],
   actionsEnabled = true,
   encodeActionDomain,
@@ -314,6 +320,7 @@ async function resolveRestoredActions({
   agent: AgentRestoreTarget;
   versionActions: unknown;
   snapshotTools: string[];
+  explicitVersionTools?: readonly string[];
   storedActions?: readonly RestoredActionRecord[];
   actionsEnabled?: boolean;
   encodeActionDomain?: (domain: string) => Promise<string>;
@@ -325,11 +332,45 @@ async function resolveRestoredActions({
   renamedTools: Map<string, string>;
   prunedCount: number;
 }> {
+  const existingActionTools = new Set(
+    (agent.tools ?? []).filter((tool): tool is string => isActionTool(tool)),
+  );
+  const existingAttachedDomains = getAttachedActionDomainKeys(agent.actions);
+  const explicitActionTools = (explicitVersionTools ?? []).filter((tool) => isActionTool(tool));
+  const collectPreservedLegacyTools = (
+    excludedDomains: ReadonlySet<string>,
+    seen: Set<string>,
+  ): string[] => {
+    const preserved: string[] = [];
+    for (const tool of explicitActionTools) {
+      if (
+        !seen.has(tool) &&
+        existingActionTools.has(tool) &&
+        !isActionToolForAttachedDomain(tool, existingAttachedDomains) &&
+        !isActionToolForAttachedDomain(tool, excludedDomains)
+      ) {
+        seen.add(tool);
+        preserved.push(tool);
+      }
+    }
+    return preserved;
+  };
+
   if (!Array.isArray(versionActions)) {
-    return { actions: undefined, actionTools: [], renamedTools: new Map(), prunedCount: 0 };
+    return {
+      actions: undefined,
+      actionTools: collectPreservedLegacyTools(new Set(), new Set()),
+      renamedTools: new Map(),
+      prunedCount: 0,
+    };
   }
   if (versionActions.length === 0) {
-    return { actions: [], actionTools: [], renamedTools: new Map(), prunedCount: 0 };
+    return {
+      actions: [],
+      actionTools: [],
+      renamedTools: new Map(),
+      prunedCount: 0,
+    };
   }
 
   const storedById = new Map<string, RestoredActionRecord>();
@@ -453,7 +494,12 @@ async function resolveRestoredActions({
     const specOps = getSpecOperationNames(stored.metadata?.raw_spec);
     if (specOps.length > 0) {
       const candidateDomains = new Set(
-        [refDomain, encodedDomain, legacyDomain, liveDomain ?? ''].filter(Boolean),
+        [
+          ...getActionDomainKeys(refDomain),
+          ...getActionDomainKeys(encodedDomain),
+          ...getActionDomainKeys(liveDomain),
+          legacyDomain,
+        ].filter(Boolean),
       );
       const snapshotOpsForAction = new Map<string, string>();
       for (const tool of snapshotTools) {
@@ -505,6 +551,19 @@ async function resolveRestoredActions({
         }
       }
     }
+  }
+
+  const excludedDomains = new Set<string>(prunedDomains);
+  for (const ref of actionRefs) {
+    const parsed = parseActionRef(ref);
+    if (parsed) {
+      for (const key of getActionDomainKeys(parsed.domain)) {
+        excludedDomains.add(key);
+      }
+    }
+  }
+  for (const tool of collectPreservedLegacyTools(excludedDomains, seenTools)) {
+    actionTools.push(tool);
   }
 
   return { actions: actionRefs, actionTools, renamedTools, prunedCount };
@@ -595,6 +654,7 @@ export async function authorizeAgentRestore({
     agent,
     versionActions,
     snapshotTools: rawTools,
+    explicitVersionTools: snapshotHasTools ? rawTools : undefined,
     storedActions,
     actionsEnabled: effectiveActionsEnabled,
     encodeActionDomain,

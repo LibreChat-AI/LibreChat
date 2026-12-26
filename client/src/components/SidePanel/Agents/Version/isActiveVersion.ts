@@ -123,7 +123,10 @@ const restorableFieldsMatch = (
     }
   }
 
-  if (!isEqual(normalizeAvatar(version.avatar), normalizeAvatar(currentAgent.avatar))) {
+  if (
+    hasOwn(version, 'avatar') &&
+    !isEqual(normalizeAvatar(version.avatar), normalizeAvatar(currentAgent.avatar))
+  ) {
     return false;
   }
 

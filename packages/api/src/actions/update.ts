@@ -1,5 +1,6 @@
 import {
   Constants,
+  isActionTool,
   actionDelimiter,
   actionDomainSeparator,
   validateAndParseOpenAPISpec,
@@ -8,7 +9,12 @@ import type { ActionMetadata } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ActionPolicyConfig } from './save';
 import type { ActionToolLike } from './tools';
-import { extractActionIds, mergeAgentActionTools } from './tools';
+import {
+  extractActionIds,
+  getSpecOperationNames,
+  mergeAgentActionTools,
+  parseActionRef,
+} from './tools';
 import { mergeActionMetadataForUpdate } from './credentials';
 import { resolveActionDestination } from './domains';
 import { refuseSavedOrigin } from './save';
@@ -158,7 +164,7 @@ export function planAgentActionUpdate({
     encodedDomain,
   });
 
-  const tools = mergeAgentActionTools({
+  const mergedTools = mergeAgentActionTools({
     existingTools: agentTools,
     incomingFunctions,
     encodedDomain,
@@ -169,6 +175,23 @@ export function planAgentActionUpdate({
     previousLegacyDomain,
     previousRawSpec: storedAction?.metadata?.raw_spec,
   });
+
+  /** If this save moved an action off `previousEncodedDomain` and no remaining attached action
+   *  covers that domain, drop any stray tools targeting the abandoned domain so moving an action
+   *  off a domain cannot uncover a detached action on that domain. */
+  const nextAttachedDomains = getAttachedActionDomainKeys(actions);
+  const abandonedDomains = new Set<string>();
+  if (previousEncodedDomain && previousEncodedDomain !== encodedDomain) {
+    for (const key of getActionDomainKeys(previousEncodedDomain)) {
+      if (!nextAttachedDomains.has(key)) {
+        abandonedDomains.add(key);
+      }
+    }
+  }
+  const tools =
+    abandonedDomains.size > 0
+      ? mergedTools.filter((tool) => !toolMatchesDomainKeys(tool, abandonedDomains))
+      : mergedTools;
 
   return {
     actionId,
@@ -306,6 +329,7 @@ export async function deleteActionForRequest(
     ) => Promise<
       Array<{
         action_id: string;
+        metadata?: { domain?: string | null; raw_spec?: string | null };
       }>
     >;
   },
@@ -313,8 +337,26 @@ export async function deleteActionForRequest(
   const { agentId, actionId, actions, tools, userId } = params;
   const { actions: updated, domain } = removeAgentActionRef(actions, actionId);
   if (domain) {
+    const existingActions = await deps.getActions({ actionId, agentId }, true);
+    const targetAction = existingActions.find((action) => action.action_id === actionId);
+    const legacyDomain = legacyActionDomainEncode(targetAction?.metadata?.domain ?? undefined);
+    const targetOps = getSpecOperationNames(targetAction?.metadata?.raw_spec ?? undefined);
+    const legacyOpTools = new Set<string>();
+    if (legacyDomain && targetOps.length > 0) {
+      for (const op of targetOps) {
+        legacyOpTools.add(`${op}${actionDelimiter}${legacyDomain}`);
+      }
+    }
+    const domainKeys = new Set(getActionDomainKeys(domain));
     const updatedTools = tools.filter(
-      (tool) => !(tool && (tool.includes(domain) || tool.includes(actionId))),
+      (tool) =>
+        !(
+          tool &&
+          (tool.includes(domain) ||
+            tool.includes(actionId) ||
+            toolMatchesDomainKeys(tool, domainKeys) ||
+            legacyOpTools.has(tool))
+        ),
     );
     await deps.updateAgent(
       { id: agentId },
@@ -363,12 +405,159 @@ export async function loadAttachedAgentActions<T>(
   return result ?? [];
 }
 
+const PROTOCOL_REGEX = /^https?:\/\//;
+const DOMAIN_SEPARATOR_REGEX = new RegExp(actionDomainSeparator, 'g');
+
+/** Encodes a domain the same way `ActionService.domainParser(domain, true)` does. */
+export function encodeActionDomainName(domain?: string | null): string {
+  if (!domain) {
+    return '';
+  }
+  const stripped = domain.replace(PROTOCOL_REGEX, '');
+  const pathIdx = stripped.indexOf('/');
+  const hostname = pathIdx === -1 ? stripped : stripped.substring(0, pathIdx);
+  if (!hostname) {
+    return '';
+  }
+  if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH) {
+    return hostname.replace(/\./g, actionDomainSeparator);
+  }
+  return Buffer.from(hostname).toString('base64').substring(0, Constants.ENCODED_DOMAIN_LENGTH);
+}
+
+/** All encoded, normalized, and raw domain keys an Action or action ref may match in `agent.tools`. */
+export function getActionDomainKeys(domain?: string | null): string[] {
+  if (!domain) {
+    return [];
+  }
+  const keys = new Set<string>();
+  const addKey = (key: string): void => {
+    if (!key) {
+      return;
+    }
+    keys.add(key);
+    if (key.includes(actionDomainSeparator)) {
+      keys.add(key.replace(DOMAIN_SEPARATOR_REGEX, '_'));
+    }
+  };
+  addKey(encodeActionDomainName(domain));
+  addKey(legacyActionDomainEncode(domain));
+  addKey(domain);
+  return Array.from(keys);
+}
+
+function toolMatchesDomainKeys(tool: string, domainKeys: ReadonlySet<string>): boolean {
+  if (!isActionTool(tool)) {
+    return false;
+  }
+  for (const domain of domainKeys) {
+    const suffix = `${actionDelimiter}${domain}`;
+    if (tool.length > suffix.length && tool.endsWith(suffix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Domain keys covered by currently attached refs in `agent.actions`. */
+export function getAttachedActionDomainKeys(agentActions: unknown): Set<string> {
+  const keys = new Set<string>();
+  if (!Array.isArray(agentActions)) {
+    return keys;
+  }
+  for (const entry of agentActions) {
+    const parts = parseActionRef(entry);
+    if (!parts) {
+      continue;
+    }
+    for (const key of getActionDomainKeys(parts.domain)) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
+/** Whether `tool` is an action tool belonging to a domain currently attached in `attachedDomains`. */
+export function isActionToolForAttachedDomain(
+  tool: string,
+  attachedDomains: ReadonlySet<string>,
+): boolean {
+  return attachedDomains.size > 0 && toolMatchesDomainKeys(tool, attachedDomains);
+}
+
+/** Action tools in `agentTools` whose domain is not covered by any ref in `agentActions`. */
+export function getUncoveredActionTools(agentTools: unknown, agentActions: unknown): string[] {
+  if (!Array.isArray(agentTools)) {
+    return [];
+  }
+  const attachedDomains = getAttachedActionDomainKeys(agentActions);
+  return agentTools.filter(
+    (tool): tool is string =>
+      typeof tool === 'string' &&
+      isActionTool(tool) &&
+      !toolMatchesDomainKeys(tool, attachedDomains),
+  );
+}
+
+function matchToolOperationForDomains(
+  tool: string,
+  domainKeys: ReadonlySet<string>,
+): string | null {
+  if (!isActionTool(tool)) {
+    return null;
+  }
+  let matchedDomain = '';
+  for (const domain of domainKeys) {
+    const suffix = `${actionDelimiter}${domain}`;
+    if (
+      tool.length > suffix.length &&
+      tool.endsWith(suffix) &&
+      domain.length > matchedDomain.length
+    ) {
+      matchedDomain = domain;
+    }
+  }
+  if (!matchedDomain) {
+    return null;
+  }
+  return tool.slice(0, tool.length - actionDelimiter.length - matchedDomain.length);
+}
+
+function matchesUncoveredLegacyAction(
+  action: { metadata?: { domain?: string | null; raw_spec?: string | null } },
+  uncoveredTools: readonly string[],
+): boolean {
+  const domainKeys = new Set(getActionDomainKeys(action.metadata?.domain));
+  if (domainKeys.size === 0) {
+    return false;
+  }
+  const specOps = getSpecOperationNames(action.metadata?.raw_spec ?? undefined);
+  const specOpSet = specOps.length > 0 ? new Set(specOps) : null;
+  for (const tool of uncoveredTools) {
+    const op = matchToolOperationForDomains(tool, domainKeys);
+    if (op && (specOpSet == null || specOpSet.has(op))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Loads Action documents for runtime tool execution, scoping to `agent.actions` for persisted
- * agents while keeping legacy `agentId`-only lookup for non-persisted test stubs.
+ * Loads Action documents for runtime tool definition and execution loading.
+ *
+ * Actions explicitly listed in `agent.actions` are queried by `action_id` so detached historical
+ * actions are excluded even when they share a domain or legacy HTTPS domain prefix with an
+ * attached action. For older agents whose `actions` field is missing or lacks a ref while
+ * `agent.tools` still names an action tool on an uncovered domain, falls back to matching stored
+ * actions for `agent.id` by domain (and operationId when `raw_spec` is present) so those agents
+ * keep working. When `agent.actions` is absent and no stored action matches the real domain
+ * encoding (for example, custom/mocked domain parsers in `ToolService`), returns the `agentId`
+ * query results so downstream tool matching still enforces `agent.tools`.
  */
-export async function loadAgentActionSets<T>(
-  agent: { id: string; _id?: unknown; actions?: unknown } | null | undefined,
+export async function loadAgentActionSets<
+  T extends { action_id?: string; metadata?: { domain?: string | null; raw_spec?: string | null } },
+>(
+  agent: { id: string; _id?: unknown; actions?: unknown; tools?: unknown } | null | undefined,
   loadActionSets: (query: {
     agentId: string;
     actionId?: string[];
@@ -377,39 +566,126 @@ export async function loadAgentActionSets<T>(
   if (!agent?.id) {
     return [];
   }
-  if (Array.isArray(agent.actions)) {
-    const actionIds = extractActionIds(agent.actions);
-    if (actionIds.length === 0) {
-      return [];
-    }
-    return (await loadActionSets({ agentId: agent.id, actionId: actionIds })) ?? [];
-  }
-  if (agent._id != null) {
+  const actionIds = extractActionIds(agent.actions);
+  const attachedDomains = getAttachedActionDomainKeys(agent.actions);
+  const rawTools = Array.isArray(agent.tools)
+    ? agent.tools.filter((tool): tool is string => typeof tool === 'string' && isActionTool(tool))
+    : [];
+  const uncoveredTools = rawTools.filter((tool) => !toolMatchesDomainKeys(tool, attachedDomains));
+  if (actionIds.length === 0 && uncoveredTools.length === 0) {
     return [];
   }
-  return (await loadActionSets({ agentId: agent.id })) ?? [];
+  if (uncoveredTools.length === 0) {
+    return (await loadActionSets({ agentId: agent.id, actionId: actionIds })) ?? [];
+  }
+
+  let attachedActions: T[] = [];
+  if (actionIds.length > 0) {
+    attachedActions = (await loadActionSets({ agentId: agent.id, actionId: actionIds })) ?? [];
+    for (const action of attachedActions) {
+      for (const key of getActionDomainKeys(action.metadata?.domain)) {
+        attachedDomains.add(key);
+      }
+    }
+    const remainingUncovered = uncoveredTools.filter(
+      (tool) => !toolMatchesDomainKeys(tool, attachedDomains),
+    );
+    if (remainingUncovered.length === 0) {
+      return attachedActions;
+    }
+    const allActions = (await loadActionSets({ agentId: agent.id })) ?? [];
+    const attachedIdSet = new Set(actionIds);
+    return allActions.filter(
+      (action) =>
+        (action.action_id != null && attachedIdSet.has(action.action_id)) ||
+        matchesUncoveredLegacyAction(action, remainingUncovered),
+    );
+  }
+
+  const allActions = (await loadActionSets({ agentId: agent.id })) ?? [];
+  const matched = allActions.filter((action) =>
+    matchesUncoveredLegacyAction(action, uncoveredTools),
+  );
+  if (!Array.isArray(agent.actions) && matched.length === 0) {
+    return allActions;
+  }
+  return matched;
 }
 
-/** Keeps only Action documents currently referenced by their agent's `actions` list. */
-export function filterAttachedActions<T extends { agent_id?: string; action_id?: string }>(
-  agents: ReadonlyArray<{ id: string; actions?: unknown }>,
+/**
+ * Keeps Action documents referenced by their agent's `actions` list, plus legacy actions whose
+ * domain (and operationId when `raw_spec` is present) matches an uncovered action tool in
+ * `agent.tools` so older agents stay editable.
+ */
+export function filterAttachedActions<
+  T extends {
+    agent_id?: string;
+    action_id?: string;
+    metadata?: { domain?: string | null; raw_spec?: string | null };
+  },
+>(
+  agents: ReadonlyArray<{ id: string; actions?: unknown; tools?: unknown }>,
   actions: readonly T[],
 ): T[] {
-  const attachedByAgent = new Map<string, Set<string>>();
+  const byAgent = new Map<
+    string,
+    { ids: Set<string>; domains: Set<string>; actionTools: string[] }
+  >();
   for (const agent of agents) {
-    attachedByAgent.set(agent.id, new Set(extractActionIds(agent.actions)));
+    byAgent.set(agent.id, {
+      ids: new Set(extractActionIds(agent.actions)),
+      domains: getAttachedActionDomainKeys(agent.actions),
+      actionTools: Array.isArray(agent.tools)
+        ? agent.tools.filter(
+            (tool): tool is string => typeof tool === 'string' && isActionTool(tool),
+          )
+        : [],
+    });
+  }
+  /** Enrich each agent's covered domains with the live `metadata.domain` of its attached actions
+   *  so legacy-encoded tools (`aHR0cHM6Ly`) of an attached HTTPS action never trigger fallback
+   *  matching against unrelated detached HTTPS actions. */
+  for (const action of actions) {
+    if (!action.agent_id || !action.action_id) {
+      continue;
+    }
+    const entry = byAgent.get(action.agent_id);
+    if (entry?.ids.has(action.action_id)) {
+      for (const key of getActionDomainKeys(action.metadata?.domain)) {
+        entry.domains.add(key);
+      }
+    }
+  }
+  const uncoveredByAgent = new Map<string, string[]>();
+  for (const [agentId, entry] of byAgent.entries()) {
+    uncoveredByAgent.set(
+      agentId,
+      entry.actionTools.filter((tool) => !toolMatchesDomainKeys(tool, entry.domains)),
+    );
   }
   return actions.filter((action) => {
     if (!action.agent_id || !action.action_id) {
       return false;
     }
-    return attachedByAgent.get(action.agent_id)?.has(action.action_id) === true;
+    const entry = byAgent.get(action.agent_id);
+    if (!entry) {
+      return false;
+    }
+    if (entry.ids.has(action.action_id)) {
+      return true;
+    }
+    const uncoveredTools = uncoveredByAgent.get(action.agent_id) ?? [];
+    return uncoveredTools.length > 0 && matchesUncoveredLegacyAction(action, uncoveredTools);
   });
 }
 
 /** Loads all currently attached Action documents across agents editable by the caller. */
 export async function listEditableAttachedActions<
-  T extends { agent_id?: string; action_id?: string },
+  T extends {
+    agent_id?: string;
+    action_id?: string;
+    metadata?: { domain?: string | null; raw_spec?: string | null };
+  },
 >(
   editableAgentObjectIds: unknown[],
   deps: {
@@ -417,7 +693,7 @@ export async function listEditableAttachedActions<
       accessibleIds: unknown[];
       limit: null;
       includeActions: true;
-    }) => Promise<{ data: Array<{ id: string; actions?: unknown }> }>;
+    }) => Promise<{ data: Array<{ id: string; actions?: unknown; tools?: unknown }> }>;
     getActions: (query: { agentId: string[] }) => Promise<T[]>;
   },
 ): Promise<T[]> {

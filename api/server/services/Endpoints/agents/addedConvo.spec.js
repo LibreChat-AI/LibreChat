@@ -459,4 +459,23 @@ describe('processAddedConvo', () => {
       }),
     );
   });
+
+  it('forwards added agent actions into initializeAgent', async () => {
+    const actions = ['api---example---com_action_added-act'];
+    mockLoadAddedAgent.mockResolvedValue({
+      id: 'added-agent',
+      provider: 'openai',
+      tools: ['ping_action_api---example---com'],
+      actions,
+    });
+
+    await processAddedConvo(baseParams());
+
+    expect(mockInitializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ id: 'added-agent', actions }),
+      }),
+      expect.anything(),
+    );
+  });
 });

@@ -56,6 +56,7 @@ import {
   getAgentRouteErrorResponse,
   isApprovedAgentConflictError,
 } from './errors';
+import { getAttachedActionDomainKeys, isActionToolForAttachedDomain } from '~/actions/update';
 import { convertOcrToContextInPlace, mergeAgentOcrConversion } from './legacy';
 import { notFound, checkAccessWithRequestCache } from '../middleware/access';
 import { agentUpdateSchema, omitUnchangedSubagents } from './validation';
@@ -482,12 +483,16 @@ async function runUpdateAgent(
   }
 
   if (Array.isArray(updateData.tools)) {
-    /** Adding or re-enabling action operations must go through `/agents/actions/:id` (or
-     *  authorized restore) so OpenAPI validation and content filters run; raw `PATCH` only
-     *  retains action tools already present on the agent. */
+    /** Allow retaining existing action tools (including legacy agents) and toggling tools of
+     *  currently attached actions, while dropping newly added action tools whose domain is not
+     *  attached in `existingAgent.actions` so `PATCH` cannot reactivate a detached action. */
     const existingToolSet = new Set(existingAgent.tools ?? []);
+    const attachedDomains = getAttachedActionDomainKeys(existingAgent.actions);
     updateData.tools = updateData.tools.filter(
-      (tool) => !isActionTool(tool) || existingToolSet.has(tool),
+      (tool) =>
+        !isActionTool(tool) ||
+        existingToolSet.has(tool) ||
+        isActionToolForAttachedDomain(tool, attachedDomains),
     );
   }
 

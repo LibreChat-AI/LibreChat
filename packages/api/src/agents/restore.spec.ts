@@ -6,17 +6,20 @@ import type {
   PruneRestoredFiles,
 } from './restore';
 import {
+  deleteActionForRequest,
+  filterAttachedActions,
+  legacyActionDomainEncode,
+  loadAgentActionSets,
+  loadAttachedAgentActions,
+  planAgentActionUpdate,
+} from '~/actions/update';
+import {
   authorizeAgentRestore,
   createActionOriginChecker,
   isActionsCapabilityEnabled,
   getAgentRestoreErrorStatus,
   resolveRestoredMCPServerNames,
 } from './restore';
-import {
-  filterAttachedActions,
-  legacyActionDomainEncode,
-  loadAttachedAgentActions,
-} from '~/actions/update';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -725,19 +728,300 @@ describe('authorizeAgentRestore', () => {
       expect(plan.tools).toEqual([toolName]);
     });
 
-    it('filterAttachedActions returns only actions currently referenced by their agent', () => {
+    it('filterAttachedActions returns attached actions and preserves legacy tool-matched actions', () => {
+      const legacyEncoded = legacyActionDomainEncode('api.weather.com');
       const filtered = filterAttachedActions(
         [
-          { id: 'agent-a', actions: [`api---example---com${actionDelimiter}act-1`] },
-          { id: 'agent-b' },
+          {
+            id: 'agent-a',
+            actions: [`api---example---com${actionDelimiter}act-1`],
+            tools: [`ping${actionDelimiter}api---example---com`],
+          },
+          { id: 'agent-b', tools: [] },
+          {
+            id: 'agent-legacy',
+            actions: undefined,
+            tools: [`getWeather${actionDelimiter}${legacyEncoded}`],
+          },
         ],
         [
-          { agent_id: 'agent-a', action_id: 'act-1' },
-          { agent_id: 'agent-a', action_id: 'act-detached' },
-          { agent_id: 'agent-b', action_id: 'act-b-detached' },
+          { agent_id: 'agent-a', action_id: 'act-1', metadata: { domain: 'api.example.com' } },
+          {
+            agent_id: 'agent-a',
+            action_id: 'act-detached',
+            metadata: { domain: 'api.example.com' },
+          },
+          {
+            agent_id: 'agent-b',
+            action_id: 'act-b-detached',
+            metadata: { domain: 'api.example.com' },
+          },
+          {
+            agent_id: 'agent-legacy',
+            action_id: 'act-legacy',
+            metadata: { domain: 'api.weather.com' },
+          },
+          {
+            agent_id: 'agent-legacy',
+            action_id: 'act-legacy-unrelated',
+            metadata: { domain: 'other.example.com' },
+          },
         ],
       );
-      expect(filtered).toEqual([{ agent_id: 'agent-a', action_id: 'act-1' }]);
+      expect(filtered).toEqual([
+        { agent_id: 'agent-a', action_id: 'act-1', metadata: { domain: 'api.example.com' } },
+        {
+          agent_id: 'agent-legacy',
+          action_id: 'act-legacy',
+          metadata: { domain: 'api.weather.com' },
+        },
+      ]);
+    });
+
+    it('loadAgentActionSets excludes detached same-domain actions while preserving older agents without actions refs', async () => {
+      const domEncoded = legacyActionDomainEncode('api.example.com');
+      const attachedAction = {
+        action_id: 'act-attached',
+        metadata: { domain: 'api.example.com' },
+      };
+      const detachedAction = {
+        action_id: 'act-detached',
+        metadata: { domain: 'api.example.com' },
+      };
+      const loadActionSets = jest.fn(async (query: { agentId: string; actionId?: string[] }) => {
+        if (query.actionId) {
+          return [attachedAction, detachedAction].filter((a) =>
+            query.actionId?.includes(a.action_id),
+          );
+        }
+        return [attachedAction, detachedAction];
+      });
+
+      // Attached + detached on same domain: queries only attached actionId
+      const attachedOnly = await loadAgentActionSets(
+        {
+          id: 'agent-1',
+          actions: [`${domEncoded}${actionDelimiter}act-attached`],
+          tools: [`ping${actionDelimiter}${domEncoded}`],
+        },
+        loadActionSets,
+      );
+      expect(loadActionSets).toHaveBeenCalledWith({
+        agentId: 'agent-1',
+        actionId: ['act-attached'],
+      });
+      expect(attachedOnly).toEqual([attachedAction]);
+
+      // Restored v0 (no actions and no action tools): returns [] without querying
+      loadActionSets.mockClear();
+      const restoredV0 = await loadAgentActionSets(
+        { id: 'agent-1', actions: undefined, tools: [] },
+        loadActionSets,
+      );
+      expect(restoredV0).toEqual([]);
+      expect(loadActionSets).not.toHaveBeenCalled();
+
+      // Older agent whose actions field is missing while tools still names an existing Action
+      const weatherEncoded = legacyActionDomainEncode('api.weather.com');
+      const weatherAction = { action_id: 'act-weather', metadata: { domain: 'api.weather.com' } };
+      const unrelatedAction = { action_id: 'act-other', metadata: { domain: 'other.example.com' } };
+      const legacyLoader = jest.fn(async () => [weatherAction, unrelatedAction]);
+      const legacyLoaded = await loadAgentActionSets(
+        {
+          id: 'agent-legacy',
+          actions: undefined,
+          tools: [`getWeather${actionDelimiter}${weatherEncoded}`],
+        },
+        legacyLoader,
+      );
+      expect(legacyLoader).toHaveBeenCalledWith({ agentId: 'agent-legacy' });
+      expect(legacyLoaded).toEqual([weatherAction]);
+    });
+
+    it('does not leak detached HTTPS actions when an attached HTTPS action still has a legacy aHR0cHM6Ly tool name', async () => {
+      const legacyHttpsKey = legacyActionDomainEncode('https://api.example.com');
+      expect(legacyHttpsKey).toBe(legacyActionDomainEncode('https://secret.other.com'));
+      const currentEncoded = Buffer.from('api.example.com').toString('base64').substring(0, 10);
+      const attachedAction = {
+        agent_id: 'agent-https',
+        action_id: 'act-attached',
+        metadata: {
+          domain: 'https://api.example.com',
+          raw_spec: makeSpec('ping', 'https://api.example.com'),
+        },
+      };
+      const detachedAction = {
+        agent_id: 'agent-https',
+        action_id: 'act-detached',
+        metadata: {
+          domain: 'https://secret.other.com',
+          raw_spec: makeSpec('ping', 'https://secret.other.com'),
+        },
+      };
+      const agentWithLegacyTool = {
+        id: 'agent-https',
+        actions: [`${currentEncoded}${actionDelimiter}act-attached`],
+        tools: [`ping${actionDelimiter}${legacyHttpsKey}`],
+      };
+
+      const loadActionSets = jest.fn(async (query: { agentId: string; actionId?: string[] }) =>
+        query.actionId
+          ? [attachedAction, detachedAction].filter((a) => query.actionId?.includes(a.action_id))
+          : [attachedAction, detachedAction],
+      );
+      const loaded = await loadAgentActionSets(agentWithLegacyTool, loadActionSets);
+      expect(loaded).toEqual([attachedAction]);
+      expect(loadActionSets).toHaveBeenCalledWith({
+        agentId: 'agent-https',
+        actionId: ['act-attached'],
+      });
+
+      const listed = filterAttachedActions([agentWithLegacyTool], [attachedAction, detachedAction]);
+      expect(listed).toEqual([attachedAction]);
+    });
+
+    it('matches normalized underscore short-domain tool names at execution without extra lookup', async () => {
+      const shortAction = {
+        action_id: 'act-short',
+        metadata: { domain: 'wttr.in', raw_spec: makeSpec('get', 'wttr.in') },
+      };
+      const attachedLoader = jest.fn(async (query: { agentId: string; actionId?: string[] }) =>
+        query.actionId ? [shortAction] : [shortAction],
+      );
+      const attached = await loadAgentActionSets(
+        {
+          id: 'agent-short',
+          actions: [`wttr---in${actionDelimiter}act-short`],
+          tools: [`get${actionDelimiter}wttr_in`],
+        },
+        attachedLoader,
+      );
+      expect(attached).toEqual([shortAction]);
+      expect(attachedLoader).toHaveBeenCalledWith({
+        agentId: 'agent-short',
+        actionId: ['act-short'],
+      });
+
+      const legacyLoader = jest.fn(async () => [shortAction]);
+      const legacy = await loadAgentActionSets(
+        {
+          id: 'agent-short-legacy',
+          actions: undefined,
+          tools: [`get${actionDelimiter}wttr_in`],
+        },
+        legacyLoader,
+      );
+      expect(legacy).toEqual([shortAction]);
+    });
+
+    it('strips stray tools on an abandoned domain when moving an action so detached actions cannot be uncovered', () => {
+      const domD = legacyActionDomainEncode('secret.example.com');
+      const domE = legacyActionDomainEncode('other.example.com');
+      const planned = planAgentActionUpdate({
+        agentActions: [`${domD}${actionDelimiter}act-b`],
+        agentTools: [`noop${actionDelimiter}${domD}`, `secretOp${actionDelimiter}${domD}`],
+        incomingFunctions: [{ function: { name: 'noop' } }],
+        incomingMetadata: { domain: 'other.example.com' },
+        actionId: 'act-b',
+        requestedActionId: 'act-b',
+        encodedDomain: domE,
+        legacyDomain: domE,
+        previousLegacyDomain: domD,
+        storedAction: {
+          metadata: {
+            domain: 'secret.example.com',
+            raw_spec: makeSpec('noop', 'secret.example.com'),
+          },
+        },
+      });
+
+      expect(planned.actions).toEqual([`${domE}${actionDelimiter}act-b`]);
+      expect(planned.tools).toEqual([`noop${actionDelimiter}${domE}`]);
+    });
+
+    it('preserves already-active legacy action tools when restoring a snapshot of an older agent without actions refs', async () => {
+      const legacyDom = legacyActionDomainEncode('api.weather.com');
+      const legacyTool = `getWeather${actionDelimiter}${legacyDom}`;
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: {
+          _id: agentId,
+          id: 'agent-legacy',
+          tools: [legacyTool, 'web_search'],
+          actions: undefined,
+          updatedAt,
+        },
+        versionTools: [legacyTool, 'web_search'],
+        versionActions: undefined,
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toBeUndefined();
+      expect(plan.tools).toEqual(['web_search', legacyTool]);
+    });
+
+    it('drops orphaned action tools when restoring a snapshot with an explicit empty actions array', async () => {
+      const legacyDom = legacyActionDomainEncode('api.weather.com');
+      const legacyTool = `getWeather${actionDelimiter}${legacyDom}`;
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: {
+          _id: agentId,
+          id: 'agent-empty-actions',
+          tools: [legacyTool, 'web_search'],
+          actions: undefined,
+          updatedAt,
+        },
+        versionTools: [legacyTool, 'web_search'],
+        versionActions: [],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([]);
+      expect(plan.tools).toEqual(['web_search']);
+    });
+
+    it('deleteActionForRequest removes legacy HTTPS operation tools so deleting an action cannot uncover a detached HTTPS sibling', async () => {
+      const legacyHttpsKey = legacyActionDomainEncode('https://api.example.com');
+      const currentEncoded = Buffer.from('api.example.com').toString('base64').substring(0, 10);
+      const updateAgent = jest.fn(async () => ({}));
+      const deleteAction = jest.fn(async () => ({}));
+      const deleteTokens = jest.fn(async () => ({}));
+
+      const outcome = await deleteActionForRequest(
+        {
+          agentId: 'agent-https',
+          actionId: 'act-a',
+          actions: [`${currentEncoded}${actionDelimiter}act-a`],
+          tools: [`ping${actionDelimiter}${legacyHttpsKey}`, 'web_search'],
+          userId: 'owner-1',
+        },
+        {
+          updateAgent,
+          deleteAction,
+          deleteTokens,
+          getActions: async () => [
+            {
+              action_id: 'act-a',
+              metadata: {
+                domain: 'https://api.example.com',
+                raw_spec: makeSpec('ping', 'https://api.example.com'),
+              },
+            },
+          ],
+        },
+      );
+
+      expect(outcome).toBe('deleted');
+      expect(updateAgent).toHaveBeenCalledWith(
+        { id: 'agent-https' },
+        { tools: ['web_search'], actions: [] },
+        expect.anything(),
+      );
     });
 
     it('loadAttachedAgentActions forwards primary read option when requested', async () => {

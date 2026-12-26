@@ -4268,7 +4268,7 @@ describe('Agent Methods', () => {
       expect(reverted.description).toBeUndefined();
       expect(reverted.instructions).toBe('Added instructions');
       expect(reverted.artifacts).toBeUndefined();
-      expect(reverted.avatar).toBeUndefined();
+      expect(reverted.avatar).toEqual({ filepath: '/images/a.png', source: 'local' });
       expect(reverted.recursion_limit).toBeUndefined();
       expect(reverted.skills).toBeUndefined();
       expect(reverted.skills_enabled).toBeUndefined();
@@ -4622,6 +4622,101 @@ describe('Agent Methods', () => {
       } finally {
         getActions.mockReset().mockResolvedValue([]);
       }
+    });
+
+    test('preserves uploaded avatar when restoring an earlier version without avatar and keeps refreshed S3 avatar URLs on newest restore', async () => {
+      const authorId = new mongoose.Types.ObjectId();
+      const localId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: localId,
+        name: 'Local Avatar Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: authorId,
+      });
+      await updateAgent(
+        { id: localId },
+        { avatar: { filepath: '/images/uploaded.png', source: 'local' } },
+        { updatingUserId: authorId.toString() },
+      );
+      const restoredLocalV0 = await revertAgentVersion({ id: localId }, 0);
+      expect(restoredLocalV0.avatar).toEqual({
+        filepath: '/images/uploaded.png',
+        source: 'local',
+      });
+
+      const s3Id = `agent_${uuidv4()}`;
+      await createAgent({
+        id: s3Id,
+        name: 'S3 Avatar Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: authorId,
+      });
+      await updateAgent(
+        { id: s3Id },
+        {
+          avatar: {
+            filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=old',
+            source: 's3',
+          },
+        },
+        { updatingUserId: authorId.toString() },
+      );
+      await updateAgentAvatar({
+        id: s3Id,
+        avatar: {
+          filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=fresh',
+          source: 's3',
+        },
+      });
+      const beforeS3Restore = await getAgent({ id: s3Id }, {});
+      const newestIdx = (beforeS3Restore?.versions?.length ?? 1) - 1;
+      const afterS3Restore = await revertAgentVersion({ id: s3Id }, newestIdx);
+      expect(afterS3Restore.avatar).toEqual({
+        filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=fresh',
+        source: 's3',
+      });
+      expect(afterS3Restore.versions?.length).toBe(beforeS3Restore?.versions?.length);
+    });
+
+    test('restoring the newest version of an agent saved by v0.8.9 keeps its fields intact without pushing a duplicate version', async () => {
+      const authorId = new mongoose.Types.ObjectId();
+      const legacyId = `agent_${uuidv4()}`;
+      await Agent.collection.insertOne({
+        id: legacyId,
+        name: 'Saved in v0.8.9',
+        provider: 'openAI',
+        model: 'gpt-4o',
+        instructions: 'From v0.8.9',
+        author: authorId,
+        category: 'general',
+        edges: [],
+        conversation_starters: [],
+        tool_resources: {},
+        mcpServerNames: [],
+        is_promoted: false,
+        versions: [
+          {
+            name: 'Saved in v0.8.9',
+            provider: 'openAI',
+            model: 'gpt-4o',
+            instructions: 'From v0.8.9',
+            createdAt: new Date('2025-06-01T00:00:00Z'),
+            updatedAt: new Date('2025-06-01T00:00:00Z'),
+          },
+        ],
+        createdAt: new Date('2025-06-01T00:00:00Z'),
+        updatedAt: new Date('2025-06-01T00:00:00Z'),
+      });
+
+      const restored = await revertAgentVersion({ id: legacyId }, 0);
+      expect(restored.name).toBe('Saved in v0.8.9');
+      expect(restored.category).toBe('general');
+      expect(restored.edges).toEqual([]);
+      expect(restored.conversation_starters).toEqual([]);
+      expect(restored.is_promoted).toBe(false);
+      expect(restored.versions).toHaveLength(1);
     });
 
     test('renews a code environment reference until the guarded write settles', async () => {

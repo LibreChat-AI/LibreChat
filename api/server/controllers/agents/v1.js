@@ -49,6 +49,7 @@ const {
   authorizeAgentRestore,
   getAgentRestoreErrorStatus,
   loadAttachedAgentActions,
+  loadAgentActionSets,
   applySdkAgentBindingWrite,
   authorizeAgentTools,
   prepareDuplicateMCP,
@@ -636,7 +637,7 @@ const duplicateAgentHandler = async (req, res) => {
       return res.status(subagentReferenceError.status).json(subagentReferenceError.body);
     }
 
-    const originalActions = await loadAttachedAgentActions(id, agent.actions, db.getActions);
+    const originalActions = await loadAgentActionSets(agent, (query) => db.getActions(query, true));
     const sanitizedActions = originalActions.map((action) => {
       const metadata = { ...(action.metadata || {}) };
       for (const field of sensitiveFields) {

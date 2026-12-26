@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   CacheKeys,
   Constants,
+  FileSources,
   EToolResources,
   isAgentToolResourceKey,
   PermissionBits,
@@ -342,7 +343,6 @@ export const RESTORE_UNSET_FIELDS = [
   'actions',
   'name',
   'description',
-  'avatar',
   'artifacts',
   'sdk_runtime',
   'model_parameters',
@@ -385,11 +385,32 @@ export const RESTORE_COMPUTED_FIELDS = [
   'model',
   /** Preserved when omitted from a snapshot so unlinking `instructionsPrompt` keeps stored text. */
   'instructions',
+  /** Preserved when omitted from a snapshot and across S3 presigned URL refreshes (`updateAgentAvatar`). */
+  'avatar',
   'tools',
   'mcpServerNames',
   'mcpServerGrants',
   'tool_resources',
 ] as const;
+
+function sameS3AvatarObject(left: unknown, right: unknown): boolean {
+  if (left == null || right == null || typeof left !== 'object' || typeof right !== 'object') {
+    return false;
+  }
+  const a = left as { source?: unknown; filepath?: unknown };
+  const b = right as { source?: unknown; filepath?: unknown };
+  if (
+    a.source !== FileSources.s3 ||
+    b.source !== FileSources.s3 ||
+    typeof a.filepath !== 'string' ||
+    typeof b.filepath !== 'string' ||
+    !a.filepath ||
+    !b.filepath
+  ) {
+    return false;
+  }
+  return a.filepath.split(/[?#]/, 1)[0] === b.filepath.split(/[?#]/, 1)[0];
+}
 
 function parseActionRef(entry: unknown): { domain: string; actionId: string } | null {
   if (typeof entry !== 'string') {
@@ -2734,6 +2755,7 @@ export function createAgentMethods(
 
     if (includeActions) {
       projection.actions = 1;
+      projection.tools = 1;
     }
 
     if (includeSkillConfig) {
@@ -3734,6 +3756,10 @@ export function createAgentMethods(
       delete revertToVersion.mcpServerGrants;
     } else {
       revertToVersion.mcpServerGrants = grants;
+    }
+
+    if (sameS3AvatarObject(revertToVersion.avatar, agent.avatar)) {
+      revertToVersion.avatar = agent.avatar;
     }
 
     const unsetOnRestore: Record<string, 1> = {};

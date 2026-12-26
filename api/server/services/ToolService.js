@@ -268,7 +268,10 @@ const prepareActionSnapshotForTools = async ({ agent, toolNames, filters, decryp
   if (!toolNames.some((toolName) => isActionTool(toolName))) {
     return null;
   }
-  const storedActions = await loadAgentActionSets(agent, loadActionSets);
+  const storedActions = await loadAgentActionSets(
+    agent ? { ...agent, tools: toolNames } : agent,
+    loadActionSets,
+  );
   if (storedActions.length === 0) {
     return { storedActions, actionSets: [] };
   }
