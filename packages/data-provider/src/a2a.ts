@@ -9,6 +9,24 @@ import { ErrorTypes } from './config';
  */
 export const A2A_STEP_TOOL = 'a2a_step';
 
+/** Stores what a remote A2A agent returned. Ours, not the agent's: it only shows up in the chat. */
+export const A2A_FILES_TOOL = 'a2a_files';
+
+/** Attachment type for a returned A2A file that could not be stored. */
+export const A2A_DROPPED_FILE_TYPE = 'a2a_dropped_file';
+
+export type A2ADroppedFileReason =
+  | 'too_large'
+  | 'total_limit'
+  | 'type_not_allowed'
+  | 'fetch_failed'
+  | 'store_failed';
+
+export interface A2ADroppedFile {
+  filename: string;
+  reason: A2ADroppedFileReason;
+}
+
 /** The arguments of such a call. All of it but `host` is the remote agent's text. */
 export interface A2AStepArgs {
   /** The remote tool. Empty when the remote agent did not name it. */

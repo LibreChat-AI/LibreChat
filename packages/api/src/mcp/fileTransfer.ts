@@ -2,6 +2,7 @@ import path from 'node:path';
 import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  A2A_DROPPED_FILE_TYPE,
   Constants,
   EModelEndpoint,
   FileContext,
@@ -16,6 +17,8 @@ import {
   resolveMCPFileTransferPolicy,
 } from 'librechat-data-provider';
 import type {
+  A2ADroppedFile,
+  A2ADroppedFileReason,
   TFile,
   TMCPFileTransferConfig,
   TMCPFileTransferPolicy,
@@ -283,11 +286,22 @@ export type MCPResourceTransferOutcome =
       bytes?: number;
     };
 
+export type MCPFileTransferPolicyCode =
+  | 'auth_required'
+  | 'disabled'
+  | 'file_size_limit'
+  | 'mime_type'
+  | 'storage_unsupported'
+  | 'total_size_limit';
+
 /** Expected policy refusal whose safe message may be reported back to the model. */
 export class MCPFileTransferPolicyError extends Error {
-  constructor(message: string) {
+  public readonly code: MCPFileTransferPolicyCode | undefined;
+
+  constructor(message: string, code?: MCPFileTransferPolicyCode) {
     super(message);
     this.name = 'MCPFileTransferPolicyError';
+    this.code = code;
   }
 }
 
@@ -860,7 +874,10 @@ export function createMCPFileTransferSaver({
   }) => {
     const userId = req.user?.id;
     if (!userId) {
-      throw new MCPFileTransferPolicyError('file transfer requires an authenticated user');
+      throw new MCPFileTransferPolicyError(
+        'file transfer requires an authenticated user',
+        'auth_required',
+      );
     }
 
     const appConfig = req.config;
@@ -871,7 +888,10 @@ export function createMCPFileTransferSaver({
       endpointType,
     });
     if (endpointFileConfig?.disabled === true) {
-      throw new MCPFileTransferPolicyError('file handling is disabled for this endpoint');
+      throw new MCPFileTransferPolicyError(
+        'file handling is disabled for this endpoint',
+        'disabled',
+      );
     }
     if (
       endpointFileConfig?.fileSizeLimit != null &&
@@ -880,6 +900,7 @@ export function createMCPFileTransferSaver({
     ) {
       throw new MCPFileTransferPolicyError(
         `exceeds endpoint fileSizeLimit of ${endpointFileConfig.fileSizeLimit} bytes`,
+        'file_size_limit',
       );
     }
     if (
@@ -889,6 +910,7 @@ export function createMCPFileTransferSaver({
     ) {
       throw new MCPFileTransferPolicyError(
         `MIME type "${mimeType}" is not supported by endpoint file configuration`,
+        'mime_type',
       );
     }
 
@@ -900,6 +922,7 @@ export function createMCPFileTransferSaver({
     if (!strategy?.saveBuffer) {
       throw new MCPFileTransferPolicyError(
         `storage strategy "${source}" does not support buffer uploads`,
+        'storage_unsupported',
       );
     }
 
@@ -923,6 +946,7 @@ export function createMCPFileTransferSaver({
       if (consumedBytes + buffer.byteLength > endpointFileConfig.totalSizeLimit) {
         throw new MCPFileTransferPolicyError(
           `exceeds endpoint totalSizeLimit of ${endpointFileConfig.totalSizeLimit} bytes`,
+          'total_size_limit',
         );
       }
       reservationBucket.set(file_id, buffer.byteLength);
@@ -1179,6 +1203,47 @@ export function getMCPFileArtifacts(artifact: unknown): TFile[] {
   );
 }
 
+const DROPPED_FILE_REASONS: ReadonlySet<string> = new Set<A2ADroppedFileReason>([
+  'too_large',
+  'total_limit',
+  'type_not_allowed',
+  'fetch_failed',
+  'store_failed',
+]);
+
+/** Extracts validated dropped A2A file entries from a tool artifact. */
+export function getA2ADroppedFileArtifacts(artifact: unknown): A2ADroppedFile[] {
+  if (artifact == null || typeof artifact !== 'object') {
+    return [];
+  }
+  const entries = (artifact as { a2a_dropped_files?: unknown }).a2a_dropped_files;
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+  return entries.filter(
+    (entry): entry is A2ADroppedFile =>
+      entry != null &&
+      typeof entry === 'object' &&
+      typeof (entry as { filename?: unknown }).filename === 'string' &&
+      (entry as { filename: string }).filename.length > 0 &&
+      typeof (entry as { reason?: unknown }).reason === 'string' &&
+      DROPPED_FILE_REASONS.has((entry as { reason: string }).reason),
+  );
+}
+
+export type DroppedFileAttachment = {
+  type: typeof A2A_DROPPED_FILE_TYPE;
+  filename: string;
+  droppedReason: A2ADroppedFileReason;
+  messageId?: string;
+  toolCallId?: string;
+  conversationId?: string;
+};
+
+export type EmittedMCPAttachment =
+  | (TFile & { messageId?: string; toolCallId?: string; conversationId?: string })
+  | DroppedFileAttachment;
+
 /** Stamps turn/message ownership onto a persisted MCP file attachment for emission and persistence. */
 export function buildMCPFileAttachment(
   file: TFile,
@@ -1201,6 +1266,7 @@ export function buildMCPFileAttachment(
 /**
  * Queues persisted MCP binary file artifacts for the agent's next code execution call,
  * registers them in `artifactPromises` for message persistence, and emits them to the stream.
+ * Also emits any dropped A2A file entries so the user sees them without expanding tool rows.
  */
 export function enqueueMCPFileArtifacts({
   artifact,
@@ -1231,12 +1297,11 @@ export function enqueueMCPFileArtifacts({
       [key: string]: unknown;
     },
   ) => void;
-  emit: (
-    fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
-  ) => void;
+  emit: MCPAttachmentEmitter;
 }): void {
   const mcpFiles = getMCPFileArtifacts(artifact);
-  if (mcpFiles.length === 0) {
+  const droppedFiles = getA2ADroppedFileArtifacts(artifact);
+  if (mcpFiles.length === 0 && droppedFiles.length === 0) {
     return;
   }
   const resolvedOwnership = ownership ?? getOwnership?.();
@@ -1258,11 +1323,29 @@ export function enqueueMCPFileArtifacts({
       }),
     );
   }
+  for (const dropped of droppedFiles) {
+    artifactPromises.push(
+      (async () => {
+        const attachment: DroppedFileAttachment = {
+          type: A2A_DROPPED_FILE_TYPE,
+          filename: dropped.filename,
+          droppedReason: dropped.reason,
+          ...(resolvedOwnership ?? {}),
+          ...(metadata.run_id != null ? { messageId: metadata.run_id } : {}),
+          ...(toolCallId != null ? { toolCallId } : {}),
+          ...(metadata.thread_id != null ? { conversationId: metadata.thread_id } : {}),
+        };
+        emit(attachment);
+        return attachment;
+      })().catch((error) => {
+        logger.error('Error processing dropped A2A file artifact:', getSafeErrorMetadata(error));
+        return null;
+      }),
+    );
+  }
 }
 
-export type MCPAttachmentEmitter = (
-  fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
-) => void;
+export type MCPAttachmentEmitter = (fileMetadata: EmittedMCPAttachment) => void;
 
 export function createMCPStreamAttachmentEmitter({
   res,
@@ -1278,7 +1361,7 @@ export function createMCPStreamAttachmentEmitter({
   writeAttachment: (
     res: unknown,
     streamId: string | null | undefined,
-    fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
+    fileMetadata: EmittedMCPAttachment,
     jobCreatedAt?: number,
   ) => void;
 }): MCPAttachmentEmitter {
@@ -1304,10 +1387,7 @@ export function createMCPResponsesAttachmentEmitter({
   metadata: unknown;
   toolCallId?: string;
   isStreamWritable: (res: unknown, streamId: null) => boolean;
-  buildResponsesAttachment: (
-    fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
-    toolCallId?: string,
-  ) => unknown;
+  buildResponsesAttachment: (fileMetadata: EmittedMCPAttachment, toolCallId?: string) => unknown;
   writeResponsesAttachment: (
     res: unknown,
     tracker: unknown,

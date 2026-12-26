@@ -670,6 +670,159 @@ describe('A2A run', () => {
       expect(stored).toHaveLength(1);
       expect(stored[0]).toMatchObject({ filename: 'a.html', text: first.content.value.toString() });
       expect(JSON.stringify(toolEnds)).toContain('b.html: could not be stored');
+      expect(JSON.stringify(toolEnds)).toContain(
+        '"a2a_dropped_files":[{"filename":"b.html","reason":"total_limit"}]',
+      );
+    });
+
+    it('reports structured reasons for dropped files and stops URL downloads over the total limit', async () => {
+      const stored: Array<Record<string, unknown>> = [];
+      const makeHost = (
+        endpointConfig: Record<string, unknown>,
+        saveBuffer?: ({ fileName }: { fileName: string }) => Promise<string>,
+      ) =>
+        createA2AFileHost({
+          req: {
+            user: { id: 'user-1', role: 'USER' },
+            config: { fileConfig: { endpoints: { agents: endpointConfig } } },
+          },
+          agentId: 'agent-1',
+          getInputs: () => [],
+          loadFiles: async () => [],
+          filterFiles: async ({ files }: { files: unknown[] }) => files,
+          findFileById: async () => null,
+          getFileStrategy: () => 'local',
+          getStrategyFunctions: () => ({
+            saveBuffer:
+              saveBuffer ?? (async ({ fileName }: { fileName: string }) => `/uploads/${fileName}`),
+          }),
+          createFile: async (doc: Record<string, unknown>) => {
+            stored.push(doc);
+            return doc;
+          },
+          getRetentionExpiry: async () => ({}),
+        } as unknown as Parameters<typeof createA2AFileHost>[0]);
+
+      const rawServer = await returning(() => [
+        {
+          content: { $case: 'raw', value: Buffer.from('a'.repeat(900)) },
+          filename: 'huge.txt',
+          mediaType: 'text/plain',
+        },
+        {
+          content: { $case: 'raw', value: Buffer.from('exe') },
+          filename: 'app.exe',
+          mediaType: 'application/x-msdownload',
+        },
+        {
+          content: { $case: 'raw', value: Buffer.from('a'.repeat(100)) },
+          filename: 'ok-1.txt',
+          mediaType: 'text/plain',
+        },
+        {
+          content: { $case: 'raw', value: Buffer.from('b'.repeat(100)) },
+          filename: 'ok-2.txt',
+          mediaType: 'text/plain',
+        },
+        {
+          content: { $case: 'raw', value: Buffer.from('c'.repeat(100)) },
+          filename: 'broken.txt',
+          mediaType: 'text/plain',
+        },
+      ]);
+      const rawHost = makeHost(
+        {
+          fileLimit: 1,
+          fileSizeLimit: 0.0005, // ~524 B
+          totalSizeLimit: 0.001, // ~1048 B
+          supportedMimeTypes: ['^text/plain$'],
+        },
+        async ({ fileName }) => {
+          if (fileName.endsWith('broken.txt')) throw new Error('disk full');
+          return `/uploads/${fileName}`;
+        },
+      );
+      const rawRun = await build({ server: rawServer }, { a2aFiles: rawHost });
+      await rawRun.start();
+      expect(stored.map((doc) => doc.filename)).toEqual(['ok-1.txt', 'ok-2.txt']);
+      const rawToolEnd = rawRun.toolEnds[0] as {
+        output: { artifact: { a2a_dropped_files?: unknown[] } };
+      };
+      expect(rawToolEnd.output.artifact.a2a_dropped_files).toEqual([
+        { filename: 'huge.txt', reason: 'too_large' },
+        { filename: 'app.exe', reason: 'type_not_allowed' },
+        { filename: 'broken.txt', reason: 'store_failed' },
+      ]);
+
+      stored.length = 0;
+      let streamedChunks = 0;
+      let abortedEarly = false;
+      const urlServer = await returning((origin) => [
+        {
+          content: { $case: 'url', value: `${origin}/files/first.txt` },
+          filename: 'first.txt',
+          mediaType: 'text/plain',
+        },
+        {
+          content: { $case: 'url', value: `${origin}/files/second.txt` },
+          filename: 'second.txt',
+          mediaType: 'text/plain',
+        },
+        {
+          content: { $case: 'url', value: `${origin}/files/missing.txt` },
+          filename: 'missing.txt',
+          mediaType: 'text/plain',
+        },
+      ]);
+      urlServer.fileHandler = (req, res) => {
+        if (req.params.name === 'first.txt') {
+          res.type('text/plain').send('x'.repeat(700));
+          return;
+        }
+        if (req.params.name === 'missing.txt') {
+          res.status(404).end();
+          return;
+        }
+        res.status(200);
+        res.setHeader('Content-Type', 'text/plain');
+        let timer: NodeJS.Timeout | undefined;
+        let closed = false;
+        req.on('close', () => {
+          closed = true;
+          if (streamedChunks < 20) abortedEarly = true;
+          if (timer) clearTimeout(timer);
+        });
+        const push = () => {
+          if (closed || streamedChunks >= 20) {
+            if (!res.writableEnded) res.end();
+            return;
+          }
+          streamedChunks += 1;
+          res.write('y'.repeat(200));
+          timer = setTimeout(push, 15);
+        };
+        push();
+      };
+      const urlHost = makeHost({
+        fileSizeLimit: 0.001, // ~1048 B
+        totalSizeLimit: 0.001, // ~1048 B
+        supportedMimeTypes: ['^text/plain$'],
+      });
+      const urlRun = await build(
+        { server: urlServer, options: { fetchArtifactUrls: true } },
+        { a2aFiles: urlHost },
+      );
+      await urlRun.start();
+      expect(stored.map((doc) => doc.filename)).toEqual(['first.txt']);
+      expect(abortedEarly).toBe(true);
+      expect(streamedChunks).toBeLessThan(20);
+      const urlToolEnd = urlRun.toolEnds[0] as {
+        output: { artifact: { a2a_dropped_files?: unknown[] } };
+      };
+      expect(urlToolEnd.output.artifact.a2a_dropped_files).toEqual([
+        { filename: 'second.txt', reason: 'total_limit' },
+        { filename: 'missing.txt', reason: 'fetch_failed' },
+      ]);
     });
 
     it('fetches an address only when told to, without our credentials', async () => {

@@ -1,4 +1,4 @@
-import { Tools } from 'librechat-data-provider';
+import { A2A_DROPPED_FILE_TYPE, Tools } from 'librechat-data-provider';
 import type { TAttachment, TFile, WorkspaceChange } from 'librechat-data-provider';
 import { BACKGROUND_STATUS_ATTACHMENT_TYPE } from './parts/handle';
 
@@ -14,6 +14,16 @@ function ownerOf(attachment: TAttachment): {
 } {
   const owned = attachment as { toolCallId?: string; agentId?: string };
   return { toolCallId: owned.toolCallId, agentId: owned.agentId };
+}
+
+function droppedFileQualifier(attachment: TAttachment): string | undefined {
+  const { type } = attachment as { type?: string };
+  if (type !== A2A_DROPPED_FILE_TYPE) {
+    return undefined;
+  }
+  const filename = attachment.filename ?? '';
+  const reason = attachment.droppedReason ?? '';
+  return `${filename}:${reason}`;
 }
 
 /**
@@ -40,7 +50,9 @@ export function attachmentIdentity(attachment: TAttachment): string | undefined 
     return agentId ? `${fileKey}::${toolCallId}::${agentId}` : `${fileKey}::${toolCallId}`;
   }
   if (type != null && toolCallId != null) {
-    return agentId ? `${type}:${toolCallId}::${agentId}` : `${type}:${toolCallId}`;
+    const qualifier = droppedFileQualifier(attachment);
+    const base = qualifier != null ? `${type}:${toolCallId}:${qualifier}` : `${type}:${toolCallId}`;
+    return agentId ? `${base}::${agentId}` : base;
   }
   return undefined;
 }
@@ -59,7 +71,11 @@ function nonFileBucketKey(attachment: TAttachment): string | undefined {
   }
   const { type } = attachment as { type?: string };
   const toolCallId = toolCallIdOf(attachment);
-  return type != null && toolCallId != null ? `${type}:${toolCallId}` : undefined;
+  if (type == null || toolCallId == null) {
+    return undefined;
+  }
+  const qualifier = droppedFileQualifier(attachment);
+  return qualifier != null ? `${type}:${toolCallId}:${qualifier}` : `${type}:${toolCallId}`;
 }
 
 /** Missing ownership is a compatibility wildcard for historical rows; two
@@ -227,6 +243,7 @@ function isNonFileAttachmentType(type: string | undefined): boolean {
   }
   return (
     type === BACKGROUND_STATUS_ATTACHMENT_TYPE ||
+    type === A2A_DROPPED_FILE_TYPE ||
     type === Tools.web_search ||
     type === Tools.ui_resources ||
     type === Tools.file_search ||
