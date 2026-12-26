@@ -3,7 +3,12 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { createMethods, createModels, createBrowserSetupBackend } from '@librechat/data-schemas';
+import {
+  logger,
+  createMethods,
+  createModels,
+  createBrowserSetupBackend,
+} from '@librechat/data-schemas';
 import {
   browserSetupRequestHash,
   signBrowserSetupProof,
@@ -245,7 +250,9 @@ describe('browser setup HTTP protocol boundary', () => {
     await mongo?.stop();
   });
 
-  function app(options: { registrationUnavailable?: boolean; sweeps?: boolean } = {}) {
+  function app(
+    options: { registrationUnavailable?: boolean; sweeps?: boolean; publicURL?: string } = {},
+  ) {
     const lifetime = new AbortController();
     lifetimes.push(lifetime);
     if (options.sweeps === false) lifetime.abort();
@@ -262,6 +269,7 @@ describe('browser setup HTTP protocol boundary', () => {
       createCodeSetupRouter({
         backend,
         signal: lifetime.signal,
+        publicURL: options.publicURL,
         getAppConfig: async (options) => {
           if (options.refresh) refreshCount++;
           return base;
@@ -504,6 +512,34 @@ describe('browser setup HTTP protocol boundary', () => {
     expect((await request(server).get('/api/code-environments/setup/capabilities')).status).toBe(
       503,
     );
+  });
+
+  test('is on without a block, at the public address, only where computers may connect', async () => {
+    const path = '/api/code-environments/setup/capabilities';
+    const workers = base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!;
+    delete workers.browserSetup;
+    const server = app({ publicURL: `${instance}/` });
+    expect((await request(server).get(path)).status).toBe(200);
+    const started = await request(server)
+      .post('/api/code-environments/setup/start')
+      .set('Host', 'elsewhere.example.test')
+      .send(body(setupRequest()));
+    expect(started.status).toBe(200);
+    expect(started.body.verificationUrl).toMatch(`${instance}/code/setup/`);
+
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const addressless = app();
+    for (let count = 0; count < 2; count++)
+      expect((await request(addressless).get(path)).status).toBe(503);
+    expect(warn.mock.calls.filter(([line]) => String(line).includes('DOMAIN_CLIENT'))).toHaveLength(
+      1,
+    );
+    warn.mockRestore();
+
+    base.endpoints!.agents!.statefulCodeSessions!.environments![0].pairing!.allowPrincipalWorkers = false;
+    const reads = refreshCount;
+    expect((await request(server).get(path)).status).toBe(503);
+    expect(refreshCount).toBe(reads);
   });
 
   test('rate-limited and invalid machine requests never trigger a forced configuration reload', async () => {

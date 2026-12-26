@@ -1,5 +1,5 @@
+import { codeBrowserSetupSchema } from 'librechat-data-provider';
 import { runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import { normalizeBrowserEnrollmentInstance } from '@librechat/code/browser-enrollment';
 import type { AppConfig, BrowserSetupSession, BrowserSetupUser } from '@librechat/data-schemas';
 import type { GetAppConfigOptions } from '~/app/service';
 import { resolveCodeWorkerEnrollmentLimit } from '../enrollment';
@@ -7,14 +7,17 @@ import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getCodeApiTenantIdForUser } from '~/auth/codeapi';
 import { findPairedControlPlane } from '../revocation';
+import { warnOnce } from '~/endpoints/address';
+import { normalizeInstance } from './instance';
 import { isEnabled } from '~/utils/common';
 
 export type SetupUser = BrowserSetupUser;
 type Sessions = NonNullable<NonNullable<AppConfig['endpoints']>['agents']>['statefulCodeSessions'];
 export type SetupPlane = NonNullable<NonNullable<Sessions>['environments']>[number];
-export type SetupConfig = NonNullable<
+type SetupSettings = NonNullable<
   NonNullable<NonNullable<Sessions>['principalWorkers']>['browserSetup']
 >;
+export type SetupConfig = SetupSettings & { instance: string };
 export type ExistingSetupPolicy = {
   config: Pick<SetupConfig, 'instance' | 'retentionMs'>;
   planes: SetupPlane[];
@@ -33,6 +36,8 @@ export class SetupPolicyError extends Error {
   }
 }
 export interface SetupPolicyDependencies {
+  /** The deployment's own public address, for a file that names none. Never a request header. */
+  publicURL?: string;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
   getUser: (id: string) => Promise<SetupUser | null>;
   userIsBanned: (id: string) => Promise<boolean>;
@@ -53,25 +58,62 @@ function planes(config: AppConfig, existing = false): SetupPlane[] {
     ) ?? []
   );
 }
-export function readSetupConfig(config: AppConfig, requireEnabled = true): SetupConfig {
-  const settings = sessions(config)?.principalWorkers?.browserSetup;
-  if (
-    settings == null ||
-    (requireEnabled && settings.enabled !== true) ||
-    normalizeBrowserEnrollmentInstance(settings.instance) !== settings.instance
-  ) {
-    throw new SetupPolicyError('SETUP_UNAVAILABLE');
-  }
-  return settings;
+
+const DEFAULTS: SetupSettings = codeBrowserSetupSchema.parse({});
+
+/** Whether the file lets people connect computers at all, whichever way they do it. */
+function allowsComputers(config: AppConfig): boolean {
+  return (
+    planes(config).length > 0 &&
+    resolveCodeWorkerEnrollmentLimit(sessions(config)?.principalWorkers) > 0
+  );
 }
 
-/** The address people set a computer up against, or undefined when they cannot approve one here. */
-export function resolveSetupInstance(base: AppConfig, effective: AppConfig): string | undefined {
-  const withdrawn = sessions(effective)?.principalWorkers?.browserSetup?.enabled === false;
+function reportMissingAddress(publicURL: string | undefined): void {
+  const cause = publicURL?.trim() ? 'is not an https:// address' : 'is not set';
+  warnOnce(
+    `[codeEnvironments] People cannot approve their computers in the browser: DOMAIN_CLIENT ${cause}. Set it to the address people open LibreChat at. To keep this off, set endpoints.agents.statefulCodeSessions.principalWorkers.browserSetup.enabled to false in librechat.yaml.`,
+  );
+}
+
+/** Settings of browser setup. Without a block it is on, but only where people may connect computers. */
+export function readSetupConfig(
+  config: AppConfig,
+  publicURL: string | undefined,
+  requireEnabled = true,
+): SetupConfig {
+  const settings = sessions(config)?.principalWorkers?.browserSetup;
+  const off = settings?.enabled === false;
+  if (settings == null ? !allowsComputers(config) : requireEnabled && off) {
+    throw new SetupPolicyError('SETUP_UNAVAILABLE');
+  }
+  const instance = settings?.instance ?? normalizeInstance(publicURL ?? '');
+  if (instance == null && !off && allowsComputers(config)) reportMissingAddress(publicURL);
+  if (instance == null || normalizeInstance(instance) !== instance) {
+    throw new SetupPolicyError('SETUP_UNAVAILABLE');
+  }
+  return { ...DEFAULTS, ...settings, instance };
+}
+
+export interface SetupOffer {
+  /** The address people set a computer up against. */
+  instance: string;
+  /** The control planes this person could connect one to. */
+  planes: SetupPlane[];
+}
+
+/** What to offer this person in Settings, or undefined when they cannot approve a computer here. */
+export function resolveSetupOffer(
+  base: AppConfig,
+  effective: AppConfig,
+  publicURL: string | undefined,
+): SetupOffer | undefined {
+  if (sessions(effective)?.principalWorkers?.browserSetup?.enabled === false) return undefined;
   const allowed = new Set(planes(effective).map((plane) => plane.id));
-  if (withdrawn || !planes(base).some((plane) => allowed.has(plane.id))) return undefined;
+  const offered = planes(base).filter((plane) => allowed.has(plane.id));
+  if (offered.length === 0) return undefined;
   try {
-    return readSetupConfig(base).instance;
+    return { instance: readSetupConfig(base, publicURL).instance, planes: offered };
   } catch {
     /** The setup routes refuse the same configuration, so there is nothing to offer. */
     return undefined;
@@ -100,7 +142,7 @@ export function createSetupPolicy(deps: SetupPolicyDependencies): {
       }),
       deps.principalAuthReady(),
     ]);
-    const config = readSetupConfig(base, !options.existing);
+    const config = readSetupConfig(base, deps.publicURL, !options.existing);
     const maxOwned = resolveCodeWorkerEnrollmentLimit(sessions(base)?.principalWorkers);
     const authorized = planes(base, options.existing);
     if (!options.existing && (maxOwned === 0 || authorized.length === 0))
