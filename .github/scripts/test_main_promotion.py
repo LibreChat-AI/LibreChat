@@ -64,6 +64,19 @@ def fixtures():
         result[f'git/ref/heads/{branch}'] = {
             'ref': f'refs/heads/{branch}', 'object': {'type': 'commit', 'sha': sha},
         }
+    suite_jobs = {
+        'backend-review.yml': [
+            'Checks: build, typecheck, circular-deps, data-provider',
+            'Tests: api (shard 1/5)',
+            'Tests: data-schemas (shard 1/4)',
+            'Tests: @librechat/api (shard 1/6)',
+            'Golden agent runs (shard 1/3)',
+        ],
+        'frontend-review.yml': [
+            'Build packages',
+            'Tests: Ubuntu (shard 1/2)',
+        ],
+    }
     for index, (filename, (workflow_id, required)) in enumerate(POLICY.CI.items(), 1):
         result[f'actions/workflows/{filename}'] = {
             'id': workflow_id, 'path': f'.github/workflows/{filename}', 'state': 'active',
@@ -79,8 +92,9 @@ def fixtures():
             'total_count': 1, 'workflow_runs': [run],
         }
         result[f'actions/runs/{index}'] = copy.deepcopy(run)
+        names = [*sorted(required), *suite_jobs[filename]]
         jobs = [{'name': name, 'head_sha': DEV, 'status': 'completed', 'conclusion': 'success'}
-                for name in sorted(required)]
+                for name in names]
         result[f'actions/runs/{index}/attempts/2/jobs?per_page=100'] = {
             'total_count': len(jobs), 'jobs': jobs,
         }
@@ -255,20 +269,34 @@ class PolicyTests(unittest.TestCase):
             self.refuse()
             self.data['actions/runs/1'][key] = old
 
-    def test_every_required_shard_must_exist_and_succeed(self):
-        for index in (1, 2):
+    def test_gate_job_and_every_suite_job_must_exist_and_succeed(self):
+        for index, (filename, (_, required)) in enumerate(POLICY.CI.items(), 1):
             jobs = self.ci_jobs(index)
             original = copy.deepcopy(jobs)
-            for name in POLICY.CI[list(POLICY.CI)[index - 1]][1]:
-                with self.subTest(job=name):
+            # Missing gate job refuses even when all suite shards succeeded.
+            for name in required:
+                with self.subTest(workflow=filename, missing_gate=name):
                     jobs['jobs'] = [job for job in original['jobs'] if job['name'] != name]
                     jobs['total_count'] = len(jobs['jobs'])
                     self.refuse()
-            jobs.update(original)
+            jobs.update(copy.deepcopy(original))
+            # Gate job alone with no suite jobs refuses.
+            jobs['jobs'] = [job for job in original['jobs'] if job['name'] in required]
+            jobs['total_count'] = len(jobs['jobs'])
+            self.refuse()
+            jobs.update(copy.deepcopy(original))
+            # Non-success gate job refuses.
             for conclusion in ('skipped', 'cancelled', 'neutral', 'failure', None):
-                jobs['jobs'][0]['conclusion'] = conclusion
-                self.refuse()
-            jobs.update(original)
+                with self.subTest(workflow=filename, gate_conclusion=conclusion):
+                    jobs['jobs'][0]['conclusion'] = conclusion
+                    self.refuse()
+            jobs.update(copy.deepcopy(original))
+            # Failed, cancelled, or skipped shard refuses even when the gate job succeeded.
+            for conclusion in ('failure', 'cancelled', 'skipped', 'neutral', None):
+                with self.subTest(workflow=filename, shard_conclusion=conclusion):
+                    jobs['jobs'][1]['conclusion'] = conclusion
+                    self.refuse()
+            jobs.update(copy.deepcopy(original))
 
     def test_duplicate_incomplete_wrong_sha_and_failed_extra_jobs_refuse(self):
         jobs = self.ci_jobs()
@@ -433,10 +461,29 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn('skip-token-revoke: true', TEXT)
 
     def test_ci_workflows_run_the_same_jobs_for_every_event(self):
-        for filename in POLICY.CI:
+        for filename, (_, required) in POLICY.CI.items():
             text = (ROOT / '.github/workflows' / filename).read_text()
             self.assertIn('  workflow_dispatch:', text)
-            self.assertNotIn('github.event_name', text)
+            for gate_name in required:
+                self.assertRegex(
+                    text,
+                    re.compile(rf'^    name:\s+{re.escape(gate_name)}\s*$', re.M),
+                )
+            lines = text.splitlines()
+            for idx, line in enumerate(lines):
+                if 'github.event_name' not in line:
+                    continue
+                next_line = lines[idx + 1] if idx + 1 < len(lines) else ''
+                self.assertRegex(
+                    line,
+                    r'^        if:\s',
+                    f'{filename}:{idx + 1} uses github.event_name outside a step condition',
+                )
+                self.assertRegex(
+                    next_line,
+                    r'^        uses: actions/cache/save@',
+                    f'{filename}:{idx + 1} uses github.event_name on a non-cache-save step',
+                )
 
     def test_control_plane_is_code_owned(self):
         owners = (ROOT / '.github/CODEOWNERS').read_text()
