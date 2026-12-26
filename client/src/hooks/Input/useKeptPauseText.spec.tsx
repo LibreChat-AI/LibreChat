@@ -25,7 +25,10 @@ const submittingAtom = atom(true);
 const action = { actionId: 'a1', responseMessageId: 'reply' } as Agents.PendingAction;
 const reply = (content: unknown[]) =>
   [{ messageId: 'reply', isCreatedByUser: false, content }] as unknown as TMessage[];
-const asking = reply([{ type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask' } }]);
+const asking = reply([
+  { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask' } },
+  { type: 'ask_user_question', ask_user_question: { actionId: 'a1', question: {} } },
+]);
 const ended = (error: string) =>
   reply([
     { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask' } },
@@ -147,6 +150,33 @@ describe('useKeptPauseText', () => {
     await settle();
 
     await settle(() => show(ended(APPROVAL_EXPIRED_ERROR)));
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('takes no notice of a pending record main chat left behind, in a side chat', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ index: 1 });
+    await settle();
+
+    await settle(() => show(ended(APPROVAL_EXPIRED_ERROR)));
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('finds the expiry on a rerun reply that later messages follow', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount();
+    const later = {
+      messageId: 'later',
+      isCreatedByUser: false,
+      content: [],
+    } as unknown as TMessage;
+
+    await settle(() => {
+      store.set(pendingApprovalActionFamily('chat-1'), null);
+      show([...ended(APPROVAL_EXPIRED_ERROR), later]);
+    });
 
     expect(composer).toHaveValue('a ripe mango');
   });

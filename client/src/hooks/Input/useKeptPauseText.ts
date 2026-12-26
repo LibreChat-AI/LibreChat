@@ -20,25 +20,33 @@ import { useCachedMessages } from '~/data-provider';
 type Pause = { actionId: string; reply: string };
 
 /**
- * The chat's last reply, when it ends by saying that what it waited on expired. Only the last part
- * counts: an edited rerun carries the notice of an older pause along, ahead of its own parts.
+ * The replies that end by saying that what they waited on expired. Only the last part counts: an
+ * edited rerun carries the notice of an older pause along, ahead of its own parts. Any of them,
+ * since a rerun of an older reply stays in its place in the list.
  */
-const expiredReply = (messages: TMessage[] | null | undefined): string | null => {
-  const reply = messages?.[messages.length - 1];
-  const last = reply?.content?.[reply.content.length - 1];
-  const expired =
-    last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR;
-  return expired ? (reply?.messageId ?? null) : null;
-};
+const expiredReplies = (messages: TMessage[] | null | undefined): string[] =>
+  (messages ?? [])
+    .filter((message) => {
+      const last = message.content?.[message.content.length - 1];
+      return (
+        last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR
+      );
+    })
+    .map((message) => message.messageId);
 
 /**
- * The pause drawn on the chat's last reply. A side chat keeps no pending record beside its list,
- * so the list is what says it is waiting.
+ * The newest pause drawn in the chat. A side chat keeps no pending record beside its list, so
+ * the list is what says it is waiting.
  */
 const drawnPause = (messages: TMessage[] | null | undefined): Pause | null => {
-  const reply = messages?.[messages.length - 1];
-  const actionId = reply ? findPauseActionId(reply.content) : null;
-  return reply && actionId ? { actionId, reply: reply.messageId } : null;
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const reply = messages?.[i];
+    const actionId = findPauseActionId(reply?.content);
+    if (reply && actionId) {
+      return { actionId, reply: reply.messageId };
+    }
+  }
+  return null;
 };
 
 /** The pause last recorded for a chat, by any of its tabs. */
@@ -67,7 +75,7 @@ export default function useKeptPauseText(
   const enabled = conversationId != null && conversationId !== Constants.NEW_CONVO;
   const scope = enabled ? conversationId : '';
   const pending = useAtomValue(pendingApprovalActionFamily(scope));
-  const { data: expired } = useCachedMessages(scope, expiredReply);
+  const { data: expired } = useCachedMessages(scope, expiredReplies);
   const { data: drawn } = useCachedMessages(scope, drawnPause);
   const formContext = useOptionalChatFormContext();
   const saveDrafts = useAskAnswerHost();
@@ -84,26 +92,25 @@ export default function useKeptPauseText(
       return;
     }
     const pauseId = getPauseDraftId(scope);
-    if (expired == null) {
-      const waiting = pending
-        ? { actionId: pending.actionId, reply: pending.responseMessageId ?? '' }
-        : drawn;
-      if (waiting) {
-        seen.current = { scope, ...waiting };
-        setDraft({ id: pauseId, value: `${waiting.actionId}\n${waiting.reply}` });
-      }
+    /** Only main chat keeps a pending record; one it left behind says nothing about a side pane. */
+    const held = index === 0 ? pending : null;
+    const waiting = held
+      ? { actionId: held.actionId, reply: held.responseMessageId ?? drawn?.reply ?? '' }
+      : drawn;
+    if (waiting && !expired?.includes(waiting.reply)) {
+      seen.current = { scope, ...waiting };
+      setDraft({ id: pauseId, value: `${waiting.actionId}\n${waiting.reply}` });
       return;
     }
     /** The notice can be drawn a render before the pause is cleared. Acting then would write into
      *  a composer autosave is still about to take back from the question. */
-    if (pending != null) {
+    if (held != null) {
       return;
     }
     /** A tab can still show an older expiry while another has paused on a later reply, so only a
      *  pause of the reply that expired is taken. The saved record is the newest pause; this tab's
      *  own is for when another tab took it. */
-    const made = (pause: Pause | null) =>
-      pause != null && (!pause.reply || pause.reply === expired);
+    const made = (pause: Pause | null) => pause != null && expired?.includes(pause.reply) === true;
     const recorded = readPause(pauseId);
     const own = seen.current?.scope === scope ? seen.current : null;
     const pause = [recorded, own].find(made);
@@ -148,5 +155,16 @@ export default function useKeptPauseText(
     if (textAreaRef?.current) {
       forceResize(textAreaRef.current);
     }
-  }, [scope, expired, drawn, pending, saveDrafts, temporary, formContext, store, textAreaRef]);
+  }, [
+    scope,
+    index,
+    expired,
+    drawn,
+    pending,
+    saveDrafts,
+    temporary,
+    formContext,
+    store,
+    textAreaRef,
+  ]);
 }
