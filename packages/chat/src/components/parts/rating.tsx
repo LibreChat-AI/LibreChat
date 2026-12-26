@@ -23,7 +23,7 @@ function reasonKey({ verdict, reason }: ToolRating): TranslationKeys {
   if (reason && reason !== 'other') {
     return REASONS[reason];
   }
-  return verdict === 'partly' ? 'com_ui_rating_other_partly' : 'com_ui_rating_other';
+  return verdict === 'partly' ? 'com_ui_rating_unshown_partly' : 'com_ui_rating_unshown';
 }
 
 /** How many results under a header need a look. A screen reader hears what the number counts. */
