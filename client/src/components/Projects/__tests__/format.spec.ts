@@ -119,6 +119,30 @@ describe('Projects format helpers', () => {
       yesterdayLabel: 'Yesterday',
     };
 
+    it('uses the current locale after switching languages and falling back from an invalid tag', () => {
+      const earlier = new Date(2025, 11, 31, 23, 55);
+      const noon = new Date(2026, 11, 14, 12);
+      const recent = new Date(noon.getTime() - 5 * 60_000);
+      for (const locale of ['de-DE', 'invalid_tag', 'ja-JP', 'de-DE']) {
+        const expected = locale === 'invalid_tag' ? undefined : locale;
+        const label = (date: Date) =>
+          formatProjectRelativeDate(
+            { date, raw: date.toISOString() },
+            { ...options, now: noon, locale },
+          )?.label;
+        expect(label(recent)).toBe(
+          new Intl.RelativeTimeFormat(expected, { style: 'narrow' }).format(-5, 'minute'),
+        );
+        expect(label(earlier)).toBe(
+          new Intl.DateTimeFormat(expected, {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }).format(earlier),
+        );
+      }
+    });
+
     it('formats today, yesterday, previous 7 days, same-year, and earlier-year timestamps', () => {
       expect(
         formatProjectRelativeDate(resolveProjectTimestamp('2026-12-14T14:59:40.000Z'), options)
