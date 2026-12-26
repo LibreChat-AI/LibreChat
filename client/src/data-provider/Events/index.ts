@@ -282,6 +282,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
     });
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
+    // A choice is checked against the offer it was made from: one turned down needs a new offer.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionOffer]);
     // And so is the list's read of every grant's state, which a new or deleted one changes too.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrants]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.
@@ -314,6 +316,22 @@ export function useEventGrant(id: string, enabled = true) {
     [QueryKeys.agentEventSubscriptionGrant, id],
     () => dataService.getAgentEventSubscriptionGrant(id),
     { enabled: enabled && Boolean(id), retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+/** What a new subscription of this agent could be allowed. Idle until an agent is chosen. */
+export function useEventOffer(agentId: string, enabled = true) {
+  return useQuery<RunGrantView>(
+    [QueryKeys.agentEventSubscriptionOffer, agentId],
+    () => dataService.getAgentEventSubscriptionOffer(agentId),
+    {
+      enabled: enabled && agentId !== '',
+      retry: false,
+      // The list under the owner's hands changes only when a create was turned down for it.
+      cacheTime: 0,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
   );
 }
 

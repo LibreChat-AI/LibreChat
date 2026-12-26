@@ -1701,7 +1701,13 @@ describe('tools the owner approves call by call', () => {
 describe('refresh', () => {
   const HOUR = 3_600_000;
   /** A grant for the longest there is (24 hours here), unless a test makes a shorter one. */
-  async function granted({ hours = 24, renews = true, maxHours = 24, most = 24 } = {}) {
+  async function granted({
+    hours = 24,
+    renews = true,
+    maxHours = 24,
+    most = 24,
+    listed = false,
+  } = {}) {
     const s = setup();
     let max = most;
     let time = 1000;
@@ -1720,6 +1726,7 @@ describe('refresh', () => {
       getLimits: async () => ({ enabled: true, maxLifetimeHours: max }),
       resolveEnrollment: async () => live.targets,
       signIn: { renews: async () => renews, extend },
+      listed,
       now: () => time,
     });
     const offered = await service.view(identity);
@@ -1798,6 +1805,19 @@ describe('refresh', () => {
     expect(s.view.renewsOnSignIn).toBeUndefined();
     expect(s.view.offer?.renewsFromHours).toBe(24);
     expect(await s.service.refresh(identity)).toBeNull();
+  });
+
+  it('lets one for the whole agent end where a grant has to name its tools', async () => {
+    for (const listed of [false, true]) {
+      const s = await granted({ listed });
+      s.snapshot.enrollment!.everything = true;
+      s.at(20);
+      expect((await s.service.view(identity)).renewsOnSignIn).toBe(listed ? undefined : true);
+      expect((await s.service.refresh(identity))?.renewed).toBe(listed ? undefined : true);
+    }
+    const named = await granted({ listed: true });
+    named.at(20);
+    expect(await named.service.refresh(identity)).toMatchObject({ renewed: true });
   });
 
   it('does nothing where the operator turned it off, and does not offer it', async () => {

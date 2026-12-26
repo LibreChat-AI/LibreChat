@@ -14,6 +14,7 @@ import {
   placeholders,
   canRunSubscriptionManually,
   subscriptionCreateSchema,
+  subscriptionOfferRequestSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
   SUBSCRIPTION_RULES_DEFAULT,
@@ -93,6 +94,7 @@ export type SubscriptionCode =
   | 'subscription_manual_ineligible'
   | 'subscription_grant_required'
   | 'subscription_grant_changed'
+  | 'subscription_grant_limit'
   | 'project_unavailable'
   | 'project_selection_unavailable'
   | 'agent_unavailable'
@@ -112,6 +114,7 @@ const statuses: Record<SubscriptionCode, number> = {
   subscription_manual_ineligible: 409,
   subscription_grant_required: 403,
   subscription_grant_changed: 409,
+  subscription_grant_limit: 400,
   project_unavailable: 404,
   project_selection_unavailable: 409,
   agent_unavailable: 403,
@@ -219,6 +222,8 @@ export interface SubscriptionHandlers {
   tenantFeed: (req: ServerRequest, res: Response) => Promise<void>;
   /** A sample of one event type run through the caller's subscription's rules; runs nothing. */
   test: (req: ServerRequest, res: Response) => Promise<void>;
+  /** What the caller could allow a subscription of an agent, asked before it exists. */
+  offer: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
   grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
   /** The state of the grant each of the caller's subscriptions holds, in one request. */
@@ -237,7 +242,7 @@ class Refusal extends Error {
 
 /** Whose grant a request about a subscription is for. */
 function identityOf(
-  subscription: Subscription,
+  subscription: Pick<Subscription, 'id' | 'agentId'>,
   user: Pick<IUser, 'id' | 'tenantId'>,
 ): SubscriptionIdentity {
   return {
@@ -249,11 +254,16 @@ function identityOf(
   };
 }
 
-/** A renewal the grant service refused, as the owner's save is refused for it. */
-function refused(error: RunGrantError): Refusal {
-  if (error.code === 'consent_forbidden') return new Refusal('agent_unavailable');
-  return new Refusal('subscription_grant_changed');
+/** A grant the grant service refused, as the owner's save is refused for it. */
+function refused(error: unknown): never {
+  if (!(error instanceof RunGrantError)) throw error;
+  if (error.code === 'consent_forbidden') throw new Refusal('agent_unavailable');
+  if (error.code === 'consent_limit') throw new Refusal('subscription_grant_limit');
+  throw new Refusal('subscription_grant_changed');
 }
+
+/** The id a subscription goes by in its offer before it has one of its own. */
+const DRAFT = 'draft';
 
 /** A run's reason is shown only as a stable code: a row never hands an error's text on. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -552,6 +562,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         if (!subscription || !req.user) return null;
         return identityOf(subscription, req.user);
       },
+      resolveDraft: async (req) => {
+        const parsed = subscriptionOfferRequestSchema.safeParse(req.body);
+        if (!req.user || !parsed.success) return null;
+        return identityOf({ id: DRAFT, agentId: parsed.data.agentId }, req.user);
+      },
     }));
 
   const handler =
@@ -777,7 +792,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     create: handler(async (req, res) => {
       const parsed = subscriptionCreateSchema.safeParse(req.body);
       if (!parsed.success) throw new Refusal('subscription_invalid');
-      const input = parsed.data;
+      const { authorization, ...input } = parsed.data;
+      // New workspaces are for the owner to allow where they can see them named.
+      if (authorization && input.codeWorkspaces !== undefined)
+        throw new Refusal('subscription_invalid');
       const config = eventConfig();
       const [target, settings] = await Promise.all([
         connection(input.connection, req.user),
@@ -794,10 +812,18 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const group = input.group ?? grouping(target);
       fitsWindow({ ...input, group }, target);
       const max = settings?.maxPerUser ?? DEFAULT_MAX_PER_USER;
+      // Last, so nothing is allowed for a subscription that is refused.
+      const grant =
+        authorization &&
+        (await deps
+          .grants()
+          .grant(identityOf({ id: DRAFT, agentId: input.agentId }, req.user), authorization)
+          .catch(refused));
       const subscription = await deps.subscriptions.createWithSlot(
         req.user.id,
         { ...input, actors, ...(group != null && { group }) },
         max,
+        grant,
       );
       if (subscription === 'limit') throw new Refusal('subscription_limit');
       if (target.kind === 'github_token') await deps.tokens?.changed(target.id);
@@ -855,9 +881,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         (await deps
           .grants()
           .extend(identityOf(current, req.user), authorization, current.revision + 1)
-          .catch((error: unknown) => {
-            throw error instanceof RunGrantError ? refused(error) : error;
-          }));
+          .catch(refused));
       const written = await deps.subscriptions.update(
         current.id,
         req.user.id,
@@ -998,6 +1022,9 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       });
       res.json(grants);
     }),
+    offer: async (req, res) => {
+      await grants().draft?.(req, res);
+    },
     grant: {
       get: (req, res) => grants().get(req, res),
       confirm: (req, res) => grants().confirm(req, res),

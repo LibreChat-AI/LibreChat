@@ -7,7 +7,7 @@ export default function RenewalNote({
   hours,
   offer,
 }: {
-  id: string;
+  id?: string;
   hours: number;
   offer: NonNullable<RunGrantView['offer']>;
 }) {

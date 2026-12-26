@@ -39,12 +39,13 @@ async function until<T>(read: () => Promise<T | undefined>, what: () => unknown)
 /** Allows an automation every tool of its agent, as its owner does in the form. */
 async function allow(path: string): Promise<void> {
   const view = await call(path);
+  const whole = at(view, 'offer', 'everything') === true;
   const given = await call(path, {
     offerDigest: text(view, 'offer', 'digest'),
     expectedRevision: at(view, 'revision'),
     lifetimeHours: LIFETIME,
     allow: {},
-    everything: true,
+    ...(whole ? { everything: true } : { tools: at(view, 'tools', 'offered') }),
   });
   assert.equal(at(given, 'state'), 'active');
 }

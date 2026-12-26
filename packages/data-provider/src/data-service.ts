@@ -3333,6 +3333,9 @@ export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismi
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));
 }
+export function getAgentEventSubscriptionOffer(agentId: string): Promise<RunGrantView> {
+  return request.post(endpoints.agentEventSubscriptionOffer(), { agentId });
+}
 export function getAgentEventSubscriptionGrants(): Promise<SubscriptionGrantStates> {
   return request.get(endpoints.agentEventSubscriptionGrants());
 }

@@ -93,6 +93,10 @@ export type RunGrantCredentialMode = RunGrantResource['credentialMode'];
 
 const MAX_AGENT_TOOLS = 256;
 const MAX_SERVER_AGENTS = 100;
+/** The most of an agent's other tools a grant lists for it. */
+export const MAX_RUN_GRANT_ITEMS = MAX_AGENT_TOOLS;
+/** The most agents a grant lists other tools for. */
+export const MAX_RUN_GRANT_AGENTS = MAX_SERVER_AGENTS;
 /**
  * The most distinct tools one server can hold across the agents that select them. Lists kept
  * per server, not per agent, are sized by it, so they can always represent a valid offer.
@@ -306,9 +310,13 @@ const consentChoice = z.object({
     .optional(),
   /**
    * Of the offered tools that are not MCP tools, the ones the owner allows. Left out, the
-   * stored grant's choice is kept for the tools still on offer.
+   * stored grant's choice is kept for the tools still on offer. One list for every agent, so it
+   * holds what a grant can list for all of them.
    */
-  tools: z.array(identifier).max(MAX_AGENT_TOOLS).optional(),
+  tools: z
+    .array(identifier)
+    .max(MAX_RUN_GRANT_ITEMS * MAX_RUN_GRANT_AGENTS)
+    .optional(),
   /**
    * The whole agent, including what is added to it later. Nothing is chosen one by one with
    * it, so `allow` is empty and `tools` is left out; `ask` may still name tools on offer.
@@ -377,8 +385,7 @@ export type RenewRunGrant = z.infer<typeof renewRunGrantSchema>;
 /** What a Save would renew: never more than the stored grant allows, or for longer. */
 export interface RunGrantRenewal {
   lifetimeHours: number;
-  everything: boolean;
-  /** As `tools.allowed`. Empty for the whole agent. */
+  /** As `tools.allowed`. */
   tools: string[];
 }
 
@@ -405,6 +412,11 @@ export interface RunGrantView {
   tools: {
     offered: string[];
     allowed: string[];
+    /**
+     * Where a grant names its tools: the ones on offer it allows every agent that has them. One
+     * that another agent took up since is left out, as choosing it by name allows it for both.
+     */
+    kept?: string[];
     /**
      * The MCP servers the agents use, by name. An MCP tool listed in `offered` comes as the
      * key the agent has it by; these say where the tool's name ends and its server's begins,

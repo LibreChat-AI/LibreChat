@@ -127,11 +127,11 @@ function once<Args extends unknown[], T>(
  * A grant's state as a list of subscriptions reads it. An agent with nothing to allow has
  * nothing withheld from it either, so a grant it lacks is not something to look into.
  */
-function shownState({ state, targets, tools }: RunGrantView): RunGrantView['state'] {
+function shownState({ state, offer, targets, tools }: RunGrantView): RunGrantView['state'] {
   const bare = targets.length === 0 && tools.offered.length === 0 && !tools.servers?.length;
-  return bare && (state === 'missing' || state === 'expired' || state === 'revoked')
-    ? 'unsupported'
-    : state;
+  // Without an offer nothing could be read, which is not the same as nothing to allow.
+  const ended = state === 'missing' || state === 'expired' || state === 'revoked';
+  return bare && (ended || (state === 'changed' && offer != null)) ? 'unsupported' : state;
 }
 
 /** The subscription a run's context says it acts for, whichever of the run's turns this is. */
@@ -620,6 +620,8 @@ export function createSubscriptionHost(deps: {
         return user != null && (await pauses?.(user)) === true;
       },
       extends: true,
+      // Other people write the text that starts these runs, so the owner names every tool.
+      listed: true,
     });
   };
   const service = createService({

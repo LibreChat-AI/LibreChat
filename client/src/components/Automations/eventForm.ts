@@ -27,18 +27,20 @@ import type {
 import type { LocalizeFunction } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import {
+  useEventGrant,
+  useEventOffer,
+  useEventRuleLimit,
+  useEventSubscriptionMutations,
+} from '~/data-provider/Events';
+import {
   actorLabels,
   eventErrorMessage,
   eventLabels,
   groupWords,
 } from '~/components/SidePanel/Agents/Events/labels';
-import {
-  useEventGrant,
-  useEventRuleLimit,
-  useEventSubscriptionMutations,
-} from '~/data-provider/Events';
 import { draftFrom, whenFrom } from '~/components/SidePanel/Agents/Events/Conditions';
 import { useConnectionText } from '~/components/Events/Provider';
+import { useGrantChoice } from '~/components/MCP/GrantTools';
 import { useProjectsAccess } from '~/hooks/Roles';
 import { useLiveAnnouncer } from '~/Providers';
 import { useLocalize } from '~/hooks';
@@ -522,6 +524,24 @@ export function useEventForm({
     [shape.filters, filters],
   );
 
+  /** What a new trigger's runs may use, all of the agent's tools unless the owner unticks some. */
+  const offer = useEventOffer(agentId, isNew);
+  const tools = useGrantChoice(offer.data, true);
+  const resetTools = tools.reset;
+  const pickAgent = (next: string) => {
+    if (next === agentId) return;
+    // A choice made for one agent is never carried to the next.
+    resetTools();
+    setAgentId(next);
+  };
+  /** A draft for a source that takes no workspaces keeps none it picked for another. */
+  const roots = shape.codeWorkspaces === true ? workspaces : null;
+  /**
+   * What a create allows its tools from, if it allows any. One that names workspaces does not:
+   * those are allowed in Tool access after.
+   */
+  const allowing = isNew && roots == null && tools.some ? offer.data?.offer : undefined;
+
   const isDirty = useMemo(() => {
     if (subscription != null) {
       if (nextFields == null) {
@@ -545,7 +565,8 @@ export function useEventForm({
       reply ||
       only ||
       picked != null ||
-      by != null
+      by != null ||
+      (offer.data != null && !tools.pristine)
     );
   }, [
     subscription,
@@ -568,6 +589,8 @@ export function useEventForm({
     only,
     picked,
     by,
+    offer.data,
+    tools.pristine,
   ]);
 
   const valid =
@@ -583,16 +606,17 @@ export function useEventForm({
   /** What this save renews of the tool access the trigger holds. New workspaces are allowed in
    * the Tool access dialog, where they are named, so a save that changes them renews nothing. */
   const grant = useEventGrant(subscription?.id ?? '', !isNew);
-  const renewing = patch?.codeWorkspaces === undefined ? grant.data?.renewal : undefined;
+  // A server from before tools were named one by one renews a whole-agent grant as it is, unlisted.
+  const unnamed = grant.data?.offer?.everything === true && grant.data.everything;
+  const renewing =
+    patch?.codeWorkspaces === undefined && !unnamed ? grant.data?.renewal : undefined;
   /** Access that ended can be saved back with nothing else to change. */
   const lapsed = renewing != null && grant.data?.state !== 'active' && !grant.isFetching;
-  // Until the access is read, a save would end it without the owner having been told.
+  // Until the access is read, a save would end it without the owner having been told, and a
+  // create would make a trigger without the tools about to be shown.
+  const reading = grant.isInitialLoading || (isNew && offer.isFetching);
   const canSubmit =
-    valid &&
-    (isNew || isDirty || lapsed) &&
-    !grant.isInitialLoading &&
-    !mutation.isLoading &&
-    !toggling;
+    valid && (isNew || isDirty || lapsed) && !reading && !mutation.isLoading && !toggling;
 
   const activeFilterCount = useMemo(
     () => shape.filters.filter((key) => list(filters[key] ?? '').length > 0).length,
@@ -648,7 +672,7 @@ export function useEventForm({
   ]);
 
   const submit = useCallback(() => {
-    if (!valid || nextFields == null || grant.isInitialLoading || mutation.isLoading || toggling) {
+    if (!valid || nextFields == null || reading || mutation.isLoading || toggling) {
       onFailed?.();
       return;
     }
@@ -696,11 +720,18 @@ export function useEventForm({
         agentId,
         ...(chosenFilters && { filters: chosenFilters }),
         ...(span && { window: span }),
-        ...(shape.codeWorkspaces === true && workspaces != null && { codeWorkspaces: workspaces }),
+        ...(roots != null && { codeWorkspaces: roots }),
         ...(offersProject && project != null && { chatProjectId: project }),
         ...(when && { when }),
         ...(group != null && { group }),
         ...(after != null && { after }),
+        ...(allowing && {
+          authorization: {
+            offerDigest: allowing.digest,
+            lifetimeHours: allowing.maxLifetimeHours,
+            ...tools.request,
+          },
+        }),
       },
       {
         onSuccess: (saved) => onDone(saved),
@@ -717,17 +748,18 @@ export function useEventForm({
     lapsed,
     renewing,
     grant.data,
-    grant.isInitialLoading,
+    reading,
+    allowing,
+    tools,
     current,
     update,
     create,
     filters,
     shape.filters,
-    shape.codeWorkspaces,
     connection,
     agentId,
     span,
-    workspaces,
+    roots,
     offersProject,
     project,
     when,
@@ -810,7 +842,7 @@ export function useEventForm({
     isNew,
     current,
     agentId,
-    setAgentId,
+    setAgentId: pickAgent,
     connection,
     setConnection,
     choice,
@@ -838,6 +870,7 @@ export function useEventForm({
     canGather,
     groupWindow,
     workspaces,
+    roots,
     setWorkspaces,
     choosing,
     setChoosing,
@@ -865,6 +898,11 @@ export function useEventForm({
     canSubmit,
     grant,
     renewing,
+    offer,
+    tools,
+    allowing,
+    /** There may be tools to choose: an agent is picked, and is not known to have none. */
+    picksTools: isNew && agentId !== '' && (offer.data == null || offer.data.offer != null),
     isSaving: mutation.isLoading,
     saveError: mutation.isError ? eventErrorMessage(mutation.error, localize) : null,
     dismissSaveError,
