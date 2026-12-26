@@ -105,6 +105,7 @@ module.exports = {
   submitBackgroundResponseReview: host.submitReview,
   cancelOwnerBackgroundResponse: host.cancelReview,
   retireBackgroundResponse: host.retireResponse,
+  failBackgroundResponse: host.failResponse,
   readBackgroundResponse: host.readResponse,
   cancelBackgroundResponse: host.cancelResponse,
   initializeBackgroundResponses: host.initialize,

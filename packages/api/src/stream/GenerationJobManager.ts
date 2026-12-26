@@ -51,8 +51,12 @@ import type {
   EarlyBufferRecoveryFailureReason,
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
+import type {
+  ProviderLease,
+  ProviderLeasePolicy,
+  WorkspaceDispatchLease,
+} from './internal/providerLease';
 import type { ConversationClaim, createConversationClaims } from '../schedules/claim';
-import type { WorkspaceDispatchLease } from './internal/providerLease';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
@@ -71,6 +75,7 @@ import {
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
   isPendingActionExpired,
+  LOST_JOB_ERROR,
   REAPED_JOB_ERROR,
   SHUTDOWN_JOB_ERROR,
   APPROVAL_EXPIRED_ERROR,
@@ -95,6 +100,7 @@ import {
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
 import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
+import { endLostProviders, LOST_PROVIDER_SWEEP_MS } from './internal/lostProvider';
 import { getSafeErrorText, getSafeErrorMetadata } from '~/utils/errors';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
@@ -748,6 +754,9 @@ export type ApprovalExpiredHandler = (
   job: SerializableJobData,
 ) => void | Promise<void>;
 
+/** Ends a run whose process died, the way its kind ends. */
+export type LostRunHandler = (job: t.GenerationJob) => Promise<void>;
+
 export type TerminalHostActionHandler = (
   streamId: string,
   job: SerializableJobData,
@@ -1149,6 +1158,8 @@ class GenerationJobManagerClass {
   private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   private conversationClaims?: ConversationClaims;
   private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
+  private providerLease: false | ProviderLeasePolicy = DEFAULT_REDIS_GENERATION_LEASE;
+  private recoverAfterMs: number = DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs;
 
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
@@ -1160,6 +1171,10 @@ class GenerationJobManagerClass {
    * durable work (scheduled chats, webhooks, etc.) a generation represents. */
   private approvalExpiredHandler: ApprovalExpiredHandler | undefined;
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
+  private lostRunHandler: LostRunHandler | undefined;
+  private lostRunInterval: NodeJS.Timeout | null = null;
+  /** The look for lost runs while it runs. Never rejects: its caller hears of a failure. */
+  private lostRunSweep: Promise<void> | null = null;
 
   constructor(options?: GenerationJobManagerOptions) {
     const jobStore =
@@ -1245,7 +1260,24 @@ class GenerationJobManagerClass {
       this.cleanupInterval.unref();
     }
 
+    if (this._isRedis) {
+      this.lostRunInterval = setInterval(() => {
+        this.endLostRuns().catch((error) =>
+          logger.error(
+            '[GenerationJobManager] Could not look for runs whose process is gone',
+            getSafeErrorMetadata(error),
+          ),
+        );
+      }, LOST_PROVIDER_SWEEP_MS);
+      this.lostRunInterval.unref?.();
+    }
+
     logger.debug('[GenerationJobManager] Initialized');
+  }
+
+  private stopLostRunSweep(): void {
+    if (this.lostRunInterval) clearInterval(this.lostRunInterval);
+    this.lostRunInterval = null;
   }
 
   /**
@@ -1269,6 +1301,8 @@ class GenerationJobManagerClass {
     cleanupOnComplete?: boolean;
     maxRuntimeReconcileAttempts?: number;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
+    /** The sign of life of every run on Redis; `false` starts runs without one. */
+    providerLease?: false | (ProviderLeasePolicy & { recoverAfterMs?: number });
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
@@ -1286,6 +1320,7 @@ class GenerationJobManagerClass {
       );
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
+      this.stopLostRunSweep();
 
       const replacedJobStore = this.jobStore;
       const replacedEventTransport = this.eventTransport;
@@ -1337,6 +1372,10 @@ class GenerationJobManagerClass {
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
     this.generationFence = services.generationFence;
+    this.providerLease = services.providerLease ?? DEFAULT_REDIS_GENERATION_LEASE;
+    this.recoverAfterMs =
+      (services.providerLease && services.providerLease.recoverAfterMs) ||
+      DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs;
     this.conversationClaims = services.conversationClaims;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
@@ -1420,6 +1459,51 @@ class GenerationJobManagerClass {
   setCompactionRetirement(handler?: (job: SerializableJobData) => Promise<void>): void {
     this.retireCompaction = handler;
     this.jobStore.setCompactionRetirement?.(handler);
+  }
+
+  setLostRunHandler(handler?: LostRunHandler): void {
+    this.lostRunHandler = handler;
+  }
+
+  /** Finds the runs whose process died and ends each of them once, on one server. */
+  async endLostRuns(): Promise<void> {
+    const store = this.jobStore;
+    const { findLostProviders, claimLostProvider, releaseLostProvider } = store;
+    if (!this._isRedis || !findLostProviders || !claimLostProvider || !releaseLostProvider) return;
+    if (this.lostRunSweep || this.shuttingDown) return;
+    const sweep = endLostProviders({
+      store: {
+        findLostProviders: findLostProviders.bind(store),
+        claimLostProvider: claimLostProvider.bind(store),
+        releaseLostProvider: async (lost, epoch) =>
+          (await releaseLostProvider.call(store, lost, epoch)) &&
+          (await this.eventTransport.recordProviderDrain?.(
+            lost.streamId,
+            lost.createdAt,
+            lost.provider,
+          )) !== false,
+        getJob: (streamId) => store.getJob(streamId),
+      },
+      fence: this.generationFence,
+      afterMs: this.recoverAfterMs,
+      stopping: () => this.shuttingDown,
+      end: ({ streamId, createdAt, provider }) => this.endLostRun(streamId, createdAt, provider),
+    });
+    this.lostRunSweep = sweep.catch(() => undefined);
+    try {
+      await sweep;
+    } finally {
+      this.lostRunSweep = null;
+    }
+  }
+
+  private async endLostRun(streamId: string, createdAt: number, provider: string): Promise<void> {
+    const job = await this.getJob(streamId);
+    if (job?.createdAt !== createdAt) return;
+    if (this.lostRunHandler) return this.lostRunHandler(job);
+    await this.completeJob(streamId, LOST_JOB_ERROR, createdAt, {
+      expectedProviderExecutionId: provider,
+    });
   }
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
@@ -5372,6 +5456,8 @@ class GenerationJobManagerClass {
       beforePublish?: (result: AbortResult) => void | Promise<void>;
       /** The external protocol owns terminal publication and releases this exact drained proof. */
       retainTerminalPersistence?: true;
+      /** Nobody stopped it: the run ends as failed, with the same final event. */
+      failed?: boolean;
       /** Epoch observed by the authenticated route. Without this fence, a
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
@@ -5477,6 +5563,7 @@ class GenerationJobManagerClass {
       };
     }
 
+    const terminalStatus = options?.failed ? 'error' : 'aborted';
     const abortableStatus = jobData.status;
     const expectedStatus = options?.expectedActiveStatus;
     if (
@@ -5571,7 +5658,7 @@ class GenerationJobManagerClass {
       }
       drainedSteers = await this.jobStore.transitionStatusAndDrainSteers(streamId, {
         from: transitionFrom,
-        to: 'aborted',
+        to: terminalStatus,
         expectCreatedAt: jobData.createdAt,
         ...(provider && { expectProviderExecutionId: provider }),
         ...(expectedActionId != null && { expectActionId: expectedActionId }),
@@ -5667,12 +5754,14 @@ class GenerationJobManagerClass {
         conversationId: jobData.conversationId,
       }),
       ...(jobData.userId != null && { userId: jobData.userId }),
-      status: 'aborted',
+      status: terminalStatus,
       persistencePending: true,
       ...(externalPersistence && { terminalPersistenceOwner: 'external' as const }),
       drainedSteers: Object.freeze([...drainedSteers]),
     });
     this.terminalClaimRuntimes.set(terminalClaim, runtime ?? null);
+    /* The final event already says that it failed. */
+    if (options?.failed) this.terminalErrorPublicationSuppressions.add(terminalClaim);
 
     try {
       const pendingSteers = drainedSteers.map(toPendingSteer);
@@ -9479,9 +9568,11 @@ class GenerationJobManagerClass {
             owner.retryDrain ??= async () => {
               try {
                 const current = await this.jobStore.getJob(streamId);
+                /* A run that another server took over meanwhile is ended there, with its answer. */
                 if (
                   current?.createdAt === expectedCreatedAt &&
                   current.providerExecutionId === providerExecutionId &&
+                  current.providerLeaseRevoked !== providerExecutionId &&
                   current.status === 'running'
                 ) {
                   if (
@@ -9533,6 +9624,7 @@ class GenerationJobManagerClass {
     providerExecutionId: string,
     terminalPersistencePending?: true,
     outcome?: FixedResumeOutcome,
+    alreadyDrained = false,
   ): Promise<boolean> {
     if (providerExecutionId.length === 0 || providerExecutionId.length > 128) {
       return false;
@@ -9579,14 +9671,15 @@ class GenerationJobManagerClass {
       }
       return true;
     };
-    const mark = () =>
-      store.markProviderExecutionDrained?.(
+    const mark = async () =>
+      alreadyDrained ||
+      (await store.markProviderExecutionDrained?.(
         streamId,
         expectedCreatedAt,
         providerExecutionId,
         terminalPersistencePending,
         ...(outcome ? [outcome] : []),
-      ) ?? Promise.resolve(false);
+      )) === true;
     const recovery = terminalPersistencePending !== true ? owner?.redisRecovery : undefined;
     if (!(await retryRedisFinalization(recovery, recover))) return false;
     if (privateStream && this.openProviderExecutions.get(key) !== owner) return false;
@@ -9688,7 +9781,17 @@ class GenerationJobManagerClass {
       )
         return false;
     }
-    if (await this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId))
+    /* Drained as read above. The mark that repeats it is refused for a run that was taken over. */
+    if (
+      await this.recordProviderExecutionDrain(
+        streamId,
+        expectedCreatedAt,
+        providerExecutionId,
+        undefined,
+        undefined,
+        job.providerLeaseRevoked === providerExecutionId,
+      )
+    )
       return true;
     // The worker and a reader may release together: the first one removes the job.
     return (await this.jobStore.getJob(streamId)) == null;
@@ -9726,7 +9829,7 @@ class GenerationJobManagerClass {
     createdAt: number,
     provider: string,
     recovery: number | undefined,
-    policy: false | { ttlMs: number; graceMs: number } | undefined,
+    policy: false | ProviderLeasePolicy | undefined,
   ): Promise<boolean> {
     if (!this._isRedis) {
       return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
@@ -9751,7 +9854,7 @@ class GenerationJobManagerClass {
       (job.mcpRequestBody?.conversationId != null &&
         job.mcpRequestBody.conversationId !== job.conversationId)
     ) {
-      return this.beginProviderExecution(streamId, createdAt, provider, undefined, recovery);
+      return this.startProvider(streamId, createdAt, provider, { recovery, sign: lease });
     }
     const scope = {
       user: job.userId,
@@ -9761,14 +9864,10 @@ class GenerationJobManagerClass {
     const writeEpoch = job.providerWriteEpoch ?? generationWriteEpoch(createdAt);
     if (!this.generationFence || !(await this.generationFence.advance(scope, writeEpoch)))
       return false;
-    const started = await this.beginProviderExecution(
-      streamId,
-      createdAt,
-      provider,
-      undefined,
+    const started = await this.startProvider(streamId, createdAt, provider, {
       recovery,
-      lease,
-    );
+      fenced: lease,
+    });
     if (started) {
       bindGenerationWrites(scope, writeEpoch);
       const key = this.providerExecutionKey(streamId, createdAt, provider);
@@ -9788,7 +9887,31 @@ class GenerationJobManagerClass {
     providerExecutionId: string,
     ownerId?: string,
     redisRecoveryTimeoutMs?: number,
-    leasePolicy?: { ttlMs: number; graceMs: number },
+  ): Promise<boolean> {
+    return this.startProvider(streamId, expectedCreatedAt, providerExecutionId, {
+      ownerId,
+      recovery: redisRecoveryTimeoutMs,
+      sign: this.providerLease,
+    });
+  }
+
+  /** `fenced` lets a successor replace the run when its lease expired; `sign` only tells
+   * that its process is alive. */
+  private async startProvider(
+    streamId: string,
+    expectedCreatedAt: number,
+    providerExecutionId: string,
+    {
+      ownerId,
+      recovery: redisRecoveryTimeoutMs,
+      fenced: leasePolicy,
+      sign: signPolicy,
+    }: {
+      ownerId?: string;
+      recovery?: number;
+      fenced?: ProviderLeasePolicy;
+      sign?: false | ProviderLeasePolicy;
+    },
   ): Promise<boolean> {
     if (providerExecutionId.length === 0 || providerExecutionId.length > 128) {
       return false;
@@ -9818,17 +9941,21 @@ class GenerationJobManagerClass {
         : undefined;
     if (!this.openProviderExecution(streamId, expectedCreatedAt, providerExecutionId, recovery))
       return false;
+    const sign =
+      this._isRedis && signPolicy && this.jobStore.renewProviderLease
+        ? { ...signPolicy, token: '' }
+        : undefined;
+    const signedAt = performance.now();
     let started: boolean;
     try {
       if (leasePolicy != null) {
         const store = this.jobStore;
         const runtime = this.runtimeState.get(streamId);
-        const renew = store.renewProviderLease?.bind(store);
         const key = this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId);
         const entry = this.openProviderExecutions.get(key);
         if (
           !this.generationFence ||
-          !renew ||
+          !store.renewProviderLease ||
           !entry ||
           runtime?.createdAt !== expectedCreatedAt ||
           runtime.abortController.signal.aborted
@@ -9846,53 +9973,28 @@ class GenerationJobManagerClass {
           lease,
         );
         if (started) {
-          const controller = runtime.abortController;
-          const monitor = monitorProviderLease({
-            ...lease,
-            startedAt: sentAt,
-            signal: controller.signal,
-            completed: () => this.completedProviderSignals.has(controller.signal),
-            renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
-            unreachable: (error) =>
-              logger.warn(
-                '[GenerationJobManager] Provider lease renewal failed; generation continues behind the write fence',
-                getSafeErrorMetadata(error),
-              ),
-            lost: () => {
-              if (
-                this.openProviderExecutions.get(key) === entry &&
-                this.runtimeState.get(streamId) === runtime
-              ) {
-                controller.abort(REDIS_STREAM_INTERRUPTED);
-              }
-            },
-          });
-          entry.stopLease = monitor.stop;
-          entry.beginLeaseDrain = monitor.beginDrain;
-          entry.workspaceDispatch = monitor;
+          entry.workspaceDispatch = this.watchProviderLease(
+            { streamId, createdAt: expectedCreatedAt, provider: providerExecutionId },
+            lease,
+            sentAt,
+          );
           if (
             this.openProviderExecutions.get(key) !== entry ||
             this.shuttingDown ||
             runtime.abortController.signal.aborted
           ) {
-            entry.stopLease();
+            entry.stopLease?.();
             started = false;
           }
         }
       } else
-        started =
-          ownerId == null
-            ? ((await this.jobStore.beginProviderExecution?.(
-                streamId,
-                expectedCreatedAt,
-                providerExecutionId,
-              )) ?? false)
-            : await this.jobStore.beginProviderExecution(
-                streamId,
-                expectedCreatedAt,
-                providerExecutionId,
-                ownerId,
-              );
+        started = await this.jobStore.beginProviderExecution(
+          streamId,
+          expectedCreatedAt,
+          providerExecutionId,
+          ownerId,
+          sign,
+        );
     } catch (error) {
       if (leasePolicy != null)
         this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
@@ -9912,6 +10014,13 @@ class GenerationJobManagerClass {
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
       }
     }
+    /** Also after a start whose answer got lost: its deadline runs, so somebody must renew it. */
+    if (started && sign && !leasePolicy)
+      this.watchProviderLease(
+        { streamId, createdAt: expectedCreatedAt, provider: providerExecutionId },
+        sign,
+        signedAt,
+      );
     if (!started) {
       this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
     } else if (recovery) {
@@ -9921,6 +10030,47 @@ class GenerationJobManagerClass {
       }
     }
     return started;
+  }
+
+  /** Renews the lease of a started run until it drains, and stops the run that lost it. */
+  private watchProviderLease(
+    { streamId, createdAt, provider }: { streamId: string; createdAt: number; provider: string },
+    lease: ProviderLease,
+    startedAt: number,
+  ): WorkspaceDispatchLease | undefined {
+    const entry = this.openProviderExecutions.get(
+      this.providerExecutionKey(streamId, createdAt, provider),
+    );
+    if (!entry) return undefined;
+    const store = this.jobStore;
+    const runtime = this.runtimeState.get(streamId);
+    const controller =
+      runtime?.createdAt === createdAt ? runtime.abortController : new AbortController();
+    const monitor = monitorProviderLease({
+      ...lease,
+      startedAt,
+      signal: controller.signal,
+      completed: () => this.completedProviderSignals.has(controller.signal),
+      renew: async () =>
+        (await store.renewProviderLease?.(streamId, createdAt, provider, lease)) ?? false,
+      unreachable: (error) =>
+        logger.warn(
+          '[GenerationJobManager] Provider lease renewal failed; generation continues',
+          getSafeErrorMetadata(error),
+        ),
+      lost: () => {
+        const key = this.providerExecutionKey(streamId, createdAt, provider);
+        if (
+          this.openProviderExecutions.get(key) === entry &&
+          this.runtimeState.get(streamId) === runtime
+        ) {
+          controller.abort(REDIS_STREAM_INTERRUPTED);
+        }
+      },
+    });
+    entry.stopLease = monitor.stop;
+    entry.beginLeaseDrain = monitor.beginDrain;
+    return monitor;
   }
 
   private providerExecutionKey(
@@ -11178,16 +11328,16 @@ class GenerationJobManagerClass {
     }
   }
 
-  /** Lets a cleanup that is still using the store finish before shutdown closes it, for at most
-   *  `budget` ms. A cleanup that outlasts it reports its own failure. */
+  /** Lets a cleanup, or the end of a lost run, that is still using the store finish before shutdown
+   *  closes it, for at most `budget` ms. One that outlasts it reports its own failure. */
   private async awaitCleanupRun(budget: number): Promise<void> {
-    if (this.cleanupRun == null || budget <= 0) {
+    if ((this.cleanupRun == null && this.lostRunSweep == null) || budget <= 0) {
       return;
     }
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        this.cleanupRun,
+        Promise.all([this.cleanupRun, this.lostRunSweep]),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, budget);
         }),
@@ -11592,6 +11742,7 @@ class GenerationJobManagerClass {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
     }
+    this.stopLostRunSweep();
 
     for (const runtime of this.runtimeState.values()) {
       runtime.startupTelemetry?.end('aborted');

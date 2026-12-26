@@ -131,3 +131,62 @@ describe('GenerationJobManager cleanup interval', () => {
     expect(destroyStore).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('GenerationJobManager sweep for lost runs', () => {
+  const lost = { streamId: 'first', createdAt: 1, provider: 'gone' };
+
+  /** Its store has found two lost runs, and taking over the first one waits for `finish`. */
+  async function sweeping() {
+    let finish: () => void = () => undefined;
+    const claimLostProvider = jest.fn(
+      () => new Promise<boolean>((resolve) => (finish = () => resolve(false))),
+    );
+    const store = Object.assign(new InMemoryJobStore(), {
+      claimLostProvider,
+      findLostProviders: async () => [lost, { ...lost, streamId: 'second' }],
+      releaseLostProvider: async () => true,
+    });
+    const destroyStore = jest.spyOn(store, 'destroy');
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: true,
+    });
+    const sweep = manager.endLostRuns();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(claimLostProvider).toHaveBeenCalledTimes(1);
+    return { manager, sweep, claimLostProvider, destroyStore, finish: () => finish() };
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('closes the store only after the run it is ending, and takes over no other', async () => {
+    const { manager, sweep, claimLostProvider, destroyStore, finish } = await sweeping();
+    const destroying = manager.destroy({ settlementBudgetMs: 5000 });
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(destroyStore).not.toHaveBeenCalled();
+
+    finish();
+    await Promise.all([sweep, destroying]);
+    expect(destroyStore).toHaveBeenCalledTimes(1);
+    expect(claimLostProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops waiting when the shutdown budget is spent', async () => {
+    const { manager, sweep, destroyStore, finish } = await sweeping();
+    const destroying = manager.destroy({ settlementBudgetMs: 5000 });
+    await jest.advanceTimersByTimeAsync(5000);
+    await destroying;
+    expect(destroyStore).toHaveBeenCalledTimes(1);
+    finish();
+    await sweep;
+  });
+});

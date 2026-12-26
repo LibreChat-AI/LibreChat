@@ -253,12 +253,13 @@ export class Server {
   }
 
   /** Ends it as a crash does, with no time to finish anything. */
-  async killHost(): Promise<void> {
-    const { runner } = this;
-    if (!runner || runner.exitCode != null) return;
-    const exited = new Promise((resolve) => runner.once('exit', resolve));
-    runner.kill('SIGKILL');
-    await exited;
+  killHost(): Promise<void> {
+    return crash(this.runner);
+  }
+
+  /** Ends every process of this server as a crash does. */
+  async kill(): Promise<void> {
+    await Promise.all([this.child, this.runner].map(crash));
   }
 
   private run(env: NodeJS.ProcessEnv): ChildProcess {
@@ -344,6 +345,13 @@ export class Server {
     }
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+}
+
+async function crash(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode != null || child.signalCode != null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGKILL');
+  await exited;
 }
 
 async function end(child: ChildProcess | undefined): Promise<void> {

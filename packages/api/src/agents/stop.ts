@@ -1,3 +1,4 @@
+import { ContentTypes } from 'librechat-data-provider';
 import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
   ConversationMethods,
@@ -58,6 +59,9 @@ export interface StopGenerationInput {
   appConfig?: AssistantConfig;
   /** The caller's temporary-chat flag, used only when the job does not carry one. */
   isTemporary?: boolean;
+  /** Set when the run failed and nobody stopped it: `notice` closes the answer for its reader,
+   *  `error` is recorded with a scheduled run. */
+  failure?: { notice: string; error: string };
 }
 
 export interface StopGenerationDeps {
@@ -227,7 +231,10 @@ export async function stopGeneration(
   input: StopGenerationInput,
   deps: StopGenerationDeps,
 ): Promise<StopGenerationResult> {
-  const { streamId, job, user, generationCreatedAt, agents, privateTarget } = input;
+  const { streamId, job, user, generationCreatedAt, agents, privateTarget, failure } = input;
+  const outcome = failure
+    ? { status: 'error' as const, error: failure.error }
+    : { status: 'interrupted' as const, error: 'Scheduled run was stopped' };
   if (!canStopGeneration(job, user)) {
     logger.warn(`[AgentStream] Unauthorized abort attempt for ${streamId} by user ${user.id}`);
     return { ok: false, error: { code: 'unauthorized' } };
@@ -302,6 +309,7 @@ export async function stopGeneration(
   let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
+    ...(failure && { failed: true }),
     ...(privateTarget && {
       expectedProviderExecutionId: privateTarget.providerExecutionId,
       expectedActiveStatus: privateTarget.actionId ? 'requires_action' : 'running',
@@ -319,6 +327,12 @@ export async function stopGeneration(
           }
         | undefined;
       const answeredContent = attachResolvedDecisions(content, abortJobData);
+      /* A run that never showed a turn leaves none behind. */
+      if (
+        failure &&
+        (abortJobData.createdEventEmitted === true || hasPersistableAbortContent(answeredContent))
+      )
+        return [...answeredContent, { type: ContentTypes.ERROR, error: failure.notice }];
       return abortedAskPayload?.type === 'ask_user_question'
         ? attachAskUserQuestionArgs(
             answeredContent,
@@ -463,9 +477,8 @@ export async function stopGeneration(
       // settled makes this a no-op. A paused job is settled explicitly below.
       ...(job.status !== 'requires_action' && {
         settle: {
-          status: 'interrupted',
+          ...outcome,
           conversationId: job.metadata?.conversationId ?? streamId,
-          error: 'Scheduled run was stopped',
         },
       }),
     });
@@ -488,9 +501,8 @@ export async function stopGeneration(
       streamId,
       jobCreatedAt: fixed.createdAt,
       ...(streamId !== fixed.conversationId && { providerExecutionId }),
-      status: 'interrupted',
+      ...outcome,
       conversationId: fixed.conversationId,
-      error: 'Scheduled run was stopped',
     });
   }
 
