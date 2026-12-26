@@ -42,7 +42,7 @@ export async function awaitRunStorage(
     if (missing === '') return;
     if (missing !== named) {
       logger.warn(
-        `[agent host] Not ready. The database lacks ${missing}. The web process builds all but rights`,
+        `[agent host] Not ready. The database lacks ${missing}. The web process builds all but rights when it starts with endpoints.agents.host set. If it was started before that was set, restart it`,
       );
       named = missing;
     }

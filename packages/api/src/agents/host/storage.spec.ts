@@ -50,6 +50,7 @@ describe('awaitRunStorage', () => {
     expect(findMissingRunStorage.mock.calls).toEqual([[checkpoints], [checkpoints], [checkpoints]]);
     expect(log).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(expect.stringContaining('AuditLog {"seq":1}'));
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/endpoints\.agents\.host.*restart it/));
   });
 
   it('fails when the database refuses to say what is there', async () => {

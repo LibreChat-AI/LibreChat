@@ -207,6 +207,14 @@ Setup:
              tokenFile: /etc/librechat/agent-host/token
    ```
 
+   With `librechat.existingConfigYaml`, put the block into that ConfigMap before the upgrade that sets `agentHost.enabled`. The web process builds what the run process needs in the database, and only when it starts with the block. The chart does not see changes to your own ConfigMap, so after each one restart both, without waiting for one before the other:
+
+   ```
+   kubectl rollout restart deployment/<release>-librechat deployment/<release>-librechat-agent-host
+   ```
+
+   Otherwise the run process never gets ready, and `helm upgrade --wait` ends with a timeout.
+
 **Files.** Object storage is the better choice: keep files in S3, Azure or Firebase and set `agentHost.sharedImageVolume=false`. With local file storage both processes have to see the same files, so the chart asks for two shared volumes:
 
 - images: `agentHost.sharedImageVolume=true`, which needs `librechat.imageVolume.accessModes: ReadWriteMany`;
