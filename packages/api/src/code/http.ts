@@ -583,7 +583,7 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
       ? resolveSetupOffer(deploymentConfig, appConfig, deps.publicURL)
       : undefined;
     /** People keep the pairing code alone while Code API cannot finish a setup in the browser. */
-    const offered = offer != null && (await setupReady(offer.planes));
+    const offered = offer != null && (await setupReady(offer));
     return res.status(200).json({
       environments: details.summaries.map((environment) => {
         const configuration = configurationById.get(environment.id);
@@ -598,7 +598,7 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
         };
       }),
       controlPlanes: mayConnect ? principalControlPlanes(appConfig) : [],
-      ...(offered && { setupInstance: offer.instance }),
+      ...(offered && { setupInstance: offer.config.instance }),
     });
   }
 

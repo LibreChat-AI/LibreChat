@@ -765,7 +765,12 @@ describe('agentsEndpointSchema', () => {
       statefulCodeSessions: { allowedEnvironments: ['user'], principalWorkers: { browserSetup } },
     });
     const parsed = result.statefulCodeSessions?.principalWorkers?.browserSetup;
-    expect(parsed).toMatchObject({ enabled, maxPending: 128 });
+    expect(parsed).toMatchObject({
+      enabled,
+      maxPending: 128,
+      readyWaitMs: 1000,
+      readyCacheMs: 300000,
+    });
     expect(parsed).not.toHaveProperty('instance');
   });
 

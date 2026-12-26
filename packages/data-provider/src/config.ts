@@ -2801,6 +2801,10 @@ export const codeBrowserSetupSchema = z.object({
   maxProofsPerAttempt: z.number().int().min(320).max(10000).optional().default(1024),
   reconcileIntervalMs: z.number().int().min(1000).max(60000).optional().default(10000),
   retentionMs: z.number().int().min(600000).max(604800000).optional().default(86400000),
+  /** How long Settings waits for Code API to say whether it can finish a setup. */
+  readyWaitMs: z.number().int().min(100).max(10000).optional().default(1000),
+  /** How long that answer is kept when it is yes. A no is kept for 30 seconds at most. */
+  readyCacheMs: z.number().int().min(1000).max(3600000).optional().default(300000),
 });
 
 export const agentsEndpointSchema = baseEndpointSchema

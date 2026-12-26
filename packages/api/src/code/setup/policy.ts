@@ -84,7 +84,9 @@ export function readSetupConfig(
 ): SetupConfig {
   const settings = sessions(config)?.principalWorkers?.browserSetup;
   const off = settings?.enabled === false;
-  if (settings == null ? !allowsComputers(config) : requireEnabled && off) {
+  /** A finished setup can still be repeated after computers are switched off, as with a block. */
+  const usable = requireEnabled ? !off : settings != null || planes(config, true).length > 0;
+  if (!usable || (requireEnabled && settings == null && !allowsComputers(config))) {
     throw new SetupPolicyError('SETUP_UNAVAILABLE');
   }
   const instance = settings?.instance ?? normalizeInstance(publicURL ?? '');
@@ -96,8 +98,7 @@ export function readSetupConfig(
 }
 
 export interface SetupOffer {
-  /** The address people set a computer up against. */
-  instance: string;
+  config: SetupConfig;
   /** The control planes this person could connect one to. */
   planes: SetupPlane[];
 }
@@ -113,7 +114,7 @@ export function resolveSetupOffer(
   const offered = planes(base).filter((plane) => allowed.has(plane.id));
   if (offered.length === 0) return undefined;
   try {
-    return { instance: readSetupConfig(base, publicURL).instance, planes: offered };
+    return { config: readSetupConfig(base, publicURL), planes: offered };
   } catch {
     /** The setup routes refuse the same configuration, so there is nothing to offer. */
     return undefined;

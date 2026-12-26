@@ -537,10 +537,45 @@ describe('browser setup HTTP protocol boundary', () => {
     warn.mockRestore();
 
     base.endpoints!.agents!.statefulCodeSessions!.environments![0].pairing!.allowPrincipalWorkers = false;
+    expect((await request(server).get(path)).status).toBe(503);
+    const refused = await request(server)
+      .post('/api/code-environments/setup/start')
+      .send(body(setupRequest()));
+    expect(refused.status).toBe(503);
+    base.endpoints!.agents!.statefulCodeSessions!.environments = [];
     const reads = refreshCount;
     expect((await request(server).get(path)).status).toBe(503);
     expect(refreshCount).toBe(reads);
   });
+
+  test.each([{ enabled: false }, { maxPerUser: 0 }])(
+    'without a block, a completed setup can be repeated after %j, and no new one starts',
+    async (withdrawal) => {
+      const workers = base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!;
+      delete workers.browserSetup;
+      const server = app({ sweeps: false, publicURL: instance });
+      const input = setupRequest();
+      const start = () =>
+        request(server).post('/api/code-environments/setup/start').send(body(setupRequest()));
+      expect(
+        (await request(server).post('/api/code-environments/setup/start').send(body(input))).status,
+      ).toBe(200);
+      await request(server)
+        .post(`/api/code-environments/setup/${input.attemptId}/approve`)
+        .set('Authorization', 'Bearer browser-session')
+        .set('Origin', 'https://chat.example.test')
+        .send({ controlPlaneId: 'code-api' });
+      const redemptionSignature = signBrowserEnrollmentRedemption(privateKey, approval!);
+      const first = await completeLikeCli(server, input, redemptionSignature);
+      expect(first.body.status).toBe('completed');
+
+      Object.assign(workers, withdrawal);
+      const again = await complete(server, input, redemptionSignature);
+      expect(again.status).toBe(200);
+      expect(again.body.credential).toEqual(first.body.credential);
+      expect((await start()).status).toBe(503);
+    },
+  );
 
   test('rate-limited and invalid machine requests never trigger a forced configuration reload', async () => {
     const server = app();

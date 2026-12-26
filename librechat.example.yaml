@@ -1581,6 +1581,8 @@ endpoints:
   #       browserSetup:
   #         enabled: true
   #         instance: https://chat.example.com # overrides DOMAIN_CLIENT
+  #         readyWaitMs: 1000 # how long Settings waits for Code API to say it is ready
+  #         readyCacheMs: 300000 # how long a yes is kept; a no is kept for 30 seconds at most
   #     # An environment saved in the admin panel is used only when this list has one with the
   #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
