@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 const { createSlackWorkspaceRuntime, createProxyAwareFetch } = require('@librechat/api');
-const { createSlackWorkspaceStorage, logger } = require('@librechat/data-schemas');
+const {
+  createDiscordBrowserSessionStorage,
+  createSlackWorkspaceStorage,
+  logger,
+} = require('@librechat/data-schemas');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getAppConfig } = require('~/server/services/Config');
 const { pulse } = require('~/server/services/SlackHealth');
@@ -8,6 +12,8 @@ const db = require('~/models');
 
 module.exports = createSlackWorkspaceRuntime({
   storage: createSlackWorkspaceStorage(mongoose),
+  browserSessions: createDiscordBrowserSessionStorage(mongoose),
+  sessionSecret: process.env.JWT_SECRET,
   readAppConfig: getAppConfig,
   findUser: (id) => db.findUser({ _id: id }),
   isPrincipalActive: db.isAgentTriggerPrincipalActive,

@@ -1212,6 +1212,33 @@ describe('refreshController – OpenID path', () => {
     expect(debugOutput).not.toContain('session-access-token');
   });
 
+  it('ends the OAuth sign-ins of the person who used this browser before', async () => {
+    setOpenIDReuseCookies(makeSignedUserId());
+    req.session = {
+      openidTokens: {
+        accessToken: 'session-access-token',
+        idToken: makeSessionToken(),
+        refreshToken: 'stored-refresh',
+        lastRefreshedAt: Date.now(),
+        appUserId: 'user-db-id',
+        openidSubject: baseClaims.sub,
+        tenantId: 'tenant-1',
+        openidIssuer: baseClaims.iss,
+      },
+    };
+    getUserById.mockResolvedValue({ ...defaultUser });
+    res.req = { cookies: { oauth_session: '0'.repeat(32) } };
+    res.clearCookie = jest.fn();
+    const secret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'auth-controller-test-secret';
+
+    await refreshController(req, res);
+    process.env.JWT_SECRET = secret;
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.clearCookie).toHaveBeenCalledWith('oauth_session', expect.anything());
+  });
+
   it('rejects a late-saved session whose publication generation was tombstoned', async () => {
     setOpenIDReuseCookies();
     req.session = {

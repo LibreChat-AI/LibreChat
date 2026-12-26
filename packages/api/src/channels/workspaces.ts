@@ -46,7 +46,8 @@ export type SlackWorkspaceError =
   | 'workspace_changed'
   | 'slack_refused'
   | 'unsupported_installation'
-  | 'missing_scopes';
+  | 'missing_scopes'
+  | 'signed_out';
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: { code: SlackWorkspaceError } };
 const failure = (
@@ -257,7 +258,12 @@ export function createSlackWorkspaceService(deps: {
       await deps.storage.retireInstall(flow.stateHash, flow.callbackId);
     },
 
-    async finish(flow: SlackClaimedInstall, code: string): Promise<Result<SlackWorkspace>> {
+    /** `signedIn` says whether the session that started the flow is still live. */
+    async finish(
+      flow: SlackClaimedInstall,
+      code: string,
+      signedIn: () => Promise<boolean>,
+    ): Promise<Result<SlackWorkspace>> {
       const principal = { id: flow.userId, tenantId: flow.tenantId };
       if (!inScope(principal) || !(await deps.canManage(principal))) return failure('forbidden');
       const app = await deps.config(flow.appId);
@@ -303,6 +309,8 @@ export function createSlackWorkspaceService(deps: {
       )
         return failure('stale_install');
       if (!(await deps.canManage(principal))) return failure('forbidden');
+      const encryptedBotToken = await deps.encrypt(grant.data.access_token);
+      if (!(await signedIn())) return failure('signed_out');
       const installed = await deps.storage.completeInstall(
         flow.stateHash,
         flow.callbackId,
@@ -312,7 +320,7 @@ export function createSlackWorkspaceService(deps: {
           teamName: grant.data.team.name,
           botUserId: grant.data.bot_user_id,
           scopes,
-          encryptedBotToken: await deps.encrypt(grant.data.access_token),
+          encryptedBotToken,
         },
         new Date(now()),
       );

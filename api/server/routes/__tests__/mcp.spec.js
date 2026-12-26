@@ -1043,50 +1043,39 @@ describe('MCP Routes', () => {
     const state = 'active-fixture-attempt';
     const cookie = generateTestCsrfToken(JSON.stringify(['test-user-id:test-server', state]));
     it.each([
-      { name: 'absent', cookies: [], refresh: true },
-      { name: 'invalid', cookies: ['oauth_session=invalid'], refresh: true },
+      { name: 'absent', cookies: [] },
+      { name: 'invalid', cookies: ['oauth_session=invalid'] },
       {
         name: 'UTF-8 byte-length mismatch',
         cookies: [`oauth_session=${encodeURIComponent('é'.repeat(32))}`],
-        refresh: true,
       },
       {
         name: 'non-string JSON',
         cookies: ['oauth_session=j:{"userId":"test-user-id"}'],
-        refresh: true,
       },
       {
         name: 'previous account',
         cookies: [`oauth_session=${generateTestCsrfToken('previous-user-id')}`],
-        refresh: true,
       },
       {
         name: 'current account',
         cookies: [`oauth_session=${generateTestCsrfToken('test-user-id')}`],
-        refresh: false,
       },
-    ])(
-      'handles a $name session binding before issuing the flow cookie',
-      async ({ cookies, refresh }) => {
-        require('~/config').getFlowStateManager.mockReturnValue({
-          getFlowState: jest.fn().mockResolvedValue({ metadata: { state } }),
-        });
-        const response = await request(app)
-          .post('/api/mcp/test-server/oauth/bind')
-          .set('Cookie', cookies)
-          .expect(200);
-        const issuedCookies = response.headers['set-cookie'];
-        expect(issuedCookies).toEqual(
-          expect.arrayContaining([expect.stringContaining(`oauth_csrf=${cookie}`)]),
-        );
-        const sessionCookie = issuedCookies.find((cookie) => cookie.startsWith('oauth_session='));
-        if (refresh) {
-          expect(sessionCookie).toContain(`oauth_session=${generateTestCsrfToken('test-user-id')}`);
-        } else {
-          expect(sessionCookie).toBeUndefined();
-        }
-      },
-    );
+    ])('handles a $name session binding before issuing the flow cookie', async ({ cookies }) => {
+      require('~/config').getFlowStateManager.mockReturnValue({
+        getFlowState: jest.fn().mockResolvedValue({ metadata: { state } }),
+      });
+      const response = await request(app)
+        .post('/api/mcp/test-server/oauth/bind')
+        .set('Cookie', cookies)
+        .expect(200);
+      const issuedCookies = response.headers['set-cookie'];
+      expect(issuedCookies).toEqual(
+        expect.arrayContaining([expect.stringContaining(`oauth_csrf=${cookie}`)]),
+      );
+      const sessionCookie = issuedCookies.find((cookie) => cookie.startsWith('oauth_session='));
+      expect(sessionCookie).toContain(`oauth_session=${generateTestCsrfToken('test-user-id')}`);
+    });
   });
 
   describe('GET /:serverName/oauth/callback', () => {

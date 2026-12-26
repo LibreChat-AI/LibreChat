@@ -26,6 +26,7 @@ const {
   sanitizeUserForAuthResponse,
   getAzureResponseEndpoint,
   clearSessionHintCookie,
+  endOtherOAuthSignIns,
   getOpenIDBearerAudiences,
   selectReusableOpenIDBearer,
 } = require('@librechat/api');
@@ -276,6 +277,8 @@ const refreshController = async (req, res) => {
                 return undefined;
               }
               return sendAuthorized(() => {
+                /* No session cookie is set on this path, so the check of a sign-in runs here. */
+                endOtherOAuthSignIns(res, reuseUserId);
                 const cloudFrontCookiesSet = setCloudFrontAuthCookies(req, res, user);
                 logger.debug('[refreshController] OpenID session token reused', {
                   token_type: reusableSessionToken.type,

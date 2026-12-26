@@ -5,7 +5,13 @@ import type {
   CloudFrontCookieScope,
   CloudFrontAuthCookieRefreshRequest,
 } from '~/cdn/cloudfront-cookies';
-import { REFRESH_TOKEN_COOKIE, TOKEN_PROVIDER_COOKIE, OPENID_USER_ID_COOKIE } from '~/oauth/csrf';
+import {
+  clearOAuthFlowCookies,
+  OPENID_USER_ID_COOKIE,
+  TOKEN_PROVIDER_COOKIE,
+  OAUTH_SESSION_COOKIE,
+  REFRESH_TOKEN_COOKIE,
+} from '~/oauth/csrf';
 import { CLOUDFRONT_SCOPE_COOKIE, parseCloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
 import { getRefreshGraceMs } from './localRefresh';
 
@@ -155,6 +161,10 @@ export function createLogoutCookieClearing(deps: LogoutCookieDependencies): Requ
     const held = new Set(SESSION_COOKIES.filter((name) => cookies?.[name] != null));
     for (const name of held) {
       res.clearCookie(name);
+    }
+    /** Every start renews this cookie, which outlives any sign-in: without it none is pending. */
+    if (cookies?.[OAUTH_SESSION_COOKIE] != null) {
+      clearOAuthFlowCookies(res);
     }
     keepWithdrawn(res, held);
     const scope = parseCloudFrontCookieScope(cookies?.[CLOUDFRONT_SCOPE_COOKIE]);

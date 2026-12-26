@@ -235,7 +235,9 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       const pairs = (req.get('cookie') ?? '').split(';').map((pair) => pair.trim().split('='));
       req.cookies = Object.fromEntries(pairs.filter(([name]) => name));
       if (openid)
-        Object.assign(req, { sessionID: 'browser-session', session: { openidTokens: openid } });
+        Object.assign(req, {
+          session: { openidTokens: openid, reload: (done: () => void) => done() },
+        });
       next();
     });
     app.get(
@@ -503,17 +505,12 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       const res = await authorize(base + '/connect')
         .set('Cookie', 'token_provider=openid; refreshToken=idp')
         .send({ applicationId });
-      if (kind === 'live') {
+      if (kind === 'live' || kind === 'cookie-only') {
         expect(res.status).toBe(200);
         const state = new URL(res.body.url).searchParams.get('state')!;
         expect((await callback(state, cookies(res))).headers.location).toContain(
           'result=connected',
         );
-      } else if (kind === 'cookie-only') {
-        expect(res.status).toBe(409);
-        expect(res.body.error.code).toBe('reauthenticate');
-        expect(res.body.error.lifetimeMs).toBe(60000);
-        expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
       } else expect(res.status).toBe(403);
     },
   );
@@ -566,30 +563,6 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       .send({ applicationId, returning })
       .expect(403);
     expect(res.body.error.code).toBe('identity_changed');
-    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
-  });
-
-  it('starts fresh state only after the same OpenID principal has a live session', async () => {
-    await register();
-    const begin = (returning?: { id: string; tenantId: string }) =>
-      authorize(base + '/connect')
-        .set('Cookie', 'token_provider=openid')
-        .send({ applicationId, returning });
-    await begin().expect(409);
-    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
-    openid = {
-      appUserId: userId,
-      tenantId,
-      openidSubject: 'subject',
-      openidIssuer: 'https://id.example',
-      expiresAt: Date.now() + 60000,
-    };
-    const started = await begin({ id: userId, tenantId }).expect(200);
-    expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(1);
-    const state = new URL(started.body.url).searchParams.get('state')!;
-    expect((await callback(state, cookies(started))).headers.location).toContain(
-      'result=connected',
-    );
     expect(await scoped(() => db.models.DiscordInstall.countDocuments())).toBe(0);
   });
 

@@ -15,6 +15,8 @@ export function channelErrorLabel(
     return 'com_ui_slack_workspaces_in_use';
   if (code === 'workspace_in_use' && fallback === 'com_ui_slack_apps_remove_error')
     return 'com_ui_slack_apps_remove_in_use';
+  if (code === 'reauthenticate' && fallback === 'com_ui_slack_workspaces_error')
+    return 'com_ui_oauth_error_session_required';
   if (code === 'bot_access_required') return 'com_ui_channels_bot_access_required';
   if (code === 'not_linked') return 'com_ui_slack_test_not_linked';
   if (code === 'missing_scopes') return 'com_ui_slack_channels_scopes';

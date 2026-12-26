@@ -1,24 +1,16 @@
 import { z } from 'zod';
-import jwt from 'jsonwebtoken';
 import { createHash } from 'node:crypto';
+import { channelConfigSchema } from 'librechat-data-provider';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
-import { tenantIdSchema, channelConfigSchema } from 'librechat-data-provider';
 import type { ChannelIdentityResult, DiscordConsentPreview } from 'librechat-data-provider';
 import type { AppConfig, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { DiscordKeyring } from './keys';
-import {
-  setOAuthCsrfCookie,
-  validateOAuthCsrf,
-  validateOAuthSession,
-  shouldUseSecureCookie,
-  REFRESH_TOKEN_COOKIE,
-  OAUTH_CSRF_COOKIE,
-} from '~/oauth/csrf';
-import { DISCORD_CALLBACK_PATH, DISCORD_MANAGEMENT_PATH, readOpenID } from './http';
+import { createOAuthBrowserBinding, oauthBrowserClaimsSchema } from '~/oauth/browser';
 import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
+import { DISCORD_CALLBACK_PATH, DISCORD_MANAGEMENT_PATH } from './http';
 import { createDiscordManagementSettingsReader } from './runtime';
 import { createDiscordComponents } from './component';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -31,14 +23,7 @@ export const DISCORD_LINK_COOKIE = 'discord_link';
 const issuer = 'librechat:discord:oauth';
 const audience = 'discord-link';
 const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const claimsSchema = z.object({
-  userId: z.string().regex(/^[a-f\d]{24}$/i),
-  sessionId: z.string().regex(/^(?:[a-f\d]{24}|openid:[a-f\d]{64})$/i),
-  tenantId: tenantIdSchema.optional(),
-  nonce: secret,
-  verifier: secret,
-  flowId: z.string().regex(/^[a-f\d]{64}$/),
-});
+const claimsSchema = oauthBrowserClaimsSchema.extend({ nonce: secret, verifier: secret });
 const callbackSchema = z.object({
   state: secret,
   code: z.string().max(2048).optional(),
@@ -74,34 +59,16 @@ export function createDiscordLinkHandlers(deps: {
   callback: (req: Request, res: Response) => Promise<boolean>;
 } {
   if (!deps.sessionSecret) throw new TypeError('Discord linking requires a session signing secret');
-  const cookiePath = new URL(getOAuthCallbackUrl(deps.publicBaseUrl, DISCORD_MANAGEMENT_PATH))
-    .pathname;
-  function claims(req: Request, id: string): z.infer<typeof claimsSchema> | null {
-    const token = req.cookies?.[DISCORD_LINK_COOKIE + id];
-    if (typeof token !== 'string') return null;
-    try {
-      const decoded = jwt.verify(token, deps.sessionSecret, {
-        algorithms: ['HS256'],
-        issuer,
-        audience,
-      });
-      const parsed = claimsSchema.safeParse(decoded);
-      return parsed.success ? parsed.data : null;
-    } catch {
-      return null;
-    }
-  }
-  function session(req: Request, userId: string, sessionId?: string) {
-    if (req.cookies?.token_provider === 'openid' || sessionId?.startsWith('openid:'))
-      return readOpenID(req);
-    const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE];
-    return deps.browserSessions.read({
-      userId,
-      ...(sessionId
-        ? { sessionId }
-        : { refreshToken: typeof refreshToken === 'string' ? refreshToken : undefined }),
-    });
-  }
+  const binding = createOAuthBrowserBinding({
+    cookie: DISCORD_LINK_COOKIE,
+    issuer,
+    audience,
+    schema: claimsSchema,
+    cookiePath: new URL(getOAuthCallbackUrl(deps.publicBaseUrl, DISCORD_MANAGEMENT_PATH)).pathname,
+    callbackPath: DISCORD_CALLBACK_PATH,
+    sessionSecret: deps.sessionSecret,
+    browserSessions: deps.browserSessions,
+  });
   function landing(result: 'linked' | string): string {
     const url = slackPublicURL(getOAuthCallbackUrl(deps.clientBaseUrl, '/channels/link/result'));
     url.searchParams.set('provider', 'discord');
@@ -118,7 +85,7 @@ export function createDiscordLinkHandlers(deps: {
         return approved.ok ? { ok: true, value: approved.value.view } : approved;
       }
       // The row stays pending when this browser cannot be bound to a session yet.
-      const bound = await session(req, actor.userId);
+      const bound = await binding.session(req, actor.userId);
       if (!bound || bound.userId !== actor.userId || bound.tenantId !== tenantId)
         return { ok: false, error: { code: 'reauthenticate' } };
       const accepted = await deps.browser.accept(actor, token, revision);
@@ -134,24 +101,10 @@ export function createDiscordLinkHandlers(deps: {
       });
       if (!started.ok) return { ok: false, error: { code: 'unavailable' } };
       const { url, flowId, nonce, verifier, lifetimeMs } = started.value;
-      const signed = jwt.sign(
-        { userId: actor.userId, tenantId, sessionId: bound.sessionId, nonce, verifier, flowId },
-        deps.sessionSecret,
-        { algorithm: 'HS256', issuer, audience, expiresIn: Math.ceil(lifetimeMs / 1000) },
-      );
-      res.cookie(DISCORD_LINK_COOKIE + flowId, signed, {
-        httpOnly: true,
-        secure: shouldUseSecureCookie(),
-        sameSite: 'lax',
-        maxAge: lifetimeMs,
-        path: cookiePath,
-      });
-      setOAuthCsrfCookie(
+      binding.issue(
         res,
-        flowId,
-        DISCORD_CALLBACK_PATH,
+        { userId: actor.userId, tenantId, sessionId: bound.sessionId, nonce, verifier, flowId },
         lifetimeMs,
-        OAUTH_CSRF_COOKIE + flowId,
       );
       return { ok: true, value: { ...view, nextStep: 'oauth_redirect', redirectUrl: url } };
     },
@@ -162,40 +115,15 @@ export function createDiscordLinkHandlers(deps: {
         res.redirect(landing(code));
         return true;
       };
-      const current = claims(req, digest(input.data.state));
+      const current = binding.read(req, digest(input.data.state));
       // A link state without its cookie (expired, another browser, a reload) still lands on the
       // link result page; any other state belongs to guild install.
       if (!current) return isDiscordLinkState(input.data.state) && fail('invalid_state');
       try {
-        const tenantId = getTenantId() || undefined;
-        const user = z
-          .object({ id: z.string().min(1), tenantId: tenantIdSchema.nullish() })
-          .safeParse(req.user);
-        res.clearCookie(DISCORD_LINK_COOKIE + current.flowId, { path: cookiePath });
-        if (
-          current.flowId !== digest(input.data.state) ||
-          (tenantId && tenantId !== current.tenantId) ||
-          (user.success &&
-            (user.data.id !== current.userId ||
-              (user.data.tenantId || undefined) !== current.tenantId)) ||
-          !validateOAuthSession(req, current.userId) ||
-          !validateOAuthCsrf(
-            req,
-            res,
-            current.flowId,
-            DISCORD_CALLBACK_PATH,
-            OAUTH_CSRF_COOKIE + current.flowId,
-          )
-        )
-          return fail('invalid_state');
+        binding.clear(res, current.flowId);
+        if (!binding.owns(req, res, current)) return fail('invalid_state');
         const result = await tenantStorage.run({ tenantId: current.tenantId }, async () => {
-          const live = await session(req, current.userId, current.sessionId);
-          if (
-            !live ||
-            live.userId !== current.userId ||
-            live.tenantId !== current.tenantId ||
-            live.sessionId !== current.sessionId
-          )
+          if (!(await binding.live(req, current)))
             return { ok: false, error: { code: 'invalid_state' } } as const;
           return deps.proof.finish({
             userId: current.userId,
