@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
-import type { SessionReaderScope } from './sessionReads';
+import type { SessionReadMethods, SessionReaderScope, SessionReadPosition } from './sessionReads';
 import { tenantStorage } from '~/config/tenantContext';
 import { createModels } from '~/models';
 import { createMethods } from './index';
@@ -19,6 +19,12 @@ const scope: SessionReaderScope = {
 const conversationId = randomUUID();
 const agentId = 'agent_session_reader';
 const createdAt = new Date('2026-01-01');
+
+type Events = Awaited<ReturnType<SessionReadMethods['listReadableSessionEvents']>>;
+function fresh(page: Events): Exclude<Events, 'stale'> {
+  if (page === 'stale') throw new Error('The position is stale');
+  return page;
+}
 const later = new Date('2099-01-01');
 const within = <T>(fn: () => Promise<T>) =>
   tenantStorage.run({ tenantId, userId: String(user) }, fn);
@@ -180,7 +186,7 @@ it('checks current roles and agent grants without an admin or conversation-share
 it('walks bounded candidate pages, returning only eligible sessions', async () => {
   await within(async () => {
     const seen: string[] = [];
-    let after;
+    let after: SessionReadPosition | undefined;
     for (let i = 0; i < 14; i++) {
       const page = await db.listReadableSessions(scope, 2, after);
       seen.push(...page.rows.map((row) => row.conversationId));
@@ -208,7 +214,7 @@ it('projects committed events in stable order with a fixed query budget', async 
     const client = mongoose.connection.getClient();
     client.on('commandStarted', listener);
     try {
-      const page = await db.listReadableSessionEvents(scope, conversationId, 20);
+      const page = fresh(await db.listReadableSessionEvents(scope, conversationId, 20));
       expect(commands).toEqual(['find', 'find', 'find', 'distinct', 'aggregate', 'find']);
       expect(timeouts).toEqual([2000, 2000, 2000, 2000]);
       expect(page?.next).toBeNull();
@@ -233,16 +239,39 @@ it('projects committed events in stable order with a fixed query budget', async 
     } finally {
       client.off('commandStarted', listener);
     }
-    let after;
+    let after: SessionReadPosition | undefined;
     const ids: string[] = [];
     for (let i = 0; i < 10; i++) {
-      const page = await db.listReadableSessionEvents(scope, conversationId, 3, after);
+      const page = fresh(await db.listReadableSessionEvents(scope, conversationId, 3, after));
       ids.push(...(page?.rows ?? []).map((row) => row.messageId));
       if (!page?.next) break;
       after = page.next;
     }
     expect(ids).toEqual(['long', 'private', 'second', 'first']);
   });
+});
+
+it('continues events only from a row of the same chat and owner', async () => {
+  const Message = mongoose.models.Message;
+  const row = { tenantId, user: String(user), conversationId, createdAt };
+  const inserted = await Message.collection.insertMany([
+    { ...row, messageId: randomUUID(), conversationId: randomUUID() },
+    { ...row, messageId: randomUUID(), user: String(other) },
+    { ...row, messageId: randomUUID(), tenantId: 'other' },
+    { ...row, messageId: randomUUID(), createdAt: 'not a date' },
+  ]);
+  try {
+    await within(async () => {
+      const ids = [...Object.values(inserted.insertedIds), new mongoose.Types.ObjectId()];
+      for (const id of ids) {
+        const after = { id: String(id) };
+        expect(await db.listReadableSessionEvents(scope, conversationId, 20, after)).toBe('stale');
+        expect(await db.listReadableSessionEvents(scope, randomUUID(), 20, after)).toBeNull();
+      }
+    });
+  } finally {
+    await Message.collection.deleteMany({ _id: { $in: Object.values(inserted.insertedIds) } });
+  }
 });
 
 it('keeps an owner without a tenant to records without one', async () => {
@@ -302,7 +331,7 @@ it('keeps an owner without a tenant to records without one', async () => {
       ]);
       const listed = await db.listReadableSessions(solo, 20);
       expect(listed.rows.map((row) => row.conversationId)).toEqual([own]);
-      const events = await db.listReadableSessionEvents(solo, own, 20);
+      const events = fresh(await db.listReadableSessionEvents(solo, own, 20));
       expect(events?.rows.map(({ text }) => text)).toEqual(['Mine']);
       expect((await db.readSessionUsage(solo, own))?.rows).toEqual([
         { tokenType: 'prompt', rawAmount: -3, tokenValue: -1 },
@@ -406,7 +435,7 @@ it('reads records saved before isTemporary and unfinished existed', async () => 
 
       const seen: string[] = [];
       let hiddenPages = 0;
-      let after;
+      let after: SessionReadPosition | undefined;
       do {
         const page = await db.listReadableSessions(scope, 2, after);
         seen.push(...page.rows.map((row) => row.conversationId));
@@ -426,7 +455,7 @@ it('reads records saved before isTemporary and unfinished existed', async () => 
       hiddenPages = 0;
       after = undefined;
       do {
-        const page = await db.listReadableSessionEvents(scope, missing, 2, after);
+        const page = fresh(await db.listReadableSessionEvents(scope, missing, 2, after));
         events.push(
           ...(page?.rows ?? []).map(({ messageId, text }): [string, string] => [messageId, text]),
         );
@@ -488,7 +517,7 @@ it('applies overrides to Mongo queries without changing authorization, paging or
         rows: [{ tokenType: 'completion', rawAmount: -4, tokenValue: -2 }],
         capped: true,
       });
-      const page = await reader.listReadableSessionEvents(scope, conversationId, 20);
+      const page = fresh(await reader.listReadableSessionEvents(scope, conversationId, 20));
       expect(page?.next).toBeNull();
       expect(
         page?.rows.map(({ messageId, text, truncated, redactionText }) => ({
@@ -599,7 +628,7 @@ it.each([
     const access = await db.checkSession(mine, revoked);
     if (!access) throw new Error('Expected the locked chat');
     expect(access).toMatchObject({ locked: true, title });
-    const events = await db.listReadableSessionEvents(mine, revoked, 20, undefined, access);
+    const events = fresh(await db.listReadableSessionEvents(mine, revoked, 20, undefined, access));
     expect(events?.rows).toMatchObject([{ text: 'Mine' }]);
     expect((await db.readSessionUsage(mine, revoked, access))?.rows).toHaveLength(1);
 
