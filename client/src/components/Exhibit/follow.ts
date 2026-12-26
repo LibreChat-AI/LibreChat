@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { QueryKeys } from 'librechat-data-provider';
 import type { TArtifactCheck, TArtifactCheckRequest } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 
@@ -28,6 +30,9 @@ export interface Places {
   renew: (addresses: string[]) => void;
 }
 
+/** An answer, with what the places showed when it was asked. */
+type Seen = TArtifactCheck & { addresses: string[] };
+
 /**
  * Asks, while the page can be seen, whether it may go on showing what it shows. Only a definite
  * answer takes something away: without one, offline or with a busy server, it asks again later.
@@ -37,72 +42,47 @@ export default function useFollow(
   page: string,
   places: RefObject<Places | null>,
 ): void {
-  const latest = useRef(follow);
-  useLayoutEffect(() => {
-    latest.current = follow;
-  }, [follow]);
-  const isFollowing = follow !== undefined;
+  /** The page whose link has ended: nothing more is asked about it. */
+  const [ended, setEnded] = useState<string>();
+  /** One for each open page, so that pages do not ask together. */
+  const [every] = useState(() => EVERY_MS - Math.random() * SPREAD_MS);
 
-  useEffect(() => {
-    if (!isFollowing) {
-      return;
-    }
-    let timer: number | undefined;
-    let askedAt = 0;
-    let isAsking = false;
-    let isOver = false;
-
-    const wait = () => {
-      window.clearTimeout(timer);
-      if (!isOver) {
-        timer = window.setTimeout(() => void ask(), EVERY_MS - Math.random() * SPREAD_MS);
+  useQuery<Seen | null>(
+    [QueryKeys.artifactCheck, page],
+    async () => {
+      /** A page that nobody sees is also told that the network is back. */
+      if (!follow || document.visibilityState === 'hidden') {
+        return null;
       }
-    };
-    const ask = async (): Promise<void> => {
-      if (isOver || isAsking || document.visibilityState === 'hidden') {
-        return;
-      }
-      isAsking = true;
-      askedAt = Date.now();
-      window.clearTimeout(timer);
       const addresses = places.current?.shown() ?? [];
-      try {
-        const answer = await latest.current?.ask({ page, places: addresses });
-        if (isOver || !answer) {
+      /** A check that fails is not an error for the app: nothing was learned. */
+      const answer = await follow.ask({ page, places: addresses }).catch(() => null);
+      return answer && { ...answer, addresses };
+    },
+    {
+      enabled: follow !== undefined && ended !== page,
+      /** A page that has just been loaded is not asked about. */
+      initialData: null,
+      refetchOnMount: false,
+      cacheTime: 0,
+      staleTime: BACK_MS,
+      retry: false,
+      refetchInterval: every,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: 'always',
+      onSuccess: (seen) => {
+        if (!seen) {
           return;
         }
-        if (answer.page === 'gone') {
-          isOver = true;
-          latest.current?.onGone();
-        } else if (answer.page === 'replaced') {
-          latest.current?.onReplaced();
-        } else if (answer.stale.length > 0) {
-          places.current?.renew(answer.stale.map((index) => addresses[index]));
+        if (seen.page === 'gone') {
+          setEnded(page);
+          follow?.onGone();
+        } else if (seen.page === 'replaced') {
+          follow?.onReplaced();
+        } else if (seen.stale.length > 0) {
+          places.current?.renew(seen.stale.map((index) => seen.addresses[index]));
         }
-      } catch {
-        /** Nothing was learned, so nothing changes. */
-      } finally {
-        isAsking = false;
-        wait();
-      }
-    };
-    const back = () => {
-      if (Date.now() - askedAt >= BACK_MS) {
-        void ask();
-      }
-    };
-    const again = () => void ask();
-
-    wait();
-    window.addEventListener('focus', back);
-    window.addEventListener('online', again);
-    document.addEventListener('visibilitychange', again);
-    return () => {
-      isOver = true;
-      window.clearTimeout(timer);
-      window.removeEventListener('focus', back);
-      window.removeEventListener('online', again);
-      document.removeEventListener('visibilitychange', again);
-    };
-  }, [isFollowing, page, places]);
+      },
+    },
+  );
 }

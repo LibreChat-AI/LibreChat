@@ -1,6 +1,9 @@
+import { createElement } from 'react';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { act, renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TArtifactCheck, TArtifactCheckRequest } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { Places } from '../follow';
 import useFollow from '../follow';
 
@@ -20,9 +23,14 @@ const see = (state: 'visible' | 'hidden') =>
   Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
 const pass = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
 const tell = (target: EventTarget, type: string) =>
-  act(async () => void target.dispatchEvent(new Event(type)));
-const follow = () =>
-  renderHook(() => useFollow({ ask, onGone, onReplaced }, PAGE, { current: places }));
+  act(async () => void target.dispatchEvent(new Event(type, { bubbles: true })));
+const follow = () => {
+  const client = new QueryClient();
+  return renderHook(() => useFollow({ ask, onGone, onReplaced }, PAGE, { current: places }), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+};
 
 beforeEach(() => {
   jest.useFakeTimers();

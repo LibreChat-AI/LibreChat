@@ -1,10 +1,21 @@
 import { useState } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { act, fireEvent, render as mount, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactElement, ReactNode } from 'react';
 import type { ArtifactAddress } from '../Viewer';
 import type { AnswerCall } from '../live/desk';
 import { readLink } from '../bridge';
 import Viewer from '../Viewer';
+
+/** The frame asks through React Query whether a page may go on being shown. */
+const render = (ui: ReactElement) => {
+  const client = new QueryClient();
+  return mount(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+};
 
 const ORIGIN = 'https://artifacts.example.com';
 const HOUR_MS = 3_600_000;
