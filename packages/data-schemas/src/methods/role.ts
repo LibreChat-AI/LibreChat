@@ -180,6 +180,18 @@ export function createRoleMethods(
       uniqueKeys: { name: 1, tenantId: 1 },
       duplicateKey: (doc) => [doc.name ?? null, doc.tenantId ?? null],
       describeGroup: (doc) => `role "${String(doc.name ?? '')}"`,
+      hasExistingDefaults: async () => {
+        const Role = mongoose.models.Role;
+        const partition = tenantPartitionFilter('initializeRoles');
+        const found = await Role.find(
+          { name: { $in: [SystemRoles.ADMIN, SystemRoles.USER] }, ...partition },
+          { name: 1 },
+        )
+          .read('primary')
+          .lean<{ name: string }[]>();
+        const names = new Set(found.map((doc) => doc.name));
+        return names.has(SystemRoles.ADMIN) && names.has(SystemRoles.USER);
+      },
     });
 
   /** The index uses one key per partition and name, including legacy platform partitions. */

@@ -6,6 +6,235 @@ import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createSeedIndexGate, isDuplicateKeyError } from '~/utils/seed';
 import { RoleBits } from '~/common';
 
+const DEFAULT_ACCESS_ROLES = [
+  {
+    accessRoleId: AccessRoleIds.AGENT_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.AGENT,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.AGENT_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.AGENT,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.AGENT_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.AGENT,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.CODE_ENVIRONMENT_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.CODE_ENVIRONMENT,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.CODE_ENVIRONMENT_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.CODE_ENVIRONMENT,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.CODE_ENVIRONMENT_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.CODE_ENVIRONMENT,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.EVENT_CONNECTION,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.EVENT_CONNECTION_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.EVENT_CONNECTION,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.EVENT_CONNECTION_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.EVENT_CONNECTION,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.LISTING_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.LISTING,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.LISTING_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.LISTING,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.LISTING_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.LISTING,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.PROMPTGROUP_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.PROMPTGROUP,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.PROMPTGROUP_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.PROMPTGROUP,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.PROMPTGROUP,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.MCPSERVER_VIEWER,
+    name: 'com_ui_mcp_server_role_viewer',
+    description: 'com_ui_mcp_server_role_viewer_desc',
+    resourceType: ResourceType.MCPSERVER,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.MCPSERVER_EDITOR,
+    name: 'com_ui_mcp_server_role_editor',
+    description: 'com_ui_mcp_server_role_editor_desc',
+    resourceType: ResourceType.MCPSERVER,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.MCPSERVER_OWNER,
+    name: 'com_ui_mcp_server_role_owner',
+    description: 'com_ui_mcp_server_role_owner_desc',
+    resourceType: ResourceType.MCPSERVER,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.REMOTE_AGENT_VIEWER,
+    name: 'com_ui_remote_agent_role_viewer',
+    description: 'com_ui_remote_agent_role_viewer_desc',
+    resourceType: ResourceType.REMOTE_AGENT,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.REMOTE_AGENT_EDITOR,
+    name: 'com_ui_remote_agent_role_editor',
+    description: 'com_ui_remote_agent_role_editor_desc',
+    resourceType: ResourceType.REMOTE_AGENT,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.REMOTE_AGENT_OWNER,
+    name: 'com_ui_remote_agent_role_owner',
+    description: 'com_ui_remote_agent_role_owner_desc',
+    resourceType: ResourceType.REMOTE_AGENT,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.SKILL_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.SKILL,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.SKILL_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.SKILL,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.SKILL_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.SKILL,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.ARTIFACT_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.ARTIFACT,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.ARTIFACT_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.ARTIFACT,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.ARTIFACT_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.ARTIFACT,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.PROJECT_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.PROJECT,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.PROJECT_EDITOR,
+    name: 'com_ui_role_editor',
+    description: 'com_ui_role_editor_desc',
+    resourceType: ResourceType.PROJECT,
+    permBits: RoleBits.EDITOR,
+  },
+  {
+    accessRoleId: AccessRoleIds.PROJECT_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.PROJECT,
+    permBits: RoleBits.OWNER,
+  },
+  {
+    accessRoleId: AccessRoleIds.SHARED_LINK_VIEWER,
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_role_viewer_desc',
+    resourceType: ResourceType.SHARED_LINK,
+    permBits: RoleBits.VIEWER,
+  },
+  {
+    accessRoleId: AccessRoleIds.SHARED_LINK_OWNER,
+    name: 'com_ui_role_owner',
+    description: 'com_ui_role_owner_desc',
+    resourceType: ResourceType.SHARED_LINK,
+    permBits: RoleBits.OWNER,
+  },
+] as const;
+
+const DEFAULT_ACCESS_ROLE_IDS = DEFAULT_ACCESS_ROLES.map((role) => role.accessRoleId);
+
 export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
   createRole: (roleData: Partial<IAccessRole>) => Promise<IAccessRole>;
   updateRole: (
@@ -31,6 +260,18 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
       describeGroup: (doc) => `access role "${String(doc.accessRoleId ?? '')}"`,
       remediationHint:
         'Resolve duplicate accessroles manually after checking aclentries.roleId references so the unique index can be built.',
+      hasExistingDefaults: async () => {
+        const AccessRole = mongoose.models.AccessRole as Model<IAccessRole>;
+        const partition = tenantPartitionFilter('seedDefaultRoles');
+        const found = await AccessRole.find(
+          { accessRoleId: { $in: DEFAULT_ACCESS_ROLE_IDS }, ...partition },
+          { accessRoleId: 1 },
+        )
+          .read('primary')
+          .lean<{ accessRoleId: string }[]>();
+        const ids = new Set(found.map((doc) => doc.accessRoleId));
+        return DEFAULT_ACCESS_ROLE_IDS.every((id) => ids.has(id));
+      },
     });
 
   /** True inside a tenant's own context; false with no context or a system one. */
@@ -178,232 +419,6 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
    */
   async function seedDefaultRoles(): Promise<Record<string, IAccessRole>> {
     const AccessRole = mongoose.models.AccessRole as Model<IAccessRole>;
-    const defaultRoles = [
-      {
-        accessRoleId: AccessRoleIds.AGENT_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.AGENT,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.AGENT_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.AGENT,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.AGENT_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.AGENT,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.CODE_ENVIRONMENT_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.CODE_ENVIRONMENT,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.CODE_ENVIRONMENT_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.CODE_ENVIRONMENT,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.CODE_ENVIRONMENT_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.CODE_ENVIRONMENT,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.EVENT_CONNECTION,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.EVENT_CONNECTION_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.EVENT_CONNECTION,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.EVENT_CONNECTION_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.EVENT_CONNECTION,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.LISTING_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.LISTING,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.LISTING_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.LISTING,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.LISTING_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.LISTING,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.PROMPTGROUP_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.PROMPTGROUP,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.PROMPTGROUP_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.PROMPTGROUP,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.PROMPTGROUP,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.MCPSERVER_VIEWER,
-        name: 'com_ui_mcp_server_role_viewer',
-        description: 'com_ui_mcp_server_role_viewer_desc',
-        resourceType: ResourceType.MCPSERVER,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.MCPSERVER_EDITOR,
-        name: 'com_ui_mcp_server_role_editor',
-        description: 'com_ui_mcp_server_role_editor_desc',
-        resourceType: ResourceType.MCPSERVER,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.MCPSERVER_OWNER,
-        name: 'com_ui_mcp_server_role_owner',
-        description: 'com_ui_mcp_server_role_owner_desc',
-        resourceType: ResourceType.MCPSERVER,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.REMOTE_AGENT_VIEWER,
-        name: 'com_ui_remote_agent_role_viewer',
-        description: 'com_ui_remote_agent_role_viewer_desc',
-        resourceType: ResourceType.REMOTE_AGENT,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.REMOTE_AGENT_EDITOR,
-        name: 'com_ui_remote_agent_role_editor',
-        description: 'com_ui_remote_agent_role_editor_desc',
-        resourceType: ResourceType.REMOTE_AGENT,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.REMOTE_AGENT_OWNER,
-        name: 'com_ui_remote_agent_role_owner',
-        description: 'com_ui_remote_agent_role_owner_desc',
-        resourceType: ResourceType.REMOTE_AGENT,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.SKILL_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.SKILL,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.SKILL_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.SKILL,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.SKILL_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.SKILL,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.ARTIFACT_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.ARTIFACT,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.ARTIFACT_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.ARTIFACT,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.ARTIFACT_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.ARTIFACT,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.PROJECT_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.PROJECT,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.PROJECT_EDITOR,
-        name: 'com_ui_role_editor',
-        description: 'com_ui_role_editor_desc',
-        resourceType: ResourceType.PROJECT,
-        permBits: RoleBits.EDITOR,
-      },
-      {
-        accessRoleId: AccessRoleIds.PROJECT_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.PROJECT,
-        permBits: RoleBits.OWNER,
-      },
-      {
-        accessRoleId: AccessRoleIds.SHARED_LINK_VIEWER,
-        name: 'com_ui_role_viewer',
-        description: 'com_ui_role_viewer_desc',
-        resourceType: ResourceType.SHARED_LINK,
-        permBits: RoleBits.VIEWER,
-      },
-      {
-        accessRoleId: AccessRoleIds.SHARED_LINK_OWNER,
-        name: 'com_ui_role_owner',
-        description: 'com_ui_role_owner_desc',
-        resourceType: ResourceType.SHARED_LINK,
-        permBits: RoleBits.OWNER,
-      },
-    ];
 
     await ensureAccessRoleSeedIndexes();
     const partition = tenantPartitionFilter('seedDefaultRoles');
@@ -411,8 +426,8 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
     const existingById = new Map(existing.map((role) => [role.accessRoleId, role]));
     const result: Record<string, IAccessRole> = {};
 
-    const missing: typeof defaultRoles = [];
-    for (const role of defaultRoles) {
+    const missing: (typeof DEFAULT_ACCESS_ROLES)[number][] = [];
+    for (const role of DEFAULT_ACCESS_ROLES) {
       const found = existingById.get(role.accessRoleId);
       if (found) {
         result[role.accessRoleId] = found;
@@ -424,8 +439,15 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
     const seeded = await Promise.all(
       missing.map(async (role) => {
         try {
-          const created = await AccessRole.create(role);
-          return [role.accessRoleId, created.toObject() as IAccessRole] as const;
+          const upserted = await AccessRole.findOneAndUpdate(
+            { accessRoleId: role.accessRoleId, ...partition },
+            { $setOnInsert: role },
+            { upsert: true, returnDocument: 'after' },
+          ).lean<IAccessRole>();
+          if (!upserted) {
+            throw new Error(`Failed to seed access role "${role.accessRoleId}"`);
+          }
+          return [role.accessRoleId, upserted] as const;
         } catch (error) {
           if (!isDuplicateKeyError(error)) {
             throw error;

@@ -8,6 +8,8 @@ interface RetryOptions {
   jitter?: boolean;
   retryableErrors?: string[];
   onRetry?: (error: Error, attempt: number, delayMs: number) => void;
+  /** When false, suppresses the permanent-failure error log so callers that handle the error log once. */
+  logPermanentFailure?: boolean;
 }
 
 const DEFAULT_OPTIONS: Required<Omit<RetryOptions, 'onRetry'>> = {
@@ -16,6 +18,7 @@ const DEFAULT_OPTIONS: Required<Omit<RetryOptions, 'onRetry'>> = {
   maxDelayMs: 10_000,
   jitter: true,
   retryableErrors: ['deadlock', 'lock timeout', 'write conflict', 'ECONNRESET'],
+  logPermanentFailure: true,
 };
 
 /**
@@ -36,6 +39,7 @@ export async function retryWithBackoff<T>(
     maxDelayMs = DEFAULT_OPTIONS.maxDelayMs,
     jitter = DEFAULT_OPTIONS.jitter,
     retryableErrors = DEFAULT_OPTIONS.retryableErrors,
+    logPermanentFailure = true,
   } = options;
 
   /** Negated comparisons, so a NaN option is rejected rather than skipping every attempt. */
@@ -55,9 +59,11 @@ export async function retryWithBackoff<T>(
       );
 
       if (!isRetryable || attempt === maxAttempts) {
-        logger.error(
-          `[retryWithBackoff] ${label} failed permanently after ${attempt} attempt(s): ${message}`,
-        );
+        if (logPermanentFailure) {
+          logger.error(
+            `[retryWithBackoff] ${label} failed permanently after ${attempt} attempt(s): ${message}`,
+          );
+        }
         throw err;
       }
 

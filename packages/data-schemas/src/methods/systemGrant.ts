@@ -181,6 +181,23 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       describeGroup: (doc) =>
         `system grant "${String(doc.principalType ?? '')}:${String(doc.principalId ?? '')}:${String(doc.capability ?? '')}"`,
       extraIgnoredFields: ['grantedAt', 'grantedBy'],
+      hasExistingDefaults: async () => {
+        const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
+        const capabilities = Object.values(SystemCapabilities);
+        const found = await SystemGrant.find(
+          {
+            principalType: PrincipalType.ROLE,
+            principalId: SystemRoles.ADMIN,
+            capability: { $in: capabilities },
+            tenantId: { $exists: false },
+          },
+          { capability: 1 },
+        )
+          .read('primary')
+          .lean<{ capability: string }[]>();
+        const present = new Set(found.map((doc) => doc.capability));
+        return capabilities.every((cap) => present.has(cap));
+      },
     });
 
   /** The grants of exactly one scope: `tenantId`'s, or the platform-level ones without it. */

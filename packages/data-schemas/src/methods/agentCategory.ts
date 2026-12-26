@@ -85,6 +85,19 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
       uniqueKeys: { value: 1, tenantId: 1 },
       duplicateKey: (doc) => [doc.value ?? null, doc.tenantId ?? null],
       describeGroup: (doc) => `agent category "${String(doc.value ?? '')}"`,
+      hasExistingDefaults: async () => {
+        const AgentCategory = mongoose.models.AgentCategory as Model<IAgentCategory>;
+        const partition = tenantPartitionFilter('ensureDefaultCategories');
+        const values = defaultAgentCategories.map((cat) => cat.value);
+        const found = await AgentCategory.find(
+          { value: { $in: values }, ...partition },
+          { value: 1 },
+        )
+          .read('primary')
+          .lean<{ value: string }[]>();
+        const present = new Set(found.map((doc) => doc.value));
+        return values.every((value) => present.has(value));
+      },
     });
 
   /**
