@@ -19,6 +19,7 @@ on:
       - '**/eslint-suppressions.json'
       - '.github/workflows/static-checks.yml'
       - '.github/actions/mongodb-binary/**'
+      - '.github/actions/package-builds/**'
       - '.husky/pre-push'
       # Compose files and Dockerfiles sit outside the source trees above, and
       # the container image name test below has to run when one of them changes.
@@ -237,249 +238,23 @@ jobs:
       # The @shadcn/lint design rules read each primitive's `cva` variants through
       # the @librechat/client entry point, which resolves to packages/client/dist.
       # Without it they classify nothing and report strictly fewer violations than
-      # the same tree does on a machine that built the package — a lint that passes
+      # the same tree does on a machine that built the package: a lint that passes
       # for the wrong reason, and a recorded baseline that cannot be trusted.
       - name: Build client-package for the design rules
         id: design_rules_build
         if: always() && (steps.paths.outputs.eslint == 'true' || steps.paths.outputs.suppressions == 'true')
         continue-on-error: true
-        run: npm run build:client-package
-
-      # Run ESLint on changed files within the api/, client/, and packages/ directories.
-      - name: Run ESLint on changed files
-        id: eslint
-        if: always() && steps.paths.outputs.eslint == 'true'
-        continue-on-error: true
-        run: |
-          # Extract the base commit SHA from the pull_request or merge_group event payload.
-          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
-          echo "Base commit SHA: $BASE_SHA"
-
-          # Get changed files (only JS/TS files in api/, client/, or packages/)
-          mapfile -d '' -t CHANGED_FILES < <(
-            git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" HEAD |
-              grep -zE '^(api|client|packages)/.*\.(js|jsx|ts|tsx)$' || true
-          )
-
-          # Debug output
-          echo "Changed files:"
-          printf '%s\n' "${CHANGED_FILES[@]}"
-
-          # Ensure there are files to lint before running ESLint
-          if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
-            echo "No matching files changed. Skipping ESLint."
-            exit 0
-          fi
-
-          # Run ESLint
-          # --no-warn-ignored: changed files under config-ignored paths
-          # (e.g. packages/data-schemas/misc/**) must not fail --max-warnings=0
-          # Invoke the installed binary, not `npx`: npm exec joins the whole
-          # command into one shell string, and Linux rejects a single argv
-          # string over 128 KiB (MAX_ARG_STRLEN) — past ~2,200 changed files
-          # npx dies with exit 249 and no output.
-          # --pass-on-unpruned-suppressions: the @shadcn/lint design rules run at error
-          # against a recorded backlog in eslint-suppressions.json. Fixing one of those
-          # violations leaves its suppression unused, which otherwise fails the PR that
-          # fixed it; `npm run lint:design:prune` tightens the counts.
-          node_modules/.bin/eslint --no-error-on-unmatched-pattern \
-            --config eslint.config.mjs \
-            --no-warn-ignored \
-            --max-warnings=0 \
-            --pass-on-unpruned-suppressions \
-            -- "${CHANGED_FILES[@]}"
-
-      # Run Prettier --check on the same set of changed files to catch
-      # formatting drift in PRs that bypassed the local pre-commit hook
-      # (e.g. GitHub UI edit-and-merge, `git commit --no-verify`).
-      - name: Run Prettier --check on changed files
-        id: prettier
-        if: always() && steps.paths.outputs.eslint == 'true'
-        continue-on-error: true
-        run: |
-          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
-          mapfile -d '' -t CHANGED_FILES < <(
-            git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" HEAD |
-              grep -zE '^(api|client|packages)/.*\.(js|jsx|ts|tsx)$' || true
-          )
-
-          if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
-            echo "No matching files changed. Skipping Prettier."
-            exit 0
-          fi
-
-          echo "Files to check:"
-          printf '%s\n' "${CHANGED_FILES[@]}"
-
-          # `prettier --check` exits non-zero if any file would be reformatted.
-          # Suggest the local fix in the failure message so contributors aren't
-          # left guessing how to resolve.
-          if ! node_modules/.bin/prettier --check --no-error-on-unmatched-pattern -- "${CHANGED_FILES[@]}"; then
-            echo ""
-            echo "::error::Prettier formatting drift detected. Fix locally with:"
-            echo "::error::  npx prettier --write <files>"
-            echo "::error::Or rely on the lint-staged pre-commit hook (do not bypass with --no-verify)."
-            exit 1
-          fi
-
-      # Verify import ordering on the same set of changed files. The script
-      # only sorts files under known source roots, so unrelated changed files
-      # (configs, etc.) are ignored. Matches the lint-staged pre-commit hook.
-      - name: Check import sorting on changed files
-        id: import_sort
-        if: always() && steps.paths.outputs.eslint == 'true'
-        continue-on-error: true
-        run: |
-          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
-          mapfile -d '' -t CHANGED_FILES < <(
-            git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" HEAD |
-              grep -zE '^(api|client|packages)/.*\.(js|jsx|ts|tsx)$' || true
-          )
-
-          if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
-            echo "No matching files changed. Skipping import-sort check."
-            exit 0
-          fi
-
-          echo "Files to check:"
-          printf '%s\n' "${CHANGED_FILES[@]}"
-
-          # `--check` lists offending files and exits non-zero without writing.
-          if ! node scripts/sort-imports.mts --check "${CHANGED_FILES[@]}"; then
-            echo ""
-            echo "::error::Import order drift detected. Fix locally with:"
-            echo "::error::  npm run sort-imports"
-            echo "::error::For specific files:"
-            echo "::error::  npm run sort-imports -- packages/api/src/app/metrics.ts packages/api/src/rum/proxy.ts"
-            echo "::error::To check without writing files:"
-            echo "::error::  npm run sort-imports:check"
-            echo "::error::Or rely on the lint-staged pre-commit hook (do not bypass with --no-verify)."
-            exit 1
-          fi
-
-      # The changed-file lint above never loads a changed root config: a
-      # config-only PR matches no lintable files, so even a malformed
-      # eslint.config.mjs would pass. When the config changes, gate on it
-      # loading and applying cleanly to representative sources, then run the
-      # full-tree regression gate below.
-      # Directory args, not `npm run lint`: the root brace-expansion@^5
-      # override breaks minimatch@3's brace expansion, so that script's
-      # braced glob crashes on a clean install; dir args never brace-expand.
-      # scripts/static-checks.mts runs these same checks locally from the
-      # pre-commit hook, and nothing else in this job loads it: ESLint has no
-      # flat-config match for scripts/**/*.mts. Run it against the PR's own
-      # diff so a syntax error or a broken filter fails here rather than in
-      # every contributor's next commit.
-      - name: Smoke the local static-checks runner
-        id: runner
-        if: always() && steps.paths.outputs.runner == 'true'
-        continue-on-error: true
-        run: |
-          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
-          node scripts/static-checks.mts --against "$BASE_SHA" --list
-          # An explicit target, because --list never executes a check and a
-          # script-only PR activates no group — so neither would exercise the
-          # execution path this step exists to protect.
-          node scripts/static-checks.mts package.json --only json
-          # The pre-push hook, driven through real pushes to local bare remotes,
-          # and the typecheck fallback it runs when Bun has no `check`.
-          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts scripts/typecheck.test.mts scripts/static-checks-pool.test.mts
-
-      - name: Validate ESLint config on config changes
-        id: eslint_config
-        if: always() && steps.paths.outputs.eslint_config == 'true'
-        continue-on-error: true
-        run: |
-          node_modules/.bin/eslint --config eslint.config.mjs \
-            api/server/index.js client/src/main.jsx packages/api/src/index.ts
-          node --test scripts/eslint/design.test.mjs scripts/eslint/chat.test.mjs
-
-      - name: Validate the design-rule suppressions baseline
-        id: suppressions
-        if: always() && steps.paths.outputs.suppressions == 'true'
-        continue-on-error: true
-        run: |
-          # The changed-file ESLint step above selects JS/TS sources, so a diff that
-          # only edits eslint-suppressions.json lints nothing and would otherwise
-          # merge unread. The runner owns the rules for what the baseline may say.
-          # --against the PR base, not just the baseline path: the check also asks
-          # whether the changed files still owe what they record, and that needs
-          # the diff rather than one file name.
-          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
-          base=$(git merge-base "$BASE_SHA" HEAD)
-          if ! git diff --quiet "$base" HEAD -- eslint.config.mjs package.json package-lock.json scripts/eslint packages/client client/src/components/ui; then
-            export STATIC_CHECKS_BASE_ROOT="$RUNNER_TEMP/design-base"
-            git worktree add --detach "$STATIC_CHECKS_BASE_ROOT" "$base"
-            (cd "$STATIC_CHECKS_BASE_ROOT" && HUSKY=0 npm ci && npm run build:client-package)
-          fi
-          node scripts/static-checks.mts --against "$BASE_SHA" --only suppressions
-
-      - name: Check CSS colour literals
-        id: css_colors
-        if: always() && steps.paths.outputs.css_colors == 'true'
-        continue-on-error: true
-        run: |
-          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
-          node scripts/static-checks.mts --against "$BASE_SHA" --only css-colors
-
-      - name: Restore data-provider build cache
-        if: always() && steps.paths.outputs.config == 'true'
-        id: cache-data-provider
-        continue-on-error: true
-        uses: actions/cache@v5
+        uses: ./.github/actions/package-builds
         with:
-          path: packages/data-provider/dist
-          key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+          packages: client-package
 
-      - name: Build data-provider
-        id: config_data_provider
-        if: always() && steps.paths.outputs.config == 'true' && steps.cache-data-provider.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: npm run build:data-provider
-
-      - name: Restore data-schemas build cache
+      - name: Restore or build packages for config migration tests
+        id: config_package_builds
         if: always() && steps.paths.outputs.config == 'true'
-        id: cache-data-schemas
         continue-on-error: true
-        uses: actions/cache@v5
+        uses: ./.github/actions/package-builds
         with:
-          path: packages/data-schemas/dist
-          key: build-data-schemas-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
-
-      - name: Build data-schemas
-        id: config_data_schemas
-        if: always() && steps.paths.outputs.config == 'true' && steps.cache-data-schemas.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: npm run build:data-schemas
-
-      - name: Restore api build cache
-        if: always() && steps.paths.outputs.config == 'true'
-        id: cache-api
-        continue-on-error: true
-        uses: actions/cache@v5
-        with:
-          path: packages/api/dist
-          key: build-api-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/api/src/**', 'packages/api/tsconfig*.json', 'packages/api/tsdown.config.mjs', 'packages/api/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json') }}
-
-      - name: Build api
-        id: config_api
-        if: always() && steps.paths.outputs.config == 'true' && steps.cache-api.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: npm run build:api
-
-      - name: Create empty auth.json file
-        id: config_auth
-        if: always() && steps.paths.outputs.config == 'true'
-        continue-on-error: true
-        run: |
-          mkdir -p api/data
-          echo '{}' > api/data/auth.json
-
-      - name: Prepare .env.test file
-        id: config_env
-        if: always() && steps.paths.outputs.config == 'true'
-        continue-on-error: true
-        run: cp api/test/.env.test.example api/test/.env.test
+          packages: data-provider data-schemas api
 
       - name: Provision MongoDB memory-server binary
         id: config_mongodb
@@ -487,291 +262,493 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/mongodb-binary
 
-      - name: Run config migration tests
-        id: config_tests
-        if: always() && steps.paths.outputs.config == 'true'
+      # Run all affected independent static checks concurrently on the 4-vCPU runner.
+      # Each check writes to its own log file, is awaited by PID, and prints inside a
+      # dedicated collapsible group so failures remain readable and every affected check
+      # runs to completion.
+      - name: Run affected static checks in parallel
+        id: parallel_checks
+        if: always()
         continue-on-error: true
-        run: npm run test:config
-
-      - name: Find unused i18next keys
-        id: find_unused_i18n
-        if: always() && steps.paths.outputs.i18n == 'true'
-        continue-on-error: true
+        env:
+          RUN_ESLINT: ${{ steps.paths.outputs.eslint }}
+          RUN_ESLINT_CONFIG: ${{ steps.paths.outputs.eslint_config }}
+          RUN_SUPPRESSIONS: ${{ steps.paths.outputs.suppressions }}
+          RUN_CSS_COLORS: ${{ steps.paths.outputs.css_colors }}
+          RUN_CONFIG: ${{ steps.paths.outputs.config }}
+          RUN_I18N: ${{ steps.paths.outputs.i18n }}
+          RUN_RUNNER: ${{ steps.paths.outputs.runner }}
+          RUN_UNUSED_PACKAGES: ${{ steps.paths.outputs.unused_packages }}
         run: |
-          echo "unused_keys=[]" >> "$GITHUB_ENV"
-          node --test scripts/i18n.test.mts scripts/locize.test.mts
-          node scripts/static-checks.mts client/src/locales/en/translation.json --only i18n
+          set -euo pipefail
 
-      - name: Fail workflow if unused keys found
-        id: i18n
-        if: >
-          always() &&
-          steps.paths.outputs.i18n == 'true' &&
-          (steps.find_unused_i18n.outcome == 'failure' || env.unused_keys != '[]')
-        continue-on-error: true
-        run: exit 1
+          WORK_DIR="$RUNNER_TEMP/static-checks"
+          LOG_DIR="$WORK_DIR/logs"
+          DEPCHECK_DIR="$WORK_DIR/depcheck"
+          FAILED_FILE="$WORK_DIR/failed.txt"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$LOG_DIR" "$DEPCHECK_DIR"
+          : > "$FAILED_FILE"
 
-      - name: Install depcheck
-        id: install_depcheck
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        continue-on-error: true
-        run: npm install -g depcheck
+          # Extract the base commit SHA from the pull_request or merge_group event payload.
+          BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
+          echo "Base commit SHA: $BASE_SHA"
 
-      - name: Validate JSON files
-        id: validate_package_json
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        continue-on-error: true
-        run: |
-          for FILE in package.json client/package.json api/package.json packages/api/package.json packages/client/package.json packages/chat/package.json packages/data-provider/package.json packages/data-schemas/package.json; do
-            if [[ -f "$FILE" ]]; then
-              jq empty "$FILE" || (echo "::error title=Invalid JSON::$FILE is invalid" && exit 1)
+          CHANGED_FILES=()
+          if [[ "$RUN_ESLINT" == "true" ]]; then
+            mapfile -d '' -t CHANGED_FILES < <(
+              git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" HEAD |
+                grep -zE '^(api|client|packages)/.*\.(js|jsx|ts|tsx)$' || true
+            )
+          fi
+
+          # Populate a base git worktree's node_modules by symlinking unchanged third-party
+          # entries from the main checkout while preserving relative workspace links
+          # (e.g. @librechat/client -> ../../packages/client) so they resolve to the base
+          # worktree's own packages rather than HEAD's.
+          link_base_node_modules() {
+            local src="$1"
+            local dst="$2"
+            mkdir -p "$dst/node_modules"
+            local entry name target sub subname subtarget ws_nm
+            shopt -s dotglob nullglob
+            for entry in "$src/node_modules"/*; do
+              name="${entry##*/}"
+              [[ "$name" == ".cache" ]] && continue
+              if [[ -L "$entry" ]]; then
+                target=$(readlink "$entry")
+                if [[ "$target" == ../* ]]; then
+                  ln -s "$target" "$dst/node_modules/$name"
+                else
+                  ln -s "$entry" "$dst/node_modules/$name"
+                fi
+              elif [[ "$name" == @* && -d "$entry" ]]; then
+                mkdir -p "$dst/node_modules/$name"
+                for sub in "$entry"/*; do
+                  subname="${sub##*/}"
+                  if [[ -L "$sub" ]]; then
+                    subtarget=$(readlink "$sub")
+                    if [[ "$subtarget" == ../* ]]; then
+                      ln -s "$subtarget" "$dst/node_modules/$name/$subname"
+                    else
+                      ln -s "$sub" "$dst/node_modules/$name/$subname"
+                    fi
+                  else
+                    ln -s "$sub" "$dst/node_modules/$name/$subname"
+                  fi
+                done
+              else
+                ln -s "$entry" "$dst/node_modules/$name"
+              fi
+            done
+            for ws_nm in \
+              client/node_modules \
+              packages/client/node_modules \
+              packages/chat/node_modules \
+              packages/data-provider/node_modules \
+              packages/data-schemas/node_modules \
+              packages/api/node_modules \
+              packages/channel-gateway/node_modules \
+              api/node_modules; do
+              if [[ -d "$src/$ws_nm" && -d "$dst/${ws_nm%/node_modules}" ]]; then
+                ln -s "$src/$ws_nm" "$dst/$ws_nm"
+              fi
+            done
+            shopt -u dotglob nullglob
+          }
+
+          # Run ESLint on changed files within the api/, client/, and packages/ directories.
+          run_eslint() {
+            if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
+              echo "No matching files changed. Skipping ESLint."
+              return 0
+            fi
+
+            echo "Changed files:"
+            printf '%s\n' "${CHANGED_FILES[@]}"
+
+            # --no-warn-ignored: changed files under config-ignored paths
+            # (e.g. packages/data-schemas/misc/**) must not fail --max-warnings=0.
+            # Invoke the installed binary, not `npx`: npm exec joins the whole
+            # command into one shell string, and Linux rejects a single argv
+            # string over 128 KiB (MAX_ARG_STRLEN); past ~2,200 changed files
+            # npx dies with exit 249 and no output.
+            # --pass-on-unpruned-suppressions: the @shadcn/lint design rules run at error
+            # against a recorded backlog in eslint-suppressions.json. Fixing one of those
+            # violations leaves its suppression unused, which otherwise fails the PR that
+            # fixed it; `npm run lint:design:prune` tightens the counts.
+            node_modules/.bin/eslint --no-error-on-unmatched-pattern \
+              --config eslint.config.mjs \
+              --no-warn-ignored \
+              --max-warnings=0 \
+              --pass-on-unpruned-suppressions \
+              -- "${CHANGED_FILES[@]}"
+          }
+
+          # Run Prettier --check on the same set of changed files to catch
+          # formatting drift in PRs that bypassed the local pre-commit hook.
+          run_prettier() {
+            if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
+              echo "No matching files changed. Skipping Prettier."
+              return 0
+            fi
+
+            echo "Files to check:"
+            printf '%s\n' "${CHANGED_FILES[@]}"
+
+            if ! node_modules/.bin/prettier --check --no-error-on-unmatched-pattern -- "${CHANGED_FILES[@]}"; then
+              echo ""
+              echo "::error::Prettier formatting drift detected. Fix locally with:"
+              echo "::error::  npx prettier --write <files>"
+              echo "::error::Or rely on the lint-staged pre-commit hook (do not bypass with --no-verify)."
+              return 1
+            fi
+          }
+
+          # Verify import ordering on the same set of changed files.
+          run_import_sort() {
+            if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
+              echo "No matching files changed. Skipping import-sort check."
+              return 0
+            fi
+
+            echo "Files to check:"
+            printf '%s\n' "${CHANGED_FILES[@]}"
+
+            if ! node scripts/sort-imports.mts --check "${CHANGED_FILES[@]}"; then
+              echo ""
+              echo "::error::Import order drift detected. Fix locally with:"
+              echo "::error::  npm run sort-imports"
+              echo "::error::For specific files:"
+              echo "::error::  npm run sort-imports -- packages/api/src/app/metrics.ts packages/api/src/rum/proxy.ts"
+              echo "::error::To check without writing files:"
+              echo "::error::  npm run sort-imports:check"
+              echo "::error::Or rely on the lint-staged pre-commit hook (do not bypass with --no-verify)."
+              return 1
+            fi
+          }
+
+          run_runner() {
+            node scripts/static-checks.mts --against "$BASE_SHA" --list
+            # An explicit target, because --list never executes a check and a
+            # script-only PR activates no group, so neither would exercise the
+            # execution path this step exists to protect.
+            node scripts/static-checks.mts package.json --only json
+            # The pre-push hook, driven through real pushes to local bare remotes,
+            # and the typecheck fallback it runs when Bun has no `check`.
+            node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts scripts/typecheck.test.mts scripts/static-checks-pool.test.mts
+          }
+
+          run_eslint_config() {
+            node_modules/.bin/eslint --config eslint.config.mjs \
+              api/server/index.js client/src/main.jsx packages/api/src/index.ts
+            node --test scripts/eslint/design.test.mjs scripts/eslint/chat.test.mjs
+          }
+
+          run_suppressions() {
+            local base
+            base=$(git merge-base "$BASE_SHA" HEAD)
+            if ! git diff --quiet "$base" HEAD -- eslint.config.mjs package.json package-lock.json scripts/eslint packages/client client/src/components/ui; then
+              export STATIC_CHECKS_BASE_ROOT="$RUNNER_TEMP/design-base"
+              rm -rf "$STATIC_CHECKS_BASE_ROOT"
+              git worktree add --detach "$STATIC_CHECKS_BASE_ROOT" "$base"
+              if git diff --quiet "$base" HEAD -- package-lock.json; then
+                echo "package-lock.json is unchanged from base; reusing installed node_modules in base worktree."
+                link_base_node_modules "$PWD" "$STATIC_CHECKS_BASE_ROOT"
+                (cd "$STATIC_CHECKS_BASE_ROOT" && npm run build:client-package)
+              else
+                (cd "$STATIC_CHECKS_BASE_ROOT" && HUSKY=0 npm ci && npm run build:client-package)
+              fi
+            fi
+            node scripts/static-checks.mts --against "$BASE_SHA" --only suppressions
+          }
+
+          run_css_colors() {
+            node scripts/static-checks.mts --against "$BASE_SHA" --only css-colors
+          }
+
+          run_config_tests() {
+            mkdir -p api/data
+            echo '{}' > api/data/auth.json
+            cp api/test/.env.test.example api/test/.env.test
+            npm run test:config
+          }
+
+          run_i18n() {
+            node --test scripts/i18n.test.mts scripts/locize.test.mts
+            node scripts/static-checks.mts client/src/locales/en/translation.json --only i18n
+          }
+
+          run_unused_packages() {
+            # Overlap global depcheck installation with manifest validation and import extraction.
+            npm install -g depcheck >"$DEPCHECK_DIR/install.log" 2>&1 &
+            local install_pid=$!
+
+            for FILE in package.json client/package.json api/package.json packages/api/package.json packages/client/package.json packages/chat/package.json packages/data-provider/package.json packages/data-schemas/package.json; do
+              if [[ -f "$FILE" ]]; then
+                jq empty "$FILE" || { echo "::error title=Invalid JSON::$FILE is invalid"; return 1; }
+              fi
+            done
+
+            extract_deps_from_scripts() {
+              local package_file=$1
+              local output_file=$2
+              if [[ -f "$package_file" ]]; then
+                jq -r '.scripts | to_entries[].value' "$package_file" | \
+                  grep -oE '([a-zA-Z0-9_-]+)' | sort -u > "$output_file"
+              else
+                : > "$output_file"
+              fi
+            }
+
+            extract_deps_from_scripts "package.json" "$DEPCHECK_DIR/root_used_deps.txt"
+            extract_deps_from_scripts "client/package.json" "$DEPCHECK_DIR/client_used_deps.txt"
+            extract_deps_from_scripts "api/package.json" "$DEPCHECK_DIR/api_used_deps.txt"
+
+            # Source files only, as git lists them: installed node_modules and build
+            # output are excluded, and one listing covers every nested directory.
+            node --test scripts/imports.test.mts
+            node scripts/imports.mts \
+              .="$DEPCHECK_DIR/root_used_code.txt" \
+              client="$DEPCHECK_DIR/client_used_code.txt" \
+              api="$DEPCHECK_DIR/api_used_code.txt" \
+              packages/client="$DEPCHECK_DIR/packages_client_used_code.txt" \
+              packages/api="$DEPCHECK_DIR/packages_api_used_code.txt"
+
+            collect_package_deps() {
+              local package_json=$1
+              local used_code_file=$2
+              local output_file=$3
+              if [[ -f "$package_json" ]]; then
+                {
+                  jq -r '.dependencies // {} | keys[]' "$package_json" 2>/dev/null || true
+                  jq -r '.devDependencies // {} | keys[]' "$package_json" 2>/dev/null || true
+                  jq -r '.peerDependencies // {} | keys[]' "$package_json" 2>/dev/null || true
+                  cat "$used_code_file"
+                } | grep -v '^$' | sort -u > "$output_file" || true
+              else
+                : > "$output_file"
+              fi
+            }
+
+            collect_package_deps "packages/client/package.json" "$DEPCHECK_DIR/packages_client_used_code.txt" "$DEPCHECK_DIR/librechat_client_deps.txt"
+            collect_package_deps "packages/api/package.json" "$DEPCHECK_DIR/packages_api_used_code.txt" "$DEPCHECK_DIR/librechat_api_deps.txt"
+
+            get_workspace_package_deps() {
+              local package_json=$1
+              local output_file=$2
+              : > "$output_file"
+              if [[ -f "$package_json" ]]; then
+                local workspace_deps
+                workspace_deps=$(jq -r '.dependencies // {} | to_entries[] | select(.key | startswith("@librechat/")) | .key' "$package_json" 2>/dev/null || echo "")
+                for dep in $workspace_deps; do
+                  local workspace_path="${dep/@librechat\//packages\/}"
+                  local workspace_package_json="${workspace_path}/package.json"
+                  if [[ -f "$workspace_package_json" ]]; then
+                    jq -r '.dependencies // {} | keys[]' "$workspace_package_json" 2>/dev/null >> "$output_file" || true
+                    jq -r '.peerDependencies // {} | keys[]' "$workspace_package_json" 2>/dev/null >> "$output_file" || true
+                  fi
+                done
+              fi
+              sort -u "$output_file" -o "$output_file"
+            }
+
+            get_workspace_package_deps "package.json" "$DEPCHECK_DIR/root_workspace_deps.txt"
+            get_workspace_package_deps "client/package.json" "$DEPCHECK_DIR/client_workspace_deps.txt"
+            get_workspace_package_deps "api/package.json" "$DEPCHECK_DIR/api_workspace_deps.txt"
+
+            local install_status=0
+            wait "$install_pid" || install_status=$?
+            cat "$DEPCHECK_DIR/install.log"
+            if [[ "$install_status" -ne 0 ]]; then
+              echo "::error::Failed to install depcheck (exit $install_status)"
+              return "$install_status"
+            fi
+
+            # Run all four workspace depcheck scans in parallel.
+            local dep_pids=()
+            local dep_names=()
+
+            (
+              set -euo pipefail
+              : > "$DEPCHECK_DIR/root_unused.txt"
+              if [[ -f "package.json" ]]; then
+                raw=$(depcheck --json || true)
+                unused=$(printf '%s\n' "$raw" | jq -r '.dependencies | join("\n")')
+                unused=$(comm -23 <(printf '%s\n' "$unused" | grep -v '^$' | sort -u) <(cat "$DEPCHECK_DIR/root_used_deps.txt" "$DEPCHECK_DIR/root_used_code.txt" "$DEPCHECK_DIR/root_workspace_deps.txt" | sort -u) || true)
+                printf '%s' "$unused" > "$DEPCHECK_DIR/root_unused.txt"
+              fi
+            ) >"$DEPCHECK_DIR/root.log" 2>&1 &
+            dep_pids+=("$!")
+            dep_names+=("Root depcheck")
+
+            (
+              set -euo pipefail
+              : > "$DEPCHECK_DIR/client_unused.txt"
+              if [[ -f "client/package.json" ]]; then
+                cd client
+                raw=$(depcheck --json || true)
+                unused=$(printf '%s\n' "$raw" | jq -r '.dependencies | join("\n")')
+                unused=$(comm -23 <(printf '%s\n' "$unused" | grep -v '^$' | sort -u) <(cat "$DEPCHECK_DIR/client_used_deps.txt" "$DEPCHECK_DIR/client_used_code.txt" "$DEPCHECK_DIR/client_workspace_deps.txt" "$DEPCHECK_DIR/packages_client_used_code.txt" "$DEPCHECK_DIR/librechat_client_deps.txt" 2>/dev/null | sort -u) || true)
+                unused=$(printf '%s\n' "$unused" | grep -v "^micromark-extension-llm-math$" | grep -v '^$' || true)
+                printf '%s' "$unused" > "$DEPCHECK_DIR/client_unused.txt"
+              fi
+            ) >"$DEPCHECK_DIR/client.log" 2>&1 &
+            dep_pids+=("$!")
+            dep_names+=("Client depcheck")
+
+            (
+              set -euo pipefail
+              : > "$DEPCHECK_DIR/api_unused.txt"
+              if [[ -f "api/package.json" ]]; then
+                cd api
+                raw=$(depcheck --json || true)
+                unused=$(printf '%s\n' "$raw" | jq -r '.dependencies | join("\n")')
+                unused=$(comm -23 <(printf '%s\n' "$unused" | grep -v '^$' | sort -u) <(cat "$DEPCHECK_DIR/api_used_deps.txt" "$DEPCHECK_DIR/api_used_code.txt" "$DEPCHECK_DIR/api_workspace_deps.txt" "$DEPCHECK_DIR/packages_api_used_code.txt" "$DEPCHECK_DIR/librechat_api_deps.txt" 2>/dev/null | sort -u) || true)
+                unused=$(printf '%s\n' "$unused" | grep -v '^$' || true)
+                printf '%s' "$unused" > "$DEPCHECK_DIR/api_unused.txt"
+              fi
+            ) >"$DEPCHECK_DIR/api.log" 2>&1 &
+            dep_pids+=("$!")
+            dep_names+=("API depcheck")
+
+            (
+              set -euo pipefail
+              : > "$DEPCHECK_DIR/chat_unused.txt"
+              if [[ -f "packages/chat/package.json" ]]; then
+                cd packages/chat
+                # Imported by the published bundle through the inlined companion packages.
+                raw=$(depcheck --ignores=react-textarea-autosize,use-sync-external-store,zod --json || true)
+                unused=$(printf '%s\n' "$raw" | jq -r '.dependencies | join("\n")')
+                unused=$(comm -23 <(printf '%s\n' "$unused" | grep -v '^$' | sort -u) <(jq -r '.scripts // {} | .[]' package.json | tr ' ' '\n' | sort -u) || true)
+                unused=$(printf '%s\n' "$unused" | grep -v '^$' || true)
+                printf '%s' "$unused" > "$DEPCHECK_DIR/chat_unused.txt"
+              fi
+            ) >"$DEPCHECK_DIR/chat.log" 2>&1 &
+            dep_pids+=("$!")
+            dep_names+=("Chat depcheck")
+
+            local dep_failed=0
+            local idx dep_status
+            for idx in "${!dep_pids[@]}"; do
+              dep_status=0
+              wait "${dep_pids[$idx]}" || dep_status=$?
+              if [[ "$dep_status" -ne 0 ]]; then
+                echo "::error::${dep_names[$idx]} failed (exit ${dep_status})"
+                dep_failed=1
+              fi
+            done
+            for log in "$DEPCHECK_DIR/root.log" "$DEPCHECK_DIR/client.log" "$DEPCHECK_DIR/api.log" "$DEPCHECK_DIR/chat.log"; do
+              [[ -s "$log" ]] && cat "$log"
+            done
+            if [[ "$dep_failed" -ne 0 ]]; then
+              return 1
+            fi
+
+            local has_unused=0
+            if [[ -s "$DEPCHECK_DIR/root_unused.txt" ]]; then
+              printf 'Root unused dependencies:\n%s\n' "$(cat "$DEPCHECK_DIR/root_unused.txt")"
+              has_unused=1
+            fi
+            if [[ -s "$DEPCHECK_DIR/client_unused.txt" ]]; then
+              printf 'Client unused dependencies:\n%s\n' "$(cat "$DEPCHECK_DIR/client_unused.txt")"
+              has_unused=1
+            fi
+            if [[ -s "$DEPCHECK_DIR/api_unused.txt" ]]; then
+              printf 'API unused dependencies:\n%s\n' "$(cat "$DEPCHECK_DIR/api_unused.txt")"
+              has_unused=1
+            fi
+            if [[ -s "$DEPCHECK_DIR/chat_unused.txt" ]]; then
+              printf 'Chat unused dependencies:\n%s\n' "$(cat "$DEPCHECK_DIR/chat_unused.txt")"
+              has_unused=1
+            fi
+            if [[ "$has_unused" -ne 0 ]]; then
+              return 1
+            fi
+            echo "No unused dependencies found."
+          }
+
+          declare -a CHECK_NAMES=()
+          declare -a CHECK_PIDS=()
+          declare -a CHECK_LOGS=()
+
+          start() {
+            local name="$1"
+            local fn="$2"
+            local log_file="$LOG_DIR/${#CHECK_NAMES[@]}.log"
+            CHECK_NAMES+=("$name")
+            CHECK_LOGS+=("$log_file")
+            (
+              set -euo pipefail
+              "$fn"
+            ) >"$log_file" 2>&1 &
+            CHECK_PIDS+=("$!")
+          }
+
+          if [[ "$RUN_CONFIG" == "true" ]]; then
+            start "Config migration tests" run_config_tests
+          fi
+          if [[ "$RUN_UNUSED_PACKAGES" == "true" ]]; then
+            start "Unused NPM packages" run_unused_packages
+          fi
+          if [[ "$RUN_ESLINT" == "true" ]]; then
+            start "ESLint" run_eslint
+            start "Prettier" run_prettier
+            start "Import sorting" run_import_sort
+          fi
+          if [[ "$RUN_SUPPRESSIONS" == "true" ]]; then
+            start "Design-rule suppressions" run_suppressions
+          fi
+          if [[ "$RUN_I18N" == "true" ]]; then
+            start "Unused i18n keys" run_i18n
+          fi
+          if [[ "$RUN_CSS_COLORS" == "true" ]]; then
+            start "CSS colour literals" run_css_colors
+          fi
+          if [[ "$RUN_ESLINT_CONFIG" == "true" ]]; then
+            start "ESLint config validation" run_eslint_config
+          fi
+          if [[ "$RUN_RUNNER" == "true" ]]; then
+            start "Local static-checks runner" run_runner
+          fi
+
+          if [[ ${#CHECK_NAMES[@]} -eq 0 ]]; then
+            echo "No affected parallel static checks."
+            exit 0
+          fi
+
+          failed=()
+          for i in "${!CHECK_NAMES[@]}"; do
+            name="${CHECK_NAMES[$i]}"
+            pid="${CHECK_PIDS[$i]}"
+            log_file="${CHECK_LOGS[$i]}"
+            status=0
+            wait "$pid" || status=$?
+            echo "::group::${name} (exit ${status})"
+            cat "$log_file"
+            echo "::endgroup::"
+            if [[ "$status" -ne 0 ]]; then
+              failed+=("$name")
             fi
           done
 
-      - name: Extract Dependencies Used in Scripts
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: extract-used-scripts
-        continue-on-error: true
-        run: |
-          extract_deps_from_scripts() {
-            local package_file=$1
-            if [[ -f "$package_file" ]]; then
-              jq -r '.scripts | to_entries[].value' "$package_file" | \
-                grep -oE '([a-zA-Z0-9_-]+)' | sort -u > used_scripts.txt
-            else
-              touch used_scripts.txt
-            fi
-          }
-
-          extract_deps_from_scripts "package.json"
-          mv used_scripts.txt root_used_deps.txt
-
-          extract_deps_from_scripts "client/package.json"
-          mv used_scripts.txt client_used_deps.txt
-
-          extract_deps_from_scripts "api/package.json"
-          mv used_scripts.txt api_used_deps.txt
-
-      - name: Extract Dependencies Used in Source Code
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: extract-used-code
-        continue-on-error: true
-        # Source files only, as git lists them: installed node_modules and build
-        # output are excluded, and one listing covers every nested directory.
-        run: |
-          node --test scripts/imports.test.mts
-          node scripts/imports.mts \
-            .=root_used_code.txt \
-            client=client_used_code.txt \
-            api=api_used_code.txt \
-            packages/client=packages_client_used_code.txt \
-            packages/api=packages_api_used_code.txt
-
-      - name: Get @librechat/client dependencies
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: get-librechat-client-deps
-        continue-on-error: true
-        run: |
-          if [[ -f "packages/client/package.json" ]]; then
-            # Get all dependencies from @librechat/client (dependencies, devDependencies, and peerDependencies)
-            DEPS=$(jq -r '.dependencies // {} | keys[]' packages/client/package.json 2>/dev/null || echo "")
-            DEV_DEPS=$(jq -r '.devDependencies // {} | keys[]' packages/client/package.json 2>/dev/null || echo "")
-            PEER_DEPS=$(jq -r '.peerDependencies // {} | keys[]' packages/client/package.json 2>/dev/null || echo "")
-
-            # Combine all dependencies
-            echo "$DEPS" > librechat_client_deps.txt
-            echo "$DEV_DEPS" >> librechat_client_deps.txt
-            echo "$PEER_DEPS" >> librechat_client_deps.txt
-
-            # Also include dependencies that are imported in packages/client
-            cat packages_client_used_code.txt >> librechat_client_deps.txt
-
-            # Remove empty lines and sort
-            grep -v '^$' librechat_client_deps.txt | sort -u > temp_deps.txt
-            mv temp_deps.txt librechat_client_deps.txt
-          else
-            touch librechat_client_deps.txt
+          if [[ ${#failed[@]} -gt 0 ]]; then
+            printf '%s\n' "${failed[@]}" > "$FAILED_FILE"
+            echo "::error::Parallel static checks failed:"
+            printf ' - %s\n' "${failed[@]}"
+            exit 1
           fi
 
-      - name: Get @librechat/api dependencies
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: get-librechat-api-deps
-        continue-on-error: true
-        run: |
-          if [[ -f "packages/api/package.json" ]]; then
-            # Get all dependencies from @librechat/api (dependencies, devDependencies, and peerDependencies)
-            DEPS=$(jq -r '.dependencies // {} | keys[]' packages/api/package.json 2>/dev/null || echo "")
-            DEV_DEPS=$(jq -r '.devDependencies // {} | keys[]' packages/api/package.json 2>/dev/null || echo "")
-            PEER_DEPS=$(jq -r '.peerDependencies // {} | keys[]' packages/api/package.json 2>/dev/null || echo "")
-
-            # Combine all dependencies
-            echo "$DEPS" > librechat_api_deps.txt
-            echo "$DEV_DEPS" >> librechat_api_deps.txt
-            echo "$PEER_DEPS" >> librechat_api_deps.txt
-
-            # Also include dependencies that are imported in packages/api
-            cat packages_api_used_code.txt >> librechat_api_deps.txt
-
-            # Remove empty lines and sort
-            grep -v '^$' librechat_api_deps.txt | sort -u > temp_deps.txt
-            mv temp_deps.txt librechat_api_deps.txt
-          else
-            touch librechat_api_deps.txt
-          fi
-
-      - name: Extract Workspace Dependencies
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: extract-workspace-deps
-        continue-on-error: true
-        run: |
-          # Function to get dependencies from a workspace package that are used by another package
-          get_workspace_package_deps() {
-            local package_json=$1
-            local output_file=$2
-
-            # Get all workspace dependencies (starting with @librechat/)
-            if [[ -f "$package_json" ]]; then
-              local workspace_deps=$(jq -r '.dependencies // {} | to_entries[] | select(.key | startswith("@librechat/")) | .key' "$package_json" 2>/dev/null || echo "")
-
-              # For each workspace dependency, get its dependencies
-              for dep in $workspace_deps; do
-                # Convert @librechat/api to packages/api
-                local workspace_path=$(echo "$dep" | sed 's/@librechat\//packages\//')
-                local workspace_package_json="${workspace_path}/package.json"
-
-                if [[ -f "$workspace_package_json" ]]; then
-                  # Extract all dependencies from the workspace package
-                  jq -r '.dependencies // {} | keys[]' "$workspace_package_json" 2>/dev/null >> "$output_file"
-                  # Also extract peerDependencies
-                  jq -r '.peerDependencies // {} | keys[]' "$workspace_package_json" 2>/dev/null >> "$output_file"
-                fi
-              done
-            fi
-
-            if [[ -f "$output_file" ]]; then
-              sort -u "$output_file" -o "$output_file"
-            else
-              touch "$output_file"
-            fi
-          }
-
-          # Get workspace dependencies for each package
-          get_workspace_package_deps "package.json" root_workspace_deps.txt
-          get_workspace_package_deps "client/package.json" client_workspace_deps.txt
-          get_workspace_package_deps "api/package.json" api_workspace_deps.txt
-
-      - name: Run depcheck for root package.json
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: check-root
-        continue-on-error: true
-        run: |
-          if [[ -f "package.json" ]]; then
-            UNUSED=$(depcheck --json | jq -r '.dependencies | join("\n")' || echo "")
-            # Exclude dependencies used in scripts, code, and workspace packages
-            UNUSED=$(comm -23 <(echo "$UNUSED" | sort) <(cat root_used_deps.txt root_used_code.txt root_workspace_deps.txt | sort) || echo "")
-            echo "ROOT_UNUSED<<EOF" >> $GITHUB_ENV
-            echo "$UNUSED" >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
-          fi
-
-      - name: Run depcheck for client/package.json
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: check-client
-        continue-on-error: true
-        run: |
-          if [[ -f "client/package.json" ]]; then
-            chmod -R 755 client
-            cd client
-            UNUSED=$(depcheck --json | jq -r '.dependencies | join("\n")' || echo "")
-            # Exclude dependencies used in scripts, code, workspace packages, and @librechat/client imports
-            UNUSED=$(comm -23 <(echo "$UNUSED" | sort) <(cat ../client_used_deps.txt ../client_used_code.txt ../client_workspace_deps.txt ../packages_client_used_code.txt ../librechat_client_deps.txt 2>/dev/null | sort -u) || echo "")
-            # Filter out false positives
-            UNUSED=$(echo "$UNUSED" | grep -v "^micromark-extension-llm-math$" || echo "")
-            echo "CLIENT_UNUSED<<EOF" >> $GITHUB_ENV
-            echo "$UNUSED" >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
-            cd ..
-          fi
-
-      - name: Run depcheck for api/package.json
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: check-api
-        continue-on-error: true
-        run: |
-          if [[ -f "api/package.json" ]]; then
-            chmod -R 755 api
-            cd api
-            UNUSED=$(depcheck --json | jq -r '.dependencies | join("\n")' || echo "")
-            # Exclude dependencies used in scripts, code, workspace packages, and @librechat/api imports
-            UNUSED=$(comm -23 <(echo "$UNUSED" | sort) <(cat ../api_used_deps.txt ../api_used_code.txt ../api_workspace_deps.txt ../packages_api_used_code.txt ../librechat_api_deps.txt 2>/dev/null | sort -u) || echo "")
-            echo "API_UNUSED<<EOF" >> $GITHUB_ENV
-            echo "$UNUSED" >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
-            cd ..
-          fi
-
-      - name: Run depcheck for packages/chat/package.json
-        if: always() && steps.paths.outputs.unused_packages == 'true'
-        id: check-chat
-        continue-on-error: true
-        run: |
-          if [[ -f "packages/chat/package.json" ]]; then
-            cd packages/chat
-            # Imported by the published bundle through the inlined companion packages.
-            UNUSED=$(depcheck --ignores=react-textarea-autosize,use-sync-external-store,zod --json | jq -r '.dependencies | join("\n")' || echo "")
-            # Exclude dependencies the package's own scripts invoke
-            UNUSED=$(comm -23 <(echo "$UNUSED" | sort) <(jq -r '.scripts // {} | .[]' package.json | tr ' ' '\n' | sort -u) || echo "")
-            echo "CHAT_UNUSED<<EOF" >> $GITHUB_ENV
-            echo "$UNUSED" >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
-            cd ../..
-          fi
-
-      - name: Fail workflow if unused dependencies found
-        id: unused_packages
-        if: >
-          always() &&
-          steps.paths.outputs.unused_packages == 'true' &&
-          (env.ROOT_UNUSED != '' || env.CLIENT_UNUSED != '' || env.API_UNUSED != '' || env.CHAT_UNUSED != '')
-        continue-on-error: true
-        run: exit 1
+          echo "All affected parallel static checks passed."
 
       - name: Summarize static check failures
         if: always()
         env:
           INSTALL_DEPENDENCIES_OUTCOME: ${{ steps.install_dependencies.outcome }}
-          ESLINT_OUTCOME: ${{ steps.eslint.outcome }}
-          ESLINT_CONFIG_OUTCOME: ${{ steps.eslint_config.outcome }}
           DESIGN_RULES_BUILD_OUTCOME: ${{ steps.design_rules_build.outcome }}
-          SUPPRESSIONS_OUTCOME: ${{ steps.suppressions.outcome }}
-          CSS_COLORS_OUTCOME: ${{ steps.css_colors.outcome }}
-          PRETTIER_OUTCOME: ${{ steps.prettier.outcome }}
-          IMPORT_SORT_OUTCOME: ${{ steps.import_sort.outcome }}
-          RUNNER_OUTCOME: ${{ steps.runner.outcome }}
-          CACHE_DATA_PROVIDER_OUTCOME: ${{ steps.cache-data-provider.outcome }}
-          CONFIG_DATA_PROVIDER_OUTCOME: ${{ steps.config_data_provider.outcome }}
-          CACHE_DATA_SCHEMAS_OUTCOME: ${{ steps.cache-data-schemas.outcome }}
-          CONFIG_DATA_SCHEMAS_OUTCOME: ${{ steps.config_data_schemas.outcome }}
-          CACHE_API_OUTCOME: ${{ steps.cache-api.outcome }}
-          CONFIG_API_OUTCOME: ${{ steps.config_api.outcome }}
-          CONFIG_AUTH_OUTCOME: ${{ steps.config_auth.outcome }}
-          CONFIG_ENV_OUTCOME: ${{ steps.config_env.outcome }}
+          CONFIG_PACKAGE_BUILDS_OUTCOME: ${{ steps.config_package_builds.outcome }}
           CONFIG_MONGODB_OUTCOME: ${{ steps.config_mongodb.outcome }}
-          CONFIG_TESTS_OUTCOME: ${{ steps.config_tests.outcome }}
-          FIND_I18N_OUTCOME: ${{ steps.find_unused_i18n.outcome }}
-          I18N_OUTCOME: ${{ steps.i18n.outcome }}
-          INSTALL_DEPCHECK_OUTCOME: ${{ steps.install_depcheck.outcome }}
-          VALIDATE_PACKAGE_JSON_OUTCOME: ${{ steps.validate_package_json.outcome }}
-          EXTRACT_USED_SCRIPTS_OUTCOME: ${{ steps.extract-used-scripts.outcome }}
-          EXTRACT_USED_CODE_OUTCOME: ${{ steps.extract-used-code.outcome }}
-          GET_CLIENT_DEPS_OUTCOME: ${{ steps.get-librechat-client-deps.outcome }}
-          GET_API_DEPS_OUTCOME: ${{ steps.get-librechat-api-deps.outcome }}
-          EXTRACT_WORKSPACE_DEPS_OUTCOME: ${{ steps.extract-workspace-deps.outcome }}
-          CHECK_ROOT_OUTCOME: ${{ steps.check-root.outcome }}
-          CHECK_CLIENT_OUTCOME: ${{ steps.check-client.outcome }}
-          CHECK_API_OUTCOME: ${{ steps.check-api.outcome }}
-          CHECK_CHAT_OUTCOME: ${{ steps.check-chat.outcome }}
-          UNUSED_PACKAGES_OUTCOME: ${{ steps.unused_packages.outcome }}
+          PARALLEL_CHECKS_OUTCOME: ${{ steps.parallel_checks.outcome }}
         run: |
           failures=()
 
@@ -782,44 +759,17 @@ jobs:
           }
 
           record_failure "Dependency installation" "$INSTALL_DEPENDENCIES_OUTCOME"
-          record_failure "ESLint" "$ESLINT_OUTCOME"
-          record_failure "ESLint config validation" "$ESLINT_CONFIG_OUTCOME"
           record_failure "Client-package build for the design rules" "$DESIGN_RULES_BUILD_OUTCOME"
-          record_failure "Design-rule suppressions" "$SUPPRESSIONS_OUTCOME"
-          record_failure "CSS colour literals" "$CSS_COLORS_OUTCOME"
-          record_failure "Prettier" "$PRETTIER_OUTCOME"
-          record_failure "Import sorting" "$IMPORT_SORT_OUTCOME"
-          record_failure "Local static-checks runner" "$RUNNER_OUTCOME"
-          record_failure "Config data-provider cache" "$CACHE_DATA_PROVIDER_OUTCOME"
-          record_failure "Config data-provider build" "$CONFIG_DATA_PROVIDER_OUTCOME"
-          record_failure "Config data-schemas cache" "$CACHE_DATA_SCHEMAS_OUTCOME"
-          record_failure "Config data-schemas build" "$CONFIG_DATA_SCHEMAS_OUTCOME"
-          record_failure "Config API cache" "$CACHE_API_OUTCOME"
-          record_failure "Config API build" "$CONFIG_API_OUTCOME"
-          record_failure "Config auth preparation" "$CONFIG_AUTH_OUTCOME"
-          record_failure "Config environment preparation" "$CONFIG_ENV_OUTCOME"
+          record_failure "Config workspace package builds" "$CONFIG_PACKAGE_BUILDS_OUTCOME"
           record_failure "Config MongoDB binary" "$CONFIG_MONGODB_OUTCOME"
-          record_failure "Config migration tests" "$CONFIG_TESTS_OUTCOME"
-          record_failure "Unused i18n scan" "$FIND_I18N_OUTCOME"
-          record_failure "Unused i18n keys" "$I18N_OUTCOME"
-          record_failure "depcheck installation" "$INSTALL_DEPCHECK_OUTCOME"
-          record_failure "Package JSON validation" "$VALIDATE_PACKAGE_JSON_OUTCOME"
-          record_failure "Package script dependency extraction" "$EXTRACT_USED_SCRIPTS_OUTCOME"
-          record_failure "Source dependency extraction" "$EXTRACT_USED_CODE_OUTCOME"
-          record_failure "Client dependency collection" "$GET_CLIENT_DEPS_OUTCOME"
-          record_failure "API dependency collection" "$GET_API_DEPS_OUTCOME"
-          record_failure "Workspace dependency extraction" "$EXTRACT_WORKSPACE_DEPS_OUTCOME"
-          record_failure "Root depcheck" "$CHECK_ROOT_OUTCOME"
-          record_failure "Client depcheck" "$CHECK_CLIENT_OUTCOME"
-          record_failure "API depcheck" "$CHECK_API_OUTCOME"
-          record_failure "Chat depcheck" "$CHECK_CHAT_OUTCOME"
-          record_failure "Unused NPM packages" "$UNUSED_PACKAGES_OUTCOME"
 
-          if [[ "$UNUSED_PACKAGES_OUTCOME" == "failure" ]]; then
-            [[ -n "$ROOT_UNUSED" ]] && printf 'Root unused dependencies:\n%s\n' "$ROOT_UNUSED"
-            [[ -n "$CLIENT_UNUSED" ]] && printf 'Client unused dependencies:\n%s\n' "$CLIENT_UNUSED"
-            [[ -n "$API_UNUSED" ]] && printf 'API unused dependencies:\n%s\n' "$API_UNUSED"
-            [[ -n "$CHAT_UNUSED" ]] && printf 'Chat unused dependencies:\n%s\n' "$CHAT_UNUSED"
+          FAILED_FILE="$RUNNER_TEMP/static-checks/failed.txt"
+          if [[ -s "$FAILED_FILE" ]]; then
+            while IFS= read -r check_name; do
+              [[ -n "$check_name" ]] && failures+=("$check_name")
+            done < "$FAILED_FILE"
+          elif [[ "$PARALLEL_CHECKS_OUTCOME" == "failure" ]]; then
+            failures+=("Parallel static checks")
           fi
 
           if [[ ${#failures[@]} -eq 0 ]]; then
@@ -842,7 +792,23 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      # On pull requests, dorny/paths-filter lists changed files through the
+      # GitHub REST API and needs no git checkout, skipping the blobless clone
+      # on ~99.5% of PRs where ESLint config did not change.
+      - name: Detect config changes
+        id: paths
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: 'some-with-excludes'
+          filters: |
+            eslint_config:
+              - 'eslint.config.mjs'
+              - 'scripts/eslint/**'
+              - '.github/workflows/static-checks.yml'
+
       - name: Checkout repository
+        if: github.event_name != 'pull_request' || steps.paths.outputs.eslint_config == 'true'
         uses: actions/checkout@v5
         with:
           # fetch-depth: 0 is load-bearing: the gate reads the base ref's
@@ -852,8 +818,9 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Detect config changes
-        id: paths
+      - name: Detect config changes (non-pull request)
+        id: non_pr_paths
+        if: github.event_name != 'pull_request'
         uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: 'some-with-excludes'
@@ -864,18 +831,18 @@ jobs:
               - '.github/workflows/static-checks.yml'
 
       - name: Set up Node.js 24.24.0
-        if: steps.paths.outputs.eslint_config == 'true'
+        if: steps.paths.outputs.eslint_config == 'true' || steps.non_pr_paths.outputs.eslint_config == 'true'
         uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
           cache: npm
 
       - name: Install dependencies
-        if: steps.paths.outputs.eslint_config == 'true'
+        if: steps.paths.outputs.eslint_config == 'true' || steps.non_pr_paths.outputs.eslint_config == 'true'
         run: npm ci
 
       - name: Test the app base path URL rules
-        if: steps.paths.outputs.eslint_config == 'true'
+        if: steps.paths.outputs.eslint_config == 'true' || steps.non_pr_paths.outputs.eslint_config == 'true'
         run: npm run test:eslint-app-urls
 
       # This job has its own clean checkout, so it needs the primitive metadata
@@ -884,15 +851,17 @@ jobs:
       # and classifies fewer overrides, which would let the full-tree gate pass
       # a component-ownership regression.
       - name: Build client-package for the design rules
-        if: steps.paths.outputs.eslint_config == 'true'
-        run: npm run build:client-package
+        if: steps.paths.outputs.eslint_config == 'true' || steps.non_pr_paths.outputs.eslint_config == 'true'
+        uses: ./.github/actions/package-builds
+        with:
+          packages: client-package
 
       # Full-tree sweep that gates on regression, not cleanliness: the tree
       # carries a pre-existing lint backlog (70 errors at time of wiring), so
       # requiring a clean sweep would fail config PRs on unrelated debt.
       # Instead, lint the same tree under the PR's config and under the base
       # ref's config and fail when the PR's config (a) stops linting files
-      # the base config covered — the signature of a mis-scoped ignores — or
+      # the base config covered (the signature of a mis-scoped ignores) or
       # (b) produces more diagnostics for some (file, rule, severity) triple.
       # On an identical tree, any delta is attributable to the config change
       # alone. Severity is part of the key so a warn->error escalation must
@@ -900,7 +869,7 @@ jobs:
       # never penalized.
       - name: ESLint full-sweep regression gate on config changes
         id: eslint_sweep
-        if: steps.paths.outputs.eslint_config == 'true'
+        if: steps.paths.outputs.eslint_config == 'true' || steps.non_pr_paths.outputs.eslint_config == 'true'
         env:
           # A sweep that outruns this budget yields a notice, not a failure:
           # the gate is advisory about config scope, and an unfinished sweep is
