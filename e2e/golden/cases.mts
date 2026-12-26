@@ -433,6 +433,11 @@ export function chatCases(harness: Harness, pick?: Pick): void {
 
   /** Starts a turn and follows it before its server asks for a sign-in, so the page sees the card. */
   async function beforeSignIn(agent: string) {
+    /* A sign-in that a stopped run left open would be shown at once, without asking the server. */
+    await harness.client.expect('/api/mcp/oauth/cancel/locked', {
+      method: 'POST',
+      token: harness.owner.token,
+    });
     const hold = new Gate();
     harness.mcp.hold = hold;
     const started = await chat.start(chat.turn(agent, 'Use the tool'));
