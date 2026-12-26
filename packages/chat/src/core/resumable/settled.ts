@@ -75,12 +75,9 @@ export async function settleStart(
     if (!isCurrent()) {
       return;
     }
-    /** A new chat's record was read just above and has no query to refetch. */
-    if (!startedAsNewConvo) {
-      await host.cache.refreshConversation(settledConversationId);
-      if (!isCurrent()) {
-        return;
-      }
+    await host.cache.refreshConversation(settledConversationId);
+    if (!isCurrent()) {
+      return;
     }
     await host.cache.refreshConversationLists();
     if (!isCurrent()) {

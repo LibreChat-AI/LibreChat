@@ -322,6 +322,28 @@ describe('reconcileGenerationLifecycle for a chat the pane just created', () => 
     expect(host.messages.get()).toEqual([sent, placeholder]);
   });
 
+  it('keeps a streamed reply when only the sent message was saved', async () => {
+    const { ctx, host } = create();
+    const streamed = { ...placeholder, text: 'half an ans' } as TMessage;
+    host.messages.set([sent, streamed]);
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent]);
+    await reconcileGenerationLifecycle(ctx, {
+      terminalStatus: 'aborted',
+      reconcileReason: 'abort_persistence_failed',
+    });
+
+    expect(host.messages.get()).toEqual([sent, streamed]);
+  });
+
+  it('replaces a streamed reply with the one the server saved', async () => {
+    const { ctx, host } = create();
+    host.messages.set([sent, { ...placeholder, text: 'half an ans' } as TMessage]);
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent, failed]);
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'aborted' });
+
+    expect(host.messages.get()).toEqual([sent, failed]);
+  });
+
   it('writes nothing once the pane has moved on', async () => {
     const { ctx, host, run } = create();
     jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent, failed]);
