@@ -178,11 +178,8 @@ export default function useTextarea({
   }, [insertComposerText, pendingComposerText, setPendingComposerText, textAreaRef]);
 
   useEffect(() => {
-    const currentValue = textAreaRef.current?.value ?? '';
-    if (currentValue) {
-      return;
-    }
-
+    /* Update even while the field holds text: a draft restored from code leaves the
+     * previous answer hint on the element, which would resurface once the text is cleared. */
     const getPlaceholderText = () => {
       if (playground) return localize('com_ui_playground_placeholder');
       if (disabled) {

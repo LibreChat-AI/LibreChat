@@ -59,6 +59,7 @@ function setup({
   duringRunSubmit,
   filesLoading = false,
   deferComposerReset = false,
+  answerDraftId = null,
   disabled = false,
   handsFree = false,
   index,
@@ -70,6 +71,7 @@ function setup({
   duringRunSubmit?: (text: string) => boolean | void;
   filesLoading?: boolean;
   deferComposerReset?: boolean;
+  answerDraftId?: string | null;
   disabled?: boolean;
   handsFree?: boolean;
   index?: number;
@@ -77,6 +79,7 @@ function setup({
   let text = draft;
   let uploading = filesLoading;
   let speechDisabled = disabled;
+  let currentAnswerDraftId = answerDraftId;
   const methods = {
     setValue: jest.fn((_name: string, value: string) => {
       text = value;
@@ -94,6 +97,7 @@ function setup({
       duringRunSubmit,
       filesLoading: uploading,
       deferComposerReset,
+      answerDraftId: currentAnswerDraftId,
       disabled: speechDisabled,
       handsFree,
       autoSendText,
@@ -106,11 +110,17 @@ function setup({
     ...view,
     methods,
     currentText: () => text,
+    setTextValue: (value: string) => {
+      text = value;
+    },
     setFilesLoading: (value: boolean) => {
       uploading = value;
     },
     setDisabled: (value: boolean) => {
       speechDisabled = value;
+    },
+    setAnswerDraftId: (value: string | null) => {
+      currentAnswerDraftId = value;
     },
   };
 }
@@ -617,5 +627,65 @@ describe('useDictation', () => {
 
       expect(ask).toHaveBeenCalledWith({ text: 'half a thought this time it heard me' });
     });
+  });
+
+  it.each(['compose', 'autoSend', 'stopAndSend'] as const)(
+    'drops an in-flight answer dictation when the run ends so it never replaces the restored message or sends by itself (%s)',
+    async (mode) => {
+      const { result, rerender, currentText, setTextValue, setAnswerDraftId } = setup({
+        autoSendText: mode === 'autoSend' ? 0 : -1,
+        draft: 'partial answer',
+        deferComposerReset: true,
+        answerDraftId: 'ask-answer:a1',
+      });
+      act(() => result.current.start());
+      mockIsListening = true;
+      act(() => rerender());
+      if (mode === 'stopAndSend') {
+        act(() => mockSetTextCallback('yes please'));
+        act(() => result.current.stopAndSend());
+      }
+
+      // Run ends and autosave restores the put-aside message.
+      setAnswerDraftId(null);
+      setTextValue('put-aside message');
+      act(() => rerender());
+      await settle(rerender);
+
+      // Late callbacks arrive from the dropped answer take (even without a takeId).
+      act(() => mockSetTextCallback('late partial'));
+      act(() => mockOnTranscriptionComplete('yes please'));
+
+      expect(ask).not.toHaveBeenCalled();
+      expect(currentText()).toBe('put-aside message');
+    },
+  );
+
+  it('does not send the restored message when stop-and-send settles in the same commit that answer mode ends', () => {
+    const { result, rerender, currentText, setTextValue, setAnswerDraftId } = setup({
+      draft: 'partial answer',
+      deferComposerReset: true,
+      answerDraftId: 'ask-answer:a1',
+    });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('yes please'));
+    act(() => result.current.stopAndSend());
+    mockIsListening = false;
+    mockIsLoading = true;
+    act(() => {
+      mockOnTranscriptionSettled();
+      rerender();
+    });
+
+    // External transcription finishes in the exact same commit that answer mode ends and restores the draft.
+    mockIsLoading = false;
+    setAnswerDraftId(null);
+    setTextValue('put-aside message');
+    act(() => rerender());
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(currentText()).toBe('put-aside message');
   });
 });

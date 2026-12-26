@@ -141,6 +141,7 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     conversationId: typeof conversationId;
     actionId: string;
     submitting: boolean;
+    composerAnswers: boolean;
     composerText: string;
   } | null>(null);
   /** Expiration and server-side removal bypass the success callback. Recover
@@ -158,6 +159,7 @@ export default function useAskAnswerMode(conversationId?: string | null) {
         conversationId,
         actionId: liveAsk.actionId,
         submitting,
+        composerAnswers,
         composerText:
           sameAction && submitting && previous.submitting
             ? previous.composerText
@@ -175,6 +177,21 @@ export default function useAskAnswerMode(conversationId?: string | null) {
       ([, stash]) => stash.conversationId === conversationId,
     );
     if (!stashed) {
+      if (
+        !saveDrafts &&
+        previous != null &&
+        previous.composerAnswers &&
+        previous.conversationId === conversationId &&
+        getAskStatus(previous.actionId) !== 'submitted'
+      ) {
+        const composerText = formContext?.getValues('text') ?? '';
+        const clearable = !previous.submitting || composerText === previous.composerText;
+        if (clearable && composerText !== '') {
+          setAnswerDrafts((current) => ({ ...current, [previous.actionId]: composerText }));
+          setExpandedIds((current) => current.filter((id) => id !== previous.actionId));
+          formContext?.setValue('text', '');
+        }
+      }
       return;
     }
     const [actionId, stash] = stashed;
@@ -207,7 +224,9 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     });
   }, [
     answerable,
+    composerAnswers,
     conversationId,
+    getAskStatus,
     liveAsk,
     status,
     saveDrafts,
