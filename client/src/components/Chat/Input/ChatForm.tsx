@@ -348,7 +348,7 @@ const ChatForm = memo(function ChatForm({
     draftId: answerMode.draftId,
     hasField: !!endpoint,
   });
-  useKeptPauseText(conversationId, textAreaRef);
+  useKeptPauseText(conversationId, textAreaRef, index);
 
   const {
     isPreparing: isPreparingFromUrl,

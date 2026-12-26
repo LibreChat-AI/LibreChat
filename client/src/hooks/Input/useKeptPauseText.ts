@@ -40,6 +40,7 @@ const holds = (draft: string, block: string): boolean =>
 export default function useKeptPauseText(
   conversationId?: string | null,
   textAreaRef?: RefObject<HTMLTextAreaElement>,
+  index = 0,
 ): void {
   const enabled = conversationId != null && conversationId !== Constants.NEW_CONVO;
   const scope = enabled ? conversationId : '';
@@ -48,6 +49,8 @@ export default function useKeptPauseText(
   const formContext = useOptionalChatFormContext();
   const saveDrafts = useAskAnswerHost();
   const { isTemporary } = useChatSettings();
+  /** As in autosave: the setting describes main chat alone, not a side chat. */
+  const temporary = index === 0 && isTemporary;
   const store = useStore();
   /** The saved record is shared by every tab on this chat; each tab keeps its own as well, so
    *  the first one to take the text does not leave the others holding theirs. */
@@ -105,11 +108,11 @@ export default function useKeptPauseText(
     formContext?.setValue('text', text);
     /* Written to the chat's own draft rather than left to autosave: the run is still ending here,
      * so autosave listens under its temporary key and a reload would find nothing. */
-    if (saveDrafts && !isTemporary) {
+    if (saveDrafts && !temporary) {
       setDraft({ id: scope, value: text });
     }
     if (textAreaRef?.current) {
       forceResize(textAreaRef.current);
     }
-  }, [scope, expired, pending, saveDrafts, isTemporary, formContext, store, textAreaRef]);
+  }, [scope, expired, pending, saveDrafts, temporary, formContext, store, textAreaRef]);
 }

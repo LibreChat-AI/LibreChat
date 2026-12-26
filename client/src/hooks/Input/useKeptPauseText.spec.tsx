@@ -34,7 +34,7 @@ const ended = (error: string) =>
 
 /** The composer as `ChatForm` wires it: autosave first, on the answer's key while the question is
  *  moved here, then the hook under test. */
-function Composer() {
+function Composer({ index }: { index: number }) {
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const { register } = useChatFormContext();
   const [files, setFiles] = useState(new Map<string, ExtendedFile>());
@@ -42,6 +42,7 @@ function Composer() {
   const pending = useAtomValue(pendingApprovalActionFamily('chat-1'));
   const moved = useAtomValue(expandedAskActionsAtom);
   useAutoSave({
+    index,
     conversationId: 'chat-1',
     isSubmitting,
     draftId:
@@ -50,7 +51,7 @@ function Composer() {
     files,
     setFiles,
   });
-  useKeptPauseText('chat-1', textAreaRef);
+  useKeptPauseText('chat-1', textAreaRef, index);
   const { ref, ...field } = register('text');
   return (
     <textarea
@@ -90,16 +91,18 @@ describe('useKeptPauseText', () => {
     store.set(pendingApprovalActionFamily('chat-1'), action);
   });
 
-  const mount = ({ own = store, saveDrafts = true } = {}) => {
+  const mount = ({ own = store, saveDrafts = true, temporary = false, index = 0 } = {}) => {
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
           <RecoilRoot>
             <Provider store={own}>
-              <ChatSettingsContext.Provider value={{ ...defaultChatSettings, saveDrafts }}>
+              <ChatSettingsContext.Provider
+                value={{ ...defaultChatSettings, saveDrafts, isTemporary: temporary }}
+              >
                 <AskAnswerHostProvider saveDrafts={saveDrafts}>
                   <Form>
-                    <Composer />
+                    <Composer index={index} />
                   </Form>
                 </AskAnswerHostProvider>
               </ChatSettingsContext.Provider>
@@ -143,6 +146,19 @@ describe('useKeptPauseText', () => {
 
     expect(composer).toHaveValue('a ripe mango');
     expect(getDraft('chat-1')).toBeFalsy();
+  });
+
+  it.each([
+    ['writes no draft of a temporary chat', 0, ''],
+    ['saves the draft of a side chat beside a temporary main chat', 1, 'a ripe mango'],
+  ])('%s', async (_, index, draft) => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ temporary: true, index });
+
+    await expire();
+
+    expect(composer).toHaveValue('a ripe mango');
+    expect(getDraft('chat-1') || '').toBe(draft);
   });
 
   it('hands over an answer held in memory while draft saving is off', async () => {
