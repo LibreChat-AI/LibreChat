@@ -35,6 +35,17 @@ if (drainMs > 0) {
   };
 }
 
+/** What a server under load may do at any time: it lets go of the parts of a run that goes on. */
+if (process.env.GOLDEN_FORGETS === 'true') {
+  const { deref } = WeakRef.prototype;
+  WeakRef.prototype.deref = function () {
+    const held = deref.call(this);
+    /* The running answer itself, and the graph that wrote it. */
+    const isLost = Array.isArray(held) || typeof held?.getContentParts === 'function';
+    return isLost ? undefined : held;
+  };
+}
+
 if (isHost) {
   require('./reads.cjs').noteMissing(path.join(process.cwd(), 'missing'));
   require('./refusals.cjs').noteRefusals(path.join(process.cwd(), 'refused'));
