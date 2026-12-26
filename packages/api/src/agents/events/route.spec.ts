@@ -834,6 +834,44 @@ describe('watches', () => {
     expect((await queued()).some(({ envelope }) => envelope.mode === 'continue')).toBe(false);
   });
 
+  it("holds a watch to its subscription's conditions, and starts no run in its place", async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, {
+      watch: true,
+      bots: true,
+      when: {
+        match: 'all',
+        rules: [
+          { field: 'repo', op: 'is', value: review()[0].repo?.name ?? '' },
+          { field: 'actor', op: 'is_not', value: 'helper[bot]' },
+        ],
+      },
+    });
+    await follow(subscription);
+    const log = { decide: jest.fn(async () => new Set<string>()), settle: jest.fn(async () => {}) };
+    const by = (login: string, id: number) =>
+      review(set(reviewSubmitted(), 'review.user', user(login, id, 'Bot')));
+
+    const left = await routeWatching({ log })({
+      verified: { digest: DIGEST },
+      occurrences: by('helper[bot]', 7000),
+      connection,
+    });
+    expect(left).toEqual({ enqueued: 0, duplicates: 0, skipped: { condition: 1, watched: 1 } });
+    expect(await queued()).toHaveLength(0);
+    expect(log.decide).toHaveBeenCalledWith([
+      expect.objectContaining({ outcome: 'skipped', reason: 'condition', rule: 1 }),
+    ]);
+
+    const taken = await routeWatching()({
+      verified: { digest: 'e'.repeat(64) },
+      occurrences: by('reviewer[bot]', 7001),
+      connection,
+    });
+    expect(taken).toEqual({ enqueued: 1, duplicates: 0, skipped: { watched: 1 } });
+    expect((await queued())[0].envelope.mode).toBe('continue');
+  });
+
   it('routes every event to subscriptions alone when no watches are wired', async () => {
     const connection = await bind();
     const subscription = await subscribe(connection, { watch: true });
