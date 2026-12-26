@@ -1225,12 +1225,18 @@ describe('Message Operations', () => {
           createdAt,
           attachments: [appAttachment(0, 100_000)] as unknown as IMessage['attachments'],
         },
+        { ...mockMessageData, messageId: 'last', createdAt },
       ];
+      await methods.bulkSaveMessages([messages[0]], true);
       const created = await methods.bulkSaveMessages(messages, true);
-      expect(created).toMatchObject({ upsertedCount: 2, modifiedCount: 0 });
+      expect(created).toMatchObject({ upsertedCount: 2, modifiedCount: 1 });
+      const [row, last] = await Promise.all([
+        Message.findOne({ messageId: 'app' }).lean(),
+        Message.findOne({ messageId: 'last' }).lean(),
+      ]);
+      expect(created).toHaveProperty('upsertedIds', { 1: row?._id, 2: last?._id });
       const modified = await methods.bulkSaveMessages(messages, true);
-      expect(modified).toMatchObject({ upsertedCount: 0, modifiedCount: 2, matchedCount: 2 });
-      const row = await Message.findOne({ messageId: 'app' }).lean();
+      expect(modified).toMatchObject({ upsertedCount: 0, modifiedCount: 3, matchedCount: 3 });
       expect(row?.createdAt).toEqual(createdAt);
       expect(mongoose.mongo.BSON.calculateObjectSize(row!)).toBeLessThanOrEqual(80_000);
     });
