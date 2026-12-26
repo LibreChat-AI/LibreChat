@@ -1,6 +1,5 @@
-import { useId, useState } from 'react';
+import { useId, useState, useContext } from 'react';
 import { useAtomValue } from 'jotai';
-import { useRecoilValue } from 'recoil';
 import { X, RefreshCw } from 'lucide-react';
 import {
   Button,
@@ -13,9 +12,9 @@ import {
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { changedAtom, lossesAtom } from './state';
 import useUpdateNotice from './useUpdateNotice';
+import { UpdateHostContext } from './host';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
-import store from '~/store';
 
 interface LineProps {
   className?: string;
@@ -94,7 +93,7 @@ function IconButton({ labels = false, header = false }: ButtonProps) {
   const [open, setOpen] = useState(false);
   const descriptionId = useId();
   const warning = useWarning();
-  const saveDrafts = useRecoilValue(store.saveDrafts);
+  const { saveDrafts } = useContext(UpdateHostContext);
   const { visible, title, update, later } = useUpdateNotice();
   if (!visible) {
     return null;

@@ -1,13 +1,14 @@
 import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
+import { UpdateLine, UpdateButton, UpdateSignIn } from '..';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { UpdateLine, UpdateButton, UpdateSignIn, UpdateWatch } from '..';
-import { Time, dataService, reportAppRevision } from 'librechat-data-provider';
+import { Time, QueryKeys, dataService, reportAppRevision } from 'librechat-data-provider';
 import type { TUser, TStartupConfig } from 'librechat-data-provider';
 import { laterAtom, applyUpdate, reportedLossesAtom } from '../state';
 import { startupConfigKey } from '~/data-provider';
+import UpdateHost from '~/Providers/UpdateHost';
 import store from '~/store';
 
 jest.mock('librechat-data-provider', () => {
@@ -38,10 +39,11 @@ function setup({
       <RecoilRoot initializeState={({ set }) => set(store.user, signedIn ? user : undefined)}>
         <Provider store={atoms}>
           <Session />
-          <UpdateWatch />
-          <UpdateLine />
-          <UpdateButton />
-          <UpdateSignIn />
+          <UpdateHost>
+            <UpdateLine />
+            <UpdateButton />
+            <UpdateSignIn />
+          </UpdateHost>
         </Provider>
       </RecoilRoot>
     </QueryClientProvider>,
@@ -177,6 +179,26 @@ describe('the update notice', () => {
     answer('own.three');
     await wait(Time.ONE_MINUTE * 7);
     expect(line()).not.toBeNull();
+  });
+
+  it('goes away when the app loads the model list that made the difference', async () => {
+    const { client } = setup();
+    const key = [QueryKeys.models, 'openAI'];
+    client.setQueryData(key, { openAI: ['a'] });
+    jest
+      .spyOn(dataService, 'peekStartupConfig')
+      .mockResolvedValue({ data: config, settings: 'two' });
+    jest
+      .spyOn(dataService, 'peekModels')
+      .mockResolvedValue({ data: { openAI: ['a', 'b'] }, settings: 'two' });
+    answer('own.one', true);
+    answer('own.two');
+    await wait(Time.ONE_MINUTE * 2);
+    expect(line()).not.toBeNull();
+    act(() => void client.setQueryData(key, { openAI: ['a', 'b'] }));
+    answer('own.two');
+    await wait(Time.ONE_MINUTE * 7);
+    expect(line()).toBeNull();
   });
 
   it('compares with the settings that arrived before the user was known, until sign-out', async () => {

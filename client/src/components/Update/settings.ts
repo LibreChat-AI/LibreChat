@@ -10,6 +10,8 @@ export interface SettingsCheck {
 
 export interface SettingsWatch {
   seen: (reply: AppRevisionReply) => void;
+  /** The tab replaced values it had loaded, so what was found by comparing them is out of date. */
+  changed: () => void;
   /** Another person's settings are about to load. */
   reset: () => void;
 }
@@ -60,7 +62,13 @@ export function createSettingsWatch(
     session += 1;
   };
 
+  const forget = () => {
+    codes.clear();
+    drop();
+  };
+
   return {
+    changed: forget,
     seen({ settings, applied }) {
       if (settings == null) {
         return;
@@ -70,8 +78,7 @@ export function createSettingsWatch(
         /** The first config is the starting point. A later one replaces it, but not the endpoints
          *  and models loaded beside it, so what was known no longer holds. */
         if (ready && differs !== false) {
-          codes.clear();
-          drop();
+          forget();
         } else {
           codes.set(settings, false);
         }

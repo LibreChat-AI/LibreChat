@@ -1,16 +1,15 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useContext } from 'react';
 import { useSetAtom } from 'jotai';
-import { useRecoilValue } from 'recoil';
 import { LiveStatus } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { Time, dataService, onAppRevision } from 'librechat-data-provider';
 import type { SettingsWatch } from './settings';
 import { pageRevision, filesChangedAtom, settingsChangedAtom } from './state';
+import { onLoadedChange, compareSettings } from './compare';
 import { createSettingsWatch } from './settings';
 import useUpdateNotice from './useUpdateNotice';
 import { createPresence } from './presence';
-import { compareSettings } from './compare';
-import store from '~/store';
+import { UpdateHostContext } from './host';
 
 /**
  * Listens to the codes on the replies the app gets anyway and says when this tab is outdated.
@@ -19,7 +18,7 @@ import store from '~/store';
  */
 export default function Watch() {
   const client = useQueryClient();
-  const userId = useRecoilValue(store.user)?.id;
+  const { userId } = useContext(UpdateHostContext);
   const signedIn = useRef(false);
   signedIn.current = userId != null;
   const setFiles = useSetAtom(filesChangedAtom);
@@ -60,9 +59,11 @@ export default function Watch() {
     }
     const watch = createSettingsWatch(createPresence(setSettings), () => compareSettings(client));
     const stop = onAppRevision(watch.seen);
+    const release = onLoadedChange(client, watch.changed);
     settings.current = watch;
     return () => {
       stop();
+      release();
       watch.reset();
       settings.current = null;
     };

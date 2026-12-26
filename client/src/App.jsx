@@ -16,7 +16,7 @@ import Notifications from './components/Notifications';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { initializeFontSize } from '~/store/fontSize';
 import { reopenTermsOnRefusal } from '~/utils/terms';
-import { UpdateWatch } from '~/components/Update';
+import UpdateHost from '~/Providers/UpdateHost';
 import Direction from '~/Providers/Direction';
 import { ScreenshotProvider } from './hooks';
 import { LiveAnnouncer } from '~/a11y';
@@ -87,11 +87,12 @@ const App = () => {
                     Worth revisiting once that state has moved to Jotai. */}
                     <LazyImportProvider value={importWithRecovery}>
                       <FilesHostProvider host={appFilesHost}>
-                        <RouterProvider router={router} useTransitions={false} />
+                        <UpdateHost>
+                          <RouterProvider router={router} useTransitions={false} />
+                        </UpdateHost>
                       </FilesHostProvider>
                     </LazyImportProvider>
                     <WakeLockManager />
-                    <UpdateWatch />
                     <QueryDevtoolsGate />
                     {/* Settings makes the app's root inert, so toasts live beside it. */}
                     <Notifications container={document.body} />

@@ -1,8 +1,8 @@
 import { QueryClient } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
+import { onLoadedChange, compareSettings } from '../compare';
 import { startupConfigKey } from '~/data-provider';
-import { compareSettings } from '../compare';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -107,5 +107,29 @@ describe('compareSettings', () => {
     readConfig.mockResolvedValue({ data: { ...config, appTitle: 'New' }, settings: 'new' });
     await compareSettings(client);
     expect(client.getQueryData(startupConfigKey(true))).toBe(config);
+  });
+});
+
+describe('onLoadedChange', () => {
+  it('speaks up for replaced endpoints and models, not for first or equal ones', () => {
+    const client = new QueryClient();
+    const changed = jest.fn();
+    client.setQueryData([QueryKeys.endpoints], { openAI: { order: 0 } });
+    const stop = onLoadedChange(client, changed);
+    const key = [QueryKeys.models, 'openAI'];
+    client.setQueryData(key, { openAI: ['a'] });
+    client.setQueryData(key, { openAI: ['a'] });
+    client.setQueryData([QueryKeys.files], ['other']);
+    client.setQueryData([QueryKeys.files], ['another']);
+    client.removeQueries(key);
+    client.setQueryData(key, { openAI: ['a'] });
+    expect(changed).not.toHaveBeenCalled();
+    client.setQueryData(key, { openAI: ['a', 'b'] });
+    expect(changed).toHaveBeenCalledTimes(1);
+    client.setQueryData([QueryKeys.endpoints], { openAI: { order: 1 } });
+    expect(changed).toHaveBeenCalledTimes(2);
+    stop();
+    client.setQueryData(key, { openAI: [] });
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 });

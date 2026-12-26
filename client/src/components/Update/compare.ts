@@ -1,7 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { TModelsConfig, TStartupConfig, TEndpointsConfig } from 'librechat-data-provider';
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryKey, QueryClient } from '@tanstack/react-query';
 import type { SettingsCheck } from './settings';
 import { normalizeStartupConfigModelSpecs } from '~/utils';
 import { startupConfigKey } from '~/data-provider';
@@ -26,6 +26,35 @@ const loadedModels = (client: QueryClient): TModelsConfig =>
     {},
     ...client.getQueriesData<TModelsConfig>([QueryKeys.models]).map(([, data]) => data),
   );
+
+/**
+ * Says when the app itself replaces endpoints or models it had loaded, as opening an agent does
+ * with its model lists. The startup config names its settings on its own reply.
+ */
+export function onLoadedChange(client: QueryClient, changed: () => void): () => void {
+  const cache = client.getQueryCache();
+  const isCompared = ([key]: QueryKey) => key === QueryKeys.endpoints || key === QueryKeys.models;
+  const loaded = new Map(
+    cache
+      .findAll({ predicate: ({ queryKey }) => isCompared(queryKey) })
+      .map(({ queryHash, state }) => [queryHash, state.data]),
+  );
+  return cache.subscribe(({ type, query }) => {
+    if (type !== 'updated' || !isCompared(query.queryKey)) {
+      return;
+    }
+    const before = loaded.get(query.queryHash);
+    const { data } = query.state;
+    if (data === undefined || data === before) {
+      return;
+    }
+    loaded.set(query.queryHash, data);
+    /** By value: a list that left the cache comes back as a new object. */
+    if (before !== undefined && !isSame(before, data)) {
+      changed();
+    }
+  });
+}
 
 /**
  * Compares the settings this tab loaded with the ones the server would send now, stopping at the
