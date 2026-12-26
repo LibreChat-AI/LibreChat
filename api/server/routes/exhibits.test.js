@@ -40,6 +40,7 @@ const db = require('~/models');
 
 const page = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: 'Hi' }] };
 
+const drawing = { size: [800, 600], marks: [{ type: 'pin', box: [500, 500, 0, 0] }] };
 const report = {
   renderId: 'one',
   status: 'ok',
@@ -115,6 +116,7 @@ describe('/api/artifacts', () => {
       ['get', `${url}/versions/1/view`],
       ['patch', `${url}/versions/1`, { label: 'Final' }],
       ['post', `${url}/versions/1/report`, report],
+      ['post', `${url}/versions/1/markup`, drawing],
       ['get', `${url}/versions/1/files/index.html`],
       ['get', `${url}/versions/1/consent`],
       ['post', `${url}/versions/1/consent`, { stamp: 'a', allow: [] }],
@@ -218,6 +220,19 @@ describe('/api/artifacts', () => {
     user = owner;
     await allow({ [Permissions.USE]: false, [Permissions.CREATE]: true });
     expect((await call('get', `${url}/1/view`)).status).toBe(403);
+  });
+
+  it('takes as many drawings in a minute as the settings say', async () => {
+    const markup = { enabled: true, maxPerMinute: 2 };
+    mockExhibits = exhibitsConfigSchema.parse({ enabled: true, markup });
+    const { body } = await call('post', '', page);
+    const url = `/${body.artifact.artifactId}/versions/1/markup`;
+    const answers = [];
+    for (let i = 0; i < 3; i++) {
+      answers.push(await call('post', url, drawing));
+    }
+    expect(answers.map(({ status }) => status)).toEqual([201, 201, 429]);
+    expect(answers[2].body).toEqual({ error: { code: 'too_many_markups' } });
   });
 
   it('takes a number of reports in a minute that the settings decide, for each person', async () => {

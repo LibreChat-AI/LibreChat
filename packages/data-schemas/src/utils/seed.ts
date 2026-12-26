@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { Collection, Document, IndexDescriptionInfo, IndexSpecification } from 'mongodb';
+import type { Collection, Document, IndexDescriptionInfo } from 'mongodb';
 import type { IndexBuildOptions } from './retry';
 import { collectionIndex, isIndexBuildInProgress } from './retry';
 import { createIndexGate, IndexesNotReadyError } from './gate';
@@ -385,12 +385,9 @@ export function createSeedIndexGate(config: SeedIndexGateConfig): {
   const gate = createIndexGate(
     () => {
       const model = config.model();
-      return collectionIndex(
-        model.modelName,
-        () => model.collection,
-        config.uniqueKeys as IndexSpecification,
-        { unique: true },
-      );
+      return collectionIndex(model.modelName, () => model.collection, config.uniqueKeys, {
+        unique: true,
+      });
     },
     { logPermanentFailure: false, ...config.indexBuild },
   );

@@ -109,15 +109,15 @@ describe.each([
     return conversationId;
   }
 
-  function session() {
+  function session(agent = hostAgent, user = userId) {
     const reads = createSessionReadTools(
       {
-        user: { id: userId, tenantId, role: 'USER' },
+        user: { id: user, tenantId, role: 'USER' },
         authStrategy: 'jwt',
         body: {},
         config: { endpoints: { agents: { sessionReads: true } } },
       } as Parameters<typeof createSessionReadTools>[0],
-      hostAgent,
+      agent,
       'fixture-key',
       db,
     );
@@ -273,6 +273,116 @@ describe.each([
       expect((await start().call(get(second, 'five'))).payload).toBeDefined();
     }));
 
+  it('pages every list to its end with cursors a model can copy', () =>
+    within(async () => {
+      const agent_id = 'agent_open';
+      const chats = [await chat({ agent_id }), await chat({ agent_id }), await chat({ agent_id })];
+      await grant('agent_second');
+      await grant('agent_third');
+      const conversationId = chats[0];
+      // Rows that share one date, and hidden ones on which a page ends.
+      await models.Message.collection.insertMany(
+        ['a', 'b', 'c', 'd', 'e'].map((messageId) => ({
+          ...owned,
+          conversationId,
+          user: userId,
+          messageId,
+          isCreatedByUser: false,
+          createdAt: new Date('2026-01-02'),
+          text: messageId,
+          ...(['b', 'c'].includes(messageId) && { unfinished: true }),
+        })),
+      );
+      const all = async (index: number, args: object, field: string, name: string) => {
+        const seen: string[] = [];
+        let cursor: string | null = null;
+        do {
+          // Each page comes from new tools, as after a pause or on another replica.
+          const page: Record<string, Array<Record<string, string>>> & { cursor: string | null } =
+            JSON.parse(
+              await session().tools[index].invoke({ ...args, limit: 1, ...(cursor && { cursor }) }),
+            );
+          seen.push(...page[field].map((row) => row[name]));
+          cursor = page.cursor;
+          if (cursor) expect(cursor).toMatch(/^[\w-]{22}$/);
+        } while (cursor);
+        return seen;
+      };
+      expect(await all(1, { conversation_id: conversationId }, 'events', 'text')).toEqual([
+        'e',
+        'd',
+        'a',
+        'newer',
+        'older',
+      ]);
+      expect(await all(0, { operation: 'list_sessions' }, 'sessions', 'conversationId')).toEqual(
+        [...chats].reverse(),
+      );
+      expect(await all(0, { operation: 'list_agents' }, 'agents', 'id')).toEqual([
+        'agent_third',
+        'agent_second',
+        'agent_open',
+      ]);
+    }));
+
+  it('refuses a cursor that was changed, belongs to another list or lost its row', () =>
+    within(async () => {
+      const [id, other] = [
+        await chat({ agent_id: 'agent_open' }),
+        await chat({ agent_id: 'agent_open' }),
+      ];
+      await grant('agent_second');
+      const refused = {
+        error: 'invalid_cursor',
+        message: 'Call again without a cursor to start from the first page.',
+      };
+      const read = async (args: object, index = 1, tools = session().tools) =>
+        JSON.parse(await tools[index].invoke({ limit: 1, ...args }));
+      const { cursor } = await read({ conversation_id: id });
+      const sessions = (await read({ operation: 'list_sessions' }, 0)).cursor;
+      const agents = (await read({ operation: 'list_agents' }, 0)).cursor;
+      for (const text of [cursor, sessions, agents]) expect(text).toMatch(/^[\w-]{22}$/);
+
+      const swap = (text: string, at: number) =>
+        text.slice(0, at) + (text[at] === 'A' ? 'B' : 'A') + text.slice(at + 1);
+      for (const [index, args, text] of [
+        [1, { conversation_id: id }, cursor],
+        [0, { operation: 'list_sessions' }, sessions],
+        [0, { operation: 'list_agents' }, agents],
+      ] as const) {
+        for (const changed of [text.slice(0, 12), text.slice(1), swap(text, 0), swap(text, 11)])
+          expect(await read({ ...args, cursor: changed }, index)).toEqual(refused);
+        expect(await read({ ...args, cursor: text }, index, session('agent_x').tools)).toEqual(
+          refused,
+        );
+      }
+      expect(await read({ conversation_id: other, cursor })).toEqual(refused);
+      expect(await read({ conversation_id: id, cursor: sessions })).toEqual(refused);
+      expect(await read({ operation: 'list_sessions', cursor: agents }, 0)).toEqual(refused);
+      expect(await read({ operation: 'list_agents', cursor: sessions }, 0)).toEqual(refused);
+      const person = String(new ObjectId());
+      await tenantStorage.run({ tenantId, userId: person }, async () => {
+        const { tools } = session(hostAgent, person);
+        for (const [args, index] of [
+          [{ conversation_id: id, cursor }, 1],
+          [{ operation: 'list_sessions', cursor: sessions }, 0],
+          [{ operation: 'list_agents', cursor: agents }, 0],
+        ] as const)
+          expect(await read(args, index, tools)).toEqual(refused);
+      });
+
+      expect((await read({ conversation_id: id, cursor })).events).toMatchObject([
+        { text: 'older' },
+      ]);
+      await models.Message.collection.deleteOne({ messageId: `newer-${id}` });
+      expect(await read({ conversation_id: id, cursor })).toEqual(refused);
+      // The lists of chats and agents need no row to continue from.
+      await models.Conversation.collection.deleteOne({ conversationId: other });
+      expect((await read({ operation: 'list_sessions', cursor: sessions }, 0)).sessions).toEqual([
+        expect.objectContaining({ conversationId: id }),
+      ]);
+    }));
+
   it('asks once for several simultaneous reads of one chat', () =>
     within(async () => {
       const id = await chat();
@@ -387,7 +497,7 @@ describe.each([
       }
       const invalid = await start().call(events(await chat(), 'read', { cursor: 'broken' }));
       expect(invalid.payload).toBeUndefined();
-      expect(invalid.json('read')).toEqual({ error: 'invalid_cursor' });
+      expect(invalid.json('read')).toMatchObject({ error: 'invalid_cursor' });
     }));
 
   it('replaces a title that cannot be shown safely in full', () =>

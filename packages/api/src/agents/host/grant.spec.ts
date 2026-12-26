@@ -48,6 +48,17 @@ describe('what is sent with a run', () => {
     );
   });
 
+  it('has the balance settings only where balances are on', async () => {
+    const balance = { enabled: true, startBalance: 500 };
+    getAppConfig.mockResolvedValueOnce({ config: {}, balance } as AppConfig);
+    expect(await read({ userId, tenantId: 'tenant-1' })).toMatchObject({ balance });
+    getAppConfig.mockResolvedValueOnce({
+      config: {},
+      balance: { ...balance, enabled: false },
+    } as AppConfig);
+    expect(await read({ userId, tenantId: 'tenant-1' })).not.toHaveProperty('balance');
+  });
+
   it('does not read that owner in another tenant', async () => {
     await read({ userId, tenantId: 'tenant-2' });
     expect(getAppConfig).not.toHaveBeenCalledWith(expect.objectContaining({ role: 'EDITOR' }));

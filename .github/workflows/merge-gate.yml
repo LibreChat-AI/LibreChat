@@ -3,7 +3,8 @@
 # Every workflow listed in .github/scripts/merge-gate.mjs ends in a gate job named after its
 # context (backend, frontend, e2e, integration, cache-integration, static). The gate depends on
 # every other job of its workflow, so it reports whenever that workflow runs, and those six
-# names are the only required checks.
+# names are the only required checks. On a pull request the gates other than e2e are skipped when
+# every job passed; GitHub counts a skipped check as passed.
 #
 # Pull requests: the gated workflows are path-filtered, and a workflow that does not start never
 # reports, which would leave its required check pending forever. `plan` asks GitHub which of

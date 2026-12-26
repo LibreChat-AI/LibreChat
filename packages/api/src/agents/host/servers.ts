@@ -53,6 +53,7 @@ const serverRequest = runQuestion.extend({
       renew: z.boolean().optional(),
       rejected: z.string().nullable().optional(),
     }),
+    z.object({ kind: z.literal('reject'), ...serverQuestion, rejected: z.string().min(1) }),
     z.object({ kind: z.literal('signIn'), ...serverQuestion }),
   ]),
 });
@@ -94,6 +95,7 @@ export function createRunServers(ask: RunAsker): RunServers {
     inspect: async (server) => void (await want({ kind: 'inspect', server })),
     tokens: async (question, signal) =>
       tokensSchema.nullable().parse(await want({ kind: 'tokens', ...question }, signal)),
+    reject: async (question) => void (await want({ kind: 'reject', ...question })),
     signIn: async (question, signal) =>
       urlSchema.parse(await want({ kind: 'signIn', ...question }, signal)).url,
   };
@@ -197,6 +199,9 @@ export function addRunServerCalls(
         const tokens = await (renew ? signIn.renew(rejected) : signIn.current());
         return tokens && tokensSchema.parse(tokens);
       }
+      case 'reject':
+        await (await openSignIn(admitted, want)).reject(want.rejected);
+        return {};
       case 'signIn':
         return { url: await (await openSignIn(admitted, want)).begin() };
     }

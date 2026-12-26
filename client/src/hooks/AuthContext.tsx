@@ -61,7 +61,7 @@ import { useClearSessionState, hasOutlivedWrites } from './Auth/useClearSessionS
 import { resetCodeApprovalPreferenceAtom } from './Agents/codeApprovalPreference';
 import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
-import { draftsAtom } from '~/components/Exhibit/edit/store';
+import { dropUnsentAtom } from '~/components/Exhibit/unsent';
 import { mcpPinnedAtom } from '~/store/mcp';
 import Retry from '~/components/Auth/Retry';
 import useLocalize from './useLocalize';
@@ -74,8 +74,8 @@ if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
 
-/** Unsaved artifact text is for the person who typed it. */
-const dropDrafts = (): void => getDefaultStore().set(draftsAtom, {});
+/** What is not saved or sent of an artifact is for the person who made it. */
+const dropDrafts = (): void => getDefaultStore().set(dropUnsentAtom);
 const retryPendingLogout = (): void => retryLogout((signal) => dataService.logout({ signal }));
 /** The share page recovers a 401 without a bearer; a pending logout must stop that refresh. */
 request.setLogoutPendingCheck(isLogoutPending);

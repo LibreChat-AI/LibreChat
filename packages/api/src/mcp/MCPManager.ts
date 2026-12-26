@@ -823,6 +823,7 @@ export class MCPManager extends UserConnectionManager {
       allowedAddresses,
       ...(user && { cycles: this.cycles.for(user.id, serverName) }),
       listingRefusals: this.listingRefusals,
+      ...(registry.programs && { programs: registry.programs }),
       capabilityProfile,
       ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
         operationLimits: mcpApps.operationLimits,

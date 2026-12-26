@@ -2842,6 +2842,14 @@ export const agentsEndpointSchema = baseEndpointSchema
            * longer than this, and then goes on without new tokens.
            */
           ticketGraceMs: z.number().int().min(0).max(86400000).default(3600000),
+          /**
+           * MCP servers that are programs (`type: stdio`) run in the run process. How often each
+           * side of such a connection says that it is there. Keep it below the time after which a
+           * proxy between the two closes a quiet connection.
+           */
+          programPingMs: z.number().int().min(1000).max(300000).default(15000),
+          /** After how long without a sign of the other side the connection and the program end. */
+          programIdleMs: z.number().int().min(2000).max(600000).default(45000),
         })
         .strict()
         .optional(),
@@ -5948,6 +5956,8 @@ export type TStartupConfig = {
   exhibitsFileSizeLimit?: number;
   /** Present while pages of artifacts may read live data, with what the browser has to go by. */
   exhibitsLive?: { cacheSeconds: number; minRefreshSeconds: number };
+  /** People may draw on artifacts for their agent. */
+  exhibitsMarkup?: true;
   /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
    *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
   exhibitsPublicLinks?: boolean;
@@ -7305,6 +7315,21 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .default({ retentionDays: 30, maxPerMinute: 30 }),
+    /**
+     * Drawing on an artifact to show the agent what a message is about. The drawing lasts as long as
+     * the chat it was sent in. Turn this on once every server runs a release that knows it: an older
+     * one does not keep the drawing with the chat, so it is gone after a day.
+     */
+    markup: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** The most days a drawing lasts, even if its chat is still there. */
+        retentionDays: z.number().int().min(1).max(3_650).optional(),
+        /** Drawings one person may send in a minute. */
+        maxPerMinute: z.number().int().min(1).max(1_000).default(30),
+      })
+      .strict()
+      .default({ enabled: false, maxPerMinute: 30 }),
     /**
      * Links that open one artifact for people without an account. Only who may share the artifact,
      * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.

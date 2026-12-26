@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import type { Request, RequestHandler, Response } from 'express';
+import type { RequestHandler, Response } from 'express';
 import type { RunHandover, RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { BackgroundResponseWorkerAuthDependencies } from '../responses/worker';
+import type { RunBalanceTerms, RunSignIn, RunTicketClaims } from './ticket';
 import type { EventRow, RunGrant, TurnGeneration } from './context';
-import type { RunSignIn, RunTicketClaims } from './ticket';
-import type { WorkerClaims } from '../responses/worker';
+import type { ApprovalJobs } from './approvals';
 import type { RunHostTarget } from './client';
 import type { TicketLedger } from './ledger';
 import { rejectPrivateTextAdmission } from '~/protection/private/submission';
@@ -12,8 +13,10 @@ import { createRunHandover, packRunGrant } from './handover';
 import { refuseQueuedSession } from '../queuedSession';
 import { digestToken, mintRunTicket } from './ticket';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createApprovalReader } from './approvals';
 import { readTurnGeneration } from './generation';
 import { createTicketLedger } from './ledger';
+import { getBanIp } from '~/middleware/ban';
 import { sendRun } from './client';
 import { isTurn } from './turn';
 
@@ -24,15 +27,22 @@ export interface RunOwner {
   user?: RunHandoverRequest['user'];
 }
 
+/** What a run starts with. `balance` goes into its ticket and the rest is handed over. */
+export interface RunStart extends RunGrant {
+  balance?: RunBalanceTerms;
+}
+
 export interface RunIngressDependencies {
   /** Signs the ticket of each run. */
   signingSecret: () => string;
   /** Whose tokens a chat turn may use. */
   readTurnSignIn: (req: RunHandoverRequest) => Promise<RunSignIn | undefined>;
   /** What a run of this user needs from the start, and only this process can open or derive. */
-  readGrant: (owner: RunOwner) => Promise<RunGrant>;
+  readGrant: (owner: RunOwner) => Promise<RunStart>;
   /** Tells which event run a chat turn belongs to. */
   readEventRow?: (req: RunHandoverRequest) => Promise<EventRow | undefined>;
+  /** The paused turns, which tell what their person approved for later calls. */
+  jobs?: ApprovalJobs;
   /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
@@ -43,7 +53,7 @@ export interface RunIngress {
   /** Placed in a route where its execution begins: the rest of the route runs there. */
   handOver: (protocol: RunHandoverProtocol) => RequestHandler;
   /** Hands over a queued response whose worker token was checked; `false` when it runs here. */
-  handOverWorker: (req: Request, res: Response, claims: WorkerClaims) => Promise<boolean>;
+  handOverWorker: NonNullable<BackgroundResponseWorkerAuthDependencies['handOver']>;
 }
 
 /**
@@ -66,8 +76,10 @@ export function createRunIngress({
   readTurnSignIn,
   readGrant,
   readEventRow,
+  jobs,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
+  const readApproved = jobs && createApprovalReader(jobs);
   let target: RunHostTarget | undefined;
 
   /**
@@ -133,18 +145,23 @@ export function createRunIngress({
       }
     }
     const event = turn ? await readEventRow?.(request) : undefined;
+    const approved = turn ? await readApproved?.(request) : undefined;
+    const { balance, ...grant } = await granted;
+    const ip = getBanIp(request);
     const claims = {
       requestId,
       runId: requestId,
       userId,
       ...(tenantId ? { tenantId } : {}),
       ...(authStrategy ? { authStrategy } : {}),
+      ...(ip ? { ip } : {}),
       ...(signIn ? { signIn } : {}),
       ...(turn ? { turn } : {}),
       ...(event ? { event } : {}),
+      ...(balance ? { balance } : {}),
+      ...(approved ? { approved } : {}),
     };
-    const grant = packRunGrant(await granted);
-    return send(to, request, res, { protocol, grant }, claims);
+    return send(to, request, res, { protocol, grant: packRunGrant(grant) }, claims);
   }
 
   return {
@@ -158,17 +175,20 @@ export function createRunIngress({
       if (!target || (protocol === 'responses' && req.body?.background === true)) return next();
       start(target, protocol, req as RunHandoverRequest, res).catch(next);
     },
-    handOverWorker: async (req, res, claims) => {
+    handOverWorker: async (req, res, claims, responses) => {
       if (!target) return false;
       const request = req as RunHandoverRequest;
       const { userId, tenantId, responseId: runId, sourceKeyId: keyId } = claims;
       const to = target;
-      const grant = packRunGrant(await readGrant({ userId, tenantId }));
+      const [{ balance, ...grant }, approved] = await Promise.all([
+        readGrant({ userId, tenantId }),
+        readApproved?.(request, { claims, responses }),
+      ]);
       await send(
         to,
         request,
         res,
-        { protocol: 'responses', worker: claims, grant },
+        { protocol: 'responses', worker: claims, grant: packRunGrant(grant) },
         {
           requestId: request.requestId ?? randomUUID(),
           runId,
@@ -176,6 +196,8 @@ export function createRunIngress({
           ...(tenantId ? { tenantId } : {}),
           signIn: { kind: 'key', keyId },
           queued: true,
+          ...(balance ? { balance } : {}),
+          ...(approved ? { approved } : {}),
         },
       );
       return true;

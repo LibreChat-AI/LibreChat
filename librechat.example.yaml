@@ -1236,6 +1236,10 @@ endpoints:
   #   # without what only the web process uses (JWT_SECRET, OPENID_CLIENT_SECRET, EMAIL_PASSWORD,
   #   # RAG_JWT_SECRET, CODEAPI_JWT_PRIVATE_KEY and the like), with which it does not start. Both
   #   # need the same AGENT_SIGNING_KEY, USE_REDIS and USE_REDIS_STREAMS.
+  #   # The second one can have a MongoDB login of its own in its MONGO_URI, with the privileges that
+  #   # `npm run --silent agent-host:rights -- <database>` prints. It then sees users without their
+  #   # passwords, second factors and sessions, through a view that the web process creates. Amazon
+  #   # DocumentDB 5 and older have no views, so there the login also needs `find` on `users`.
   #   # Neither address is for the public: use a private network, or https between machines.
   #   host:
   #     url: http://localhost:3081      # where the web process reaches the second one
@@ -1246,6 +1250,11 @@ endpoints:
   #     # queueTimeoutMs: 30000         # how long the second one waits for work to be queued
   #     # tokenTimeoutMs: 60000         # how long it waits for a token of the run's user
   #     # ticketGraceMs: 3600000        # how long a run may still ask for one after its end
+  #     # MCP servers of `type: stdio` run in the second process, also for tool lists and Apps.
+  #     # Both processes need the same settings and variables for them, and with several replicas
+  #     # of the second one those must reach each other on its port.
+  #     # programPingMs: 15000          # how often each side of such a connection is heard
+  #     # programIdleMs: 45000          # it ends when one side is not heard for this long
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:
@@ -2710,6 +2719,10 @@ endpoints:
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed
 #     maxPerMinute: 30       # Reports one person may send in a minute
+#   markup:                  # People draw on an artifact and add notes, to show their agent what they mean
+#     enabled: false         # (default: false) turn it on only after every server was updated
+#     # retentionDays: 90    # The most days a drawing lasts. Without it: as long as the chat it was sent in
+#     maxPerMinute: 30       # Drawings one person may send in a minute
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or

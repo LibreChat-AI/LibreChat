@@ -20,6 +20,8 @@ export interface PageProps {
   lead?: ReactNode;
   /** See `Panel`. */
   fileLimit?: number;
+  /** See `Panel`. */
+  canMark?: boolean;
 }
 
 /**
@@ -34,6 +36,7 @@ export default function Page({
   onAsk,
   lead,
   fileLimit,
+  canMark,
 }: PageProps) {
   const localize = useLocalize();
   const { data: known } = useArtifactQuery(artifactId);
@@ -52,6 +55,7 @@ export default function Page({
     <Panel
       lead={lead}
       fileLimit={fileLimit}
+      canMark={canMark}
       title={title}
       version={version}
       artifactId={artifactId}

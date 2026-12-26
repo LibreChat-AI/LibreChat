@@ -1,6 +1,7 @@
 import type { MCPAppBindingSubject } from './binding';
-import { markSecret, withSecretMarks } from '../sealed';
 import { createMCPAppBindingCodec } from './binding';
+import { withSecretMarks } from '../sealed';
+import { markSecret } from '../mark';
 
 const url = 'https://mcp.example.com/mcp';
 const subject = (change: Partial<MCPAppBindingSubject> = {}): MCPAppBindingSubject => ({

@@ -12,6 +12,7 @@ import type {
   TArtifactAddress,
   TArtifactVersion,
   TArtifactFindings,
+  TArtifactVersionRef,
   TArtifactDetail,
   TArtifactErrorCode,
 } from 'librechat-data-provider';
@@ -48,15 +49,26 @@ jest.mock('librechat-data-provider', () => {
 /** The address is loaded by a frame, which `Viewer.test.tsx` covers. */
 jest.mock('../Frame', () => ({
   __esModule: true,
-  default: ({ url, onFindings, onCall, onRenew }: FrameProps) => {
+  default: ({ url, onFindings, onCall, onRenew, layer }: FrameProps) => {
     mockTell = (findings) => onFindings(findings, 'display');
     mockRenew = onRenew;
     return (
       <div data-testid="frame" data-live={onCall !== undefined}>
         {url}
+        {layer?.(
+          { stage: document.body, fit: () => {}, send: () => {}, listen: () => () => {} },
+          false,
+        )}
       </div>
     );
   },
+}));
+/** What people draw with, which `markup/__tests__` cover. */
+jest.mock('../markup/Layer', () => ({
+  __esModule: true,
+  default: ({ version, onClose }: { version: number; onClose: () => void }) => (
+    <button type="button" onClick={onClose}>{`Drawing on version ${version}`}</button>
+  ),
 }));
 /** What answers the calls of a live page, which `Live.test.tsx` covers. */
 jest.mock('../live/Live', () => ({ __esModule: true, default: () => <p>{'Live bar'}</p> }));
@@ -116,7 +128,12 @@ const onClose = jest.fn();
 const onAsk = jest.fn();
 const onHold = jest.fn();
 
-function Host({ first, drawn }: { first: number; drawn?: string }) {
+interface HostProps {
+  first: TArtifactVersionRef;
+  drawn?: string;
+  canMark?: boolean;
+}
+function Host({ first, drawn, canMark }: HostProps) {
   const [shown, setShown] = useState(first);
   return (
     <Panel
@@ -125,6 +142,7 @@ function Host({ first, drawn }: { first: number; drawn?: string }) {
       version={shown}
       title="From the card"
       drawn={drawn}
+      canMark={canMark}
       onShow={(next, held) => {
         onHold(held);
         setShown(next);
@@ -134,12 +152,12 @@ function Host({ first, drawn }: { first: number; drawn?: string }) {
     />
   );
 }
-const open = (first: number) =>
+const open = (first: TArtifactVersionRef, canMark?: boolean) =>
   render(
     <QueryClientProvider
       client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
     >
-      <Host first={first} />
+      <Host first={first} canMark={canMark} />
     </QueryClientProvider>,
   );
 function later<T>() {
@@ -709,6 +727,33 @@ it('notices in the list of versions that access has ended', async () => {
   get.mockRejectedValueOnce(failure(404, 'not_found'));
   await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
   expect(await screen.findByText(/This artifact is not available/)).toBeVisible();
+});
+
+describe('marking for the agent', () => {
+  it('is offered only where it is switched on', async () => {
+    open(3);
+    await frame(3);
+    expect(button('Mark for the agent')).toBeNull();
+  });
+
+  it('stays at the version that is drawn on, and leaves the page as it is', async () => {
+    open('live', true);
+    await screen.findByText('https://view.example/live');
+    await userEvent.click(screen.getByRole('button', { name: 'Mark for the agent' }));
+    const drawing = await screen.findByRole('button', { name: 'Drawing on version 3' });
+    expect(view).toHaveBeenCalledTimes(1);
+    expect(button('Mark for the agent')).toBeNull();
+    await userEvent.click(drawing);
+    expect(button(/^Drawing on/)).toBeNull();
+    expect(button('Mark for the agent')).toBeInTheDocument();
+  });
+
+  it('gives way to the code, where there is nothing to draw on', async () => {
+    open(3, true);
+    await frame(3);
+    await userEvent.click(screen.getByRole('button', { name: 'Show code' }));
+    expect(button('Mark for the agent')).toBeNull();
+  });
 });
 
 describe('editing the text', () => {

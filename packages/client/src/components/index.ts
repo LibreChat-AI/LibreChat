@@ -41,6 +41,7 @@ export * from './Toast';
 export * from './Tooltip';
 export * from './Pagination';
 export * from './Progress';
+export * from './Stepper';
 export * from './SegmentedMeter';
 export * from './Collapsible';
 export * from './InputOTP';

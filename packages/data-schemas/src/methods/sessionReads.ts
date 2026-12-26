@@ -29,7 +29,6 @@ export interface SessionReaderScope {
 
 export interface SessionReadPosition {
   id: string;
-  createdAt?: string;
 }
 
 type Page<T> = { rows: T[]; next: SessionReadPosition | null };
@@ -83,6 +82,7 @@ export interface SessionReadMethods {
     limit: number,
     after?: SessionReadPosition,
   ): Promise<Page<Agent>>;
+  /** Answers `stale` when the row that `after` names is no longer in the chat. */
   listReadableSessionEvents(
     scope: SessionReaderScope,
     conversationId: string,
@@ -90,7 +90,7 @@ export interface SessionReadMethods {
     after?: SessionReadPosition,
     /** A check this read continues instead of making its own. */
     access?: SessionAccess,
-  ): Promise<Page<Event> | null>;
+  ): Promise<Page<Event> | 'stale' | null>;
   readSessionUsage(
     scope: SessionReaderScope,
     conversationId: string,
@@ -150,8 +150,8 @@ function size(limit: number) {
 }
 
 /** Advance over the bounded candidate page, even if no row in it is visible. */
-function page<T extends Row>(rows: T[], limit: number, position: (row: T) => SessionReadPosition) {
-  const next = rows.length > limit ? position(rows[limit - 1]) : null;
+function page<T extends Row>(rows: T[], limit: number): SessionReadPosition | null {
+  const next = rows.length > limit ? { id: String(rows[limit - 1]._id) } : null;
   if (next) rows.pop();
   return next;
 }
@@ -298,7 +298,7 @@ function reader(
         .read('primary')
         .maxTimeMS(timeoutMs)
         .lean<Row[]>();
-      const next = page(candidates, limit, ({ _id }) => ({ id: String(_id) }));
+      const next = page(candidates, limit);
       if (!candidates.length) return { rows: [], next };
       const rows = await Conversation.find({
         ...scopeFor(scope),
@@ -348,7 +348,7 @@ function reader(
         .read('primary')
         .maxTimeMS(timeoutMs)
         .lean<Array<Row & Agent>>();
-      const next = page(rows, limit, ({ _id }) => ({ id: String(_id) }));
+      const next = page(rows, limit);
       const grants = await allowed(
         scope,
         rows.map(({ _id }) => _id),
@@ -365,7 +365,22 @@ function reader(
       const row = await authorized(scope, conversationId, access);
       if (!row) return null;
       const Message = mongoose.models.Message as Model<IMessage>;
-      const date = after?.createdAt ? new Date(after.createdAt) : undefined;
+      const last = after && {
+        ...scopeFor(scope),
+        conversationId,
+        _id: new Types.ObjectId(after.id),
+        createdAt: { $type: 'date' as const },
+      };
+      const date =
+        last &&
+        (
+          await Message.findOne(last)
+            .select('createdAt')
+            .read('primary')
+            .maxTimeMS(timeoutMs)
+            .lean<Pick<IMessage, 'createdAt'>>()
+        )?.createdAt;
+      if (last && !date) return 'stale';
       const parts = { $cond: [{ $isArray: '$content' }, '$content', []] };
       const excerpt = (chars: number, count: number) => ({
         $cond: [
@@ -395,11 +410,8 @@ function reader(
             ...scopeFor(scope),
             conversationId,
             createdAt: { $type: 'date' },
-            ...(date && {
-              $or: [
-                { createdAt: { $lt: date } },
-                { createdAt: date, _id: { $lt: new Types.ObjectId(after!.id) } },
-              ],
+            ...(last && {
+              $or: [{ createdAt: { $lt: date } }, { createdAt: date, _id: { $lt: last._id } }],
             }),
           },
         },
@@ -486,10 +498,7 @@ function reader(
         .read('primary')
         .option({ maxTimeMS: timeoutMs });
       if (!(await current(scope, row))) return null;
-      const next = page(rows, limit, ({ _id, createdAt }) => ({
-        id: String(_id),
-        createdAt: createdAt.toISOString(),
-      }));
+      const next = page(rows, limit);
       return { rows: rows.flatMap(({ event }) => (event ? [event] : [])), next };
     },
     async readSessionUsage(scope, conversationId, access) {
@@ -515,4 +524,4 @@ function reader(
   };
 }
 
-type ArrayRow = Row & { createdAt: Date; event: Event | null };
+type ArrayRow = Row & { event: Event | null };
