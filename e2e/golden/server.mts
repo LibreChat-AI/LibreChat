@@ -35,10 +35,7 @@ const REDIS = {
   USE_REDIS_STREAMS: 'true',
   E2E_REQUIRE_REDIS_STREAMS: 'true',
   REDIS_URI,
-  REDIS_KEY_PREFIX: `golden-${randomBytes(6).toString('hex')}`,
 };
-/** Where the servers of this process keep their Redis keys. */
-export const REDIS_KEY_PREFIX = REDIS.REDIS_KEY_PREFIX;
 
 /** Runs of the agents API execute in a second process, in every file (`npm run e2e:golden:host`). */
 export const HOSTED = process.env.GOLDEN_HOST === 'true';
@@ -227,6 +224,8 @@ export class Server {
   /** With `linked`: stands before `host`. */
   link: Link | undefined;
   mongo = '';
+  /** Starts its Redis keys. An installation with another database must not find its runs. */
+  prefix = '';
   /** The database as the process that executes runs may use it. */
   private limited = '';
   /** Where in the log the last `startHost` begins. */
@@ -270,6 +269,7 @@ export class Server {
       await this.link.start();
     }
     this.mongo = first ? first.mongo : await this.createDatabase();
+    this.prefix = first ? first.prefix : `golden-${randomBytes(6).toString('hex')}`;
     this.limited = first?.limited ?? '';
 
     const pick = this.setup.port ?? freePort;
@@ -313,7 +313,7 @@ export class Server {
       E2E_USE_MEMORY_MONGO: 'false',
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
-      ...(this.setup.redis && REDIS),
+      ...(this.setup.redis && { ...REDIS, REDIS_KEY_PREFIX: this.prefix }),
       ...(this.setup.host && SIGNING),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
