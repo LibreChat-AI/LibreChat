@@ -379,10 +379,15 @@ export type TArtifactNoteMark = {
   type: TArtifactMark['type'];
   /** Across and down, in thousandths of what was visible. */
   points: [number, number][];
-  /** How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. */
+  /**
+   * How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. With
+   * `isFixed`, the part alone, if anything.
+   */
   scroll: number;
   /** It moves with the part of the page that scrolls most, and not only with the page. */
   isInPart?: boolean;
+  /** It stays where it is while the page scrolls. */
+  isFixed?: boolean;
   note?: string;
 };
 

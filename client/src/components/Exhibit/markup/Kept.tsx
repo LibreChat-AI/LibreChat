@@ -10,7 +10,7 @@ import type { MarkLink } from '../bridge';
 import type { Answer } from './page';
 import { useArtifactNotesQuery, useDeleteArtifactNoteMutation } from './useNotes';
 import { useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
-import { MAX_MARKS, aimOf, toSent } from './model';
+import { MAX_MARKS, aimOf, driftOf, toSent } from './model';
 import useLocalize from '~/hooks/useLocalize';
 import { useFit, useRoom } from './useFit';
 import { lookAt } from './page';
@@ -24,14 +24,15 @@ const chosenAtom = atom<string | null>(null);
 const sizeOf = ({ size: [width, height] }: TArtifactNote): Size => ({ width, height });
 const isAlike = (a: Size, b: Size): boolean => a.width === b.width && a.height === b.height;
 
-function toMark({ noteId, type, points, scroll, isInPart = false }: TArtifactNote): Mark {
+function toMark(note: TArtifactNote): Mark {
+  const { noteId, type, points, scroll, isInPart = false, isFixed = false } = note;
   return {
     id: noteId,
     type,
     points: points.map(([x, y]): Point => [x / 1_000, y / 1_000]),
-    /** The part of the page is in it already, where the mark moves with that. */
-    scroll: { page: scroll, part: 0 },
-    look: { isInPart },
+    /** The part of the page is in it already, where the mark moves with both. */
+    scroll: isFixed ? { page: 0, part: scroll } : { page: scroll, part: 0 },
+    look: { isInPart, isFixed },
   };
 }
 
@@ -187,15 +188,13 @@ export default function Kept({
     return !note || note.isOwn ? undefined : authorOf(note, localize);
   };
   const scale = useFit(link, room, size, false);
-  const drift = ({ scroll, look }: Mark, at = now): number =>
-    scroll.page - at.page - (look?.isInPart ? at.part : 0);
 
   const dock = useRef<HTMLDivElement>(null);
   useEffect(() => dock.current?.focus(), []);
 
   const reveal = (mark: Mark) => {
     const [x, y] = mark.points[0];
-    const away = drift(mark, last.current);
+    const away = driftOf(mark, last.current);
     if (away !== 0) {
       page.current?.scroll(x, y, away);
     }
@@ -208,7 +207,12 @@ export default function Kept({
       reveal(lost);
     }
   });
-  const choose = ({ note }: Numbered) => {
+  const choose = ({ note, mark }: Numbered) => {
+    if (isReady && lost && note.noteId === chosen) {
+      /** Chosen before, but the page may have been scrolled since. */
+      reveal(mark);
+      return;
+    }
     isFound.current = null;
     setChosen(note.noteId);
     if (note.version !== version) {
@@ -293,7 +297,7 @@ export default function Kept({
             marks={marks}
             scale={scale}
             chosen={chosen}
-            driftOf={(mark) => drift(mark)}
+            driftOf={(mark) => driftOf(mark, now)}
             numberOf={(i) => shown[i].number}
             noteOf={({ id }) => notes.get(id)?.note}
             authorOf={otherOf}

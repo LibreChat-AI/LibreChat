@@ -10,10 +10,6 @@ import type {
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { visibleArtifact } from './read';
 
-/** On one artifact. Two people at the same moment can go over it a little. */
-const MAX_NOTES = 500;
-const MAX_NOTES_EACH = 100;
-
 export interface ExhibitNoteMethods {
   /** Keeps all of them or none. The caller has checked the access. */
   keepArtifactNotes: (input: KeepArtifactNotesInput) => Promise<'kept' | 'full' | 'gone'>;
@@ -36,26 +32,47 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
     artifactId,
   });
 
+  /** The number on the notes of a person here, if there are any without a name. */
+  async function numberOf(artifactId: string, user: string): Promise<number | undefined> {
+    const Note: Model<IArtifactNote> = mongoose.models.ArtifactNote;
+    const key = keyOf(artifactId, 'numberOfArtifactReader');
+    const lowest = await Note.findOne({ ...key, user, reader: { $exists: true } })
+      .sort({ reader: 1 })
+      .select('reader')
+      .lean<Pick<IArtifactNote, 'reader'>>();
+    return lowest?.reader;
+  }
+
   /**
    * The number that stands for a person here: the one on their notes, or else the next. Somebody who
    * deletes all of theirs gets a new one, as nothing else says which one they had.
    */
   async function readerOf(artifactId: string, user: string): Promise<number | undefined> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    const Note: Model<IArtifactNote> = mongoose.models.ArtifactNote;
-    const key = keyOf(artifactId, 'readerOfArtifactNotes');
-    const own = await Note.findOne({ ...key, user, reader: { $exists: true } })
-      .select('reader')
-      .lean<Pick<IArtifactNote, 'reader'>>();
-    if (own) {
-      return own.reader;
+    const own = await numberOf(artifactId, user);
+    if (own !== undefined) {
+      return own;
     }
     const artifact = await Artifact.findOneAndUpdate(
-      { ...visibleArtifact, ...key },
+      { ...visibleArtifact, ...keyOf(artifactId, 'readerOfArtifactNotes') },
       { $inc: { readerCount: 1 } },
       { returnDocument: 'after', timestamps: false },
     ).lean<LeanArtifact>();
     return artifact?.readerCount;
+  }
+
+  /**
+   * Two first notes of one person at the same moment have got a number each. Whichever is stored last
+   * finds the other here, so that the lower number stays for all of theirs.
+   */
+  async function joinReaders(artifactId: string, user: string): Promise<void> {
+    const Note: Model<IArtifactNote> = mongoose.models.ArtifactNote;
+    const lowest = await numberOf(artifactId, user);
+    if (lowest === undefined) {
+      return;
+    }
+    const key = keyOf(artifactId, 'joinArtifactReaders');
+    await Note.updateMany({ ...key, user, reader: { $gt: lowest } }, { $set: { reader: lowest } });
   }
 
   async function nameArtifactNotes(
@@ -72,6 +89,7 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
 
   async function keepArtifactNotes({
     marks,
+    limits,
     ...about
   }: KeepArtifactNotesInput): Promise<'kept' | 'full' | 'gone'> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
@@ -82,7 +100,7 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
       Note.countDocuments(key),
       Note.countDocuments({ ...key, user }),
     ]);
-    if (all + marks.length > MAX_NOTES || own + marks.length > MAX_NOTES_EACH) {
+    if (all + marks.length > limits.all || own + marks.length > limits.each) {
       return 'full';
     }
     const reader = about.isNamed ? undefined : await readerOf(artifactId, user);
@@ -96,6 +114,9 @@ export function createExhibitNoteMethods(mongoose: typeof import('mongoose')): E
       noteId: `nt_${randomBytes(8).toString('hex')}`,
     }));
     await Note.insertMany(notes);
+    if (reader !== undefined) {
+      await joinReaders(artifactId, user);
+    }
     /** After the notes, so that `settle` never clears the time of ones it has not seen. */
     const { matchedCount } = await Artifact.updateOne(
       { ...key, deletingAt: { $exists: false } },

@@ -7309,13 +7309,23 @@ export const exhibitsConfigSchema = z
          * link. Turning this off hides them and deletes none.
          */
         keep: z.boolean().default(false),
+        /** Kept notes on one artifact. Two people at the same moment can go over it a little. */
+        maxNotes: z.number().int().min(1).max(2_000).default(500),
+        /** Those of one person on one artifact. */
+        maxNotesPerPerson: z.number().int().min(1).max(2_000).default(100),
         /** The most days a drawing lasts, even if its chat is still there. Kept notes stay. */
         retentionDays: z.number().int().min(1).max(3_650).optional(),
         /** Drawings one person may send or keep in a minute. */
         maxPerMinute: z.number().int().min(1).max(1_000).default(30),
       })
       .strict()
-      .default({ enabled: false, keep: false, maxPerMinute: 30 }),
+      .default({
+        enabled: false,
+        keep: false,
+        maxNotes: 500,
+        maxNotesPerPerson: 100,
+        maxPerMinute: 30,
+      }),
     /**
      * Links that open one artifact for people without an account. Only who may share the artifact,
      * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.

@@ -339,6 +339,7 @@ export const artifactNoteSchema: Schema<IArtifactNote> = new Schema<IArtifactNot
     points: { type: [[Number]], required: true },
     scroll: { type: Number, required: true },
     isInPart: { type: Boolean },
+    isFixed: { type: Boolean },
     note: { type: String },
     isNamed: { type: Boolean },
     reader: { type: Number },

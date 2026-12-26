@@ -209,6 +209,33 @@ it('scrolls to a note that is chosen, and opens the version that it is on', asyn
   expect(onVersion).toHaveBeenCalledWith(1);
 });
 
+it('goes back to a note that is chosen again after the page was scrolled', async () => {
+  await open([note('a', { scroll: 1200 })]);
+  await press(/Note a/);
+  await waitFor(() => expect(place.page).toBe(1200));
+  place = { page: 0, part: 0 };
+  act(() => tell({ params: { ...place, isMoving: false } }));
+  await press(/Note a/);
+  await waitFor(() => expect(place.page).toBe(1200));
+});
+
+it('leaves a note in its place that is on something fixed', async () => {
+  await open([
+    note('a', { isFixed: true }),
+    note('b', { isFixed: true, isInPart: true, scroll: 40, points: [[200, 200]] }),
+  ]);
+  const at = () =>
+    [...screen.getByTestId('exhibit-sketch').querySelectorAll('[data-mark]')].map((badge) =>
+      badge.closest('g[transform]')?.getAttribute('transform'),
+    );
+  const before = at();
+  act(() => tell({ params: { page: 300, part: 0, isMoving: false } }));
+  expect(at()).toEqual(before);
+  act(() => tell({ params: { page: 300, part: 40, isMoving: false } }));
+  expect(at()[0]).toBe(before[0]);
+  expect(at()[1]).not.toBe(before[1]);
+});
+
 it('puts them into a message as the words of others, with what is there now', async () => {
   await open([
     note('a', { note: 'Say "no"' }),

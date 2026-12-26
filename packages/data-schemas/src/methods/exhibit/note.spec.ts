@@ -51,8 +51,10 @@ async function publish(): Promise<string> {
   });
   return artifactId;
 }
+const limits = { all: 500, each: 100 };
+const about = { number: 2, size: [800, 600], limits };
 const keep = (artifactId: string, user = me, marks = [mark], isNamed = true) =>
-  methods.keepArtifactNotes({ artifactId, number: 2, user, size: [800, 600], isNamed, marks });
+  methods.keepArtifactNotes({ ...about, artifactId, user, isNamed, marks });
 const notedAt = async (artifactId: string) =>
   (await Artifact.findOne({ artifactId }).lean<IArtifact>())?.notedAt;
 
@@ -146,6 +148,26 @@ it('gives a person one number on an artifact, and only where the name is not sho
     [false, 1],
   ]);
   expect(await readers(second)).toEqual([[false, 1]]);
+});
+
+it('takes as many as the caller allows', async () => {
+  const id = await publish();
+  const input = { ...about, artifactId: id, isNamed: true, marks: [mark, mark] };
+  const few = (user: string) =>
+    methods.keepArtifactNotes({ ...input, user, limits: { all: 3, each: 2 } });
+  expect([await few(me), await few(me), await few(other)]).toEqual(['kept', 'full', 'full']);
+  expect(await methods.listArtifactNotes(id)).toHaveLength(2);
+});
+
+it('gives a person one number who keeps the first notes from many tabs at once', async () => {
+  const id = await publish();
+  await keep(id, other, [mark], false);
+  await Promise.all(Array.from({ length: 8 }, () => keep(id, me, [mark], false)));
+  const notes = await methods.listArtifactNotes(id);
+  const readersOf = (user: string) =>
+    new Set(notes.filter((note) => String(note.user) === user).map(({ reader }) => reader));
+  expect([notes.length, readersOf(me).size, readersOf(other).size]).toEqual([9, 1, 1]);
+  expect(readersOf(me)).not.toEqual(readersOf(other));
 });
 
 it('gives nobody the number of somebody whose notes are gone', async () => {

@@ -120,7 +120,7 @@ const inGrid = (value: number): number =>
 
 /** How far the page was scrolled at a mark, with the part of it that the mark moves with. */
 function depthOf({ scroll, look }: Mark): number {
-  const distance = scroll.page + (look?.isInPart ? scroll.part : 0);
+  const distance = (look?.isFixed ? 0 : scroll.page) + (look?.isInPart ? scroll.part : 0);
   return Math.max(0, Math.round(distance / ARTIFACT_NOTE_STEP) * ARTIFACT_NOTE_STEP);
 }
 
@@ -139,6 +139,7 @@ export function toKept(mark: Mark, note = ''): TArtifactNoteMark {
     points: points.map(([x, y]) => [measure(x), measure(y)]),
     scroll: depthOf(mark),
     ...(look?.isInPart && { isInPart: true }),
+    ...(look?.isFixed && { isFixed: true }),
     ...(said && { note: said }),
   };
 }

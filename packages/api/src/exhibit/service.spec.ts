@@ -1959,6 +1959,19 @@ describe('kept notes', () => {
     expect((await call(manager, 'get', url)).body.artifact).not.toHaveProperty('isNoted');
   });
 
+  it('have no depth where they do not scroll with the page', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const pin = { ...kept.marks[0], isFixed: true };
+    const marks = [pin, { ...pin, isInPart: true }];
+    const { status, body } = await keep(user, url, { ...kept, marks });
+    expect(status).toBe(201);
+    expect(body.notes).toMatchObject([
+      { isFixed: true, scroll: 0 },
+      { isFixed: true, isInPart: true, scroll: 96 },
+    ]);
+  });
+
   it('can be deleted by their author and by editors, also after the right to comment ended', async () => {
     const [owner, author, other] = [newUser(), newUser(), newUser()];
     const { url, artifact } = await create(owner);
@@ -2106,6 +2119,7 @@ describe('kept notes', () => {
       { ...pin, scroll: 32_768 },
       { ...pin, scroll: 'PRIVATE' },
       { ...pin, isInPart: 'PRIVATE' },
+      { ...pin, isFixed: 'PRIVATE' },
       { ...pin, type: 'pen' },
       { ...pin, note: 'x'.repeat(501) },
     ];
@@ -2155,9 +2169,9 @@ describe('kept notes', () => {
   it('say that the artifact is full', async () => {
     const user = newUser();
     const { url } = await create(user);
-    jest.spyOn(mongoose.models.ArtifactNote, 'countDocuments').mockResolvedValue(100);
+    settings = { markup: { enabled: true, keep: true, maxNotesPerPerson: 2 } };
+    expect((await keep(user, url)).status).toBe(201);
     const refused = await keep(user, url);
-    jest.restoreAllMocks();
     expect([refused.status, refused.body]).toEqual([409, { error: { code: 'notes_full' } }]);
   });
 });

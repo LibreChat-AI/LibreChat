@@ -202,6 +202,36 @@ test('keeps a mark on what stays in its place while the page scrolls', async ({ 
   await expect.poll(() => distance(tab, '#bar')).toBeLessThan(before + 2);
 });
 
+test('keeps a note on what stays in its place while the page scrolls', async ({ page: tab }) => {
+  await tab.goto(`${server.url}/panel/?state=shelved-fixed&mark&notes`);
+  await expect(artifact(tab).locator('#bar')).toBeVisible();
+  const down = () =>
+    artifact(tab)
+      .locator('body')
+      .evaluate(() => window.scrollTo(0, 120));
+  await down();
+  await button(tab, 'Mark for the agent').click();
+  const sketch = sketchOf(tab);
+  await expect(sketch).toHaveClass(/touch-none/);
+  await settled(tab);
+  const [bar, area] = [await place(tab, '#bar'), await sketch.boundingBox()];
+  const [x, y] = [bar.x - area!.x, bar.y - area!.y];
+  await button(tab, 'Box').click();
+  await drag(tab, sketch, [x + 2, y + 2], [x + 180, y + 58]);
+  await expect(button(tab, /^Mark 1: Box Bar/)).toBeVisible();
+  const before = await distance(tab, '#bar');
+  const sent = tab.waitForRequest((request) => request.url().endsWith('/notes'));
+  await button(tab, 'Keep on artifact').click();
+  expect((await sent).postDataJSON().marks).toMatchObject([{ isFixed: true, scroll: 0 }]);
+  await tab.reload();
+  await expect(artifact(tab).locator('#bar')).toBeVisible();
+  await button(tab, 'Notes').click();
+  await expect.poll(() => distance(tab, '#bar')).toBeLessThan(before + 5);
+  await down();
+  await settled(tab);
+  await expect.poll(() => distance(tab, '#bar')).toBeLessThan(before + 5);
+});
+
 test('counts no elements that look the same among very many', async ({ page: tab }) => {
   const sketch = await open(tab, 'many');
   const first = await artifact(tab).getByText('Order').first().boundingBox();

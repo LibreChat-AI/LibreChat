@@ -334,9 +334,13 @@ export interface IArtifactNote {
   type: ArtifactMarkupMark['type'];
   /** Across and down, in thousandths of what was visible. */
   points: number[][];
-  /** How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. */
+  /**
+   * How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. With
+   * `isFixed`, the part alone, if anything.
+   */
   scroll: number;
   isInPart?: boolean;
+  isFixed?: boolean;
   note?: string;
   /**
    * The author was told that others see their name. Never changed later, and without it the name
@@ -353,7 +357,7 @@ export type LeanArtifactNote = IArtifactNote & { _id: Types.ObjectId };
 
 export type ArtifactNoteMark = Pick<
   IArtifactNote,
-  'type' | 'points' | 'scroll' | 'isInPart' | 'note'
+  'type' | 'points' | 'scroll' | 'isInPart' | 'isFixed' | 'note'
 >;
 
 export interface KeepArtifactNotesInput {
@@ -363,6 +367,8 @@ export interface KeepArtifactNotesInput {
   size: number[];
   isNamed: boolean;
   marks: ArtifactNoteMark[];
+  /** The most notes on the artifact, and of this person there. */
+  limits: { all: number; each: number };
 }
 
 export type LeanArtifactMarkup = IArtifactMarkup & { _id: Types.ObjectId };

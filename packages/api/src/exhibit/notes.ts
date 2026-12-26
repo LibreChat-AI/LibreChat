@@ -24,6 +24,7 @@ const point = z.tuple([thousandth, thousandth]);
 const about = {
   scroll: z.number().int().min(0).max(ARTIFACT_NOTE_DEPTH).multipleOf(ARTIFACT_NOTE_STEP),
   isInPart: z.literal(true).optional(),
+  isFixed: z.literal(true).optional(),
   note: z
     .string()
     .max(MAX_NOTE)
@@ -35,20 +36,25 @@ const notesSchema = z
     size: z.tuple([side, side]),
     marks: z
       .array(
-        z.discriminatedUnion('type', [
-          z.object({ type: z.literal('pin'), points: z.tuple([point]), ...about }).strict(),
-          z.object({ type: z.literal('box'), points: z.tuple([point, point]), ...about }).strict(),
-          z
-            .object({ type: z.literal('arrow'), points: z.tuple([point, point]), ...about })
-            .strict(),
-          z
-            .object({
-              type: z.literal('pen'),
-              points: z.array(point).min(2).max(MAX_POINTS),
-              ...about,
-            })
-            .strict(),
-        ]),
+        z
+          .discriminatedUnion('type', [
+            z.object({ type: z.literal('pin'), points: z.tuple([point]), ...about }).strict(),
+            z
+              .object({ type: z.literal('box'), points: z.tuple([point, point]), ...about })
+              .strict(),
+            z
+              .object({ type: z.literal('arrow'), points: z.tuple([point, point]), ...about })
+              .strict(),
+            z
+              .object({
+                type: z.literal('pen'),
+                points: z.array(point).min(2).max(MAX_POINTS),
+                ...about,
+              })
+              .strict(),
+          ])
+          /** How far the page was scrolled says nothing about what does not scroll with it. */
+          .transform((mark) => (mark.isFixed && !mark.isInPart ? { ...mark, scroll: 0 } : mark)),
       )
       .min(1)
       .max(MAX_MARKS),
@@ -96,7 +102,7 @@ function toAuthor(
 
 /** Never with an id of the author: the list goes to everybody who sees the artifact. */
 function toNote(row: LeanArtifactNote, viewer: string, names: Names): TArtifactNote {
-  const { noteId, number, size, type, points, scroll, isInPart, note, user } = row;
+  const { noteId, number, size, type, points, scroll, isInPart, isFixed, note, user } = row;
   return {
     noteId,
     version: number,
@@ -105,6 +111,7 @@ function toNote(row: LeanArtifactNote, viewer: string, names: Names): TArtifactN
     points: points.map(([x, y]) => [x, y]),
     scroll,
     ...(isInPart && { isInPart }),
+    ...(isFixed && { isFixed }),
     ...(note && { note }),
     isOwn: user.toString() === viewer,
     ...toAuthor(row, names),
@@ -165,9 +172,10 @@ export function createArtifactNotes({ db, check }: ArtifactNotesDeps): ArtifactN
     if (!access.ok) {
       return access;
     }
-    const { enabled, keep } = markupSettingsOf(config);
+    const { enabled, keep, maxNotes, maxNotesPerPerson } = markupSettingsOf(config);
+    const limits = { all: maxNotes, each: maxNotesPerPerson };
     return enabled && keep
-      ? { ok: true as const, artifact, permissions: access.permissions }
+      ? { ok: true as const, artifact, limits, permissions: access.permissions }
       : fail('markup_disabled');
   }
 
@@ -217,6 +225,7 @@ export function createArtifactNotes({ db, check }: ArtifactNotesDeps): ArtifactN
         size,
         isNamed,
         marks,
+        limits: entered.limits,
       });
       if (kept !== 'kept') {
         return fail(kept === 'full' ? 'notes_full' : 'not_found');
