@@ -182,6 +182,10 @@ export async function reconcileGenerationLifecycle(
       sub.submission.conversation?.conversationId || String(Constants.NEW_CONVO),
       generationCreatedAt,
     );
+    if (run.optimisticStreamIds.has(currentStreamId)) {
+      /** Armed before the chat had its id, the override is still keyed by the new chat. */
+      host.pane.clearDrainAfterAbort(String(Constants.NEW_CONVO), generationCreatedAt);
+    }
   }
   let reconciliationOutcome: 'completed' | 'aborted' | 'error' = 'aborted';
   if (event.terminalStatus === 'complete') {

@@ -11,6 +11,7 @@ import {
   authorizeTerminalTeardown,
   reconcileGenerationLifecycle,
 } from '../resumable';
+import { clearMatchingDrainAfterAbort, matchesInterruptArm } from '../steer/drain';
 import { createHost, createScheduler } from '../__fixtures__/resumable';
 
 const submission = {
@@ -297,6 +298,25 @@ describe('reconcileGenerationLifecycle for a chat the pane just created', () => 
     const ctx: TerminalContext = { sub, host, applyPendingAction: jest.fn() };
     return { host, run, ctx };
   };
+
+  it('leaves no interrupt armed under the new chat when abort persistence failed', async () => {
+    const { host, ctx } = create();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([sent]);
+    let armed: Parameters<typeof matchesInterruptArm>[0] = {
+      conversationId: String(Constants.NEW_CONVO),
+      generationCreatedAt: 2000,
+    };
+    jest.mocked(host.pane.clearDrainAfterAbort).mockImplementation((conversationId, createdAt) => {
+      armed = clearMatchingDrainAfterAbort(armed, conversationId, createdAt as number);
+    });
+    await reconcileGenerationLifecycle(ctx, {
+      terminalStatus: 'aborted',
+      reconcileReason: 'abort_persistence_failed',
+    });
+
+    const [end] = jest.mocked(host.pane.publishRunEnd).mock.calls[0];
+    expect(matchesInterruptArm(armed, end)).toBe(false);
+  });
 
   it('shows the saved error reply and takes the conversation in', async () => {
     const { ctx, host } = create();
