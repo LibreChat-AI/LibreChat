@@ -142,3 +142,12 @@ it('gets a new address when the old one ends, and sends nothing back', async () 
   mockFrame?.onFindings({ status: 'ok', errors: [], failedRequests: [], violations: [] }, 'one');
   expect(report).not.toHaveBeenCalled();
 });
+
+it('takes an open artifact off the screen when the chat stops sharing it', async () => {
+  draw();
+  await userEvent.click(row());
+  await screen.findByTestId('frame');
+  act(() => mockFrame?.follow?.onGone());
+  expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('No longer available');
+});

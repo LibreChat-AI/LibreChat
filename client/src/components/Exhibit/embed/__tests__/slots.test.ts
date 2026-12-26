@@ -274,6 +274,21 @@ describe('the places of a page', () => {
     expect(said(second, 'ui/notifications/host-context-changed')).toHaveLength(1);
   });
 
+  it('loads a place anew, and asks the server again, when what it shows is to be asked for', async () => {
+    connect();
+    const place = placeIn(view);
+    const first = await knock(place);
+    expect(slots.shown()).toEqual([shown.url]);
+    open.mockResolvedValueOnce({ isShown: false });
+    slots.renew([shown.url]);
+    const [address] = place.location.replace.mock.lastCall ?? [''];
+    expect(address.split('#')[0]).toBe(`${PAGE}embed/stock?again=1`);
+    expect(first.close).toHaveBeenCalled();
+    const next = await send(place, { ...asked, key: keyOf(place) });
+    expect(said(next, 'exhibit/embedded')[0].params).toEqual({ text: 'Not available' });
+    expect(slots.shown()).toEqual([]);
+  });
+
   it('keeps no more than sixty places open', async () => {
     connect();
     for (let i = 0; i < 60; i++) {

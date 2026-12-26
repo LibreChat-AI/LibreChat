@@ -4,6 +4,7 @@ import { readArtifactFindings } from 'librechat-data-provider';
 import type { TArtifactLive, TArtifactSlot } from 'librechat-data-provider';
 import type { HostContext, Message, PageEvents, PlaceWords } from '../bridge';
 import type { AnswerCall } from '../live/desk';
+import type { Places } from '../follow';
 import { answerPage } from '../bridge';
 import { artifactUrl } from '../links';
 
@@ -120,10 +121,22 @@ export function connectSlots(
   context: HostContext,
   words: SlotWords,
   { open, serve: answerFor, onLost, ...events }: Slots & SlotEvents,
-): { send: (context: HostContext) => void; close: () => void } {
+): Places & { send: (context: HostContext) => void; close: () => void } {
   const exchange = createExchange(open);
   const base = new URL('embed/', url).href;
-  const places = new Map<Window, { tell: () => void; close: () => void }>();
+  const places = new Map<
+    Window,
+    {
+      tell: () => void;
+      close: () => void;
+      ticket: string;
+      name: string;
+      /** Of what it shows, once it shows something. */
+      url?: string;
+    }
+  >();
+  /** Times that a place was loaded anew. */
+  let renewals = 0;
   /** For frames that were led to our page and have not asked from there yet. */
   const keys = new Map<Window, string>();
   let current = context;
@@ -206,13 +219,13 @@ export function connectSlots(
    * Leads the frame to our page for the place, whatever is in it now, with a key that only the page
    * there can read. Ours only asks again then. Anything else is gone, and has not seen the key.
    */
-  const lead = (source: Window, name: string) => {
+  const lead = (source: Window, name: string, query = '') => {
     const key = v4();
     const { failed, again } = words;
     const { theme } = current;
     keys.set(source, key);
     source.location.replace(
-      `${base}${name}#${new URLSearchParams({ failed, again, theme, key }).toString()}`,
+      `${base}${name}${query}#${new URLSearchParams({ failed, again, theme, key }).toString()}`,
     );
   };
 
@@ -230,6 +243,7 @@ export function connectSlots(
     if (!source || !port || typeof ticket !== 'string' || ticket.length > MAX_CHARS) {
       return;
     }
+    const known = typeof name === 'string' && NAME.test(name) ? name : undefined;
     places.forEach((place, owner) => {
       if (owner === source || owner.closed) {
         place.close();
@@ -243,16 +257,18 @@ export function connectSlots(
     }
     if (typeof key !== 'string' || keys.get(source) !== key) {
       port.close();
-      if (typeof name === 'string' && NAME.test(name)) {
-        lead(source, name);
+      if (known) {
+        lead(source, known);
       }
       return;
     }
     keys.delete(source);
-    const place = serve(port, () => exchange.retry(ticket));
+    const served = serve(port, () => exchange.retry(ticket));
+    const place = { ...served, ticket, name: known ?? '', url: undefined as string | undefined };
     places.set(source, place);
     void exchange.ask(ticket).then((answer) => {
       if (places.get(source) === place) {
+        place.url = typeof answer === 'string' ? undefined : answer.url;
         place.show(answer);
       }
     });
@@ -263,6 +279,26 @@ export function connectSlots(
     send(next) {
       current = next;
       places.forEach((place) => place.tell());
+    },
+    shown() {
+      const urls = Array.from(places, ([source, { url }]) => (source.closed ? undefined : url));
+      const known = urls.filter((url) => url !== undefined);
+      return Array.from(new Set(known)).slice(0, MAX_TICKETS);
+    },
+    renew(addresses) {
+      const stale = new Set(addresses);
+      places.forEach((place, source) => {
+        const { url, name, ticket } = place;
+        if (url === undefined || !stale.has(url) || !name || source.closed) {
+          return;
+        }
+        exchange.retry(ticket);
+        place.close();
+        places.delete(source);
+        /** Another address than it is at, so that it is loaded anew and keeps nothing. */
+        renewals += 1;
+        lead(source, name, `?again=${renewals}`);
+      });
     },
     close() {
       window.removeEventListener('message', receive);
