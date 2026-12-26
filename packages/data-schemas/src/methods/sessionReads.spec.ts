@@ -523,3 +523,94 @@ it('applies overrides to Mongo queries without changing authorization, paging or
     await mongoose.models.Transaction.collection.deleteOne({ _id: tx.insertedId });
   }
 });
+
+it.each([
+  ['with a tenant', tenantId],
+  ['without tenants', undefined],
+])('finds a chat whose agent the owner may not use only when asked to, %s', async (_label, own) => {
+  const { Agent, AclEntry, Conversation, Message, Transaction } = mongoose.models;
+  const owner = new mongoose.Types.ObjectId();
+  const userId = String(owner);
+  const mine: SessionReaderScope = { ...scope, userId, tenantId: own };
+  const owned = own ? { tenantId: own } : {};
+  const run = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId: own, userId }, fn);
+  const [allowed, revoked, deleted, archived] = Array.from({ length: 4 }, () => randomUUID());
+  const base = {
+    ...owned,
+    user: userId,
+    endpoint: 'agents',
+    isTemporary: false,
+    createdAt,
+    updatedAt: createdAt,
+  };
+  const title = 'T'.repeat(300);
+  const { insertedId } = await Agent.collection.insertOne({ ...owned, id: 'agent_kept' });
+  await Promise.all([
+    Agent.collection.insertOne({ ...owned, id: 'agent_revoked' }),
+    AclEntry.collection.insertOne({
+      ...owned,
+      principalId: owner,
+      principalType: PrincipalType.USER,
+      resourceId: insertedId,
+      resourceType: ResourceType.AGENT,
+      permBits: PermissionBits.VIEW,
+    }),
+    Conversation.collection.insertMany([
+      { ...base, conversationId: allowed, agent_id: 'agent_kept', title: 'Kept' },
+      { ...base, conversationId: revoked, agent_id: 'agent_revoked', title },
+      { ...base, conversationId: deleted, agent_id: 'agent_gone', title: 'Gone' },
+      { ...base, conversationId: archived, agent_id: 'agent_gone', isArchived: true },
+    ]),
+    Message.collection.insertOne({
+      ...base,
+      conversationId: revoked,
+      messageId: `locked-${userId}`,
+      text: 'Mine',
+      isCreatedByUser: true,
+    }),
+    Transaction.collection.insertOne({
+      ...owned,
+      user: owner,
+      conversationId: revoked,
+      tokenType: 'prompt',
+      rawAmount: -3,
+    }),
+  ]);
+  await run(async () => {
+    const kept = expect.objectContaining({ conversationId: allowed, title: 'Kept' });
+    expect((await db.listReadableSessions(mine, 20)).rows).toEqual([kept]);
+    const locked = { createdAt, updatedAt: createdAt, locked: true };
+    expect((await db.listReadableSessions(mine, 20, undefined, true)).rows).toEqual([
+      { conversationId: deleted, ...locked },
+      { conversationId: revoked, ...locked },
+      kept,
+    ]);
+
+    expect(await db.checkSession(mine, allowed)).toMatchObject({ locked: false, title: 'Kept' });
+    expect(await db.checkSession(mine, deleted)).toMatchObject({ locked: true });
+    expect(await db.checkSession(mine, archived)).toBeNull();
+    expect(await db.checkSession(mine, conversationId)).toBeNull();
+    expect(await db.checkSession(mine, randomUUID())).toBeNull();
+
+    expect(await db.getReadableSession(mine, revoked)).toBeNull();
+    expect(await db.listReadableSessionEvents(mine, revoked, 20)).toBeNull();
+    expect(await db.readSessionUsage(mine, revoked)).toBeNull();
+
+    const access = await db.checkSession(mine, revoked);
+    if (!access) throw new Error('Expected the locked chat');
+    expect(access).toMatchObject({ locked: true, title });
+    const events = await db.listReadableSessionEvents(mine, revoked, 20, undefined, access);
+    expect(events?.rows).toMatchObject([{ text: 'Mine' }]);
+    expect((await db.readSessionUsage(mine, revoked, access))?.rows).toHaveLength(1);
+
+    /** Neither a check of another chat nor one this reader did not make opens a chat. */
+    expect(await db.readSessionUsage(mine, deleted, access)).toBeNull();
+    expect(await db.readSessionUsage(mine, revoked, { ...access })).toBeNull();
+    await Conversation.collection.updateOne(
+      { conversationId: revoked },
+      { $set: { agent_id: 'agent_gone' } },
+    );
+    expect(await db.listReadableSessionEvents(mine, revoked, 20, undefined, access)).toBeNull();
+    expect(await db.readSessionUsage(mine, revoked, access)).toBeNull();
+  });
+});

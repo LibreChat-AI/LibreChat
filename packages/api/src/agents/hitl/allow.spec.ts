@@ -12,9 +12,9 @@ import {
   MAX_CONVERSATION_TOOL_ALLOWS,
   buildEffectiveToolApprovalPolicy,
 } from './allow';
+import { LOCKED_CHAT, SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { registerToolApprovalHook, clearToolApprovalHooks } from './hooks';
 import { buildToolApprovalPayload } from './__fixtures__/approval';
-import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { resolveToolApprovalResume } from './resume';
 import { mapToolApprovalPolicy } from './policy';
 import { canAgentGraphPause } from './admission';
@@ -232,6 +232,20 @@ describe('collectToolApprovalAllows', () => {
       review_configs: payload.review_configs.map((config) => ({ ...config, allow_always: true })),
     };
     expect(collectToolApprovalAllows(legacy, [decision], policy)).toEqual([]);
+  });
+
+  it('offers no lasting approval for a question about a locked chat', () => {
+    const policy = enabled();
+    const payload = payloadFor('inspect');
+    expect(markToolApprovalAllowAlways(payload, { policy }).review_configs[0].allow_always).toBe(
+      true,
+    );
+    const [request] = payload.action_requests;
+    const question = {
+      ...payload,
+      action_requests: [{ ...request, arguments: { [LOCKED_CHAT]: 'sealed' } }],
+    };
+    expect(markToolApprovalAllowAlways(question, { policy })).toBe(question);
   });
 
   it('re-checks eligibility against the live policy', () => {
