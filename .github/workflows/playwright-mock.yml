@@ -18,7 +18,8 @@ on:
   # Post-merge safety net, as backend-review.yml and frontend-review.yml have for jest. A
   # regression that reaches dev fails this suite on every open pull request, and without a run
   # on dev itself nothing names the merge that caused it. A push runs the pull request profile
-  # with no lane narrowed, so a red run on dev is what the next pull request would see. The
+  # with no lane narrowed, so a red run on dev is what the next pull request would see. Runs
+  # start at most once an hour, each on the newest merge (see `concurrency` and `window`). The
   # nightly stays on the default branch, where it covers the full suite on both stores.
   push:
     branches:
@@ -60,11 +61,12 @@ concurrency:
   # Pull requests, the nightly and manual runs keep a per-ref group in which a newer run cancels
   # the older one. Pushes to dev take a group of their own that never cancels, so the run in
   # progress always finishes; GitHub holds one pending run per group and a newer one replaces
-  # it, so merges that land meanwhile collapse into a single run of the newest commit. A
-  # cancelling group would rarely finish on a busy day (nine merges landed within 89 seconds on
-  # 2026-11-09) and a run per commit, which the jest workflows use, costs about 260
-  # runner-minutes on 45 runners each time. A red run therefore names a range of merges, from
-  # the commit of the last finished run to its own, and the dev tip always gets a run.
+  # it, so merges that land meanwhile collapse into a single run of the newest commit. The
+  # `window` job keeps a dev run in progress for an hour, which makes that at most one run an
+  # hour: a run costs about 360 runner-minutes on 60 runners. A cancelling group would rarely
+  # finish on a busy day (nine merges landed within 89 seconds on 2026-11-09). A red run
+  # therefore covers a range of merges, which its summary lists, and the dev tip always gets a
+  # run. Cancelling a dev run whose lanes are done starts the pending one at once.
   group: playwright-mock-${{ github.event_name == 'push' && 'post-merge-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
@@ -1501,3 +1503,51 @@ jobs:
           needs.replica_recovery.result != 'success' ||
           needs.mcp_tool_list_changed.result != 'success'
         run: exit 1
+
+  # Holds a dev run open until an hour after its first job started, so the pending run of the
+  # newest merge waits in the concurrency group until then. It runs after the gate, whose result
+  # is final by that time, and takes one runner that sleeps. A red run holds the window too: a
+  # manual run of dev is not in this group and starts at once.
+  window:
+    name: dev window
+    needs: [e2e]
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: List the merges this run covers
+        id: merges
+        continue-on-error: true
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          BASE=$(gh api "repos/$REPO/actions/workflows/playwright-mock.yml/runs?branch=dev&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          if [ -z "$BASE" ]; then
+            echo "no green run on dev to compare with"
+            exit 0
+          fi
+          MERGES=$(gh api "repos/$REPO/compare/$BASE...$SHA" --jq '.commits[] | "- \(.sha[0:10]) \(.commit.message | split("\n")[0])"')
+          printf 'Merges since the last green run on dev (%s):\n\n%s\n' "${BASE:0:10}" "$MERGES" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The run's own start time is when it was created, before it waited in the group, so the
+      # hour counts from the first job. An unanswered lookup counts from 20 minutes ago, about
+      # the length of a run.
+      - name: Wait until the hour is over
+        id: wait
+        continue-on-error: true
+        env:
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs
+          WINDOW_MINUTES: 60
+        run: |
+          START=$(gh api "$JOBS?per_page=100" --jq '[.jobs[].started_at | select(.)] | min // empty') || START=''
+          LEFT=$(($(date -d "${START:-20 minutes ago}" +%s) + WINDOW_MINUTES * 60 - $(date +%s)))
+          if [ "$LEFT" -gt 0 ]; then
+            echo "the next dev run may start in $LEFT seconds"
+            sleep "$LEFT"
+          fi

@@ -4375,7 +4375,7 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         jest.spyOn(JWT.prototype, 'getRequestHeaders').mockImplementation(async function (
           this: JWT,
         ) {
-          return { Authorization: `Bearer for ${this.email}` };
+          return new Headers({ Authorization: `Bearer for ${this.email}` });
         });
         const { requests } = await send('anthropic', env, onVertex);
         expect(requests).toHaveLength(1);

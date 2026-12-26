@@ -36,9 +36,9 @@ present and successful, and no job may be skipped.
 An older successful run cannot conceal a newer failed or pending full run. PR checks
 and checks from a different commit do not qualify. This gate does not read Lighthouse,
 Playwright or integration lanes. Lighthouse and integration lanes run only on PRs.
-Playwright also runs after merges to `dev`, where merges that land during a run share
-one run of the newest commit, so the `dev` tip has a run of its own unless it changed
-only Markdown or other workflows. Maintainers still assess those results and release
+Playwright also runs after merges to `dev`, at most once an hour and on the newest
+commit, so the `dev` tip gets a run of its own, up to an hour after it merged, unless it
+changed only Markdown or other workflows. Maintainers still assess those results and release
 readiness; a manual **Playwright E2E Tests** run on `dev` covers both stores in full.
 
 The candidate must be the current `dev` tip, and the reviewed baseline must still be

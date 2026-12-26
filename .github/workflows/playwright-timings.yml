@@ -15,8 +15,8 @@ name: Playwright Shard Timings
 # plan from the same copy. A cache entry keyed by the newest source run only marks that run as
 # already published.
 #
-# A push records the runs that finished before it, not its own: the suite it starts ends about
-# 18 minutes later, and the next push picks that run up. Only green push runs on dev count.
+# A push records the runs that finished before it, not its own: a dev run stays open for an hour
+# (the `window` job), and a later push picks it up. Only green push runs on dev count.
 # They run the whole memory suite with nothing skipped, and under failOnFlakyTests a green run
 # has no retried attempt inflating a file. No job reads this workflow's result, and a run with
 # nothing to record ends green: the previous entry, or the committed file, stays in use.
