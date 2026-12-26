@@ -1,0 +1,8 @@
+# Used by `npm run b:shared`. Bun keeps one copy of each package on the machine and links it into
+# every checkout and worktree. On Windows this needs Git 2.54 or newer: older versions follow those
+# links in `git worktree remove` and delete the shared files.
+[install]
+linker = "isolated"
+globalStore = true
+# Our code still imports packages that its own workspace does not declare. npm hoists those.
+publicHoistPattern = ["*", "@*/*"]
