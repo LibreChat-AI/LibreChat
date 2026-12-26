@@ -205,6 +205,8 @@ export interface Setup {
   signIn?: boolean;
   /** A person's own provider key (`OWN` in `config.mts`), actions, and a signed-in code service. */
   stored?: boolean;
+  /** Automations ask their owner which tools they may use, and events are accepted. */
+  granted?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */

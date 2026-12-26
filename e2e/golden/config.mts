@@ -64,6 +64,7 @@ export function createConfig(
     stable,
     enforced,
     stored,
+    granted,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
 ): Record<string, unknown> {
@@ -126,8 +127,13 @@ export function createConfig(
     }),
     interface: {
       remoteAgents: { use: true, create: true },
-      schedules: { use: true, minIntervalMinutes: 1 },
+      schedules: {
+        use: true,
+        minIntervalMinutes: 1,
+        ...(granted && { mcpConsent: { enabled: true } }),
+      },
       multiConvo: true,
+      ...(granted && { agentEvents: { use: true, create: true } }),
     },
     ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
@@ -182,6 +188,7 @@ export function createConfig(
       ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),
       agents: {
         ...(runHost && { host: runHost }),
+        ...(granted && { events: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',
