@@ -88,8 +88,10 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/redis-binaries
 
+      # Some suites explicitly test both topologies (single Redis on 6379 and
+      # Redis Cluster on 7001-7003) regardless of the lane's primary USE_REDIS_CLUSTER
+      # mode, so every shard starts both services.
       - name: Start Single Redis Instance
-        if: matrix.mode == 'single'
         run: |
           redis-server --daemonize yes --port 6379
           sleep 2
@@ -97,7 +99,6 @@ jobs:
           redis-cli -p 6379 ping || exit 1
 
       - name: Start Redis Cluster
-        if: matrix.mode == 'cluster'
         working-directory: redis-config
         run: |
           chmod +x start-cluster.sh stop-cluster.sh
@@ -206,12 +207,12 @@ jobs:
           --shard=${{ matrix.shard }}
 
       - name: Stop Redis Cluster
-        if: always() && matrix.mode == 'cluster'
+        if: always()
         working-directory: redis-config
         run: ./stop-cluster.sh || true
 
       - name: Stop Single Redis Instance
-        if: always() && matrix.mode == 'single'
+        if: always()
         run: redis-cli -p 6379 shutdown || true
 
       - name: Stop regional Redis instances
