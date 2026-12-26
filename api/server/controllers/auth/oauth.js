@@ -106,9 +106,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         }
       }
       res.redirect(redirectUri);
-      if (req.user) {
-        onSignIn(req.user);
-      }
+      onSignIn(req.user);
     } catch (err) {
       logger.error('Error in setting authentication tokens:', err);
       next(err);

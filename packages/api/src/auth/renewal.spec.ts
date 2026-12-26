@@ -2,6 +2,7 @@ import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { GrantOwner } from './renewal';
 import { createSignInRenewal } from './renewal';
 
+const getAppConfig = async () => ({});
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 afterEach(() => jest.restoreAllMocks());
@@ -12,6 +13,7 @@ it('renews every kind for the person who signed in, within their tenant', async 
     seen.push([owner, tenantStorage.getStore()?.tenantId]);
   };
   const onSignIn = createSignInRenewal({
+    getAppConfig,
     renewals: { schedules: () => renewal, subscriptions: () => renewal },
   });
   onSignIn({ _id: 'user-1', tenantId: 'tenant-1' });
@@ -28,6 +30,7 @@ it('never fails the sign-in, and one kind failing leaves the other', async () =>
   const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
   const works = jest.fn(async () => undefined);
   const onSignIn = createSignInRenewal({
+    getAppConfig,
     renewals: {
       unbuilt: () => {
         throw new Error('no such module');
@@ -48,19 +51,31 @@ it('never fails the sign-in, and one kind failing leaves the other', async () =>
 it('is not waited for, and is told to stop once it takes too long', async () => {
   let aborted = false;
   const onSignIn = createSignInRenewal({
-    timeoutMs: 10,
+    getAppConfig: async () => ({
+      endpoints: { agents: { signInRenewal: { concurrency: 7, timeoutSeconds: 0.01 } } },
+    }),
     renewals: {
-      slow: () => (_owner, signal) =>
-        new Promise((resolve) => {
-          signal.addEventListener('abort', () => {
-            aborted = true;
-            resolve();
-          });
-        }),
+      slow:
+        () =>
+        (_owner, { signal, concurrency }) =>
+          new Promise((resolve) => {
+            expect(concurrency).toBe(7);
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              resolve();
+            });
+          }),
     },
   });
   onSignIn({ _id: 'user-1' });
   expect(aborted).toBe(false);
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(aborted).toBe(true);
+});
+
+it('has nothing to do for a sign-in that names nobody', async () => {
+  const build = jest.fn();
+  createSignInRenewal({ getAppConfig, renewals: { schedules: build } })(undefined);
+  await settle();
+  expect(build).not.toHaveBeenCalled();
 });

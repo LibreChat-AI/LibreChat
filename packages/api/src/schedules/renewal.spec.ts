@@ -56,7 +56,7 @@ function setup(...schedules: ISchedule[]) {
     markFilesUsed: jest.fn(async () => undefined),
   };
   const renewal = createScheduleRenewal(deps as Parameters<typeof createScheduleRenewal>[0]);
-  return { ...deps, renew: () => renewal(owner, signal) };
+  return { ...deps, renew: () => renewal(owner, { signal, concurrency: 4 }) };
 }
 
 beforeEach(() => jest.clearAllMocks());

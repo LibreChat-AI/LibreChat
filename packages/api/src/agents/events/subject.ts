@@ -10,17 +10,8 @@ import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import type {
-  RunGrantFailureReason,
-  ScheduleMCPOutcome,
-  RunGrantView,
-  SubscriptionIdentity,
-  Subscription,
-  Connection,
-  ScheduleRunStatus,
-  SubscriptionGrantStates,
-} from 'librechat-data-provider';
-import type {
   SubscriptionGrantStorage,
+  OwnedRunGrant,
   TriggerRunGeneration,
   RunGrantStorage,
   RecordedRunRef,
@@ -30,6 +21,16 @@ import type {
   Watches,
   IUser,
 } from '@librechat/data-schemas';
+import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  RunGrantView,
+  SubscriptionIdentity,
+  Subscription,
+  Connection,
+  ScheduleRunStatus,
+  SubscriptionGrantStates,
+} from 'librechat-data-provider';
 import type {
   RunGrantExecution,
   RunGrantExecutionFactory,
@@ -77,7 +78,6 @@ import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
 import { getA2AFailureCode } from '~/agents/a2a/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { RENEWAL_CONCURRENCY } from '~/auth/renewal';
 import { mapWithConcurrency } from '~/utils/promise';
 import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
@@ -643,15 +643,11 @@ export function createSubscriptionHost(deps: {
    * offer once however many of the owner's subscriptions run it. What the service answers for
    * each grant is what `service` would for it alone.
    */
-  const ownedGrants = async (owner: SubscriptionOwner) => {
-    const [owned, user] = await Promise.all([
-      deps.storage.readOwnedRunGrants(owner),
-      loadOwner(owner),
-    ]);
+  const batchService = (owned: readonly OwnedRunGrant[], user: IUser | null) => {
     const snapshots = new Map(
       owned.map(({ identity, snapshot }) => [identity.subscriptionId, snapshot]),
     );
-    const batch = createService(
+    return createService(
       {
         findUser: async () => user,
         getAppConfig: once(deps.enrollment.getAppConfig, (options) => JSON.stringify(options)),
@@ -663,11 +659,14 @@ export function createSubscriptionHost(deps: {
         },
       },
     );
-    return { owned, batch };
   };
 
   const grantStates: SubscriptionHost['grantStates'] = async (owner) => {
-    const { owned, batch } = await ownedGrants(owner);
+    const [owned, user] = await Promise.all([
+      deps.storage.readOwnedRunGrants(owner),
+      loadOwner(owner),
+    ]);
+    const batch = batchService(owned, user);
     const states: SubscriptionGrantStates['states'] = {};
     const ends: Record<string, number> = {};
     await Promise.all(
@@ -687,11 +686,17 @@ export function createSubscriptionHost(deps: {
     return { states, ends };
   };
 
-  const renewGrants: GrantRenewal = async (owner, signal) => {
-    const { owned, batch } = await ownedGrants(owner);
-    // One its owner turned off is theirs to turn on. `suspended` leaves it on, held by the server.
-    const held = owned.filter(({ snapshot }) => snapshot.enabled && snapshot.enrollment != null);
-    await mapWithConcurrency(held, RENEWAL_CONCURRENCY, async ({ identity }) => {
+  const renewGrants: GrantRenewal = async (owner, { signal, concurrency }) => {
+    const owned = await deps.storage.readOwnedRunGrants(owner);
+    // One its owner turned off is theirs to start again; one the server stopped stays stopped.
+    const held = owned.filter(
+      ({ snapshot }) =>
+        snapshot.enrollment != null && (snapshot.enabled || snapshot.suspended === true),
+    );
+    // Most people who sign in have none, and then nothing more is read.
+    if (held.length === 0) return;
+    const batch = batchService(held, await loadOwner(owner));
+    await mapWithConcurrency(held, concurrency, async ({ identity }) => {
       if (signal.aborted) return;
       try {
         const grant = await batch.refresh(identity, { signal });

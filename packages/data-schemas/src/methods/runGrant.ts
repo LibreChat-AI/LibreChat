@@ -23,6 +23,8 @@ export interface RunGrantSnapshot<Identity extends RunGrantIdentity = ScheduledM
   compatible?: boolean;
   agentId: string;
   enabled: boolean;
+  /** Not enabled because the server stopped it, where its owner did not turn it off. */
+  suspended?: boolean;
   configRevision: number;
   enrollment: RunGrant<Identity> | null;
   /** The owner edited this schedule without ever authorizing it. */
@@ -119,7 +121,7 @@ interface GrantHolder<Identity extends RunGrantIdentity> {
   sameIdentity: (stored: Identity, expected: Identity) => boolean;
   describe: (row: Row) => Pick<
     RunGrantSnapshot,
-    'enabled' | 'configRevision' | 'required' | 'codeWorkspaces' | 'review'
+    'enabled' | 'suspended' | 'configRevision' | 'required' | 'codeWorkspaces' | 'review'
   > & {
     agentId?: string;
   };
@@ -545,7 +547,7 @@ export function createSubscriptionGrantStorage(
       agentId: identity.agentId,
       ...(requireEnabled === true && { enabled: true }),
     }),
-    select: 'agentId enabled revision grant codeWorkspaces',
+    select: 'agentId enabled suspended revision grant codeWorkspaces',
     parse: (value) => {
       const parsed = subscriptionEnrollmentSchema.safeParse(value);
       return parsed.success ? parsed.data : undefined;
@@ -558,6 +560,7 @@ export function createSubscriptionGrantStorage(
     describe: (row) => ({
       agentId: row.agentId as string,
       enabled: row.enabled as boolean,
+      ...(row.suspended != null && { suspended: true }),
       configRevision: row.revision as number,
       ...(row.codeWorkspaces != null &&
         stored(row, 'grant.scheduleRevision') !== row.revision && { review: true }),

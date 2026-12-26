@@ -278,6 +278,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
+  'endpoints.agents.signInRenewal': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -3444,6 +3445,16 @@ export const agentsEndpointSchema = baseEndpointSchema
        *  request, read into the events an agent can be subscribed to. Off unless `enabled` is
        *  true. Read from librechat.yaml only: the credentials named here belong to the whole
        *  deployment, so no config document can change where they are sent. */
+      /** Bounds the renewal of a person's automations that follows their sign-in. */
+      signInRenewal: z
+        .object({
+          /** Automations of one kind renewed at once for one sign-in. Default 4. */
+          concurrency: z.number().int().min(1).max(50).optional(),
+          /** Longest one sign-in's renewal may take, in seconds; what is left waits for the
+           *  next sign-in. Default 30. */
+          timeoutSeconds: z.number().int().min(1).max(600).optional(),
+        })
+        .optional(),
       events: z
         .object({
           /** Turn on only once every replica runs a version that knows event subscriptions: an

@@ -1135,10 +1135,11 @@ export function createRunGrantService<Identity extends RunGrantIdentity = Schedu
     const grantedAtMs = now();
     const { revision } = enrollment;
     const stored = grantLifetime(enrollment).expiresAtMs;
-    const absoluteExpiresAtMs =
-      grantedAtMs + Math.min(grantLength(enrollment), found.offer.maxLifetimeHours * HOUR_MS);
-    // Someone who signs in twice in a row has nothing to gain from a second write.
-    if (absoluteExpiresAtMs - stored < HOUR_MS)
+    const length = Math.min(grantLength(enrollment), found.offer.maxLifetimeHours * HOUR_MS);
+    const absoluteExpiresAtMs = grantedAtMs + length;
+    // Someone who signs in twice in a row has little to gain from a second write. A short grant
+    // counts less as little, or it could never renew before it ends.
+    if (absoluteExpiresAtMs - stored < Math.min(HOUR_MS, length / 24))
       return { revision, endedAtMs: stored, expiresAtMs: stored, renewed: false };
     options.signal?.throwIfAborted();
     const renewed = await deps.signIn.extend({

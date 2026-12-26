@@ -2430,7 +2430,7 @@ describe("the owner's grant, made through the consent service", () => {
   describe('when the owner signs in', () => {
     const DAY = 86_400_000;
     const signedIn = { ownerId: OWNER, tenantId: null };
-    const signal = new AbortController().signal;
+    const bounds = { signal: new AbortController().signal, concurrency: 4 };
     const allow = async (subscription: Subscription, lifetimeHours = 168) => {
       const identity = identityOf(subscription);
       const offered = await host.service.view(identity);
@@ -2470,7 +2470,7 @@ describe("the owner's grant, made through the consent service", () => {
       const others = [paused, brief, edited, theirs];
       const before = await Promise.all(others.map(stored));
 
-      await host.renewGrants(signedIn, signal);
+      await host.renewGrants(signedIn, bounds);
 
       expect(await Promise.all(others.map(stored))).toEqual(before);
       for (const subscription of [ending, ended]) {
@@ -2486,7 +2486,7 @@ describe("the owner's grant, made through the consent service", () => {
       await allow(subscription);
       await age(subscription, 6 * DAY);
       const before = await stored(subscription);
-      await host.renewGrants({ ...signedIn, tenantId: 'another-tenant' }, signal);
+      await host.renewGrants({ ...signedIn, tenantId: 'another-tenant' }, bounds);
       const off = enrollment();
       host = served({
         enrollment: {
@@ -2501,8 +2501,29 @@ describe("the owner's grant, made through the consent service", () => {
           },
         },
       });
-      await host.renewGrants(signedIn, signal);
+      await host.renewGrants(signedIn, bounds);
       expect(await stored(subscription)).toEqual(before);
+    });
+
+    it('renews what a subscription the server stopped may use, and leaves it stopped', async () => {
+      host = served();
+      const stopped = await made();
+      await allow(stopped);
+      await age(stopped, 6 * DAY);
+      await subscriptions.tally(stopped.id, OWNER, { key: 'run-1', failed: true }, 1);
+      expect(await stored(stopped)).toMatchObject({ enabled: false, suspended: { failures: 1 } });
+      await host.renewGrants(signedIn, bounds);
+      const view = await host.service.view(identityOf(stopped));
+      expect(view.expiresAtMs! - Date.now()).toBeGreaterThan(6.9 * DAY);
+      expect(await stored(stopped)).toMatchObject({ enabled: false, suspended: { failures: 1 } });
+    });
+
+    it('looks nobody up when there is nothing to renew', async () => {
+      host = served();
+      await made();
+      findUser.mockClear();
+      await host.renewGrants(signedIn, bounds);
+      expect(findUser).not.toHaveBeenCalled();
     });
 
     it('goes on with the others when one cannot be judged', async () => {
@@ -2516,7 +2537,7 @@ describe("the owner's grant, made through the consent service", () => {
         if (agentId === 'agent_other') throw new Error('acl store down');
         return 'ok';
       });
-      await host.renewGrants(signedIn, signal);
+      await host.renewGrants(signedIn, bounds);
       expect((await host.service.view(identityOf(fine))).expiresAtMs).toBeGreaterThan(
         Date.now() + 6.9 * DAY,
       );

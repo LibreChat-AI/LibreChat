@@ -3,10 +3,12 @@ const {
   createSignInRenewal,
   createScheduleRenewal,
 } = require('@librechat/api');
+const { getAppConfig } = require('~/server/services/Config');
 const methods = require('~/models');
 
 /** What follows a person's sign-in, once it is answered. */
 const onSignIn = createSignInRenewal({
+  getAppConfig,
   renewals: {
     schedules: () =>
       createScheduleRenewal({

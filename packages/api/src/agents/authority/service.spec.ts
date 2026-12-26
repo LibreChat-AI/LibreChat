@@ -1701,9 +1701,9 @@ describe('tools the owner approves call by call', () => {
 describe('refresh', () => {
   const HOUR = 3_600_000;
   /** A grant for the longest there is (24 hours here), unless a test makes a shorter one. */
-  async function granted({ hours = 24, renews = true, maxHours = 24 } = {}) {
+  async function granted({ hours = 24, renews = true, maxHours = 24, most = 24 } = {}) {
     const s = setup();
-    let max = 24;
+    let max = most;
     let time = 1000;
     const extend = jest.fn(async (input: Parameters<RunGrantExtension['extendRunGrant']>[0]) => {
       const { grantedAtMs, absoluteExpiresAtMs } = input;
@@ -1775,6 +1775,15 @@ describe('refresh', () => {
     s.at(0.5);
     expect(await s.service.refresh(identity)).toMatchObject({ renewed: false });
     expect(s.extend).not.toHaveBeenCalled();
+  });
+
+  it('renews an hour-long grant before it ends, where an hour is the most there is', async () => {
+    const s = await granted({ hours: 1, most: 1, maxHours: 1 });
+    const now = s.at(0.9);
+    expect(await s.service.refresh(identity)).toMatchObject({
+      renewed: true,
+      expiresAtMs: now + HOUR,
+    });
   });
 
   it('holds to a maximum the operator has lowered since', async () => {

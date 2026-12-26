@@ -8,7 +8,6 @@ import type { GrantOwner, GrantRenewal } from '~/auth/renewal';
 import type { ScheduleWriteDeps } from './write';
 import { computeNextRunAt, readCadence } from './cadence';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { RENEWAL_CONCURRENCY } from '~/auth/renewal';
 import { mapWithConcurrency } from '~/utils/promise';
 
 /** Whether the schedule is off only because its grant ran out: no server failed otherwise. */
@@ -70,12 +69,12 @@ export function createScheduleRenewal(
     });
   }
 
-  return async (owner, signal) => {
+  return async (owner, { signal, concurrency }) => {
     const schedules = await deps.methods.getSchedulesByUser(owner.ownerId);
     const held = schedules.filter(
       (schedule) => renewable(schedule) && (schedule.tenantId ?? null) === owner.tenantId,
     );
-    await mapWithConcurrency(held, RENEWAL_CONCURRENCY, async (schedule) => {
+    await mapWithConcurrency(held, concurrency, async (schedule) => {
       if (signal.aborted) return;
       const identity: ScheduledMCPIdentity = {
         scheduleId: schedule.id,

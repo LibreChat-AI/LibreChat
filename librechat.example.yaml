@@ -1759,6 +1759,11 @@ endpoints:
   #     # Nothing new is allowed, and nothing withdrawn, changed or paused comes back. Time given
   #     # for less than 168 hours is left to end. Default true.
   #     # renewGrantsOnSignIn: true
+  #   # (optional) Bounds the work that renews a person's schedules and event subscriptions after
+  #   # they sign in. It never delays the sign-in; what is left over waits for the next one.
+  #   signInRenewal:
+  #     concurrency: 4     # automations of one kind renewed at once per sign-in (1 to 50)
+  #     timeoutSeconds: 30 # longest one sign-in's renewal may take (1 to 600)
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and
