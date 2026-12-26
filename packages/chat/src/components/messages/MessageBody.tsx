@@ -1,10 +1,11 @@
-import { memo, Suspense, useMemo } from 'react';
-import { cn, useLocalize, DelayedRender } from '@librechat/client';
+import { memo, useMemo } from 'react';
+import { cn, useLocalize } from '@librechat/client';
 import { Constants, parseThinkingContent } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import type { MessageBodySlotProps } from '../../react/messages/host';
 import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
+import { shouldShowUnfinishedNotice } from '../../core/parts/unfinished';
 import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
 import ErrorMessage, { ErrorBox } from '../errors/ErrorMessage';
 import ToolCallLimitNotice from '../parts/ToolCallLimitNotice';
@@ -13,8 +14,6 @@ import { useMessagePartsHost } from '../../react/host';
 import CollapsibleText from '../CollapsibleText';
 import Container from '../parts/Container';
 import Thinking from '../parts/Thinking';
-
-const UNFINISHED_DELAY = 250;
 
 /** What `DisplayMessage` draws: a message's plain text. */
 export type DisplayMessageProps = {
@@ -104,7 +103,7 @@ export function UnfinishedMessage({ message }: { message: TMessage }): ReactNode
    */
   return (
     <Container message={message}>
-      <ErrorBox>{localize('com_ui_response_incomplete')}</ErrorBox>
+      <ErrorBox className="my-2">{localize('com_ui_response_incomplete')}</ErrorBox>
     </Container>
   );
 }
@@ -115,6 +114,7 @@ function Body({
   error,
   unfinished,
   isSubmitting,
+  isResuming = false,
   isLast,
   ...props
 }: MessageBodySlotProps): ReactNode {
@@ -123,18 +123,16 @@ function Body({
   const { renderMessageEditor } = useMessagesHost();
 
   const { thinkingContent, regularContent } = useMemo(() => parseThinkingContent(text), [text]);
-
-  const unfinishedMessage = useMemo(
-    () =>
-      !isSubmitting && unfinished ? (
-        <Suspense>
-          <DelayedRender delay={UNFINISHED_DELAY}>
-            <UnfinishedMessage message={message} />
-          </DelayedRender>
-        </Suspense>
-      ) : null,
-    [isSubmitting, unfinished, message],
-  );
+  const pending = isSubmitting || isResuming;
+  const showUnfinished =
+    !pending &&
+    unfinished &&
+    shouldShowUnfinishedNotice({
+      ...message,
+      unfinished: true,
+      error,
+      isCreatedByUser: message.isCreatedByUser ?? isCreatedByUser,
+    });
 
   if (error) {
     return <ErrorMessage message={message} text={text} />;
@@ -156,8 +154,8 @@ function Body({
         message={message}
         isCreatedByUser={isCreatedByUser}
       />
-      {unfinishedMessage}
-      {!isSubmitting && !unfinished && isContentFilteredMessage(message) && (
+      {showUnfinished && <UnfinishedMessage message={message} />}
+      {!pending && !showUnfinished && isContentFilteredMessage(message) && (
         <Container message={message}>
           <ContentFilterNotice message={message} />
         </Container>

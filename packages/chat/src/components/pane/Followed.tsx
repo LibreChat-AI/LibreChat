@@ -8,7 +8,7 @@ import type { ChatContract } from '../../react/chat/contract';
 import type { ChatScreenMessagesSlots } from './messages';
 import type { FollowedChat } from '../../react/follow';
 import { useMessagesHost, inertSeenSource, MessagesHostProvider } from '../../react/messages/host';
-import { ChatContext, useChatContext } from '../../react/chat/context';
+import { ChatContext, ResumePendingContext, useChatContext } from '../../react/chat/context';
 import { UserTurnAuthorContext } from '../../react/messages/author';
 import { useFollowedContract } from '../../react/chat/followed';
 import Thread from '../messages/thread/Thread';
@@ -117,18 +117,20 @@ export function ContractThread({
   );
   const messagesHost = useFollowedMessagesHost(own);
   return (
-    <ChatContext.Provider value={contract}>
-      <MessagesHostProvider host={messagesHost}>
-        <UserTurnAuthorContext.Provider value={userAuthor}>
-          <ScreenMessages
-            messagesTree={messagesTree}
-            messages={messages}
-            slots={listSlots}
-            primary={false}
-          />
-        </UserTurnAuthorContext.Provider>
-      </MessagesHostProvider>
-    </ChatContext.Provider>
+    <ResumePendingContext.Provider value={false}>
+      <ChatContext.Provider value={contract}>
+        <MessagesHostProvider host={messagesHost}>
+          <UserTurnAuthorContext.Provider value={userAuthor}>
+            <ScreenMessages
+              messagesTree={messagesTree}
+              messages={messages}
+              slots={listSlots}
+              primary={false}
+            />
+          </UserTurnAuthorContext.Provider>
+        </MessagesHostProvider>
+      </ChatContext.Provider>
+    </ResumePendingContext.Provider>
   );
 }
 

@@ -1,7 +1,7 @@
-import { useRef, useMemo } from 'react';
+import { useContext, useRef, useMemo } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import type { TMessageChatContext } from './types';
-import { useChatContext } from '../chat/context';
+import { ResumePendingContext, useChatContext } from '../chat/context';
 
 type LiveChatValues = {
   isSubmitting: boolean;
@@ -30,6 +30,7 @@ type LiveChatValues = {
 export type MemoizedChatContext = {
   chatContext: TMessageChatContext;
   effectiveIsSubmitting: boolean;
+  effectiveIsResuming: boolean;
   latestMessageId: string | undefined;
   latestMessageDepth: number | undefined;
 };
@@ -39,6 +40,7 @@ export default function useMemoizedChatContext(
   isSubmitting: boolean,
 ): MemoizedChatContext {
   const chatCtx = useChatContext();
+  const isResuming = useContext(ResumePendingContext);
   const { latestMessageId, latestMessageDepth } = chatCtx;
 
   const liveRef = useRef<LiveChatValues>({ isSubmitting, latestMessageId, latestMessageDepth });
@@ -93,6 +95,13 @@ export default function useMemoizedChatContext(
   const messageId = message?.messageId ?? null;
   const isLatestMessage = messageId === latestMessageId;
   const effectiveIsSubmitting = isLatestMessage ? isSubmitting : false;
+  const effectiveIsResuming = isLatestMessage ? isResuming : false;
 
-  return { chatContext, effectiveIsSubmitting, latestMessageId, latestMessageDepth };
+  return {
+    chatContext,
+    effectiveIsSubmitting,
+    effectiveIsResuming,
+    latestMessageId,
+    latestMessageDepth,
+  };
 }

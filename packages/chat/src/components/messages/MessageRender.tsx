@@ -31,6 +31,8 @@ type MessageRenderProps = {
    * when the value actually matters.
    */
   isSubmitting?: boolean;
+  /** Effective isResuming: true for the tail while reload/navigation resume check is pending. */
+  isResuming?: boolean;
   /** Stable context object from wrapper, avoids ChatContext subscription inside memo */
   chatContext: TMessageChatContext;
   /** The thread's tail; the comparator re-renders only when this row's relation to it changes */
@@ -48,6 +50,9 @@ type MessageRenderProps = {
  */
 function areMessageRenderPropsEqual(prev: MessageRenderProps, next: MessageRenderProps): boolean {
   if (prev.isSubmitting !== next.isSubmitting) {
+    return false;
+  }
+  if (prev.isResuming !== next.isResuming) {
     return false;
   }
   if (prev.chatContext !== next.chatContext) {
@@ -82,6 +87,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
   currentEditId,
   setCurrentEditId,
   isSubmitting = false,
+  isResuming = false,
   chatContext,
   latestMessageId,
   latestMessageDepth,
@@ -266,6 +272,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
                 enterEdit,
                 error: !!(msg.error ?? false),
                 isSubmitting,
+                isResuming,
                 unfinished: msg.unfinished ?? false,
                 isCreatedByUser: msg.isCreatedByUser ?? true,
                 siblingIdx: siblingIdx ?? 0,

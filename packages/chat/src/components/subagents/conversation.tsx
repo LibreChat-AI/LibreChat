@@ -22,6 +22,7 @@ import { isAbnormalTerminalStatus, isLiveSubagentStatus } from '../../react/suba
 import { SubagentActivityContent, SubagentStatus, getActivityContent } from './transcript';
 import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
 import SystemEventHeader, { SystemEventIcon } from '../messages/SystemEvent';
+import { ChatContext, ResumePendingContext } from '../../react/chat/context';
 import { useSearchResultsByTurn } from '../messages/useSearchResultsByTurn';
 import { TaskContentScopeContext } from '../../react/subagents/scope';
 import { SubagentCallerContext } from '../../react/subagents/author';
@@ -36,7 +37,6 @@ import { AuthorContext } from '../../react/messages/author';
 import { messageFooterClasses } from '../messages/styles';
 import { isEmptyContentPart } from '../../core/content';
 import { renderContentParts } from '../contentRenderer';
-import { ChatContext } from '../../react/chat/context';
 import { ElapsedTimer } from '../messages/Elapsed';
 import MessageRow from '../messages/MessageRow';
 
@@ -546,53 +546,55 @@ export default function SubagentConversation({
   const contentHost = useSubagentsHost().useChildPartsHost(host);
   const Message = recovery == null ? ChildMessage : RecoveredChildMessage;
   return (
-    <ChatContext.Provider value={interactive ? parentChat : null}>
-      <AskAnswerHostProvider
-        saveDrafts={saveDrafts}
-        liveAskPauses={interactive ? liveAskPauses : null}
-      >
-        <MessagePartsHostProvider host={contentHost}>
-          <div className="flex flex-col gap-6 py-4" data-subagent-conversation>
-            {turns.map((turn) => (
-              <section
-                key={turn.taskId}
-                className="flex flex-col gap-4"
-                data-subagent-thread-turn={turn.taskId}
-              >
-                <div className="px-4">
-                  <TriggerMessage turn={turn} fullWidth={fullWidth} parentAuthor={parentAuthor} />
-                </div>
-                <div className="px-4">
-                  {turn.briefing === true ? (
-                    <PendingChildMessage turn={turn} author={author} fullWidth={fullWidth} />
-                  ) : (
-                    <Message
-                      turn={turn}
-                      recovery={recovery}
-                      author={author}
-                      conversationId={conversationId}
-                      fullWidth={fullWidth}
-                      state={stateByTask?.get(turn.taskId) ?? 'ready'}
-                      onCancelControl={
-                        onCancelControl == null || turn.taskId !== controllableTaskId
-                          ? undefined
-                          : (controlId) => onCancelControl(turn.taskId, controlId)
-                      }
-                      toolContentQuery={toolContentQueries?.get(turn.taskId)}
-                      detailState={detailStateByTask?.get(turn.taskId)}
-                      onLoadDetails={
-                        turn.activity.activityTruncated !== true || onLoadTurnDetails == null
-                          ? undefined
-                          : () => onLoadTurnDetails(turn.taskId)
-                      }
-                    />
-                  )}
-                </div>
-              </section>
-            ))}
-          </div>
-        </MessagePartsHostProvider>
-      </AskAnswerHostProvider>
-    </ChatContext.Provider>
+    <ResumePendingContext.Provider value={false}>
+      <ChatContext.Provider value={interactive ? parentChat : null}>
+        <AskAnswerHostProvider
+          saveDrafts={saveDrafts}
+          liveAskPauses={interactive ? liveAskPauses : null}
+        >
+          <MessagePartsHostProvider host={contentHost}>
+            <div className="flex flex-col gap-6 py-4" data-subagent-conversation>
+              {turns.map((turn) => (
+                <section
+                  key={turn.taskId}
+                  className="flex flex-col gap-4"
+                  data-subagent-thread-turn={turn.taskId}
+                >
+                  <div className="px-4">
+                    <TriggerMessage turn={turn} fullWidth={fullWidth} parentAuthor={parentAuthor} />
+                  </div>
+                  <div className="px-4">
+                    {turn.briefing === true ? (
+                      <PendingChildMessage turn={turn} author={author} fullWidth={fullWidth} />
+                    ) : (
+                      <Message
+                        turn={turn}
+                        recovery={recovery}
+                        author={author}
+                        conversationId={conversationId}
+                        fullWidth={fullWidth}
+                        state={stateByTask?.get(turn.taskId) ?? 'ready'}
+                        onCancelControl={
+                          onCancelControl == null || turn.taskId !== controllableTaskId
+                            ? undefined
+                            : (controlId) => onCancelControl(turn.taskId, controlId)
+                        }
+                        toolContentQuery={toolContentQueries?.get(turn.taskId)}
+                        detailState={detailStateByTask?.get(turn.taskId)}
+                        onLoadDetails={
+                          turn.activity.activityTruncated !== true || onLoadTurnDetails == null
+                            ? undefined
+                            : () => onLoadTurnDetails(turn.taskId)
+                        }
+                      />
+                    )}
+                  </div>
+                </section>
+              ))}
+            </div>
+          </MessagePartsHostProvider>
+        </AskAnswerHostProvider>
+      </ChatContext.Provider>
+    </ResumePendingContext.Provider>
   );
 }
