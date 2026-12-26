@@ -229,7 +229,16 @@ describe('MessageBody', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     unmount();
 
+    const { unmount: unmountResuming } = draw(
+      <MessageBody
+        {...props({ unfinished: true, isSubmitting: false, isResuming: true, message: reply })}
+      />,
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountResuming();
+
     draw(<MessageBody {...props({ unfinished: true, isSubmitting: false, message: reply })} />);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert')).toHaveTextContent(/stopped before it finished/);
   });
 
@@ -290,8 +299,8 @@ describe('UnfinishedMessage', () => {
     );
   });
 
-  it('shows the content-filter notice on a filtered plain-text reply', () => {
-    draw(
+  it('shows the content-filter notice once on a filtered plain-text reply', () => {
+    const { unmount } = draw(
       <MessageBody
         {...props({
           text: 'We the People...',
@@ -301,6 +310,28 @@ describe('UnfinishedMessage', () => {
       />,
     );
 
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This response was stopped by a content filter.',
+    );
+    unmount();
+
+    draw(
+      <MessageBody
+        {...props({
+          text: 'We the People...',
+          unfinished: true,
+          isCreatedByUser: false,
+          message: message({
+            isCreatedByUser: false,
+            unfinished: true,
+            finish_reason: 'content_filter',
+          }),
+        })}
+      />,
+    );
+
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert')).toHaveTextContent(
       'This response was stopped by a content filter.',
     );

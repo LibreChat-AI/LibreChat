@@ -29,8 +29,13 @@ function Message(props: TMessageProps): ReactElement | null {
     message: props.message,
   });
   const { message } = props;
-  const { chatContext, effectiveIsSubmitting, latestMessageId, latestMessageDepth } =
-    useMemoizedChatContext(message, isSubmitting);
+  const {
+    chatContext,
+    effectiveIsSubmitting,
+    effectiveIsResuming,
+    latestMessageId,
+    latestMessageDepth,
+  } = useMemoizedChatContext(message, isSubmitting);
 
   if (!message || typeof message !== 'object') {
     return null;
@@ -43,6 +48,7 @@ function Message(props: TMessageProps): ReactElement | null {
           {...props}
           chatContext={chatContext}
           isSubmitting={effectiveIsSubmitting}
+          isResuming={effectiveIsResuming}
           latestMessageId={latestMessageId}
           latestMessageDepth={latestMessageDepth}
         />

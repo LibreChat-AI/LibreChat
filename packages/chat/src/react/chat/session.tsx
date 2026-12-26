@@ -3,10 +3,10 @@ import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { submissionByIndex, useIsSubmitting } from '../submission';
 import useQueuedTurnReveal from '../steering/useQueuedTurnReveal';
+import { ChatContext, ResumePendingContext } from './context';
 import { useResumeOnLoad } from '../stream/resume/load';
 import useQueueDrain from '../steering/useQueueDrain';
 import useResumableSSE from '../stream/resumable';
-import { ChatContext } from './context';
 import useChatHelpers from './helpers';
 import { useChatHost } from './host';
 
@@ -93,12 +93,13 @@ export function ChatSessionProvider({
   /** Resume waits for messages to load AND the warm-cache background revalidation to settle:
    *  a stale invalidated cache mounts with isLoading false while the refetch is in flight, and
    *  resume must not build from (or race) it. */
-  useResumeOnLoad(
-    conversationId,
-    chat.getMessages,
-    index,
-    historyReady && !isLoading && !isFetching,
-  );
+  const isResuming =
+    useResumeOnLoad(
+      conversationId,
+      chat.getMessages,
+      index,
+      historyReady && !isLoading && !isFetching,
+    ) === true;
 
   /** Shows a server-owned queued follow-up as the next user turn as soon as its predecessor
    *  completes, ahead of the receipt and active-job polls. */
@@ -106,8 +107,10 @@ export function ChatSessionProvider({
   useQueueDrain(index, conversationId, chat.ask, revealQueuedTurn);
 
   return (
-    <ChatContext.Provider value={chat}>
-      {typeof children === 'function' ? children({ messages, isLoading }) : children}
-    </ChatContext.Provider>
+    <ResumePendingContext.Provider value={isResuming}>
+      <ChatContext.Provider value={chat}>
+        {typeof children === 'function' ? children({ messages, isLoading }) : children}
+      </ChatContext.Provider>
+    </ResumePendingContext.Provider>
   );
 }

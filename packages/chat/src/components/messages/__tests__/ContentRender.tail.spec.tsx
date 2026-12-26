@@ -6,9 +6,9 @@ import { act, render } from '@testing-library/react';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { Dispatch, SetStateAction } from 'react';
 import type { ChatContract } from '../../../react/chat/contract';
+import { ChatContext, ResumePendingContext } from '../../../react/chat/context';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
-import { ChatContext } from '../../../react/chat/context';
 import MessageContent from '../MessageContent';
 
 const mockRowRenders = new Map<string, number>();
@@ -92,6 +92,7 @@ type ThreadState = {
   messages: TMessage[];
   latestMessageId: string;
   isSubmitting: boolean;
+  isResuming?: boolean;
 };
 
 let setThreadState: Dispatch<SetStateAction<ThreadState>> = () => undefined;
@@ -134,19 +135,21 @@ function Thread() {
 
   return (
     <MessagesHostProvider host={messagesHost}>
-      <ChatContext.Provider value={chatHelpers}>
-        {state.messages.map((message) => (
-          <MessageContent
-            key={message.depth}
-            message={message}
-            currentEditId={null}
-            setCurrentEditId={setCurrentEditId}
-            siblingIdx={0}
-            siblingCount={1}
-            setSiblingIdx={setSiblingIdx}
-          />
-        ))}
-      </ChatContext.Provider>
+      <ResumePendingContext.Provider value={state.isResuming === true}>
+        <ChatContext.Provider value={chatHelpers}>
+          {state.messages.map((message) => (
+            <MessageContent
+              key={message.depth}
+              message={message}
+              currentEditId={null}
+              setCurrentEditId={setCurrentEditId}
+              siblingIdx={0}
+              siblingCount={1}
+              setSiblingIdx={setSiblingIdx}
+            />
+          ))}
+        </ChatContext.Provider>
+      </ResumePendingContext.Provider>
     </MessagesHostProvider>
   );
 }
@@ -210,5 +213,19 @@ describe('message rows across a send', () => {
       0, 0, 0, 0, 0,
     ]);
     expect(mockRowRenders.get('assistant-3')).toBeGreaterThan(0);
+  });
+
+  it('re-renders only the tail row when a reload resume check settles', () => {
+    act(() => {
+      setThreadState((current) => ({ ...current, isResuming: true }));
+    });
+    mockRowRenders.clear();
+
+    act(() => {
+      setThreadState((current) => ({ ...current, isResuming: false }));
+    });
+
+    expect(rendersOf('user-1', 'assistant-1', 'user-2')).toEqual([0, 0, 0]);
+    expect(mockRowRenders.get('assistant-2')).toBe(1);
   });
 });

@@ -1,7 +1,6 @@
-import { Suspense, useMemo, Fragment } from 'react';
-import { DelayedRender } from '@librechat/client';
-import { withoutQuietGuide } from '@librechat/chat';
+import { useMemo, Fragment } from 'react';
 import { ContentTypes } from 'librechat-data-provider';
+import { withoutQuietGuide, shouldShowUnfinishedNotice } from '@librechat/chat';
 import { ContentFilterNotice, isContentFilteredMessage } from '@librechat/chat/components';
 import { MessageContext, MessagePartIndex, useMessageContext } from '@librechat/chat/react';
 import type { Agents, TMessage, TAttachment, SearchResultData } from 'librechat-data-provider';
@@ -55,6 +54,8 @@ const SearchContent = ({
     () => ({ attachmentsByName, filesByName }),
     [attachmentsByName, filesByName],
   );
+
+  const showUnfinished = shouldShowUnfinishedNotice(message);
 
   if (Array.isArray(message.content) && message.content.length > 0) {
     const shown = withoutQuietGuide(message.content) ?? [];
@@ -119,14 +120,10 @@ const SearchContent = ({
                   </Fragment>
                 );
               })}
-              {message.unfinished === true && (
-                <Suspense>
-                  <DelayedRender delay={250}>
-                    <UnfinishedMessage message={message} key={`unfinished-${messageId}`} />
-                  </DelayedRender>
-                </Suspense>
+              {showUnfinished && (
+                <UnfinishedMessage message={message} key={`unfinished-${messageId}`} />
               )}
-              {message.unfinished !== true && isContentFilteredMessage(message) && (
+              {!showUnfinished && isContentFilteredMessage(message) && (
                 <ContentFilterNotice message={message} />
               )}
             </SearchContext.Provider>
@@ -141,19 +138,26 @@ const SearchContent = ({
     return <ErrorMessage message={message} text={message.text ?? ''} />;
   }
 
+  const text = message.text || '';
+
   return (
     <MediaContext.Provider value={media}>
-      <div
-        className={cn(
-          'markdown prose light w-full break-words',
-          message.isCreatedByUser && !enableUserMsgMarkdown && 'whitespace-pre-wrap',
-          'text-text-primary',
-        )}
-        dir="auto"
-      >
-        <MarkdownLite content={message.text || ''} />
-      </div>
-      {isContentFilteredMessage(message) && <ContentFilterNotice message={message} />}
+      {(!showUnfinished || text.length > 0) && (
+        <div
+          className={cn(
+            'markdown prose light w-full break-words',
+            message.isCreatedByUser && !enableUserMsgMarkdown && 'whitespace-pre-wrap',
+            'text-text-primary',
+          )}
+          dir="auto"
+        >
+          <MarkdownLite content={text} />
+        </div>
+      )}
+      {showUnfinished && <UnfinishedMessage message={message} />}
+      {!showUnfinished && isContentFilteredMessage(message) && (
+        <ContentFilterNotice message={message} />
+      )}
     </MediaContext.Provider>
   );
 };

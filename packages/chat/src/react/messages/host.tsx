@@ -35,6 +35,7 @@ export type MessageBodySlotProps = {
   enterEdit: (cancel: boolean) => void;
   error: boolean;
   isSubmitting: boolean;
+  isResuming?: boolean;
   unfinished: boolean;
   isCreatedByUser: boolean;
   siblingIdx: number;

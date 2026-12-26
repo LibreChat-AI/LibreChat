@@ -11,12 +11,12 @@ import type { ChatStream, ChatTransport, ChatStreamStatus } from '../../../core'
 import type { ChatContract } from '../../../react/chat/contract';
 import type { FollowChatOptions } from '../../../react/follow';
 import { inertSeenSource, MessagesHostProvider } from '../../../react/messages/host';
+import { ResumePendingContext, useChatContext } from '../../../react/chat/context';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { useIsMessagesViewReadOnly } from '../../../react/messages/view';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { ChatSurfaceProvider } from '../../../react/subagents/provider';
 import { MessagePartsHostProvider } from '../../../react/host';
-import { useChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { useFollowChat } from '../../../react/follow';
 import FollowedThread from '../Followed';
@@ -439,5 +439,26 @@ describe('FollowedThread', () => {
 
       expect(earlier()).not.toBeInTheDocument();
     });
+  });
+
+  it('keeps an outer chat resume flag from hiding notices in a nested thread', async () => {
+    const { transport } = createTransport({ active: false });
+    const stopped: TMessage = {
+      ...answer('task-1:assistant', 'task-1:user', ''),
+      content: [],
+      unfinished: true,
+      error: false,
+    };
+    mount(
+      <ResumePendingContext.Provider value={true}>
+        <Pane transport={transport} loadMessages={async () => [brief, stopped]} />
+      </ResumePendingContext.Provider>,
+    );
+    await waitFor(() => expect(rows()).toHaveLength(2));
+
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This response stopped before it finished. Regenerate it or send a new message.',
+    );
   });
 });

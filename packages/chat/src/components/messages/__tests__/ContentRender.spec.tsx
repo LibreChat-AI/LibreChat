@@ -3,7 +3,8 @@
  */
 import { memo, createContext, useContext } from 'react';
 import { render, screen, within } from '@testing-library/react';
-import type { Agent, TConversation, TMessage } from 'librechat-data-provider';
+import { Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import type { Agent, TConversation, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { MessagePartsHost, ContentPartsSlotProps } from '../../../react/host';
 import type { TMessageChatContext } from '../../../react/messages/types';
@@ -91,7 +92,10 @@ const setSiblingIdx = jest.fn();
 const setCurrentEditId = jest.fn();
 
 /** Renders one row with no agent resolved yet, and lets the test land the agents list. */
-const renderRow = (message: TMessage) => {
+const renderRow = (
+  message: TMessage,
+  options: { isSubmitting?: boolean; isResuming?: boolean; currentEditId?: string | null } = {},
+) => {
   const view = (agent?: Agent): ReactNode => (
     <MessagesHostProvider host={messagesHost}>
       <MessagePartsHostProvider host={partsHost}>
@@ -99,10 +103,12 @@ const renderRow = (message: TMessage) => {
           <ContentRender
             message={message}
             chatContext={chatContext}
+            isSubmitting={options.isSubmitting}
+            isResuming={options.isResuming}
             siblingIdx={0}
             siblingCount={1}
             setSiblingIdx={setSiblingIdx}
-            currentEditId={null}
+            currentEditId={options.currentEditId ?? null}
             setCurrentEditId={setCurrentEditId}
           />
         </mockAgentContext.Provider>
@@ -152,5 +158,154 @@ describe('ContentRender resume author header', () => {
     const alerts = screen.getAllByRole('alert');
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toHaveTextContent('This response was stopped by a content filter.');
+  });
+});
+
+describe('ContentRender unfinished notice', () => {
+  const incompleteCopy =
+    'This response stopped before it finished. Regenerate it or send a new message.';
+
+  it.each([
+    ['before the first word', []],
+    ['after only a thinking part', [{ type: ContentTypes.THINK, think: 'Weighing options' }]],
+    [
+      'during a tool call',
+      [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { id: 'tc-1', name: 'search', args: '{}', runStepStatus: 'cancelled' },
+        },
+      ],
+    ],
+    ['after some text', [{ type: ContentTypes.TEXT, text: 'Partial answer' }]],
+  ])('shows one unfinished notice when stopped %s', (_label, content) => {
+    renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      error: false,
+      content: content as TMessageContentParts[],
+    });
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent(incompleteCopy);
+  });
+
+  it('never shows the unfinished notice while running, resuming after reload, or editing', () => {
+    const stopped = { ...assistantMessage, unfinished: true, content: [] };
+
+    const { unmount: unmountSubmitting } = renderRow(stopped, { isSubmitting: true });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountSubmitting();
+
+    const { unmount: unmountResuming } = renderRow(stopped, { isResuming: true });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountResuming();
+
+    renderRow(stopped, { currentEditId: stopped.messageId });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows only one notice for step limit, content filter, error, or waiting question', () => {
+    const { unmount: unmountLimit } = renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      finish_reason: String(Constants.TOOL_CALL_LIMIT_FINISH_REASON),
+    });
+    expect(screen.getByText('Reached the tool call limit for this turn')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountLimit();
+
+    const { unmount: unmountFiltered } = renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      finish_reason: 'content_filter',
+    });
+    const filterAlerts = screen.getAllByRole('alert');
+    expect(filterAlerts).toHaveLength(1);
+    expect(filterAlerts[0]).toHaveTextContent('This response was stopped by a content filter.');
+    unmountFiltered();
+
+    const { unmount: unmountErrorPart } = renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      error: false,
+      content: [
+        {
+          type: ContentTypes.ERROR,
+          error: 'Approval expired before a decision was made',
+        } as TMessageContentParts,
+      ],
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountErrorPart();
+
+    const { unmount: unmountErrorFlag } = renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      error: true,
+      content: [],
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountErrorFlag();
+
+    const { unmount: unmountQuestion } = renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      content: [
+        {
+          type: 'ask_user_question',
+          ask_user_question: { actionId: 'act-1', question: 'Proceed?' },
+        } as unknown as TMessageContentParts,
+      ],
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    unmountQuestion();
+
+    renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            id: 'tc-2',
+            name: 'write_file',
+            args: '{}',
+            approval: { actionId: 'act-2', allowed_decisions: ['approve', 'reject'] },
+          },
+        } as unknown as TMessageContentParts,
+      ],
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('still shows the unfinished notice when a stopped remote reply carries only a revision note', () => {
+    renderRow({
+      ...assistantMessage,
+      unfinished: true,
+      content: [
+        {
+          type: ContentTypes.ERROR,
+          error: JSON.stringify({ type: ErrorTypes.A2A_ANSWER_REVISED }),
+        } as TMessageContentParts,
+      ],
+    });
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent(incompleteCopy);
+  });
+
+  it('never shows an unfinished notice on a user message', () => {
+    renderRow({
+      ...assistantMessage,
+      messageId: 'user-unfinished',
+      isCreatedByUser: true,
+      unfinished: true,
+      content: [],
+    });
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
