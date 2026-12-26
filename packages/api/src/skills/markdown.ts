@@ -135,7 +135,7 @@ export function splitSkillFrontmatter(content: string):
   | { error: string }
   | null {
   const trimmed = content.trimStart();
-  if (!/^---[ \t]*\r?\n/.test(trimmed)) {
+  if (!/^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n/.test(trimmed)) {
     return null;
   }
   const afterOpening = trimmed.slice(3);
@@ -174,18 +174,22 @@ export function splitSkillFrontmatter(content: string):
   const firstNewline = block.indexOf('\n');
   const afterOpenLine = firstNewline === -1 ? '' : block.slice(firstNewline + 1);
   if (block.trim().length > 0) {
+    const startsWithBlank = /^[ \t]*\r?\n/.test(afterOpenLine);
+    const bodyLines = afterOpenLine.split(/\r?\n/);
+    const firstNonEmptyLine = bodyLines.find((line) => !/^[ \t]*$/.test(line));
+    const hasRecognizedKey = bodyLines.some((line) => RECOGNIZED_FRONTMATTER_KEY_LINE.test(line));
+    const startsWithHeading =
+      firstNonEmptyLine != null && /^[ \t]*#{1,6}\s+/.test(firstNonEmptyLine);
     try {
       const parsed = yaml.load(block);
-      if (parsed == null && /^[ \t]*#{2,6}\s+/m.test(block)) {
-        return null;
-      }
-      if (
-        /^[ \t]*\r?\n/.test(afterOpenLine) &&
-        (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed))
-      ) {
+      const isMapping = parsed != null && typeof parsed === 'object' && !Array.isArray(parsed);
+      if (!isMapping && (startsWithBlank || startsWithHeading) && !hasRecognizedKey) {
         return null;
       }
     } catch {
+      if ((startsWithBlank || startsWithHeading) && !hasRecognizedKey) {
+        return null;
+      }
       // Invalid YAML syntax inside `--- ... ---` must surface as a header error.
     }
   }

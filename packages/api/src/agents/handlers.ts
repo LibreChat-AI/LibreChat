@@ -3777,6 +3777,7 @@ async function writeSkillMd({
     if (!revisions.createSkillSuggestion) {
       return errorResult(tc, 'Skill history is not configured.');
     }
+    const proposedFrontmatter = parsedContent.frontmatter ?? skill.frontmatter;
     const stored = await storeSkillSuggestion(
       { createSkillSuggestion: revisions.createSkillSuggestion },
       {
@@ -3795,9 +3796,7 @@ async function writeSkillMd({
           name: skill.name,
           description: parsedContent.description,
           body: content,
-          ...(parsedContent.frontmatter !== undefined
-            ? { frontmatter: parsedContent.frontmatter }
-            : {}),
+          ...(proposedFrontmatter !== undefined ? { frontmatter: proposedFrontmatter } : {}),
           ...(parsedContent.alwaysApply !== undefined
             ? { alwaysApply: parsedContent.alwaysApply }
             : {}),

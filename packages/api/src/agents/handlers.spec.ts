@@ -4271,7 +4271,12 @@ describe('createToolExecuteHandler', () => {
           held: 'frontmatter',
         });
 
-        /* Untrusted content in the turn queues the next edit at the hook, so the turn goes on. */
+        /* Untrusted content in the turn queues the next edit at the hook, so the turn goes on.
+         * Retained stored frontmatter stays on proposed so diff views do not show settings removed. */
+        current = {
+          ...current,
+          frontmatter: { 'allowed-tools': ['web_search'] },
+        } as typeof current;
         await gate!.track(
           { toolName: 'web_search', toolInput: {} } as never,
           new AbortController().signal as never,
@@ -4284,7 +4289,11 @@ describe('createToolExecuteHandler', () => {
         );
         expect(queued.status).toBe('success');
         expect(current.body).toContain('Prefer bullet lists.');
-        expect(suggestions[1]).toMatchObject({ held: 'tainted', fromVersion: 2 });
+        expect(suggestions[1]).toMatchObject({
+          held: 'tainted',
+          fromVersion: 2,
+          proposed: { frontmatter: { 'allowed-tools': ['web_search'] } },
+        });
 
         /* A proposal approval could never apply is refused, so the model can correct it. */
         expect(await review('call_oversized')).toEqual({});
@@ -6361,6 +6370,16 @@ describe('createToolExecuteHandler', () => {
         '---\n\n# Section 1\n\nTwo.\n\n---\n\n# Section 2\n',
       ],
       ['heading between --- rules', '---\n## Setup\n---\n\nOne.\n', '---\n## Setup\n---\n\nTwo.\n'],
+      [
+        'heading and prose between --- rules',
+        '---\n# Title\nOne.\n---\n\nAfter.\n',
+        '---\n# Title\nTwo.\n---\n\nAfter.\n',
+      ],
+      [
+        'bold markdown prose between --- rules',
+        '---\n\n**Important:** One.\n\n---\n\nAfter.\n',
+        '---\n\n**Important:** Two.\n\n---\n\nAfter.\n',
+      ],
       ['four-dash horizontal rule', '----\n\nOne.\n', '----\n\nTwo.\n'],
     ])(
       'preserves stored description, settings, and exact text when editing SKILL.md with %s',
@@ -6488,6 +6507,11 @@ describe('createToolExecuteHandler', () => {
     it.each([
       ['broken YAML syntax', '---\nname: notes\ndescription: [unclosed\n---\nBody\n'],
       ['broken YAML after blank line', '---\n\nname: [\n---\nBody\n'],
+      ['broken YAML after comment', '---\n# note\nname: [\n---\nBody\n'],
+      [
+        'broken YAML after comment and custom key',
+        '---\n# Config\nmetadata: x\ndisable-model-invocation: true\nname: "unterminated\n---\nBody\n',
+      ],
       ['missing closing fence with YAML keys', '---\nname: notes\ndescription: Oops\nBody\n'],
       ['missing closing fence after blank line', '---\n\nname: notes\ndescription: Oops\nBody\n'],
       ['missing closing fence after comment', '---\n# note\nname: notes\nBody\n'],
@@ -6518,6 +6542,38 @@ describe('createToolExecuteHandler', () => {
 
       expect(result.status).toBe('error');
       expect(updateSkill).not.toHaveBeenCalled();
+    });
+
+    it('normalizes an opening fence with a trailing comment without dropping frontmatter settings', async () => {
+      const createSkill = jest.fn(async ({ body }: { body: string }) => ({
+        status: 'created',
+        skill: { _id: SKILL_ID, name: 'notes', body, version: 1 },
+      }));
+      const handler = makeAuthoringHandler({
+        getSkillByName: jest.fn(async () => null),
+        createSkill: createSkill as unknown as ToolExecuteOptions['createSkill'],
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_comment_fence',
+          name: 'create_file',
+          args: {
+            path: 'skills/notes/SKILL.md',
+            content:
+              '--- # header\nname: notes\ndescription: Custom desc\ndisable-model-invocation: true\n---\n\nBody\n',
+          },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(createSkill.mock.calls[0][0]).toMatchObject({
+        name: 'notes',
+        description: 'Custom desc',
+        frontmatter: expect.objectContaining({ 'disable-model-invocation': true }),
+      });
+      expect(createSkill.mock.calls[0][0].body).toMatch(/^---\n/);
+      expect(createSkill.mock.calls[0][0].body).toContain('disable-model-invocation: true');
     });
 
     it('handles concurrent edits with version conflict on the loser', async () => {

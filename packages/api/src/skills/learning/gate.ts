@@ -484,20 +484,27 @@ function createDecision({
         return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
       }
 
-      if (isCreate && isSkillMd && args.overwrite !== true) {
+      const hasKnownTarget = Array.from(targets.values()).some((row) =>
+        isKnownToCaller(row, scope),
+      );
+
+      if (isCreate && isSkillMd && args.overwrite !== true && hasKnownTarget) {
         return deny(
           `Skill "${name}" already exists. Use edit_file for targeted changes, or pass overwrite: true only if replacing the entire ${SKILL_FILE_PREFIX}${name}/${SKILL_MD} is intended.`,
         );
       }
 
-      if (isSkillMd) {
+      if (isSkillMd && (isEdit || hasKnownTarget)) {
         if (!skillEditTitle(args.title)) {
           return deny('Provide a short title describing what changed in SKILL.md.');
         }
         if (!req.user?.id || deps.historyConfigured === false) {
           return deny('Skill history is not configured.');
         }
-        const [singleTarget] = targets.size === 1 ? targets.values() : [];
+        const [candidateTarget] =
+          editableRows.length === 1 && targets.size === 1 ? targets.values() : [];
+        const singleTarget =
+          candidateTarget && isKnownToCaller(candidateTarget, scope) ? candidateTarget : undefined;
         const snapshot =
           singleTarget && deps.getSkillById
             ? await deps.getSkillById(singleTarget._id.toString())
@@ -556,6 +563,24 @@ function createDecision({
               return deny(limitError);
             }
           }
+        }
+      } else if (isSkillMd && isCreate) {
+        const resolved = resolveSkillMdWrite({
+          content: args.content as string,
+          skillName: name,
+          existing: null,
+        });
+        if (resolved.status === 'error') {
+          return deny(resolved.error);
+        }
+        const limitError = validateSkillMdLimits({
+          skillName: name,
+          content: resolved.content,
+          description: resolved.description,
+          frontmatter: resolved.frontmatter,
+        });
+        if (limitError) {
+          return deny(limitError);
         }
       }
 

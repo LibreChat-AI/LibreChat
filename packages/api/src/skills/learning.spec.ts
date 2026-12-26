@@ -569,4 +569,57 @@ describe('pre-review refusals before asking', () => {
     expect(priv.reason).toBe('Skill "private-other" not found or not accessible.');
     expect(missing.reason).toBe('Skill "missing" not found or not accessible.');
   });
+
+  it('skips body-snapshot preview when another editable skill with learning off shares the name', async () => {
+    const getSkillById = jest.fn(async () => ({
+      _id: 'skill_shared',
+      name: 'style',
+      description: 'Shared',
+      body: '---\nname: style\ndescription: Shared\n---\n\n# Shared\n',
+    }));
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [{ ...AGENT, accessibleSkillIds: ['skill_shared'] }],
+      deps: {
+        findSkillsByName: async () => [
+          { _id: 'skill_own', learning: 'off', source: 'inline', author: 'user_1' },
+          { _id: 'skill_shared', learning: 'review', source: 'inline', author: 'user_2' },
+        ],
+        canEditSkill: async () => true,
+        getSkillById,
+      },
+    });
+    const out = await run!.hook(true)(
+      editInput({ old_text: '# Shared', new_text: '---\nname: wrong\n---' }),
+      signal,
+    );
+    expect(out.decision).toBe('ask');
+    expect(getSkillById).not.toHaveBeenCalled();
+  });
+
+  it('does not falsely deny create_file with already-exists for an unattributed subagent when only another user owns a same-name editable skill', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [AGENT],
+      deps: {
+        findSkillsByName: async () => [
+          { _id: 'skill_other', learning: 'review', source: 'inline', author: 'user_2' },
+        ],
+        canEditSkill: async () => true,
+      },
+    });
+    const out = await run!.hook(true)(
+      {
+        toolName: 'create_file',
+        toolInput: {
+          path: 'skills/shared-name/SKILL.md',
+          content: '# Fresh skill\n\nInstructions.\n',
+        },
+        toolUseId: 'call_subagent_create',
+        executingAgentId: 'lazy_subagent',
+      } as unknown as Input,
+      signal,
+    );
+    expect(out.decision).toBe('ask');
+  });
 });
