@@ -1,5 +1,10 @@
 const fs = require('fs').promises;
-const { readJsonExport, removeStagedUpload, resolveImportMaxFileSize } = require('@librechat/api');
+const {
+  readJsonExport,
+  removeStagedUpload,
+  resolveImportMaxFileSize,
+  ConversationImportError,
+} = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { getImporter } = require('./importers');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
@@ -18,9 +23,7 @@ const importConversations = async (job) => {
 
     const fileInfo = await fs.stat(filepath);
     if (fileInfo.size > maxFileSize) {
-      throw new Error(
-        `File size is ${fileInfo.size} bytes. It exceeds the maximum limit of ${maxFileSize} bytes.`,
-      );
+      throw new ConversationImportError('File exceeds the maximum allowed size', 413);
     }
 
     const jsonData = await readJsonExport(filepath, limits);

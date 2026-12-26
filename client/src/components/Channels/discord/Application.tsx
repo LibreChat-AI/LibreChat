@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import { dataService, MutationKeys } from 'librechat-data-provider';
-import { Alert, Input, Label, InfoHoverCard, SecretInput, labelVariants } from '@librechat/client';
+import { Input, Label, InfoHoverCard, SecretInput, labelVariants } from '@librechat/client';
 import type {
   ConfigureDiscordApplication,
   DiscordApplicationSummary,
@@ -11,6 +11,7 @@ import type { ReactNode } from 'react';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { failureCode, failureMessage } from './failure';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 
 type Fields = { applicationId: string; name: string; botToken: string; clientSecret: string };
 
@@ -38,6 +39,7 @@ export default function Application({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const notify = useNotify();
   const input = useRef<ConfigureDiscordApplication>();
   const {
     register,
@@ -78,10 +80,24 @@ export default function Application({
         throw new Error(code ?? 'configuration_failed');
       }
     },
-    onSuccess: onSaved,
+    onSuccess: async () => {
+      await onSaved();
+      notify.success('com_ui_discord_saved');
+    },
+    onError: (error) => {
+      const code = error instanceof Error ? error.message : undefined;
+      /* The dialog already reports a changed app, and the token field its missing owner token. */
+      if (code === 'changed' || code === 'application_changed' || code === 'owner_token_required')
+        return;
+      notify.error(
+        code === 'unsupported_installation'
+          ? 'com_ui_discord_code_grant_required'
+          : failureMessage(code, 'com_ui_discord_save_error'),
+      );
+    },
   });
   if (!verified) return null;
-  const failed = save.error instanceof Error ? save.error.message : undefined;
+  const tokenNeeded = save.error instanceof Error && save.error.message === 'owner_token_required';
   return (
     <form
       id={formId}
@@ -101,7 +117,7 @@ export default function Application({
       {app ? (
         // The ID names the app being updated, so it is a read-only value to copy, not a field.
         <div className="flex flex-col gap-1.5">
-          <p id={id + '-app'} className={labelVariants({ variant: 'section' })}>
+          <p id={id + '-app'} className={labelVariants({ variant: 'field' })}>
             {localize('com_ui_discord_app_id')}
           </p>
           <SharedLinkCopyButton
@@ -156,7 +172,14 @@ export default function Application({
           autoComplete="new-password"
           maxLength={512}
           required={!app}
+          aria-invalid={tokenNeeded || undefined}
+          aria-describedby={tokenNeeded ? id + '-token-error' : undefined}
         />
+        {tokenNeeded && (
+          <p id={id + '-token-error'} role="alert" className="text-text-destructive text-sm">
+            {localize('com_ui_discord_owner_token_required')}
+          </p>
+        )}
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
@@ -175,15 +198,6 @@ export default function Application({
           required={!app}
         />
       </div>
-      {save.isError && (
-        <Alert variant="error">
-          {localize(
-            failed === 'unsupported_installation'
-              ? 'com_ui_discord_code_grant_required'
-              : failureMessage(failed, 'com_ui_discord_save_error'),
-          )}
-        </Alert>
-      )}
     </form>
   );
 }

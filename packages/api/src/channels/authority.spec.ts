@@ -84,14 +84,14 @@ const value = <T>(result: ChannelIdentityResult<T>): T => {
 
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   models = createModels(mongoose);
   db = createMethods(mongoose);
   storage = createChannelRunStorage(mongoose);
   await Promise.all([
-    models.ChannelIdentity.init(),
-    models.ChannelRun.init(),
-    models.ChannelLane.init(),
+    models.ChannelIdentity.createIndexes(),
+    models.ChannelRun.createIndexes(),
+    models.ChannelLane.createIndexes(),
   ]);
 });
 afterAll(async () => {

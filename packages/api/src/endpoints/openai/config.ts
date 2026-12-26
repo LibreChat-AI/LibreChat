@@ -22,6 +22,7 @@ import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { rememberOpenAITransport } from './transportIdentity';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
+import { toHeaderText } from '~/utils/env';
 
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type FetchOptions = RequestInit & { dispatcher?: Dispatcher };
@@ -101,10 +102,11 @@ function mergeFetchOptions(configOptions: OpenAIConfiguration, options: FetchOpt
  * @returns Configuration options for creating an LLM instance.
  */
 export function getOpenAIConfig(
-  apiKey: string,
+  key: string,
   options: t.OpenAIConfigOptions = {},
   endpoint?: string | null,
 ): t.OpenAIConfigResult {
+  const apiKey = typeof key === 'string' ? toHeaderText(key) : key;
   const {
     proxy,
     addParams,
@@ -146,7 +148,10 @@ export function getOpenAIConfig(
     useOpenRouter: Boolean(useOpenRouter),
   });
 
-  let azure = options.azure;
+  let azure =
+    options.azure && options.azure.azureOpenAIApiKey
+      ? { ...options.azure, azureOpenAIApiKey: toHeaderText(options.azure.azureOpenAIApiKey) }
+      : options.azure;
   let headers = options.headers;
   if (isAnthropic) {
     const anthropicResult = getAnthropicLLMConfig(apiKey, {
@@ -368,7 +373,9 @@ export function getOpenAIConfig(
   if (process.env.OPENAI_ORGANIZATION && !isAnthropic) {
     /** Unset, the client would read the variable itself: `null` keeps it off a stored address. */
     configOptions.organization =
-      isStored && !isOpenAIHost(configOptions.baseURL) ? null : process.env.OPENAI_ORGANIZATION;
+      isStored && !isOpenAIHost(configOptions.baseURL)
+        ? null
+        : toHeaderText(process.env.OPENAI_ORGANIZATION);
   }
 
   if (storedTransport?.fetch) {

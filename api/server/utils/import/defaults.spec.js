@@ -278,6 +278,7 @@ describe('resolveImportEndpoint', () => {
 
     expect(result).toEqual({
       endpoint: 'my-custom',
+      endpointType: 'custom',
       model: 'custom-model-1',
       configuredModels: ['custom-model-1'],
     });
@@ -297,6 +298,7 @@ describe('resolveImportEndpoint', () => {
 
     expect(result).toEqual({
       endpoint: 'my-custom',
+      endpointType: 'custom',
       model: openAISettings.model.default,
     });
   });

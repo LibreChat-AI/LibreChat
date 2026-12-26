@@ -119,7 +119,11 @@ export function parseToolName(
     const [toolName, mcpServer = ''] = splitToolCallName(rawName, knownServerNames);
     return { raw: rawName, mcpServer, toolName };
   }
-  const friendlyKey = getToolFriendlyNameKeys()[rawName];
+  const keys = getToolFriendlyNameKeys();
+  /** A model can make up any name, and one like `toString` is on every object. */
+  const friendlyKey = Object.prototype.hasOwnProperty.call(keys, rawName)
+    ? keys[rawName]
+    : undefined;
   return {
     raw: rawName,
     mcpServer: '',

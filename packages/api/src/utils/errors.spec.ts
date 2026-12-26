@@ -301,3 +301,17 @@ describe('isOwnedAbortError', () => {
     expect(isOwnedAbortError(new Error('upstream failed'), controller.signal)).toBe(false);
   });
 });
+
+describe('a long request error', () => {
+  const message = `Headers.append: "${'a'.repeat(1950)}made-up-tail\nline" is an invalid header value.`;
+
+  it.each([
+    ['with a stack', new TypeError(message)],
+    ['without one', { name: 'TypeError', message }],
+  ])('has the same short form at any length, %s', (_name, error) => {
+    const text = getSafeErrorText(error);
+
+    expect(text).toContain('Headers.append: "[REDACTED]');
+    expect(text).not.toContain('made-up-tail');
+  });
+});

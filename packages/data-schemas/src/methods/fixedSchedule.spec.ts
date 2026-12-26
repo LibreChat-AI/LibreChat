@@ -46,8 +46,8 @@ const message = (conversationId: string) => ({
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(mongoose);
-  await mongoose.connect(mongo.getUri());
-  await mongoose.models.Message.init();
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
+  await mongoose.models.Message.createIndexes();
 });
 
 afterAll(async () => {

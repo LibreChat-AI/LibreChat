@@ -18,9 +18,10 @@ const click = (user: ReturnType<typeof userEvent.setup>, element: HTMLElement) =
     await user.click(element);
   });
 
-/** The menu renders in place by default. A portaled one lands outside the modal dialog's focus
- *  trap, so it never takes focus and the open trigger keeps it. */
-function Example({ items, portal = false }: { items: t.MenuItemProps[]; portal?: boolean }) {
+type ExampleProps = { items: t.MenuItemProps[]; portal?: boolean; modal?: boolean };
+
+/** The menu renders in place by default. */
+function Example({ items, portal, modal }: ExampleProps) {
   const [dialog, setDialog] = useState(true);
   const [menu, setMenu] = useState(false);
   return (
@@ -30,6 +31,7 @@ function Example({ items, portal = false }: { items: t.MenuItemProps[]; portal?:
         <DropdownPopup
           menuId="dialog-menu"
           portal={portal}
+          modal={modal}
           unmountOnHide={true}
           isOpen={menu}
           setIsOpen={setMenu}
@@ -87,20 +89,52 @@ describe('DropdownPopup inside a dialog', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
-  it('closes a portaled menu while focus stays on its trigger', async () => {
+  /** A menu that leaves the dialog's DOM is taken back by its focus trap and hidden from screen
+   *  readers, so a portaled or modal one has to land inside the dialog. */
+  it.each([
+    ['portaled', { portal: true }],
+    ['modal', { modal: true }],
+  ])('gives the keyboard the rows of a %s menu', async (_name, props) => {
     const user = userEvent.setup();
-    render(<Example items={items} portal={true} />);
+    render(<Example items={items} {...props} />);
     const trigger = screen.getByRole('button', { name: 'Insert' });
-    await click(user, trigger);
-    expect(await screen.findByRole('menu')).toBeInTheDocument();
+    const row = (name: string) => screen.getByRole('menuitem', { name });
+    act(() => trigger.focus());
+
+    await press(user, '{Enter}');
+    await waitFor(() => expect(row('Repository')).toHaveFocus());
+    expect(screen.getByRole('dialog')).toContainElement(screen.getByRole('menu'));
+    await press(user, '{ArrowDown}');
+    await waitFor(() => expect(row('Branch')).toHaveFocus());
+    await press(user, '{Home}');
+    await waitFor(() => expect(row('Repository')).toHaveFocus());
+    await press(user, 'b');
+    await waitFor(() => expect(row('Branch')).toHaveFocus());
 
     await press(user, '{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(trigger).toHaveFocus());
 
     await press(user, '{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps the submenu of a portaled menu inside the dialog', async () => {
+    const onClick = jest.fn();
+    const user = userEvent.setup();
+    render(<Example portal items={[{ label: 'More', subItems: [{ label: 'Tag', onClick }] }]} />);
+    act(() => screen.getByRole('button', { name: 'Insert' }).focus());
+
+    await press(user, '{Enter}');
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'More' })).toHaveFocus());
+    await press(user, '{ArrowRight}');
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Tag' })).toHaveFocus());
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+    await press(user, '{Enter}');
+
+    expect(onClick).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('lets a plain Ariakit menu close on the held Escape through useHeldEscape', async () => {

@@ -226,9 +226,8 @@ for (const theme of ['light', 'dark'] as const) {
     ];
     await popup.goto(`${baseURL}/oauth/success?serverName=Slack&flow=attempt-2`);
     await expect(connecting).not.toBeVisible();
-    // The connected app now has its workspace, so Add workspace no longer offers it.
-    await expect(connectApp).toHaveCount(0);
-    await add.getByRole('button', { name: 'Back', exact: true }).click();
+    // A finished connection returns to the first page, where the new workspace is listed.
+    await expect(add).toHaveCount(0);
     const manageWorkspace = list.getByRole('button', {
       name: 'Manage Example engineering',
       exact: true,
@@ -274,7 +273,7 @@ for (const theme of ['light', 'dark'] as const) {
       .click();
     expect(disconnected).toBe(0);
     await page
-      .getByRole('alertdialog', { name: 'Disconnect workspace', exact: true })
+      .getByRole('alertdialog', { name: 'Disconnect workspace?', exact: true })
       .getByRole('button', { name: 'Disconnect workspace', exact: true })
       .click();
     await expect(manageWorkspace).toBeVisible();
@@ -285,7 +284,7 @@ for (const theme of ['light', 'dark'] as const) {
       exact: true,
     });
     await remove.click();
-    const removal = page.getByRole('alertdialog', { name: 'Remove workspace', exact: true });
+    const removal = page.getByRole('alertdialog', { name: 'Remove workspace?', exact: true });
     await expect(removal.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(removal).not.toBeVisible();
@@ -533,7 +532,7 @@ for (const theme of ['light', 'dark'] as const) {
         });
       await manage.getByRole('button', { name: 'Remove', exact: true }).click();
       expect(removed).toBe(0);
-      const removal = page.getByRole('alertdialog', { name: 'Remove assignment', exact: true });
+      const removal = page.getByRole('alertdialog', { name: 'Remove assignment?', exact: true });
       if (process.env.E2E_SHARED_WORKSPACE_VISUAL_PREFIX)
         await page.screenshot({
           animations: 'disabled',
@@ -556,7 +555,7 @@ for (const theme of ['light', 'dark'] as const) {
       await manage.getByRole('button', { name: 'Delete connection', exact: true }).click();
       expect(deleted).toBe(0);
       await page
-        .getByRole('alertdialog', { name: 'Delete connection', exact: true })
+        .getByRole('alertdialog', { name: 'Delete connection?', exact: true })
         .getByRole('button', { name: 'Delete connection', exact: true })
         .click();
       await expect(

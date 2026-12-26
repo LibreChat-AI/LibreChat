@@ -20,7 +20,7 @@ import type {
   TAutomationLimits,
   TSubscribeToolsConfig,
 } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { SubscriptionPatch, AppConfig } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { Followed, Reply, Sought } from './provider';
 import type { SubscribeToolDeps } from './subscribe';
@@ -249,6 +249,29 @@ describe('subscribe', () => {
       actors: 'write',
       group: { by: 'item', only: true },
     });
+  });
+
+  it('says which events never arrive as the person has set the trigger by then', async () => {
+    await connect();
+    const { subscribe, made, userId } = await open();
+    expect((await subscribe()).not_delivered).toBe(
+      'Events by bots, and by people who may not write to the repository.',
+    );
+
+    const [trigger] = await made();
+    const change = async (patch: SubscriptionPatch) => {
+      const changed = await createSubscriptions(mongoose).update(trigger.id, userId, patch);
+      expect(changed).toMatchObject({ ok: true });
+      return (await subscribe()).not_delivered;
+    };
+    expect(await change({ bots: true })).toBe(
+      'Events by people who may not write to the repository.',
+    );
+    const rules = [{ field: 'actor', op: 'is_not' as const, value: 'helper[bot]' }];
+    expect(await change({ when: { match: 'all', rules } })).toBe(
+      'Events by people who may not write to the repository, and that do not meet the conditions the person set at the link.',
+    );
+    expect(await change({ actors: 'any', when: null })).toBeUndefined();
   });
 
   it('runs every item of one connection under the same trigger', async () => {

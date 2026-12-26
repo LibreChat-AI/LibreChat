@@ -15,7 +15,7 @@ import type {
   Watches,
   IUser,
 } from '@librechat/data-schemas';
-import type { AgentEventProvider, Connection, Watch } from 'librechat-data-provider';
+import type { AgentEventProvider, Subscription, Connection, Watch } from 'librechat-data-provider';
 import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
 import type { SubscribeLimits } from '~/agents/automations/settings';
 import type { Described, Providers, Referred } from './providers';
@@ -234,6 +234,16 @@ function shown(watch: Watch): Record<string, unknown> {
   };
 }
 
+/** Which events a subscription, as its owner has set it by now, keeps from the chats under it. */
+function undelivered({ bots, actors, when }: Subscription): string | undefined {
+  const left = [
+    ...(bots ? [] : ['by bots']),
+    ...(actors === 'write' ? ['by people who may not write to the repository'] : []),
+    ...(when == null ? [] : ['that do not meet the conditions the person set at the link']),
+  ];
+  return left.length === 0 ? undefined : `Events ${left.join(', and ')}.`;
+}
+
 const sameItem = (watch: Watch, reference: string): boolean =>
   watch.label.toLowerCase() === reference.toLowerCase();
 
@@ -333,12 +343,13 @@ async function subscribe(
   if (!added.ok) return LIMIT;
   // The webhook that covers the item may have been made for a trigger that needs fewer events.
   if (connection.kind === 'github_token') await deps.changed(connection.id);
+  const missing = undelivered(subscription);
   return {
     subscribed: shown(added.value),
     ...(!added.created && { renewed: true }),
     in_those_turns:
       'You can read the event and answer in this chat. You can use no tools unless the person has allowed them for this at the link. Tell them so if the task needs tools.',
-    not_delivered: 'Events by bots, and by people who may not write to the repository.',
+    ...(missing != null && { not_delivered: missing }),
     link,
   };
 }

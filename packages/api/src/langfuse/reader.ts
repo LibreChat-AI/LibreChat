@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'crypto';
-import { logger } from '@librechat/data-schemas';
+import { logger, shortenRequestErrors, shortenErrorText } from '@librechat/data-schemas';
 import type {
   TTraceUsage,
   TTraceRecord,
@@ -225,6 +225,7 @@ function toRecord(
   const status = toStatus(observation, endTime);
   const name = observation.name?.trim() || observation.type.toLowerCase();
   const statusMessage = observation.statusMessage?.trim();
+  const shortenStatus = status === 'error' ? shortenErrorText : shortenRequestErrors;
   const model = (observation.model ?? observation.providedModelName)?.trim();
   const usage = toUsage(observation.usageDetails);
   const cost = toCost(observation);
@@ -245,7 +246,7 @@ function toRecord(
       ? { completionStartTime: new Date(observation.completionStartTime).toISOString() }
       : {}),
     ...(statusMessage && (status === 'error' || status === 'warning')
-      ? { statusMessage: clamp(statusMessage, STATUS_MESSAGE_MAX_LENGTH) }
+      ? { statusMessage: clamp(shortenStatus(statusMessage), STATUS_MESSAGE_MAX_LENGTH) }
       : {}),
     ...(usage ? { usage } : {}),
     ...(cost != null ? { cost } : {}),
@@ -253,7 +254,11 @@ function toRecord(
   };
 }
 
-function toContent(value: unknown, maxLength: number): TTraceContent | undefined {
+function toContent(
+  value: unknown,
+  maxLength: number,
+  shorten: (text: string) => string = shortenRequestErrors,
+): TTraceContent | undefined {
   if (value == null) {
     return undefined;
   }
@@ -266,9 +271,10 @@ function toContent(value: unknown, maxLength: number): TTraceContent | undefined
   ) {
     return undefined;
   }
-  return text.length > maxLength
-    ? { value: text.slice(0, maxLength), truncated: true }
-    : { value: text, truncated: false };
+  const safe = shorten(text);
+  return safe.length > maxLength
+    ? { value: safe.slice(0, maxLength), truncated: true }
+    : { value: safe, truncated: false };
 }
 
 /** The run whose trace a response reports: its own, or the run a failed turn's error row stands for. */
@@ -1215,11 +1221,12 @@ export function createLangfuseTraceReader({
       }
       const maxLength = query.settings.maxContentLength;
       const input = toContent(observation.input, maxLength);
-      const output = toContent(observation.output, maxLength);
+      const shorten = record.status === 'error' ? shortenErrorText : shortenRequestErrors;
+      const output = toContent(observation.output, maxLength, shorten);
       const metadata = toContent(observation.metadata, maxLength);
       const isModelCall = record.kind === 'generation';
       const prompt = isModelCall ? toTracePrompt(observation.input, maxLength) : undefined;
-      const reply = isModelCall ? toTraceReply(observation.output, maxLength) : undefined;
+      const reply = isModelCall ? toTraceReply(observation.output, maxLength, shorten) : undefined;
       return {
         record,
         contentAvailable: true,

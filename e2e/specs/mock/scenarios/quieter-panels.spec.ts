@@ -270,7 +270,9 @@ test.describe('quieter management panels', () => {
       failRequests = true;
       await page.reload();
       await openPanel(page, 'automations', 'Automations');
-      await expect(panel.getByText('This could not be loaded')).toBeVisible({ timeout: 20_000 });
+      await expect(panel.getByText("Couldn't load your automations")).toBeVisible({
+        timeout: 20_000,
+      });
       await expect(rows).toHaveCount(0);
       await expect(newAutomation(page)).toBeVisible();
       failRequests = false;

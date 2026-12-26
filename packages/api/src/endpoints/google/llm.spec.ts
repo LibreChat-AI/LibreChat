@@ -2284,6 +2284,21 @@ describe('getGoogleConfig', () => {
       expect(result.llmConfig).toHaveProperty('baseUrl', 'https://custom-proxy.example.com');
     });
 
+    it('passes on a short form of an address the client cannot use', () => {
+      const result = getGoogleConfig(
+        { [AuthKeys.GOOGLE_API_KEY]: 'made-up-value' },
+        {
+          modelOptions: { model: 'gemini-1.5-flash' },
+          reverseProxyUrl: 'https://user@custom-proxy.example.com',
+        },
+      );
+
+      expect(result.llmConfig).toHaveProperty(
+        'baseUrl',
+        'https://redacted@custom-proxy.example.com',
+      );
+    });
+
     it('should include custom auth header when authHeader is true', () => {
       const credentials = {
         [AuthKeys.GOOGLE_API_KEY]: 'test-api-key',

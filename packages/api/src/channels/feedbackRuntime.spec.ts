@@ -43,7 +43,7 @@ beforeAll(async () => {
     replSet: { count: 1 },
     instanceOpts: [{ args: ['--nounixsocket'] }],
   });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
 }, 60000);
 afterAll(async () => {
@@ -105,7 +105,7 @@ beforeEach(async () => {
   app.use(express.json());
   app.post('/service/:channelId/reactions', runtime.handlers.reaction);
 });
-afterEach(async () => runtime.stop());
+afterEach(async () => runtime?.stop());
 
 test('does not start work by construction, initializes once, and stops permanently', async () => {
   await post().expect(503);

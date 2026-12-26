@@ -1,6 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
 import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
+import { shortenStoredErrors } from '~/utils/requestErrors';
 import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
@@ -507,5 +508,8 @@ messageSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
 
 // Tenant and owner are equality prefixes of the session event page.
 messageSchema.index({ conversationId: 1, user: 1, tenantId: 1, createdAt: -1, _id: -1 });
+
+/** Stored request errors read back in their short form. */
+messageSchema.post(['find', 'findOne'], shortenStoredErrors);
 
 export default messageSchema;

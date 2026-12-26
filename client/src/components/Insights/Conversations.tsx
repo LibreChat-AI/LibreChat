@@ -156,7 +156,7 @@ export default function Conversations({
       {/* A failed load or refresh says so, above any rows it kept, instead of reading as an
         empty period. */}
       {query.isError && !query.isFetching && (
-        <Alert variant="error" className="mb-3 items-center">
+        <Alert variant="error" className="mb-3">
           <span className="flex flex-wrap items-center justify-between gap-2">
             {localize('com_insights_conversations_error')}
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>

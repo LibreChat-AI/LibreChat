@@ -33,6 +33,23 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+
+const toast = (message: string, status: 'success' | 'error' | 'info') =>
+  expect.objectContaining({ message, status });
+
+const agents = [{ channelId: 'binding-support', agentId: 'agent-support', name: 'Support Bot' }];
+const directRoute = {
+  channelId: 'binding-support',
+  agentId: 'agent-support',
+  agentName: 'Support Bot',
+  revision: 'route-dm',
+};
+
 let mockUser = { id: 'admin', tenantId: 'org-a' };
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
@@ -106,6 +123,7 @@ async function connectFromAdd() {
 }
 
 beforeEach(() => {
+  mockToast.mockClear();
   mockUser = { id: 'admin', tenantId: 'org-a' };
   response = { configured: true, canManage: true, workspaces: [workspace] };
   jest.spyOn(dataService, 'getSlackApps').mockResolvedValue({
@@ -260,6 +278,9 @@ test('the workspace view stays open while its test DM is still sending', async (
         finish = () => resolve();
       }),
   );
+  jest
+    .mocked(dataService.getSlackWorkspaceRoutes)
+    .mockResolvedValue({ agents, routes: [directRoute] });
   await page();
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_test_dm' }));
   const back = screen.getByRole('button', { name: 'com_ui_back' });
@@ -291,7 +312,15 @@ test('bot access stops taking edits when the list cannot be read again after a c
   expect(screen.queryByRole('combobox', { name: 'com_ui_slack_bot_managers_search' })).toBeNull();
 });
 
-test('a test DM without a linked Slack account explains what to do', async () => {
+test.each([
+  ['direct messages have an agent', directRoute, 'com_ui_slack_test_not_linked'],
+  [
+    'only a channel has an agent',
+    { ...directRoute, externalChannelId: 'C1' },
+    'com_ui_slack_test_not_linked_channel',
+  ],
+])('a test DM without a linked account says where to write when %s', async (_, route, message) => {
+  jest.mocked(dataService.getSlackWorkspaceRoutes).mockResolvedValue({ agents, routes: [route] });
   jest.mocked(dataService.sendSlackWorkspaceTest).mockRejectedValue(
     Object.assign(new Error('Request failed'), {
       isAxiosError: true,
@@ -302,7 +331,35 @@ test('a test DM without a linked Slack account explains what to do', async () =>
   await userEvent
     .setup()
     .click(await screen.findByRole('button', { name: 'com_ui_slack_test_dm' }));
-  expect(await screen.findByText('com_ui_slack_test_not_linked')).toBeInTheDocument();
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith(toast(message, 'error')));
+});
+
+test('a workspace with no agent offers neither a test DM nor Add channel', async () => {
+  await page();
+  expect(await screen.findByRole('list', { name: 'com_ui_slack_routing' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_slack_test_dm' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'com_ui_slack_add_channel' })).toBeNull();
+});
+
+test('with no workspace, an admin reads why and can add one', async () => {
+  mockUser = { id: 'admin', tenantId: 'org-a' };
+  response = { configured: true, canManage: true, workspaces: [] };
+  await page(false);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  expect(await screen.findByText('com_ui_slack_empty')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_slack_empty_hint')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' })).toBeEnabled();
+});
+
+test('a member with no workspace gets no row that leads nowhere', async () => {
+  mockUser = { id: 'member', tenantId: 'org-a' };
+  response = { configured: true, canManage: false, workspaces: [] };
+  await page(false);
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ })).toBeNull(),
+  );
 });
 
 test('Add workspace connects a registered app and refreshes only for its own flow', async () => {
@@ -327,10 +384,33 @@ test('Add workspace connects a registered app and refreshes only for its own flo
       new MessageEvent('message', { data: { flowId: 'this-flow', outcome: 'succeeded' } }),
     ),
   );
-  await waitFor(() =>
-    expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument(),
+  expect(
+    await screen.findByRole('heading', { name: 'com_ui_slack_workspaces_title' }),
+  ).toBeInTheDocument();
+  expect(await screen.findByText('Design')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument();
+  expect(mockToast).toHaveBeenCalledWith(toast('com_ui_slack_connected_toast', 'success'));
+});
+
+test('a connection Slack refuses says why and leaves the dialog where it was', async () => {
+  response.workspaces = [];
+  await page(false);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  await connectFromAdd();
+  await screen.findByText('com_ui_slack_workspaces_waiting');
+  act(() =>
+    channels[0].onmessage?.(
+      new MessageEvent('message', {
+        data: { flowId: 'this-flow', outcome: 'failed', error: 'slack_slack_refused' },
+      }),
+    ),
   );
-  await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(1));
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(toast('com_ui_slack_connection_refused', 'error')),
+  );
+  expect(await screen.findByRole('button', { name: 'com_ui_slack_connect_named' })).toBeEnabled();
 });
 
 test('a saved app no workspace uses opens Edit app from Add workspace and can be removed', async () => {
@@ -365,7 +445,9 @@ test('a saved app no workspace uses opens Edit app from Add workspace and can be
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app_named' }));
   await removeApp();
-  expect(await screen.findByText('com_ui_slack_apps_remove_in_use')).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(toast('com_ui_slack_apps_remove_in_use', 'error')),
+  );
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   await removeApp();
   await waitFor(() => expect(remove).toHaveBeenLastCalledWith('A777', 'r8'));
@@ -486,7 +568,9 @@ test('a blocked popup is actionable and does not create an installation attempt'
     .setup()
     .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
   await connectFromAdd();
-  expect(await screen.findByText('com_ui_slack_popup_blocked')).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(toast('com_ui_slack_popup_blocked', 'error')),
+  );
   expect(connect).not.toHaveBeenCalled();
 });
 
@@ -572,7 +656,6 @@ test('Edit app shows a retry when a later page of apps fails instead of loading 
 
 test('None removes a channel route and Add channel routes a picked channel', async () => {
   const user = userEvent.setup();
-  const agents = [{ channelId: 'binding-support', agentId: 'agent-support', name: 'Support Bot' }];
   jest.mocked(dataService.getSlackWorkspaceRoutes).mockResolvedValue({
     agents,
     routes: [

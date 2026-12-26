@@ -219,7 +219,7 @@ describe('createLogoutUser', () => {
   beforeAll(async () => {
     process.env.JWT_REFRESH_SECRET = 'logout-spec-refresh-secret';
     server = await MongoMemoryServer.create();
-    await mongoose.connect(server.getUri());
+    await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
   }, 60000);
 

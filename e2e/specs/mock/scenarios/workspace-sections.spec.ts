@@ -351,7 +351,8 @@ test.describe('workspace sections', () => {
       await page.goto('/workspace/bookmarks', { timeout: 10000 });
       const alert = page.getByRole('alert').filter({ hasText: "Couldn't load your bookmarks" });
       await expect(alert).toBeVisible({ timeout: 45000 });
-      const retry = alert.getByRole('button', { name: 'Retry', exact: true });
+      /* The button sits beside the announcement, not inside it. */
+      const retry = page.getByRole('button', { name: 'Retry', exact: true });
       await expect(retry).toBeVisible();
       await expect(tilesOf(page, 'Bookmarks')).toHaveCount(0);
 

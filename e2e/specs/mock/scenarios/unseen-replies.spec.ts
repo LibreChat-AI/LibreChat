@@ -711,6 +711,8 @@ test.describe('unseen replies', () => {
   test('concurrent reply stamps remain monotonic under an older wall clock @scenario:clock-skewed-concurrent-stamps', async ({
     context,
   }) => {
+    /* Three pages, each with a reply of its own, one after the other. */
+    test.setTimeout(90_000);
     const id = conversationId();
     const title = `Clock skew ${id.slice(0, 8)}`;
     const baseline = new Date(Date.now() - 10_000);

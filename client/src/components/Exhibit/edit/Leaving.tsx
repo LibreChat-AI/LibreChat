@@ -28,7 +28,14 @@ export default function Leaving({
   const localize = useLocalize();
   const isUnsaved = edit.changed.length > 0;
   const [target, setTarget] = useState<Target | null>(null);
-  const guard = useCallback((go: () => void, cancel?: () => void) => setTarget({ go, cancel }), []);
+  const { hold, release } = edit;
+  const guard = useCallback(
+    (go: () => void, cancel?: () => void) => {
+      hold();
+      setTarget({ go, cancel });
+    },
+    [hold],
+  );
   useUnloadGuard(isUnsaved);
   const guardId = useRegisterLeaveGuard(isUnsaved, guard);
   return (
@@ -38,26 +45,40 @@ export default function Leaving({
         open={target != null}
         description={localize(ended ? ENDED[ended] : 'com_ui_exhibit_editor_leave')}
         canSave={!ended}
+        isSaving={edit.isSaving}
         onOpenChange={(open) => {
           if (!open) {
             target?.cancel?.();
             setTarget(null);
+            release(true);
           }
         }}
         onDiscard={() => {
           setTarget(null);
+          release(false);
           edit.drop();
           target?.go();
         }}
         onSave={() => {
           setTarget(null);
-          /** A save that did not land keeps the person here, and `onFailed` shows the editor saying why. */
+          /** A save that was running when the question came may have left nothing to save. */
+          if (!isUnsaved) {
+            release(false);
+            target?.go();
+            return;
+          }
+          /**
+           * A save that did not land, or that more was typed during, keeps the person here, and
+           * `onFailed` shows the editor.
+           */
           void edit.save('').then((isSaved) => {
             if (isSaved) {
+              release(false);
               target?.go();
               return;
             }
             target?.cancel?.();
+            release(true);
             onFailed();
           });
         }}

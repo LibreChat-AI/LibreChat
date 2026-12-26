@@ -36,6 +36,7 @@ import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
 import { HeaderActionSlotContext } from './slot';
+import { QuietNote, useToolNote } from './note';
 import { toWebUrl } from '../../core/url';
 import SearchVerticals from './verticals';
 import { classes } from './classes';
@@ -138,6 +139,7 @@ export default function WebSearch({
    *  persists as the settled label like the other tool cards. */
   const intent = useToolCallIntent(args);
   const preparationText = useToolPreparation();
+  const note = useToolNote();
   const error = (typeof output === 'string' && isError(output)) || runStepStatus === 'failed';
   const legacyError =
     !error && typeof output === 'string' && output.toLowerCase().includes('error processing');
@@ -373,7 +375,7 @@ export default function WebSearch({
               aria-label={
                 hasSourceData
                   ? `${completedText} - ${localize(sourceCount === 1 ? 'com_ui_web_search_source' : 'com_ui_web_search_sources', { count: sourceCount })}`
-                  : completedText
+                  : [completedText, note].filter(Boolean).join(', ')
               }
             >
               <span className={ROW_GLYPH_SLOT} aria-hidden="true">
@@ -384,6 +386,7 @@ export default function WebSearch({
                 )}
               </span>
               <span className="min-w-0 truncate font-medium">{completedText}</span>
+              {note && !hasSourceData && <QuietNote>{note}</QuietNote>}
               {hasSourceData && (
                 <ChevronDown
                   className={classes(

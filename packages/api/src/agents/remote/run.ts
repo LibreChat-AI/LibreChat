@@ -15,9 +15,9 @@ import type {
   SubagentUpdateEvent,
   SummarizeCompleteEvent,
 } from '@librechat/agents';
+import type { ChannelRunActivity, ToolCause } from 'librechat-data-provider';
 import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { ChannelRunActivity } from 'librechat-data-provider';
 import type {
   RemoteRunFiles,
   RemoteAgentDeps,
@@ -265,6 +265,8 @@ export interface RemoteRun {
   execute: () => Promise<EarlyEnding | undefined>;
   /** The newest summary the run made of a conversation too long for its model. */
   readSummary: () => RunSummary | undefined;
+  /** Why calls of the answer gave no result, by call. */
+  readCauses: () => ReadonlyMap<string, ToolCause>;
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -351,10 +353,11 @@ function collectAnswer(
       return modelEnd?.handle(name, data, metadata, ...rest);
     },
   };
+  const causes = new Map<string, ToolCause>();
   const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
   collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
     handle: (name, data, ...rest) => {
-      const closed = data as { id?: string; status?: string } | undefined;
+      const closed = data as { id?: string; status?: string; cause?: ToolCause } | undefined;
       if (closed?.id && closed.status) {
         const step = stepMap.get(closed.id);
         if (step != null) {
@@ -383,7 +386,10 @@ function collectAnswer(
               updated = true;
             }
           };
-          stamp(contentParts[step.index]);
+          const own = contentParts[step.index];
+          if (closed.cause && own?.type === ContentTypes.TOOL_CALL && own.tool_call?.id)
+            causes.set(own.tool_call.id, closed.cause);
+          stamp(own);
           if (stepCallIds.size > 0) {
             for (let i = 0; i < contentParts.length; i++) {
               if (i === step.index) continue;
@@ -425,7 +431,12 @@ function collectAnswer(
       },
     };
   }
-  return { contentParts, handlers: collecting, readSummary: () => summary };
+  return {
+    contentParts,
+    handlers: collecting,
+    readSummary: () => summary,
+    readCauses: () => causes,
+  };
 }
 
 /** Prepares a run of the remote agent API for the run loop. */
@@ -600,6 +611,7 @@ export async function createRemoteRun(
     run: loop.run,
     execute,
     readSummary: answer.readSummary,
+    readCauses: answer.readCauses,
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

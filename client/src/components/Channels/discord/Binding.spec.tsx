@@ -1,8 +1,8 @@
 import { AxiosError } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
-import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import Binding from './Binding';
 
 jest.mock('librechat-data-provider', () => {
@@ -19,6 +19,12 @@ jest.mock('librechat-data-provider', () => {
     },
   };
 });
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+const failureToast = (message: string) => expect.objectContaining({ message, status: 'error' });
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string | number, string>) =>
     values ? `${key}:${Object.values(values).join('/')}` : key,
@@ -48,6 +54,7 @@ function renderBinding(openSettings = jest.fn()) {
 }
 
 beforeEach(() => {
+  mockToast.mockClear();
   jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValue({ guilds: [guild] });
   jest.spyOn(dataService, 'getDiscordAgentBindings').mockResolvedValue({ bindings: [] });
   jest.spyOn(dataService, 'getDiscordBinding').mockResolvedValue({
@@ -215,7 +222,11 @@ it('lists managed bindings and requires confirmation before removing an existing
   await waitFor(() => expect(removeButton).toBeEnabled());
   await user.click(removeButton);
   expect(remove).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button', { name: 'com_ui_confirm' }));
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_discord_unbind_title' });
+  expect(confirm).toHaveAccessibleDescription(
+    /com_ui_discord_destination_names:Engineering\/support/,
+  );
+  await user.click(within(confirm).getByRole('button', { name: 'com_ui_discord_unbind' }));
   await waitFor(() =>
     expect(remove).toHaveBeenCalledWith('agent-1', {
       installationId: guild.installationId,
@@ -227,7 +238,7 @@ it('lists managed bindings and requires confirmation before removing an existing
   );
 });
 
-it('shows the refreshed inspection after a rejected assignment and keeps the draft on a guild refetch error', async () => {
+it('shows the refreshed inspection after a rejected assignment and keeps the draft and says nothing on a guild refetch error', async () => {
   const { client } = renderBinding();
   const user = userEvent.setup();
   const input = await screen.findByLabelText('com_ui_discord_channel_link');
@@ -246,7 +257,9 @@ it('shows the refreshed inspection after a rejected assignment and keeps the dra
     },
   });
   await user.click(action);
-  expect(await screen.findByText('com_ui_discord_changed')).toBeVisible();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_changed')),
+  );
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_discord_occupied');
 
   expect(screen.getByRole('button', { name: 'com_ui_discord_replace_assignment' })).toBeEnabled();
@@ -254,9 +267,10 @@ it('shows the refreshed inspection after a rejected assignment and keeps the dra
   await act(async () => {
     await client.invalidateQueries([QueryKeys.discordGuilds]);
   });
-  expect(await screen.findByText('com_ui_discord_guild_error')).toBeVisible();
+  expect(screen.queryByText('com_ui_discord_guild_error')).not.toBeInTheDocument();
   expect(input).toHaveValue('789');
-  expect(screen.getByRole('button', { name: 'com_ui_discord_assign' })).toBeDisabled();
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_discord_occupied');
+  expect(screen.getByRole('button', { name: 'com_ui_discord_replace_assignment' })).toBeEnabled();
 });
 
 it('says why a write was refused instead of reporting a change', async () => {
@@ -270,6 +284,8 @@ it('says why a write was refused instead of reporting a change', async () => {
   });
   jest.spyOn(dataService, 'assignDiscordBinding').mockRejectedValueOnce(refused);
   await user.click(action);
-  expect(await screen.findByText('com_ui_discord_share_required')).toBeVisible();
-  expect(screen.queryByText('com_ui_discord_changed')).toBeNull();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_share_required')),
+  );
+  expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_changed'));
 });

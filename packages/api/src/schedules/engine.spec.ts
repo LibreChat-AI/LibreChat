@@ -1153,9 +1153,9 @@ describe('reconciliation preserves the intended outcome', () => {
 
 describe('one-time schedules', () => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  /** A one-time schedule due `minutes` ago, as it is stored. */
-  const once = (minutes: number, over: Partial<FireableSchedule> = {}) => {
-    const at = minutesAgo(minutes);
+  /** A one-time schedule due at a moment, or so many minutes ago, as it is stored. */
+  const once = (due: Date | number, over: Partial<FireableSchedule> = {}) => {
+    const at = typeof due === 'number' ? minutesAgo(due) : due;
     return makeClaimedSchedule({
       cadence: { frequency: 'cron', expression: '0 8 1 1 *', at },
       nextRunAt: at,
@@ -1244,8 +1244,9 @@ describe('one-time schedules', () => {
   });
 
   it("does not run the next year's occurrence that an older replica armed", async () => {
-    const lastRun = { scheduledFor: minutesAgo(525_600), status: 'success' } as never;
-    const methods = makeMethods(once(525_600, { nextRunAt: minutesAgo(1), lastRun }));
+    const at = minutesAgo(525_600);
+    const lastRun = { scheduledFor: at, status: 'success' } as never;
+    const methods = makeMethods(once(at, { nextRunAt: minutesAgo(1), lastRun }));
     const agentAccess = jest.fn(async () => 'ok' as const);
     await tickOnce(makeDeps(methods, { agentAccess }));
     expect(agentAccess).not.toHaveBeenCalled();
@@ -1257,13 +1258,16 @@ describe('one-time schedules', () => {
     it('finishes one that ran and tells a missed one apart', async () => {
       const at = minutesAgo(5);
       const noted = { scheduledFor: at, status: 'missed' } as never;
-      const ran = once(5, { id: 'ran', lastRun: { scheduledFor: at, status: 'success' } as never });
+      const ran = once(at, {
+        id: 'ran',
+        lastRun: { scheduledFor: at, status: 'success' } as never,
+      });
       const missed = once(5, { id: 'missed' });
       const methods = makeMethods(makeClaimedSchedule());
       methods.getEndedSchedules.mockResolvedValue([
         ran,
         missed,
-        once(5, { id: 'noted', lastRun: noted }),
+        once(at, { id: 'noted', lastRun: noted }),
       ]);
       await reconcileOnce(makeDeps(methods));
       // Startup makes a pass of its own, so each call may be there twice.

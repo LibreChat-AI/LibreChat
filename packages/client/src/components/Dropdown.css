@@ -28,6 +28,18 @@
   margin-inline-end: -2px;
 }
 
+/* The wrapper of a menu raised to the top layer from a dialog: without the browser's own popover
+ * frame, and placed by Ariakit alone. */
+.popover-raised {
+  inset: auto;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  color: inherit;
+}
+
 /* Elevation here is a black shadow, which carries no separation at all against
  * a pure black surface. Lives with the primitive rather than in the app
  * stylesheet, which the published package does not include. */

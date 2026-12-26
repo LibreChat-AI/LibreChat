@@ -54,6 +54,28 @@ describe('credentials', () => {
     fs.rmSync(tempDirectory, { recursive: true, force: true });
   });
 
+  it('cleans what a client library reads by itself and leaves the rest as written', () => {
+    Object.assign(process.env, {
+      OPENAI_ORG_ID: 'made-up-\norg',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-One: made-up-\u0001one\r\nX-Two: made-up-two',
+      OPENAI_PROJECT_ID: '\n',
+      OPENAI_ORGANIZATION: '',
+      GOOGLE_API_KEY: ' made-up-value ',
+      MADE_UP_OTHER: 'made-up-\nother',
+    });
+    delete process.env.GEMINI_API_KEY;
+
+    bootstrapCredentials();
+
+    expect(process.env.OPENAI_ORG_ID).toBe('made-up-org');
+    expect(process.env.ANTHROPIC_CUSTOM_HEADERS).toBe('X-One: made-up-one\r\nX-Two: made-up-two');
+    expect(process.env).not.toHaveProperty('OPENAI_PROJECT_ID');
+    expect(process.env.OPENAI_ORGANIZATION).toBe('');
+    expect(process.env.GOOGLE_API_KEY).toBe(' made-up-value ');
+    expect(process.env).not.toHaveProperty('GEMINI_API_KEY');
+    expect(process.env.MADE_UP_OTHER).toBe('made-up-\nother');
+  });
+
   it('generates and persists temporary credentials when values are absent', () => {
     const state = bootstrapCredentials();
 

@@ -2,8 +2,10 @@ import { logger } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   anthropicSettings,
+  getEndpointField,
   openAISettings,
   isRetiredEndpoint,
+  isEphemeralAgentId,
 } from 'librechat-data-provider';
 import type { TEndpointsConfig, TModelsConfig } from 'librechat-data-provider';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -14,6 +16,7 @@ type ConfigRequest = { user: { id: string; role?: string; tenantId?: string } };
 
 export interface ResolvedImportEndpoint extends Selection {
   configuredModels?: readonly string[];
+  endpointType?: string;
 }
 
 export interface ImportDefaultsDeps {
@@ -65,6 +68,15 @@ const DEFAULT_ENDPOINT_PREFERENCE: readonly string[] = [
   EModelEndpoint.azureOpenAI,
   EModelEndpoint.bedrock,
 ];
+
+const BUILT_IN_IMPORT_ENDPOINTS = new Set<string>(
+  Object.values(EModelEndpoint).filter(
+    (endpoint) =>
+      endpoint !== EModelEndpoint.agents &&
+      endpoint !== EModelEndpoint.custom &&
+      !isRetiredEndpoint(endpoint),
+  ),
+);
 
 export function createImportDefaults({
   getModelsConfig,
@@ -150,20 +162,40 @@ export function createImportDefaults({
     ...user
   }: User & { preferredEndpoint: string }): Promise<ResolvedImportEndpoint> {
     const [models, served] = await Promise.all([loadModels(user), loadEndpoints(user)]);
-    const servedKeys = served != null ? Object.keys(served) : [];
+    const servedLoaded = served != null;
+    const servedKeys = servedLoaded ? Object.keys(served) : [];
     const hasServed = servedKeys.length > 0;
     const isServed = (endpoint: string): boolean =>
-      !hasServed ||
+      !servedLoaded ||
       (Object.prototype.hasOwnProperty.call(served, endpoint) && Boolean(served?.[endpoint]));
     const fallbackFor = (endpoint: string): string =>
       FALLBACK_MODEL_BY_ENDPOINT[endpoint] ?? openAISettings.model.default;
+    const typeFor = (endpoint: string): string | undefined =>
+      getEndpointField(served, endpoint, 'type');
 
-    if (!isRetiredEndpoint(preferredEndpoint) && isServed(preferredEndpoint)) {
-      const configured = listConfiguredModels(preferredEndpoint, models);
+    const preferredConfigured = listConfiguredModels(preferredEndpoint, models);
+    const hasConfiguredModelFallback =
+      !servedLoaded &&
+      Object.keys(models ?? {}).some(
+        (endpoint) =>
+          endpoint !== EModelEndpoint.agents &&
+          !isRetiredEndpoint(endpoint) &&
+          listConfiguredModels(endpoint, models) != null,
+      );
+    const preferredUsable =
+      !isRetiredEndpoint(preferredEndpoint) &&
+      (servedLoaded
+        ? isServed(preferredEndpoint)
+        : preferredConfigured != null ||
+          (!hasConfiguredModelFallback && BUILT_IN_IMPORT_ENDPOINTS.has(preferredEndpoint)));
+
+    if (preferredUsable) {
+      const endpointType = typeFor(preferredEndpoint);
       return {
         endpoint: preferredEndpoint,
-        model: configured?.[0] ?? fallbackFor(preferredEndpoint),
-        ...(configured && { configuredModels: configured }),
+        model: preferredConfigured?.[0] ?? fallbackFor(preferredEndpoint),
+        ...(preferredConfigured && { configuredModels: preferredConfigured }),
+        ...(endpointType && { endpointType }),
       };
     }
 
@@ -185,7 +217,13 @@ export function createImportDefaults({
       }
       const configured = listConfiguredModels(endpoint, models);
       if (configured) {
-        return { endpoint, model: configured[0], configuredModels: configured };
+        const endpointType = typeFor(endpoint);
+        return {
+          endpoint,
+          model: configured[0],
+          configuredModels: configured,
+          ...(endpointType && { endpointType }),
+        };
       }
     }
 
@@ -197,11 +235,29 @@ export function createImportDefaults({
       ) {
         continue;
       }
-      return { endpoint, model: fallbackFor(endpoint) };
+      const endpointType = typeFor(endpoint);
+      return {
+        endpoint,
+        model: fallbackFor(endpoint),
+        ...(endpointType && { endpointType }),
+      };
     }
 
     if (hasServed && isServed(EModelEndpoint.agents)) {
-      return { endpoint: EModelEndpoint.agents, model: fallbackFor(preferredEndpoint) };
+      const endpointType = typeFor(EModelEndpoint.agents);
+      return {
+        endpoint: EModelEndpoint.agents,
+        model: fallbackFor(preferredEndpoint),
+        ...(endpointType && { endpointType }),
+      };
+    }
+
+    if (
+      servedLoaded ||
+      isRetiredEndpoint(preferredEndpoint) ||
+      !BUILT_IN_IMPORT_ENDPOINTS.has(preferredEndpoint)
+    ) {
+      return { endpoint: EModelEndpoint.openAI, model: openAISettings.model.default };
     }
 
     return { endpoint: preferredEndpoint, model: fallbackFor(preferredEndpoint) };
@@ -250,4 +306,151 @@ export function createImportDefaults({
   }
 
   return { resolveImportDefaultModel, resolveImportDefaultEndpoint, resolveImportEndpoint };
+}
+
+export interface ResolveLibreChatImportTargetParams {
+  jsonData: Record<string, unknown>;
+  requestUserId: string;
+  userRole?: string;
+  tenantId?: string;
+  resolveImportEndpoint: (
+    params: User & { preferredEndpoint: string },
+  ) => Promise<ResolvedImportEndpoint>;
+  getAllowedAgents?: (
+    viewer: { userId: string; role?: string; tenantId?: string },
+    ids: string[],
+  ) => Promise<ReadonlySet<string>>;
+}
+
+export interface ResolvedLibreChatImportTarget {
+  endpoint: string;
+  defaultModel: string;
+  options: Record<string, unknown>;
+  endpointChanged: boolean;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Resolves the target endpoint, model, and conversation options for a LibreChat JSON import.
+ * Keeps a configured endpoint and model when valid, validates agent existence and user access
+ * for `agents` exports, and falls back through `resolveImportEndpoint` with a valid model
+ * whenever the exported endpoint, agent, or model is unavailable or retired.
+ */
+export async function resolveLibreChatImportTarget({
+  jsonData,
+  requestUserId,
+  userRole,
+  tenantId,
+  resolveImportEndpoint,
+  getAllowedAgents,
+}: ResolveLibreChatImportTargetParams): Promise<ResolvedLibreChatImportTarget> {
+  const rawOptions = isPlainRecord(jsonData.options) ? jsonData.options : {};
+  const rawEndpoint =
+    nonEmpty(jsonData.endpoint) ?? nonEmpty(rawOptions.endpoint) ?? EModelEndpoint.openAI;
+  const rawModel = nonEmpty(rawOptions.model) ?? nonEmpty(jsonData.model);
+  const rawAgentId = nonEmpty(rawOptions.agent_id) ?? nonEmpty(jsonData.agent_id);
+
+  let resolved: ResolvedImportEndpoint;
+  let endpointChanged: boolean;
+  let keepAgentId = false;
+
+  if (rawEndpoint === EModelEndpoint.agents) {
+    let usableAgent = false;
+    if (rawAgentId && !isEphemeralAgentId(rawAgentId) && getAllowedAgents) {
+      const allowed = await getAllowedAgents({ userId: requestUserId, role: userRole, tenantId }, [
+        rawAgentId,
+      ]);
+      usableAgent = allowed.has(rawAgentId);
+    }
+
+    if (usableAgent) {
+      resolved = await resolveImportEndpoint({
+        preferredEndpoint: EModelEndpoint.agents,
+        requestUserId,
+        userRole,
+      });
+      if (resolved.endpoint === EModelEndpoint.agents) {
+        endpointChanged = false;
+        keepAgentId = true;
+      } else {
+        endpointChanged = true;
+      }
+    } else {
+      const providerFallback = nonEmpty(rawOptions.provider);
+      const preferredEndpoint =
+        providerFallback &&
+        providerFallback !== EModelEndpoint.agents &&
+        !isRetiredEndpoint(providerFallback)
+          ? providerFallback
+          : EModelEndpoint.openAI;
+      resolved = await resolveImportEndpoint({
+        preferredEndpoint,
+        requestUserId,
+        userRole,
+      });
+      endpointChanged = true;
+    }
+  } else {
+    resolved = await resolveImportEndpoint({
+      preferredEndpoint: rawEndpoint,
+      requestUserId,
+      userRole,
+    });
+    endpointChanged = resolved.endpoint !== rawEndpoint;
+  }
+
+  let chosenModel = resolved.model;
+  if (rawModel) {
+    if (resolved.configuredModels?.length) {
+      chosenModel = resolved.configuredModels.includes(rawModel) ? rawModel : resolved.model;
+    } else if (!endpointChanged) {
+      chosenModel = rawModel;
+    }
+  }
+
+  const options: Record<string, unknown> = {
+    ...rawOptions,
+    endpoint: resolved.endpoint,
+    model: chosenModel,
+  };
+  if (endpointChanged || isRetiredEndpoint(rawEndpoint)) {
+    delete options.endpointType;
+    delete options.spec;
+    delete options.agent_id;
+    delete options.assistant_id;
+    delete options.provider;
+  }
+  if (resolved.endpointType) {
+    options.endpointType = resolved.endpointType;
+  }
+  if (!keepAgentId) {
+    delete options.agent_id;
+  } else if (rawAgentId) {
+    options.agent_id = rawAgentId;
+  }
+
+  return {
+    endpoint: resolved.endpoint,
+    defaultModel: resolved.model,
+    options,
+    endpointChanged,
+  };
+}
+
+/** Updates message-level endpoints when a LibreChat import fell back to a different endpoint. */
+export function applyLibreChatImportEndpoint<T extends Record<string, unknown>>(
+  messages: T[],
+  target: Pick<ResolvedLibreChatImportTarget, 'endpoint' | 'endpointChanged'>,
+): T[] {
+  if (!target.endpointChanged) {
+    return messages;
+  }
+  return messages.map((message) => ({ ...message, endpoint: target.endpoint }));
 }

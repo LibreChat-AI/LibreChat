@@ -6,7 +6,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TReviewQueueItem } from 'librechat-data-provider';
 import Review from '../index';
 
-const mockConfig = { current: { marketplaceModerator: true } };
+const mockConfig: {
+  current: {
+    marketplaceModerator: boolean;
+    interface?: { marketplace?: { retryDelaysMs?: number[] } };
+  };
+} = { current: { marketplaceModerator: true } };
 
 /** The page's frame is real; only the chat it hosts for prompt previews is left out. */
 jest.mock('~/components/Workspace/Host', () => ({
@@ -94,6 +99,18 @@ describe('Review queue', () => {
     renderAt();
     expect(screen.getByTestId('browse')).toBeInTheDocument();
     expect(getReviewQueue).not.toHaveBeenCalled();
+  });
+
+  it('leaves the retry of a failed queue to the person where set so', async () => {
+    mockConfig.current = {
+      marketplaceModerator: true,
+      interface: { marketplace: { retryDelaysMs: [] } },
+    };
+    getReviewQueue.mockRejectedValue({ response: { status: 500 } });
+    renderAt();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_marketplace_review_error');
+    expect(screen.queryByText('com_agents_error_retry_countdown')).not.toBeInTheDocument();
   });
 
   it('says before the decision that approving opens the listing to all users', async () => {

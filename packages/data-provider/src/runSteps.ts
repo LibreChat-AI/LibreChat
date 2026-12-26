@@ -1,3 +1,5 @@
+import type { PartMetadata } from './types/content';
+
 /**
  * The timestamp pair these helpers derive from.
  *
@@ -29,9 +31,14 @@ export function getRunStepClosedAt(closed: RunStepTimestamps): number | undefine
   return closedAt;
 }
 
-export function getRunStepCloseMetadata(closed: RunStepTimestamps): { runStepClosedAt?: number } {
+export function getRunStepCloseMetadata(
+  closed: RunStepTimestamps & Pick<PartMetadata, 'cause'>,
+): Pick<PartMetadata, 'runStepClosedAt' | 'cause'> {
   const closedAt = getRunStepClosedAt(closed);
-  return closedAt == null ? {} : { runStepClosedAt: closedAt };
+  return {
+    ...(closedAt != null && { runStepClosedAt: closedAt }),
+    ...(closed.cause && { cause: closed.cause }),
+  };
 }
 
 /**

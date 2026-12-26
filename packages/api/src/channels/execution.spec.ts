@@ -55,7 +55,7 @@ describe('mounted service-token advance cannot execute an unbound run', () => {
   let mongo: MongoMemoryReplSet;
   beforeAll(async () => {
     mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
   });
   afterAll(async () => {

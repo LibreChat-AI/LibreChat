@@ -12,6 +12,7 @@ import type {
   ResponseAccounting,
   ScheduleMCPOutcome,
   ChannelRunFailureCode,
+  ToolCause,
 } from 'librechat-data-provider';
 import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librechat/data-schemas';
 import type { SummaryContentBlock } from '@librechat/agents';
@@ -539,6 +540,10 @@ export const responseSummary: unique symbol = Symbol('responseSummary');
  *  reply. Omitted by JSON serialization: no caller sees it. */
 export const responseSubagents: unique symbol = Symbol('responseSubagents');
 
+/** Why the run's tool calls gave no result, by call, for the message that stores the reply.
+ *  Omitted by JSON serialization: no caller sees it. */
+export const responseCauses: unique symbol = Symbol('responseCauses');
+
 /** How the run counted and shortened its context, for the next turn. Omitted by JSON serialization:
  *  no caller sees it. */
 export const responseContextMeta: unique symbol = Symbol('responseContextMeta');
@@ -548,6 +553,7 @@ export interface Response {
   [responseContextMeta]?: IAgentEventActorContextMeta;
   [responseSummary]?: RunSummary;
   [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
+  [responseCauses]?: ReadonlyMap<string, ToolCause>;
   /** Null disables partial private reasoning for the rest of an interrupted generation. */
   [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */
