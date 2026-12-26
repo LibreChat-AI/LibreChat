@@ -104,10 +104,10 @@ function gateFails(results, event = 'push') {
   });
 }
 
-test('the pull request profile splits chrome and chrome-serial across 40 lanes', () => {
+test('the pull request profile splits chrome and chrome-serial across 45 lanes', () => {
   assert.equal(defaults.length, 3);
-  assert.equal(prMatrix.include.length, 40);
-  assertPartition(prMatrix, 'memory', 'full', 'chrome', 2, 29);
+  assert.equal(prMatrix.include.length, 45);
+  assertPartition(prMatrix, 'memory', 'full', 'chrome', 2, 34);
   assertPartition(prMatrix, 'memory', 'full', 'chrome-serial', 1, 6);
   assertPartition(prMatrix, 'redis', 'transport', 'chrome', 2, 4);
   assertPartition(prMatrix, 'redis', 'transport', 'chrome-serial', 1, 1);
@@ -115,8 +115,8 @@ test('the pull request profile splits chrome and chrome-serial across 40 lanes',
 
 test('nightly and default manual runs retain full-suite coverage on both stores', () => {
   assert.equal(workflow.on.workflow_dispatch.inputs.coverage.default, 'full');
-  assert.equal(fullNight.include.length, 45);
-  assertPartition(fullNight, 'memory', 'full', 'chrome', 2, 29);
+  assert.equal(fullNight.include.length, 50);
+  assertPartition(fullNight, 'memory', 'full', 'chrome', 2, 34);
   assertPartition(fullNight, 'memory', 'full', 'chrome-serial', 1, 6);
   assertPartition(fullNight, 'redis', 'full', 'chrome', 2, 8);
   assertPartition(fullNight, 'redis', 'full', 'chrome-serial', 1, 2);
@@ -273,7 +273,7 @@ test('every lane plans its shard statically by project and passes project and wo
     );
   assert.deepEqual(lane('full', 'memory', 'chrome'), {
     E2E_CONFIG: 'e2e/playwright.config.mock.ts',
-    E2E_SHARD_RESERVE: '1:250',
+    E2E_SHARD_RESERVE: '1:200',
   });
   assert.deepEqual(lane('full', 'memory', 'chrome-serial'), {
     E2E_CONFIG: 'e2e/playwright.config.mock.ts',
@@ -300,7 +300,7 @@ test('every lane plans its shard statically by project and passes project and wo
     assert.doesNotMatch(entry.uses, /^actions\/cache@/, `${entry.name} must split restore/save`);
     if (entry.uses.startsWith('actions/cache/save@')) {
       assert.match(entry.if, /github\.event_name == 'push'/, entry.name);
-      assert.match(entry.if, /matrix\.artifact == 'memory-1-of-29'/, entry.name);
+      assert.match(entry.if, /matrix\.artifact == 'memory-1-of-34'/, entry.name);
     }
   }
 });
@@ -321,7 +321,7 @@ function resolveTimings(
   {
     artifacts = [],
     recorded = '{"files":{"a.spec.ts":2}}',
-    lane = 'memory-3-of-29',
+    lane = 'memory-3-of-34',
     fail = '',
     failures = 99,
   } = {},
@@ -425,7 +425,7 @@ test('every lane of every matrix reports its plan under its own output name', ()
   const lanes = [
     ...new Set(defaults.flatMap((matrix) => matrix.include.map((lane) => lane.artifact))),
   ];
-  assert.equal(lanes.length, 50);
+  assert.equal(lanes.length, 55);
   assert.deepEqual(
     shards.outputs,
     Object.fromEntries(
@@ -447,7 +447,7 @@ test('shards resolve the newest dev timings created ten minutes before their run
   ];
   const recorded = JSON.stringify({ files: { 'a.spec.ts': 2, 'gone.spec.ts': 'slow' } }, null, 2);
   const planned = '{"files":{"a.spec.ts":2}}\n';
-  const plans = ['memory-3-of-29', 'redis-transport-2-of-4'].map((lane) => {
+  const plans = ['memory-3-of-34', 'redis-transport-2-of-4'].map((lane) => {
     const resolved = resolveTimings(t, { artifacts, recorded, lane });
     assert.equal(resolved.status, 0, resolved.log);
     assert.equal(resolved.fetched, 'repos/fixture/repo/actions/artifacts/2/zip\n');
@@ -500,7 +500,7 @@ test('missing or malformed recorded timings put every shard on the committed fil
     assert.equal(resolved.outputs.file, 'e2e/timings.mock.json');
     assert.equal(resolved.planned, COMMITTED);
     assert.equal(
-      resolved.outputs.memory_3_of_29,
+      resolved.outputs.memory_3_of_34,
       `${sha(COMMITTED)} the committed e2e/timings.mock.json`,
     );
   }
@@ -532,14 +532,14 @@ function agreement(plans) {
 }
 
 test('the gate fails a run whose shards planned from different timings', () => {
-  const same = { memory_1_of_29: 'abc artifact 2', memory_2_of_29: 'abc artifact 2' };
+  const same = { memory_1_of_34: 'abc artifact 2', memory_2_of_34: 'abc artifact 2' };
   assert.equal(agreement(same).status, 0);
   /** Two artifacts with the same content plan the same partition. */
-  assert.equal(agreement({ ...same, memory_3_of_29: 'abc artifact 9' }).status, 0);
+  assert.equal(agreement({ ...same, memory_3_of_34: 'abc artifact 9' }).status, 0);
   assert.equal(agreement({}).status, 0);
-  const split = agreement({ ...same, memory_3_of_29: 'def the committed e2e/timings.mock.json' });
+  const split = agreement({ ...same, memory_3_of_34: 'def the committed e2e/timings.mock.json' });
   assert.equal(split.status, 1);
-  assert.match(split.stdout, /memory_3_of_29: def/);
+  assert.match(split.stdout, /memory_3_of_34: def/);
   assert.match(split.stdout + split.stderr, /re-run all jobs/);
 });
 
@@ -722,6 +722,51 @@ test('tooling collapses to one runner on PRs and keeps the 3-way matrix on push/
   for (const event of ['push', 'merge_group', 'schedule', 'workflow_dispatch']) {
     assert.deepEqual(decide(event, '', 'baseline'), { run: 'true', groups: 'baseline' }, event);
   }
+
+  /** Multiple matched PR groups run concurrently and propagate any group failure. */
+  const runStep = tooling.steps.find((step) => step.id === 'run-tooling');
+  assert.ok(runStep, 'e2e_tooling must have a run-tooling step');
+  const runTooling = (groupsValue, failGroup = '') => {
+    const dir = mkdtempSync(join(scriptsDir, '.playwright-matrix-test-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'npx'),
+      [
+        '#!/usr/bin/env bash',
+        'echo "$E2E_TOOLING_GROUP" >> "$RAN_FILE"',
+        'echo "ran:$E2E_TOOLING_GROUP"',
+        '[ "$E2E_TOOLING_GROUP" != "$FAIL_GROUP" ]',
+        '',
+      ].join('\n'),
+      { mode: 0o700 },
+    );
+    const ranFile = join(dir, 'ran');
+    const result = spawnSync('bash', ['-e', '-c', runStep.run], {
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GROUPS: groupsValue,
+        RUNNER_TEMP: dir,
+        RAN_FILE: ranFile,
+        FAIL_GROUP: failGroup,
+      },
+    });
+    const ranGroups = readFileSync(ranFile, 'utf8').split('\n').filter(Boolean).sort();
+    rmSync(dir, { recursive: true, force: true });
+    return { status: result.status, stdout: result.stdout, ranGroups };
+  };
+  const single = runTooling('inline');
+  assert.equal(single.status, 0);
+  assert.deepEqual(single.ranGroups, ['inline']);
+  const multi = runTooling('inline baseline theme');
+  assert.equal(multi.status, 0);
+  assert.deepEqual(multi.ranGroups, ['baseline', 'inline', 'theme']);
+  assert.match(multi.stdout, /::group::e2e tooling \(baseline\) \[exit 0\]/);
+  const failed = runTooling('inline baseline theme', 'baseline');
+  assert.equal(failed.status, 1);
+  assert.deepEqual(failed.ranGroups, ['baseline', 'inline', 'theme']);
+  assert.match(failed.stdout, /::group::e2e tooling \(baseline\) \[exit 1\]/);
 });
 
 test('dev pushes never cancel each other and share no group with any other event', () => {

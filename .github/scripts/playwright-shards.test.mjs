@@ -389,6 +389,19 @@ test('static discovery matches serialProjects() and playwright.config.redis.ts 1
   for (const toolingFile of toolingSpecs) {
     assert.equal(discoveredAll.includes(toolingFile), false, `tooling spec leaked: ${toolingFile}`);
   }
+  for (const serialFile of [
+    'scenarios/projects-permissions.spec.ts',
+    'scenarios/credential-encryption.spec.ts',
+    'scenarios/icon-motion.spec.ts',
+    'scenarios/pinned-drag-rules.spec.ts',
+  ]) {
+    assert.equal(
+      discoveredSerial.includes(serialFile),
+      true,
+      `expected ${serialFile} in chrome-serial`,
+    );
+    assert.equal(discoveredChrome.includes(serialFile), false, `${serialFile} leaked into chrome`);
+  }
 
   /** Redis transport parity: configTestMatch matches the exact regexes in playwright.config.redis.ts. */
   const redisMatchers = configTestMatch(redisConfig);
