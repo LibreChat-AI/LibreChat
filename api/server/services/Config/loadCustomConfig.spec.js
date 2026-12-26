@@ -1,7 +1,7 @@
 jest.mock('axios');
 jest.mock('~/cache/getLogStores');
-jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('@librechat/api'),
+jest.mock('@librechat/api/cli', () => ({
+  ...jest.requireActual('@librechat/api/cli'),
   loadYaml: jest.fn(),
 }));
 jest.mock('librechat-data-provider', () => {
@@ -58,7 +58,8 @@ jest.mock('@librechat/data-schemas', () => {
 });
 
 const axios = require('axios');
-const { loadYaml, hashCustomConfig, expandCustomEndpoint } = require('@librechat/api');
+const { hashCustomConfig, expandCustomEndpoint } = require('@librechat/api');
+const { loadYaml } = require('@librechat/api/cli');
 const { logger } = require('@librechat/data-schemas');
 const { ReasoningParameterFormat, ReasoningResponseKey } = require('librechat-data-provider');
 const loadCustomConfig = require('./loadCustomConfig');

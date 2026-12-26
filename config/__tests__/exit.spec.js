@@ -11,9 +11,32 @@ const redis = net.createServer((socket) => {
   socket.on('error', () => {});
   socket.on('close', () => sockets.delete(socket));
 });
+/** Minimal RESP2 responder so both ioredis and @keyv/redis reach `ready` and log if loaded. */
+const readyRedis = net.createServer((socket) => {
+  sockets.add(socket);
+  socket.on('error', () => {});
+  socket.on('close', () => sockets.delete(socket));
+  socket.on('data', (chunk) => {
+    const text = chunk.toString('utf8');
+    const commands = text.split(/(?=\*\d+\r\n)/).filter(Boolean);
+    for (const command of commands) {
+      const upper = command.toUpperCase();
+      if (upper.includes('\r\nHELLO\r\n')) {
+        socket.write("-ERR unknown command 'HELLO'\r\n");
+      } else if (upper.includes('\r\nPING\r\n')) {
+        socket.write('+PONG\r\n');
+      } else if (upper.includes('\r\nINFO\r\n')) {
+        socket.write('$11\r\nloading:0\r\n\r\n');
+      } else {
+        socket.write('+OK\r\n');
+      }
+    }
+  });
+});
 let mongo;
+let closedRedisPort;
 
-function run(args, timeout = 30_000) {
+function run(args, envOverrides = {}, timeout = 30_000) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: root,
@@ -23,6 +46,8 @@ function run(args, timeout = 30_000) {
         USE_REDIS: 'true',
         USE_REDIS_CLUSTER: 'false',
         REDIS_URI: `redis://127.0.0.1:${redis.address().port}`,
+        LOG_TO_FILE: 'false',
+        ...envOverrides,
       },
       timeout,
       killSignal: 'SIGKILL',
@@ -37,12 +62,25 @@ function run(args, timeout = 30_000) {
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
-  await new Promise((resolve) => redis.listen(0, '127.0.0.1', resolve));
+  await Promise.all([
+    new Promise((resolve) => redis.listen(0, '127.0.0.1', resolve)),
+    new Promise((resolve) => readyRedis.listen(0, '127.0.0.1', resolve)),
+    new Promise((resolve) => {
+      const probe = net.createServer();
+      probe.listen(0, '127.0.0.1', () => {
+        closedRedisPort = probe.address().port;
+        probe.close(resolve);
+      });
+    }),
+  ]);
 }, 60_000);
 
 afterAll(async () => {
   sockets.forEach((socket) => socket.destroy());
-  await new Promise((resolve) => redis.close(resolve));
+  await Promise.all([
+    new Promise((resolve) => redis.close(resolve)),
+    new Promise((resolve) => readyRedis.close(resolve)),
+  ]);
   await mongo?.stop();
 });
 
@@ -92,3 +130,62 @@ it('writes all piped output before it exits', async () => {
   expect(result.status).toBe(0);
   expect(result.stdout).toHaveLength(5_000_003);
 }, 60_000);
+
+it('keeps recover-code-uploads.js stdout pure JSON when Redis is ready or unreachable', async () => {
+  const ready = await run(['config/recover-code-uploads.js', '--dry-run'], {
+    REDIS_URI: `redis://127.0.0.1:${readyRedis.address().port}`,
+  });
+  expect(ready).toMatchObject({ status: 0, signal: null });
+  expect(JSON.parse(ready.stdout)).toMatchObject({ dryRun: true, matchedFiles: 0 });
+
+  const down = await run(['config/recover-code-uploads.js', '--dry-run'], {
+    REDIS_URI: `redis://127.0.0.1:${closedRedisPort}`,
+  });
+  expect(down).toMatchObject({ status: 0, signal: null });
+  expect(JSON.parse(down.stdout)).toMatchObject({ dryRun: true, matchedFiles: 0 });
+}, 60_000);
+
+it.each([
+  ['config/recover-code-uploads.js', '--help', 'Usage:'],
+  ['config/setup-code.js', '--help', 'Usage:'],
+])(
+  '%s %s succeeds when USE_REDIS=true and REDIS_URI is unset',
+  async (script, flag, expected) => {
+    const result = await run([script, flag], { REDIS_URI: '' });
+    expect(result).toMatchObject({ status: 0, signal: null });
+    expect(result.stdout).toContain(expected);
+  },
+  60_000,
+);
+
+it.each([
+  ['config/migrate-slack-workspace-identities.js', '--dry-run'],
+  ['config/migrate-agent-favorite-counts.js', '--dry-run'],
+  ['config/migrate-search-tokens.js', '--dry-run'],
+])(
+  '%s %s succeeds without Redis log noise when Redis is ready or unreachable',
+  async (script, flag) => {
+    for (const port of [readyRedis.address().port, closedRedisPort]) {
+      const result = await run([script, flag], { REDIS_URI: `redis://127.0.0.1:${port}` });
+      expect(result).toMatchObject({ status: 0, signal: null });
+      expect(result.stdout).not.toMatch(/ioredis client|@keyv\/redis/);
+    }
+  },
+  60_000,
+);
+
+it.each([
+  ['api/recover-skill-upload.js', '--help', 'Usage: recover-skill-upload'],
+  ['api/recover-file-embeddings.js', '--help', 'Usage: npm run recover-file-embeddings'],
+])(
+  '%s %s exits cleanly with no Redis log lines when Redis is ready',
+  async (script, flag, expected) => {
+    const result = await run([script, flag], {
+      REDIS_URI: `redis://127.0.0.1:${readyRedis.address().port}`,
+    });
+    expect(result).toMatchObject({ status: 0, signal: null });
+    expect(result.stdout).toContain(expected);
+    expect(result.stdout).not.toMatch(/ioredis client|@keyv\/redis/);
+  },
+  60_000,
+);
