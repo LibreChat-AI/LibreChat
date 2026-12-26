@@ -16,6 +16,11 @@ type Approval = {
 const launches = new WeakMap<TSubmission['conversation'], Approval>();
 const assigned = new WeakMap<QueryClient, Map<string, Approval>>();
 
+/** Picks belong to the session that made them. */
+export function clearDraftApprovals(client: QueryClient): void {
+  assigned.delete(client);
+}
+
 function publish(client: QueryClient, pick: Approval): void {
   if (pick.id == null || pick.mode == null) return;
   let picks = assigned.get(client);
