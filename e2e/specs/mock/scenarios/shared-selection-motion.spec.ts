@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { accountButton, openSettings } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * Shared selection and toggle primitives (`AnimatedTabs`, `Radio`, `ExpandingToggle`, `Badge`)

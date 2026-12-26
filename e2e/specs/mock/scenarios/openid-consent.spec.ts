@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../fixtures';
 import { withMongo } from '../db';
 
 test.use({ storageState: { cookies: [], origins: [] } });

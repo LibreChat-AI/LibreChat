@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { expect, test } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { inOneProject, repoRoot } from './lint.helpers';
+import { expect, test } from '../fixtures';
 
 const LOCALIZED_SPECS = [
   {

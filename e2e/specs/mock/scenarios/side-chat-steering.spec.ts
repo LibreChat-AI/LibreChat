@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page, Request } from '@playwright/test';
 import { getAccessToken, keepQueueLocal, MOCK_REPLY_TEXT, conversationRow } from '../helpers';
 import { openChatHistory } from './sidebar';
@@ -11,6 +10,7 @@ import {
   steerOnEnter,
   WIDE,
 } from './side-chat.helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * What the reader does to a reply in flight in a conversation open beside the chat is what they

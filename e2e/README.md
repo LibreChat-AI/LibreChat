@@ -239,6 +239,10 @@ handler in the middle of one throws `Route is already handled!` and fails the te
 first adds a route that matches nothing, which keeps the page intercepting: handlers already
 running answer their requests, and later requests reach the server.
 
+`fixtures.spec.ts` fails and names the spec when one that fetches in a route handler, its own or a
+helper's, takes Playwright's own `test`, calls `page.unroute()`, or closes a context it opened with
+`context.close()` (`e2e/setup/routes.ts`).
+
 ## Harness servers and idle connections
 
 Playwright sends `route.fetch()`, the `request` fixture and `page.request` through one keep-alive

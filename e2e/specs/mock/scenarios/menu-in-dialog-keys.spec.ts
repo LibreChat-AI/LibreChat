@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 import { getAccessToken, requestJson, MOCK_ENDPOINTS, NEW_CHAT_PATH } from '../helpers';
 import { openSettings } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 
 /** A menu inside a dialog has to stay in it, or the dialog takes the focus back from the rows. */
 test('the Tool Library create menu is driven with the keyboard @scenario:tool-library-create-menu-keys', async ({

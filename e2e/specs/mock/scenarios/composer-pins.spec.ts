@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
@@ -9,6 +8,7 @@ import {
   sendMessage,
   selectMockEndpoint,
 } from '../helpers';
+import { expect, test, unroute } from '../fixtures';
 
 /**
  * A pinned tool sits on the composer bar as a toggle chip: a click turns the tool on for the next
@@ -52,7 +52,7 @@ async function withDefaultPinnedTools(page: Page, defaultPinnedTools: string[] |
 
 /** Swaps the served pins for the next load. */
 async function reseed(page: Page, defaultPinnedTools: string[] | undefined) {
-  await page.unroute('**/api/config');
+  await unroute(page, '**/api/config');
   await withDefaultPinnedTools(page, defaultPinnedTools);
 }
 

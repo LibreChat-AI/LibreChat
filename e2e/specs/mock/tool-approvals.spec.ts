@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import type { ApprovalResumeResponse } from './approvals.helpers';
 import {
@@ -23,8 +22,8 @@ import {
   expectCompletedApprovalToolOutput,
 } from './approvals.helpers';
 import { NEW_CHAT_PATH, getAccessToken, messagesView, requestJson, sendMessage } from './helpers';
+import { expect, test, unroute } from './fixtures';
 import { cleanupAgent } from './agents.helpers';
-import { unroute } from './fixtures';
 
 async function expectSavedApproval(
   page: Page,

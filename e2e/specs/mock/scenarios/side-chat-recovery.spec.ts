@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
 import {
@@ -21,6 +20,7 @@ import {
   steerOnEnter,
   WIDE,
 } from './side-chat.helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * A side chat's reply whose stream drops, is answered by a gateway, or runs in another tab is
