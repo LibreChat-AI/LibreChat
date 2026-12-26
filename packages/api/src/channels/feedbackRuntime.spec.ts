@@ -105,7 +105,7 @@ beforeEach(async () => {
   app.use(express.json());
   app.post('/service/:channelId/reactions', runtime.handlers.reaction);
 });
-afterEach(async () => runtime.stop());
+afterEach(async () => runtime?.stop());
 
 test('does not start work by construction, initializes once, and stops permanently', async () => {
   await post().expect(503);
