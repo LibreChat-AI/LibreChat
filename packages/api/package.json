@@ -39,7 +39,7 @@
   },
   "scripts": {
     "clean": "rimraf dist",
-    "build": "npm run clean && tsdown && npm run openapi:copy",
+    "build": "rimraf dist && tsdown && npm run openapi:copy",
     "build:dev": "npm run clean && tsdown && npm run openapi:copy",
     "build:watch": "npm run openapi:copy && tsdown --watch",
     "typecheck": "node ../../scripts/typecheck.mts",

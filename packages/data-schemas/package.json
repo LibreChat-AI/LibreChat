@@ -34,7 +34,7 @@
   ],
   "scripts": {
     "clean": "rimraf dist",
-    "build": "npm run clean && tsdown",
+    "build": "rimraf dist && tsdown",
     "build:watch": "tsdown --watch",
     "typecheck": "node ../../scripts/typecheck.mts",
     "test": "jest --coverage --watch",
