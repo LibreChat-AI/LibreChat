@@ -224,8 +224,10 @@ export default function FileGrid({
       typeof IntersectionObserver === 'undefined'
     )
       return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) void fetchNextPage({ cancelRefetch: false });
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[entries.length - 1].isIntersecting) {
+        void fetchNextPage({ cancelRefetch: false });
+      }
     });
     observer.observe(more.current);
     return () => observer.disconnect();

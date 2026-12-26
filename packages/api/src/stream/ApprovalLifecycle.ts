@@ -33,6 +33,9 @@ export interface ApprovalLifecycleCallbacks {
   /** Every decision on a tool call passes here, right before it takes effect. */
   auditDecision?: DecisionAuditor;
   onExpired?: (streamId: string, createdAt: number) => void;
+  /** Ends a pause that a decision found past its deadline the way the sweep does, so that the
+   *  host's expiry hook runs and subscribers hear of it. */
+  lapse?: (streamId: string, actionId: string | undefined, createdAt: number) => Promise<boolean>;
   onPausePersistenceFailed?: (
     streamId: string,
     createdAt: number,
@@ -482,14 +485,14 @@ export class ApprovalLifecycle {
       // It can't be reviewed, so finalize the job instead of driving a resumed
       // run with no reviewed interrupt payload — consistent with how the active
       // listing and cleanup treat a stale pending action.
-      await this.expire(streamId, undefined, job.createdAt);
+      await this.lapse(streamId, undefined, job.createdAt);
       return false;
     }
     if (isPendingActionExpired(job)) {
       // Target the exact record observed as expired. If the caller didn't pin an
       // actionId, fall back to the one just read — otherwise a concurrent
       // resume + re-pause for a new action could let this expire abort it.
-      await this.expire(streamId, expectedActionId ?? job.pendingAction.actionId, job.createdAt);
+      await this.lapse(streamId, expectedActionId ?? job.pendingAction.actionId, job.createdAt);
       return false;
     }
     /** Translate the resuming owner's transient quote-capability assertion
@@ -577,7 +580,7 @@ export class ApprovalLifecycle {
     } catch (error) {
       if (!(error instanceof JobStatusTransitionDeadlineError)) throw error;
       void settleAudit?.(false);
-      await this.expire(streamId, actionId, job.createdAt);
+      await this.lapse(streamId, actionId, job.createdAt);
       return false;
     }
     void settleAudit?.(resumed);
@@ -586,6 +589,12 @@ export class ApprovalLifecycle {
       await this.callbacks.onResumed?.(streamId, job.createdAt, ...scope);
     }
     return resumed;
+  }
+
+  private lapse(streamId: string, actionId: string | undefined, createdAt: number) {
+    return this.callbacks.lapse != null
+      ? this.callbacks.lapse(streamId, actionId, createdAt)
+      : this.expire(streamId, actionId, createdAt);
   }
 
   /**

@@ -179,16 +179,6 @@ describe('useAskAnswerMode', () => {
     expect(mockSetDraft).toHaveBeenCalledWith({ id: 'draft-a1', value: '' });
   });
 
-  it('clears the saved answer of a question that expires', () => {
-    jotaiStore.set(expandedAskActionsAtom, []);
-    mockAskStatus = 'expired';
-    mockUseGetMessages.mockReturnValue({ data: liveAsk });
-
-    renderHook(() => useAskAnswerMode('conversation-1'), { wrapper: JotaiWrapper });
-
-    expect(mockSetDraft).toHaveBeenCalledWith({ id: 'draft-a1', value: '' });
-  });
-
   it('starts a live batch in the chat card without locking the composer', () => {
     jotaiStore.set(expandedAskActionsAtom, []);
     mockUseGetMessages.mockReturnValue({ data: batchAsk });
@@ -433,6 +423,24 @@ describe('useAskAnswerMode', () => {
 
     expect(mockSetComposerText).not.toHaveBeenCalled();
     expect(jotaiStore.get(releasedComposerTextAtom)).toEqual({});
+  });
+
+  it('holds on to the answer that the restored message replaces', () => {
+    jotaiStore.set(releasedComposerTextAtom, {
+      a1: { conversationId: 'conversation-1', text: 'an older message' },
+    });
+    mockUseGetMessages.mockReturnValue({ data: liveAsk });
+    const { rerender } = renderHook(() => useAskAnswerMode('conversation-1'), {
+      wrapper: JotaiWrapper,
+    });
+    mockAskStatus = 'submitting';
+    rerender();
+    mockAskStatus = 'expired';
+    rerender();
+
+    expect(mockSetComposerText).toHaveBeenCalledWith('text', 'an older message');
+    expect(jotaiStore.get(askAnswerTextAtom)).toEqual({ a1: 'answer from A' });
+    expect(jotaiStore.get(expandedAskActionsAtom)).toEqual([]);
   });
 
   it('does not restore a departed conversation stash into a different composer', () => {

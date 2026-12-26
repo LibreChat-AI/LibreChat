@@ -104,6 +104,7 @@ const {
   publicPageHeaders,
   createAzureReplacer,
   installSocksProxySupport,
+  createApprovalExpiredHandler,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -205,7 +206,9 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
 
 const configureGenerationStreams = (appConfig) => {
   configureGenerationStorage(appConfig);
-  GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
+  GenerationJobManager.setApprovalExpiredHandler(
+    createApprovalExpiredHandler(agentEventMethods, recordExpiredScheduleApproval),
+  );
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
     createAgentEventTerminalHandler(agentEventMethods, {
