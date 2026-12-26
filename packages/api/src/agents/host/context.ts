@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Located, LocateQuestion } from '../events/locate';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
+import type { AutomationCall } from '../automations/call';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
 
 /** The generation a chat turn began, or the one it answered. */
@@ -67,6 +68,8 @@ export interface RunSecrets {
   answer: (row: EventRow) => Promise<void>;
   /** Has the web process look up an item that the run wants to follow. */
   find: (question: LocateQuestion) => Promise<Located>;
+  /** Has the web process execute a call of a tool for schedules or subscriptions. */
+  automate: (call: AutomationCall, signal?: AbortSignal) => Promise<Record<string, unknown>>;
   /** The opened credentials of the settings that apply to the user now, by their stored form. */
   settings: () => Promise<Map<string, string>>;
 }

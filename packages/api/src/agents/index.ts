@@ -76,6 +76,7 @@ export type { Providers } from './events/providers';
 export { createPeople, createGitHubAccounts } from './events/person';
 export type { People, PeopleDeps } from './events/person';
 export { registerSubscribeTools, createSubscribeToolResolver } from './events/subscribe';
+export { createAutomationCaller } from './automations/caller';
 export type { SubscribeToolDeps } from './events/subscribe';
 export * from './events/watch';
 export * from './execution';

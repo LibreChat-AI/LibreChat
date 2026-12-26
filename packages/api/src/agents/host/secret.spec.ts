@@ -5,6 +5,7 @@ import { AuthTypeEnum, ErrorTypes, PermissionBits } from 'librechat-data-provide
 import type { IAction, IAgent, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import type { RunAutomationDependencies } from './automation';
 import type { RunSecretDependencies } from './secret';
 import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
@@ -58,6 +59,7 @@ const deps = {
 };
 const takeAnswer = jest.fn<Promise<void>, unknown[]>();
 const locate = mocked<RunFindDependencies['locate']>();
+const automate = mocked<RunAutomationDependencies['automate']>();
 const ended = new Map<string, number>();
 let server: Server;
 let secrets: RunSecrets;
@@ -104,6 +106,7 @@ beforeAll(async () => {
       },
       secrets: deps,
       events: { takeAnswer, locate },
+      automations: { automate },
     }),
   );
   server = createServer(app);
@@ -378,6 +381,39 @@ describe('an item that a run wants to follow', () => {
     const asked = withRunTicket('another', () => secrets.find({ item: 'owner/name#1' }));
     await expect(asked).rejects.toMatchObject({ code: 'invalid_run_ticket' });
     expect(locate).not.toHaveBeenCalled();
+  });
+});
+
+describe('a call of a tool for schedules or subscriptions', () => {
+  const { ticket } = mintRunTicket(chat, signing);
+  const call = {
+    tool: 'subscribe',
+    args: { item: 'owner/name#1' },
+    agentId: 'agent-1',
+    conversationId: 'chat-1',
+    limits: { maxPerChat: 2 },
+    isShared: false,
+    inChannel: false,
+  };
+
+  it("is executed for the ticket's user, whatever it says", async () => {
+    automate.mockResolvedValueOnce({ subscribed: { item: 'owner/name#1' } });
+    const asked = withRunTicket(ticket, () =>
+      secrets.automate(Object.assign({ user: { id: 'user-2' } }, call)),
+    );
+    await expect(asked).resolves.toEqual({ subscribed: { item: 'owner/name#1' } });
+    expect(automate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'user-1', tenantId: 'tenant-1', role: 'USER' }),
+      call,
+    );
+  });
+
+  it('is refused without a valid ticket', async () => {
+    automate.mockClear();
+    await expect(withRunTicket('another', () => secrets.automate(call))).rejects.toMatchObject({
+      code: 'invalid_run_ticket',
+    });
+    expect(automate).not.toHaveBeenCalled();
   });
 });
 

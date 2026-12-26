@@ -34,6 +34,7 @@ const stored = async (token: string) =>
   }) as unknown as Awaited<ReturnType<Tokens['findToken']>>;
 
 const secretsWith = (own: Partial<RunSecrets>): RunSecrets => ({
+  automate: jest.fn(),
   key: jest.fn(),
   value: jest.fn(),
   action: jest.fn(),

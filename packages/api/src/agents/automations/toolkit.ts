@@ -13,14 +13,18 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { z } from 'zod';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { RunRequest } from '~/agents/authority/pause';
+import type { GetAppConfigOptions } from '~/app/service';
 import type { AutomationToolFamily } from './approval';
 import type { ServerRequest } from '~/types';
+import type { AutomationCall } from './call';
 import { checkAccessWithRequestCache } from '~/middleware/access';
 import { startedUnasked } from '~/agents/authority/pause';
 import { readRuntime } from '~/exhibit/tools/register';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunSecrets } from '~/agents/host/context';
 import { toToolParameters } from '~/tools/schema';
 import { automationApproval } from './approval';
+import { readRunFacts } from './run';
 
 /** Why a tool did not do what it was asked, as a code and a sentence for the person. */
 export interface Refused {
@@ -30,27 +34,24 @@ export type Reply = Refused | Record<string, unknown>;
 
 export const refuse = (code: string, message: string): Refused => ({ error: { code, message } });
 
-/** The run a tool is called in. */
-export interface ToolRun<L> {
-  req: ServerRequest;
-  userId: string;
-  agentId: string;
+type RunUser = NonNullable<ServerRequest['user']>;
+
+/** The run a tool is called in, which may go on in another process. */
+export interface ToolRun<L> extends Omit<AutomationCall, 'tool' | 'args' | 'limits'> {
+  user: RunUser;
+  app: ServerRequest['app'];
   /** The operator's limits and the agent's own, combined. */
   limits: L;
-  /** Recognises a call that a resumed run executes again. */
-  key?: string;
-  conversationId?: string;
   signal?: AbortSignal;
-  /** Why this run may create nothing, when it may not. */
-  noCreate?: Refused['error'];
 }
 
-type RunOf<L> = (runtime: unknown, input: unknown) => ToolRun<L>;
+type Execute = (input: Record<string, unknown>, runtime: unknown) => Promise<Reply>;
 
 interface ToolSpec<D, L> {
   definition: LCTool;
   permissions: Permissions[];
-  create: (deps: D, runOf: RunOf<L>) => StructuredToolInterface;
+  run: (deps: D, run: ToolRun<L>, args: unknown) => Promise<Reply>;
+  create: (execute: Execute) => StructuredToolInterface;
 }
 
 /** One tool, as its feature writes it. */
@@ -76,11 +77,12 @@ export function defineTool<D, L, S extends z.ZodObject>(
       /** A call from code would pass by the question the person is asked. */
       allowed_callers: ['direct'],
     },
-    create: (deps, runOf) =>
+    run: (deps, context, args) => run(deps, context, schema.parse(args)),
+    create: (execute) =>
       tool(
         async (input: z.output<S>, runtime) => {
           try {
-            return JSON.stringify(await run(deps, runOf(runtime, input), input));
+            return JSON.stringify(await execute(input, runtime));
           } catch (error) {
             logger.error(`[automations] ${name} failed`, getSafeErrorMetadata(error));
             return JSON.stringify(refuse('unavailable', 'Something went wrong. Try again later.'));
@@ -123,6 +125,16 @@ export interface AutomationToolRegistration {
   toolNames: string[];
 }
 
+export interface AutomationCallerDeps<D> {
+  getDeps: () => D;
+  getRoleByName: CheckAccessParams['getRoleByName'];
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
+  app: ServerRequest['app'];
+}
+
+/** Executes the call of a run for this person. Null for a tool of another capability. */
+export type AutomationCaller = (user: RunUser, call: AutomationCall) => Promise<Reply | null>;
+
 /** How the tools of one capability are offered to runs and loaded in them. */
 export interface AutomationTools<D> {
   /**
@@ -146,6 +158,11 @@ export interface AutomationTools<D> {
   createResolver: (
     deps: AutomationToolLoaderDeps<D>,
   ) => (request: AutomationToolRequest) => AutomationToolFactory | null;
+  /**
+   * The web process's side of a run that was handed over. Whether the operator offers these tools,
+   * their limits and the person's role are read here, so that the run can only ask for less.
+   */
+  createCaller: (deps: AutomationCallerDeps<D>) => AutomationCaller;
 }
 
 interface AutomationToolsInput<D, L> {
@@ -162,7 +179,7 @@ interface AutomationToolsInput<D, L> {
 }
 
 /** The tools behind one automation capability: who gets which, and under what limits. */
-export function createAutomationTools<D, L>({
+export function createAutomationTools<D, L extends TAutomationLimits>({
   family,
   permissionType,
   list,
@@ -265,17 +282,38 @@ export function createAutomationTools<D, L>({
           if (!isEnabled || !isPermitted) return null;
           const userId = user.id;
           const run = {
-            req,
-            userId,
+            ...readRunFacts(req),
             agentId,
             limits: limits(config, agent.tool_options?.[capability]?.limits),
             noCreate: isOwn(toolRegistry?.get(create)) ? undefined : explain(config, req, canWrite),
           };
-          return spec.create(getDeps(), (runtime, input) => {
-            const { key, origin, signal } = readRuntime(runtime, { userId, agentId, name, input });
-            return { ...run, key, signal, conversationId: origin.conversationId };
+          return spec.create(async (args, runtime) => {
+            const context = { userId, agentId, name, input: args };
+            const { key, origin, signal } = readRuntime(runtime, context);
+            const call = { ...run, key, conversationId: origin.conversationId };
+            /** What these tools need of the person's sign-ins stays in the web process. */
+            const secrets = getRunSecrets();
+            if (secrets) return secrets.automate({ ...call, tool: name, args }, signal);
+            return spec.run(getDeps(), { ...call, user, signal, app: req.app }, args);
           });
         };
+      },
+
+    createCaller:
+      ({ getDeps, getRoleByName, getAppConfig, app }) =>
+      async (user, { tool: name, args, ...run }) => {
+        const spec = specs.get(name);
+        if (!spec) return null;
+        const { id: userId, role, tenantId, idOnTheSource } = user;
+        const [isPermitted, config] = await Promise.all([
+          isAllowed({ user, getRoleByName }, spec.permissions),
+          getAppConfig({ userId, role, tenantId, idOnTheSource }),
+        ]);
+        if (!config.endpoints?.agents?.capabilities?.includes(capability)) {
+          return refuse('unavailable', 'This tool is turned off on this server.');
+        }
+        if (!isPermitted) return refuse('not_permitted', words.role);
+        return spec.run(getDeps(), { ...run, user, app, limits: limits(config, run.limits) }, args);
       },
   };
 }

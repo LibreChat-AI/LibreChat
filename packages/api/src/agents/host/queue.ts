@@ -3,6 +3,7 @@ import { json, Router } from 'express';
 import { logger } from '@librechat/data-schemas';
 import type { RequestHandler, Response } from 'express';
 import type { AgentTriggerProducer, AgentTriggerService } from '../triggers/service';
+import type { RunAutomationDependencies } from './automation';
 import type { RunQuestionDependencies } from './question';
 import type { RunServerDependencies } from './servers';
 import type { RunAnswerDependencies } from './answer';
@@ -13,6 +14,7 @@ import type { RunHostSettings } from './settings';
 import { AgentTriggerServiceUnavailableError } from '../triggers/service';
 import { parseAgentTriggerEnvelope } from '../triggers/envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { addRunAutomationCall } from './automation';
 import { requireServiceToken } from './intake';
 import { createTicketLedger } from './ledger';
 import { createRunAnswers } from './question';
@@ -122,6 +124,8 @@ export interface RunQueueRouterDependencies {
   secrets?: RunSecretDependencies;
   servers?: Omit<RunServerDependencies, keyof RunSignInDependencies>;
   events?: RunAnswerDependencies & RunFindDependencies;
+  /** Executes the calls of the tools for schedules and subscriptions. */
+  automations?: RunAutomationDependencies;
   tickets?: RunQuestionDependencies['tickets'] & RunSignInDependencies['tickets'];
 }
 
@@ -140,6 +144,7 @@ export function createRunQueueRouter({
   secrets,
   servers,
   events,
+  automations,
   tickets = createTicketLedger(),
 }: RunQueueRouterDependencies): Router {
   const refuse = (res: Response, status: number, code: string): void => {
@@ -194,6 +199,7 @@ export function createRunQueueRouter({
       addRunAnswerCall(router, answer, events);
       addRunFindCall(router, answer, events);
     }
+    if (automations) addRunAutomationCall(router, answer, automations);
     if (servers) addRunServerCalls(router, answer, { ...signIn, ...servers, tickets });
   }
   return router;

@@ -18,6 +18,7 @@ import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { checkProjectAccess } from '~/projects/access';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { RunRefusal, runQuestion } from './question';
+import { createRunAutomation } from './automation';
 import { signCodeApiToken } from '~/auth/codeapi';
 import { createRunServers } from './servers';
 import { signRagToken } from '~/crypto/jwt';
@@ -126,6 +127,7 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     servers: createRunServers(ask),
     answer: createRunAnswer(ask),
     find: createRunFind(ask),
+    automate: createRunAutomation(ask),
     settings: () => {
       settings ??= want({ kind: 'settings' })
         .then((answer) => new Map(Object.entries(credentialsSchema.parse(answer))))

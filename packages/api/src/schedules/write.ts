@@ -35,7 +35,7 @@ export interface ScheduleWriteDeps {
   methods: ScheduleMethods;
   getLimits: (user?: ScheduleUserContext) => Promise<ScheduleLimits>;
   /** Agent existence + VIEW access for the requesting user. */
-  canViewAgent: (agentId: string, req: ServerRequest) => Promise<boolean>;
+  canViewAgent: (agentId: string, req: Pick<ServerRequest, 'user'>) => Promise<boolean>;
   /**
    * The grant for a schedule about to be created, from its owner's choice. Throws a
    * `RunGrantError` when the choice does not fit what can be offered. Absent, a
@@ -155,7 +155,11 @@ export function refuseConsent(error: RunGrantError): Refusal {
   });
 }
 
-export function requestUser(req: ServerRequest): { id: string; tenantId?: string; role?: string } {
+export function requestUser(req: Pick<ServerRequest, 'user'>): {
+  id: string;
+  tenantId?: string;
+  role?: string;
+} {
   const user = req.user as { id: string; tenantId?: string; role?: string };
   return { id: user.id, tenantId: user.tenantId, role: user.role };
 }
@@ -350,7 +354,7 @@ export interface ScheduleWriter {
     strict?: boolean,
   ) => Promise<Refusal | null>;
   checkPayload: (
-    req: ServerRequest,
+    req: Pick<ServerRequest, 'user'>,
     payload: TCreateSchedule | TUpdateSchedule,
     limits: ScheduleLimits,
     storedTimezone?: string,
@@ -364,7 +368,7 @@ export interface ScheduleWriter {
   ) => Promise<WriteResult<string | undefined>>;
   retainFiles: (fileIds: string[], userId: string) => Promise<boolean>;
   create: (
-    req: ServerRequest,
+    req: Pick<ServerRequest, 'user'>,
     payload: TCreateSchedule,
     signal: AbortSignal,
     source?: ScheduleSource,
@@ -472,7 +476,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
    * i.e. UTC, while the schedule actually runs in its stored zone.
    */
   async function checkPayload(
-    req: ServerRequest,
+    req: Pick<ServerRequest, 'user'>,
     payload: TCreateSchedule | TUpdateSchedule,
     limits: ScheduleLimits,
     storedTimezone?: string,
@@ -589,7 +593,7 @@ export function createScheduleWriter(deps: ScheduleWriteDeps): ScheduleWriter {
    * asks: the Automations panel through its route, or an agent through its tool.
    */
   async function create(
-    req: ServerRequest,
+    req: Pick<ServerRequest, 'user'>,
     payload: TCreateSchedule,
     signal: AbortSignal,
     /** Set for one that an agent makes. Never part of a payload, which a client writes. */
