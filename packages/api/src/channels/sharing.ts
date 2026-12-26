@@ -1,17 +1,16 @@
 import { z } from 'zod';
 import { AccessRoleIds, PrincipalType, ResourceType } from 'librechat-data-provider';
-import { getTenantId, slackShareKey, SlackBotSharingError } from '@librechat/data-schemas';
-import type {
-  SlackBotShareSession,
-  SlackWorkspaceStorage,
-  AllMethods,
-} from '@librechat/data-schemas';
+import { logger, getTenantId, slackShareKey, SlackBotSharingError } from '@librechat/data-schemas';
+import type { SlackWorkspaceStorage, SlackBotShareJoin, AllMethods } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction, RequestHandler, RequestParamHandler } from 'express';
 import type { TPrincipal } from 'librechat-data-provider';
-import type { PermissionPrincipal } from '~/acl/principals';
+import type { PermissionPrincipal, createPrincipalService } from '~/acl/principals';
+import type { PermissionWriteOptions } from '~/middleware/resources';
 import type { SlackWorkspacePrincipal } from './workspaces';
 import type { ServerRequest } from '~/types/http';
 import { permissionErrorBody } from '~/acl/accessControlService';
+import { runPermissionUpdate } from '~/middleware/resources';
+import { getDirectoryAuthContext } from '~/acl/principals';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 const ROLE = AccessRoleIds.SLACK_BOT_MANAGER;
@@ -55,6 +54,16 @@ export interface SlackBotShareChange {
   revokedPrincipals: PermissionPrincipal[];
 }
 
+/** One write of the entries, as the permission service of every share takes it. */
+export type SlackBotShareWrite = SlackBotShareChange &
+  PermissionWriteOptions & {
+    resourceType: ResourceType;
+    resourceId: string;
+    grantedBy: string;
+  };
+
+type Audit = Parameters<typeof runPermissionUpdate>[0]['audit'];
+
 type SaveResult = Awaited<ReturnType<SlackWorkspaceStorage['setBotManagers']>>;
 type Changed = z.infer<typeof principalSchema>;
 
@@ -95,29 +104,54 @@ export function createSlackBotSharing(deps: {
     };
   }>;
   entries: AllMethods['findResourcePermissionEntries'];
-  roleExists: (name: string) => Promise<boolean>;
+  findRole: AllMethods['getPartitionRole'];
   /** Verifies users and groups as every other share does; drops the ones that do not exist. */
-  prepare: (
-    req: ServerRequest,
-    principals: PermissionPrincipal[],
-  ) => Promise<PermissionPrincipal[]>;
+  prepare: ReturnType<typeof createPrincipalService>['prepare'];
+  /** Whether this person may look people and groups up in the directory. */
+  isDirectoryEnabled: Parameters<typeof getDirectoryAuthContext>[1];
+  listing: Parameters<typeof runPermissionUpdate>[0]['listing'];
+  audit: Omit<Audit, 'logger'>;
+  write: (params: SlackBotShareWrite) => Promise<{ errors: unknown[] }>;
+  configure: RequestHandler;
+}): SlackBotSharingHandlers {
+  const logError = (error: unknown) =>
+    logger.error('[SlackBotSharing] Operation failed', getSafeErrorMetadata(error));
+
   /**
    * Runs `save` within the audit record of the permission update of the app's share dialog. `save`
-   * calls `apply` to write the entries, inside its own transaction where there is one.
+   * calls `apply` to write the entries, and `join` makes that write part of the save.
    */
-  update: (
+  const audited = (
     req: ServerRequest,
+    actorId: string,
     resourceId: string,
     save: (
       apply: (
         change: SlackBotShareChange,
-        session?: SlackBotShareSession,
+        join: SlackBotShareJoin,
       ) => Promise<{ errors: unknown[] }>,
     ) => Promise<SaveResult>,
-  ) => Promise<SaveResult>;
-  configure: RequestHandler;
-  logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
-}): SlackBotSharingHandlers {
+  ) =>
+    runPermissionUpdate({
+      req,
+      resourceType: ResourceType.SLACK_BOT,
+      resourceId,
+      listing: deps.listing,
+      audit: { ...deps.audit, logger },
+      write: (options) =>
+        save((change, join) =>
+          deps.write(
+            join({
+              ...change,
+              ...options,
+              resourceId,
+              resourceType: ResourceType.SLACK_BOT,
+              grantedBy: actorId,
+            }),
+          ),
+        ),
+    });
+
   const principalOf = (req: Request): SlackWorkspacePrincipal | null => {
     const user = userSchema.safeParse((req as ServerRequest).user);
     if (!user.success) return null;
@@ -127,7 +161,7 @@ export function createSlackBotSharing(deps: {
   };
 
   const fail = (res: Response, error: unknown) => {
-    deps.logError(getSafeErrorMetadata(error));
+    logError(error);
     const status = (error as { statusCode?: number } | null)?.statusCode ?? 503;
     res.status(status).json({ error: 'unavailable', ...permissionErrorBody(error) });
   };
@@ -268,7 +302,7 @@ export function createSlackBotSharing(deps: {
         .map((principal) => principal.id as string);
     const added = names(granted);
     const named = [...new Set([...added, ...names(revoked)])];
-    const found = await Promise.all(named.map((name) => deps.roleExists(name)));
+    const found = await Promise.all(named.map((name) => deps.findRole(name)));
     const missing = named.filter((_, index) => !found[index]);
     if (!missing.length) return true;
     if (missing.some((name) => added.includes(name))) return false;
@@ -319,7 +353,11 @@ export function createSlackBotSharing(deps: {
     if (isFull(granted.filter(isUser).flatMap(({ id }) => (id ? [id] : [])))) return FULL;
 
     /* Last of the checks: it may record a directory account or group that is new to the app. */
-    const verified = await deps.prepare(req, granted as PermissionPrincipal[]);
+    const verified = await deps.prepare(
+      granted as PermissionPrincipal[],
+      getDirectoryAuthContext(req.user, deps.isDirectoryEnabled),
+      req.config,
+    );
     if (verified.length !== granted.length) return INVALID;
     const prepared = verified.map((principal) =>
       principal.type === PrincipalType.USER || principal.type === PrincipalType.GROUP
@@ -376,12 +414,12 @@ export function createSlackBotSharing(deps: {
     /* What an unfinished save still holds is cleared by the next one, also one of people alone. */
     const result =
       added.length || taken.length || workspace.revoking.length
-        ? await deps.update(req as ServerRequest, workspace.resourceId, (apply) =>
+        ? await audited(req as ServerRequest, actorId, workspace.resourceId, (apply) =>
             deps.storage.setBotManagers({
               ...list,
               granted: added.map(share),
               revoked: taken.map(share),
-              write: async (held, session) => {
+              write: async (held, _session, join) => {
                 const granting = new Set(added.map(({ type, id }) => slackShareKey(type, id)));
                 const { errors } = await apply(
                   {
@@ -390,7 +428,7 @@ export function createSlackBotSharing(deps: {
                       ({ type, id }) => !granting.has(slackShareKey(type, id)),
                     ) as PermissionPrincipal[],
                   },
-                  session,
+                  join,
                 );
                 if (errors.length) throw new Error('Slack bot shares could not be written');
               },
@@ -426,7 +464,7 @@ export function createSlackBotSharing(deps: {
       conflict(res);
       return;
     }
-    deps.logError(getSafeErrorMetadata(error.cause ?? error));
+    logError(error.cause ?? error);
     /* The workspace may have been disconnected while its entries were written. */
     await deps.storage.unshareBot(`${req.params.resourceId}`);
     res.status(503).json({ error: 'sharing_incomplete', code: INCOMPLETE });

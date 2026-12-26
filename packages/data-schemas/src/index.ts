@@ -59,7 +59,7 @@ export type {
   SlackBotShare,
   SlackBotSharing,
   BotSharingUpdate,
-  SlackBotShareSession,
+  SlackBotShareJoin,
 } from './methods/slackBotAccess';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
