@@ -133,12 +133,15 @@ async function initializeMCPs({ sealed } = {}) {
         ...agentSigningKeys(process.env, 'mcp-app-binding'),
       ),
     });
-    startMCPAuthorizationFenceRetryWorker(invalidateCachedTools, {
-      intervalMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryIntervalMs,
-      batchSize: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryBatchSize,
-      attemptTimeoutMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
-      idleCeilingMs: appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
-    });
+    /** Sign-ins change in the process that stores them, which also repeats what failed then. */
+    if (!sealed) {
+      startMCPAuthorizationFenceRetryWorker(invalidateCachedTools, {
+        intervalMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryIntervalMs,
+        batchSize: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryBatchSize,
+        attemptTimeoutMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
+        idleCeilingMs: appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
+      });
+    }
     setMCPToolsChangedHandler(refreshChangedServerTools);
     setMCPToolsChangedGenerationHandler(getMCPToolsCacheGeneration);
     setMCPToolsChangedGenerationRenewalHandler(renewMCPToolsCacheGeneration);

@@ -1,5 +1,5 @@
 import type { IndexBuildOptions } from './retry';
-import { buildIndexWithRetry, createIndexesWithRetry } from './retry';
+import { buildIndexWithRetry, createIndexesWithRetry, settleIndexes } from './retry';
 import logger from '~/config/winston';
 
 /** Longest a request waits for an index build before it fails. */
@@ -67,7 +67,7 @@ export function createIndexGate(
       running = inTurn((target) => createIndexesWithRetry(target, settings));
     } else {
       const rebuild = buildIndexWithRetry(
-        () => inTurn(async (target) => await target.createIndexes()),
+        () => inTurn(settleIndexes),
         `createIndexes(${names(set)})`,
         settings,
       );

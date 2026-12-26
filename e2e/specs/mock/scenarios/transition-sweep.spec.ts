@@ -370,7 +370,7 @@ test('Exported AnimatedSearchInput, legacy DataTable, shared primitives, and leg
       ),
       progressIndicator: read(
         'div',
-        'transition-[transform,background-color] duration-theme-normal motion-reduce:transition-none',
+        'transition-[transform,background-color,visibility] duration-theme-normal motion-reduce:transition-none',
       ),
       tabsTrigger: read(
         'button',
@@ -388,7 +388,7 @@ test('Exported AnimatedSearchInput, legacy DataTable, shared primitives, and leg
   expect(probe.searchIndicator.scale).toBe('0.95');
   expect(probe.searchPing.anim).toBe('ping');
   expect(probe.dataTableRow.tp).toBe('background-color, opacity');
-  expect(probe.progressIndicator.tp).toBe('transform, background-color');
+  expect(probe.progressIndicator.tp).toBe('transform, background-color, visibility');
   expect(probe.tabsTrigger.tp).toBe('color, background-color, border-color, box-shadow, opacity');
   expect(probe.btnLegacy.tp).toBe('background-color, border-color, color, box-shadow, opacity');
   expect(probe.btnNeutral.tp).toBe('background-color, border-color, color, box-shadow, opacity');

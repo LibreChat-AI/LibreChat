@@ -41,18 +41,10 @@
   animation: settings-security-item-enter 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
-[data-settings-security-step] {
-  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
 @media (prefers-reduced-motion: reduce) {
   [data-settings-security-motion='phase'],
   [data-settings-security-motion='fade'],
   [data-settings-security-motion='item'] {
     animation: none;
-  }
-
-  [data-settings-security-step] {
-    transition: none;
   }
 }

@@ -142,7 +142,7 @@ test.describe('connecting an account for agent events from the app', () => {
     expect(dialogA11y.violations).toEqual([]);
 
     await expect(dialog.getByTestId('event-connection')).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Install app' }).click();
+    await dialog.getByRole('button', { name: 'Install', exact: true }).click();
     const confirmation = `${ACCOUNT} is connected. Its events can now start agent runs.`;
     await expect(page.getByText(confirmation, { exact: true }).first()).toBeVisible({
       timeout: 30_000,
@@ -152,7 +152,7 @@ test.describe('connecting an account for agent events from the app', () => {
     expect(left).toHaveLength(1);
     expect(left[0]).toMatch(/\/installations\/new$/);
     await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await expect(dialog.getByTestId('event-connection')).toContainText('Active');
+    await expect(dialog.getByTestId('event-connection')).not.toContainText('Paused');
     const bound = await connections(request, token);
     expect(bound.connections.map((entry) => entry.installation)).toEqual([String(INSTALLATION)]);
     expect(binds).toBe(1);
@@ -186,7 +186,7 @@ test.describe('connecting an account for agent events from the app', () => {
     const removeDialog = dialog;
     await expect(removeDialog).toBeVisible();
     await expect(removeDialog.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await removeDialog.getByRole('button', { name: ACCOUNT, exact: true }).click();
+    await removeDialog.getByRole('button', { name: `Manage ${ACCOUNT}` }).click();
     await page
       .getByRole('dialog', { name: ACCOUNT })
       .getByRole('button', { name: 'Remove' })

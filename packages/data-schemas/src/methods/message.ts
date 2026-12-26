@@ -56,6 +56,7 @@ import { prepareSubagentContentDeletion } from './subagentContent';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
+import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { shortenStoredErrors } from '~/utils/requestErrors';
@@ -1724,6 +1725,10 @@ export function createMessageMethods(
           update.expiredAt instanceof Date ? update.expiredAt : retentionOnInsert?.expiredAt,
       });
 
+      const { text, content, expiredAt: ends } = update;
+      const ids = mentionedMarkup({ text, content });
+      await keepMarkup(mongoose, [{ user: userId, conversationId, expiredAt: ends, ids }]);
+
       /** A response that ends with nothing to carry must drop what an earlier
        * partial save (a disconnect snapshot) stored, or the next turn would seed
        * from stale state; omission never unsets, and the unset rides the same
@@ -2167,6 +2172,15 @@ export function createMessageMethods(
           user: message.user,
           expiredAt: message.expiredAt,
           ids: referencedFileIds(message as FileReferences),
+        })),
+      );
+      await keepMarkup(
+        mongoose,
+        messages.map(({ user, conversationId, expiredAt, text, content }) => ({
+          user,
+          conversationId,
+          expiredAt,
+          ids: mentionedMarkup({ text, content }),
         })),
       );
       // Keep no-App imports batched. The atomic predicate makes a race with App attachment

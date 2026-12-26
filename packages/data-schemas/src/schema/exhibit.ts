@@ -7,6 +7,9 @@ import type {
   IArtifactVersion,
   IArtifactReport,
   IArtifactConsent,
+  IArtifactMarkup,
+  ArtifactMarkupElement,
+  ArtifactMarkupMark,
   ArtifactReport,
   ArtifactStorage,
   IArtifactBlob,
@@ -279,6 +282,47 @@ artifactConsentSchema.index({ artifactId: 1, user: 1, tenantId: 1 }, { unique: t
 /** Deleting an account. */
 artifactConsentSchema.index({ user: 1 });
 artifactConsentSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+const markupElementSchema: Schema<ArtifactMarkupElement> = new Schema<ArtifactMarkupElement>(
+  { name: { type: String, required: true }, text: String },
+  { _id: false },
+);
+
+const markupMarkSchema: Schema<ArtifactMarkupMark> = new Schema<ArtifactMarkupMark>(
+  {
+    type: { type: String, enum: ['pen', 'box', 'arrow', 'pin'], required: true },
+    box: { type: [Number], required: true },
+    element: { type: markupElementSchema },
+    inside: { type: [markupElementSchema], default: undefined },
+  },
+  { _id: false },
+);
+
+export const artifactMarkupSchema: Schema<IArtifactMarkup> = new Schema<IArtifactMarkup>(
+  {
+    markupId: { type: String, required: true },
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+    user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    size: { type: [Number], required: true },
+    marks: { type: [markupMarkSchema], required: true },
+    chats: { type: [String], required: true },
+    expiresAt: { type: Date },
+    endsAt: { type: Date },
+    checkAt: { type: Date },
+    tenantId: { type: String },
+  },
+  { timestamps: true },
+);
+
+artifactMarkupSchema.index({ markupId: 1 }, { unique: true });
+/** Deleting the artifact. */
+artifactMarkupSchema.index({ artifactId: 1 });
+/** Deleting a chat, or the account. */
+artifactMarkupSchema.index({ user: 1, chats: 1 });
+artifactMarkupSchema.index({ checkAt: 1 }, { sparse: true });
+artifactMarkupSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+artifactMarkupSchema.index({ endsAt: 1 }, { expireAfterSeconds: 0 });
 
 export const artifactLinkSchema: Schema<IArtifactLink> = new Schema<IArtifactLink>(
   {

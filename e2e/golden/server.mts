@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
+import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
@@ -34,10 +35,7 @@ const REDIS = {
   USE_REDIS_STREAMS: 'true',
   E2E_REQUIRE_REDIS_STREAMS: 'true',
   REDIS_URI,
-  REDIS_KEY_PREFIX: `golden-${randomBytes(6).toString('hex')}`,
 };
-/** Where the servers of this process keep their Redis keys. */
-export const REDIS_KEY_PREFIX = REDIS.REDIS_KEY_PREFIX;
 
 /** Runs of the agents API execute in a second process, in every file (`npm run e2e:golden:host`). */
 export const HOSTED = process.env.GOLDEN_HOST === 'true';
@@ -191,6 +189,8 @@ export interface Setup {
   root?: string;
   /** With `host`: the connections to that process can be cut (`link.mts`). */
   linked?: boolean;
+  /** The second violation of a person bans them. */
+  banned?: boolean;
   /** Messages a person may send in a minute. */
   messages?: number;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
@@ -207,6 +207,11 @@ export interface Setup {
   stored?: boolean;
   /** Automations ask their owner which tools they may use, and events are accepted. */
   granted?: boolean;
+  /**
+   * What few deployments turn on: agents that build agents, approvals an agent asks for and
+   * remembers, and counts of what is used. Nothing caches the groups a person is in.
+   */
+  rare?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -221,6 +226,12 @@ export class Server {
   /** With `linked`: stands before `host`. */
   link: Link | undefined;
   mongo = '';
+  /** Starts its Redis keys. An installation with another database must not find its runs. */
+  prefix = '';
+  /** The database as the process that executes runs may use it. */
+  private limited = '';
+  /** Where in the log the last `startHost` begins. */
+  private restarted = 0;
   /** Runs one pass of the schedule engine. */
   tick = '';
   /** The environment the server was started with, and the configuration it read. */
@@ -260,6 +271,8 @@ export class Server {
       await this.link.start();
     }
     this.mongo = first ? first.mongo : await this.createDatabase();
+    this.prefix = first ? first.prefix : `golden-${randomBytes(6).toString('hex')}`;
+    this.limited = first?.limited ?? '';
 
     const pick = this.setup.port ?? freePort;
     /* Another process can take a picked port before the server binds it. */
@@ -302,7 +315,7 @@ export class Server {
       E2E_USE_MEMORY_MONGO: 'false',
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
-      ...(this.setup.redis && REDIS),
+      ...(this.setup.redis && { ...REDIS, REDIS_KEY_PREFIX: this.prefix }),
       ...(this.setup.host && SIGNING),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
@@ -332,10 +345,12 @@ export class Server {
         OPENAI_MODERATION_API_KEY: 'golden-provider-key',
         OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
       }),
+      ...(this.setup.banned && { BAN_VIOLATIONS: 'true', BAN_INTERVAL: '2' }),
       ...(this.setup.messages && {
         LIMIT_MESSAGE_USER: 'true',
         MESSAGE_USER_MAX: String(this.setup.messages),
       }),
+      ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
     };
     this.boot = this.setup.root
@@ -349,17 +364,20 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private launchHost(): Promise<boolean> {
+  private async launchHost(): Promise<boolean> {
+    if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
     const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
+    Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
 
   /** Starts it again after `killHost`. The server knows its address, so the port has to be free. */
   async startHost(): Promise<void> {
+    this.restarted = fs.statSync(this.log).size;
     if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
   }
 
@@ -402,19 +420,41 @@ export class Server {
   }
 
   private async createDatabase(): Promise<string> {
+    const auth = this.setup.host && {
+      auth: { enable: true, customRootName: 'root', customRootPwd: 'root' },
+    };
     const database = await startDatabase<MongoMemoryServer | MongoMemoryReplSet>(async () => {
       const dbPath = await createFolder();
       return this.setup.replicated
         ? MongoMemoryReplSet.create({
-            replSet: { count: 1, ip: '127.0.0.1' },
+            replSet: { count: 1, ip: '127.0.0.1', ...auth },
             instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
           })
         : MongoMemoryServer.create({
             instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
+            ...auth,
           });
     });
     this.database = database;
-    return database.getUri('golden');
+    const uri = database.getUri('golden');
+    return auth ? as('root', uri) : uri;
+  }
+
+  /** Creates the login of the process that executes runs, with the rights the app lists for it. */
+  private async createLogin(): Promise<void> {
+    const file = path.join(this.home, 'rights.json');
+    /* A checkout from before there was a list runs with the login of the app. */
+    if (this.setup.root && !fs.existsSync(file)) return;
+    const privileges = parse(fs.readFileSync(file, 'utf8'));
+    const client = await MongoClient.connect(this.mongo);
+    try {
+      const admin = client.db('admin');
+      await admin.command({ createRole: 'run', privileges, roles: [] });
+      await admin.command({ createUser: 'run', pwd: 'run', roles: ['run'] });
+    } finally {
+      await client.close();
+    }
+    this.limited = as('run', this.mongo);
   }
 
   /** Everything the server printed. */
@@ -433,6 +473,15 @@ export class Server {
     return lines.some((line) => line.includes(text) && line.includes(address));
   }
 
+  /** Waits until `text` is printed after the last `startHost`. */
+  async said(text: string): Promise<void> {
+    const deadline = Date.now() + STARTUP_MS;
+    while (!fs.readFileSync(this.log).subarray(this.restarted).includes(text)) {
+      if (Date.now() > deadline) throw new Error(`Never said "${text}":\n${this.tail()}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
   tail(lines = 60): string {
     return fs.readFileSync(this.log, 'utf8').split('\n').slice(-lines).join('\n');
   }
@@ -449,17 +498,44 @@ export class Server {
     );
   }
 
+  /**
+   * What MongoDB refused the process that executes runs (`refusals.cjs`). It asks once whether it
+   * may read `users`, which it may not, and reads its view of them from then on.
+   */
+  private checkRights(): void {
+    const file = path.join(this.home, 'refused');
+    if (!fs.existsSync(file)) return;
+    const refused = fs.readFileSync(file, 'utf8').trim().split('\n');
+    assert.deepEqual(
+      [...new Set(refused)],
+      ['count users'],
+      'a run needs a right that `rights.ts` does not list',
+    );
+  }
+
   async stop(): Promise<void> {
     await Promise.all([this.runner, this.child].map(end));
     await this.link?.stop();
     if (this.database) await stopMongo(this.database);
-    if (this.host) this.checkRequest();
+    if (this.host) {
+      this.checkRequest();
+      this.checkRights();
+    }
     if (process.env.GOLDEN_KEEP === 'true') {
       console.log(`Kept ${this.home}`);
       return;
     }
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+}
+
+/** The address of the database for one login. */
+function as(login: string, uri: string): string {
+  const url = new URL(uri);
+  url.username = login;
+  url.password = login;
+  url.searchParams.set('authSource', 'admin');
+  return url.href;
 }
 
 async function crash(child: ChildProcess | undefined): Promise<void> {

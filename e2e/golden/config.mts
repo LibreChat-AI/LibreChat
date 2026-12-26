@@ -65,6 +65,7 @@ export function createConfig(
     enforced,
     stored,
     granted,
+    rare,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
 ): Record<string, unknown> {
@@ -134,6 +135,7 @@ export function createConfig(
       },
       multiConvo: true,
       ...(granted && { agentEvents: { use: true, create: true } }),
+      ...(rare && { usageStats: true }),
     },
     ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
@@ -203,7 +205,14 @@ export function createConfig(
           'skills',
           ...(filtered ? ['memory'] : []),
           ...(code ? ['execute_code'] : []),
+          ...(rare ? ['agent_builder'] : []),
         ],
+        ...(rare && {
+          builder: {
+            create: { fields: ['name', 'provider', 'model'] },
+            update: { fields: ['description'] },
+          },
+        }),
         fileSharing: { enabled: true },
         ...(stable && { promptCache: { stableContext: true } }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
@@ -221,6 +230,7 @@ export function createConfig(
           enabled: !exhibits,
           mode: 'bypass',
           ask: ['mcp:plain:guarded'],
+          ...(rare && { agentModes: true, allow: ['create_agent', 'update_agent'] }),
           ...(hook && {
             hooks: [
               {

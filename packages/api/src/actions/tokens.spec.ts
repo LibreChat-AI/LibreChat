@@ -51,6 +51,7 @@ const secretsWith = (own: Partial<RunSecrets>): RunSecrets => ({
     inspect: jest.fn(),
     tokens: jest.fn(),
     signIn: jest.fn(),
+    reject: jest.fn(),
   },
   ...own,
 });

@@ -35,6 +35,7 @@ let findBalanceByUser: ReturnType<typeof createTransactionMethods>['findBalanceB
 let upsertBalanceFields: ReturnType<typeof createTransactionMethods>['upsertBalanceFields'];
 let initializeNullBalance: ReturnType<typeof createTransactionMethods>['initializeNullBalance'];
 let updateBalance: ReturnType<typeof createTransactionMethods>['updateBalance'];
+let bulkInsertTransactions: ReturnType<typeof createTransactionMethods>['bulkInsertTransactions'];
 let getMultiplier: ReturnType<typeof createTxMethods>['getMultiplier'];
 let getCacheMultiplier: ReturnType<typeof createTxMethods>['getCacheMultiplier'];
 
@@ -67,6 +68,7 @@ beforeAll(async () => {
   findBalanceByUser = transactionMethods.findBalanceByUser;
   upsertBalanceFields = transactionMethods.upsertBalanceFields;
   updateBalance = transactionMethods.updateBalance;
+  bulkInsertTransactions = transactionMethods.bulkInsertTransactions;
   initializeNullBalance = transactionMethods.initializeNullBalance;
 
   const spendMethods = createSpendTokensMethods(mongoose, {
@@ -1979,5 +1981,76 @@ describe('initializeNullBalance admission CAS', () => {
       first.toString(),
     );
     expect((await Balance.findById(second).lean())?.tokenCredits).toBeNull();
+  });
+});
+
+describe('a charge that is sent again', () => {
+  const id = () => String(new mongoose.Types.ObjectId());
+
+  it('debits once per id, also when both tries arrive together', async () => {
+    const user = id();
+    await Balance.create({ user, tokenCredits: 100 });
+    const debit = { user, incrementValue: -30, debitId: 'debit-1' };
+    await Promise.all([updateBalance(debit), updateBalance(debit), updateBalance(debit)]);
+    expect((await updateBalance(debit)).tokenCredits).toBe(70);
+    expect((await updateBalance({ ...debit, debitId: 'debit-2' })).tokenCredits).toBe(40);
+    expect(await findBalanceByUser(user)).not.toHaveProperty('appliedDebits');
+  });
+
+  it('debits once when the balance does not cover it, or is not there yet', async () => {
+    const [poor, fresh] = [id(), id()];
+    await Balance.create({ user: poor, tokenCredits: 10 });
+    const debit = { incrementValue: -30, debitId: 'debit-1' };
+    expect((await updateBalance({ ...debit, user: poor })).tokenCredits).toBe(0);
+    await Balance.updateOne({ user: poor }, { tokenCredits: 50 });
+    expect((await updateBalance({ ...debit, user: poor })).tokenCredits).toBe(50);
+
+    const first = { ...debit, user: fresh, balanceConfig: { enabled: true, startBalance: 100 } };
+    await updateBalance(first);
+    expect((await updateBalance(first)).tokenCredits).toBe(70);
+  });
+
+  it('remembers a bounded number of ids', async () => {
+    const user = id();
+    const appliedDebits = Array.from({ length: 200 }, (_, index) => `old-${index}`);
+    await Balance.create({ user, tokenCredits: 100, appliedDebits });
+    await updateBalance({ user, incrementValue: -1, debitId: 'debit-1' });
+    const kept = (await Balance.findOne({ user }).select('+appliedDebits').lean())?.appliedDebits;
+    expect(kept).toHaveLength(200);
+    expect(kept?.[0]).toBe('old-1');
+    expect(kept?.[199]).toBe('debit-1');
+  });
+
+  it('records the rows that an earlier try left out, and none twice', async () => {
+    const user = id();
+    const row = { user, conversationId: 'c-1', tokenType: 'prompt' as const };
+    const rows = [1, 2, 3].map((amount) => ({ ...row, _id: id(), rawAmount: -amount }));
+    await bulkInsertTransactions([rows[1]]);
+    await bulkInsertTransactions(rows);
+    await bulkInsertTransactions(rows);
+    const recorded = await Transaction.find({ user }).lean();
+    expect(recorded.map(({ rawAmount }) => rawAmount).sort()).toEqual([-1, -2, -3]);
+  });
+
+  it('still fails for a row that cannot be recorded', async () => {
+    const user = id();
+    const row = { user, conversationId: 'c-1', tokenType: 'prompt' as const };
+    const broken = { ...row, _id: id(), rate: Number.NaN };
+    await expect(bulkInsertTransactions([{ ...row, _id: id() }, broken])).rejects.toThrow();
+  });
+
+  it('holds credits once per reservation', async () => {
+    const user = id();
+    await Balance.create({ user, tokenCredits: 100 });
+    const hold = {
+      user,
+      reservationId: 'r-1',
+      amount: 60,
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    const held = { reserved: true, balance: 100 };
+    expect(await Promise.all([reserveBalance(hold), reserveBalance(hold)])).toEqual([held, held]);
+    const balance = await findBalanceByUser(user, { includeReservedCredits: true });
+    expect(balance?.reservedCredits).toBe(60);
   });
 });

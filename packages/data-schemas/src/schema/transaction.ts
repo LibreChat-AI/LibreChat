@@ -92,7 +92,7 @@ type SpendDoc = Pick<ITransaction, 'keyId' | 'tokenType' | 'rawAmount'>;
  * routes put the key in the request context, so every writer of the run, however deep, is
  * covered without passing it along.
  */
-function stampKey(doc: SpendDoc): void {
+export function stampKey(doc: SpendDoc): void {
   const { keyId, keySpend } = tenantStorage.getStore() ?? {};
   if (!keyId) return;
   doc.keyId ??= keyId;

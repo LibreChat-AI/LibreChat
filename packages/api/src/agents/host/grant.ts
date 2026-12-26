@@ -1,10 +1,10 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { GetAppConfigOptions } from '~/app/service';
-import type { RunGrant } from './context';
-import type { RunOwner } from './ingress';
+import type { RunOwner, RunStart } from './ingress';
 import { getAppConfigOptionsFromUser, withSourceIdentity } from '~/app/service';
 import { openRunSettings } from '~/admin/secrets';
+import { getBalanceConfig } from '~/app/config';
 import { deriveRunKeys } from './keys';
 
 export interface RunGrantDependencies {
@@ -24,7 +24,7 @@ export function createRunGrantReader({
   getKey,
   getAppConfig,
   findUser,
-}: RunGrantDependencies): (owner: RunOwner, isRepeated?: boolean) => Promise<RunGrant> {
+}: RunGrantDependencies): (owner: RunOwner, isRepeated?: boolean) => Promise<RunStart> {
   return async ({ userId, tenantId, user }, isRepeated) => {
     const key = getKey();
     if (!key) throw new Error('A run needs CREDS_KEY in the process that hands it over');
@@ -40,6 +40,11 @@ export function createRunGrantReader({
       bypassOverrideCache: isRepeated,
       sealed: true,
     });
-    return { keys: deriveRunKeys(key, tenantId), settings: openRunSettings(config) };
+    const balance = getBalanceConfig(config);
+    return {
+      keys: deriveRunKeys(key, tenantId),
+      settings: openRunSettings(config),
+      ...(balance?.enabled ? { balance } : {}),
+    };
   };
 }

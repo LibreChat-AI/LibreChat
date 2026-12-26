@@ -36,6 +36,8 @@ export interface ChannelIdentityRecord {
   identity: ChannelExternalIdentity;
   linkId: string;
   revision: string;
+  /** When a link step last wrote the record with its `revision`; incidental writes leave it. */
+  revisedAt?: Date;
   /** Workspace-scoped Slack identities apply across all authorized channels in `(tenantId, appId, teamId)`. */
   scope?: ChannelIdentityScope;
   /** Originating AgentChannel ID for workspace-scoped link callbacks and routing. */
@@ -128,6 +130,7 @@ export function createChannelIdentityModel(
       identity: { type: identity, required: true },
       linkId: { type: String, required: true },
       revision: { type: String, required: true },
+      revisedAt: Date,
       scope: { type: String, enum: ['workspace'] },
       originChannelId: String,
       originAppVerified: Boolean,

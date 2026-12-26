@@ -387,6 +387,8 @@ export function createRoleMethods(
    * the platform-level one, never a tenant's role of the same name, which the tenant plugin
    * would not filter out there. The cache key carries the same partition (`scopedCacheKey`).
    * If the role doesn't exist there and the name is a system defined role, it is created there.
+   * Only a whole role is ever cached, since every caller shares that entry: with `fieldsToSelect`
+   * the cache is neither read nor filled.
    */
   async function getRoleByName(
     roleName: string,
@@ -394,8 +396,9 @@ export function createRoleMethods(
   ): Promise<IRole> {
     const store = deps.getCache?.(CacheKeys.ROLES);
     const cache = store?.snapshot ? await store.snapshot() : store;
+    const whole = !fieldsToSelect;
     try {
-      if (cache) {
+      if (cache && whole) {
         const cachedRole = await cache.get(scopedCacheKey(roleName));
         if (cachedRole) {
           return cachedRole as IRole;
@@ -418,7 +421,7 @@ export function createRoleMethods(
             roleDefaults[roleName as keyof typeof roleDefaults],
           ).save();
           if (cache) {
-            await cache.set(scopedCacheKey(roleName), newRole);
+            await cache.set(scopedCacheKey(roleName), newRole.toObject());
           }
           return newRole.toObject() as IRole;
         } catch (createError) {
@@ -435,13 +438,13 @@ export function createRoleMethods(
           if (!existing) {
             throw createError;
           }
-          if (cache) {
+          if (cache && whole) {
             await cache.set(scopedCacheKey(roleName), existing);
           }
           return existing as unknown as IRole;
         }
       }
-      if (cache) {
+      if (cache && whole) {
         await cache.set(scopedCacheKey(roleName), role);
       }
       return role as unknown as IRole;

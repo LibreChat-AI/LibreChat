@@ -75,6 +75,12 @@ const balanceSchema: Schema<t.IBalance> = new Schema<t.IBalance>({
     type: Number,
     select: false,
   },
+  /** Ids of the latest debits that may be sent again; the write that debits adds its id here */
+  appliedDebits: {
+    type: [String],
+    default: undefined,
+    select: false,
+  },
   pendingRefill: {
     type: {
       transactionId: { type: Schema.Types.ObjectId, required: true },

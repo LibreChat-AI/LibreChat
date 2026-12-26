@@ -349,6 +349,27 @@ export type TArtifactFindings = {
 /** `renderId` is made up by the sender for each display. */
 export type TArtifactReport = TArtifactFindings & { renderId: string };
 
+/** What the page has at a place. Written by the page itself. */
+export type TArtifactElement = { name: string; text?: string };
+
+/** One mark of a drawing. Its number is its place in the list. */
+export type TArtifactMark = {
+  type: 'pen' | 'box' | 'arrow' | 'pin';
+  /** Left, top, width and height in thousandths of what was visible. For an arrow, its tip. */
+  box: [number, number, number, number];
+  element?: TArtifactElement;
+  inside?: TArtifactElement[];
+};
+
+/** Where a person marked a version. Their notes are in the message that names it. */
+export type TArtifactMarkup = {
+  /** Width and height of what was visible, in CSS pixels. */
+  size: [number, number];
+  marks: TArtifactMark[];
+};
+
+export type TSavedArtifactMarkup = { markupId: string };
+
 /** Answers a run that waits for a report: this client does not display the version. */
 export type TArtifactDecline = {
   /** The `ask` of the event that is answered. */
@@ -408,6 +429,10 @@ export type TArtifactErrorCode =
   | 'view_unavailable'
   | 'report_too_large'
   | 'too_many_reports'
+  /** Drawing on artifacts is switched off, or not for this person. */
+  | 'markup_disabled'
+  | 'markup_too_large'
+  | 'too_many_markups'
   | 'links_disabled'
   | 'link_conflict'
   | 'invalid_end'

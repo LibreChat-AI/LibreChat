@@ -60,7 +60,7 @@ describe('GET /api/roles/:roleName — isOwnRole authorization', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.name).toBe('STAFF');
-    expect(mockGetRoleByName).toHaveBeenCalledWith('STAFF', '-_id -__v');
+    expect(mockGetRoleByName).toHaveBeenCalledWith('STAFF');
     expect(mockHasCapability).not.toHaveBeenCalled();
   });
 

@@ -31,6 +31,29 @@ export interface PageEvents {
   onCall?: AnswerCall;
 }
 
+/** What the page answers while somebody draws on it. `markup/page.ts` checks each field. */
+export interface Marked {
+  id?: unknown;
+  params?: Readonly<Record<string, unknown>> | null;
+}
+
+/** Between a page and what is drawn over it. */
+export interface MarkLink {
+  /** Lies exactly over the page. */
+  stage: HTMLElement;
+  /** Keeps the page at a size and scales it, and may take it out of reach. Null ends that. */
+  fit: (fit: Fit | null) => void;
+  send: (question: Marked) => void;
+  listen: (listener: (answer: Marked) => void) => () => void;
+}
+
+export interface Fit {
+  width: number;
+  height: number;
+  scale: number;
+  isInert: boolean;
+}
+
 export interface FrameEvents extends PageEvents {
   /** The artifact is there. Also called when an artifact answers late, after `onSilent`. */
   onShown: () => void;
@@ -40,10 +63,12 @@ export interface FrameEvents extends PageEvents {
   onSilent: (isReachable: boolean) => void;
   /** What was found out about the artifact. Comes again if it has changed some seconds later. */
   onFindings: (findings: TArtifactFindings) => void;
+  onMarked: (answer: Marked) => void;
 }
 
 export interface FrameLink {
   send: (context: HostContext) => void;
+  mark: (question: Marked) => void;
   close: () => void;
 }
 
@@ -178,6 +203,10 @@ export function connectFrame(
       events.onFailed();
       return;
     }
+    if (data?.method === 'exhibit/marked') {
+      events.onMarked({ id: data.id, params: { ...data.params } });
+      return;
+    }
     if (data?.method === 'exhibit/report') {
       const findings = readArtifactFindings(data.params);
       if (findings) {
@@ -222,6 +251,7 @@ export function connectFrame(
   frame.addEventListener('load', onLoad);
   return {
     send,
+    mark: (question) => port?.postMessage({ ...question, method: 'exhibit/mark' }),
     close: () => {
       window.clearTimeout(timer);
       window.removeEventListener('message', greet);

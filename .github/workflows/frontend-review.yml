@@ -283,7 +283,9 @@ jobs:
       - client-build-regression
       - test-packages-chat
       - test-ubuntu
-    if: ${{ !cancelled() }}
+    # On a pull request where every job passed this is skipped, which counts as passed, so it does
+    # not wait for a runner. Main promotion and the merge queue need it to run.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !success()) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

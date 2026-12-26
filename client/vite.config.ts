@@ -656,10 +656,11 @@ function readLoadingLabels(): Record<string, string> {
  * Libraries the app reaches only through `import()`. A chunk rule that captures one into a boot
  * chunk, or captures a boot module into a lazy chunk, ships it to every page without any build
  * error: it happened to the query devtools, KaTeX, highlight.js and Sentry. The guard fails the
- * build instead.
+ * build instead. It goes by the innermost package, because an install may nest a small dependency
+ * that boot also uses inside a lazy library's folder.
  */
 const LAZY_ONLY_PACKAGES =
-  /\/node_modules\/(?:@sentry|@hyperdx|@opentelemetry|katex|rehype-katex|highlight\.js|lowlight|rehype-highlight|mermaid|@codesandbox|@tanstack\/react-query-devtools|superjson|@mcp-ui|@clickhouse\/click-ui|html-to-image|heic-to|monaco-editor)\//;
+  /\/node_modules\/(?:@sentry|@hyperdx|@opentelemetry|katex|rehype-katex|highlight\.js|lowlight|rehype-highlight|mermaid|@codesandbox|@tanstack\/react-query-devtools|superjson|@mcp-ui|@clickhouse\/click-ui|html-to-image|heic-to|monaco-editor)\/(?!(?:.*\/)?node_modules\/)/;
 
 /**
  * App modules that only message surfaces load. A static import of a barrel that registers them

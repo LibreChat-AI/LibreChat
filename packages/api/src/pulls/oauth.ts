@@ -1,12 +1,13 @@
 import jwt from 'jsonwebtoken';
 import { decryptV2, encryptV2, logger } from '@librechat/data-schemas';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import type { PullRequestProvider } from 'librechat-data-provider';
+import type { PullRequestProvider, TPullRequestAccount } from 'librechat-data-provider';
 import type { PullRequestOAuthConfig } from './settings';
 import type { PullRequestFetch } from './shared';
 import { fetchWithSecret, isRecord } from './shared';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { getSafeErrorMetadata } from '~/utils';
+import { fetchProfile } from './profile';
 
 export const PULL_REQUEST_OAUTH_TYPE = 'pr_oauth';
 /** One row per user: the connection generation a disconnect replaces, which every flow binds to. */
@@ -98,7 +99,16 @@ export type PullRequestOAuthStore = {
   findTokensOfUser(query: { userId: string; type: string }): Promise<PullRequestOAuthRow[]>;
 };
 
-export type PullRequestOAuthStatus = { connected: boolean; flowId?: string };
+export type PullRequestOAuthStatus = {
+  connected: boolean;
+  flowId?: string;
+  /** The provider ended the sign-in and the user did not, so it can be offered again by name. */
+  expired?: boolean;
+  /** Who signed in, once the provider said so. */
+  account?: TPullRequestAccount;
+  /** The provider is being asked who signed in, so a read shortly after may know. */
+  naming?: boolean;
+};
 
 /** What a verified `state` carries back to the callback. */
 export type PullRequestOAuthState = {
@@ -150,11 +160,17 @@ type Grant = Issued &
     /** The sign-in that made the connection, kept through refreshes, so a client can tell its
      *  own sign-in landed from an older connection still being there. */
     flowId?: string;
+    /** Epoch milliseconds when the provider was asked who signed in. Stored before asking, so
+     *  each sign-in is asked about once, whatever comes of it. */
+    askedAt?: number;
+    /** Who signed in, kept through refreshes; absent when the provider did not say. */
+    account?: TPullRequestAccount;
   };
 
 /** What a definite refusal leaves behind: no connection, but the lineage, so a slower replica
- *  whose refresh of the same grant succeeded can still store its result over it. */
-type Refused = Versioned & { refused: true; clientId: string };
+ *  whose refresh of the same grant succeeded can still store its result over it, and who had
+ *  signed in, so the user can tell which account to reconnect. */
+type Refused = Versioned & { refused: true; clientId: string; account?: TPullRequestAccount };
 
 type Stored = Grant | Refused;
 
@@ -204,6 +220,10 @@ class InactivePrincipalError extends Error {
 
 const base64url = (value: Buffer): string => value.toString('base64url');
 
+const isAccount = (value: unknown): value is TPullRequestAccount =>
+  isRecord(value) &&
+  [value.login, value.name, value.avatar].every((v) => v === undefined || typeof v === 'string');
+
 const isToken = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_TOKEN_LENGTH;
 
@@ -223,7 +243,8 @@ function parseStored(plaintext: string): Stored {
     typeof parsed.clientId !== 'string' ||
     typeof parsed.lineage !== 'string' ||
     typeof parsed.v !== 'string' ||
-    (parsed.generation !== undefined && typeof parsed.generation !== 'string')
+    (parsed.generation !== undefined && typeof parsed.generation !== 'string') ||
+    (parsed.account !== undefined && !isAccount(parsed.account))
   ) {
     throw new MalformedGrantError();
   }
@@ -234,12 +255,29 @@ function parseStored(plaintext: string): Stored {
     (parsed.accessExpiresAt !== undefined && typeof parsed.accessExpiresAt !== 'number') ||
     (parsed.leaseUntil !== undefined && typeof parsed.leaseUntil !== 'number') ||
     (parsed.usedAt !== undefined && typeof parsed.usedAt !== 'number') ||
-    (parsed.flowId !== undefined && typeof parsed.flowId !== 'string')
+    (parsed.flowId !== undefined && typeof parsed.flowId !== 'string') ||
+    (parsed.askedAt !== undefined && typeof parsed.askedAt !== 'number')
   ) {
     throw new MalformedGrantError();
   }
   return parsed as Grant;
 }
+
+/** A grant, or what a refusal left of it, as its owner may see it: never a token. */
+const namedStatus = (grant: Grant): PullRequestOAuthStatus => ({
+  connected: true,
+  ...(grant.flowId != null ? { flowId: grant.flowId } : {}),
+  ...(grant.account != null ? { account: grant.account } : {}),
+});
+
+/** The refusal that takes a grant's place. */
+const refusalOf = ({ clientId, lineage, generation, account }: Grant): Omit<Refused, 'v'> => ({
+  refused: true,
+  clientId,
+  lineage,
+  ...(generation != null ? { generation } : {}),
+  ...(account != null ? { account } : {}),
+});
 
 const isSeconds = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -263,7 +301,8 @@ export type PullRequestOAuth = {
    *  another replica's refresh may still overtake. */
   token(userId: string, config: PullRequestOAuthConfig): Promise<string | null>;
   connected(userId: string, config: PullRequestOAuthConfig): Promise<boolean>;
-  /** `connected`, with the sign-in that made the connection. */
+  /** `connected`, with the sign-in that made the connection and who signed in. The first read of
+   *  a sign-in asks the provider for that name in the background and never waits for it. */
   status(userId: string, config: PullRequestOAuthConfig): Promise<PullRequestOAuthStatus>;
   /** Whether the user holds a grant under any app or host, read without a configuration, so a
    *  grant made before the app was turned off still shows, and can still be disconnected. */
@@ -444,6 +483,26 @@ export function createPullRequestOAuth({
     return null;
   }
 
+  /** Concurrent callers share one read and at most one refresh. Joining only the refresh is not
+   *  enough: a caller whose read answered after another's refresh had already finished would
+   *  refresh the grant that refresh replaced. */
+  async function sharedToken(
+    userId: string,
+    config: PullRequestOAuthConfig,
+  ): Promise<string | null> {
+    const key = `${userId}\0${configKeyOf(config)}`;
+    const pending = reading.get(key);
+    if (pending != null) return pending;
+    const started = fencedToken(userId, config);
+    reading.set(key, started);
+    try {
+      return await started;
+    } finally {
+      /** Only its own entry: a disconnect may have cleared it and a newer read taken the key. */
+      if (reading.get(key) === started) reading.delete(key);
+    }
+  }
+
   /** A flow may store a grant only for an active user still in the generation it started in. */
   async function assertCurrent(state: PullRequestOAuthState): Promise<void> {
     const [active, generation] = await Promise.all([
@@ -477,9 +536,7 @@ export function createPullRequestOAuth({
       method: 'POST',
       headers,
       body: body.toString(),
-      signal: AbortSignal.timeout(
-        (config.requestTimeoutSeconds ?? DEFAULT_PULL_REQUEST_OAUTH_REQUEST_SECONDS) * 1000,
-      ),
+      signal: AbortSignal.timeout(requestMs(config)),
     });
     const parsed: unknown = await response.json().catch(() => null);
     const error = isRecord(parsed) && typeof parsed.error === 'string' ? parsed.error : undefined;
@@ -503,14 +560,20 @@ export function createPullRequestOAuth({
     };
   }
 
+  const requestMs = (config: PullRequestOAuthConfig): number =>
+    (config.requestTimeoutSeconds ?? DEFAULT_PULL_REQUEST_OAUTH_REQUEST_SECONDS) * 1000;
+
   const retentionOf = (config: PullRequestOAuthConfig): number =>
     (config.retentionDays ?? DEFAULT_PULL_REQUEST_OAUTH_RETENTION_DAYS) * DAY_SECONDS;
 
   /** One replica's claim on a refresh: its provider request, with room to store the answer. A
    *  claim that outlives it (a stalled replica) lets another replica claim the grant; the stalled
    *  one's answer is then still stored, as it carries the same lineage. */
-  const leaseOf = (config: PullRequestOAuthConfig): number =>
-    2 * (config.requestTimeoutSeconds ?? DEFAULT_PULL_REQUEST_OAUTH_REQUEST_SECONDS) * 1000;
+  const leaseOf = (config: PullRequestOAuthConfig): number => 2 * requestMs(config);
+
+  /** When a question about who signed in is over: a refresh and the question itself. */
+  const namingUntil = (askedAt: number, config: PullRequestOAuthConfig): number =>
+    askedAt + 2 * requestMs(config);
 
   /** How long the row may live: an access token that expires without a refresh token lives that
    *  long; a refusal lives a day, long enough for a slower refresh of the same grant to land; any
@@ -588,7 +651,7 @@ export function createPullRequestOAuth({
     userId: string,
     config: PullRequestOAuthConfig,
     attempt = 0,
-  ): Promise<PullRequestOAuthStatus> {
+  ): Promise<{ status: PullRequestOAuthStatus; grant?: Grant }> {
     /** Fenced like a token read, so it never reports a connection a finished disconnect removed. */
     const before = await generationOf(userId);
     const current = await read(userId, config, before);
@@ -596,13 +659,53 @@ export function createPullRequestOAuth({
      *  read again under the new one, as `fencedToken` does, so a reconnect is not reported as
      *  disconnected. */
     if ((await generationOf(userId)) !== before) {
-      return attempt < 2 ? statusOf(userId, config, attempt + 1) : { connected: false };
+      return attempt < 2 ? statusOf(userId, config, attempt + 1) : { status: { connected: false } };
     }
-    if (current == null || isRefused(current.record)) return { connected: false };
+    if (current == null) return { status: { connected: false } };
+    if (isRefused(current.record)) {
+      const { account } = current.record;
+      return {
+        status: { connected: false, expired: true, ...(account != null ? { account } : {}) },
+      };
+    }
     const grant = current.record;
     /** The row of a grant that cannot be refreshed outlives it until the TTL reaper runs. */
-    if (grant.refreshToken == null && !isLive(grant, 0)) return { connected: false };
-    return grant.flowId != null ? { connected: true, flowId: grant.flowId } : { connected: true };
+    if (grant.refreshToken == null && !isLive(grant, 0)) return { status: { connected: false } };
+    return { status: namedStatus(grant), grant };
+  }
+
+  /**
+   * Asks the provider who made this sign-in and keeps the answer in the grant. The question is
+   * claimed in the grant first, so of any number of readers and replicas one asks, once. The
+   * grant is read again for the answer: a refresh may have rewritten it meanwhile, and one that
+   * is gone, refused or replaced by another sign-in gets no name.
+   */
+  async function describe(
+    userId: string,
+    config: PullRequestOAuthConfig,
+    { lineage, generation = FIRST_GENERATION }: Grant,
+  ): Promise<void> {
+    const note = async (change: Pick<Grant, 'askedAt' | 'account'>): Promise<boolean> => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const current = await read(userId, config, generation);
+        if (current == null || isRefused(current.record)) return false;
+        const { v: _v, ...grant } = current.record;
+        if (grant.lineage !== lineage) return false;
+        if (change.askedAt != null && grant.askedAt != null) return false;
+        if ((await write(userId, config, current.row.token, { ...grant, ...change })) != null) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const askedAt = now();
+    if (!(await note({ askedAt }))) return;
+    /** An expiring token is refreshed first, so the question gets what is left of both requests. */
+    const accessToken = await sharedToken(userId, config);
+    const left = Math.min(requestMs(config), namingUntil(askedAt, config) - now());
+    if (accessToken == null || left <= 0) return;
+    const account = await fetchProfile(fetchFn, config, accessToken, left);
+    if (account != null) await note({ account });
   }
 
   /**
@@ -652,11 +755,13 @@ export function createPullRequestOAuth({
       }
       const current = await read(userId, config, next.generation ?? FIRST_GENERATION);
       if (current == null) return null;
-      if (current.record.lineage !== next.lineage) {
-        return isRefused(current.record) || !isLive(current.record, 0)
-          ? null
-          : current.record.accessToken;
+      const { record } = current;
+      if (record.lineage !== next.lineage) {
+        return isRefused(record) || !isLive(record, 0) ? null : record.accessToken;
       }
+      /** What was learned of the user while this refresh was out stays with the grant. */
+      if (record.account != null) next = { ...next, account: record.account };
+      if (!isRefused(record) && record.askedAt != null) next = { ...next, askedAt: record.askedAt };
       version = current.row.token;
     }
     throw new Error('The refreshed grant could not be stored');
@@ -694,12 +799,7 @@ export function createPullRequestOAuth({
     } catch (error) {
       if (error instanceof GrantRejectedError) {
         /** Refuses only the version this replica claimed; anything newer stands. */
-        const refused = await write(userId, config, claimed, {
-          refused: true,
-          clientId: grant.clientId,
-          lineage: grant.lineage,
-          ...(grant.generation != null ? { generation: grant.generation } : {}),
-        });
+        const refused = await write(userId, config, claimed, refusalOf(grant));
         if (refused != null) return null;
         const current = await read(userId, config, grant.generation ?? FIRST_GENERATION);
         return current == null || isRefused(current.record) || !isLive(current.record, 0)
@@ -719,6 +819,8 @@ export function createPullRequestOAuth({
       lineage: grant.lineage,
       ...(grant.flowId != null ? { flowId: grant.flowId } : {}),
       ...(grant.generation != null ? { generation: grant.generation } : {}),
+      ...(grant.askedAt != null ? { askedAt: grant.askedAt } : {}),
+      ...(grant.account != null ? { account: grant.account } : {}),
     });
   }
 
@@ -887,28 +989,23 @@ export function createPullRequestOAuth({
       }
     },
 
-    async token(userId, config) {
-      /** Concurrent callers share one read and at most one refresh. Joining only the refresh is
-       *  not enough: a caller whose read answered after another's refresh had already finished
-       *  would refresh the grant that refresh replaced. */
-      const key = `${userId}\0${configKeyOf(config)}`;
-      const pending = reading.get(key);
-      if (pending != null) return pending;
-      const started = fencedToken(userId, config);
-      reading.set(key, started);
-      try {
-        return await started;
-      } finally {
-        /** Only its own entry: a disconnect may have cleared it and a newer read taken the key. */
-        if (reading.get(key) === started) reading.delete(key);
-      }
-    },
+    token: sharedToken,
 
     async connected(userId, config) {
-      return (await statusOf(userId, config)).connected;
+      return (await statusOf(userId, config)).status.connected;
     },
 
-    status: statusOf,
+    async status(userId, config) {
+      const { status, grant } = await statusOf(userId, config);
+      if (grant == null || grant.account != null) return status;
+      if (grant.askedAt == null) {
+        void describe(userId, config, grant).catch((error: unknown) => {
+          logger.warn('[PullRequests] Account name not read', getSafeErrorMetadata(error));
+        });
+        return { ...status, naming: true };
+      }
+      return namingUntil(grant.askedAt, config) > now() ? { ...status, naming: true } : status;
+    },
 
     async storedStatus(userId) {
       const before = await generationOf(userId);
@@ -919,9 +1016,7 @@ export function createPullRequestOAuth({
         const parsed = parseStored(await decrypt(row.token));
         if (isRefused(parsed) || parsed.generation !== before) continue;
         if ((await generationOf(userId)) !== before) return { connected: false };
-        return parsed.flowId != null
-          ? { connected: true, flowId: parsed.flowId }
-          : { connected: true };
+        return namedStatus(parsed);
       }
       return { connected: false };
     },
@@ -940,14 +1035,7 @@ export function createPullRequestOAuth({
         const written =
           current.record.refreshToken != null
             ? await write(userId, config, current.row.token, { ...grant, accessExpiresAt: 0 })
-            : await write(userId, config, current.row.token, {
-                refused: true,
-                clientId: current.record.clientId,
-                lineage: current.record.lineage,
-                ...(current.record.generation != null
-                  ? { generation: current.record.generation }
-                  : {}),
-              });
+            : await write(userId, config, current.row.token, refusalOf(current.record));
         if (written != null) return;
       }
       throw new Error('The rejected grant could not be updated');
@@ -1000,7 +1088,8 @@ export function createPullRequestOAuthFromEnv({
 export const pullRequestGrants: {
   parse: (plaintext: string) => Stored;
   isRefused: (record: Stored) => record is Refused;
+  refusalOf: (grant: Grant) => Omit<Refused, 'v'>;
   refusals: ReadonlySet<string>;
-} = { parse: parseStored, isRefused, refusals: GRANT_REFUSALS };
+} = { parse: parseStored, isRefused, refusalOf, refusals: GRANT_REFUSALS };
 export type PullRequestGrant = Grant;
 export type PullRequestStoredGrant = Stored;

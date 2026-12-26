@@ -80,6 +80,30 @@ Changes to `origin` and `sweep` take effect after a restart.
   person, so that it can repair errors. If nobody has the artifact open, it is told that nothing is
   known. `exhibits.tools.displayWaitMs: 0` turns the wait off.
 
+## Marking an artifact for the agent
+
+People can draw on an artifact in the panel, or on its own page, and add a note to each mark. The
+notes go into the composer as an ordinary message, which they read, change and send. The agent
+reads where each mark is, and what the page has there, with `read_artifact`.
+
+```yaml
+exhibits:
+  markup:
+    enabled: true
+    # retentionDays: 90   # The most days a drawing lasts. Without it: as long as its chat
+    maxPerMinute: 30 # Drawings one person may send in a minute
+```
+
+- Off by default. Update every server before turning it on: an older one does not keep a drawing
+  with its chat, so it is gone after a day.
+- Whoever can view an artifact can draw on it. Only that person and the agents that answer them get
+  to read the drawing. Others who see the artifact do not.
+- A drawing lasts as long as the chat it was sent in, and ends with the artifact and the account.
+  One that is never sent ends after a day.
+- On a page with [live data](#live-artifacts) the agent gets the kind of each element and none of
+  its text.
+- "Note on a place" does the same without drawing, for a keyboard or a screen reader.
+
 ## React artifacts
 
 With `exhibits.react.enabled`, agents can also write an artifact as React components. When it is

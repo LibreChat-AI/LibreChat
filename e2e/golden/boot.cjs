@@ -37,5 +37,12 @@ if (drainMs > 0) {
 
 if (isHost) {
   require('./reads.cjs').noteMissing(path.join(process.cwd(), 'missing'));
+  require('./refusals.cjs').noteRefusals(path.join(process.cwd(), 'refused'));
   require('../../api/server/agent-host');
-} else require('../setup/start-server').startServer();
+} else {
+  /* What the login of the process that executes runs may do, for `server.mts` to create it. */
+  const { createRunPrivileges } = require('@librechat/api');
+  const rights = JSON.stringify(createRunPrivileges('golden'));
+  fs.writeFileSync(path.join(process.env.GOLDEN_HOME, 'rights.json'), rights);
+  require('../setup/start-server').startServer();
+}
