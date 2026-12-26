@@ -66,11 +66,15 @@ export type SubscriptionWrite =
 export type Subscriptions = {
   /** Stores a subscription without admission, for internal callers. */
   create: (owner: string, draft: SubscriptionDraft) => Promise<Subscription>;
-  /** Admits a new subscription in the caller's tenant, or returns 'limit'. */
+  /**
+   * Admits a new subscription in the caller's tenant, or returns 'limit'. A `grant` its owner
+   * made with it is stored in the same insert.
+   */
   createWithSlot: (
     owner: string,
     draft: SubscriptionDraft,
     max: number,
+    grant?: RunGrant<SubscriptionIdentity>,
   ) => Promise<Subscription | 'limit'>;
   /**
    * The subscription the `subscribe` tool's watches run under for this owner, agent and
@@ -225,7 +229,11 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     owner: string,
     draft: SubscriptionDraft,
     slot?: number,
+    grant?: RunGrant<SubscriptionIdentity>,
   ): Promise<Subscription> {
+    // A consent names the subscription it is for, which has no id before this.
+    if (grant && (grant.scheduleRevision !== 0 || grant.consents.length > 0))
+      throw new Error('A grant stored with a new subscription must be for its first revision');
     const doc = await Model.create({
       id: `sub_${randomUUID()}`,
       user: owner,
@@ -249,6 +257,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       watch: draft.watch === true,
       madeBy: draft.madeBy,
       revision: 0,
+      ...(grant && { grant: subscriptionEnrollmentSchema.parse(grant) }),
     });
     return view(doc.toObject());
   }
@@ -262,6 +271,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     owner: string,
     draft: SubscriptionDraft,
     max: number,
+    grant?: RunGrant<SubscriptionIdentity>,
   ): Promise<Subscription | 'limit'> {
     if (max === 0) return 'limit';
     const filter = { user: owner, ...tenantPartitionFilter('Subscription admission') };
@@ -290,7 +300,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       while (taken.has(slot)) slot++;
       if (slot >= end) return 'limit';
       try {
-        return await insert(owner, draft, slot);
+        return await insert(owner, draft, slot, grant);
       } catch (error) {
         const conflict = error as DuplicateKeyError;
         if (conflict?.code !== DUPLICATE_KEY) throw error;

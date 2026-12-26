@@ -52,6 +52,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSubscriptions: jest.fn(),
     getAgentEventConnections: jest.fn(),
     createAgentEventSubscription: jest.fn(),
+    getAgentEventSubscriptionOffer: jest.fn(),
     updateAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),

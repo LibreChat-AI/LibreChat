@@ -56,6 +56,13 @@ is read from the request itself:
   them (`withoutServers`), whether or not the subject holds a grant. The subject's host says
   what they are; this code does not know where the list came from.
 
+An event subscription's grant names its tools (`listed` in the service's deps), because other
+people write the text that starts its runs. The whole agent is neither offered nor accepted for
+it, a tool the agent takes up later waits for the owner, and a stored grant for the whole agent
+keeps working until its end or the owner's next Save, which turns it into the tools of that
+moment. The owner may choose the tools as the subscription is created: the choice is checked
+against the offer it was made from (`draft`) and stored in the same insert.
+
 Three accessors read the grant a request's run is under, whatever subject holds it:
 `grantExecution`, `asksEveryUse` (for "Always allow" on an approval card) and `approvalHooks`
 (tells run admission the grant can pause the run). A run may pause for its owner only where

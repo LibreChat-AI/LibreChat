@@ -50,6 +50,7 @@ import { useAllEventSubscriptions } from '~/data-provider/Events';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { activityHref } from '~/components/Workspace/paths';
+import EventAccess, { NewEventAccess } from './EventAccess';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -59,7 +60,6 @@ import { subscriptionTitle } from './items';
 import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
-import EventAccess from './EventAccess';
 import RunNow from './RunNow';
 import { cn } from '~/utils';
 
@@ -667,6 +667,15 @@ function EventPanelBody({
                 </div>
               )}
             </div>
+          )}
+
+          {f.picksTools && (
+            <section aria-labelledby={`${id}-access`} className="flex min-w-0 flex-col gap-2">
+              <Label id={`${id}-access`} variant="section">
+                {localize('com_ui_events_grant_title')}
+              </Label>
+              <NewEventAccess f={f} />
+            </section>
           )}
 
           {!isNew && current != null && (

@@ -3,8 +3,8 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { dataService, QueryKeys, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   ConnectionChoice,
   RunGrantView,
@@ -62,6 +62,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSubscriptions: jest.fn(),
     getAgentEventConnections: jest.fn(),
     createAgentEventSubscription: jest.fn(),
+    getAgentEventSubscriptionOffer: jest.fn(),
     updateAgentEventSubscription: jest.fn(),
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
@@ -102,6 +103,9 @@ const grant = (state: RunGrantView['state']) =>
     tools: { offered: ['web_search'], allowed: [] },
   }) as Partial<RunGrantView> as RunGrantView;
 
+/** The queries of the editor on screen, for a refetch something else in the app sets off. */
+let queries: QueryClient;
+
 const newClient = () =>
   new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -122,6 +126,7 @@ function renderEditor({
   initialProvider?: ConnectionChoice['provider'];
 } = {}) {
   const client = newClient();
+  queries = client;
   const store = createStore();
   render(
     <JotaiProvider store={store}>
@@ -209,6 +214,98 @@ describe('event subscription editor invariants', () => {
         watch: false,
       }),
     );
+  });
+
+  describe('the tools a new trigger may use', () => {
+    const offer = (offered: string[], digest = 'offer-1') =>
+      ({
+        ...grant('missing'),
+        revision: null,
+        everything: false,
+        allowed: {},
+        changed: {},
+        asking: {},
+        tools: { offered, allowed: [] },
+        offer: { digest, maxLifetimeHours: 168 },
+      }) as RunGrantView;
+    const box = (tool: string) => screen.findByRole('checkbox', { name: tool });
+    const fill = async (editor: HTMLElement) => {
+      await pickEvent('com_ui_events_type_checks');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix it.');
+    };
+    const submit = (editor: HTMLElement) =>
+      userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+    const sent = () => service.createAgentEventSubscription.mock.lastCall?.[0].authorization;
+
+    it('start ticked, and go along with the create without the ones unticked', async () => {
+      service.getAgentEventSubscriptionOffer.mockResolvedValue(offer(['a_tool', 'b_tool']));
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor();
+      expect(await box('a_tool')).toBeChecked();
+      await userEvent.click(await box('b_tool'));
+      await fill(editor);
+      await submit(editor);
+      expect(sent()).toEqual({
+        offerDigest: 'offer-1',
+        lifetimeHours: 168,
+        allow: {},
+        ask: {},
+        tools: ['a_tool'],
+      });
+    });
+
+    it('are none when every one is unticked', async () => {
+      service.getAgentEventSubscriptionOffer.mockResolvedValue(offer(['a_tool']));
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor();
+      await userEvent.click(await box('a_tool'));
+      expect(screen.getByText('com_ui_events_grant_required')).toBeInTheDocument();
+      await fill(editor);
+      await submit(editor);
+      expect(service.createAgentEventSubscription).toHaveBeenCalled();
+      expect(sent()).toBeUndefined();
+    });
+
+    it('say when they could not be loaded, and are listed after a retry', async () => {
+      service.getAgentEventSubscriptionOffer
+        .mockRejectedValueOnce(new Error('unavailable'))
+        .mockResolvedValue(offer(['a_tool']));
+      renderEditor();
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_grant_unavailable');
+      await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(await box('a_tool')).toBeChecked();
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('show one the agent gained while the untouched form was open unticked', async () => {
+      service.getAgentEventSubscriptionOffer
+        .mockResolvedValueOnce(offer(['a_tool']))
+        .mockResolvedValue(offer(['a_tool', 'new_tool'], 'offer-2'));
+      renderEditor();
+      await box('a_tool');
+      await act(() => queries.invalidateQueries([QueryKeys.agentEventSubscriptionOffer]));
+      expect(await box('new_tool')).not.toBeChecked();
+      expect(await box('a_tool')).toBeChecked();
+    });
+
+    it('show one the agent gained since unticked, after the create is turned down', async () => {
+      service.getAgentEventSubscriptionOffer
+        .mockResolvedValueOnce(offer(['a_tool']))
+        .mockResolvedValue(offer(['a_tool', 'new_tool'], 'offer-2'));
+      service.createAgentEventSubscription.mockRejectedValueOnce(
+        Object.assign(new Error('refused'), {
+          isAxiosError: true,
+          response: { data: { code: 'subscription_grant_changed' } },
+        }),
+      );
+      const editor = renderEditor();
+      await box('a_tool');
+      await fill(editor);
+      await submit(editor);
+      expect(await box('new_tool')).not.toBeChecked();
+      expect(await box('a_tool')).toBeChecked();
+      expect(within(editor).getByText('com_ui_events_error_grant')).toBeInTheDocument();
+    });
   });
 
   it("shows the server's error code as words, never raw server text", async () => {

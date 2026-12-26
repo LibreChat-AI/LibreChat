@@ -5,8 +5,8 @@ import type { SubscriptionWhen } from '../events/fields';
 import type { ScheduleRunStatus } from './schedules';
 import type { RunGrantView } from './runGrant';
 import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
+import { renewRunGrantSchema, scheduleAuthorizationSchema } from './runGrant';
 import { subscriptionWhenSchema } from '../events/fields';
-import { renewRunGrantSchema } from './runGrant';
 import { partialWithoutDefaults } from '../zod';
 
 /** The tools behind the `subscribe` capability. */
@@ -341,7 +341,17 @@ export const subscriptionCreateSchema = z
     enabled: z.boolean().default(true),
     /** Whether the agent may follow a pull request from a conversation under this subscription. */
     watch: z.boolean().default(false),
+    /**
+     * The tools its runs may use, chosen from the offer for the agent. Left out, they use none
+     * until the owner allows some. Not with `codeWorkspaces`, as for an edit.
+     */
+    authorization: scheduleAuthorizationSchema.optional(),
   })
+  .strict();
+
+/** Asks what the owner could allow a subscription of this agent, before it exists. */
+export const subscriptionOfferRequestSchema = z
+  .object({ agentId: subscriptionCreateSchema.shape.agentId })
   .strict();
 export type SubscriptionCreate = z.infer<typeof subscriptionCreateSchema>;
 /** What a client sends to create one: fields with a default may be left out. */
@@ -352,7 +362,7 @@ export type SubscriptionCreateInput = z.input<typeof subscriptionCreateSchema>;
  * clears a field that may be left out, and the deployment's value then applies.
  */
 export const subscriptionUpdateSchema = partialWithoutDefaults(
-  subscriptionCreateSchema.omit({ connection: true, agentId: true }),
+  subscriptionCreateSchema.omit({ connection: true, agentId: true, authorization: true }),
 )
   .extend({
     filters: subscriptionFiltersSchema.nullable().optional(),

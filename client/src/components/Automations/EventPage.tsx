@@ -34,6 +34,7 @@ import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
+import EventAccess, { NewEventAccess } from './EventAccess';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
@@ -41,7 +42,6 @@ import { subscriptionTitle } from './items';
 import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
-import EventAccess from './EventAccess';
 import RunNow from './RunNow';
 import '~/components/Workspace/Page/page.css';
 
@@ -473,6 +473,12 @@ function EventPageBody({
                   <EventConditionsFields id={id} f={f} portal={true} />
                 </Section>
               </fieldset>
+
+              {f.picksTools && (
+                <Section title={localize('com_ui_events_grant_title')}>
+                  <NewEventAccess f={f} />
+                </Section>
+              )}
 
               {!isNew && current != null && (
                 <Section title={localize('com_ui_schedule_state')}>

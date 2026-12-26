@@ -1,11 +1,12 @@
 import { useState, useId } from 'react';
-import { Tools } from 'librechat-data-provider';
+import { isAxiosError } from 'axios';
+import { Tools, MAX_RUN_GRANT_ITEMS } from 'librechat-data-provider';
 import { Button, Input, Label, Spinner, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
 import type { MutableRefObject, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
-import GrantTools, { useGrantChoice } from './GrantTools';
+import GrantTools, { grantEnd, useGrantChoice } from './GrantTools';
 import { useLocalize } from '~/hooks';
 
 /** Where a grant is read and written: a schedule's, or an API key's for one agent. */
@@ -37,9 +38,16 @@ const statusKeys = {
 
 const messageKeys = {
   error: 'com_ui_schedule_consent_error',
+  limit: 'com_ui_schedule_consent_limit',
   revoked: 'com_ui_schedule_consent_revoked',
   success: 'com_ui_schedule_consent_confirmed',
 } as const;
+
+/** Why a confirmation was refused, where the server's code has words of its own. */
+const refusal = (error: unknown): 'limit' | 'error' =>
+  isAxiosError<{ code?: unknown }>(error) && error.response?.data?.code === 'consent_limit'
+    ? 'limit'
+    : 'error';
 
 /**
  * The owner's view of one grant: which MCP servers and tools a run may use while nobody is
@@ -50,6 +58,7 @@ export default function GrantDialog({
   canConfirm = true,
   blocked = false,
   longest = false,
+  listed = false,
   source,
   copy,
   name,
@@ -66,6 +75,8 @@ export default function GrantDialog({
    * as long as it exists, like a schedule. Otherwise it starts at one hour.
    */
   longest?: boolean;
+  /** The grant names its tools, so the whole agent is not offered. */
+  listed?: boolean;
   source: GrantSource;
   copy: GrantCopy;
   name: string;
@@ -90,6 +101,7 @@ export default function GrantDialog({
               canConfirm={canConfirm}
               blocked={blocked}
               longest={longest}
+              listed={listed}
               source={source}
               copy={copy}
             />
@@ -105,12 +117,14 @@ function Grant({
   canConfirm,
   blocked,
   longest,
+  listed,
   source,
   copy,
 }: {
   canConfirm: boolean;
   blocked: boolean;
   longest: boolean;
+  listed: boolean;
   source: GrantSource;
   copy: GrantCopy;
 }) {
@@ -122,11 +136,19 @@ function Grant({
   /** Null until the owner types one. `longest` starts at the most the operator allows. */
   const [typed, setHours] = useState<number | null>(null);
   const hours = typed ?? (longest ? query.data?.offer?.maxLifetimeHours : undefined) ?? 1;
-  const [message, setMessage] = useState<'success' | 'revoked' | 'error' | null>(null);
+  const [message, setMessage] = useState<keyof typeof messageKeys | null>(null);
   const busy = blocked || confirm.isLoading || revoke.isLoading || query.isFetching;
   const data: RunGrantView | undefined = query.data;
-  const choosing = canConfirm && data?.offer != null;
-  const state = useGrantChoice(data);
+  /** Something to choose: an offer can also say that there is nothing, which is only shown. */
+  const offered =
+    data?.offer != null &&
+    (data.offer.everything === true || data.targets.length > 0 || data.tools.offered.length > 0);
+  const choosing = canConfirm && offered;
+  const shown =
+    data?.state === 'missing' && data.offer != null && !offered ? 'unsupported' : data?.state;
+  const state = useGrantChoice(data, listed);
+  /** There is a grant to take back. */
+  const held = Boolean(data?.revision) && data?.state !== 'revoked';
   const needsCode =
     data?.codeWorkspaces != null && !state.everything && !state.other.includes(Tools.execute_code);
   const commit = () => {
@@ -145,7 +167,7 @@ function Grant({
           state.reset();
           setMessage('success');
         },
-        onError: () => setMessage('error'),
+        onError: (error) => setMessage(refusal(error)),
       },
     );
   };
@@ -161,16 +183,18 @@ function Grant({
     <>
       {!idle && query.isLoading && <Spinner />}
       {!query.isLoading && query.isError && (
-        <div role="alert">
-          <p>{localize('com_ui_schedule_consent_error')}</p>
+        <div role="alert" className="space-y-2">
+          <p className="text-sm">{localize('com_ui_schedule_consent_error')}</p>
           <Button size="compact" variant="outline" onClick={() => query.refetch()}>
             {localize('com_ui_retry')}
           </Button>
         </div>
       )}
-      {!query.isLoading && !query.isError && data && (
+      {!query.isLoading && !query.isError && data && shown && (
         <>
-          <p role="status">{localize(copy.status?.[data.state] ?? statusKeys[data.state])}</p>
+          <p role="status" className="text-sm">
+            {localize(copy.status?.[shown] ?? statusKeys[shown])}
+          </p>
           {data.required && (
             <p className="text-status-warning text-sm">
               {localize(copy.required ?? 'com_ui_schedule_consent_required')}
@@ -184,11 +208,7 @@ function Grant({
             </p>
           )}
           {data.expiresAtMs != null && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_schedule_consent_deadline', {
-                time: new Date(data.expiresAtMs).toLocaleString(),
-              })}
-            </p>
+            <p className="text-text-secondary text-sm">{grantEnd(data.expiresAtMs, localize)}</p>
           )}
           {data.codeWorkspaces?.length ? (
             <p className="text-text-secondary text-sm">
@@ -201,7 +221,7 @@ function Grant({
             </p>
           ) : null}
           <GrantTools data={data} choosing={choosing} state={state} busy={busy} />
-          {canConfirm && data.offer && (
+          {choosing && data.offer && (
             <>
               <Label variant="field" htmlFor={inputId}>
                 {localize('com_ui_schedule_consent_hours')}
@@ -215,21 +235,6 @@ function Grant({
                 disabled={busy}
                 onChange={(event) => setHours(Number(event.target.value))}
               />
-              <Button
-                size="compact"
-                variant="submit"
-                onClick={commit}
-                disabled={
-                  busy ||
-                  !state.some ||
-                  needsCode ||
-                  !Number.isInteger(hours) ||
-                  hours < 1 ||
-                  hours > data.offer.maxLifetimeHours
-                }
-              >
-                {localize('com_ui_schedule_consent_confirm')}
-              </Button>
               {needsCode && (
                 <p className="text-text-secondary text-xs">
                   {localize('com_ui_schedule_workspaces_code_required')}
@@ -242,17 +247,42 @@ function Grant({
               )}
             </>
           )}
-          {data.revision && data.state !== 'revoked' && (
-            <Button size="compact" variant="outline" disabled={busy} onClick={withdraw}>
-              {localize('com_ui_schedule_consent_revoke')}
-            </Button>
+          {(choosing || held) && (
+            <div className="flex flex-wrap gap-2">
+              {choosing && data.offer && (
+                <Button
+                  size="compact"
+                  variant="submit"
+                  onClick={commit}
+                  disabled={
+                    busy ||
+                    !state.some ||
+                    needsCode ||
+                    !Number.isInteger(hours) ||
+                    hours < 1 ||
+                    hours > data.offer.maxLifetimeHours
+                  }
+                >
+                  {localize('com_ui_schedule_consent_confirm')}
+                </Button>
+              )}
+              {held && (
+                <Button size="compact" variant="outline" disabled={busy} onClick={withdraw}>
+                  {localize('com_ui_schedule_consent_revoke')}
+                </Button>
+              )}
+            </div>
           )}
         </>
       )}
       {message && (
-        <p role={message === 'error' ? 'alert' : 'status'}>
+        <p
+          role={message === 'error' || message === 'limit' ? 'alert' : 'status'}
+          className="text-sm"
+        >
           {localize(
             message === 'success' && copy.confirmed ? copy.confirmed : messageKeys[message],
+            message === 'limit' ? { max: MAX_RUN_GRANT_ITEMS } : undefined,
           )}
         </p>
       )}
