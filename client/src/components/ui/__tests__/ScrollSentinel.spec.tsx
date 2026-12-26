@@ -14,6 +14,13 @@ describe('ScrollSentinel', () => {
     expect(onReach).toHaveBeenCalledTimes(1);
   });
 
+  it('asks when the end left and came back before the browser could say so', async () => {
+    const onReach = jest.fn();
+    render(<ScrollSentinel hasMore loading={false} onReach={onReach} />);
+    await reachListEnd(false);
+    expect(onReach).toHaveBeenCalledTimes(1);
+  });
+
   it('waits while a page loads and announces it', async () => {
     const onReach = jest.fn();
     render(<ScrollSentinel hasMore loading onReach={onReach} />);

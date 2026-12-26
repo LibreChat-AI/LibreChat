@@ -123,7 +123,9 @@ const ScrollButton: MemoExoticComponent<
     }
 
     const observer = new IntersectionObserver(
-      ([entry]) => {
+      (entries) => {
+        /* A busy page delivers several changes at once, oldest first. */
+        const entry = entries[entries.length - 1];
         onNearBottomChange(entry.isIntersecting);
         clearTimeout(timeoutIdRef.current);
         const settle = () => {

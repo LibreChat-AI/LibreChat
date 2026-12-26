@@ -33,11 +33,12 @@ export function installSentinelObserver() {
   });
 }
 
-/** Scrolls every mounted sentinel into reach, as reaching the bottom of the list would. */
-export async function reachListEnd() {
+/** Scrolls every mounted sentinel into reach, as reaching the bottom of the list would.
+ *  `earlier` holds changes a busy page had not delivered yet, which arrive first. */
+export async function reachListEnd(...earlier: boolean[]) {
   await act(async () => {
     for (const { callback, target } of Array.from(observing.values())) {
-      callback([{ isIntersecting: true, target }]);
+      callback([...earlier, true].map((isIntersecting) => ({ isIntersecting, target })));
     }
   });
 }
