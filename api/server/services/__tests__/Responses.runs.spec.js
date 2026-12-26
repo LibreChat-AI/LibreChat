@@ -21,6 +21,7 @@ jest.mock('~/server/services/PermissionService', () => ({ getEffectivePermission
 jest.mock('~/server/services/ActionService', () => ({ decryptMetadata: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Agents/balance', () => ({}));
+jest.mock('~/server/services/Agents/host', () => ({ handOverWorker: jest.fn() }));
 jest.mock('~/models', () => ({}));
 
 require('../Responses');

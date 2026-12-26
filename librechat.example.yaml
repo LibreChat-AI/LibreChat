@@ -1230,6 +1230,17 @@ endpoints:
   # model-list cache). Only librechat.yaml sets it.
   # catalogModelsTtlMs: 120000
   # agents:
+  #   # Execute agents API runs in a second process, started with `npm run agent-host` and a PORT of
+  #   # its own (3081 by default). Unset, they execute in the web process. Both processes read this
+  #   # file at startup and need the same environment, USE_REDIS and USE_REDIS_STREAMS included.
+  #   # Neither address is for the public: use a private network, or https between machines.
+  #   host:
+  #     url: http://localhost:3081      # where the web process reaches the second one
+  #     webUrl: http://localhost:3080   # where the second one reaches the web process
+  #     # A file with a random secret of 32 characters or more. Its holder can start a run as any
+  #     # user. Every line is accepted and the first is sent, so a secret can be replaced in steps.
+  #     tokenFile: /run/secrets/agent-host-token
+  #     # queueTimeoutMs: 30000         # how long the second one waits for work to be queued
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:

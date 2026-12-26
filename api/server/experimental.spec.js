@@ -201,7 +201,10 @@ describe('Experimental server configuration', () => {
   });
 
   it('boots from librechat.yaml only, like the standard entry, so `__base__` overrides never reach worker-wide state', () => {
-    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const runtime = fs.readFileSync(path.join(__dirname, 'services/runtime.js'), 'utf8');
+    const standard = fs
+      .readFileSync(path.join(__dirname, 'index.js'), 'utf8')
+      .replace('await startRuntime(app, appConfig);', () => runtime);
     for (const entrypoint of [source, standard]) {
       const reads = entrypoint.match(/await getAppConfig\([^)]*\)/g);
       expect(reads).toEqual(['await getAppConfig({ baseOnly: true })']);

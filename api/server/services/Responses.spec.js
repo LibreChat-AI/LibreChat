@@ -32,6 +32,7 @@ jest.mock('@librechat/api', () => ({
   createInteractiveResponsesHost: jest.requireActual(
     '../../../packages/api/src/agents/responses/interactive',
   ).createInteractiveResponsesHost,
+  createRunIngress: mockActualApi.createRunIngress,
   createAgentTriggerProducerBinding: mockActualApi.createAgentTriggerProducerBinding,
   getRemoteAgentPermissions: jest.requireActual('../../../packages/api/src/apiKeys/service')
     .getRemoteAgentPermissions,

@@ -17,6 +17,7 @@ const {
 const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
 const { decryptMetadata } = require('./ActionService');
+const { handOverWorker } = require('./Agents/host');
 const balance = require('./Agents/balance');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
@@ -66,6 +67,7 @@ const dependencies = {
   enqueue: producer.enqueue,
   isQueueReady: producer.isReady,
   signingSecret: () => process.env.JWT_SECRET,
+  handOver: handOverWorker,
   getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
@@ -109,4 +111,5 @@ module.exports = {
   backgroundResponseSourceDispatchers: host.sourceDispatchers,
   createBackgroundResponseHandlers: host.handlers,
   authenticateBackgroundResponses: host.authenticate,
+  admitBackgroundResponse: host.admitWorker,
 };

@@ -15,12 +15,16 @@ import type {
 } from '@librechat/data-schemas';
 import type { ResponseReviewView } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
+import type {
+  BackgroundResponseWorkerAdmission,
+  BackgroundResponseWorkerAuthDependencies,
+  BackgroundResponseWorkerDependencies,
+} from './worker';
 import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from './decision';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
 import type { ResponseFileCipherFactory } from '../remote/fileCipher';
-import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
 import type { AgentRunConcurrency } from '../limits/runs';
@@ -31,11 +35,15 @@ import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { BoundAddress } from '~/app/origin';
 import {
+  createBackgroundResponseWorkerAdmission,
+  createBackgroundResponseWorkerAuth,
+  getBackgroundResponseWorkerRecord,
+} from './worker';
+import {
   createResponseCompletion,
   createResponseExecutionRelease,
   createResponseExecutionConfirmation,
 } from './completion';
-import { createBackgroundResponseWorkerAuth, getBackgroundResponseWorkerRecord } from './worker';
 import { createBackgroundResponseTransport, createResponseResumeTransport } from './transport';
 import { resolveImportRetentionFields, isTemporaryRecord } from '~/conversations/retention';
 import { createBackgroundResponseQueue, createResponseResumeQueue } from './queue';
@@ -82,6 +90,8 @@ export interface BackgroundResponsesHostDependencies
   getConvoRetention: ConversationMethods['getConvoRetention'];
   signingSecret: () => string;
   onError: (error: unknown) => void;
+  /** Where queued responses execute when that is not this process. */
+  handOver?: BackgroundResponseWorkerAuthDependencies['handOver'];
   fetch?: BackgroundResponseTransportDependencies['fetch'];
   /** Run concurrency: a queued response holds its admitting request's slot until a worker takes it. */
   runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
@@ -119,6 +129,8 @@ export interface BackgroundResponsesHost {
   sourceDispatchers: BackgroundResponseQueue['sourceDispatchers'];
   initialize: (address: BoundAddress | string | null) => void;
   authenticate: (ordinary: RequestHandler) => RequestHandler;
+  /** Admits a queued response whose worker token another process has checked. */
+  admitWorker: BackgroundResponseWorkerAdmission;
   handlers: (ordinary: { create: RequestHandler; retrieve: RequestHandler }) => {
     create: RequestHandler;
     retrieve: RequestHandler;
@@ -147,6 +159,15 @@ export function createBackgroundResponsesHost(
   const resolveAuthority = createBackgroundResponseAuthorityResolver(deps);
   const authorize = async (...args: Parameters<typeof resolveAuthority>) =>
     Boolean(await resolveAuthority(...args));
+  const worker: BackgroundResponseWorkerDependencies = {
+    getFileCipher: deps.getFileCipher,
+    storage: deps.storage,
+    findUser: deps.findUser,
+    onError: deps.onError,
+    admitResume: deps.interactive?.admitResume,
+    authorize: (record: StoredResponseRecord, user: IUser) =>
+      resolveAuthority(record, record.agentId, record.sourceKeyId, user),
+  };
   const review = createResponseReview(deps);
   const completion = createResponseCompletion({
     getFileCipher: deps.getFileCipher,
@@ -455,18 +476,10 @@ export function createBackgroundResponsesHost(
     },
     authenticate: (ordinary: RequestHandler) =>
       createBackgroundResponseWorkerAuth(
-        {
-          getFileCipher: deps.getFileCipher,
-          storage: deps.storage,
-          signingSecret: deps.signingSecret,
-          findUser: deps.findUser,
-          onError: deps.onError,
-          admitResume: deps.interactive?.admitResume,
-          authorize: (record: StoredResponseRecord, user: IUser) =>
-            resolveAuthority(record, record.agentId, record.sourceKeyId, user),
-        },
+        { ...worker, signingSecret: deps.signingSecret, handOver: deps.handOver },
         ordinary,
       ),
+    admitWorker: createBackgroundResponseWorkerAdmission(worker),
     handlers: (ordinary) =>
       createBackgroundResponseHttpHandlers({
         isAdmissionReady,

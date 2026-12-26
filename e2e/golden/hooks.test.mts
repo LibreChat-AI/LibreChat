@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { after, afterEach, test } from 'node:test';
 import type { Turn } from './provider.mts';
 import { Case, setup } from './harness.mts';
+import { HOSTED } from './server.mts';
 import { ask, over, Remote } from './remote.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
@@ -114,7 +115,9 @@ test('background Responses waits, and waits again after an approval', { timeout 
   builtFor(3);
 });
 
-test('a scheduled run is refused the call and does not wait', { timeout }, async () => {
+/** With Redis every server can read the answer, so such a run waits (`unattended.test.mts`). */
+const alone = { timeout, skip: HOSTED };
+test('a scheduled run is refused the call and does not wait', alone, async () => {
   const agent = await start(call('one'), { text: ['It was refused'] });
   const { token } = harness.owner;
   const created = await harness.client.send('/api/schedules', {

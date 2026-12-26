@@ -1,0 +1,114 @@
+import { createServer } from 'node:http';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import type { RunHostDependencies } from './start';
+import { __resetShutdownStateForTests } from '~/app/shutdown';
+import { RUN_HANDOVER_PATHS } from './handover';
+import { RUN_HOST_UNAVAILABLE } from './client';
+import { startRunHost } from './start';
+
+const token = 'service-token-'.repeat(4);
+const config = { endpoints: {} } as AppConfig;
+const target = { url: 'http://127.0.0.1:1', token };
+const settings = { tokens: [token], host: target, web: target, queueTimeoutMs: 1000 };
+
+let steps: string[];
+let server: Server | undefined;
+let origin: string;
+let deps: RunHostDependencies;
+
+const get = async (path: string, headers = {}) =>
+  (await fetch(`${origin}${path}`, { headers })).status;
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+beforeEach(async () => {
+  steps = [];
+  const port = await freePort();
+  origin = `http://127.0.0.1:${port}`;
+  const step = (name: string) => async () => void steps.push(name);
+  deps = {
+    connectCache: step('cache'),
+    connectDatabase: step('database'),
+    loadConfig: async () => config,
+    prepare: step('prepare'),
+    readSettings: () => settings,
+    mount: (app) => {
+      steps.push('mount');
+      app.get('/run', (_req, res) => void res.send('ran'));
+    },
+    open: step('open'),
+    close: jest.fn(async () => undefined),
+    redis: { useRedis: false, ioredis: null, keyv: null },
+    env: { HOST: '127.0.0.1', PORT: String(port) },
+  };
+});
+
+afterEach(async () => {
+  server?.closeAllConnections();
+  await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)));
+  server = undefined;
+  __resetShutdownStateForTests();
+  jest.restoreAllMocks();
+});
+
+describe('startRunHost', () => {
+  it('is alive, but not ready, until everything a run uses is connected', async () => {
+    const during: number[] = [];
+    deps.open = async () => {
+      during.push(await get('/livez'), await get('/readyz'));
+    };
+    server = await startRunHost(deps);
+    expect(during).toEqual([200, 503]);
+    expect(await get('/readyz')).toBe(200);
+    expect(steps).toEqual(['cache', 'database', 'prepare', 'mount']);
+  });
+
+  it.each(Object.values(RUN_HANDOVER_PATHS))(
+    'asks for %s to be sent again while it is still starting',
+    async (path) => {
+      const ran = jest.fn((_req, res) => void res.send('ran'));
+      const send = () =>
+        fetch(`${origin}${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: '{}',
+        });
+      const early: Response[] = [];
+      deps.mount = (app) => void app.post(path, ran);
+      deps.open = async () => void early.push(await send());
+      server = await startRunHost(deps);
+      expect(early[0].status).toBe(503);
+      expect(early[0].headers.get('retry-after')).toBe('1');
+      expect(await early[0].json()).toMatchObject({ error: { code: RUN_HOST_UNAVAILABLE } });
+      expect(ran).not.toHaveBeenCalled();
+      expect((await send()).status).toBe(200);
+    },
+  );
+
+  it('lets only the holder of the service token reach a run', async () => {
+    server = await startRunHost(deps);
+    expect(await get('/run')).toBe(401);
+    expect(await get('/run', { authorization: `Bearer ${token}` })).toBe(200);
+  });
+
+  it.each([
+    ['is not configured', { readSettings: () => undefined }],
+    ['cannot connect', { connectDatabase: () => Promise.reject(new Error('refused')) }],
+  ])('closes what is open and ends the process when it %s', async (_name, broken) => {
+    const exit = jest.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('ended');
+    });
+    await expect(startRunHost({ ...deps, ...broken })).rejects.toThrow('ended');
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(deps.close).toHaveBeenCalledTimes(1);
+    expect(steps).not.toContain('mount');
+  });
+});

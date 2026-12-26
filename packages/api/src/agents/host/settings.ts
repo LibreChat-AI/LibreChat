@@ -1,0 +1,45 @@
+import { readFileSync } from 'node:fs';
+import type { TAgentsEndpoint } from 'librechat-data-provider';
+import type { RunHostTarget } from './client';
+import { assertServiceTokens } from './intake';
+
+export interface RunHostSettings {
+  /** Every token either side accepts. The first one is the one that is sent. */
+  tokens: string[];
+  host: RunHostTarget;
+  web: RunHostTarget;
+  /** How long the run process waits for the web process to queue work. */
+  queueTimeoutMs: number;
+}
+
+/**
+ * The deployment's `endpoints.agents.host`, or nothing when runs execute in the web process.
+ * Both processes call this at start. Each refuses a token that the other would not accept, and a
+ * setup in which the web process could not show, stop or resume a run that executes elsewhere.
+ */
+export function readRunHostSettings(
+  agents: Pick<TAgentsEndpoint, 'host' | 'checkpointer'> | undefined,
+  sharedStreams: boolean,
+): RunHostSettings | undefined {
+  const settings = agents?.host;
+  if (!settings) return;
+  if (!sharedStreams) {
+    throw new Error('endpoints.agents.host needs USE_REDIS and USE_REDIS_STREAMS');
+  }
+  if (agents.checkpointer?.type === 'memory') {
+    throw new Error('endpoints.agents.host cannot be used with an in-memory checkpointer');
+  }
+  const tokens = readFileSync(settings.tokenFile, 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const [token] = tokens;
+  if (!token) throw new Error('endpoints.agents.host.tokenFile holds no token');
+  assertServiceTokens(tokens);
+  return {
+    tokens,
+    host: { url: settings.url, token },
+    web: { url: settings.webUrl, token },
+    queueTimeoutMs: settings.queueTimeoutMs,
+  };
+}

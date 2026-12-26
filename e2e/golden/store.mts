@@ -41,7 +41,10 @@ export class Store {
 
   /** Documents of the collection that did not exist at the last `mark`, oldest first. */
   async fresh(name: Watched): Promise<Document[]> {
-    const rows = await this.db.collection(name).find().sort({ createdAt: 1, _id: 1 }).toArray();
+    const rows = await this.db.collection(name).find().sort({ $natural: 1 }).toArray();
+    /* A copied message keeps its time. Its id may come from MongoDB and that of the original from
+       the app, so between the two the order in which they were written decides. */
+    rows.sort((a, b) => Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0));
     const seen = this.seen.get(name);
     return rows.filter((row) => !seen?.has(String(row._id)));
   }

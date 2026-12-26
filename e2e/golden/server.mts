@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
@@ -30,6 +31,39 @@ const REDIS = {
 /** Where the servers of this process keep their Redis keys. */
 export const REDIS_KEY_PREFIX = REDIS.REDIS_KEY_PREFIX;
 
+/** Runs of the agents API execute in a second process, in every file (`npm run e2e:golden:host`). */
+export const HOSTED = process.env.GOLDEN_HOST === 'true';
+
+/** What a handed-over run may look for on its request and not find. */
+const UNSET = new Set<string>([
+  /* Sent along when the web process has them (`RunCaller`); a queued run has a stored key. */
+  'field tenantId',
+  'field apiKeyId',
+  'field apiKeyBound',
+  'field apiKeyMCPStrict',
+  'field apiKeyOwnChatsOnly',
+  /* Set by the run itself, after the place where it is handed over. */
+  'field observedHistory',
+  'field chatProjectContext',
+  'field resolvedConversation',
+  'field conversationCreatedAt',
+  'field reasoningOverrideBase',
+  'field codeWorkspaceInheritance',
+  'field chatProjectFiles',
+  'field chatProjectFilesPromise',
+  'field chatProjectContextResourcesPromise',
+  /* Kept for one request, and filled again on the other side. */
+  'field __librechatRequestRoleCache',
+  'field __librechatRequestPermissionCache',
+  /* Nothing sets it; the id of a request is `requestId`. */
+  'field id',
+  /* Set only where a person calls a tool without a run. */
+  'field fileRetentionSource',
+  /* Node asks every stream whether it can be written to, and a request cannot. */
+  'field writable',
+  'field _writableState',
+]);
+
 const secret = (bytes: number) => randomBytes(bytes).toString('hex');
 /** The same for every server of this process, since two of them can be one installation. */
 const SECRETS = {
@@ -54,6 +88,8 @@ export interface Setup {
   replicated?: boolean;
   /** Run events and state in Redis, as behind more than one server, and not in memory. */
   redis?: boolean;
+  /** Runs of the agents API execute in a process of their own, which needs `redis`. */
+  host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
   /** How long a run waits for an approval. */
@@ -99,6 +135,8 @@ export interface Setup {
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
 export class Server {
   origin = '';
+  /** Where the process that executes API runs listens, with `host`. */
+  host = '';
   mongo = '';
   /** Runs one pass of the schedule engine. */
   tick = '';
@@ -107,12 +145,14 @@ export class Server {
   config: unknown;
   private home = '';
   private child: ChildProcess | undefined;
+  private runner: ChildProcess | undefined;
+  private boot = '';
   /** Owned here, not by the server, so it is stopped even when the server is killed. */
   private database: MongoMemoryServer | MongoMemoryReplSet | undefined;
   private setup: Setup;
 
   constructor(setup: Setup) {
-    this.setup = setup;
+    this.setup = HOSTED ? { ...setup, host: true, redis: true } : setup;
   }
 
   /** With `first`, it is another server of the same installation: same database, same secrets. */
@@ -127,10 +167,7 @@ export class Server {
       path.join(dist, 'index.html'),
       '<!doctype html><html lang="en-US"><head><base href="/" /></head><body></body></html>',
     );
-    const config = path.join(this.home, 'librechat.yaml');
-    fs.writeFileSync(config, JSON.stringify(createConfig(urls, this.setup), null, 2));
-    this.config = parse(fs.readFileSync(config, 'utf8'));
-
+    if (this.setup.host) fs.writeFileSync(this.tokenFile, secret(32));
     this.mongo = first ? first.mongo : await this.createDatabase();
 
     const pick = this.setup.port ?? freePort;
@@ -142,19 +179,29 @@ export class Server {
     this.tick = `http://127.0.0.1:${at(written, 'scheduleTickPort')}/tick`;
   }
 
-  /** False when another process holds the port. Any other failure to start throws. */
+  /** False when another process holds a port. Any other failure to start throws. */
   private async launch(
     port: number,
-    urls: { provider: string; code?: string; search?: string },
+    urls: { provider: string; mcp: string; code?: string; search?: string },
   ): Promise<boolean> {
     this.origin = `http://127.0.0.1:${port}`;
+    if (this.setup.host) this.host = `http://127.0.0.1:${await freePort()}`;
     /* `boot.cjs` makes this link, and fails on one that an earlier try left. */
     fs.rmSync(path.join(this.home, 'exhibit'), { force: true });
-    const log = fs.openSync(this.log, 'w');
+    fs.writeFileSync(this.log, '');
+    const { origin, host, tokenFile } = this;
+    const settings = createConfig(
+      urls,
+      this.setup,
+      host ? { url: host, webUrl: origin, tokenFile } : undefined,
+    );
+    const config = path.join(this.home, 'librechat.yaml');
+    fs.writeFileSync(config, JSON.stringify(settings, null, 2));
+    this.config = parse(fs.readFileSync(config, 'utf8'));
     this.env = {
       ...environment(),
       GOLDEN_HOME: this.home,
-      CONFIG_PATH: path.join(this.home, 'librechat.yaml'),
+      CONFIG_PATH: config,
       LIBRECHAT_LOG_DIR: path.join(this.home, 'logs'),
       NODE_ENV: 'CI',
       HOST: '127.0.0.1',
@@ -183,24 +230,58 @@ export class Server {
       }),
       ...(this.setup.counted && COUNTED.env),
     };
-    const boot = this.setup.root
+    this.boot = this.setup.root
       ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
       : path.join(import.meta.dirname, 'boot.cjs');
-    this.child = spawn(process.execPath, [boot], {
+    this.child = this.run(this.env);
+    if (!(await this.bound(this.child, this.origin, 'Server listening at'))) return false;
+    if (!host || (await this.launchHost())) return true;
+    await end(this.child);
+    return false;
+  }
+
+  /** Starts the process that executes API runs, at the address the server knows. */
+  private launchHost(): Promise<boolean> {
+    const { port } = new URL(this.host);
+    this.runner = this.run({ ...this.env, PORT: port, GOLDEN_ENTRY: 'agent-host' });
+    return this.bound(this.runner, this.host, 'Agent host listening on port');
+  }
+
+  /** Starts it again after `killHost`. The server knows its address, so the port has to be free. */
+  async startHost(): Promise<void> {
+    if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
+  }
+
+  /** Ends it as a crash does, with no time to finish anything. */
+  async killHost(): Promise<void> {
+    const { runner } = this;
+    if (!runner || runner.exitCode != null) return;
+    const exited = new Promise((resolve) => runner.once('exit', resolve));
+    runner.kill('SIGKILL');
+    await exited;
+  }
+
+  private run(env: NodeJS.ProcessEnv): ChildProcess {
+    const log = fs.openSync(this.log, 'a');
+    const child = spawn(process.execPath, [this.boot], {
       /* Away from the repository, where a developer's `.env` would be read. */
       cwd: this.home,
       stdio: ['ignore', log, log],
-      env: this.env,
+      env,
     });
     fs.closeSync(log);
+    return child;
+  }
 
+  /** Waits until `child` serves `origin`. False when another process holds its port. */
+  private async bound(child: ChildProcess, origin: string, says: string): Promise<boolean> {
     const deadline = Date.now() + STARTUP_MS;
-    /* Whatever holds the port can answer `/readyz` too, so the server has to say it has it. */
-    const listening = `Server listening at ${this.origin}`;
-    while (!(this.printed(listening) && (await ready(this.origin)))) {
-      if (this.child.exitCode != null) {
-        if (this.printed(`EADDRINUSE: address already in use 127.0.0.1:${port}`)) return false;
-        throw new Error(`Server exited early (code ${this.child.exitCode}):\n${this.tail()}`);
+    const { host, port } = new URL(origin);
+    /* Whatever holds the port can answer `/readyz` too, so the process has to say it has it. */
+    while (!(this.printed(says, port) && (await ready(origin)))) {
+      if (child.exitCode != null) {
+        if (this.printed('EADDRINUSE', host)) return false;
+        throw new Error(`Server exited early (code ${child.exitCode}):\n${this.tail()}`);
       }
       if (Date.now() > deadline) throw new Error(`Server did not start:\n${this.tail()}`);
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -226,30 +307,52 @@ export class Server {
     return path.join(this.home, 'server.log');
   }
 
-  private printed(text: string): boolean {
-    return fs.readFileSync(this.log, 'utf8').includes(text);
+  /** The file with the token of the process that executes API runs. */
+  private get tokenFile(): string {
+    return path.join(this.home, 'host-token');
+  }
+
+  /** Whether one printed line has both. */
+  private printed(text: string, address: string): boolean {
+    const lines = fs.readFileSync(this.log, 'utf8').split('\n');
+    return lines.some((line) => line.includes(text) && line.includes(address));
   }
 
   tail(lines = 60): string {
     return fs.readFileSync(this.log, 'utf8').split('\n').slice(-lines).join('\n');
   }
 
+  /** What a handed-over run looked for on its request and did not find (`reads.cjs`). */
+  private checkRequest(): void {
+    const file = path.join(this.home, 'missing');
+    if (!fs.existsSync(file)) return;
+    const missing = new Set(fs.readFileSync(file, 'utf8').trim().split('\n'));
+    assert.deepEqual(
+      [...missing].filter((line) => !UNSET.has(line)),
+      [],
+      'a handed-over run reads something from its request that is not handed over',
+    );
+  }
+
   async stop(): Promise<void> {
-    const child = this.child;
-    if (child && child.exitCode == null) {
-      const exited = new Promise((resolve) => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      const force = setTimeout(() => child.kill('SIGKILL'), 10_000);
-      await exited;
-      clearTimeout(force);
-    }
+    await Promise.all([this.runner, this.child].map(end));
     if (this.database) await stopMongo(this.database);
+    if (this.host) this.checkRequest();
     if (process.env.GOLDEN_KEEP === 'true') {
       console.log(`Kept ${this.home}`);
       return;
     }
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
+}
+
+async function end(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode != null || child.signalCode != null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  const force = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  await exited;
+  clearTimeout(force);
 }
 
 async function ready(origin: string): Promise<boolean> {

@@ -1,0 +1,51 @@
+const fs = require('fs');
+const http = require('http');
+const express = require('express');
+
+/**
+ * Notes, one per line in `file`, what this process looks for on a request and does not have: a
+ * header that is not handed over, or a field nothing here has set. Each line is a possible
+ * difference between a run in the app's own process and one that was handed over.
+ */
+function noteMissing(file) {
+  const seen = new Set();
+  const handedOver = new WeakSet();
+  const note = (line) => {
+    if (seen.has(line)) return;
+    seen.add(line);
+    fs.appendFileSync(file, `${line}\n`);
+  };
+
+  const { request } = express;
+  const { prototype } = http.IncomingMessage;
+  const { get, set } = Object.getOwnPropertyDescriptor(prototype, 'headers');
+  /* On Express's request, in front of Node's own property, which cannot be replaced. */
+  Object.defineProperty(request, 'headers', {
+    get,
+    /* Only the intake replaces the headers of a request, with those of the record. */
+    set(headers) {
+      const { RUN_HANDOVER_HEADERS } = require('@librechat/api');
+      const read = (name) => {
+        if (typeof name === 'string' && !(name in headers) && !RUN_HANDOVER_HEADERS.includes(name))
+          note(`header ${name}`);
+      };
+      const watched = new Proxy(headers, {
+        get: (target, name) => (read(name), target[name]),
+        has: (target, name) => (read(name), name in target),
+      });
+      set.call(this, watched);
+      handedOver.add(this);
+    },
+  });
+
+  const watched = new Proxy(prototype, {
+    get(target, name, receiver) {
+      if (typeof name === 'string' && !(name in target) && handedOver.has(receiver))
+        note(`field ${name}`);
+      return Reflect.get(target, name, receiver);
+    },
+  });
+  Object.setPrototypeOf(request, watched);
+}
+
+module.exports = { noteMissing };

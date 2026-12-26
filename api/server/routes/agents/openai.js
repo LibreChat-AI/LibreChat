@@ -25,20 +25,12 @@ const {
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
   createMessageFilterPii,
-  createRemoteModeration,
-  admitChatCompletionOutputProtection,
   createStoredChatReader,
-  createChatContinuationCheck,
 } = require('@librechat/api');
-const {
-  OpenAIChatCompletionController,
-  ListModelsController,
-  GetModelController,
-} = require('~/server/controllers/agents/openai');
+const { ListModelsController, GetModelController } = require('~/server/controllers/agents/openai');
 const {
   checkBan,
   agentRunLimiters,
-  agentRunConcurrency,
   agentEventUserLimiter,
   requireTermsAcceptance,
   strictConfigMiddleware,
@@ -48,13 +40,13 @@ const {
   getAgentTriggerDeliveryStatus,
 } = require('~/server/services/Agents/triggers');
 const {
-  checkAgentPermission,
   checkAgentTriggerPermission,
   preAuthTenantMiddleware,
   requireRemoteAgentAuth,
   checkRemoteAgentsFeature,
 } = require('./middleware');
-const backgroundSignIn = require('~/server/services/BackgroundSignIn');
+const runIngress = require('~/server/services/Agents/host');
+const { chatCompletion } = require('./execution');
 const db = require('~/models');
 
 const router = express.Router();
@@ -140,13 +132,8 @@ router.get('/events/:id', eventHandlers.getEvent);
 router.post(
   '/chat/completions',
   ...agentRunLimiters,
-  admitChatCompletionOutputProtection,
-  checkAgentPermission,
-  createChatContinuationCheck({ findKeyAnswer: db.findKeyAnswer }),
-  backgroundSignIn.attach,
-  createRemoteModeration('chat.completions', process.env),
-  agentRunConcurrency.admit,
-  agentRunConcurrency.run(OpenAIChatCompletionController),
+  runIngress.handOver('chat.completions'),
+  ...chatCompletion,
 );
 
 const storedChat = { getMessages: db.getMessages, getConvo: db.getConvo };

@@ -7,7 +7,7 @@ import type {
   ResponseStorage,
   StoredResponseRecord,
 } from '@librechat/data-schemas';
-import type { RequestHandler } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ResumedAgentExecutionIdentity } from '../remote/lifecycle';
 import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseResumeAdmissionResult } from './types';
@@ -32,7 +32,23 @@ const baseClaims = z.object({
   tenantId: z.string().min(1).refine(isResponseTenantId).optional(),
   sourceKeyId: z.string().min(1),
 });
-const claimsSchema = z.discriminatedUnion('purpose', [
+interface InitialWorkerClaims {
+  purpose: typeof purpose;
+  responseId: string;
+  userId: string;
+  tenantId?: string;
+  sourceKeyId: string;
+}
+interface ResumeWorkerClaims extends Omit<InitialWorkerClaims, 'purpose'> {
+  purpose: typeof resumePurpose;
+  intentId: string;
+  generationCreatedAt: number;
+  providerExecutionId: string;
+}
+/** What a checked worker token says. It carries no secret and no authority of its own. */
+export type WorkerClaims = InitialWorkerClaims | ResumeWorkerClaims;
+
+export const workerClaimsSchema: z.ZodType<WorkerClaims> = z.discriminatedUnion('purpose', [
   baseClaims.extend({ purpose: z.literal(purpose) }),
   baseClaims.extend({
     purpose: z.literal(resumePurpose),
@@ -41,7 +57,6 @@ const claimsSchema = z.discriminatedUnion('purpose', [
     providerExecutionId: z.string().min(1).max(128),
   }),
 ]);
-type WorkerClaims = z.infer<typeof claimsSchema>;
 type WorkerTokenError = 'invalid_response_worker' | typeof RESPONSE_WORKER_TOKEN_EXPIRED;
 type WorkerTokenResult =
   | { ok: true; value: WorkerClaims }
@@ -50,14 +65,14 @@ type WorkerTokenResult =
 function verifyWorkerToken(token: string, secret: string): WorkerTokenResult {
   const verification: jwt.VerifyOptions = { algorithms: ['HS256'], audience };
   try {
-    const parsed = claimsSchema.safeParse(jwt.verify(token, secret, verification));
+    const parsed = workerClaimsSchema.safeParse(jwt.verify(token, secret, verification));
     if (parsed.success) return { ok: true, value: parsed.data };
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
       try {
         // verify() checks expiration before audience. Revalidate every other constraint before
         // treating this as a renewable credential rather than a forged or malformed request.
-        const expired = claimsSchema.safeParse(
+        const expired = workerClaimsSchema.safeParse(
           jwt.verify(token, secret, {
             ...verification,
             ignoreExpiration: true,
@@ -84,7 +99,6 @@ const admitted = new WeakMap<object, WorkerAdmission>();
 export interface BackgroundResponseWorkerDependencies {
   getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
-  signingSecret: () => string;
   findUser: (userId: string) => Promise<IUser | null>;
   /** Check original key existence/expiry, current principal, and resolved auth/Agent policy. */
   authorize: (record: StoredResponseRecord, user: IUser) => Promise<AppConfig | boolean>;
@@ -95,6 +109,21 @@ export interface BackgroundResponseWorkerDependencies {
     intentId: string,
   ) => Promise<ResponseResumeAdmissionResult>;
   onError: (error: unknown) => void;
+}
+
+/** Admits one queued response from claims that were checked before, in this or another process. */
+export type BackgroundResponseWorkerAdmission = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  claims: WorkerClaims,
+) => Promise<void>;
+
+export interface BackgroundResponseWorkerAuthDependencies
+  extends BackgroundResponseWorkerDependencies {
+  signingSecret: () => string;
+  /** Sends the response to the process that executes runs; `false` when that is this one. */
+  handOver?: (req: Request, res: Response, claims: WorkerClaims) => Promise<boolean>;
 }
 
 /** Distinct purpose is rejected by older initial-execution workers, not silently stripped. */
@@ -158,16 +187,19 @@ export function getBackgroundResponseWorkerAdmission(req: object): WorkerAdmissi
   return admitted.get(req);
 }
 
+function denyWorker(res: Response, code: WorkerTokenError = 'invalid_response_worker'): void {
+  res.status(401).json({ error: { code, message: 'Unauthorized' } });
+}
+
 /** Installed only on Responses ingress. Ordinary bearer authentication stays unchanged. */
 export function createBackgroundResponseWorkerAuth(
-  deps: BackgroundResponseWorkerDependencies,
+  deps: BackgroundResponseWorkerAuthDependencies,
   ordinaryAuth: RequestHandler,
 ): RequestHandler {
+  const admit = createBackgroundResponseWorkerAdmission(deps);
   return async (req, res, next) => {
     if (req.headers['x-lc-response-worker'] !== '1') return ordinaryAuth(req, res, next);
-    const deny = (code: WorkerTokenError = 'invalid_response_worker') => {
-      res.status(401).json({ error: { code, message: 'Unauthorized' } });
-    };
+    const deny = (code?: WorkerTokenError) => denyWorker(res, code);
     if (req.method !== 'POST' || req.path !== '/') return deny();
     const header = req.headers.authorization;
     if (!header?.startsWith('Bearer ')) return deny();
@@ -179,6 +211,21 @@ export function createBackgroundResponseWorkerAuth(
     } catch {
       return deny();
     }
+    try {
+      if (await deps.handOver?.(req, res, claims)) return;
+    } catch (error) {
+      return next(error);
+    }
+    return admit(req, res, next, claims);
+  };
+}
+
+/** Reads the queued response its claims name and makes the request the one that was stored. */
+export function createBackgroundResponseWorkerAdmission(
+  deps: BackgroundResponseWorkerDependencies,
+): BackgroundResponseWorkerAdmission {
+  return async (req, res, next, claims) => {
+    const deny = () => denyWorker(res);
     const contextTenant = getTenantId();
     if (
       responseTenantId(contextTenant) != null &&
