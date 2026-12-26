@@ -1,14 +1,13 @@
 import { hasLiveEmbed, NO_ARTIFACT_CALLS, SystemCapabilities } from '@librechat/data-schemas';
 import {
   ResourceType,
-  AccessRoleIds,
-  PrincipalType,
   PermissionBits,
   EXHIBITS_CONFIG_KEY,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type {
   LeanArtifactBlob,
+  LeanArtifactMarkup,
   PublishArtifactInput,
   ArtifactFileInput,
   ArtifactFileSource,
@@ -28,7 +27,9 @@ import type {
   AppConfig,
 } from '@librechat/data-schemas';
 import type {
+  TSavedArtifactMarkup,
   TArtifactVersionList,
+  TArtifactMarkup,
   TArtifactVersion,
   TArtifactDetail,
   TExhibitsConfig,
@@ -50,18 +51,21 @@ import type {
 } from './input';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
+import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactBuilder } from './builder';
 import type { ArtifactStore } from './store';
 import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { markupSettingsOf, withoutPageWords } from './markup';
 import { changedEmbeds, writeEmbeds } from './embed/declare';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { reportSettingsOf, withoutWords } from './report';
 import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createEmbedReview } from './embed/review';
+import { grantOwner } from '~/agents/host/own';
 import { buildSettingsOf } from './builder';
 import { findLinks } from './live/links';
 
@@ -138,6 +142,8 @@ export interface ArtifactServiceDeps {
     | 'setArtifactArchived'
     | 'labelArtifactVersion'
     | 'saveArtifactReport'
+    | 'saveArtifactMarkup'
+    | 'getArtifactMarkup'
     | 'listArtifactVersions'
     | 'findAccessibleResources'
     | 'getEffectivePermissionsForResources'
@@ -147,14 +153,7 @@ export interface ArtifactServiceDeps {
   builder: ArtifactBuilder;
   /** Tells who manages artifacts: they may archive and delete one without a grant on it. */
   hasCapability: HasCapabilityFn;
-  grantPermission: (grant: {
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: ResourceType;
-    resourceId: string;
-    accessRoleId: AccessRoleIds;
-    grantedBy: string;
-  }) => Promise<unknown>;
+  grantPermission: GrantPermission;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -211,6 +210,19 @@ export interface ArtifactService {
   ) => Outcome<TArtifactVersion>;
   /** Keeps what the panel of this person found out about a version. */
   report: (caller: ArtifactCaller, id: string, number: number, input: ReportInput) => Outcome<null>;
+  /** Keeps where this person marked a version, until the message that names it is sent. */
+  markup: (
+    caller: ArtifactCaller,
+    id: string,
+    number: number,
+    input: TArtifactMarkup,
+  ) => Outcome<TSavedArtifactMarkup>;
+  /** A drawing of this person on an artifact that the caller has just opened. */
+  findMarkup: (
+    caller: ArtifactCaller,
+    id: string,
+    markupId: string,
+  ) => Promise<LeanArtifactMarkup | null>;
   /** What was reported to this person about a version that the caller has just opened or saved. */
   findReport: (
     caller: ArtifactCaller,
@@ -276,7 +288,7 @@ function refuseLive(caller: ArtifactCaller, kind: ArtifactKind): ArtifactFailed 
 /** What the startup configuration tells a signed-in client about the artifact library. */
 export const exhibitCapabilities = (
   config?: AppConfig,
-): Pick<TStartupConfig, 'exhibitsLive' | 'exhibitsFileSizeLimit'> & {
+): Pick<TStartupConfig, 'exhibitsLive' | 'exhibitsMarkup' | 'exhibitsFileSizeLimit'> & {
   exhibitsEnabled: boolean;
 } => {
   const settings = config?.[EXHIBITS_CONFIG_KEY];
@@ -291,6 +303,7 @@ export const exhibitCapabilities = (
     exhibitsEnabled: true,
     exhibitsFileSizeLimit: Math.floor(limit * MB),
     ...(live.enabled && { exhibitsLive: { cacheSeconds, minRefreshSeconds } }),
+    ...(markupSettingsOf(config).enabled && { exhibitsMarkup: true as const }),
   };
 };
 
@@ -512,15 +525,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     };
   }
 
-  const grantOwnership = (userId: string, resourceId: string) =>
-    deps.grantPermission({
-      principalType: PrincipalType.USER,
-      principalId: userId,
-      resourceType: ResourceType.ARTIFACT,
-      resourceId,
-      accessRoleId: AccessRoleIds.ARTIFACT_OWNER,
-      grantedBy: userId,
-    });
+  const grantOwnership = (userId: string, id: string) =>
+    grantOwner(deps.grantPermission, { type: ResourceType.ARTIFACT, id, userId });
 
   /**
    * A repeated create gives its caller the artifact only if the first attempt ended before it
@@ -997,6 +1003,42 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     return { ok: true, value: null };
   }
 
+  async function markup(
+    caller: ArtifactCaller,
+    id: string,
+    number: number,
+    { size, marks }: TArtifactMarkup,
+  ): Outcome<TSavedArtifactMarkup> {
+    const opened = await getVersion(caller, id, number);
+    if (!opened.ok) {
+      return opened;
+    }
+    const { enabled, retentionDays } = markupSettingsOf(caller.config);
+    if (!enabled) {
+      return fail('markup_disabled');
+    }
+    const markupId = await db.saveArtifactMarkup({
+      size,
+      number,
+      artifactId: id,
+      user: caller.user.id,
+      marks: opened.value.version.live ? withoutPageWords(marks) : marks,
+      ...(retentionDays && { endsAt: new Date(Date.now() + retentionDays * DAY_MS) }),
+    });
+    return { ok: true, value: { markupId } };
+  }
+
+  async function findMarkup(
+    { user, config }: ArtifactCaller,
+    id: string,
+    markupId: string,
+  ): Promise<LeanArtifactMarkup | null> {
+    const found = markupSettingsOf(config).enabled
+      ? await db.getArtifactMarkup({ markupId, user: user.id })
+      : null;
+    return found?.artifactId === id ? found : null;
+  }
+
   const findReport = (
     { user }: ArtifactCaller,
     id: string,
@@ -1092,6 +1134,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     update,
     remove,
     report,
+    markup,
+    findMarkup,
     findReport,
     archive,
     publish,

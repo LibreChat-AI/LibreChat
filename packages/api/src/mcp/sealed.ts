@@ -1,14 +1,5 @@
-import { createHash } from 'crypto';
 import type { ParsedServerConfig } from './types';
 import { getRunSecrets } from '~/agents/host/context';
-
-/**
- * Names a stored credential without opening it. It is made from the encrypted value, which is
- * different each time the same credential is stored, so it says nothing about the credential.
- */
-export function markSecret(stored: string): string {
-  return createHash('sha256').update(stored).digest('base64url');
-}
 
 /**
  * The server with the mark of each stored credential in place of the credential, for a digest
@@ -17,12 +8,13 @@ export function markSecret(stored: string): string {
 export function withSecretMarks(config: ParsedServerConfig): ParsedServerConfig {
   const { secretMarks, ...server } = config;
   if (!secretMarks) return config;
-  const { apiKey, clientSecret } = secretMarks;
+  const { apiKey, clientSecret, oauthHeaders } = secretMarks;
   return {
     ...server,
     ...(server.apiKey && apiKey && { apiKey: { ...server.apiKey, key: apiKey } }),
     ...(server.oauth &&
       clientSecret && { oauth: { ...server.oauth, client_secret: clientSecret } }),
+    ...(oauthHeaders && { oauth_headers: { ...server.oauth_headers, ...oauthHeaders } }),
   };
 }
 

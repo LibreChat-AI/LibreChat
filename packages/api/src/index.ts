@@ -71,6 +71,7 @@ export * from './mcp/reinitialize';
 export * from './mcp/readiness';
 export * from './mcp/saved';
 export * from './mcp/connect';
+export * from './mcp/publish';
 export * from './mcp/icons';
 /* Utilities */
 export * from './mcp/utils';

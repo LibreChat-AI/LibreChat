@@ -30,6 +30,7 @@ import {
   listArtifactsSchema,
   inspectArtifactSchema,
   readArtifactSchema,
+  readMarkedArtifactSchema,
   CREATE_ARTIFACT_DESCRIPTION,
   CREATE_BUILT_ARTIFACT_DESCRIPTION,
   UPDATE_ARTIFACT_DESCRIPTION,
@@ -46,6 +47,7 @@ import {
   INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
   READ_ARTIFACT_DESCRIPTION,
+  READ_MARKUP_DESCRIPTION,
 } from './schema';
 import {
   CREATE_ARTIFACT,
@@ -62,6 +64,7 @@ import { listArtifacts, readArtifact } from './read';
 import { toToolParameters } from '~/tools/schema';
 import { getMCPAgentTools } from '~/mcp/agent';
 import { buildSettingsOf } from '../builder';
+import { markupSettingsOf } from '../markup';
 import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
 import { areEmbedsOn } from './embeds';
@@ -113,12 +116,6 @@ function define<S extends z.ZodObject>(spec: {
 /** The tools that are the same everywhere. */
 const OTHERS = [
   define({
-    name: READ_ARTIFACT,
-    description: READ_ARTIFACT_DESCRIPTION,
-    schema: readArtifactSchema,
-    run: readArtifact,
-  }),
-  define({
     name: LIST_ARTIFACTS,
     description: LIST_ARTIFACTS_DESCRIPTION,
     schema: listArtifactsSchema,
@@ -143,10 +140,12 @@ const join = (...parts: string[]): string => parts.join('\n\n');
 interface Offer extends PageExtras {
   /** React artifacts can be built. */
   build: boolean;
+  /** People can draw on artifacts. */
+  markup: boolean;
 }
 
 function specsOf(offer: Offer): ArtifactToolSpecs {
-  const { build, live, embeds } = offer;
+  const { build, live, embeds, markup } = offer;
   const describe = (first: string, forLive: string, forEmbeds: string): string =>
     join(first, ...(live ? [forLive] : []), ...(embeds ? [forEmbeds] : []));
   return setOf(
@@ -175,6 +174,14 @@ function specsOf(offer: Offer): ArtifactToolSpecs {
       schema: withExtras(updateArtifactSchema, offer),
       run: updateArtifact,
     }),
+    define({
+      name: READ_ARTIFACT,
+      description: markup
+        ? join(READ_ARTIFACT_DESCRIPTION, READ_MARKUP_DESCRIPTION)
+        : READ_ARTIFACT_DESCRIPTION,
+      schema: markup ? readMarkedArtifactSchema : readArtifactSchema,
+      run: readArtifact,
+    }),
     ...OTHERS,
     define({
       name: ARTIFACT_GUIDE,
@@ -190,11 +197,14 @@ function specsOf(offer: Offer): ArtifactToolSpecs {
 }
 
 const EITHER = [true, false];
-const keyOf = ({ build, live, embeds }: Offer): string => [build, live, embeds].join();
+const keyOf = ({ build, live, embeds, markup }: Offer): string =>
+  [build, live, embeds, markup].join();
 /** Made once, because a run finds the tool that its model was offered by comparing them. */
 const SPECS: ReadonlyMap<string, ArtifactToolSpecs> = new Map(
   EITHER.flatMap((build) =>
-    EITHER.flatMap((live) => EITHER.map((embeds): Offer => ({ build, live, embeds }))),
+    EITHER.flatMap((live) =>
+      EITHER.flatMap((embeds) => EITHER.map((markup): Offer => ({ build, live, embeds, markup }))),
+    ),
   ).map((offer) => [keyOf(offer), specsOf(offer)]),
 );
 
@@ -208,6 +218,7 @@ const specsFor = (config: AppConfig | undefined, names: readonly string[]): Arti
       build: buildSettingsOf(config).enabled,
       live: isLiveOn(config) && names.some(isServerTool),
       embeds: areEmbedsOn(config),
+      markup: markupSettingsOf(config).enabled,
     }),
   ) ?? new Map();
 

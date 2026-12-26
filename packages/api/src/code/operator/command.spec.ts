@@ -114,6 +114,37 @@ it('sets up a file from nothing, then finds nothing left to do', async () => {
   expect(await readdir(folder)).toEqual(['librechat.yaml']);
 });
 
+describe('approval in the browser without a setting of its own', () => {
+  const publicURL = 'https://chat.example.com/';
+
+  it('is on at the public address, and adds nothing to the file', async () => {
+    const { code, output } = await run([...FLAGS, '--yes'], { publicURL });
+    expect(code).toBe(0);
+    expect(output).toContain('approve computers in the browser at https://chat.example.com.');
+    expect((await sessions()).principalWorkers).toEqual({ enabled: true });
+  });
+
+  it.each<[string, Partial<CodeSetupDependencies & CodeApi>, string]>([
+    ['no public address', {}, 'DOMAIN_CLIENT is not set'],
+    ['http', { publicURL: 'http://chat.example.com' }, 'DOMAIN_CLIENT is not an https:// address'],
+    ['an older Code API', { publicURL, recovery: false }, 'NOTE   Code API is not ready'],
+  ])('is only a note when it cannot work: %s', async (_name, options, message) => {
+    const { code, output } = await run([...FLAGS, '--yes'], options);
+    expect(code).toBe(0);
+    expect(output).toContain(message);
+    expect(output).toContain('browserSetup.enabled to false');
+    expect(output).not.toContain('TO DO');
+  });
+
+  it('is switched off with --browser off, and stays off', async () => {
+    await run([...FLAGS, '--browser', 'off', '--yes'], { publicURL });
+    const again = await run([...FLAGS, '--yes'], { publicURL });
+    expect(again.output).toContain('already has these settings');
+    expect(again.output).not.toContain('in the browser at');
+    expect((await sessions()).principalWorkers?.browserSetup).toEqual({ enabled: false });
+  });
+});
+
 it('only looks with --check', async () => {
   await writeFile(configPath, 'version: 1.3.0\n');
   const { code, output, requests } = await run(['--check']);

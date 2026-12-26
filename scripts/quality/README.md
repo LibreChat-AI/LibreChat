@@ -3,9 +3,9 @@
 PR commands and manual runs report change risk for changed lines and added or edited
 functions in `packages/data-schemas`, `packages/api`, and the backend `api` folder. The merge
 decision (`Quality decision`) uses change risk only.
-Mutation testing is experimental and advisory. It never holds the merge decision: it runs after
-each merge to `dev`, and a PR can ask for a capped advisory sample. See
-[Mutation testing after merge and on request](#mutation-testing-after-merge-and-on-request).
+Mutation testing is experimental and advisory. It never holds the merge decision: it runs
+once a night on the changes merged to `dev`, and a PR can ask for a capped advisory sample. See
+[Mutation testing each night and on request](#mutation-testing-each-night-and-on-request).
 It mutates changed code in `packages/data-schemas` only. Support for more scopes is planned.
 Only workspaces with changed source get report jobs. PR updates do not start source
 reports. PostgreSQL contract and readiness tests still run automatically for changes
@@ -192,7 +192,7 @@ remains an alias for `/quality check-all`. `scopes` defaults to `all`, meaning `
 `api` (`packages/api`), and `server` (the backend `api` folder). `static` defaults to `off`; it
 is accepted on every command and only affects a mutation sample.
 `/quality mutation` asks for an advisory mutation sample of the PR head's `data-schemas` changes
-(see [Mutation testing after merge and on request](#mutation-testing-after-merge-and-on-request)).
+(see [Mutation testing each night and on request](#mutation-testing-each-night-and-on-request)).
 It accepts only `scopes=data-schemas` or `all`. It writes no request record and no status, so it
 neither starts nor replaces a decision run, and the decision never waits for it.
 Unknown scopes, duplicate options, and invalid values are rejected before work starts.
@@ -240,19 +240,30 @@ Request admission and status publication share one queued concurrency group per 
 head and decisions before it writes. This prevents an older result from reopening
 the gate after a newer request has made it pending.
 
-## Mutation testing after merge and on request
+## Mutation testing each night and on request
 
 `mutation.yml` (Mutation Testing) runs Stryker outside the merge decision. No job in it writes a
 commit status, and `quality-decision.yml` follows Change Quality alone.
 
-**After merge.** Each push to `dev` that changes `packages/data-schemas/src` (one squash merge)
-mutates the lines that push changed, compared with the previous `dev` tip. It plans every mutant
-across four shards. Each shard's Stryker run is bounded by `QUALITY_MUTATION_BUDGET_MINUTES`
-(see [Execution budget](#execution-budget)). A run with surviving mutants, changed lines no test
-executed, or unfinished mutants adds one comment to a rolling issue titled
+**Each night.** A scheduled run at 07:07 UTC mutates the `packages/data-schemas/src` lines that
+the past day's merges to `dev` changed. `nightly.mts` picks the two commits to compare: `dev` as it
+stood at the latest 06:00 UTC, and as it stood 24 hours earlier. The boundary is fixed, so a late
+start neither skips a merge nor tests one twice. A night GitHub does not start is not made up for;
+dispatch the workflow by hand with that night's base and head to get its report. With no changed
+source in the range, the run ends after the selection job.
+
+GitHub starts a schedule only from the default branch, so the workflow and its tooling are those of
+`main`, while the measured source, its dependencies, and its Jest configuration come from the `dev`
+commit. A `/quality mutation` sample splits them the same way. One nightly run works at a time.
+
+The run plans every mutant across four shards. Each shard's Stryker run is bounded by
+`QUALITY_MUTATION_BUDGET_MINUTES` (see [Execution budget](#execution-budget)); a day with many
+changes can reach it and is then reported as incomplete. A run with surviving mutants, changed
+lines no test executed, or unfinished mutants adds one comment, headed by a compare link for the
+range, to a rolling issue titled
 `Weak tests: surviving mutants after merge`, which the bot opens on first use and finds again by
 a marker it wrote. A clean run adds nothing. Close the issue to start a fresh one. Survivors are
-not confirmed bugs and block nothing. Forks that sync `dev` do not run this pass.
+not confirmed bugs and block nothing. Forks do not run this pass.
 
 **On request.** `/quality mutation` dispatches the same workflow for the PR head, against the
 base branch's current tip, with a capped sample. Running it is a deliberate choice; no PR
@@ -427,11 +438,11 @@ mutation report carries every status.
 ### Execution budget
 
 The repository variable `QUALITY_MUTATION_BUDGET_MINUTES` caps the wall-clock time one
-after-merge mutation shard's Stryker run may take; it no longer affects any PR decision.
+nightly mutation shard's Stryker run may take; it no longer affects any PR decision.
 `QUALITY_MUTATION_SAMPLE_BUDGET_MINUTES` (default 30) does the same for a PR sample's shards.
 Each must be an integer from 1 to 230 minutes; an invalid value fails the run with a clear error
 instead of falling back to a default, because a silently wrong budget could hide a shard that is
-actually running far longer than intended. Unset, the after-merge budget defaults to 60. Stryker's JS API has no run
+actually running far longer than intended. Unset, the nightly budget defaults to 60. Stryker's JS API has no run
 abort, so each shard runs as a supervised child process and is signalled (`SIGTERM`, then
 `SIGKILL` after a grace period) if it is still running when the budget elapses.
 
@@ -471,10 +482,9 @@ Each run stays a full run.
 The command and completion workflows must reach the repository default branch
 (`main`) before GitHub can run their `issue_comment` and `workflow_run` triggers.
 Merging this PR into `dev` alone does not activate those triggers. Follow the normal
-`dev` to `main` promotion; do not backport the workflows separately. The after-merge mutation
-pass runs from `dev` itself, because a push runs the pushed revision's workflow. A
-`/quality mutation` request dispatches `mutation.yml` on the default branch, so it needs the
-same promotion.
+`dev` to `main` promotion; do not backport the workflows separately. The nightly mutation
+pass and a `/quality mutation` request both run `mutation.yml` from the default branch, so a
+change to that workflow or its scripts takes effect with the same promotion.
 
 After live command tests pass, an administrator can add `Quality decision` as a
 required status in the target branch's protection rule or ruleset. Select GitHub

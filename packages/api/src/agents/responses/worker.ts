@@ -123,7 +123,12 @@ export interface BackgroundResponseWorkerAuthDependencies
   extends BackgroundResponseWorkerDependencies {
   signingSecret: () => string;
   /** Sends the response to the process that executes runs; `false` when that is this one. */
-  handOver?: (req: Request, res: Response, claims: WorkerClaims) => Promise<boolean>;
+  handOver?: (
+    req: Request,
+    res: Response,
+    claims: WorkerClaims,
+    responses: Pick<ResponseStorage, 'read'>,
+  ) => Promise<boolean>;
 }
 
 /** Distinct purpose is rejected by older initial-execution workers, not silently stripped. */
@@ -212,7 +217,7 @@ export function createBackgroundResponseWorkerAuth(
       return deny();
     }
     try {
-      if (await deps.handOver?.(req, res, claims)) return;
+      if (await deps.handOver?.(req, res, claims, deps.storage)) return;
     } catch (error) {
       return next(error);
     }

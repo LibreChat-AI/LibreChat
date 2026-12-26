@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
+const semver = require('semver');
 const from = (name) => createRequire(require.resolve(name));
 const jestRequire = from('jest');
 const globConsumers = ['jest-config', 'jest-runtime', '@jest/reporters'].map((name) => [
@@ -78,6 +79,46 @@ test('the lockfile contains no vulnerable Glob or follow-redirects versions', ()
       assert.ok(major > 1 || (major === 1 && (minor > 16 || (minor === 16 && patch >= 2))), path);
     }
   }
+});
+
+test('the lockfile keeps every top-level override', () => {
+  const { overrides } = require('../package.json');
+  const { packages } = require('../package-lock.json');
+  const broken = [];
+  for (const [key, range] of Object.entries(overrides)) {
+    if (typeof range !== 'string') continue;
+    const at = key.indexOf('@', 1);
+    const name = at > 0 ? key.slice(0, at) : key;
+    const only = at > 0 ? key.slice(at + 1) : '*';
+    for (const [path, { version }] of Object.entries(packages)) {
+      if (!version || !`/${path}`.endsWith(`/node_modules/${name}`)) continue;
+      if (semver.satisfies(version, only) && !semver.satisfies(version, range)) {
+        broken.push(`${path} ${version}, override ${range}`);
+      }
+    }
+  }
+  assert.deepEqual(broken, []);
+});
+
+/** npm can drop a package that another one still needs and report success. */
+test('the lockfile has every dependency its packages declare', () => {
+  const { packages } = require('../package-lock.json');
+  const missing = [];
+  const found = (path, name) => {
+    for (let dir = path; ; dir = dir.replace(/(^|\/)[^/]*$/, '')) {
+      if (packages[`${dir && `${dir}/`}node_modules/${name}`]) return true;
+      if (!dir) return false;
+    }
+  };
+  for (const [path, entry] of Object.entries(packages)) {
+    if (entry.link) continue;
+    const own = path.includes('node_modules/') ? {} : entry.devDependencies;
+    for (const name of Object.keys({ ...entry.dependencies, ...own })) {
+      if (entry.optionalDependencies?.[name] || found(path, name)) continue;
+      missing.push(`${path || 'the root'} needs ${name}`);
+    }
+  }
+  assert.deepEqual(missing, []);
 });
 
 test('Glob consumers preserve braces, ignores, dotfiles, and cancellation', async (t) => {

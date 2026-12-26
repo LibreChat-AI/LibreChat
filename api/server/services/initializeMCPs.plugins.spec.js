@@ -26,6 +26,12 @@ const mockSetHandler = jest.fn();
 jest.mock('~/models', () => ({ listConfigTombstones: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  get publishAppTools() {
+    return jest.requireActual('@librechat/api').publishAppTools;
+  },
+  get startAuthorizationRetries() {
+    return jest.requireActual('@librechat/api').startAuthorizationRetries;
+  },
   agentSigningKeys: jest.fn(() => ['signing-key']),
   createMCPAppBindingCodec: jest.fn(() => ({ create: jest.fn(), verify: jest.fn() })),
   createMCPPolicyResolver: jest.fn(() => jest.fn()),

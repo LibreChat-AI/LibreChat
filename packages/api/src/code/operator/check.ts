@@ -1,10 +1,10 @@
 import { isSecureCodeEnvironmentControlURL } from 'librechat-data-provider';
-import { normalizeBrowserEnrollmentInstance } from '@librechat/code/browser-enrollment';
 import type { CodeBridgeFetch } from '../bridge';
 import type { AgentSettings } from './plan';
 import { createSetupBridge, SetupBridgeError } from '../setup/bridge';
 import { resolveCodeWorkerEnrollmentLimit } from '../enrollment';
 import { findPlane, missingCapabilities } from './plan';
+import { normalizeInstance } from '../setup/instance';
 
 const PROBE_TIMEOUT_MS = 10_000;
 const PAIRING_REFUSED = 'Invalid bridge worker principal binding';
@@ -13,6 +13,8 @@ const MIN_SECRET_LENGTH = 32;
 export interface CheckResult {
   ok: boolean;
   message: string;
+  /** People can connect without it, so it does not make the check fail. */
+  optional?: boolean;
   /** What the admin does about it, one step per line. */
   fix?: string[];
 }
@@ -20,20 +22,14 @@ export interface CheckResult {
 export interface CheckDependencies {
   /** Whether LibreChat runs in a container, where localhost is the container itself. */
   container: boolean;
+  /** LibreChat's public address from its environment, used when the file names none. */
+  publicURL?: string;
   readSecret: (name: string) => string | undefined;
   signingEnabled: () => boolean;
   assertSigningReady: () => void;
   /** A request token as LibreChat signs them for its users. */
   signToken: () => Promise<string>;
   fetchImpl?: CodeBridgeFetch;
-}
-
-export function normalizeInstance(value: string): string | undefined {
-  try {
-    return normalizeBrowserEnrollmentInstance(value.trim());
-  } catch {
-    return undefined;
-  }
 }
 
 /** An address without credentials, since it is stored in the file and printed. */
@@ -158,12 +154,53 @@ async function acceptsComputers(
   }
 }
 
+/** Whether the admin asked for approval in the browser, has it by default, or turned it off. */
+type BrowserMode = 'asked' | 'default' | 'off';
+
+const KEEP_OFF =
+  'People can still connect with a pairing code. To leave it at that, set principalWorkers.browserSetup.enabled to false.';
+
+/** The same finding is a task for an admin who asked for it, and a note for one who did not. */
+function browserProblem(mode: BrowserMode, message: string, fix: string[]): CheckResult {
+  if (mode === 'asked') return { ok: false, message, fix };
+  return { ok: false, optional: true, message, fix: [...fix, KEEP_OFF] };
+}
+
+function checkInstance(
+  mode: BrowserMode,
+  written: string | undefined,
+  publicURL: string | undefined,
+): CheckResult[] {
+  if (mode === 'off') return [];
+  if (written != null) {
+    if (normalizeInstance(written) === written) return [];
+    return [
+      browserProblem(mode, "LibreChat's address for approval in the browser cannot be used.", [
+        'It must be the https:// address people open, without a slash at the end.',
+      ]),
+    ];
+  }
+  const instance = publicURL?.trim() ? normalizeInstance(publicURL) : undefined;
+  if (instance != null) {
+    return [{ ok: true, message: `People approve computers in the browser at ${instance}.` }];
+  }
+  return [
+    browserProblem(
+      mode,
+      publicURL?.trim()
+        ? 'Approval in the browser is off: DOMAIN_CLIENT is not an https:// address.'
+        : 'Approval in the browser is off: DOMAIN_CLIENT is not set.',
+      ["In LibreChat's .env, set DOMAIN_CLIENT to the address people open, and restart LibreChat."],
+    ),
+  ];
+}
+
 async function checkBridge(
-  { baseURL, tokenEnv, browser }: { baseURL: string; tokenEnv: string; browser: boolean },
+  { baseURL, tokenEnv, mode }: { baseURL: string; tokenEnv: string; mode: BrowserMode },
   token: string,
   fetchImpl: CodeBridgeFetch,
 ): Promise<CheckResult[]> {
-  const settings = codeApiSettings(tokenEnv, baseURL, browser);
+  const settings = codeApiSettings(tokenEnv, baseURL, mode !== 'off');
   try {
     await createSetupBridge(fetchImpl).capabilities(baseURL, token);
     return [
@@ -194,19 +231,15 @@ async function checkBridge(
     ok: true,
     message: 'Code API accepts the admin secret and personal computers.',
   };
-  if (!browser) return [pairs];
+  if (mode === 'off') return [pairs];
   const { protocol, origin } = new URL(baseURL);
   return [
     pairs,
-    {
-      ok: false,
-      message: 'Code API is not ready for approval in the browser.',
-      fix: [
-        protocol === 'https:'
-          ? `On Code API, set CODEAPI_BRIDGE_RECOVERY_SERVER_ID=${origin} and restart it.`
-          : 'Approval in the browser needs an https:// address for Code API.',
-      ],
-    },
+    browserProblem(mode, 'Code API is not ready for approval in the browser.', [
+      protocol === 'https:'
+        ? `On Code API, set CODEAPI_BRIDGE_RECOVERY_SERVER_ID=${origin} and restart it.`
+        : 'Approval in the browser needs an https:// address for Code API.',
+    ]),
   ];
 }
 
@@ -318,14 +351,9 @@ export async function checkSetup(
     };
   }
   const setup = sessions?.principalWorkers?.browserSetup;
-  const browser = setup?.enabled === true;
-  if (browser && normalizeInstance(setup.instance) !== setup.instance) {
-    results.push({
-      ok: false,
-      message: "LibreChat's address for approval in the browser cannot be used.",
-      fix: ['It must be the https:// address people open, without a slash at the end.'],
-    });
-  }
+  let mode: BrowserMode = setup?.enabled === true ? 'asked' : 'default';
+  if (setup?.enabled === false) mode = 'off';
+  results.push(...checkInstance(mode, setup?.instance, deps.publicURL));
   const { tokenEnv } = plane.pairing;
   const baseURL = normalizeBaseURL(plane.baseURL);
   if (baseURL == null) {
@@ -345,7 +373,7 @@ export async function checkSetup(
       fix: [
         'Make one with: openssl rand -hex 32',
         `In LibreChat's .env, set ${tokenEnv} to it.`,
-        ...codeApiSettings(tokenEnv, baseURL, browser),
+        ...codeApiSettings(tokenEnv, baseURL, mode !== 'off'),
       ],
     });
     results.push(await checkHealth(baseURL, fetchImpl, deps.container));
@@ -362,7 +390,7 @@ export async function checkSetup(
   results.push(health);
   if (health.ok) {
     const [bridge, trust] = await Promise.all([
-      checkBridge({ baseURL, tokenEnv, browser }, token, fetchImpl),
+      checkBridge({ baseURL, tokenEnv, mode }, token, fetchImpl),
       signing.ok ? checkTrust(baseURL, deps, fetchImpl) : [],
     ]);
     results.push(...bridge, ...trust);

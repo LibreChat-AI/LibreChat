@@ -94,7 +94,7 @@ export interface RemoteToolDefinitionsParams
   > {
   agent: Pick<
     DefinitionRequest,
-    'tools' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
+    'tools' | 'actions' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
   > & { id: string };
   agentResourceType: ResourceType.REMOTE_AGENT;
   definitionsOnly: boolean;

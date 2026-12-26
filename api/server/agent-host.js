@@ -1,6 +1,9 @@
 /** Wiring of the process that executes agent runs (`endpoints.agents.host`). */
 /* Not the web process's file, which holds secrets this process refuses to start with. */
 process.env.LIBRECHAT_ENV_PATH ||= '.env.agent-host';
+/* The web process creates collections and indexes; this login may not. */
+process.env.MONGO_AUTO_INDEX = 'false';
+process.env.MONGO_AUTO_CREATE = 'false';
 require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH });
 const { reserveWebSecrets, cleanClientVariables } = require('@librechat/api/credentials');
 reserveWebSecrets();
@@ -15,6 +18,7 @@ const {
   onlyQueued,
   cacheConfig,
   startRunHost,
+  logRefusals,
   ioredisClient,
   ErrorController,
   keyRunContext,
@@ -25,8 +29,12 @@ const {
   performStartupChecks,
   registerShutdownTask,
   createRunAsker,
+  createRunCharges,
+  awaitRunStorage,
   createRunSecrets,
+  createProgramRunner,
   createRunQueueClient,
+  createRunViolationReport,
   createRunSignInClient,
   handleUncaughtErrors,
   waitForKeyvRedisClient,
@@ -59,6 +67,8 @@ const { readHostSettings, runSignIn } = require('./services/Agents/host');
 
 configureFileConfigRegexEngine();
 configureMessageFilterRegexValidator();
+
+const findUser = async (id) => withSourceIdentity(await db.findUser({ _id: id }));
 
 /** Asks the web process, once the settings that say where it is were read. */
 let ask;
@@ -94,9 +104,10 @@ const mount = (app, appConfig) => {
   const tracking = createProductTrackingMiddleware(appConfig.config?.telemetry);
   const intake = createRunIntake({
     admitWorker: admitBackgroundResponse,
-    findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
+    findUser,
     turns: { signIn: runSignIn.client },
     secrets: () => ask && createRunSecrets(ask),
+    report: () => ask && createRunViolationReport(ask),
   });
 
   if (telemetry.enabled) app.use(telemetry.telemetryMiddleware);
@@ -143,9 +154,11 @@ const mount = (app, appConfig) => {
 };
 
 const open = async ({ config, settings, address }) => {
+  await awaitRunStorage(db, config);
   const { agents } = config.endpoints;
   runSignIn.use(createRunSignInClient(settings));
   ask = createRunAsker(settings);
+  db.runCharges.use(createRunCharges(settings));
   await runAsSystem(async () => {
     await initializeMCPs({ sealed: true });
     await initializeOAuthReconnectManager();
@@ -162,15 +175,25 @@ const open = async ({ config, settings, address }) => {
   await getAgentCheckpointer(agents.checkpointer);
 };
 
+const programs = (settings, { mcpConfig }) => {
+  const servers = initializeMCPs.withPluginServers(mcpConfig ?? {});
+  return createProgramRunner(settings, { servers: () => servers, findUser });
+};
+
 startRunHost({
   open,
+  programs,
   mount,
   prepare,
   env: process.env,
   close: closeArtifactChecker,
   readSettings: readHostSettings,
   connectCache: waitForKeyvRedisClient,
-  connectDatabase: connectDb,
+  connectDatabase: async () => {
+    const connection = await connectDb({ monitorCommands: true });
+    await db.useRunUsers();
+    logRefusals(connection.getClient());
+  },
   loadConfig: () => getAppConfig({ baseOnly: true }),
   redis: { useRedis: cacheConfig.USE_REDIS, ioredis: ioredisClient, keyv: keyvRedisClient },
 });

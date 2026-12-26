@@ -22,6 +22,8 @@ import type {
   UIResource,
   TMCPAppOperationLimits,
 } from 'librechat-data-provider';
+import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { TokenMethods, IUser } from '@librechat/data-schemas';
 import type { LCTool } from '@librechat/agents';
 import type {
@@ -210,8 +212,11 @@ export type ParsedServerConfig = MCPOptions & {
   initDuration?: number;
   updatedAt?: number;
   dbId?: string;
-  /** Stands for each stored credential of a server from the database. See `markSecret`. */
-  secretMarks?: { apiKey?: string; clientSecret?: string };
+  /**
+   * Stands for each credential that not every process can open: a stored one (`markSecret`), and in
+   * the shared inspected copy those of the sign-in (`markSignInSecrets`).
+   */
+  secretMarks?: { apiKey?: string; clientSecret?: string; oauthHeaders?: Record<string, string> };
   /** Origin of this server definition — determines trust level and placeholder resolution */
   source?: MCPServerSource;
   /** Set by the registry when `proxy` is not the value librechat.yaml gives this server. */
@@ -265,6 +270,32 @@ export interface CycleCounter {
   isBlocked: () => boolean;
 }
 
+/**
+ * What the settings of a program ask for by name, as this process has it. Whoever fills the
+ * settings in elsewhere gets these and not the finished command.
+ */
+export interface ProgramValues {
+  /** The person's own values, by their name in the server's `customUserVars`. */
+  saved?: Record<string, string>;
+  /** What the request says of its chat. Unset without a request. */
+  body?: Pick<RequestBody, 'agentId' | 'messageId' | 'conversationId' | 'parentMessageId'>;
+  /** Every name of the person's sign-in the settings hold; `null` where the person has none. */
+  signIn: Record<string, string | null>;
+}
+
+/** An MCP server that runs as a program (`type: stdio`), about to be started. */
+export interface ProgramStart {
+  serverName: string;
+  /** For whom it runs. Unset for a program that everyone shares. */
+  user?: Partial<IUser>;
+  /** What to run, with all settings filled in. */
+  server: StdioServerParameters;
+  values: ProgramValues;
+}
+
+/** Makes the connection to a program that runs somewhere else than in this process. */
+export type ProgramStarter = (start: ProgramStart) => Transport;
+
 export interface BasicConnectionOptions {
   resolveRequestHeaders?: MCPRequestHeaderResolver;
   serverName: string;
@@ -293,6 +324,8 @@ export interface BasicConnectionOptions {
   cycles?: CycleCounter;
   /** Which servers refuse to list tools without a sign-in, shared by everybody the owner serves. */
   listingRefusals?: import('../catalog/refusal').ListingRefusals;
+  /** Starts the program of a `stdio` server somewhere else than in this process. */
+  programs?: ProgramStarter;
 }
 
 /** User context for placeholder resolution in MCP connections (non-OAuth and OAuth alike) */

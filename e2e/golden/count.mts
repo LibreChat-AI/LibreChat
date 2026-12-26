@@ -7,7 +7,7 @@ import type { Stream } from './client.mts';
 import type { Json } from './json.mts';
 import { ask, over, received, Remote, ROUTES } from './remote.mts';
 import { Case, Harness } from './harness.mts';
-import { REDIS_KEY_PREFIX, REDIS_URI } from './server.mts';
+import { REDIS_URI } from './server.mts';
 import { A2A, message, states } from './a2a.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
@@ -320,7 +320,7 @@ async function count(monitor: Redis, work: () => Promise<unknown>): Promise<Samp
     const named = key(args);
     if (name === 'ping') add(aside, 'Redis ping');
     else if (BACKGROUND.redis.some((end) => named.endsWith(end)))
-      add(aside, `Redis ${name} ${named.slice(REDIS_KEY_PREFIX.length)}`);
+      add(aside, `Redis ${name} ${named.slice(harness.server.prefix.length)}`);
     else add(redis, name);
   };
   monitor.on('monitor', listen);

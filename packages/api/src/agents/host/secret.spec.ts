@@ -75,6 +75,8 @@ beforeAll(async () => {
     queueTimeoutMs: 1000,
     tokenTimeoutMs: 1000,
     ticketGraceMs: 1000,
+    programPingMs: 15000,
+    programIdleMs: 45000,
   };
   app.use(
     '/api/agents/host',

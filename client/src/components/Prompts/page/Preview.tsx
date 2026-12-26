@@ -2,7 +2,6 @@ import { ScrollText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { EmptyState } from '@librechat/client';
 import { MATH_REMARK } from '@librechat/chat/components';
-import type { PluggableList } from 'unified';
 import {
   DETECT_HIGHLIGHT,
   toRehypePlugins,
@@ -15,10 +14,7 @@ import { useLocalize } from '~/hooks';
 /** The prompt as it reads once rendered, with each variable picked out. */
 export default function Preview({ content }: { content: string }) {
   const localize = useLocalize();
-  const rehypePlugins: PluggableList = toRehypePlugins(
-    useRehypeModules(content, true),
-    DETECT_HIGHLIGHT,
-  );
+  const rehypePlugins = toRehypePlugins(useRehypeModules(content, true), DETECT_HIGHLIGHT);
   if (content.trim() === '') {
     return <EmptyState icon={ScrollText} title={localize('com_ui_prompt_text_empty')} />;
   }

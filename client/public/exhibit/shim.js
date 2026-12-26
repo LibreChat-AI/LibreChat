@@ -8,7 +8,7 @@
   const VARIABLE = /^--[a-z0-9-]{1,64}$/;
   const root = document.documentElement;
   const { parent } = window;
-  const { live, embeds } = document.currentScript.dataset;
+  const { live, embeds, mark } = document.currentScript.dataset;
   let port;
   /** Calls by a number of their own, with who waits for the answer. */
   const calls = new Map();
@@ -166,6 +166,20 @@
     }
   };
 
+  /** For who draws on the page. Loaded on demand. */
+  let marker;
+  const passMark = async ({ id, params }) => {
+    marker ??= new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = mark;
+      script.onload = resolve;
+      document.head.append(script);
+    });
+    await marker;
+    const reply = (answer) => port.postMessage({ ...answer, method: 'exhibit/marked' });
+    dispatchEvent(new CustomEvent('exhibit-mark', { detail: { id, params, reply } }));
+  };
+
   addEventListener('message', ({ source, data, ports }) => {
     if (source !== parent || data?.method !== 'exhibit/connect' || !ports[0] || port) {
       return;
@@ -174,6 +188,10 @@
     port.onmessage = (event) => {
       if (event.data?.method === 'ui/notifications/host-context-changed') {
         applyContext(event.data.params);
+        return;
+      }
+      if (event.data?.method === 'exhibit/mark') {
+        void passMark(event.data);
         return;
       }
       calls.get(event.data?.id)?.(event.data);

@@ -1,3 +1,4 @@
+import { Router } from 'express';
 import { createServer } from 'node:http';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +19,8 @@ const settings = {
   queueTimeoutMs: 1000,
   tokenTimeoutMs: 1000,
   ticketGraceMs: 1000,
+  programPingMs: 15000,
+  programIdleMs: 45000,
 };
 
 let steps: string[];
@@ -47,6 +50,10 @@ beforeEach(async () => {
     loadConfig: async () => config,
     prepare: step('prepare'),
     readSettings: () => settings,
+    programs: () => ({
+      router: Router().get('/program', (_req, res) => void res.send('listed')),
+      stop: step('stop programs'),
+    }),
     mount: (app) => {
       steps.push('mount');
       app.get('/run', (_req, res) => void res.send('ran'));
@@ -103,6 +110,16 @@ describe('startRunHost', () => {
     expect(during).toEqual([200, 503]);
     expect(await get('/readyz')).toBe(200);
     expect(steps).toEqual(['cache', 'database', 'prepare', 'mount']);
+  });
+
+  it('lists programs before it is ready, and only for the holder of the service token', async () => {
+    const during: number[] = [];
+    deps.open = async () => {
+      during.push(await get('/program'));
+      during.push(await get('/program', { authorization: `Bearer ${token}` }));
+    };
+    server = await startRunHost(deps);
+    expect(during).toEqual([401, 200]);
   });
 
   it.each(Object.values(RUN_HANDOVER_PATHS))(

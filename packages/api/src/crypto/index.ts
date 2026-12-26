@@ -9,4 +9,6 @@ export {
 } from '@librechat/data-schemas';
 export * from './jwt';
 export * from './signing';
+export { createSealer } from './sealer';
+export type { Sealer } from './sealer';
 export * from './credentials';

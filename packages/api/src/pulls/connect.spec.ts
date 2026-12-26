@@ -329,6 +329,21 @@ describe('status and disconnect', () => {
     });
   });
 
+  it('names the account, and says when its sign-in ended', async () => {
+    const account = { login: 'mona', avatar: 'https://img.test/1' };
+    const oauth = makeOAuth();
+    const { handlers, res } = setup({ oauth });
+    oauth.status.mockResolvedValueOnce({ connected: true, naming: true });
+    await handlers.status(signedIn(), asRes(res));
+    oauth.status.mockResolvedValueOnce({ connected: false, expired: true, account });
+    await handlers.status(signedIn(), asRes(res));
+    const base = { configured: true, provider: 'github' };
+    expect(res.json.mock.calls).toEqual([
+      [{ ...base, connected: true, naming: true }],
+      [{ ...base, connected: false, expired: true, account }],
+    ]);
+  });
+
   it('reports a deployment where users cannot connect', async () => {
     const { handlers, oauth, res } = setup({ settings: { allowedRepositories: ['o/r'] } });
     await handlers.status(signedIn(), asRes(res));

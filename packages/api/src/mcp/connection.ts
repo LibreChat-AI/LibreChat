@@ -5,11 +5,8 @@ import { fetch as undiciFetch, Agent } from 'undici';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import {
-  StdioClientTransport,
-  getDefaultEnvironment,
-} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
   ResourceListChangedNotificationSchema,
   ToolListChangedNotificationSchema,
@@ -20,6 +17,7 @@ import type {
   Response as UndiciResponse,
   Dispatcher,
 } from 'undici';
+import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
@@ -74,6 +72,7 @@ import {
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
+import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
 import { isOAuthServer, isToolAllowed } from './utils';
@@ -134,10 +133,6 @@ type MCPProxyConfig =
       httpsProxy?: string;
       noProxy?: string;
     };
-
-function isStdioOptions(options: t.MCPOptions): options is t.StdioOptions {
-  return 'command' in options;
-}
 
 function isWebSocketOptions(options: t.MCPOptions): options is t.WebSocketOptions {
   if ('url' in options) {
@@ -1132,6 +1127,8 @@ interface MCPConnectionParams {
   operationLimits?: TMCPAppOperationLimits;
   /** Where this connection's cycles count. Unset: with the server, as for app-level connections. */
   cycles?: t.CycleCounter;
+  /** Where the program of this server runs. Unset: in this process. */
+  startProgram?: (server: StdioServerParameters) => Transport;
 }
 
 /** Result of an MCP `tools/list` request: one page of tools plus an optional pagination cursor. */
@@ -1173,6 +1170,7 @@ export class MCPConnection extends EventEmitter {
   public readonly serverName: string;
   public readonly capabilityProfile: MCPClientCapabilityProfile;
   private readonly operationLimits?: TMCPAppOperationLimits;
+  private readonly startProgram: (server: StdioServerParameters) => Transport;
   private shouldStopReconnecting = false;
   private isReconnecting = false;
   private isInitializing = false;
@@ -1364,6 +1362,8 @@ export class MCPConnection extends EventEmitter {
     this.resolveRequestHeaders = params.resolveRequestHeaders;
     if (this.resolveRequestHeaders) this.requestAuthorizationController = new AbortController();
     this.serverName = params.serverName;
+    this.startProgram =
+      params.startProgram ?? ((server): Transport => new StdioClientTransport(server));
     this.capabilityProfile = params.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;
@@ -1830,13 +1830,8 @@ export class MCPConnection extends EventEmitter {
           if (!isStdioOptions(options)) {
             throw new Error('Invalid options for stdio transport.');
           }
-          return new StdioClientTransport({
-            command: options.command,
-            args: options.args,
-            // workaround bug of mcp sdk that can't pass env:
-            // https://github.com/modelcontextprotocol/typescript-sdk/issues/216
-            env: { ...getDefaultEnvironment(), ...(options.env ?? {}) },
-            ...(options.cwd !== undefined && { cwd: options.cwd }),
+          return this.startProgram({
+            ...readProgramParameters(options),
             ...(this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
               maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
             }),

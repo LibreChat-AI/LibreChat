@@ -1,5 +1,6 @@
 const {
   createRunIngress,
+  buildRunHostStorage,
   readRunHostSettings,
   GenerationJobManager,
   createRunSignInSwitch,
@@ -9,13 +10,14 @@ const {
   createQueuedSessionReader,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
-const { findUser, getQueuedOpenIDSession } = require('~/models');
+const db = require('~/models');
 
 const signingSecret = () => process.env.JWT_SECRET;
 
 /** What a run is given to work with, for its user. */
 const readGrant = createRunGrantReader({
-  findUser,
+  findUser: db.findUser,
+  getRoleByName: db.getRoleByName,
   getAppConfig,
   getKey: () => process.env.CREDS_KEY,
 });
@@ -25,9 +27,10 @@ const ingress = createRunIngress({
   signingSecret,
   readGrant,
   readEventRow: createEventRowReader(GenerationJobManager),
+  jobs: GenerationJobManager,
   readTurnSignIn: createTurnSignInReader({
     readQueuedSession: createQueuedSessionReader({
-      getQueuedOpenIDSession,
+      getQueuedOpenIDSession: db.getQueuedOpenIDSession,
       getKey: () => process.env.CREDS_KEY,
     }),
   }),
@@ -41,7 +44,10 @@ const readHostSettings = (appConfig) =>
   readRunHostSettings(appConfig?.endpoints?.agents, GenerationJobManager.isRedis, process.env);
 
 /** Hands runs to the configured process from now on. */
-const configureRunHost = (appConfig) => ingress.configure(readHostSettings(appConfig)?.host);
+const configureRunHost = (appConfig) => {
+  ingress.configure(readHostSettings(appConfig)?.host);
+  void buildRunHostStorage(db, appConfig);
+};
 
 module.exports = {
   ...ingress,

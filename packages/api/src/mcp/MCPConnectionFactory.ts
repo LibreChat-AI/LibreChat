@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { TokenMethods, TenantContext } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type {
@@ -67,6 +69,7 @@ import {
 } from '~/schedules/bearer';
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { isStdioOptions, readProgramValues } from './program';
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { getRunSecrets } from '~/agents/host/context';
@@ -100,6 +103,7 @@ type OAuthRequiredEvent = {
 export interface StoredSignIn {
   current: () => Promise<MCPOAuthTokens | null>;
   renew: (rejectedCredentialSetId?: string | null) => Promise<MCPOAuthTokens | null>;
+  reject: (credentialSetId: string) => Promise<void>;
   begin: () => Promise<string | null>;
 }
 
@@ -115,6 +119,7 @@ export class MCPConnectionFactory {
   protected readonly serverConfig: t.MCPOptions;
   /** Unresolved definition used for lifecycle fencing across request-specific substitutions. */
   protected readonly serverDefinition: t.MCPOptions;
+  protected readonly startProgram?: (server: StdioServerParameters) => Transport;
   protected readonly logPrefix: string;
   protected readonly useOAuth: boolean;
   protected readonly useSSRFProtection: boolean;
@@ -153,7 +158,7 @@ export class MCPConnectionFactory {
   /** Why the OBO re-exchange failed, when that is more actionable than the server's 401. */
   private oboRefreshError?: Error;
   /** Set for a run that was handed over: only the web process opens a stored sign-in. */
-  private readonly remote?: Pick<RunServers, 'tokens' | 'signIn'>;
+  private readonly remote?: Pick<RunServers, 'tokens' | 'reject' | 'signIn'>;
   private readonly requestBody?: RequestBody;
   private connectionReady = false;
   /**
@@ -495,6 +500,7 @@ export class MCPConnectionFactory {
         ...(this.cycles && { cycles: this.cycles }),
         ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
         ...(this.operationLimits && { operationLimits: this.operationLimits }),
+        ...(this.startProgram && { startProgram: this.startProgram }),
         ...(this.directBearerRecoveryEnabled && { directBearerRecoveryEnabled: true }),
       });
 
@@ -699,6 +705,7 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.startProgram && { startProgram: this.startProgram }),
     });
 
     unauthConnection.on('oauthRequired', (event?: OAuthRequiredEvent) => {
@@ -746,6 +753,26 @@ export class MCPConnectionFactory {
     return null;
   }
 
+  /** Unset where the program runs in this process, and for a server that is no program. */
+  private static placeProgram(
+    { serverName, serverConfig, serverDefinition, programs }: t.BasicConnectionOptions,
+    filled: t.MCPOptions,
+    context?: t.UserConnectionContext,
+  ): ((server: StdioServerParameters) => Transport) | undefined {
+    const declared = serverDefinition ?? serverConfig;
+    if (!programs || !isStdioOptions(filled)) return;
+    if (!isStdioOptions(declared) || !isStdioOptions(serverConfig)) return;
+    const user = context?.user;
+    const values = readProgramValues({
+      user,
+      declared,
+      prepared: serverConfig,
+      body: context?.requestBody,
+      customUserVars: context?.customUserVars,
+    });
+    return (server) => programs({ serverName, user, server, values });
+  }
+
   protected constructor(
     basic: t.BasicConnectionOptions,
     options?: t.OAuthConnectionOptions | t.UserConnectionContext,
@@ -762,6 +789,7 @@ export class MCPConnectionFactory {
           customUserVars: options?.customUserVars,
         });
     this.serverName = basic.serverName;
+    this.startProgram = MCPConnectionFactory.placeProgram(basic, this.serverConfig, options);
     assertCredentialHosts({
       serverName: this.serverName,
       definition: this.serverDefinition,
@@ -813,6 +841,7 @@ export class MCPConnectionFactory {
         /** A connection's listeners run outside the run, whose ticket every question carries. */
         this.remote = {
           tokens: AsyncLocalStorage.bind(servers.tokens),
+          reject: AsyncLocalStorage.bind(servers.reject),
           signIn: AsyncLocalStorage.bind(servers.signIn),
         };
       }
@@ -935,6 +964,7 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.startProgram && { startProgram: this.startProgram }),
       ...(this.directBearerRecoveryEnabled && {
         directBearerRecoveryEnabled: true,
       }),
@@ -980,6 +1010,8 @@ export class MCPConnectionFactory {
       if (this.oboRefreshError) {
         throw this.oboRefreshError;
       }
+      /** A stopped caller ends with its own reason, so that others who joined it go on alone. */
+      this.signal?.throwIfAborted();
       throw error;
     }
   }
@@ -1346,6 +1378,7 @@ export class MCPConnectionFactory {
     return {
       current: () => factory.getOAuthTokens(),
       renew: (rejected) => factory.attemptSilentTokenRefresh(rejected),
+      reject: (rejected) => factory.recordRejectedOAuthAuthorization(rejected),
       begin: () => factory.offerSignIn(),
     };
   }
@@ -1788,24 +1821,30 @@ export class MCPConnectionFactory {
   /**
    * Drops any cached COMPLETED `mcp_oauth` flow state so that
    * `handleOAuthRequired`'s recent-completion fast path can't re-serve the
-   * tokens that the resource server just rejected.
+   * tokens that the resource server just rejected. When none were `refused`, the sign-in can have
+   * ended since the caller found no tokens: then these are returned, and the state is kept. It is
+   * also kept, and the error thrown, when the stored tokens cannot be read.
    */
-  protected async invalidateCompletedOAuthFlow(): Promise<void> {
+  protected async invalidateCompletedOAuthFlow(refused = true): Promise<MCPOAuthTokens | null> {
     if (!this.flowManager || !this.userId) {
-      return;
+      return null;
     }
     const flowId = this.getBaseFlowId();
     try {
       const existing = await this.flowManager.getFlowState(flowId, 'mcp_oauth');
       if (!existing || existing.status !== 'COMPLETED') {
-        return;
+        return null;
       }
       const meta = existing.metadata as MCPOAuthFlowMetadata | undefined;
       if (!this.isCurrentTenantOAuthFlow(meta)) {
         logger.debug(
           `${this.logPrefix} Skipping completed mcp_oauth invalidation for a different tenant`,
         );
-        return;
+        return null;
+      }
+      const tokens = refused ? null : await this.getOAuthTokens();
+      if (tokens) {
+        return tokens;
       }
       const oldState = meta?.state;
       const result = await this.flowManager.deleteFlowIfCurrent(
@@ -1817,9 +1856,13 @@ export class MCPConnectionFactory {
       if (oldState && result === 'updated') {
         await MCPOAuthHandler.deleteStateMapping(oldState, this.flowManager);
       }
-    } catch {
+    } catch (error) {
+      if (this.signal?.aborted || MCPConnectionFactory.isRefreshUnavailable(error)) {
+        throw error;
+      }
       logger.debug(`${this.logPrefix} Failed to invalidate completed mcp_oauth cache`);
     }
+    return null;
   }
 
   private isCurrentTenantOAuthFlow(meta: MCPOAuthFlowMetadata | undefined): boolean {
@@ -2124,6 +2167,10 @@ export class MCPConnectionFactory {
       return;
     }
     try {
+      if (this.remote) {
+        await this.remote.reject({ ...this.getRemoteQuestion(), rejected: credentialSetId });
+        return;
+      }
       await this.runWithCapturedTenant(() =>
         MCPTokenStorage.markAuthorizationRejected({
           userId: this.userId!,
@@ -2403,7 +2450,20 @@ export class MCPConnectionFactory {
       // `handleOAuthRequired`'s recent-completion fast path can't re-serve the
       // tokens the resource server just rejected (see the `PENDING_STALE_MS`
       // window in `handleOAuthRequired`).
-      await this.invalidateCompletedOAuthFlow();
+      let signedInMeanwhile: MCPOAuthTokens | null;
+      try {
+        signedInMeanwhile = await this.invalidateCompletedOAuthFlow(
+          data.skipSilentRefresh !== true || isRequestRecovery,
+        );
+      } catch (error) {
+        connection.emit('oauthFailed', error);
+        return;
+      }
+      if (signedInMeanwhile) {
+        connection.setOAuthTokens(signedInMeanwhile);
+        connection.emit('oauthHandled', 'interactive' satisfies t.OAuthHandledSource);
+        return;
+      }
 
       if (this.remote) {
         const signedIn = await this.signInThroughWeb(oauthLeaseId, oauthLeaseGeneration);

@@ -344,6 +344,103 @@ channelGateway:
   # Global security contexts are honored; gateway defaults also enable seccomp,
   # a read-only root filesystem and disable privilege escalation/API token mounting.
 
+# Optional second Deployment that executes agent runs (`endpoints.agents.host` in librechat.yaml).
+# Needs Redis. Setup, and what each process holds: readme.md, "Agent runs in their own process".
+agentHost:
+  enabled: false
+  replicaCount: 1
+  # Existing Secret with the variables of this process, MONGO_URI with a login of its own included.
+  # It has to differ from global.librechat.existingSecretName, which this process does not get.
+  existingSecretName: ""
+  # Existing Secret with a random token of 32 characters or more, mounted into both Deployments.
+  # Its holder can start a run as any user.
+  tokenSecret:
+    name: ""
+    key: token
+  # Plain settings on top of those in librechat.configEnv, which this process gets as well, without
+  # the ones that only the web process uses.
+  configEnv: {}
+  # Further environment entries, which may use valueFrom. global.librechat.env is not copied.
+  env: []
+  # Mount librechat.imageVolume here too. Has to be set while that volume is enabled: true when
+  # files are stored locally (needs accessModes ReadWriteMany, and a shared volume of your own at
+  # /app/uploads in both volumeMounts and agentHost.volumeMounts), false with S3, Azure or Firebase.
+  sharedImageVolume: null
+  # Volumes of this process only; those of the web process are not copied.
+  volumes: []
+  volumeMounts: []
+  service:
+    port: 3081
+    # For example the scrape annotations of your cluster. /metrics answers 401 until the Secret
+    # above holds METRICS_SECRET, and then needs it as a bearer token.
+    annotations: {}
+  # The address to listen on; "::" in a cluster with IPv6 only.
+  listenAddress: 0.0.0.0
+  serviceAccount:
+    create: true
+    # Cloud roles of this process, for example for file storage.
+    annotations: {}
+    name: ""
+  # Has an effect only where the cluster's network plugin enforces network policies.
+  networkPolicy:
+    enabled: true
+    # Ports open to public addresses: model providers, remote MCP servers, file storage.
+    # Private addresses are closed apart from the services of this chart.
+    publicPorts: [443]
+    # Further egress rules, for example a database or MCP server outside this chart.
+    egress: []
+    #  - to:
+    #      - ipBlock:
+    #          cidr: 10.0.12.0/24
+    #    ports:
+    #      - port: 27017
+    # Further peers that may reach the port besides the web process, for example a metrics scraper.
+    metricsFrom: []
+    #  - namespaceSelector:
+    #      matchLabels:
+    #        kubernetes.io/metadata.name: monitoring
+    # Where names are resolved: the cluster's DNS and the usual address of a cache on the node.
+    dns:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+      - ipBlock:
+          cidr: 169.254.20.10/32
+  # On SIGTERM a process takes no new runs and finishes or saves its own within 60 s. The pause
+  # before it lets the Service stop sending runs there. Keep the grace period above their sum.
+  terminationGracePeriodSeconds: 75
+  lifecycle:
+    preStop:
+      exec:
+        command: [sleep, "5"]
+  startupProbe:
+    httpGet:
+      path: /livez
+      port: http
+    periodSeconds: 5
+    failureThreshold: 60
+  livenessProbe:
+    httpGet:
+      path: /livez
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readinessProbe:
+    httpGet:
+      path: /readyz
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 5
+  # A memory limit has to count the MCP servers of type stdio, which run here for every web replica.
+  resources: {}
+  podAnnotations: {}
+  podLabels: {}
+  # Unset, the chart's shared nodeSelector, affinity and tolerations apply.
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
+
 langfuseFanout:
   enabled: false
   mediaUploadV2Enabled: false

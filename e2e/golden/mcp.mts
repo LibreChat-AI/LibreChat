@@ -126,6 +126,7 @@ export class Mcp {
     }
     if (name === 'locked' && req.headers.authorization !== `Bearer ${ACCESS}`) {
       req.resume();
+      await this.hold?.opened;
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
     }

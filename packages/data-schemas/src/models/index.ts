@@ -1,6 +1,7 @@
 import {
   createArtifactBlobModel,
   createArtifactConsentModel,
+  createArtifactMarkupModel,
   createArtifactLinkModel,
   createArtifactModel,
   createArtifactReportModel,
@@ -144,6 +145,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ArtifactReport: ReturnType<typeof createArtifactReportModel>;
   ArtifactLink: ReturnType<typeof createArtifactLinkModel>;
   ArtifactConsent: ReturnType<typeof createArtifactConsentModel>;
+  ArtifactMarkup: ReturnType<typeof createArtifactMarkupModel>;
   Listing: ReturnType<typeof createListingModel>;
   ListingVersion: ReturnType<typeof createListingVersionModel>;
   ListingBlob: ReturnType<typeof createListingBlobModel>;
@@ -232,6 +234,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ArtifactReport: createArtifactReportModel(mongoose),
     ArtifactLink: createArtifactLinkModel(mongoose),
     ArtifactConsent: createArtifactConsentModel(mongoose),
+    ArtifactMarkup: createArtifactMarkupModel(mongoose),
     Listing: createListingModel(mongoose),
     ListingVersion: createListingVersionModel(mongoose),
     ListingBlob: createListingBlobModel(mongoose),

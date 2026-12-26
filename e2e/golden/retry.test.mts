@@ -74,7 +74,12 @@ test('asking again after that run has finished starts no other', async () => {
   harness.provider.followed?.open();
   await idle();
 
-  const again = await chat.start(turn);
+  let again = await chat.start(turn);
+  /* The run counts as over a moment before its answer is stored. The web client asks again too. */
+  while (at(again.reply.body, 'code') === 'SERVER_NOT_READY') {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    again = await chat.start(turn);
+  }
   assert.equal(again.reply.status, 200, JSON.stringify(again.reply.body));
   await ranOnce(again, 'A quick answer');
 });

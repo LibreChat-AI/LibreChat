@@ -53,7 +53,7 @@ function setup(
     tokens,
     reader,
     origin: origin.value,
-    scripts: { view: 'view();', shim: 'shim();', check: 'check();' },
+    scripts: { view: 'view();', shim: 'shim();', mark: 'mark();', check: 'check();' },
     /** Stands in for the query: one version of one artifact in one tenant exists. */
     loadVersion: jest.fn(async (asked: ServedGrant) =>
       asked.artifactId === grant.artifactId &&
@@ -173,13 +173,15 @@ describe('createOriginHandler', () => {
     const { app, path } = setup({ loadContent: async () => page });
     const { text } = await get(app, path('files/index.html'));
     const tag =
-      /<script src="(https:\/\/artifacts\.example\.com(\/exhibit\/shim-[a-f0-9]{16}\.js))"><\/script>/.exec(
+      /<script src="(https:\/\/artifacts\.example\.com(\/exhibit\/shim-[a-f0-9]{16}\.js))" data-mark="([^"]+)"><\/script>/.exec(
         text,
       );
     expect(text).toBe(before + tag?.[0] + after);
     const script = await get(app, tag?.[2] ?? '');
     expect(script.text).toBe('shim();');
     expect(script.headers['cache-control']).toContain('immutable');
+    const mark = await get(app, new URL(tag?.[3] ?? '').pathname);
+    expect(mark.text).toBe('mark();');
   });
 
   it.each([
@@ -267,7 +269,11 @@ describe('createOriginHandler', () => {
       for (const file of ['index.html', 'app.js']) {
         const { headers } = await get(app, path(`files/${file}`, liveGrant));
         const allowed = scriptPolicy(headers['content-security-policy']).split(' ');
-        expect(allowed).toEqual([base, expect.stringMatching(/\/exhibit\/shim-\w+\.js$/)]);
+        expect(allowed).toEqual([
+          base,
+          expect.stringMatching(/\/exhibit\/shim-\w+\.js$/),
+          expect.stringMatching(/\/exhibit\/mark-\w+\.js$/),
+        ]);
         expect(headers['connection-allowlist']).toBe('(response-origin)');
       }
       const { app: other, path: at } = setup();
@@ -280,7 +286,9 @@ describe('createOriginHandler', () => {
       const script = await get(app, path('files/app.js', liveGrant));
       expect(script.text).toMatch(/^with\(\{\}\)\{\}(delete this\.\w+;){3}x\(\)$/);
       const { text } = await get(app, path('files/index.html', liveGrant));
-      expect(text).toMatch(/^<!doctype html><script src="[^"]+" data-live><\/script><script src/);
+      expect(text).toMatch(
+        /^<!doctype html><script src="[^"]+" data-mark="[^"]+" data-live><\/script><script src/,
+      );
       const { app: other, path: at } = setupLive({
         loadVersion: async () => ({ ...live, live: undefined }),
       });
@@ -501,6 +509,7 @@ describe('createOriginHandler', () => {
       expect(scripts.split(' ')).toEqual([
         `${base}/exhibit/reader/`,
         expect.stringMatching(/\/exhibit\/shim-[a-f0-9]{16}\.js$/),
+        expect.stringMatching(/\/exhibit\/mark-[a-f0-9]{16}\.js$/),
       ]);
       expect(policy).toContain("default-src 'none'");
       expect(policy).toContain('sandbox allow-scripts allow-forms;');

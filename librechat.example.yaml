@@ -563,6 +563,19 @@ interface:
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).
   #   mcpPreflightTimeoutMs: 300000
+  #   # What an owner allows a schedule to use while they are away.
+  #   mcpConsent:
+  #     # Off by default. When on, a schedule runs with the tools its owner allowed it.
+  #     enabled: true
+  #     # Longest an owner may allow it for, in hours (1-8760). Default 168.
+  #     maxLifetimeHours: 168
+  #     # From this time, a schedule its owner never allowed anything can use no MCP tools.
+  #     # requireAfter: '2027-01-31T00:00:00Z'
+  #     # Starts that time again whenever the owner signs in, so the schedules of someone who
+  #     # keeps coming back keep running. Nothing new is allowed, and nothing withdrawn, changed or
+  #     # paused comes back. Time given for less than 168 hours (or `maxLifetimeHours`, when that is
+  #     # less) is left to end. A session that stays open is not a sign-in. Default true.
+  #     renewOnSignIn: true
   #   # Require every schedule to be filed under a chat project. Enforced on
   #   # create/update AND at each fire, so turning it on stops (auto-disables)
   #   # schedules that predate it rather than letting their runs land loose.
@@ -1239,16 +1252,26 @@ endpoints:
   #   # without what only the web process uses (JWT_SECRET, OPENID_CLIENT_SECRET, EMAIL_PASSWORD,
   #   # RAG_JWT_SECRET, CODEAPI_JWT_PRIVATE_KEY and the like), with which it does not start. Both
   #   # need the same AGENT_SIGNING_KEY, USE_REDIS and USE_REDIS_STREAMS.
+  #   # The second one can have a MongoDB login of its own in its MONGO_URI, with the privileges that
+  #   # `npm run --silent agent-host:rights -- <database>` prints. It then sees users without their
+  #   # passwords, second factors and sessions, through a view that the web process creates. Amazon
+  #   # DocumentDB 5 and older have no views, so there the login also needs `find` on `users`.
   #   # Neither address is for the public: use a private network, or https between machines.
   #   host:
   #     url: http://localhost:3081      # where the web process reaches the second one
   #     webUrl: http://localhost:3080   # where the second one reaches the web process
   #     # A file with a random secret of 32 characters or more. Its holder can start a run as any
   #     # user. Every line is accepted and the first is sent, so a secret can be replaced in steps.
+  #     # The variable AGENT_HOST_TOKEN, where it is set, takes the place of the file.
   #     tokenFile: /run/secrets/agent-host-token
   #     # queueTimeoutMs: 30000         # how long the second one waits for work to be queued
   #     # tokenTimeoutMs: 60000         # how long it waits for a token of the run's user
   #     # ticketGraceMs: 3600000        # how long a run may still ask for one after its end
+  #     # MCP servers of `type: stdio` run in the second process, also for tool lists and Apps.
+  #     # Both processes need the same settings and variables for them, and with several replicas
+  #     # of the second one those must reach each other on its port.
+  #     # programPingMs: 15000          # how often each side of such a connection is heard
+  #     # programIdleMs: 45000          # it ends when one side is not heard for this long
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:
@@ -1567,6 +1590,15 @@ endpoints:
   #     principalWorkers:
   #       enabled: true
   #       maxPerUser: 25
+  #       # People approve a computer in the browser (`lc-code setup`) instead of copying a pairing
+  #       # code. On by default wherever people may connect computers, at the DOMAIN_CLIENT address
+  #       # from .env. Needs CODEAPI_BRIDGE_RECOVERY_SERVER_ID on Code API; without it, Settings
+  #       # offers only the pairing code. Set enabled to false to turn it off, here or for a role.
+  #       browserSetup:
+  #         enabled: true
+  #         instance: https://chat.example.com # overrides DOMAIN_CLIENT
+  #         readyWaitMs: 1000 # how long Settings waits for Code API to say it is ready
+  #         readyCacheMs: 300000 # how long a yes is kept; a no is kept for 30 seconds at most
   #     # An environment saved in the admin panel is used only when this list has one with the
   #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
@@ -1770,6 +1802,15 @@ endpoints:
   #     # Seconds a subscription's check that an MCP server is ready is reused (0 to 3600; 0
   #     # checks on every delivery). Default 300.
   #     # readyTtlSeconds: 300
+  #     # Starts the time an owner gave a subscription's tools again whenever the owner signs in.
+  #     # Nothing new is allowed, and nothing withdrawn, changed or paused comes back. Time given
+  #     # for less than 168 hours is left to end. Default true.
+  #     # renewGrantsOnSignIn: true
+  #   # (optional) Bounds the work that renews a person's schedules and event subscriptions after
+  #   # they sign in. It never delays the sign-in; what is left over waits for the next one.
+  #   signInRenewal:
+  #     concurrency: 4     # automations of one kind renewed at once per sign-in (1 to 50)
+  #     timeoutSeconds: 30 # longest one sign-in's renewal may take (1 to 600)
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and
@@ -2694,6 +2735,10 @@ endpoints:
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed
 #     maxPerMinute: 30       # Reports one person may send in a minute
+#   markup:                  # People draw on an artifact and add notes, to show their agent what they mean
+#     enabled: false         # (default: false) turn it on only after every server was updated
+#     # retentionDays: 90    # The most days a drawing lasts. Without it: as long as the chat it was sent in
+#     maxPerMinute: 30       # Drawings one person may send in a minute
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or

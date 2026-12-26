@@ -11,6 +11,7 @@ const {
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
+const { onSignIn } = require('~/server/services/SignIn');
 const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecovery');
 const getLogStores = require('~/cache/getLogStores');
 const { checkBan } = require('~/server/middleware');
@@ -105,6 +106,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         }
       }
       res.redirect(redirectUri);
+      onSignIn(req.user);
     } catch (err) {
       logger.error('Error in setting authentication tokens:', err);
       next(err);

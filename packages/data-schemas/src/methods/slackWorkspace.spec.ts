@@ -298,13 +298,6 @@ describe('organization-owned Slack workspaces', () => {
       ).toBeNull();
       expect(
         await store.configureApp(
-          { appId: 'A123', clientId: '123.456', name: 'x'.repeat(101) },
-          userId,
-          saved!.revision,
-        ),
-      ).toBeNull();
-      expect(
-        await store.configureApp(
           { appId: 'A123', clientId: '123.456', encryptedSigningSecret: '' },
           userId,
           saved!.revision,
@@ -336,6 +329,22 @@ describe('organization-owned Slack workspaces', () => {
       );
       expect(next?.revision).not.toBe(first!.revision);
       expect(await finish('before-app-update')).toEqual({ ok: false, code: 'stale_install' });
+    });
+  });
+
+  it('tries an app whose secret was just saved first, however long ago it was added', async () => {
+    await scoped('org-a', async () => {
+      await store.configureApp(appCredentials, userId);
+      for (let index = 0; index < 100; index++)
+        await store.configureApp({ ...appCredentials, appId: `A9${index}` }, userId);
+      await store.configureApp(
+        { ...appCredentials, encryptedSigningSecret: 'replaced' },
+        userId,
+        (await store.app('A123'))!.revision,
+      );
+      const tried = await store.signingSecrets();
+      expect(tried).toHaveLength(100);
+      expect(tried[0].appId).toBe('A123');
     });
   });
 

@@ -172,4 +172,29 @@ describe('setUpRemoteAgentRun', () => {
 
     expect(modelBoundAgents).toEqual([primary, handoff, child, member, deep]);
   });
+
+  it('forwards agent.actions to loadToolDefinitions for remote runs', async () => {
+    const actions = ['api---example---com_action_act-1'];
+    const { run, services, initialize } = createRun();
+    await run;
+    const [[given]] = initialize.mock.calls as unknown as [[{ loadTools: LoadTools }]];
+    await given.loadTools({
+      provider: 'openAI',
+      agentId: 'agent-1',
+      tools: ['ping_action_api---example---com'],
+      actions,
+      model: 'gpt-4o',
+      tool_options: undefined,
+      tool_resources: undefined,
+      codeExecutionContext: {} as never,
+    });
+    expect(services.loadToolDefinitions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({
+          id: 'agent-1',
+          actions,
+        }),
+      }),
+    );
+  });
 });

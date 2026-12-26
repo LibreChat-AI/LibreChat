@@ -185,6 +185,7 @@ export class ConnectionsRepository {
         useSSRFProtection,
         allowedDomains,
         allowedAddresses,
+        ...(registry.programs && { programs: registry.programs }),
         capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
       },
       this.oauthOpts,

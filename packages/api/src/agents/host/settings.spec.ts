@@ -13,6 +13,8 @@ const host = {
   queueTimeoutMs: 5000,
   tokenTimeoutMs: 6000,
   ticketGraceMs: 7000,
+  programPingMs: 15000,
+  programIdleMs: 45000,
 };
 
 const env = { AGENT_SIGNING_KEY: 'signing-key-'.repeat(4), JWT_SECRET: 'login-key-'.repeat(4) };
@@ -39,7 +41,19 @@ describe('readRunHostSettings', () => {
       queueTimeoutMs: 5000,
       tokenTimeoutMs: 6000,
       ticketGraceMs: 7000,
+      programPingMs: 15000,
+      programIdleMs: 45000,
     });
+  });
+
+  it('takes the tokens from the environment without a token file', () => {
+    const absent = { host: { ...host, tokenFile: join(folder, 'absent') } };
+    expect(read(absent, true, { AGENT_HOST_TOKEN: `${next}\n${old}\n` })?.tokens).toEqual([
+      next,
+      old,
+    ]);
+    expect(() => read(absent, true, { AGENT_HOST_TOKEN: 'short' })).toThrow('at least 32');
+    expect(() => read(absent, true, { AGENT_HOST_TOKEN: ' ' })).toThrow('ENOENT');
   });
 
   it('refuses a setup in which the web process could not follow a run', () => {
@@ -50,6 +64,11 @@ describe('readRunHostSettings', () => {
     );
     writeFileSync(tokenFile, '\n');
     expect(() => read({ host }, true)).toThrow('holds no token');
+  });
+
+  it('refuses to end the connection of a program before the next sign of it is due', () => {
+    writeFileSync(tokenFile, next);
+    expect(() => read({ host: { ...host, programIdleMs: 20000 } }, true)).toThrow('programIdleMs');
   });
 
   it('refuses a token that the other process would not accept', () => {

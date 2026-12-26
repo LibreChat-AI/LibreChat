@@ -199,6 +199,9 @@ export function createPullRequestConnectionHandlers(deps: {
           ...(config != null ? { provider: config.provider } : {}),
           connected: stored.connected,
           ...(stored.flowId != null ? { flowId: stored.flowId } : {}),
+          ...(stored.expired === true ? { expired: true } : {}),
+          ...(stored.account != null ? { account: stored.account } : {}),
+          ...(stored.naming === true ? { naming: true } : {}),
         };
         res.status(200).json(body);
       } catch (error) {

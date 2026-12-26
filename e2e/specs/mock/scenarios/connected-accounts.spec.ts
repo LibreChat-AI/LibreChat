@@ -3,14 +3,21 @@ import { accountButton } from './ui-scale.helpers';
 import { expect, test } from '../fixtures';
 
 /**
- * The Connected Accounts row in Settings > Integrations > GitHub. The mock config has no pull request OAuth
+ * The account row in Settings > Integrations > GitHub. The mock config has no pull request OAuth
  * app, so startup is told one is configured and the connection endpoints are answered here:
  * each test drives the row through the states a real server reports.
  */
 
-type Status = { configured: boolean; connected: boolean; provider: 'github' } | 'error';
+type Status =
+  | { configured: boolean; connected: boolean; provider: 'github'; account?: { login: string } }
+  | 'error';
 
-const connected: Status = { configured: true, connected: true, provider: 'github' };
+const connected: Status = {
+  configured: true,
+  connected: true,
+  provider: 'github',
+  account: { login: 'mona-lane' },
+};
 const disconnected: Status = { configured: true, connected: false, provider: 'github' };
 
 const json = (route: Route, body: unknown, status = 200) =>
@@ -78,7 +85,7 @@ test.describe('connected accounts', () => {
     });
     const row = await openConnectedAccounts(page);
 
-    await expect(row.getByRole('status')).toHaveText('Connected');
+    await expect(row.getByRole('status')).toHaveText('mona-lane');
     await row.getByRole('button', { name: 'Disconnect GitHub' }).click();
     const confirm = page.getByRole('dialog', { name: 'Disconnect GitHub?' });
     await expect(confirm).toBeVisible();
@@ -110,7 +117,7 @@ test.describe('connected accounts', () => {
     await confirm.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirm).toBeHidden();
     await expect(trigger).toBeFocused();
-    await expect(row.getByRole('status')).toHaveText('Connected');
+    await expect(row.getByRole('status')).toHaveText('mona-lane');
   });
 
   test('a failed status check shows an error and Retry recovers the real state @scenario:connected-accounts-status-retry', async ({
@@ -119,14 +126,14 @@ test.describe('connected accounts', () => {
     const state = await mockConnection(page, 'error');
     const row = await openConnectedAccounts(page);
 
-    await expect(row.getByRole('status')).toHaveText("Couldn't check the connection", {
+    await expect(row.getByRole('status')).toHaveText("Couldn't check your account", {
       timeout: 20000,
     });
     state.status = connected;
     const retry = row.getByRole('button', { name: 'Retry' });
     await retry.click();
 
-    await expect(row.getByRole('status')).toHaveText('Connected');
+    await expect(row.getByRole('status')).toHaveText('mona-lane');
     await expect(row.getByRole('button', { name: 'Disconnect GitHub' })).toBeFocused();
   });
 

@@ -16,6 +16,8 @@ export interface ArtifactSweepDeps {
     | 'listDeletedArtifacts'
     | 'listUncheckedArtifacts'
     | 'finishArtifactDeletion'
+    | 'listDueArtifactMarkup'
+    | 'checkArtifactMarkup'
   >;
   store: Pick<ArtifactStore, 'remove'>;
   loadConfig: () => Promise<AppConfig | undefined>;
@@ -32,10 +34,10 @@ export interface ArtifactSweep {
 }
 
 /**
- * Deletes new artifacts that were left without an owner, finishes deleted ones and removes
- * content no version refers to. Any number of servers may run it: each blob is claimed, and
- * repeating a deletion changes nothing. With nothing to do, a pass is three indexed queries
- * that read no documents.
+ * Deletes new artifacts that were left without an owner, finishes deleted ones, and removes
+ * content no version refers to and drawings whose chats have ended. Any number of servers may run
+ * it: each blob is claimed, and repeating a deletion changes nothing. With nothing to do, a pass is
+ * four indexed queries that read no documents.
  */
 export function createArtifactSweeper(
   deps: ArtifactSweepDeps,
@@ -114,6 +116,15 @@ export function createArtifactSweeper(
               db.listDeletedArtifacts,
               db.finishArtifactDeletion,
               'Artifact deletion',
+              settings,
+            );
+            if (isShuttingDown()) {
+              return;
+            }
+            await drain(
+              db.listDueArtifactMarkup,
+              db.checkArtifactMarkup,
+              'Drawing check',
               settings,
             );
             if (isShuttingDown()) {

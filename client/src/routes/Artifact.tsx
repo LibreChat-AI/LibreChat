@@ -50,6 +50,7 @@ export default function Artifact() {
         onShow={show}
         onAsk={ask}
         fileLimit={config?.exhibitsFileSizeLimit}
+        canMark={config?.exhibitsMarkup}
         lead={isDrawer && <WorkspaceToggle />}
       />
     </PublicLinksContext.Provider>

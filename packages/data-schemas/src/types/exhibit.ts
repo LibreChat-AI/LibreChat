@@ -271,6 +271,55 @@ export interface ArtifactConsentKey {
   user: string;
 }
 
+/** What the page has at a place, as its script tells it. */
+export interface ArtifactMarkupElement {
+  /** Its tag, with its id and classes. */
+  name: string;
+  text?: string;
+}
+
+/** One mark of a drawing. */
+export interface ArtifactMarkupMark {
+  type: 'pen' | 'box' | 'arrow' | 'pin';
+  /** Left, top, width and height in thousandths of what was visible. For an arrow, its tip. */
+  box: number[];
+  /** Written by the page, so as untrusted as the artifact. Absent where no script can tell. */
+  element?: ArtifactMarkupElement;
+  inside?: ArtifactMarkupElement[];
+}
+
+/**
+ * Where a person marked a version, for the agent that reads their message. The message names it by
+ * its id and has their notes, which are not here. It ends with the chats that the message is in.
+ */
+export interface IArtifactMarkup {
+  markupId: string;
+  artifactId: string;
+  number: number;
+  user: Types.ObjectId;
+  /** Width and height of what was visible, in CSS pixels. */
+  size: number[];
+  marks: ArtifactMarkupMark[];
+  /** The chats it was sent in. */
+  chats: string[];
+  /** Until it is sent. */
+  expiresAt?: Date;
+  /** Where the deployment limits how long a drawing lasts. */
+  endsAt?: Date;
+  /** When to look whether its chats are still there. */
+  checkAt?: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type LeanArtifactMarkup = IArtifactMarkup & { _id: Types.ObjectId };
+
+export type SaveArtifactMarkupInput = Pick<
+  IArtifactMarkup,
+  'artifactId' | 'number' | 'size' | 'marks' | 'endsAt'
+> & { user: string };
+
 /**
  * The public address of an artifact. Whoever has it may look, without an account. There is one for
  * each artifact at most, so that its owner sees at a glance whether the artifact is public.

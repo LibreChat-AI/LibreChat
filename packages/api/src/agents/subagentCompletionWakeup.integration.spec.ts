@@ -113,15 +113,49 @@ async function child(taskId: string, settled: boolean) {
   return { taskId, threadId };
 }
 
+function signal() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 /**
  * Real queue, engine, execution host and resolver. Only the chat route is
  * stood in for: it enforces the generation admission fence the way the job
- * store does, appends the wake-up turn, and finishes the generation at once.
+ * store does, appends the wake-up turn while its generation runs, and finishes
+ * the generation at once.
+ *
+ * `overlap` makes the second delivery read the parent as idle, and then its messages
+ * when the first one's turn has saved its user message but not its answer.
  */
-function harness({ race = false, concurrency = 4 } = {}) {
+function harness({ race = false, overlap = false } = {}) {
   let time = Date.now();
   const arrivals: Array<() => void> = [];
   let epoch = 0;
+  let running = false;
+  const bothReading = signal();
+  const userMessageSaved = signal();
+  const halfTurnRead = signal();
+  let reads = 0;
+  const getMessages: typeof methods.getMessages = async (...args) => {
+    if (!overlap || args[0].conversationId !== conversationId) {
+      return methods.getMessages(...args);
+    }
+    const read = ++reads;
+    if (read === 1) {
+      await bothReading.promise;
+    }
+    if (read !== 2) {
+      return methods.getMessages(...args);
+    }
+    bothReading.resolve();
+    await userMessageSaved.promise;
+    const rows = await methods.getMessages(...args);
+    halfTurnRead.resolve();
+    return rows;
+  };
   const admitted: Array<{ parentMessageId: string; taskId: string }> = [];
   const rejected: string[] = [];
   const fetch: AgentTriggerFetch = async (_url, init) => {
@@ -148,17 +182,23 @@ function harness({ race = false, concurrency = 4 } = {}) {
       );
     }
     epoch += 1;
+    running = true;
     admitted.push({ parentMessageId: body.parentMessageId, taskId });
     await message({
       messageId: `wake-${taskId}`,
       parentMessageId: body.parentMessageId,
       isCreatedByUser: true,
     });
+    if (overlap && admitted.length === 1) {
+      userMessageSaved.resolve();
+      await halfTurnRead.promise;
+    }
     await message({
       messageId: `reply-${taskId}`,
       parentMessageId: `wake-${taskId}`,
       isCreatedByUser: false,
     });
+    running = false;
     return Response.json({
       status: 'started',
       streamId: conversationId,
@@ -168,8 +208,8 @@ function harness({ race = false, concurrency = 4 } = {}) {
   };
   const host = createAgentTriggerExecutionHost({
     prepareContinue: createSubagentCompletionWakeupResolver({
-      methods,
-      getGenerationJob: async () => null,
+      methods: { ...methods, getMessages },
+      getGenerationJob: async () => (running ? { createdAt: epoch, status: 'running' } : null),
       getGenerationEpoch: async () => epoch,
       now: () => time,
     }),
@@ -191,7 +231,7 @@ function harness({ race = false, concurrency = 4 } = {}) {
   };
   const engine = createAgentTriggerDeliveryEngine(
     { store, dispatch: host.dispatch, now: () => new Date(time) },
-    { concurrency },
+    { concurrency: 4 },
   );
   const notify = createSubagentCompletionWakeupHandler(async (envelope, options) =>
     methods.enqueueAgentTriggerDelivery(prepareAgentTriggerDelivery(envelope, options)),
@@ -290,8 +330,7 @@ describe('subagent completion wake-up lanes', () => {
   });
 
   it('delivers settled siblings while an earlier child is still running', async () => {
-    // Exercise independent lanes without racing the fixture's two parent-message writes.
-    const { admitted, register, drain } = harness({ concurrency: 1 });
+    const { admitted, register, drain } = harness();
     const stuck = await child('task-a', false);
     const ready = [await child('task-b', true), await child('task-c', true)];
     for (const task of [stuck, ...ready]) {
@@ -327,6 +366,23 @@ describe('subagent completion wake-up lanes', () => {
       parentMessageId: anchor,
     });
     expect(children).toBe(1);
+  });
+
+  it('delivers a sibling that read the branch in the middle of the turn before it', async () => {
+    const { admitted, register, drain } = harness({ overlap: true });
+    const tasks = [await child('task-b', true), await child('task-c', true)];
+    for (const task of tasks) {
+      await register(task);
+    }
+
+    await drain(4);
+
+    expect(admitted.map(({ taskId }) => taskId).sort()).toEqual(['task-b', 'task-c']);
+    const [first, second] = admitted;
+    expect(first.parentMessageId).toBe(anchor);
+    expect(second.parentMessageId).toBe(`reply-${first.taskId}`);
+    expect(await deliveryStatus('task-b')).toBe('succeeded');
+    expect(await deliveryStatus('task-c')).toBe('succeeded');
   });
 
   it('delivers the earlier child once it settles, after the siblings that overtook it', async () => {

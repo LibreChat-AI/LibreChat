@@ -9,6 +9,7 @@ import { auditUsage, byAttempt, Store } from './store.mts';
 import { MODELS, NATIVE, PROVIDER, THINKING } from './config.mts';
 import { Normalizer, settleOrder } from './normalize.mts';
 import { Provider } from './provider.mts';
+import { Partner } from './partner.mts';
 import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
 import { Search } from './search.mts';
@@ -41,6 +42,7 @@ export class Harness {
   readonly mcp = new Mcp(this.timeline);
   readonly code = new Code();
   readonly search = new Search();
+  readonly partner = new Partner();
   readonly identity = new Identity();
   readonly server: Server;
   readonly client = new Client(() => this.server.origin, this.timeline);
@@ -70,8 +72,12 @@ export class Harness {
       mcp: await this.mcp.start(),
       ...(this.setup.code && { code: await this.code.start() }),
       ...(this.setup.search && { search: await this.search.start() }),
+      ...(this.setup.limited && { partner: await this.partner.start() }),
       ...(this.setup.signIn && {
         identity: { issuer: await this.identity.start(), ca: this.identity.ca },
+      }),
+      ...(this.setup.stored && {
+        service: { issuer: await this.identity.start(), ca: this.identity.ca },
       }),
     };
     await this.server.start(this.urls);
@@ -97,6 +103,7 @@ export class Harness {
         this.mcp.stop(),
         this.code.stop(),
         this.search.stop(),
+        this.partner.stop(),
         this.identity.stop(),
       ]);
     }
@@ -292,7 +299,7 @@ export function setup(options: Setup = {}): Harness {
 }
 
 /** As `setup`, with a second server of the same installation; `second` talks to that one. */
-export function pair(options: Setup): { harness: Harness; second: Client } {
+export function pair(options: Setup): { harness: Harness; second: Client; log: () => string } {
   const harness = new Harness(options);
   let other: Server | undefined;
   before(
@@ -316,5 +323,6 @@ export function pair(options: Setup): { harness: Harness; second: Client } {
     if (!other) throw new Error('The second server has not started');
     return other.origin;
   };
-  return { harness, second: new Client(origin, harness.timeline) };
+  const log = () => other?.tail() ?? '';
+  return { harness, second: new Client(origin, harness.timeline), log };
 }

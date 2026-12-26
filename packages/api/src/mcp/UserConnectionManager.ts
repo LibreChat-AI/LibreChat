@@ -1168,6 +1168,7 @@ export abstract class UserConnectionManager {
         allowedAddresses,
         ephemeralConnection,
         cycles: this.cycles.for(userId, serverName),
+        ...(registry.programs && { programs: registry.programs }),
         capabilityProfile,
         ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
           operationLimits: mcpApps.operationLimits,

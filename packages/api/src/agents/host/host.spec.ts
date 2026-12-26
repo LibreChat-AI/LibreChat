@@ -75,7 +75,8 @@ const grant = {
   keys: deriveRunKeys(textKey, 'tenant-1'),
   settings: new Map([['v3:sealed', 'opened']]),
 };
-const readGrant = jest.fn(async () => grant);
+const balance = { enabled: true, startBalance: 500 };
+const readGrant = jest.fn(async () => ({ ...grant, balance }));
 
 /** Who calls, beyond what `signIn` sets, and who is told that the run is over. */
 interface Caller {
@@ -274,6 +275,7 @@ describe('a chat turn on a host', () => {
         ticketId: expect.any(String),
         issuedAt: expect.any(Number),
         turn: true,
+        balance,
         signIn: {
           kind: 'person',
           person: {
@@ -529,7 +531,9 @@ describe('a run on a host', () => {
         runId: 'request-1',
         userId: 'user-1',
         tenantId: 'tenant-1',
+        ip: '127.0.0.1',
         ticketId: expect.any(String),
+        balance,
         issuedAt: expect.any(Number),
       },
     });
@@ -605,7 +609,12 @@ describe('a run on a host', () => {
       app.post(chatPath, (req, res) => {
         const claims = { purpose: 'responses_background' as const, responseId: 'response-1' };
         ingress
-          .handOverWorker(req, res, { ...claims, userId: 'user-1', sourceKeyId: 'key-1' })
+          .handOverWorker(
+            req,
+            res,
+            { ...claims, userId: 'user-1', sourceKeyId: 'key-1' },
+            { read: jest.fn() },
+          )
           .then(resolve, reject);
       });
     });
@@ -616,6 +625,7 @@ describe('a run on a host', () => {
       runId: 'response-1',
       signIn: { kind: 'key', keyId: 'key-1' },
       queued: true,
+      balance,
     });
     expect(end).not.toHaveBeenCalled();
   });
@@ -676,7 +686,9 @@ describe('a run on a host', () => {
     app.post('/api/agents/v1/responses', async (req, res) => {
       const claims = { purpose: 'responses_background' as const, responseId: 'response-1' };
       const owner = { userId: 'user-1', sourceKeyId: 'key-1' };
-      expect(await ingress.handOverWorker(req, res, { ...claims, ...owner })).toBe(true);
+      expect(
+        await ingress.handOverWorker(req, res, { ...claims, ...owner }, { read: jest.fn() }),
+      ).toBe(true);
       setTimeout(done, 200);
     });
     const origin = await listen(app);
@@ -891,5 +903,14 @@ describe('a run ticket', () => {
     expect(mintRunTicket(claims, secret).ticketId).not.toBe(ticketId);
     expect(readRunTicket(ticket, 'another')).toBeNull();
     expect(readRunTicket('nonsense', secret)).toBeNull();
+  });
+
+  it('carries only how a balance starts and refills', () => {
+    const settings = { ...balance, reservationTtlMs: 60_000, display: 'credits' };
+    const { ticket } = mintRunTicket(
+      { runId: 'run-1', userId: 'user-1', balance: settings },
+      secret,
+    );
+    expect(readRunTicket(ticket, secret)?.balance).toEqual(balance);
   });
 });

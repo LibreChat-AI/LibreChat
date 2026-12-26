@@ -6,6 +6,7 @@ const {
   getAgentActionWriteStatus,
   planActionSaveForRequest,
   deleteActionForRequest,
+  listEditableAttachedActions,
   legacyActionDomainEncode,
   checkActionOAuthForRequest,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
@@ -52,14 +53,7 @@ router.get('/', async (req, res) => {
       requiredPermissions: PermissionBits.EDIT,
     });
 
-    const agentsResponse = await db.getListAgentsByAccess({
-      accessibleIds: editableAgentObjectIds,
-      limit: null,
-    });
-
-    const editableAgentIds = agentsResponse.data.map((agent) => agent.id);
-    const actions =
-      editableAgentIds.length > 0 ? await db.getActions({ agentId: editableAgentIds }) : [];
+    const actions = await listEditableAttachedActions(editableAgentObjectIds, db);
 
     for (const action of actions) {
       if (blockFilteredActionProjection(req.config?.filters, res, action)) {
@@ -111,7 +105,7 @@ router.post(
       const metadata = await encryptMetadata(removeNullishValues(_metadata, true));
       const appConfig = req.config;
 
-      const encodedDomain = await domainParser(metadata.domain, true);
+      const encodedDomain = await domainParser(metadata.domain);
 
       if (!encodedDomain) {
         return res.status(400).json({ message: 'No domain provided' });

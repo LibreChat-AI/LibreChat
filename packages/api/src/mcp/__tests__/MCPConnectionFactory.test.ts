@@ -8,6 +8,7 @@ import {
   MCPTokenStorage,
   OboTokenResolutionError,
   ReauthenticationRequiredError,
+  MCPTokenStorageUnavailableError,
 } from '~/mcp/oauth';
 import {
   MCPAuthenticationRejectedError,
@@ -6621,6 +6622,83 @@ describe('MCPConnectionFactory', () => {
       await expect(
         MCPConnectionFactory.create({ serverName: 'bigquery', serverConfig }, oauthOptions),
       ).rejects.toThrow('OAuth flow initiated - return early');
+    });
+
+    it('should use a sign-in that ends after no tokens were found', async () => {
+      const serverConfig = makeOAuthServerConfig();
+      const tokens: MCPOAuthTokens = {
+        access_token: 'bq-token',
+        token_type: 'Bearer',
+        obtained_at: Date.now(),
+      };
+      mockProcessMCPEnv.mockReturnValue(serverConfig);
+      mockFlowManager.createFlowWithHandler.mockResolvedValueOnce(null).mockResolvedValue(tokens);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow-bq');
+      mockFlowManager.getFlowState.mockResolvedValue({
+        type: 'mcp_oauth',
+        status: 'COMPLETED',
+        metadata: { state: 'state-xyz' },
+        createdAt: Date.now(),
+        completedAt: Date.now(),
+      });
+      wireEventHandlers(mockConnectionInstance);
+      mockConnectionInstance.isConnected.mockResolvedValue(true);
+
+      await MCPConnectionFactory.create(
+        { serverName: 'bigquery', serverConfig },
+        makeOAuthOptions(),
+      );
+
+      expect(mockConnectionInstance.setOAuthTokens).toHaveBeenCalledWith(tokens);
+      expect(mockFlowManager.deleteFlowIfCurrent).not.toHaveBeenCalled();
+      expect(mockMCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
+    });
+
+    it('should keep a finished sign-in whose tokens cannot be read', async () => {
+      const serverConfig = makeOAuthServerConfig();
+      const unavailable = new MCPTokenStorageUnavailableError('bigquery', new Error('down'));
+      mockProcessMCPEnv.mockReturnValue(serverConfig);
+      mockFlowManager.createFlowWithHandler
+        .mockResolvedValueOnce(null)
+        .mockRejectedValue(unavailable);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow-bq');
+      mockFlowManager.getFlowState.mockResolvedValue({
+        type: 'mcp_oauth',
+        status: 'COMPLETED',
+        metadata: { state: 'state-xyz' },
+        createdAt: Date.now(),
+        completedAt: Date.now(),
+      });
+      wireEventHandlers(mockConnectionInstance);
+
+      await expect(
+        MCPConnectionFactory.create({ serverName: 'bigquery', serverConfig }, makeOAuthOptions()),
+      ).rejects.toBe(unavailable);
+
+      expect(mockFlowManager.deleteFlowIfCurrent).not.toHaveBeenCalled();
+      expect(mockMCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
+    });
+
+    it('should end with the reason of its caller when that stops during the sign-in', async () => {
+      const serverConfig = makeOAuthServerConfig();
+      const stop = new AbortController();
+      const reason = new Error('stopped');
+      mockProcessMCPEnv.mockReturnValue(serverConfig);
+      mockFlowManager.createFlowWithHandler.mockResolvedValue(null);
+      mockMCPOAuthHandler.generateFlowId.mockReturnValue('flow-bq');
+      mockMCPOAuthHandler.initiateOAuthFlow.mockImplementation(async () => {
+        stop.abort(reason);
+        throw new Error('sign-in cancelled');
+      });
+      mockFlowManager.getFlowState.mockResolvedValue(null);
+      wireEventHandlers(mockConnectionInstance);
+
+      await expect(
+        MCPConnectionFactory.create(
+          { serverName: 'bigquery', serverConfig },
+          { ...makeOAuthOptions(), signal: stop.signal },
+        ),
+      ).rejects.toBe(reason);
     });
 
     it('should throw when requiresOAuth is true but url is missing', async () => {
