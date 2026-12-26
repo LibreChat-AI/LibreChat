@@ -17,6 +17,7 @@ import type { createUserGroupMethods } from './userGroup';
 import type { ITransaction } from '~/schema/transaction';
 import type { createAclEntryMethods } from './aclEntry';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { buildRetentionVisibilityFilter } from '~/utils/retention';
 
 export interface SessionReaderScope {
   userId: string;
@@ -141,6 +142,8 @@ function page<T extends Row>(rows: T[], limit: number, position: (row: T) => Ses
 const string = (path: string) => ({ $cond: [{ $eq: [{ $type: path }, 'string'] }, path, ''] });
 const prefix = (expr: object, limit: number) => ({ $substrCP: [expr, 0, limit] });
 const absent = (field: string) => ({ $eq: [{ $type: `$${field}` }, 'missing'] });
+/** Missing or null, as `{ field: null }` matches in a query. */
+const unset = (field: string) => ({ $eq: [{ $ifNull: [`$${field}`, null] }, null] });
 
 export function createSessionReadMethods(
   mongoose: typeof import('mongoose'),
@@ -176,12 +179,12 @@ function reader(
       agent_id: /^agent_/,
       conversationId: /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i,
       isArchived: { $ne: true },
-      isTemporary: false,
+      ...buildRetentionVisibilityFilter<IConversation>(now),
       subagentThread: { $exists: false },
       agentEventBinding: { $exists: false },
       playgroundPublication: { $exists: false },
       messageDeletionInProgress: { $exists: false },
-      $nor: [{ expiredAt: { $lte: now } }, { retentionDeadline: { $lte: now } }],
+      $nor: [{ retentionDeadline: { $lte: now } }],
     };
   }
 
@@ -362,8 +365,14 @@ function reader(
               $cond: [
                 {
                   $and: [
-                    { $eq: ['$isTemporary', false] },
-                    { $eq: ['$unfinished', false] },
+                    // `buildRetentionVisibilityFilter` as an expression: a hidden row must still page.
+                    {
+                      $or: [
+                        { $eq: ['$isTemporary', false] },
+                        { $and: [unset('isTemporary'), unset('expiredAt')] },
+                      ],
+                    },
+                    { $ne: ['$unfinished', true] },
                     { $ne: ['$error', true] },
                     { $gt: [{ $ifNull: ['$expiredAt', new Date(8640000000000000)] }, new Date()] },
                     absent('snapshotOwner'),
