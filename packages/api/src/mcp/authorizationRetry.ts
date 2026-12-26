@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { MCPRecoveryGenerationScope } from './catalog/recovery';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
 import { registerShutdownTask } from '~/app/shutdown';
@@ -68,6 +69,34 @@ export interface MCPAuthorizationFenceRetryService {
     policy?: MCPAuthorizationFenceRetryWorkerPolicy,
   ): void;
   stop(): Promise<void>;
+}
+
+export interface AuthorizationRetryStart {
+  /** For a process that cannot open stored credentials. */
+  sealed?: boolean;
+  config?: AppConfig;
+  start: MCPAuthorizationFenceRetryService['start'];
+  invalidate: Parameters<MCPAuthorizationFenceRetryService['start']>[0];
+}
+
+/**
+ * Starts the retries with the deployment's settings. A sealed process starts none: sign-ins change
+ * in the process that stores them, which also repeats what failed then.
+ */
+export function startAuthorizationRetries({
+  sealed,
+  config,
+  start,
+  invalidate,
+}: AuthorizationRetryStart): void {
+  if (sealed) return;
+  const recovery = config?.mcpSettings?.catalogRecovery;
+  start(invalidate, {
+    intervalMs: recovery?.authorizationFenceRetryIntervalMs,
+    batchSize: recovery?.authorizationFenceRetryBatchSize,
+    attemptTimeoutMs: recovery?.authorizationFenceTimeoutMs,
+    idleCeilingMs: config?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
+  });
 }
 
 /** Owns durable authorization-fence retry lifecycle independently of the legacy server adapter. */
