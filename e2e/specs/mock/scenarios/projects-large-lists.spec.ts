@@ -169,7 +169,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     await expect(page.getByRole('main').getByText('No projects yet')).toHaveCount(0);
 
     failInitial = false;
-    await mainAlert.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('main').getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.locator('main [role="listitem"][aria-posinset] > a').first()).toBeVisible({
       timeout: 15000,
     });
@@ -229,7 +229,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     await expect(page.getByText('Project not found')).toHaveCount(0);
 
     workspaceStatus = 404;
-    await wsAlert.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('Project not found')).toBeVisible({ timeout: 25000 });
   });
 
