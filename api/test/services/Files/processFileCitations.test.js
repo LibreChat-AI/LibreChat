@@ -12,11 +12,13 @@ jest.mock('~/models', () => ({
 }));
 
 jest.mock('@librechat/api', () => {
-  const { applyCitationLimits, selectFileCitationSources } = jest.requireActual('@librechat/api');
+  const { applyCitationLimits, selectFileCitationSources, enrichFileCitations } =
+    jest.requireActual('@librechat/api');
   return {
     applyCitationLimits,
     checkAccess: jest.fn().mockResolvedValue(true),
     selectFileCitationSources,
+    enrichFileCitations,
   };
 });
 
