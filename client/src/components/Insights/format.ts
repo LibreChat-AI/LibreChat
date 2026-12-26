@@ -1,25 +1,35 @@
+/** Keep only the last locale and precision for each style, never the formatted values. */
+function formatter(options: Intl.NumberFormatOptions = {}) {
+  let last: { locale: string; digits?: number; format: Intl.NumberFormat['format'] } | undefined;
+
+  return (value: number, locale: string, digits?: number) => {
+    if (!last || last.locale !== locale || last.digits !== digits) {
+      const number = new Intl.NumberFormat(locale, { ...options, maximumFractionDigits: digits });
+      last = { locale, digits, format: number.format };
+    }
+    return last.format(value);
+  };
+}
+
+const short = formatter({ notation: 'compact' });
+const decimal = formatter();
+const dollars = formatter({ style: 'currency', currency: 'USD' });
+const share = formatter({ style: 'percent' });
+
 export function compact(value: number, locale: string) {
-  return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(
-    value,
-  );
+  return short(value, locale, 1);
 }
 
 export function exact(value: number, locale: string) {
-  return new Intl.NumberFormat(locale).format(value);
+  return decimal(value, locale);
 }
 
 export function currency(value: number, locale: string) {
-  return new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: value < 10 ? 2 : 0,
-  }).format(value);
+  return dollars(value, locale, value < 10 ? 2 : 0);
 }
 
 export function percent(value: number, locale: string, digits = 0) {
-  return new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: digits }).format(
-    value,
-  );
+  return share(value, locale, digits);
 }
 
 /** The change against the previous period, or `null` when there is nothing to compare with. */
