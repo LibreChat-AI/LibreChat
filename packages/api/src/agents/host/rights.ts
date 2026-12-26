@@ -74,9 +74,10 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   configs: READ,
   accessroles: READ,
   systemgrants: READ,
-  aclentries: WRITE,
+  aclentries: READ,
   agentapikeys: CHANGE,
-  toolapprovalgrants: WRITE,
+  /* Deleted with a chat that could not be used. */
+  toolapprovalgrants: ['remove'],
 
   /* What runs are made of, and what an agent can create or change for its user. */
   agents: WRITE,
@@ -84,8 +85,6 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   mcpservers: READ,
   mcpnames: READ,
   pluginauths: READ,
-  /* Tells whether an approval was given under the sign-in that is stored now. */
-  tokens: READ,
   prompts: READ,
   promptgroups: CHANGE,
   memoryentries: WRITE,

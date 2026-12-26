@@ -2823,6 +2823,14 @@ export const agentsEndpointSchema = baseEndpointSchema
            * longer than this, and then goes on without new tokens.
            */
           ticketGraceMs: z.number().int().min(0).max(86400000).default(3600000),
+          /**
+           * MCP servers that are programs (`type: stdio`) run in the run process. How often each
+           * side of such a connection says that it is there. Keep it below the time after which a
+           * proxy between the two closes a quiet connection.
+           */
+          programPingMs: z.number().int().min(1000).max(300000).default(15000),
+          /** After how long without a sign of the other side the connection and the program end. */
+          programIdleMs: z.number().int().min(2000).max(600000).default(45000),
         })
         .strict()
         .optional(),

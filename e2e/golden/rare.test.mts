@@ -93,6 +93,34 @@ test('an approval given once for all calls is not asked for again', async () => 
   assert.match(told(), /plain echo two/);
 });
 
+test('a background response remembers an approval given once for all calls', async () => {
+  const run = new Case(harness);
+  const agent = await run.agent('main', {
+    tools: [TOOL],
+    tool_options: { [TOOL]: { approval_mode: 'always', approval_revision: randomUUID() } },
+  });
+  run.script('main', call(TOOL, { value: 'one' }), { text: ['Done'] });
+  const request = ask('responses', agent, 'Hi', { background: true });
+  const id = text((await remote.post('responses', request)).body, 'id');
+  const paused = await remote.poll(id, (body) => at(body, 'required_action') != null);
+  const path = `/api/agents/responses/${id}/review`;
+  const { token } = harness.owner;
+  const review = await harness.client.send(path, { token });
+  const called = /call_golden_\w+/.exec(JSON.stringify(review.body))?.[0] ?? '';
+  const remembered = () => rows('toolapprovalgrants').countDocuments({ toolName: TOOL });
+  const before = await remembered();
+  const decided = await harness.client.send(path, {
+    token,
+    body: {
+      actionId: text(paused.body, 'required_action', 'action_id'),
+      decisions: [{ tool_call_id: called, decision: 'approve' }],
+    },
+  });
+  assert.ok(decided.status < 300, JSON.stringify([decided, review]));
+  assert.equal(at((await remote.poll(id)).body, 'status'), 'completed');
+  assert.equal(await remembered(), before + 1);
+});
+
 test('an agent builds another one and changes it', async () => {
   const run = new Case(harness);
   const agent = await run.agent('main', { tools: ['agent_builder'] });

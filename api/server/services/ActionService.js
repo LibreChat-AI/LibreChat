@@ -5,14 +5,13 @@ const { logger } = require('@librechat/data-schemas');
 const {
   sendEvent,
   isAbortError,
-  detachOnAbort,
-  getTokenExpiresAt,
   getSafeErrorMetadata,
   describeActionFailure,
   getOAuthCallbackUrl,
   GenerationJobManager,
   getActionTransport,
   encryptSensitiveValue,
+  createActionSignIn,
   createActionTokenReader,
   validateActionOAuthMetadata,
   assertActionSignInAttended,
@@ -33,12 +32,9 @@ const { getLogStores } = require('~/cache');
 const protocolRegex = /^https?:\/\//;
 const replaceSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
 
-const readActionToken = createActionTokenReader({
-  findToken,
-  updateToken,
-  createToken,
-  getFlows: () => getActionFlowStateManager(getLogStores(CacheKeys.FLOWS)),
-});
+const getFlows = () => getActionFlowStateManager(getLogStores(CacheKeys.FLOWS));
+const readActionToken = createActionTokenReader({ findToken, updateToken, createToken, getFlows });
+const openActionSignIn = createActionSignIn({ getFlows, read: readActionToken });
 
 /** @param {string} domain */
 function stripProtocol(domain) {
@@ -153,6 +149,13 @@ async function createActionTool({
 
             const action_id = action.action_id;
             const identifier = `${userId}:${action.action_id}`;
+            const signIn = openActionSignIn({
+              userId,
+              action,
+              metadata,
+              encrypted,
+              limits: { allowedAddresses, allowedDomains, operatorDomains, timeoutMs },
+            });
             const requestLogin = async () => {
               assertActionSignInAttended(unattended);
               const { args: _args, stepId, ...toolCall } = config.toolCall ?? {};
@@ -211,17 +214,8 @@ async function createActionTool({
                   config?.signal,
                 );
                 logger.debug('Waiting for OAuth Authorization response', { action_id, identifier });
-                /** Detached rather than signalled. This key is `userId:action_id`,
-                 *  so a second run for the same action joins this very flow and
-                 *  the browser's OAuth callback reads its metadata to exchange
-                 *  the code; `monitorFlow` deletes the key when a waiter's signal
-                 *  aborts, which would strand the other run and discard an
-                 *  authorization the user already granted. Stopping only this
-                 *  waiter leaves the flow to finish for whoever else needs it,
-                 *  while keeping a late authorization from resuming this call
-                 *  into the API request below. */
-                const result = await detachOnAbort(
-                  flowManager.createFlow(identifier, 'oauth', {
+                const token = await signIn.wait(
+                  {
                     state: stateToken,
                     userId: userId,
                     client_url: metadata.auth.client_url,
@@ -234,7 +228,7 @@ async function createActionTool({
                     /** Encrypted values */
                     encrypted_oauth_client_id: encrypted.oauth_client_id,
                     encrypted_oauth_client_secret: encrypted.oauth_client_secret,
-                  }),
+                  },
                   config?.signal,
                 );
                 logger.debug('Received OAuth Authorization response', { action_id, identifier });
@@ -249,9 +243,8 @@ async function createActionTool({
                   sendEvent(res, successEventData);
                 }
                 await sleep(3000);
-                metadata.oauth_access_token = result.access_token;
-                const expiresAt = getTokenExpiresAt(result.expires_in);
-                metadata.oauth_token_expires_at = expiresAt?.toISOString();
+                metadata.oauth_access_token = token.access_token;
+                metadata.oauth_token_expires_at = token.expires_at;
               } catch (error) {
                 /** A stopped run is not an authentication failure. Relabelling it
                  *  loses the abort identity every downstream boundary keys on and
@@ -265,14 +258,7 @@ async function createActionTool({
               }
             };
 
-            const token = await readActionToken({
-              userId,
-              metadata: { ...metadata, ...encrypted },
-              actionId: action_id,
-              agentId: action.agent_id,
-              limits: { allowedAddresses, allowedDomains, operatorDomains, timeoutMs },
-              signal: config?.signal,
-            });
+            const token = await signIn.read(config?.signal);
             if (token) {
               metadata.oauth_access_token = token.access_token;
               metadata.oauth_token_expires_at = token.expires_at;

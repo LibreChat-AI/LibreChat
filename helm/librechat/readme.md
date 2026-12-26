@@ -139,6 +139,110 @@ period, so add its duration on top. Setting the value to `null` falls back to
 the Kubernetes default of 30 seconds, and the chart notes print a warning for
 anything at or below 60.
 
+## Agent runs in their own process
+
+`agentHost.enabled=true` adds a second Deployment of the same image that executes agent runs. The web process hands runs to it and passes their answers on. The default is `false`, and then nothing about the release changes.
+
+What each process gets:
+
+| | Web process | Run process |
+| --- | --- | --- |
+| Secret | `global.librechat.existingSecretName` | `agentHost.existingSecretName`, which has to be another one |
+| `librechat.configEnv` | all of it | without the names only the web process uses, plus `agentHost.configEnv` |
+| `global.librechat.env`, `volumes` | yes | no; it has `agentHost.env` and `agentHost.volumes` |
+| `librechat.yaml` and the token of `agentHost.tokenSecret` | yes | yes |
+| ServiceAccount | the chart's | its own, without an API token |
+
+Both processes need the same `AGENT_SIGNING_KEY`, a new value from `openssl rand -hex 32`. It signs what a run hands out and the web process checks later, such as the sign-in links of actions.
+
+The run process does not start with a secret that only the web process uses, such as `JWT_SECRET`, `CREDS_KEY`, `RAG_JWT_SECRET`, `CODEAPI_JWT_PRIVATE_KEY`, `OPENID_CLIENT_SECRET` or the variable that `pairing.tokenEnv` names in `librechat.yaml` (`CODE_BRIDGE_ADMIN_TOKEN`). It asks the web process for the stored keys of a run and for the state of a person's own computer. The other `CODEAPI_JWT_*` settings go to both.
+
+The run process has a database login with only the rights that runs need, by collection. It reads users without their passwords, second factors and sessions, and creates or drops no collection and no index. It starts from a copy of `node` that its user can start but not read, so Linux does not let other programs of the same user, such as MCP servers of type `stdio`, read its environment or memory.
+
+Setup:
+
+1. Redis is required: `redis.enabled=true`, or your own with `USE_REDIS=true`. `image.tag` has to be a release that contains `api/server/agent-host.js`; both Deployments use the same tag.
+2. Create a database login for the run process. The image prints the rights that its release needs. For the bundled MongoDB:
+
+   ```
+   docker run --rm registry.librechat.ai/librechat-ai/librechat:<tag> npm run --silent agent-host:rights -- LibreChat > rights.json
+   kubectl exec -i deployment/<release>-mongodb -- sh -c 'cat > /tmp/rights.json' < rights.json
+   kubectl exec -it deployment/<release>-mongodb -- mongosh admin -u root -p
+   ```
+
+   Then enter:
+
+   ```
+   const privileges = JSON.parse(fs.readFileSync("/tmp/rights.json", "utf8"))
+   db.createRole({ role: "agent-host", privileges, roles: [] })
+   db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: ["agent-host"] })
+   ```
+
+   If `librechat.yaml` renames the checkpoint collections, replace `agent_checkpoints` and `agent_checkpoint_writes` in `rights.json` with those names first. The web process also needs a right to update the view `run_users`, which `root` has and `readWrite` has not. For that, and for Amazon DocumentDB 5 and older, see [With another MongoDB](../../docs/agent-host.md#with-another-mongodb).
+
+3. Add `AGENT_SIGNING_KEY` to the Secret of the web process.
+4. Create the two Secrets of the run process. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), `AGENT_SIGNING_KEY`, the provider keys agents use, every other variable that `librechat.yaml` names for models, MCP servers or tools, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
+
+   ```
+   kubectl create secret generic librechat-agent-host --from-env-file=run.env
+   openssl rand -hex 32 | tr -d '\n' | kubectl create secret generic librechat-agent-host-token --from-file=token=/dev/stdin
+   ```
+
+5. Set the values. If `DOMAIN_CLIENT`, `DOMAIN_SERVER` or another setting that runs use comes from `global.librechat.env` or the web process's Secret instead of `librechat.configEnv`, add it to `agentHost.configEnv`. The chart names the address of each process when the block in `librechat.yaml` is missing:
+
+   ```yaml
+   agentHost:
+     enabled: true
+     existingSecretName: librechat-agent-host
+     tokenSecret:
+       name: librechat-agent-host-token
+   librechat:
+     configYamlContent: |
+       version: 1.3.20
+       endpoints:
+         agents:
+           host:
+             url: http://<release>-librechat-agent-host:3081
+             webUrl: http://<release>-librechat:3080
+             tokenFile: /etc/librechat/agent-host/token
+   ```
+
+**Files.** Object storage is the better choice: keep files in S3, Azure or Firebase and set `agentHost.sharedImageVolume=false`. With local file storage both processes have to see the same files, so the chart asks for two shared volumes:
+
+- images: `agentHost.sharedImageVolume=true`, which needs `librechat.imageVolume.accessModes: ReadWriteMany`;
+- other uploads: a `ReadWriteMany` volume of your own at `/app/uploads` in both Deployments. It also keeps these files, which otherwise end with the pod.
+
+  ```yaml
+  volumes: &volumes
+    - name: uploads
+      persistentVolumeClaim:
+        claimName: librechat-uploads
+  volumeMounts: &mounts
+    - name: uploads
+      mountPath: /app/uploads
+  agentHost:
+    volumes: *volumes
+    volumeMounts: *mounts
+  ```
+
+**Network.** `agentHost.networkPolicy` allows the web process, other replicas of the run process and `metricsFrom` in, and out to DNS, the web process, those replicas, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies. It applies to the run process only. The web process calls remote A2A agents as well, so a policy of your own for it has to allow the way out to them.
+
+**MCP servers of type `stdio`.** The run process starts their programs, also for tool lists and MCP Apps; the web process starts none.
+
+- Files that a program needs go into `agentHost.volumes` and `agentHost.volumeMounts`. The folder of `DEPLOYMENT_PLUGINS_DIR`, if you use one, has to be in both Deployments.
+- Variables that `librechat.yaml` names for such a server, or for a remote A2A agent, have to have the same value in both processes. For such a server it cannot name one that the run process does not start with, such as `JWT_SECRET`.
+- A limit in `agentHost.resources` has to count the programs of all web replicas and all users.
+- Replicas of the run process pass messages on to each other at the pod address where a connection came in, on the container's port. The network policy of this chart allows it. With more than one replica, a sidecar that hands connections over from a loopback address breaks it.
+- The settings `programPingMs` and `programIdleMs`, and what a proxy between the two processes has to allow, are described in [MCP servers of type `stdio`](../../docs/agent-host.md#mcp-servers-of-type-stdio).
+
+**Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis, the indexes that the web process builds and a view `run_users` that leaves out all that this release leaves out. It returns 503 during shutdown. While an index, the view or a right is missing, the log of the run process names it. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
+
+**Shutdown.** The run process has the same 60 seconds as described above and the same rule for `agentHost.terminationGracePeriodSeconds`; a longer value alone does not give runs more time. `agentHost.lifecycle` waits 5 seconds before SIGTERM so that the Service stops sending runs there first.
+
+**Upgrades.** Before each one, print the rights with the new tag, copy them as in step 2 and enter the first line there, then `db.updateRole("agent-host", { privileges })`. Both Deployments roll at the same time, in no particular order. If `mcpServers` changed, a run process that starts before the new web process knows only the old servers until the web process is up.
+
+**Changing the token.** The file may hold several tokens, one per line: all are accepted and the first is sent. Add the new one as the second line, then move it to the first, then remove the old one, and restart both Deployments after each step.
+
 ## Generation protocol compatibility
 
 Generation protocol v2 is selected automatically; no deployment setting is

@@ -43,12 +43,46 @@ export const COUNTED = {
   config: { roleCache: { enabled: true, changeStreamsEnabled: false, ttlMs: 300_000 } },
 } as const;
 
+/** Names a token of the person's sign-in, in an environment variable of the web process only. */
+export const SPLIT = { GOLDEN_SPLIT: '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}' };
+
+/** MCP servers that are programs (`program.mjs`), each given something else. */
+function createPrograms(log: string) {
+  const program = (name: string, given: string, rest = {}) => ({
+    type: 'stdio',
+    command: process.execPath,
+    args: [path.join(import.meta.dirname, 'program.mjs')],
+    env: { PROGRAM_LOG: log, PROGRAM_NAME: name, GIVEN: given },
+    ...rest,
+  });
+  const value = { GOLDEN_VALUE: { title: 'Value', description: 'A saved value' } };
+  return {
+    shared: program('shared', 'nothing'),
+    personal: program('personal', '{{GOLDEN_VALUE}} {{LIBRECHAT_USER_EMAIL}}', {
+      customUserVars: value,
+      startup: false,
+    }),
+    tokened: program('tokened', '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}', { startup: false }),
+    turned: program('turned', '{{LIBRECHAT_BODY_CONVERSATIONID}}', { startup: false }),
+    split: program('split', '${GOLDEN_SPLIT}', { startup: false }),
+  };
+}
+
 /** MCP servers that a person signs in to. */
 const SIGNED_IN = new Set(['locked', 'renewed']);
 
+/** Agents of this runtime answer on another system. */
+export const PARTNER = 'partner';
+
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
-  urls: { provider: string; mcp: string; identity?: { issuer: string } },
+  urls: {
+    provider: string;
+    mcp: string;
+    partner?: string;
+    identity?: { issuer: string };
+    service?: { issuer: string };
+  },
   {
     approvalSeconds,
     audited,
@@ -66,6 +100,7 @@ export function createConfig(
     stored,
     granted,
     rare,
+    programs,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
 ): Record<string, unknown> {
@@ -137,9 +172,16 @@ export function createConfig(
       ...(granted && { agentEvents: { use: true, create: true } }),
       ...(rare && { usageStats: true }),
     },
-    ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
+    ...(stored && {
+      actions: {
+        allowedAddresses: [urls.provider, ...(urls.service ? [urls.service.issuer] : [])].map(
+          (url) => new URL(url).host,
+        ),
+      },
+    }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
+      ...(programs && createPrograms(programs)),
       plain: server('plain'),
       /* Nothing answers here; abort retry backoff quickly instead of waiting 6s per connect. */
       gone: server('gone', undefined, 500),
@@ -214,6 +256,15 @@ export function createConfig(
           },
         }),
         fileSharing: { enabled: true },
+        ...(urls.partner && {
+          sdkRuntimes: {
+            [PARTNER]: {
+              label: 'Partner',
+              a2a: { card: urls.partner, allowedAddresses: [new URL(urls.partner).host] },
+              roles: ['ADMIN', 'USER'],
+            },
+          },
+        }),
         ...(stable && { promptCache: { stableContext: true } }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {

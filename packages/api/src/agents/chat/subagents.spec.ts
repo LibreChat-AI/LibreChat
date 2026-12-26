@@ -453,4 +453,26 @@ describe('prepareSubagents', () => {
       expect(run.toolExecuteOptions.subagentTasks).toBe(subagentTasks);
     },
   );
+
+  it('forwards subagent actions when initializing a spawned subagent', async () => {
+    const actions = ['api---example---com_action_sub-act'];
+    const { run, deps } = setup({
+      root: { enabled: true, allowSelf: false, agent_ids: ['sub-1'] },
+    });
+    (deps.loadAgentCopy as jest.Mock).mockResolvedValue({
+      ...makeAgent('sub-1'),
+      actions,
+    });
+
+    await prepareSubagents(run, deps);
+    const descriptor = run.primaryConfig.lazySubagentConfigs?.[0];
+    expect(descriptor).toBeDefined();
+    await descriptor!.resolve(call(descriptor!));
+
+    expect(deps.initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ id: 'sub-1', actions }),
+      }),
+    );
+  });
 });

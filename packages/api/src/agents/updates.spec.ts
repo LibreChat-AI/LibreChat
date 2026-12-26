@@ -15,6 +15,7 @@ import {
   EToolResources,
   PermissionBits,
   PermissionTypes,
+  actionDelimiter,
   isAgentToolResourceKey,
   InstructionsPromptErrorCode,
 } from 'librechat-data-provider';
@@ -38,6 +39,7 @@ import {
   updateAgentErrorResponse,
   createAgentManagementUpdateHandler,
 } from './updates';
+import { legacyActionDomainEncode, loadAgentActionSets } from '~/actions/update';
 import { authorizeAgent, createAgentAccessMiddleware } from './access';
 import { ServerConfigsDB } from '~/mcp/registry/db/ServerConfigsDB';
 import { authorizeAgentTools } from './authorizeTools';
@@ -1376,6 +1378,60 @@ describe('side-panel update handler', () => {
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ error: 'Failed to update agent' });
     expect(JSON.stringify((res.json as jest.Mock).mock.calls)).not.toContain('hunter2');
+  });
+
+  it('allows toggling an attached action tool off and back on via PATCH while blocking detached action reactivation', async () => {
+    const encodedDomain = legacyActionDomainEncode('api.example.com');
+    const attachedTool = `ping${actionDelimiter}${encodedDomain}`;
+    const detachedDomain = legacyActionDomainEncode('secret.example.com');
+    const detachedTool = `secretOp${actionDelimiter}${detachedDomain}`;
+    const saved = await saveAgent({
+      actions: [`${encodedDomain}${actionDelimiter}act-attached`],
+      tools: [attachedTool],
+    });
+    const deps = makeDeps();
+
+    // Toggle attached action tool off
+    const offAuth = await authorize(saved.id);
+    const offResult = await updateAgent(offAuth, { tools: [] }, makeContext(deps));
+    expect(offResult.ok).toBe(true);
+    if (!offResult.ok) return;
+    expect(offResult.value.tools).toEqual([]);
+
+    // Toggle attached action tool back on via PATCH -> allowed because domain is still attached
+    const onAuth = await authorize(saved.id);
+    const onResult = await updateAgent(onAuth, { tools: [attachedTool] }, makeContext(deps));
+    expect(onResult.ok).toBe(true);
+    if (!onResult.ok) return;
+    expect(onResult.value.tools).toEqual([attachedTool]);
+
+    // Attempt to add a tool for an unattached/detached domain via PATCH -> stripped so legacy
+    // tool-matching fallback cannot reactivate a detached action
+    const detachedAuth = await authorize(saved.id);
+    const detachedResult = await updateAgent(
+      detachedAuth,
+      { tools: [attachedTool, detachedTool] },
+      makeContext(deps),
+    );
+    expect(detachedResult.ok).toBe(true);
+    if (!detachedResult.ok) return;
+    expect(detachedResult.value.tools).toEqual([attachedTool]);
+
+    const loaded = await loadAgentActionSets(
+      {
+        id: saved.id,
+        actions: detachedResult.value.actions,
+        tools: detachedResult.value.tools,
+      },
+      async (query) =>
+        [
+          { action_id: 'act-attached', metadata: { domain: 'api.example.com' } },
+          { action_id: 'act-detached', metadata: { domain: 'secret.example.com' } },
+        ].filter((a) => !query.actionId || query.actionId.includes(a.action_id)),
+    );
+    expect(loaded).toEqual([
+      { action_id: 'act-attached', metadata: { domain: 'api.example.com' } },
+    ]);
   });
 });
 

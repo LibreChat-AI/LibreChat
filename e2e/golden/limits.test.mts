@@ -5,6 +5,7 @@ import type { Route } from './remote.mts';
 import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
 import { FORBIDDEN } from './provider.mts';
+import { PARTNER } from './config.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
@@ -51,6 +52,25 @@ golden('chat-empty-balance', async (run) => {
   const { seen } = await chat.run(chat.turn(agent, 'Hi'));
   await balance(10_000_000);
   return seen;
+});
+
+/* What an agent on another system spends is not charged here, so no balance is asked for. */
+const partner = { sdk_runtime: { id: PARTNER, protocolVersion: 1 } };
+
+golden('chat-a2a-empty-balance', async (run) => {
+  const agent = await run.agent('main', partner);
+  await balance(0);
+  const { seen } = await chat.run(chat.turn(agent, 'Hi'));
+  await balance(10_000_000);
+  return seen;
+});
+
+golden('responses-json-a2a-empty-balance', async (run) => {
+  const agent = await run.agent('main', partner);
+  await balance(0);
+  const answer = await remote.post('responses', ask('responses', agent, 'Hi'));
+  await balance(10_000_000);
+  return { answer };
 });
 
 golden('resume-empty-balance', async (run) => {

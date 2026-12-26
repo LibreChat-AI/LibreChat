@@ -110,7 +110,10 @@ FROM base-min AS api-build
 ARG NPM_CI_TIMEOUT_SECONDS=1500
 ARG NPM_CI_ATTEMPTS=2
 RUN apk add --no-cache fontconfig font-dejavu
-RUN mkdir -p /app/data && chmod 1777 /app/data
+# Writable for any user, as the image may run without root
+RUN mkdir -p /app/data /app/api/logs && chmod 1777 /app/data /app/api/logs
+# What the process that executes agent runs starts from, as in Dockerfile
+RUN install -D -o root -g root -m 0111 "$(command -v node)" /usr/local/libexec/librechat/node
 # Add `uv` for extended MCP support
 COPY --from=ghcr.io/astral-sh/uv:0.6.13 /uv /uvx /bin/
 RUN uv --version

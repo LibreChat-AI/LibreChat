@@ -25,7 +25,8 @@ import { MCPCommittedWriteError, MCPOAuthSecretReentryRequiredError } from '~/mc
 import { requireApiKeyReentryForRebinding } from '~/mcp/registry/reentry';
 import { normalizeLegacyHeaderMaps } from '~/mcp/registry/compat';
 import { AccessControlService } from '~/acl/accessControlService';
-import { markSecret, withSecretMarks } from '~/mcp/sealed';
+import { withSecretMarks } from '~/mcp/sealed';
+import { markSecret } from '~/mcp/mark';
 
 /**
  * Regex patterns for credential/env placeholders that should not be allowed in user-provided configs.

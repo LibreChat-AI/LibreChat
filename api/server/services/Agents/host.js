@@ -17,6 +17,7 @@ const signingSecret = () => process.env.JWT_SECRET;
 /** What a run is given to work with, for its user. */
 const readGrant = createRunGrantReader({
   findUser: db.findUser,
+  getRoleByName: db.getRoleByName,
   getAppConfig,
   getKey: () => process.env.CREDS_KEY,
 });
@@ -26,6 +27,7 @@ const ingress = createRunIngress({
   signingSecret,
   readGrant,
   readEventRow: createEventRowReader(GenerationJobManager),
+  jobs: GenerationJobManager,
   readTurnSignIn: createTurnSignInReader({
     readQueuedSession: createQueuedSessionReader({
       getQueuedOpenIDSession: db.getQueuedOpenIDSession,

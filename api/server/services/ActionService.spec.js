@@ -55,6 +55,16 @@ beforeEach(() => {
   mockActionFlowManager.createFlow.mockReset();
 });
 
+/** What the callback does before it ends the wait: the token is stored, and the flow names none. */
+async function signIn() {
+  const token = await dataSchemas.encryptV2('access-token');
+  const expiresAt = new Date(Date.now() + 3600 * 1000);
+  mockFindToken.mockImplementation(async ({ type }) =>
+    type === 'oauth' ? { token, expiresAt } : null,
+  );
+  return { stored: true };
+}
+
 const SEP = actionDomainSeparator;
 const DELIM = actionDelimiter;
 const MAX = Constants.ENCODED_DOMAIN_LENGTH;
@@ -246,11 +256,7 @@ describe('createActionTool OAuth events', () => {
       mockActionFlowManager.createFlowWithHandler.mockImplementation(
         async (_flowId, _type, handler) => handler(),
       );
-      mockActionFlowManager.createFlow.mockResolvedValue({
-        access_token: 'access-token',
-        refresh_token: 'refresh-token',
-        expires_in: 3600,
-      });
+      mockActionFlowManager.createFlow.mockImplementation(signIn);
 
       const actionTool = await createActionTool({
         userId: 'action-user',
@@ -420,11 +426,7 @@ describe('createActionTool OAuth flow cancellation', () => {
     mockActionFlowManager.createFlowWithHandler.mockImplementation(
       async (_flowId, _type, handler) => handler(),
     );
-    mockActionFlowManager.createFlow.mockResolvedValue({
-      access_token: 'access-token',
-      refresh_token: 'refresh-token',
-      expires_in: 3600,
-    });
+    mockActionFlowManager.createFlow.mockImplementation(signIn);
 
     const actionTool = await createActionTool({
       userId: 'action-user',

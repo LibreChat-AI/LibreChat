@@ -1043,6 +1043,7 @@ export interface InitializeAgentParams {
     provider: string;
     agentId: string;
     tools: string[];
+    actions?: string[];
     model: string | null;
     tool_options: AgentToolOptions | undefined;
     tool_resources: AgentToolResources | undefined;
@@ -2521,6 +2522,7 @@ export async function initializeAgent(
       agentId: agent.id,
       // Under a schedule's grant, only the MCP tools its owner allowed are loaded at all.
       tools: narrowGrantedTools(params.req, agent.id, tools),
+      actions: agent.actions,
       model: agent.model,
       tool_options: agent.tool_options,
       tool_resources: runtimeToolResources,

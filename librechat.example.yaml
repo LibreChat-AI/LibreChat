@@ -1259,10 +1259,16 @@ endpoints:
   #     webUrl: http://localhost:3080   # where the second one reaches the web process
   #     # A file with a random secret of 32 characters or more. Its holder can start a run as any
   #     # user. Every line is accepted and the first is sent, so a secret can be replaced in steps.
+  #     # The variable AGENT_HOST_TOKEN, where it is set, takes the place of the file.
   #     tokenFile: /run/secrets/agent-host-token
   #     # queueTimeoutMs: 30000         # how long the second one waits for work to be queued
   #     # tokenTimeoutMs: 60000         # how long it waits for a token of the run's user
   #     # ticketGraceMs: 3600000        # how long a run may still ask for one after its end
+  #     # MCP servers of `type: stdio` run in the second process, also for tool lists and Apps.
+  #     # Both processes need the same settings and variables for them, and with several replicas
+  #     # of the second one those must reach each other on its port.
+  #     # programPingMs: 15000          # how often each side of such a connection is heard
+  #     # programIdleMs: 45000          # it ends when one side is not heard for this long
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:

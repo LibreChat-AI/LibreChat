@@ -9,8 +9,8 @@ import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
-import { COUNTED, createConfig } from './config.mts';
 import { createFolder, stopMongo } from '../setup/mongo.js';
+import { COUNTED, createConfig, SPLIT } from './config.mts';
 import { Link } from './link.mts';
 import { at, parse } from './json.mts';
 import { CLIENT } from './idp.mts';
@@ -101,6 +101,7 @@ const LOGIN = {
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
+  GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
 const signsIn = (name: string) => name.startsWith('OPENID_') || name.startsWith('ALLOW_SOCIAL_');
@@ -147,8 +148,12 @@ export interface Urls {
   mcp: string;
   code?: string;
   search?: string;
+  /** The card of an agent on another system. */
+  partner?: string;
   /** Its OpenID provider, and the certificate that one shows. */
   identity?: { issuer: string; ca: string };
+  /** Where a person signs in for an action, and the certificate that one shows. */
+  service?: { issuer: string; ca: string };
 }
 
 /** How a file's server differs from the plain one. */
@@ -165,7 +170,7 @@ export interface Setup {
   approvalSeconds?: number;
   /**
    * Balances are checked, text is moderated, and an API key has few runs: one at once and 20 a
-   * minute.
+   * minute. Agents can run on another system (`partner.mts`).
    */
   limited?: boolean;
   /** An API key's run may use only the MCP servers its owner approved for the key. */
@@ -178,6 +183,8 @@ export interface Setup {
   queryMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
+  /** A run's server never finds the running answer in its memory (`rebuilt.test.mts`). */
+  forgets?: boolean;
   /**
    * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
    * `UNWANTED` may not reach a model.
@@ -212,6 +219,8 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /** MCP servers that are programs, which note their starts in this file. */
+  programs?: string;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -323,6 +332,7 @@ export class Server {
       }),
       ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
+      ...(urls.service && { NODE_EXTRA_CA_CERTS: urls.service.ca }),
       ...(urls.identity && {
         NODE_EXTRA_CA_CERTS: urls.identity.ca,
         ALLOW_SOCIAL_LOGIN: 'true',
@@ -338,6 +348,7 @@ export class Server {
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
       ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
+      ...(this.setup.forgets && { GOLDEN_FORGETS: 'true' }),
       ...(this.setup.limited && {
         AGENT_RUN_KEY_MAX: '20',
         AGENT_RUN_CONCURRENT_MAX: '1',
@@ -352,6 +363,7 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
+      ...(this.setup.programs && SPLIT),
     };
     this.boot = this.setup.root
       ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
@@ -379,6 +391,16 @@ export class Server {
   async startHost(): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
     if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
+  }
+
+  /** The process that serves the app, and the one that executes runs where there is one. */
+  get pids(): { web?: number; host?: number } {
+    return { web: this.child?.pid, host: this.runner?.pid };
+  }
+
+  /** Ends the process that serves the app as a crash does. The other one goes on. */
+  killWeb(): Promise<void> {
+    return crash(this.child);
   }
 
   /** Ends it as a crash does, with no time to finish anything. */

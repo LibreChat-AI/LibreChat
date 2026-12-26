@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { logger } = require('@librechat/data-schemas');
 const { resolveMCPAppsPolicy } = require('librechat-data-provider');
 const {
+  publishAppTools,
   agentSigningKeys,
   registerShutdownTask,
   setMCPToolsChangedHandler,
@@ -21,7 +22,7 @@ const {
   getNextAppToolsPublicationRevision,
   updateMCPServerTools,
 } = require('./Config/mcp');
-const { createMCPServersRegistry, createMCPManager } = require('~/config');
+const { createMCPManager, getMCPServersRegistry, createMCPServersRegistry } = require('~/config');
 const db = require('~/models');
 
 /**
@@ -89,9 +90,10 @@ function withPluginServers(configured) {
 
 /**
  * Initialize MCP servers
- * @param {{ sealed?: boolean }} [options] `sealed` for a process that cannot open stored credentials
+ * @param {{ sealed?: boolean, programs?: import('@librechat/api').HostPrograms }} [options] `sealed` for a process that cannot open stored credentials,
+ *   `programs` for one whose `stdio` servers run elsewhere
  */
-async function initializeMCPs({ sealed } = {}) {
+async function initializeMCPs({ sealed, programs } = {}) {
   const appConfig = await getAppConfig({ baseOnly: true });
   const mcpServers = withPluginServers(appConfig.mcpConfig);
 
@@ -112,6 +114,7 @@ async function initializeMCPs({ sealed } = {}) {
         appConfig?.mcpAppSandbox?.operationLimits,
       ),
       sealed,
+      programs?.start,
     );
   } catch (error) {
     logger.error('[MCP] Failed to initialize MCPServersRegistry:', error);
@@ -151,12 +154,13 @@ async function initializeMCPs({ sealed } = {}) {
     registerShutdownTask('MCP app connections', () => mcpManager.disconnectAppServers());
 
     if (mcpServers && Object.keys(mcpServers).length > 0) {
-      const mcpTools = (await mcpManager.getAppToolFunctions()) || {};
-      try {
-        await mergeAppTools(mcpTools, appConfig.availableTools || {});
-      } finally {
-        await mcpManager.connectAppServers();
-      }
+      const mcpTools = await publishAppTools({
+        programs,
+        servers: mcpServers,
+        manager: mcpManager,
+        registry: getMCPServersRegistry,
+        merge: (tools) => mergeAppTools(tools, appConfig.availableTools || {}),
+      });
       const serverCount = Object.keys(mcpServers).length;
       const toolCount = Object.keys(mcpTools).length;
       logger.info(
@@ -174,4 +178,5 @@ async function initializeMCPs({ sealed } = {}) {
 }
 
 module.exports = initializeMCPs;
+module.exports.withPluginServers = withPluginServers;
 module.exports.refreshChangedServerTools = refreshChangedServerTools;

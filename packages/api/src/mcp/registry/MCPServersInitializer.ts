@@ -26,9 +26,9 @@ const DEFAULT_FOLLOWER_RETRY_MS = 3000;
  * with redundant server-name prefixes stripped and `serverToolName` recorded —
  * otherwise a follower accepts the previous deployment's config hash and
  * republishes pre-strip definitions into the current catalog namespace
- * indefinitely.
+ * indefinitely. Bumped to 5 with the namespaces whose entries hold their sign-in credentials sealed.
  */
-const REGISTRY_STORAGE_SCHEMA_VERSION = 4;
+const REGISTRY_STORAGE_SCHEMA_VERSION = 5;
 
 const parseDurationMs = (
   value: string | undefined,
@@ -93,7 +93,11 @@ export class MCPServersInitializer {
     const followerWaitStartedAt = performance.now();
 
     while (true) {
-      if (!isFirstAttemptThisProcess && (await statusCache.isInitializedFor(configHash))) {
+      if (
+        !isFirstAttemptThisProcess &&
+        (await statusCache.isInitializedFor(configHash)) &&
+        (await MCPServersRegistry.getInstance().isReadable())
+      ) {
         return;
       }
 

@@ -5093,6 +5093,8 @@ describe('endpoints.agents.host', () => {
       queueTimeoutMs: 30_000,
       tokenTimeoutMs: 60_000,
       ticketGraceMs: 3_600_000,
+      programPingMs: 15_000,
+      programIdleMs: 45_000,
     });
   });
 
@@ -5103,6 +5105,8 @@ describe('endpoints.agents.host', () => {
     ['queueTimeoutMs', { ...host, queueTimeoutMs: 0 }],
     ['tokenTimeoutMs', { ...host, tokenTimeoutMs: 0 }],
     ['ticketGraceMs', { ...host, ticketGraceMs: -1 }],
+    ['programPingMs', { ...host, programPingMs: 0 }],
+    ['programIdleMs', { ...host, programIdleMs: 0 }],
     ['an unknown field', { ...host, token: 'in the file by mistake' }],
   ])('is refused over %s', (_field, value) => {
     expect(parse(value).success).toBe(false);
