@@ -41,18 +41,20 @@ const ENV = {
   EVENTS_CLIENT_ID: 'Iv23.client',
   EVENTS_CLIENT_SECRET: CLIENT_SECRET,
 };
+const GITHUB_APP = {
+  appId: '${EVENTS_APP_ID}',
+  privateKey: '${EVENTS_APP_KEY}',
+  webhookSecret: '${EVENTS_WEBHOOK_SECRET}',
+  clientId: '${EVENTS_CLIENT_ID}',
+  clientSecret: '${EVENTS_CLIENT_SECRET}',
+};
+
 const CONFIG: EventsConfigSource = {
   endpoints: {
     agents: {
       events: {
         enabled: true,
-        github: {
-          appId: '${EVENTS_APP_ID}',
-          privateKey: '${EVENTS_APP_KEY}',
-          webhookSecret: '${EVENTS_WEBHOOK_SECRET}',
-          clientId: '${EVENTS_CLIENT_ID}',
-          clientSecret: '${EVENTS_CLIENT_SECRET}',
-        },
+        github: GITHUB_APP,
       },
     },
   },
@@ -515,6 +517,19 @@ describe('listing, suspending and removing', () => {
       expect.objectContaining({ installation: String(INSTALLATION), status: 'active' }),
     ]);
     expect(res.body.connections[0]).not.toHaveProperty('tenantId');
+  });
+
+  it("gives an account's github.com picture, and none for an account of another host", async () => {
+    await bound();
+    const list = async (host?: string) => {
+      const events = { enabled: true, github: { ...GITHUB_APP, host } };
+      const res = await request(
+        build({ getAppConfig: async () => ({ endpoints: { agents: { events } } }) }),
+      ).get('/connections');
+      return res.body.connections[0];
+    };
+    expect((await list()).avatar).toBe('https://avatars.githubusercontent.com/u/9001?s=64');
+    expect(await list('git.example.com')).not.toHaveProperty('avatar');
   });
 
   it('says when an install cannot start', async () => {

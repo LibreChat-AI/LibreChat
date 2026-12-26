@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { Plug, Webhook } from 'lucide-react';
+import { AgentCapabilities } from 'librechat-data-provider';
 import {
   Button,
   EmptyState,
@@ -120,7 +121,7 @@ export default function Integrations() {
    * they could not be read, so Letters can say so and offer Retry.
    */
   const letters = useEventDeadLetters({ limit: 10, offset: 0 }, access.data?.read === true);
-  const pull = usePullRequestConnectionQuery();
+  const pull = usePullRequestConnectionQuery({ naming: true });
   const integrations = useIntegrationsQuery(user != null);
   const principalKey = user ? JSON.stringify([user.tenantId ?? '_', user.id]) : '';
   const links = useLinksSummary(principalKey);
@@ -146,7 +147,20 @@ export default function Integrations() {
       .map((one) => one.name ?? one.account.name)
       .join(', ') || undefined;
   const attention = (provider: 'github' | 'linear') =>
-    suspended(provider) ? localize('com_ui_events_connection_suspended') : undefined;
+    suspended(provider) ? localize('com_ui_integrations_paused') : undefined;
+
+  /** A grant whose app is gone stays listed, so it can still be removed. */
+  const pullShown =
+    pull.data?.connected === true ||
+    (startupConfig?.pullRequestsConnect != null && pull.data?.configured !== false);
+  const pullProvider = pull.data?.provider ?? startupConfig?.pullRequestsConnect;
+  /** A sign-in the provider ended is still the user's to reconnect, so it stays with the rest. */
+  const pullExpired = pull.data?.expired === true;
+  const pullConnected = pull.data?.connected === true || pullExpired;
+  const pullName = pull.data?.account?.login ?? pull.data?.account?.name;
+  const pullAttention = pullExpired
+    ? localize('com_ui_integrations_account_reconnect_needed')
+    : undefined;
 
   /** The caller's own GitHub accounts, and whether they can sign in to add one. */
   const githubAccounts = (integrations.data?.accounts ?? []).filter(
@@ -161,6 +175,7 @@ export default function Integrations() {
   const githubNames =
     Array.from(
       new Set([
+        ...(pullProvider === 'github' && pullName != null ? [pullName] : []),
         ...githubAccounts.map((one) => one.account.login ?? one.account.name ?? one.account.id),
         ...named('github').map((one) => one.name ?? one.account.name),
       ]),
@@ -169,14 +184,8 @@ export default function Integrations() {
     attention('github') ??
     (githubAccounts.some((one) => one.status !== 'active')
       ? localize('com_ui_integrations_account_reconnect_needed')
-      : undefined);
-
-  /** A grant whose app is gone stays listed, so it can still be removed. */
-  const pullShown =
-    pull.data?.connected === true ||
-    (startupConfig?.pullRequestsConnect != null && pull.data?.configured !== false);
-  const pullProvider = pull.data?.provider ?? startupConfig?.pullRequestsConnect;
-  const pullConnected = pull.data?.connected === true;
+      : undefined) ??
+    (pullProvider === 'github' ? pullAttention : undefined);
 
   /** GitHub is listed only when a token, an app install or an existing connection can fill it. */
   const githubOffered =
@@ -219,11 +228,13 @@ export default function Integrations() {
       key: pullProvider,
       name: localize(name),
       icon: <Mark Icon={Icon} />,
+      detail: pullName,
       connected: pullConnected,
+      attention: pullAttention,
     });
   }
   /** A pull request grant whose app is gone names no provider; its own row still removes it. */
-  if (pullConnected && pullProvider == null) {
+  if (pull.data?.connected === true && pullProvider == null) {
     entries.push({
       key: 'account',
       name: '',
@@ -500,6 +511,11 @@ export default function Integrations() {
             provider={key}
             access={canList ? access.data : undefined}
             pull={pullShown && pullProvider === key}
+            follows={
+              key === 'github' &&
+              access.data?.use === true &&
+              agentsConfig?.capabilities?.includes(AgentCapabilities.subscribe) === true
+            }
             onOpenChange={close}
             triggerRef={triggerRef}
           />

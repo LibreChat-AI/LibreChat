@@ -944,10 +944,10 @@ describe('status', () => {
     const { url, flowId } = await oauth.authorizationUrl({ id: user }, gitlab);
     const claims = oauth.verifyState(new URL(url).searchParams.get('state') ?? '');
     await oauth.complete(claims!, 'the-code', gitlab);
-    await expect(oauth.status(user, gitlab)).resolves.toEqual({ connected: true, flowId });
+    await expect(oauth.storedStatus(user)).resolves.toEqual({ connected: true, flowId });
     clock += 120 * 1000;
     await expect(oauth.token(user, gitlab)).resolves.toBe('a2');
-    await expect(oauth.status(user, gitlab)).resolves.toEqual({ connected: true, flowId });
+    await expect(oauth.storedStatus(user)).resolves.toEqual({ connected: true, flowId });
   });
 
   it('reports a grant without any configuration, whatever app or host made it', async () => {
@@ -1058,6 +1058,195 @@ describe('status', () => {
   });
 });
 
+describe('who signed in', () => {
+  const profile = { username: 'mona', name: 'Mona Lane', avatar_url: 'https://img.test/1' };
+  const account = { login: 'mona', name: 'Mona Lane', avatar: 'https://img.test/1' };
+  const issued = () => json({ access_token: 'a1', refresh_token: 'r1', expires_in: 7200 });
+  /** Reads the status until the provider has been asked and the answer is stored. */
+  async function named(oauth: ReturnType<typeof setup>['oauth'], user: string, config = gitlab) {
+    for (let i = 0; i < 200; i++) {
+      const status = await oauth.status(user, config);
+      if (status.naming !== true) return status;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error('the account was never named');
+  }
+
+  it('signs in without asking, then asks once and keeps the answer', async () => {
+    const { oauth, fetchFn } = setup([issued, () => json(profile)]);
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    /** Several readers at once, as several tabs opening Settings are, still ask once. */
+    const first = await Promise.all([1, 2, 3].map(() => oauth.status(user, gitlab)));
+    for (const status of first) expect(status).toMatchObject({ connected: true, naming: true });
+    await expect(named(oauth, user)).resolves.toEqual({
+      connected: true,
+      flowId: expect.any(String),
+      account,
+    });
+    await oauth.status(user, gitlab);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn.mock.calls[1][0]).toBe('https://gitlab.example.com/api/v4/user');
+    const row = await tokens().findOne({ type: PULL_REQUEST_OAUTH_TYPE });
+    expect(row?.token).toMatch(/^enc:/);
+  });
+
+  it('answers the status at once while the provider is still being asked', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const { oauth, fetchFn } = setup([
+      issued,
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    ]);
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    await expect(oauth.status(user, gitlab)).resolves.toMatchObject({ naming: true });
+    await waitFor(() => fetchFn.mock.calls.length === 2);
+    await expect(oauth.status(user, gitlab)).resolves.toMatchObject({ naming: true });
+    answer(json(profile));
+    await expect(named(oauth, user)).resolves.toMatchObject({ account });
+  });
+
+  it('is still naming while an expiring token is refreshed before the question', async () => {
+    let clock = Date.now();
+    const { oauth, fetchFn } = setup(
+      [
+        () => json({ access_token: 'a1', refresh_token: 'r1', expires_in: 600 }),
+        () => {
+          clock += 8_000;
+          return json({ access_token: 'a2', refresh_token: 'r2', expires_in: 7200 });
+        },
+        async () => {
+          clock += 8_000;
+          await expect(oauth.status(user, gitlab)).resolves.toMatchObject({ naming: true });
+          return json(profile);
+        },
+      ],
+      () => clock,
+    );
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    clock += 590_000;
+    await expect(named(oauth, user)).resolves.toMatchObject({ connected: true, account });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['refuses', () => json({ message: 'insufficient_scope' }, { status: 403 })],
+    [
+      'cannot be reached',
+      () => {
+        throw new Error('offline secret-token');
+      },
+    ],
+  ])(
+    'stays connected without a name, and never asks again, when the provider %s',
+    async (_l, fail) => {
+      let clock = 1_000_000;
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const { oauth, fetchFn } = setup([issued, fail], () => clock);
+      const user = userId();
+      await connect(oauth, user, gitlab);
+      await oauth.status(user, gitlab);
+      await waitFor(() => fetchFn.mock.calls.length === 2);
+      await settle();
+      clock += 21_000;
+      const later = await oauth.status(user, gitlab);
+      expect(later).toEqual({ connected: true, flowId: expect.any(String) });
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-token');
+      warn.mockRestore();
+    },
+  );
+
+  it('keeps the name through a refresh, and with a refusal for as long as that is known', async () => {
+    /** The store dates its rows itself, so this clock starts where that one is. */
+    let clock = Date.now();
+    const { oauth } = setup(
+      [
+        () => json({ access_token: 'a1', refresh_token: 'r1', expires_in: 600 }),
+        () => json(profile),
+        () => json({ access_token: 'a2', refresh_token: 'r2', expires_in: 600 }),
+        () => json({ error: 'invalid_grant' }, { status: 400 }),
+      ],
+      () => clock,
+    );
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    await named(oauth, user);
+    clock += 600_000;
+    await expect(oauth.token(user, gitlab)).resolves.toBe('a2');
+    await expect(oauth.status(user, gitlab)).resolves.toMatchObject({ connected: true, account });
+    clock += 600_000;
+    await expect(oauth.token(user, gitlab)).resolves.toBeNull();
+    await expect(oauth.status(user, gitlab)).resolves.toEqual({
+      connected: false,
+      expired: true,
+      account,
+    });
+    clock += 25 * 60 * 60 * 1000;
+    await expect(oauth.status(user, gitlab)).resolves.toEqual({ connected: false });
+  });
+
+  it('keeps an answer that lands while the grant is being refreshed', async () => {
+    let clock = 1_000_000;
+    let answer: (response: Response) => void = () => undefined;
+    let renew: (response: Response) => void = () => undefined;
+    const { oauth, fetchFn } = setup(
+      [
+        () => json({ access_token: 'a1', refresh_token: 'r1', expires_in: 600 }),
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+        () => new Promise<Response>((resolve) => (renew = resolve)),
+      ],
+      () => clock,
+    );
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    await oauth.status(user, gitlab);
+    await waitFor(() => fetchFn.mock.calls.length === 2);
+    clock += 600_000;
+    const refreshed = oauth.token(user, gitlab);
+    await waitFor(() => fetchFn.mock.calls.length === 3);
+    answer(json(profile));
+    for (let i = 0; i < 200; i++) {
+      if ((await oauth.storedStatus(user)).account != null) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    renew(json({ access_token: 'a2', refresh_token: 'r2', expires_in: 600 }));
+    await expect(refreshed).resolves.toBe('a2');
+    await expect(oauth.status(user, gitlab)).resolves.toMatchObject({ connected: true, account });
+  });
+
+  it('gives a later sign-in no name of the one before it', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const { oauth, fetchFn } = setup([
+      issued,
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+      () => json({ access_token: 'b1' }),
+      () => json({ username: 'other' }),
+    ]);
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    await oauth.status(user, gitlab);
+    await waitFor(() => fetchFn.mock.calls.length === 2);
+    await connect(oauth, user, gitlab);
+    answer(json(profile));
+    await settle();
+    await expect(named(oauth, user)).resolves.toMatchObject({ account: { login: 'other' } });
+  });
+
+  it('forgets the name with the connection', async () => {
+    const { oauth } = setup([issued, () => json(profile)]);
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    await named(oauth, user);
+    await oauth.disconnect(user);
+    await expect(oauth.status(user, gitlab)).resolves.toEqual({ connected: false });
+    await expect(tokens().countDocuments({ type: PULL_REQUEST_OAUTH_TYPE })).resolves.toBe(0);
+  });
+});
+
 describe('the connection generation', () => {
   async function started(oauth: ReturnType<typeof setup>['oauth'], user: string, config = github) {
     const { url, flowId } = await oauth.authorizationUrl({ id: user }, config);
@@ -1134,6 +1323,7 @@ describe('the connection generation', () => {
     await expect(oauth.status(user, github)).resolves.toEqual({
       connected: true,
       flowId: winner.flowId,
+      naming: true,
     });
     await expect(oauth.token(user, github)).resolves.toBe(winner === first ? 'one' : 'two');
   });
