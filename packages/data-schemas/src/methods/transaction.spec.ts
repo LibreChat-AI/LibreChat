@@ -1986,21 +1986,26 @@ describe('initializeNullBalance admission CAS', () => {
 
 describe('a charge that is sent again', () => {
   const id = () => String(new mongoose.Types.ObjectId());
+  const named = (name: string, ms = 60_000) => ({ id: name, until: new Date(Date.now() + ms) });
+  const kept = async (user: string) =>
+    (await Balance.findOne({ user }).select('+appliedDebits').lean())?.appliedDebits?.map(
+      (debit) => debit.id,
+    );
 
   it('debits once per id, also when both tries arrive together', async () => {
     const user = id();
     await Balance.create({ user, tokenCredits: 100 });
-    const debit = { user, incrementValue: -30, debitId: 'debit-1' };
+    const debit = { user, incrementValue: -30, debit: named('debit-1') };
     await Promise.all([updateBalance(debit), updateBalance(debit), updateBalance(debit)]);
     expect((await updateBalance(debit)).tokenCredits).toBe(70);
-    expect((await updateBalance({ ...debit, debitId: 'debit-2' })).tokenCredits).toBe(40);
+    expect((await updateBalance({ ...debit, debit: named('debit-2') })).tokenCredits).toBe(40);
     expect(await findBalanceByUser(user)).not.toHaveProperty('appliedDebits');
   });
 
   it('debits once when the balance does not cover it, or is not there yet', async () => {
     const [poor, fresh] = [id(), id()];
     await Balance.create({ user: poor, tokenCredits: 10 });
-    const debit = { incrementValue: -30, debitId: 'debit-1' };
+    const debit = { incrementValue: -30, debit: named('debit-1') };
     expect((await updateBalance({ ...debit, user: poor })).tokenCredits).toBe(0);
     await Balance.updateOne({ user: poor }, { tokenCredits: 50 });
     expect((await updateBalance({ ...debit, user: poor })).tokenCredits).toBe(50);
@@ -2010,15 +2015,45 @@ describe('a charge that is sent again', () => {
     expect((await updateBalance(first)).tokenCredits).toBe(70);
   });
 
+  it('debits once when more than 200 others came before it was sent again', async () => {
+    const user = id();
+    await Balance.create({ user, tokenCredits: 1_000 });
+    const first = { user, incrementValue: -30, debit: named('first') };
+    await updateBalance(first);
+    for (let index = 0; index < 201; index++) {
+      await updateBalance({ user, incrementValue: -1, debit: named(`other-${index}`) });
+    }
+    expect((await updateBalance(first)).tokenCredits).toBe(1_000 - 30 - 201);
+  });
+
+  it('forgets only what can no longer be sent again', async () => {
+    const user = id();
+    const appliedDebits = [named('gone-1', -2), named('gone-2', -1), named('live')];
+    await Balance.create({ user, tokenCredits: 100, appliedDebits });
+    await updateBalance({ user, incrementValue: -1, debit: named('new') });
+    expect(await kept(user)).toEqual(['live', 'new']);
+  });
+
+  it('keeps every id of debits that arrive together while old ones are removed', async () => {
+    const user = id();
+    await Balance.create({ user, tokenCredits: 100, appliedDebits: [named('gone', -1)] });
+    const names = Array.from({ length: 8 }, (_, index) => `new-${index}`);
+    await Promise.all(
+      names.map((name) => updateBalance({ user, incrementValue: -1, debit: named(name) })),
+    );
+    expect(await kept(user)).toEqual(expect.arrayContaining(names));
+    expect((await Balance.findOne({ user }).lean())?.tokenCredits).toBe(92);
+  });
+
   it('remembers a bounded number of ids', async () => {
     const user = id();
-    const appliedDebits = Array.from({ length: 200 }, (_, index) => `old-${index}`);
+    const appliedDebits = Array.from({ length: 2_000 }, (_, index) => named(`old-${index}`));
     await Balance.create({ user, tokenCredits: 100, appliedDebits });
-    await updateBalance({ user, incrementValue: -1, debitId: 'debit-1' });
-    const kept = (await Balance.findOne({ user }).select('+appliedDebits').lean())?.appliedDebits;
-    expect(kept).toHaveLength(200);
-    expect(kept?.[0]).toBe('old-1');
-    expect(kept?.[199]).toBe('debit-1');
+    await updateBalance({ user, incrementValue: -1, debit: named('new') });
+    const ids = await kept(user);
+    expect(ids).toHaveLength(2_000);
+    expect(ids?.[0]).toBe('old-1');
+    expect(ids?.[1_999]).toBe('new');
   });
 
   it('records the rows that an earlier try left out, and none twice', async () => {

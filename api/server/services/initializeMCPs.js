@@ -13,6 +13,7 @@ const {
   createMCPAppBindingCodec,
   createMCPPolicyResolver,
   reportStoredMCPTombstones,
+  startAuthorizationRetries,
 } = require('@librechat/api');
 const { syncStaticTools, mergeAppTools, getAppConfig, invalidateCachedTools } = require('./Config');
 const { startMCPAuthorizationFenceRetryWorker } = require('./MCPAuthorizationFenceRetry');
@@ -136,15 +137,12 @@ async function initializeMCPs({ sealed, programs } = {}) {
         ...agentSigningKeys(process.env, 'mcp-app-binding'),
       ),
     });
-    /** Sign-ins change in the process that stores them, which also repeats what failed then. */
-    if (!sealed) {
-      startMCPAuthorizationFenceRetryWorker(invalidateCachedTools, {
-        intervalMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryIntervalMs,
-        batchSize: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryBatchSize,
-        attemptTimeoutMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
-        idleCeilingMs: appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
-      });
-    }
+    startAuthorizationRetries({
+      sealed,
+      config: appConfig,
+      start: startMCPAuthorizationFenceRetryWorker,
+      invalidate: invalidateCachedTools,
+    });
     setMCPToolsChangedHandler(refreshChangedServerTools);
     setMCPToolsChangedGenerationHandler(getMCPToolsCacheGeneration);
     setMCPToolsChangedGenerationRenewalHandler(renewMCPToolsCacheGeneration);

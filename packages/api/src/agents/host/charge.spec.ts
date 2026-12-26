@@ -402,6 +402,16 @@ describe('while the web process is away', () => {
     });
   });
 
+  it('is remembered for as long as it may be sent again', async () => {
+    await web.upsertBalanceFields(userId, { tokenCredits: 100 });
+    const sent = Date.now();
+    await asRun(() => host.updateBalance({ user: userId, incrementValue: -30 }));
+    const row = await mongoose.models.Balance.findOne({ user: userId }).select('+appliedDebits');
+    const [{ until }] = row.appliedDebits;
+    /** Eight tries of `queueTimeoutMs`, and the pauses between them. */
+    expect(until.getTime() - sent).toBeGreaterThan(8 * settings.queueTimeoutMs + 30_750);
+  });
+
   it('is logged with its amounts after the last try', async () => {
     const error = jest.spyOn(appLogger, 'error').mockImplementation();
     before = () => 502;

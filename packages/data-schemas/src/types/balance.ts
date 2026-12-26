@@ -16,6 +16,12 @@ export interface IBalancePendingRefill {
   context?: 'autoRefill' | 'balanceReset';
 }
 
+/** A debit that its sender may repeat until `until`. */
+export interface IBalanceDebit {
+  id: string;
+  until: Date;
+}
+
 export interface IBalance extends Document {
   user: Types.ObjectId;
   tokenCredits: number;
@@ -37,8 +43,8 @@ export interface IBalance extends Document {
   /** Sum of `reservations` amounts, maintained by the same writes */
   reservedCredits?: number;
   pendingRefill?: IBalancePendingRefill;
-  /** The latest debits that came with an id, so that none is applied again */
-  appliedDebits?: string[];
+  /** Debits that came with an id and may still be sent again, so that none is applied twice */
+  appliedDebits?: IBalanceDebit[];
 }
 
 /** Plain data fields for creating or updating a balance record (no Mongoose Document methods) */
