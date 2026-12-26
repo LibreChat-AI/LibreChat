@@ -2098,6 +2098,7 @@ describe('Meilisearch Mongoose plugin', () => {
   });
 
   describe('cleanupMeiliIndex', () => {
+    const messagePage = (offset: number) => ({ limit: 3, offset, fields: ['messageId'] });
     let mockGetDocuments: jest.Mock;
 
     beforeEach(() => {
@@ -2148,6 +2149,11 @@ describe('Meilisearch Mongoose plugin', () => {
       const indexMock = mockIndex();
       await conversationModel.cleanupMeiliIndex(indexMock, 'conversationId', 100, 0);
 
+      expect(mockGetDocuments).toHaveBeenCalledWith({
+        limit: 100,
+        offset: 0,
+        fields: ['conversationId'],
+      });
       // Should delete the 2 orphaned documents
       expect(mockDeleteDocuments).toHaveBeenCalledWith([orphanedConvoId1, orphanedConvoId2]);
     });
@@ -2200,9 +2206,9 @@ describe('Meilisearch Mongoose plugin', () => {
 
       // Should have called getDocuments with correct offsets
       expect(mockGetDocuments).toHaveBeenCalledTimes(2);
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(1, { limit: 3, offset: 0 });
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(1, messagePage(0));
       // After deleting 2 documents, offset should be: 0 + (3 - 2) = 1
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(2, { limit: 3, offset: 1 });
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(2, messagePage(1));
 
       // Should delete only the orphaned documents
       expect(mockDeleteDocuments).toHaveBeenCalledWith([orphanedIds[0], orphanedIds[1]]);
@@ -2352,9 +2358,9 @@ describe('Meilisearch Mongoose plugin', () => {
       await messageModel.cleanupMeiliIndex(indexMock, 'messageId', 3, 0);
 
       expect(mockGetDocuments).toHaveBeenCalledTimes(3);
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(1, { limit: 3, offset: 0 });
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(2, { limit: 3, offset: 2 });
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(3, { limit: 3, offset: 3 });
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(1, messagePage(0));
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(2, messagePage(2));
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(3, messagePage(3));
 
       // Should have deleted orphaned documents in batches
       expect(mockDeleteDocuments).toHaveBeenCalledTimes(2);
@@ -2485,9 +2491,9 @@ describe('Meilisearch Mongoose plugin', () => {
       await messageModel.cleanupMeiliIndex(indexMock, 'messageId', 3, 0);
 
       expect(mockGetDocuments).toHaveBeenCalledTimes(2);
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(1, { limit: 3, offset: 0 });
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(1, messagePage(0));
       // After deleting all 3, offset remains at 0
-      expect(mockGetDocuments).toHaveBeenNthCalledWith(2, { limit: 3, offset: 0 });
+      expect(mockGetDocuments).toHaveBeenNthCalledWith(2, messagePage(0));
 
       expect(mockDeleteDocuments).toHaveBeenCalledWith([
         orphanedIds[0],
