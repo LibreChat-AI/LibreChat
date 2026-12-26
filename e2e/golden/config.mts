@@ -175,6 +175,7 @@ export function createConfig(
           a2a: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
         },
+        sessionSend: true,
         /* With approvals on, the results of a batch are passed on together. */
         toolApproval: {
           enabled: !exhibits,

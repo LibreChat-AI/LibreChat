@@ -19,7 +19,7 @@ import { isManualFire } from '../agents/chat/origin';
 import { isPrivateScheduleStream } from './private';
 import { captureTurnOrigin } from './trigger';
 
-type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
+export type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
   anchor: string;
   agentId: string;
   configRevision?: number;
@@ -111,6 +111,11 @@ export const authenticateFixedDispatch: RequestHandler = (incoming, res, next) =
   });
   next();
 };
+
+/** Puts back what `authenticateFixedDispatch` verified in the process that took the request. */
+export function restoreFixedDispatch(req: object, dispatch: FixedDispatch): void {
+  requests.set(req, dispatch);
+}
 
 export function readFixedDispatch(req: object): FixedDispatch | undefined {
   return requests.get(req);

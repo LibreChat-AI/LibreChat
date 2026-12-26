@@ -5,10 +5,12 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { BackgroundResponseWorkerAdmission } from '../responses/worker';
 import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { TurnDependencies } from './turn';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { parseRunHandover, restoreRunRequest } from './handover';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isTurn, restoreTurn } from './turn';
 
 /** The shortest service token accepted, in characters. */
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
@@ -69,6 +71,7 @@ export function onlyQueued(checks: readonly RequestHandler[]): RequestHandler[] 
 export interface RunIntakeDependencies {
   findUser: (userId: string) => Promise<IUser | null>;
   admitWorker: BackgroundResponseWorkerAdmission;
+  turns: TurnDependencies;
 }
 
 /**
@@ -79,6 +82,7 @@ export interface RunIntakeDependencies {
 export function createRunIntake({
   findUser,
   admitWorker,
+  turns,
 }: RunIntakeDependencies): (protocol: RunHandoverProtocol) => RequestHandler {
   const refuse = (res: Response, status: number, code: string): void => {
     res.status(status).json({ error: { code, message: 'The agent run was not accepted.' } });
@@ -96,7 +100,7 @@ export function createRunIntake({
     const handover = parsed.value;
     if (handover.protocol !== protocol) return refuse(res, 400, 'invalid_run_handover');
     const request = req as RunHandoverRequest;
-    const { caller, worker, ticket } = handover;
+    const { caller, worker, ticket, turn } = handover;
     restoreRunRequest(request, handover);
     try {
       if (worker) return await withRunTicket(ticket, () => admitWorker(req, res, next, worker));
@@ -111,6 +115,7 @@ export function createRunIntake({
       });
       request.user = user;
       if (tenantId) request.tenantId = tenantId;
+      if (turn && isTurn(protocol)) restoreTurn(request, turn, turns, protocol);
       withRunTicket(ticket, () => tenantContextMiddleware(request, res, next));
     } catch (error) {
       logger.error('[agent host] A run could not be admitted', getSafeErrorMetadata(error));

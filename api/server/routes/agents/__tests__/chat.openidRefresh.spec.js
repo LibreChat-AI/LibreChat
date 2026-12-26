@@ -118,6 +118,7 @@ let mongo;
 let userId;
 let mongoose;
 let GenerationJobManager;
+let runIngress;
 
 beforeAll(async () => {
   Object.assign(process.env, ENV, { CONFIG_PATH: configPath });
@@ -191,6 +192,7 @@ beforeAll(async () => {
 
   const express = require('express');
   const passport = require('passport');
+  runIngress = require('~/server/services/Agents/host');
   const { setOpenIDAuthTokens } = require('~/server/services/AuthService');
   const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
   app = express();
@@ -207,8 +209,11 @@ beforeAll(async () => {
     });
     res.json({ token });
   });
-  app.use('/api/agents/chat', requireJwtAuth, strictConfigMiddleware);
-  app.use('/api/agents/chat', require('../chat'));
+  app.use('/api/agents/chat', requireJwtAuth, strictConfigMiddleware, (req, _res, next) => {
+    api.captureTurnOrigin(req, false);
+    next();
+  });
+  app.use('/api/agents/chat', runIngress.handOver('chat'), require('../chat'));
   app.use(api.ErrorController);
 }, 180000);
 
@@ -327,3 +332,55 @@ it('starts a turn on an endpoint that does not forward the token without the ses
   await expect(turn).resolves.toEqual({ headers: { 'X-Org': 'org' } });
   expect(mockIdp.refreshTokenGrant).not.toHaveBeenCalled();
 }, 120000);
+
+describe('with a separate process for runs, which has none of the sign-in', () => {
+  let host;
+  const token = 'service-token-'.repeat(4);
+
+  beforeAll(async () => {
+    const express = require('express');
+    const api = require('@librechat/api');
+    const models = require('~/models');
+    const { handedOver } = require('../turn');
+    const intake = api.createRunIntake({
+      admitWorker: jest.fn(),
+      findUser: async (id) => api.withSourceIdentity(await models.findUser({ _id: id })),
+      turns: { getTextKey: () => process.env.CREDS_KEY ?? '' },
+    });
+    const runs = express();
+    runs.use(express.json());
+    runs.post('/api/agents/chat', intake('chat'), ...handedOver, require('../chat'));
+    runs.use(api.ErrorController);
+    host = await new Promise((resolve) => {
+      const server = runs.listen(0, '127.0.0.1', () => resolve(server));
+    });
+    runIngress.configure({ url: `http://127.0.0.1:${host.address().port}`, token });
+  });
+
+  afterAll(async () => {
+    runIngress.configure(undefined);
+    await new Promise((resolve) => host.close(resolve));
+  });
+
+  it('asks the person to sign in again where the endpoint needs their token', async () => {
+    const session = await signIn();
+    const reached = mockTurns.length;
+
+    const response = await sendTurn(session, 'gateway');
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({
+      error: 'invalid_token',
+      message: expect.stringContaining('Please sign in again'),
+    });
+    expect(mockTurns).toHaveLength(reached);
+    expect(mockIdp.refreshTokenGrant).not.toHaveBeenCalled();
+  }, 120000);
+
+  it('starts the turn where the endpoint does not', async () => {
+    const session = await signIn();
+    const turn = nextTurn();
+    await sendTurn(session, 'plain').expect(200);
+    await expect(turn).resolves.toEqual({ headers: { 'X-Org': 'org' } });
+  }, 120000);
+});

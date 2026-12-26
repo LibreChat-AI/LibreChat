@@ -71,6 +71,9 @@ const mount = (app, appConfig) => {
   /* Loaded late, as in the web process: their rate limiters read `rateLimits` as they load. */
   const { chatCompletion, response } = require('./routes/agents/execution');
   const { checkRemoteAgentsFeature } = require('./routes/agents/middleware');
+  const { handedOver } = require('./routes/agents/turn');
+  const { firstTurn } = require('./routes/agents/sessionHandoff');
+  const chat = require('./routes/agents/chat');
   const {
     checkBan,
     agentRunLimiters,
@@ -81,6 +84,9 @@ const mount = (app, appConfig) => {
   const intake = createRunIntake({
     admitWorker: admitBackgroundResponse,
     findUser: async (id) => withSourceIdentity(await db.findUser({ _id: id })),
+    turns: {
+      getTextKey: () => process.env.CREDS_KEY ?? '',
+    },
   });
 
   if (telemetry.enabled) app.use(telemetry.telemetryMiddleware);
@@ -104,6 +110,14 @@ const mount = (app, appConfig) => {
     keyRunContext,
     ...onlyQueued(agentRunLimiters),
     ...response,
+  );
+  app.post('/api/agents/chat', intake('chat'), tracking, ...handedOver, chat);
+  app.post(
+    '/api/agents/session-handoff/confirmations',
+    intake('handoff'),
+    tracking,
+    strictConfigMiddleware,
+    ...firstTurn,
   );
   if (telemetry.enabled) app.use(telemetry.telemetryErrorMiddleware);
   app.use(ErrorController);

@@ -2,18 +2,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { randomBytes, randomInt } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
 import { createFolder, stopMongo } from '../setup/mongo.js';
+import { Link } from './link.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
-/** Ports tried for one server before its start fails. */
+/** Ports tried for one server or database before its start fails. */
 const PORT_TRIES = 3;
+/**
+ * Below the ports that Linux, macOS and Windows give to connections and to listeners that ask for
+ * any port. The system gives none of these away while the process that had it is started again.
+ */
+const PORTS = { from: 20_000, to: 32_768 };
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
@@ -42,6 +49,8 @@ const UNSET = new Set<string>([
   'field apiKeyBound',
   'field apiKeyMCPStrict',
   'field apiKeyOwnChatsOnly',
+  /* Handed over when the caller sends it there. The web chat uses the body and a header. */
+  'query generationProtocolVersion',
   /* Set by the run itself, after the place where it is handed over. */
   'field observedHistory',
   'field chatProjectContext',
@@ -52,6 +61,12 @@ const UNSET = new Set<string>([
   'field chatProjectFiles',
   'field chatProjectFilesPromise',
   'field chatProjectContextResourcesPromise',
+  'field chatProjectContextPromise',
+  'field turnContextUpdates',
+  'field resumeReplayed',
+  'field historyBranch',
+  'field resolvedAddedAgent',
+  'field _agentEventActionObserver',
   /* Kept for one request, and filled again on the other side. */
   'field __librechatRequestRoleCache',
   'field __librechatRequestPermissionCache',
@@ -74,13 +89,35 @@ const SECRETS = {
 };
 
 export async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  if (address == null || typeof address === 'string') throw new Error('No free port');
-  return address.port;
+  for (let tries = 1; ; tries++) {
+    const port = randomInt(PORTS.from, PORTS.to);
+    const server = net.createServer().listen(port, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+    } catch (error) {
+      if (tries === 20) throw error;
+      continue;
+    }
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
 }
+
+/** Starts a database, which picks a port that another process can take before it is bound. */
+export async function startDatabase<T>(create: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await create();
+    } catch (error) {
+      if (tries === PORT_TRIES || !portTaken(error)) throw error;
+    }
+  }
+}
+
+/** MongoDB prints that the port is in use and exits with 48. Whichever is seen first is reported. */
+const portTaken = (error: unknown): boolean =>
+  error instanceof Error &&
+  /^Port "\d+" already in use$|^Instance closed unexpectedly with code "48"/.test(error.message);
 
 /** How a file's server differs from the plain one. */
 export interface Setup {
@@ -118,6 +155,10 @@ export interface Setup {
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
   root?: string;
+  /** With `host`: the connections to that process can be cut (`link.mts`). */
+  linked?: boolean;
+  /** Messages a person may send in a minute. */
+  messages?: number;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
   code?: boolean;
   /** An approval hook asks about `echo_mcp_plain`, and notes in this file whom it was built for. */
@@ -137,6 +178,8 @@ export class Server {
   origin = '';
   /** Where the process that executes API runs listens, with `host`. */
   host = '';
+  /** With `linked`: stands before `host`. */
+  link: Link | undefined;
   mongo = '';
   /** Runs one pass of the schedule engine. */
   tick = '';
@@ -168,6 +211,10 @@ export class Server {
       '<!doctype html><html lang="en-US"><head><base href="/" /></head><body></body></html>',
     );
     if (this.setup.host) fs.writeFileSync(this.tokenFile, secret(32));
+    if (this.setup.linked) {
+      this.link = new Link(() => this.host);
+      await this.link.start();
+    }
     this.mongo = first ? first.mongo : await this.createDatabase();
 
     const pick = this.setup.port ?? freePort;
@@ -193,7 +240,7 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: host, webUrl: origin, tokenFile } : undefined,
+      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile } : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -227,6 +274,10 @@ export class Server {
         OPENAI_MODERATION: 'true',
         OPENAI_MODERATION_API_KEY: 'golden-provider-key',
         OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
+      }),
+      ...(this.setup.messages && {
+        LIMIT_MESSAGE_USER: 'true',
+        MESSAGE_USER_MAX: String(this.setup.messages),
       }),
       ...(this.setup.counted && COUNTED.env),
     };
@@ -291,16 +342,19 @@ export class Server {
   }
 
   private async createDatabase(): Promise<string> {
-    const dbPath = await createFolder();
-    this.database = this.setup.replicated
-      ? await MongoMemoryReplSet.create({
-          replSet: { count: 1, ip: '127.0.0.1' },
-          instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
-        })
-      : await MongoMemoryServer.create({
-          instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
-        });
-    return this.database.getUri('golden');
+    const database = await startDatabase<MongoMemoryServer | MongoMemoryReplSet>(async () => {
+      const dbPath = await createFolder();
+      return this.setup.replicated
+        ? MongoMemoryReplSet.create({
+            replSet: { count: 1, ip: '127.0.0.1' },
+            instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
+          })
+        : MongoMemoryServer.create({
+            instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
+          });
+    });
+    this.database = database;
+    return database.getUri('golden');
   }
 
   /** Everything the server printed. */
@@ -337,6 +391,7 @@ export class Server {
 
   async stop(): Promise<void> {
     await Promise.all([this.runner, this.child].map(end));
+    await this.link?.stop();
     if (this.database) await stopMongo(this.database);
     if (this.host) this.checkRequest();
     if (process.env.GOLDEN_KEEP === 'true') {

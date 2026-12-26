@@ -4,8 +4,13 @@ import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { WorkerClaims } from '../responses/worker';
 import type { ServerRequest } from '~/types/http';
+import type { ChatTurnRecord } from './turn';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
+import { createTurnRecord, isTurn, turnSchema } from './turn';
+import { FIXED_APPROVAL_HEADER } from '~/schedules/resume';
+import { FIXED_STREAM_HEADER } from '~/schedules/stream';
 import { workerClaimsSchema } from '../responses/worker';
+import { FIXED_STOP_HEADER } from '~/schedules/private';
 
 /** Raised when a receiver of the previous version could no longer run the record as intended. */
 export const RUN_HANDOVER_VERSION = 1;
@@ -14,6 +19,10 @@ export const RUN_HANDOVER_VERSION = 1;
 export const RUN_HANDOVER_PATHS = {
   'chat.completions': '/api/agents/v1/chat/completions',
   responses: '/api/agents/v1/responses',
+  /** Every turn of the chat route; `ChatTurnRecord.path` says which of its own routes. */
+  chat: '/api/agents/chat',
+  /** The first turn of a chat that was copied for another agent. */
+  handoff: '/api/agents/session-handoff/confirmations',
 } as const;
 
 export type RunHandoverProtocol = keyof typeof RUN_HANDOVER_PATHS;
@@ -26,9 +35,17 @@ export const RUN_HANDOVER_HEADERS: readonly string[] = [
   'idempotency-key',
   'user-agent',
   'x-correlation-id',
+  /** Which bound conversation an event goes on. Read only for a turn of the server's own trigger. */
+  'x-lc-agent-event-binding',
+  'x-lc-agent-event-source-key',
+  'x-librechat-generation-protocol',
   'x-request-id',
   PRODUCT_SESSION_HEADER,
   PRODUCT_SUBMISSION_HEADER,
+  /** References to a private schedule's run. An approval that carries the wrong one is refused. */
+  FIXED_APPROVAL_HEADER,
+  FIXED_STREAM_HEADER,
+  FIXED_STOP_HEADER,
 ];
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -73,19 +90,24 @@ export interface RunHandover {
   /** Exactly one of the two: a caller, or a queued response whose token was checked. */
   caller?: RunCaller;
   worker?: WorkerClaims;
+  /** What the chat route's ingress established. Every turn has one, and no API run. */
+  turn?: ChatTurnRecord;
 }
 
 const callerSchema: z.ZodType<RunCaller> = keyFacts.extend({
   userId: z.string().min(1),
   tenantId: z.string().min(1).optional(),
   token: z
-    .object({ access_token: z.string().min(1), expires_at: z.number().optional() })
+    .object({
+      access_token: z.string().min(1),
+      expires_at: z.number().optional(),
+    })
     .optional(),
 });
 
 const handoverSchema: z.ZodType<RunHandover> = z.object({
   version: z.literal(RUN_HANDOVER_VERSION),
-  protocol: z.enum(['chat.completions', 'responses']),
+  protocol: z.enum(['chat.completions', 'responses', 'chat', 'handoff']),
   requestId: z.string().min(1),
   ip: z.string().optional(),
   headers: z.record(z.string(), z.string()),
@@ -96,6 +118,7 @@ const handoverSchema: z.ZodType<RunHandover> = z.object({
   ticket: z.string().min(1),
   caller: callerSchema.optional(),
   worker: workerClaimsSchema.optional(),
+  turn: turnSchema.optional(),
 });
 
 export type RunHandoverRequest = ServerRequest &
@@ -126,11 +149,12 @@ function takeParameters(req: RunHandoverRequest): RunHandover['parameters'] {
   });
 }
 
-function readCaller(req: RunHandoverRequest): RunHandover['caller'] {
+function readCaller(req: RunHandoverRequest, turn: boolean): RunHandover['caller'] {
   const { user } = req;
   if (!user) throw new Error('Only an authenticated request can be handed over');
   const tenantId = req.tenantId ?? user.tenantId;
-  const token = user.federatedTokens;
+  /** A turn's tokens stay with the web process, which renews them. Its ticket says whose they are. */
+  const token = turn ? undefined : user.federatedTokens;
   return {
     userId: user.id,
     ...(tenantId ? { tenantId } : {}),
@@ -152,6 +176,7 @@ export function createRunHandover(
   input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker'>,
 ): RunHandover {
   const parameters = takeParameters(req);
+  const turn = isTurn(input.protocol);
   return {
     version: RUN_HANDOVER_VERSION,
     protocol: input.protocol,
@@ -161,7 +186,8 @@ export function createRunHandover(
     body: isObject(req.body) ? req.body : {},
     ...(req.ip ? { ip: req.ip } : {}),
     ...(parameters?.length ? { parameters } : {}),
-    ...(input.worker ? { worker: input.worker } : { caller: readCaller(req) }),
+    ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn) }),
+    ...(turn ? { turn: createTurnRecord(req) } : {}),
   };
 }
 
@@ -174,7 +200,11 @@ export function parseRunHandover(value: unknown): RunHandoverResult {
     return { ok: false, error: { code: 'unsupported_run_handover' } };
   }
   const parsed = handoverSchema.safeParse(value);
-  if (!parsed.success || (parsed.data.caller == null) === (parsed.data.worker == null)) {
+  if (
+    !parsed.success ||
+    (parsed.data.caller == null) === (parsed.data.worker == null) ||
+    isTurn(parsed.data.protocol) !== (parsed.data.turn != null)
+  ) {
     return { ok: false, error: { code: 'invalid_run_handover' } };
   }
   return { ok: true, value: parsed.data };

@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import type { Application } from 'express';
 import type { Server } from 'node:http';
 import type { RedisReadinessClients } from '~/app/readiness';
+import type { RunHandoverProtocol } from './handover';
 import type { RunHostSettings } from './settings';
 import {
   runFailureShutdown,
@@ -15,6 +16,7 @@ import {
 import { createReadinessHandler } from '~/app/readiness';
 import { configureServerTimeouts } from '~/app/server';
 import { createAzureReplacer } from '~/cdn/response';
+import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
 import { requireServiceToken } from './intake';
 import { createMetrics } from '~/app/metrics';
@@ -46,6 +48,12 @@ export interface RunHostDependencies {
   env: NodeJS.ProcessEnv;
 }
 
+function protocolOf(path: string): RunHandoverProtocol {
+  if (path === RUN_HANDOVER_PATHS.chat) return 'chat';
+  if (path === RUN_HANDOVER_PATHS.handoff) return 'handoff';
+  return path === RUN_HANDOVER_PATHS.responses ? 'responses' : 'chat.completions';
+}
+
 async function serve(deps: RunHostDependencies): Promise<Server> {
   await deps.connectCache();
   const { metricsMiddleware, metricsRouter } = createMetrics();
@@ -71,8 +79,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   /* The web process does not ask `/readyz` before it sends a run. */
   app.use((req, res, next) => {
     if (ready) return next();
-    const isResponse = req.path === RUN_HANDOVER_PATHS.responses;
-    refuseUnavailable(res, isResponse ? 'responses' : 'chat.completions');
+    refuseUnavailable(res, protocolOf(req.path));
   });
   deps.mount(app, config);
 
@@ -101,6 +108,8 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
  */
 export async function startRunHost(deps: RunHostDependencies): Promise<Server> {
   registerShutdownTask('artifact checker', deps.close, { phase: 'pre-drain' });
+  /* The leader's work, such as removing expired files, is started by web processes only. */
+  abstainFromLeadership();
   try {
     return await serve(deps);
   } catch (error) {
