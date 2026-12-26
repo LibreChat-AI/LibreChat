@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { openAgentBuilder } from '../agents.helpers';
 import { fetchJson, getAccessToken } from '../helpers';
+import { expect, test } from '../fixtures';
 
 const SERVER = 'e2e-memory';
 

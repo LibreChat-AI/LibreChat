@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
 import type { Locator, Route } from '@playwright/test';
 import {
   seedMessages,
@@ -11,6 +10,7 @@ import { MOCK_ENDPOINTS, NEW_CHAT_PATH, getAccessToken, requestJson } from '../h
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 import { openAppearanceSettings } from './ui-scale.helpers';
 import { getE2EUser } from '../../../setup/user';
+import { expect, test } from '../fixtures';
 
 const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 const NO_PARENT = '00000000-0000-0000-0000-000000000000';

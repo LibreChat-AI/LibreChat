@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { closeSettingsButton, openSettings } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 import { openPanel } from './panels';
 
 /**

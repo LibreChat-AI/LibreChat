@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { accountButton, reachableInSidebar } from './ui-scale.helpers';
 import { NEW_CHAT_PATH, modelSelectorTrigger } from '../helpers';
+import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 

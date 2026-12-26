@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { cleanupAgent } from './agents.helpers';
 import { withMongo, seedConversations, seedMessages } from './db';
@@ -12,6 +11,7 @@ import {
   isAgentGenerationStart,
   selectMockEndpoint,
 } from './helpers';
+import { expect, test } from './fixtures';
 
 function holdCatalogs(page: Page, selectedEndpoint?: string) {
   let release!: () => void;

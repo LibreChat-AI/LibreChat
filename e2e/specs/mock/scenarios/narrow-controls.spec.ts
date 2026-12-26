@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
+import { expect, test } from '../fixtures';
 import { openSidebar } from './sidebar';
 
 const CONVO_ID = '00000000-0000-4000-8000-000000000505';

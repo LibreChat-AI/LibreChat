@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { TMessage } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from './agents.helpers';
@@ -17,6 +16,7 @@ import {
 } from './agents.helpers';
 import { openChatHistory } from './scenarios/sidebar';
 import { ACTIVITY_PATH, createAgent, childActivityPanel, selectAgent } from './subagents.helpers';
+import { expect, test } from './fixtures';
 
 const DETACHED_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 /** Long enough for a stream that was going to reattach on its own to have done so. */

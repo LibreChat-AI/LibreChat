@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { MOCK_ENDPOINTS, getAccessToken, requestJson } from '../helpers';
 import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * The Slack Channels section of the Agent Builder. The harness has no Slack gateway and the feature

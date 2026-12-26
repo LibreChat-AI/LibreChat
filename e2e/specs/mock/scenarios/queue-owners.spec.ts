@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import { cleanupAgent, createAgent, selectAgent } from '../agents.helpers';
 import { requestResult } from '../content-filters.helpers';
 import type { Page } from '@playwright/test';
@@ -15,6 +14,7 @@ import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
 } from '../helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * Interrupt preserves the response instead of draining a separate follow-up, and a follow-up

@@ -95,7 +95,7 @@ test.describe('auth session', () => {
       await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
       await expect(page).toHaveURL(/\/login/);
     } finally {
-      await context.close().catch(() => undefined);
+      await closeContext(context).catch(() => undefined);
       await cleanupUser(user);
     }
   });
