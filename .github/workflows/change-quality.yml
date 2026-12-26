@@ -57,7 +57,7 @@ jobs:
   queue-request:
     name: Request queue quality decision
     if: github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 2
     steps:
       - run: echo 'Quality Decision publishes this group from trusted default-branch code.'
@@ -71,7 +71,7 @@ jobs:
     if: >-
       github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       startsWith(github.event.comment.body, '/quality')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -415,7 +415,7 @@ jobs:
       queue: max
     needs: [request, select, verify]
     if: always() && needs.request.outputs.accepted == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

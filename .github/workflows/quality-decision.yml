@@ -25,7 +25,7 @@ jobs:
       startsWith(github.event.workflow_run.display_title, 'Quality PR #')) ||
       (github.event.workflow_run.event == 'merge_group' &&
       github.event.workflow_run.status == 'completed')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions: {}
     outputs:
       pr: ${{ steps.pr.outputs.pr }}
@@ -53,7 +53,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     name: Publish quality decision
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       # Never check out or run PR code in this privileged job. It downloads only the small
@@ -87,7 +87,7 @@ jobs:
     name: Publish queue quality decision
     needs: [resolve]
     if: needs.resolve.outputs.queue != ''
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

@@ -443,7 +443,7 @@ jobs:
     # On a pull request where every job passed this is skipped, which counts as passed, so it does
     # not wait for a runner. Main promotion and the merge queue need it to run.
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !success()) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
