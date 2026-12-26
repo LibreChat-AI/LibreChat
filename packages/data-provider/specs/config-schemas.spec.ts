@@ -757,6 +757,23 @@ describe('agentsEndpointSchema', () => {
     expect(result.statefulCodeSessions?.principalWorkers).toEqual(principalWorkers);
   });
 
+  it.each([
+    [{}, true],
+    [{ enabled: false }, false],
+  ])('reads browser setup %j as on unless it is switched off', (browserSetup, enabled) => {
+    const result = agentsEndpointSchema.parse({
+      statefulCodeSessions: { allowedEnvironments: ['user'], principalWorkers: { browserSetup } },
+    });
+    const parsed = result.statefulCodeSessions?.principalWorkers?.browserSetup;
+    expect(parsed).toMatchObject({
+      enabled,
+      maxPending: 128,
+      readyWaitMs: 1000,
+      readyCacheMs: 300000,
+    });
+    expect(parsed).not.toHaveProperty('instance');
+  });
+
   it.each([-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(
     'rejects invalid personal worker ceiling %s',
     (maxPerUser) => {

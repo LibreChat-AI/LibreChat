@@ -1,9 +1,13 @@
 import { logger } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type {
   MCPAuthorizationFenceRetryRecord,
   MCPAuthorizationFenceRetryStorage,
 } from './authorizationRetry';
-import { createMCPAuthorizationFenceRetryService } from './authorizationRetry';
+import {
+  startAuthorizationRetries,
+  createMCPAuthorizationFenceRetryService,
+} from './authorizationRetry';
 
 const scope = { userId: 'user-1', serverName: 'server-1' };
 
@@ -380,5 +384,38 @@ describe('MCP authorization fence retry service', () => {
 
     expect(storage.list).toHaveBeenCalledTimes(2);
     await service.stop();
+  });
+});
+
+describe('startAuthorizationRetries', () => {
+  const invalidate = jest.fn();
+
+  it('starts the worker with the settings of the deployment', () => {
+    const start = jest.fn();
+    const config = {
+      mcpSettings: {
+        catalogRecovery: {
+          authorizationFenceRetryIntervalMs: 15_000,
+          authorizationFenceRetryBatchSize: 250,
+          authorizationFenceTimeoutMs: 750,
+        },
+      },
+      endpoints: { agents: { eventDriven: { idlePolling: { maxIntervalMs: 900_000 } } } },
+    } as AppConfig;
+
+    startAuthorizationRetries({ config, start, invalidate });
+
+    expect(start).toHaveBeenCalledWith(invalidate, {
+      intervalMs: 15_000,
+      batchSize: 250,
+      attemptTimeoutMs: 750,
+      idleCeilingMs: 900_000,
+    });
+  });
+
+  it('starts none in a process that cannot open stored credentials', () => {
+    const start = jest.fn();
+    startAuthorizationRetries({ sealed: true, start, invalidate });
+    expect(start).not.toHaveBeenCalled();
   });
 });

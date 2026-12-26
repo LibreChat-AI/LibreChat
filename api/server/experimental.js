@@ -96,7 +96,7 @@ const {
   publicPageHeaders,
   createAzureReplacer,
   installSocksProxySupport,
-  createApprovalExpiredHandler,
+  createExpiryReasonWriter,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -439,9 +439,8 @@ if (cluster.isMaster) {
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
-  GenerationJobManager.setApprovalExpiredHandler(
-    createApprovalExpiredHandler(agentEventMethods, recordExpiredScheduleApproval),
-  );
+  GenerationJobManager.setExpiryReasonWriter(createExpiryReasonWriter(agentEventMethods));
+  GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
     createAgentEventTerminalHandler(agentEventMethods, {

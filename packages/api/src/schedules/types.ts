@@ -25,6 +25,8 @@ export interface ScheduleLimits {
     /** From then on a never-authorized schedule can no longer use MCP tools. */
     requireAfterMs?: number;
     declaredServers?: readonly string[];
+    /** Grants are left to run out rather than renewed when their owner signs in. */
+    renewOnSignIn?: false;
   };
   maxPerUser: number;
   minIntervalMinutes: number;

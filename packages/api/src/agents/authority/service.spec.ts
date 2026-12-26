@@ -1,4 +1,8 @@
-import type { ScheduleMCPConsentStorage, ScheduleConsentSnapshot } from '@librechat/data-schemas';
+import type {
+  ScheduleMCPConsentStorage,
+  ScheduleConsentSnapshot,
+  RunGrantExtension,
+} from '@librechat/data-schemas';
 import type { ScheduledMCPIdentity, RunGrantTarget } from 'librechat-data-provider';
 import { pinStorage, untouchedSince, admitsDefinitions } from './execution.helper';
 import { createRunGrantHandlers } from './handlers';
@@ -1691,5 +1695,155 @@ describe('tools the owner approves call by call', () => {
       s.enroll({ warehouse: ['list', 'query'] }, { warehouse: ['list', 'query'] }),
     ).rejects.toMatchObject({ code: 'consent_invalid' });
     expect(await s.enroll({ warehouse: ['list', 'query'] }, {})).toMatchObject({ asking: {} });
+  });
+});
+
+describe('refresh', () => {
+  const HOUR = 3_600_000;
+  /** A grant for the longest there is (24 hours here), unless a test makes a shorter one. */
+  async function granted({
+    hours = 24,
+    renews = true,
+    maxHours = 24,
+    most = 24,
+    listed = false,
+  } = {}) {
+    const s = setup();
+    let max = most;
+    let time = 1000;
+    const extend = jest.fn(async (input: Parameters<RunGrantExtension['extendRunGrant']>[0]) => {
+      const { grantedAtMs, absoluteExpiresAtMs } = input;
+      const grant = s.snapshot.enrollment!;
+      Object.assign(grant, { grantedAtMs, absoluteExpiresAtMs });
+      for (const consent of grant.consents)
+        Object.assign(consent, { grantedAtMs, absoluteExpiresAtMs });
+      return true;
+    });
+    const live = { allowed: true, targets: [structuredClone(target)] };
+    const service = createRunGrantService({
+      storage: s.storage,
+      canUse: async () => live.allowed,
+      getLimits: async () => ({ enabled: true, maxLifetimeHours: max }),
+      resolveEnrollment: async () => live.targets,
+      signIn: { renews: async () => renews, extend },
+      listed,
+      now: () => time,
+    });
+    const offered = await service.view(identity);
+    const view = await service.confirm(identity, {
+      offerDigest: offered.offer!.digest,
+      expectedRevision: null,
+      lifetimeHours: hours,
+      allow: { warehouse: ['query'] },
+    });
+    max = maxHours;
+    return {
+      ...s,
+      service,
+      extend,
+      view,
+      live,
+      at: (hour: number) => {
+        time = 1000 + hour * HOUR;
+        return time;
+      },
+    };
+  }
+
+  it('starts the time again and leaves everything else as it was', async () => {
+    const s = await granted();
+    const before = structuredClone(s.snapshot.enrollment!);
+    const now = s.at(20);
+    expect(s.view.renewsOnSignIn).toBe(true);
+    expect(await s.service.refresh(identity)).toEqual({
+      revision: before.revision,
+      endedAtMs: 1000 + 24 * HOUR,
+      expiresAtMs: now + 24 * HOUR,
+      renewed: true,
+    });
+    const time = { grantedAtMs: now, absoluteExpiresAtMs: now + 24 * HOUR };
+    expect(s.snapshot.enrollment).toEqual({
+      ...before,
+      ...time,
+      consents: before.consents.map((consent) => ({ ...consent, ...time })),
+    });
+  });
+
+  it('renews one that has run out, however long ago', async () => {
+    const s = await granted();
+    s.at(1000);
+    expect((await s.service.view(identity)).state).toBe('expired');
+    expect(await s.service.refresh(identity)).toMatchObject({ renewed: true });
+    expect((await s.service.view(identity)).state).toBe('active');
+  });
+
+  it('writes nothing for a second sign-in within the hour, and still says it is in force', async () => {
+    const s = await granted();
+    s.at(0.5);
+    expect(await s.service.refresh(identity)).toMatchObject({ renewed: false });
+    expect(s.extend).not.toHaveBeenCalled();
+  });
+
+  it('renews an hour-long grant before it ends, where an hour is the most there is', async () => {
+    const s = await granted({ hours: 1, most: 1, maxHours: 1 });
+    const now = s.at(0.9);
+    expect(await s.service.refresh(identity)).toMatchObject({
+      renewed: true,
+      expiresAtMs: now + HOUR,
+    });
+  });
+
+  it('holds to a maximum the operator has lowered since', async () => {
+    const s = await granted({ maxHours: 6 });
+    const now = s.at(23);
+    expect(await s.service.refresh(identity)).toMatchObject({ expiresAtMs: now + 6 * HOUR });
+  });
+
+  it('lets a grant made to end sooner end', async () => {
+    const s = await granted({ hours: 23 });
+    s.at(20);
+    expect(s.view.renewsOnSignIn).toBeUndefined();
+    expect(s.view.offer?.renewsFromHours).toBe(24);
+    expect(await s.service.refresh(identity)).toBeNull();
+  });
+
+  it('lets one for the whole agent end where a grant has to name its tools', async () => {
+    for (const listed of [false, true]) {
+      const s = await granted({ listed });
+      s.snapshot.enrollment!.everything = true;
+      s.at(20);
+      expect((await s.service.view(identity)).renewsOnSignIn).toBe(listed ? undefined : true);
+      expect((await s.service.refresh(identity))?.renewed).toBe(listed ? undefined : true);
+    }
+    const named = await granted({ listed: true });
+    named.at(20);
+    expect(await named.service.refresh(identity)).toMatchObject({ renewed: true });
+  });
+
+  it('does nothing where the operator turned it off, and does not offer it', async () => {
+    const s = await granted({ renews: false });
+    s.at(20);
+    expect(s.view.offer?.renewsFromHours).toBeUndefined();
+    expect(await s.service.refresh(identity)).toBeNull();
+  });
+
+  it.each<[string, (s: Awaited<ReturnType<typeof granted>>) => unknown]>([
+    ['withdrawn', (s) => s.service.revoke(identity, s.view.revision!)],
+    ['missing', (s) => (s.snapshot.enrollment = null)],
+    ['made before an edit', (s) => s.snapshot.configRevision++],
+    ['of an owner who lost access', (s) => (s.live.allowed = false)],
+    ['for a server at another address', (s) => (s.live.targets[0].resource.url += '/other')],
+    ['for another recipient', (s) => (s.live.targets[0].resource.audience = 'other')],
+    ['for a tool the agent dropped', (s) => (s.live.targets[0].permittedTools[0].tools = ['x'])],
+    ['with a changed tool', (s) => (s.snapshot.enrollment!.consents[0].changedTools = ['query'])],
+    ['for other workspaces', (s) => (s.snapshot.codeWorkspaces = null)],
+  ])('leaves a grant alone that is %s, in force or run out', async (_name, change) => {
+    for (const hour of [20, 30]) {
+      const s = await granted();
+      s.at(hour);
+      await change(s);
+      expect(await s.service.refresh(identity)).toBeNull();
+      expect(s.extend).not.toHaveBeenCalled();
+    }
   });
 });

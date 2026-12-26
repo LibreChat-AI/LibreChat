@@ -126,6 +126,17 @@ export interface ClaimDueScheduleParams {
   before?: Date;
 }
 
+/** A schedule the server switched off, as it stood when its cause was found settled. */
+export interface ResumeScheduleParams {
+  id: string;
+  userId: string | Types.ObjectId;
+  reason: ScheduleDisabledReason;
+  configRevision: number | undefined;
+  /** The grant it runs under. A withdrawal moves this, so the schedule then stays off. */
+  grantRevision: string;
+  nextRunAt: Date;
+}
+
 /** A due occurrence nobody holds: whose it is, and since when it waits. */
 export type DueSchedule = Pick<ISchedule, 'user' | 'nextRunAt'>;
 
@@ -319,6 +330,7 @@ export type ScheduleMethods = {
   ) => Promise<'deleted' | 'draining' | 'kept' | 'missing'>;
   getScheduleById: (id: string, userId?: string | Types.ObjectId) => Promise<ISchedule | null>;
   getSchedulesByUser: (userId: string | Types.ObjectId) => Promise<ISchedule[]>;
+  resumeSchedule: (params: ResumeScheduleParams) => Promise<boolean>;
   countSchedulesByUser: (userId: string | Types.ObjectId) => Promise<number>;
   claimDueSchedule: (params: ClaimDueScheduleParams) => Promise<ISchedule | null>;
   /** The occurrences `claimDueSchedule` could claim from `notBefore` on, longest waiting first. */
@@ -2225,6 +2237,38 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
+   * Turns on again a schedule the server switched off, once what stopped it is settled. It is
+   * not an owner's edit, so the configuration generation stays and so does the grant made for
+   * it. An edit, another reason, a withdrawn grant or a deletion since makes it do nothing.
+   */
+  async function resumeSchedule(params: ResumeScheduleParams): Promise<boolean> {
+    const result = await Schedule().updateOne(
+      {
+        id: params.id,
+        user: params.userId,
+        enabled: false,
+        disabledReason: params.reason,
+        configRevision: params.configRevision ?? { $exists: false },
+        'mcpConsent.revision': params.grantRevision,
+        finishedAt: { $exists: false },
+        deleting: { $ne: true },
+        deletionSuspension: { $exists: false },
+      },
+      {
+        $set: {
+          enabled: true,
+          nextRunAt: params.nextRunAt,
+          failureCount: 0,
+          balanceSkipCount: 0,
+          claimToken: randomUUID(),
+        },
+        $unset: { disabledReason: 1 },
+      },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  /**
    * Converges the row on the destination a fire actually RESOLVED, so the stored id
    * never lies about where this schedule's conversations are going.
    *
@@ -3717,6 +3761,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     deleteUnarmedSchedule,
     getScheduleById,
     getSchedulesByUser,
+    resumeSchedule,
     countSchedulesByUser,
     getDueSchedules,
     claimDueSchedule,

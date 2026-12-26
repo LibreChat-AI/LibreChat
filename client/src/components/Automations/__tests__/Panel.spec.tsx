@@ -54,7 +54,7 @@ let mockConnectionsState: {
   isFetching: boolean;
   refetch: jest.Mock;
 };
-let mockGrantStates = new Map<string, string>();
+let mockGrantStates = new Map<string, { state: string; endsAt?: number }>();
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -592,7 +592,7 @@ describe('AutomationsPanel', () => {
   });
 
   it('groups changed event grants into Needs attention and exposes Tool access in panel and workspace', async () => {
-    mockGrantStates = new Map([['sub-gh', 'changed']]);
+    mockGrantStates = new Map([['sub-gh', { state: 'changed' }]]);
     const panel = renderPanel();
 
     const attention = screen.getByRole('region', { name: 'Needs attention' });
