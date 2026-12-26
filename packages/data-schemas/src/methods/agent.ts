@@ -2828,6 +2828,17 @@ export function createAgentMethods(
       throw new AgentSortCursorError(decoded.kind);
     };
 
+    if (accessibleIds?.length === 0) {
+      const cursor = readCursor();
+      // Let Mongoose report an invalid popular catch-up date as it does for nonempty lists.
+      if (
+        cursor?.readAt === undefined ||
+        !Number.isNaN(new Date(cursor.readAt - FAVORITE_RISE_MARGIN_MS).getTime())
+      ) {
+        return buildEnvelope([], false, null);
+      }
+    }
+
     /**
      * Pages an author-ordered walk from an order held for its length. The order is the agents in
      * author order and nothing else: building it joins every accessible agent to its owner, so
