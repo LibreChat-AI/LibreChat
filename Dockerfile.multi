@@ -112,8 +112,9 @@ ARG NPM_CI_ATTEMPTS=2
 RUN apk add --no-cache fontconfig font-dejavu
 RUN mkdir -p /app/data && chmod 1777 /app/data
 # Add `uv` for extended MCP support
-COPY --from=ghcr.io/astral-sh/uv:0.6.13 /uv /uvx /bin/
-RUN uv --version
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /bin/
+ENV UV_TLS_CA_STORE=system
+RUN uv --version && uvx --version
 WORKDIR /app
 # Install only production deps
 RUN --mount=type=cache,target=/root/.npm \
