@@ -8,6 +8,7 @@ import type { TEditProps } from '~/common';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
+import useReportLosses from '~/components/Update/useReportLosses';
 import { isSubmittableMessage } from '~/utils';
 import { useLocalize } from '~/hooks';
 import EditFiles from './EditFiles';
@@ -61,6 +62,7 @@ const EditMessage = ({
     },
   });
 
+  useReportLosses({ text: isDirty });
   const playground = usePlaygroundMessageEdit(
     conversationId,
     isDirty || filesRemoved,

@@ -86,6 +86,14 @@ describe('compareSettings', () => {
     expect(await compareSettings(client)).toBeNull();
   });
 
+  it('compares with what the tab has when the reply arrives', async () => {
+    readConfig.mockImplementation(async () => {
+      client.setQueryData(startupConfigKey(true), { ...config, appTitle: 'New' });
+      return { data: { ...config, appTitle: 'New' }, settings: 'new' };
+    });
+    expect(await compareSettings(client)).toEqual({ settings: 'new', differs: false });
+  });
+
   it('asks nothing it did not load', async () => {
     client.removeQueries([QueryKeys.models]);
     expect(await compareSettings(client)).toEqual({ settings: 'new', differs: false });

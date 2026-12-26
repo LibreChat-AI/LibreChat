@@ -13,6 +13,25 @@ export const filesChangedAtom = atom(false);
 export const settingsChangedAtom = atom(false);
 export const changedAtom = atom((get) => get(filesChangedAtom) || get(settingsChangedAtom));
 
+/** What a reload would take from somebody who has not sent it yet. */
+export interface Losses {
+  text?: boolean;
+  files?: boolean;
+  quotes?: boolean;
+}
+
+/** By the editor that reports it; an editor with nothing to lose has no entry. */
+export const reportedLossesAtom = atom<ReadonlyMap<string, Losses>>(new Map());
+
+export const lossesAtom = atom((get): Losses => {
+  const reported = [...get(reportedLossesAtom).values()];
+  return {
+    text: reported.some(({ text }) => text),
+    files: reported.some(({ files }) => files),
+    quotes: reported.some(({ quotes }) => quotes),
+  };
+});
+
 /** Until when "Later" hides the notice, in this browser and all its tabs. */
 export const laterAtom = createStorageAtom<number>('updateNoticeLater', 0);
 

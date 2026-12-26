@@ -575,6 +575,23 @@ export async function fetchOpenAIModels(
 }
 
 /**
+ * The model lists an administrator writes in the environment, which take the place of discovery,
+ * and `ENDPOINTS`, which decides whose lists are offered.
+ */
+export function getCatalogSettings(env: NodeJS.ProcessEnv): Record<string, string | undefined> {
+  const { ENDPOINTS, OPENAI_MODELS, AZURE_OPENAI_MODELS } = env;
+  const { ANTHROPIC_MODELS, GOOGLE_MODELS, BEDROCK_AWS_MODELS } = env;
+  return {
+    ENDPOINTS,
+    OPENAI_MODELS,
+    AZURE_OPENAI_MODELS,
+    ANTHROPIC_MODELS,
+    GOOGLE_MODELS,
+    BEDROCK_AWS_MODELS,
+  };
+}
+
+/**
  * Loads the default models for OpenAI or Azure.
  * @param opts - Options for getting models
  * @returns Promise resolving to array of model IDs

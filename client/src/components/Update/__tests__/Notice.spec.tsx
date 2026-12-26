@@ -6,8 +6,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { UpdateLine, UpdateButton, UpdateSignIn, UpdateWatch } from '..';
 import { Time, dataService, reportAppRevision } from 'librechat-data-provider';
 import type { TUser, TStartupConfig } from 'librechat-data-provider';
+import { laterAtom, applyUpdate, reportedLossesAtom } from '../state';
 import { startupConfigKey } from '~/data-provider';
-import { laterAtom, applyUpdate } from '../state';
 import store from '~/store';
 
 jest.mock('librechat-data-provider', () => {
@@ -120,6 +120,33 @@ describe('the update notice', () => {
     expect(dialog).toHaveTextContent('Reload to get the changes. Your draft stays.');
     await keyboard.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('says beside Update what a reload would take', async () => {
+    const { atoms } = setup();
+    answer('new');
+    await wait(Time.ONE_MINUTE);
+    expect(line()).not.toHaveTextContent('lost');
+    act(() => atoms.set(reportedLossesAtom, new Map([['main', { text: true }]])));
+    const warning = 'Your unsent message will be lost. Copy it first.';
+    expect(line()).toHaveTextContent(warning);
+    const button = screen.getAllByRole('button', { name: 'Update' })[0];
+    expect(button).toHaveAccessibleDescription(warning);
+    fireEvent.click(screen.getByTestId('update-button'));
+    expect(screen.getByRole('dialog')).toHaveTextContent(`Reload to get the changes. ${warning}`);
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Your draft stays');
+    act(() => atoms.set(reportedLossesAtom, new Map([['side', { files: true, quotes: true }]])));
+    expect(line()).toHaveTextContent('Attached files will be lost. Added quotes will be lost.');
+  });
+
+  it('promises nothing about drafts to somebody who does not save them', async () => {
+    localStorage.setItem('saveDrafts', 'false');
+    setup();
+    answer('new');
+    await wait(Time.ONE_MINUTE);
+    fireEvent.click(screen.getByTestId('update-button'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Reload to get the changes.');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('draft');
   });
 
   it('is off where the settings turn it off', async () => {

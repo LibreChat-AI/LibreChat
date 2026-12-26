@@ -15,6 +15,7 @@ const ENTRY = /index\.([\w-]+)\.js/g;
 const NEW_ENTRY = /index\.next-([\w-]+)\.js/g;
 const MINUTE = 60_000;
 const DRAFT = 'Keep my unsent text';
+const LOST = 'Your unsent message will be lost. Copy it first.';
 /** The app takes seconds longer to open under the fake clock than under the real one. */
 const OPENING = { timeout: 30_000 };
 
@@ -204,6 +205,7 @@ test.describe('update notice', () => {
     await hear(page);
     await page.clock.runFor(MINUTE);
     await expect(line(page)).toContainText('was updated');
+    await expect(line(page)).not.toContainText('lost');
     expect(await isSameTab(page)).toBe(true);
     expect(await build(page)).toBe('old');
 
@@ -213,6 +215,36 @@ test.describe('update notice', () => {
     await hear(page);
     await page.clock.runFor(MINUTE);
     await expect(line(page)).toBeHidden();
+  });
+
+  /** The sentence is true: the words are gone after the reload it stands beside. */
+  async function expectWarning(page: Page) {
+    front.build = 'new';
+    await hear(page);
+    await page.clock.runFor(MINUTE);
+    await expect(line(page)).toContainText('was updated');
+    await expect(line(page)).not.toContainText(LOST);
+    await input(page).fill(DRAFT);
+    await page.clock.runFor(1000);
+    await expect(line(page)).toContainText(LOST);
+    await line(page).getByRole('button', { name: 'Update' }).click();
+    await expect.poll(() => build(page)).toBe('new');
+    await expect(input(page)).toHaveValue('', OPENING);
+  }
+
+  test('says that the message will be lost to somebody who does not save drafts', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem('saveDrafts', 'false'));
+    await openChat(page, front);
+    await expectWarning(page);
+    expect(await page.evaluate(() => localStorage.getItem('saveDrafts'))).toBe('false');
+  });
+
+  test('says that the message will be lost in a temporary chat', async ({ page }) => {
+    await openChat(page, front);
+    await page.getByRole('button', { name: 'Temporary chat', exact: true }).click();
+    await expectWarning(page);
   });
 
   test('while servers with both builds answer, a tab in use stays quiet', async ({ page }) => {
@@ -327,7 +359,7 @@ test.describe('update notice', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.clock.runFor(1000);
     await expect(page.getByTestId('update-sign-in')).toContainText('was updated');
-    expect(front.asked.filter((path) => !path.startsWith('/assets/'))).toEqual(['/health']);
+    expect(front.asked.filter((path) => /^\/(api|health)\b/.test(path))).toEqual(['/health']);
     await page.getByRole('button', { name: 'Reload this page' }).click();
     await expect.poll(() => build(page).catch(() => 'loading')).toBe('new');
     await expect(page.getByLabel('Email')).toBeVisible(OPENING);

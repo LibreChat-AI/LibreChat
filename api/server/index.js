@@ -343,6 +343,7 @@ const startServer = async () => {
     html: indexHTML,
     secret: process.env.JWT_SECRET,
     startup: routes.config.buildStartupPayload(appConfig),
+    env: process.env,
     enabled: appConfig?.interfaceConfig?.updateNotice !== false,
   });
   app.locals.appRevision = appRevision;

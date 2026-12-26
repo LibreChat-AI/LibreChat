@@ -21,6 +21,12 @@ function comparable({
 const isSame = (loaded: unknown, current: unknown): boolean =>
   replaceEqualDeep(loaded, current) === loaded;
 
+const loadedModels = (client: QueryClient): TModelsConfig =>
+  Object.assign(
+    {},
+    ...client.getQueriesData<TModelsConfig>([QueryKeys.models]).map(([, data]) => data),
+  );
+
 /**
  * Compares the settings this tab loaded with the ones the server would send now, stopping at the
  * first difference. The loaded ones stay in use: nothing on the page moves before the reload.
@@ -28,40 +34,39 @@ const isSame = (loaded: unknown, current: unknown): boolean =>
  * that are being updated in turns can each answer one of the requests.
  */
 export async function compareSettings(client: QueryClient): Promise<SettingsCheck | null> {
-  const loaded = client.getQueryData<TStartupConfig>(startupConfigKey(true));
-  if (!loaded) {
+  if (!client.getQueryData<TStartupConfig>(startupConfigKey(true))) {
     return null;
   }
   const { data: config, settings } = await dataService.peekStartupConfig();
-  if (!settings) {
+  /** Read after each reply: the tab can load newer values of its own while it waits. */
+  const loaded = client.getQueryData<TStartupConfig>(startupConfigKey(true));
+  if (!settings || !loaded) {
     return null;
   }
   if (!isSame(comparable(loaded), comparable(normalizeStartupConfigModelSpecs(config)))) {
     return { settings, differs: true };
   }
 
-  const endpoints = client.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  if (endpoints) {
+  if (client.getQueryData<TEndpointsConfig>([QueryKeys.endpoints])) {
     const current = await dataService.peekEndpoints();
     if (current.settings !== settings) {
       return null;
     }
-    if (!isSame(endpoints, current.data)) {
+    if (!isSame(client.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]), current.data)) {
       return { settings, differs: true };
     }
   }
 
-  const models: TModelsConfig = Object.assign(
-    {},
-    ...client.getQueriesData<TModelsConfig>([QueryKeys.models]).map(([, data]) => data),
-  );
-  const names = Object.keys(models);
-  if (names.length === 0) {
+  if (Object.keys(loadedModels(client)).length === 0) {
     return { settings, differs: false };
   }
   const { data: current, settings: source } = await dataService.peekModels();
   if (source !== settings) {
     return null;
   }
-  return { settings, differs: names.some((name) => !isSame(models[name], current[name] ?? [])) };
+  const models = loadedModels(client);
+  return {
+    settings,
+    differs: Object.keys(models).some((name) => !isSame(models[name], current[name] ?? [])),
+  };
 }

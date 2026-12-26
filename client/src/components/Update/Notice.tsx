@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useAtomValue } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import { X, RefreshCw } from 'lucide-react';
 import {
   Button,
@@ -10,10 +11,11 @@ import {
   PopoverTrigger,
 } from '@librechat/client';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
+import { changedAtom, lossesAtom } from './state';
 import useUpdateNotice from './useUpdateNotice';
-import { changedAtom } from './state';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+import store from '~/store';
 
 interface LineProps {
   className?: string;
@@ -26,8 +28,22 @@ interface ButtonProps {
   header?: boolean;
 }
 
+/** What the reload would take, or null when everything unsent comes back. */
+function useWarning(): string | null {
+  const localize = useLocalize();
+  const { text, files, quotes } = useAtomValue(lossesAtom);
+  const sentences = [
+    text && localize('com_ui_update_loses_text'),
+    files && localize('com_ui_update_loses_files'),
+    quotes && localize('com_ui_update_loses_quotes'),
+  ].filter(Boolean);
+  return sentences.length > 0 ? sentences.join(' ') : null;
+}
+
 function Line({ className }: LineProps) {
   const localize = useLocalize();
+  const warningId = useId();
+  const warning = useWarning();
   const { visible, title, update, later } = useUpdateNotice();
   if (!visible) {
     return null;
@@ -38,24 +54,36 @@ function Line({ className }: LineProps) {
       aria-label={title}
       data-testid="update-line"
       className={cn(
-        'border-border-light bg-surface-primary flex min-h-11 shrink-0 items-center gap-1 rounded-xl border ps-3 pe-1.5',
+        'border-border-light bg-surface-primary shrink-0 rounded-xl border ps-3 pe-1.5',
         className,
       )}
     >
-      <span className="text-text-primary min-w-0 flex-1 truncate text-sm" title={title}>
-        {title}
-      </span>
-      <Button size="sm" variant="outline" onClick={update}>
-        {localize('com_ui_update')}
-      </Button>
-      <Button
-        size="icon-button-sm"
-        variant="quiet"
-        aria-label={localize('com_ui_update_later')}
-        onClick={later}
-      >
-        <X className="size-4" aria-hidden="true" />
-      </Button>
+      <div className="flex min-h-11 items-center gap-1">
+        <span className="text-text-primary min-w-0 flex-1 truncate text-sm" title={title}>
+          {title}
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-describedby={warning ? warningId : undefined}
+          onClick={update}
+        >
+          {localize('com_ui_update')}
+        </Button>
+        <Button
+          size="icon-button-sm"
+          variant="quiet"
+          aria-label={localize('com_ui_update_later')}
+          onClick={later}
+        >
+          <X className="size-4" aria-hidden="true" />
+        </Button>
+      </div>
+      {warning && (
+        <p id={warningId} className="text-text-secondary pe-1.5 pb-2.5 text-xs">
+          {warning}
+        </p>
+      )}
     </div>
   );
 }
@@ -64,6 +92,9 @@ function IconButton({ labels = false, header = false }: ButtonProps) {
   const localize = useLocalize();
   const end = inlineSide(useDirection(), 'end');
   const [open, setOpen] = useState(false);
+  const descriptionId = useId();
+  const warning = useWarning();
+  const saveDrafts = useRecoilValue(store.saveDrafts);
   const { visible, title, update, later } = useUpdateNotice();
   if (!visible) {
     return null;
@@ -111,11 +142,17 @@ function IconButton({ labels = false, header = false }: ButtonProps) {
         >
           <div className="p-3.5">
             <p className="text-sm font-medium">{title}</p>
-            <p className="text-text-secondary mt-0.5 text-sm">
-              {localize('com_ui_update_notice_description')}
+            <p id={descriptionId} className="text-text-secondary mt-0.5 text-sm">
+              {localize('com_ui_update_notice_description')}{' '}
+              {warning ?? (saveDrafts && localize('com_ui_update_keeps_draft'))}
             </p>
             <div className="mt-3 flex gap-1.5">
-              <Button size="sm" variant="outline-tray" onClick={update}>
+              <Button
+                size="sm"
+                variant="outline-tray"
+                aria-describedby={descriptionId}
+                onClick={update}
+              >
                 {localize('com_ui_update')}
               </Button>
               <Button size="sm" variant="quiet" onClick={later}>

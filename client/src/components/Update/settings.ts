@@ -53,6 +53,13 @@ export function createSettingsWatch(
     timer = setTimeout(run, wait);
   };
 
+  /** A comparison with settings the tab no longer uses says nothing; the next reply asks again. */
+  const drop = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    session += 1;
+  };
+
   return {
     seen({ settings, applied }) {
       if (settings == null) {
@@ -64,6 +71,7 @@ export function createSettingsWatch(
          *  and models loaded beside it, so what was known no longer holds. */
         if (ready && differs !== false) {
           codes.clear();
+          drop();
         } else {
           codes.set(settings, false);
         }
@@ -80,9 +88,7 @@ export function createSettingsWatch(
       presence.seen(differs);
     },
     reset() {
-      clearTimeout(timer);
-      timer = undefined;
-      session += 1;
+      drop();
       ready = false;
       codes.clear();
       presence.reset();

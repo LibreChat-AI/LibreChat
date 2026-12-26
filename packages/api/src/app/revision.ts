@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { APP_REVISION_HEADER, APP_REVISION_META } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
+import { getCatalogSettings } from '~/endpoints/models';
 
 const CODE_LENGTH = 12;
 
@@ -12,6 +13,8 @@ export interface AppRevisionOptions {
   secret?: string;
   /** The startup config the deployment serves before anybody's own settings apply. */
   startup?: object;
+  /** Holds the model lists that come from the environment; only their hash leaves this module. */
+  env?: NodeJS.ProcessEnv;
   /** `interface.updateNotice` of the deployment. Off, replies and the page carry no code. */
   enabled?: boolean;
 }
@@ -42,6 +45,7 @@ export function createAppRevision({
   html,
   secret,
   startup,
+  env = {},
   enabled = true,
 }: AppRevisionOptions): AppRevisionCodes {
   if (!enabled || !secret) {
@@ -58,7 +62,7 @@ export function createAppRevision({
       .digest('hex')
       .slice(0, CODE_LENGTH);
   const app = code('app', html);
-  const deployment = code('startup', JSON.stringify(startup ?? {}));
+  const deployment = code('startup', JSON.stringify([startup ?? {}, getCatalogSettings(env)]));
 
   return {
     tag: (page) =>

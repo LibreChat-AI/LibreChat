@@ -76,6 +76,27 @@ describe('createSettingsWatch', () => {
     expect(presence.seen).toHaveBeenLastCalledWith(true);
   });
 
+  it('drops a running comparison when the app loads other settings, and compares again', async () => {
+    const { watch, check, presence } = setup(null);
+    let finish = (_result: SettingsCheck) => {};
+    check.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    watch.seen(reply('one', true));
+    watch.seen(reply('two'));
+    await jest.advanceTimersByTimeAsync(MINUTE);
+    expect(check).toHaveBeenCalledTimes(1);
+    watch.seen(reply('two', true));
+    finish({ settings: 'two', differs: true });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(presence.seen).not.toHaveBeenCalled();
+
+    check.mockResolvedValue({ settings: 'two', differs: false });
+    watch.seen(reply('two'));
+    await jest.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(presence.seen).toHaveBeenCalledTimes(1);
+    expect(presence.seen).toHaveBeenLastCalledWith(false);
+  });
+
   it('starts over with the next person, and drops a comparison still under way', async () => {
     const { watch, check, presence } = setup(null);
     let answer: (result: SettingsCheck) => void = () => undefined;

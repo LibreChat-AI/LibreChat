@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
+import useReportLosses from '~/components/Update/useReportLosses';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -98,6 +99,7 @@ export default function EditContentParts({
     () => changedParts.some((part) => (drafts[part.index] ?? '').trim() === ''),
     [changedParts, drafts],
   );
+  useReportLosses({ text: changedParts.length > 0 });
   const editedMessage = findMessageById(getMessages(), messageId);
   const isBusy = isSubmitting || isSaving;
   /** A rerun replays the parent as the turn's user message, so a model turn with no

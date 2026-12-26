@@ -14,6 +14,9 @@ const base: AppConfig = {
   fileStrategy: FileSources.local,
 };
 
+const settingsOf = (env?: NodeJS.ProcessEnv) =>
+  createAppRevision({ html, secret, env }).describe(base);
+
 const pageCode = (codes: AppRevisionCodes) =>
   codes.tag(html).match(/<meta name="app-revision" content="([^"]+)">/)?.[1];
 
@@ -93,5 +96,24 @@ describe('stampSettingsRevision', () => {
     stampSettingsRevision({ user: { id: 'u' }, config: base, app: { locals: {} } }, res);
     expect(res.setHeader).not.toHaveBeenCalled();
     expect(res.removeHeader).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'ENDPOINTS',
+    'OPENAI_MODELS',
+    'AZURE_OPENAI_MODELS',
+    'ANTHROPIC_MODELS',
+    'GOOGLE_MODELS',
+    'BEDROCK_AWS_MODELS',
+  ])('names other settings when %s changes', (key) => {
+    const before = settingsOf({ [key]: 'one' });
+    expect(before).toBe(settingsOf({ [key]: 'one' }));
+    expect(before).not.toBe(settingsOf({ [key]: 'one,two' }));
+    expect(before).not.toBe(settingsOf());
+    expect(before).toMatch(/^[0-9a-f]{12}\.[0-9a-f]{12}$/);
+  });
+
+  it('is not changed by anything else in the environment', () => {
+    expect(settingsOf({ OPENAI_API_KEY: 'one' })).toBe(settingsOf({ OPENAI_API_KEY: 'two' }));
   });
 });
