@@ -69,6 +69,8 @@ export interface RunTicketClaims {
    * itself what is granted to its user. Absent where balances are off.
    */
   balance?: RunBalanceTerms;
+  /** Digests of what the person approved for later calls as they let the run go on. */
+  approved?: string[];
 }
 
 /** A ticket as it was read. `ticketId` tells two hand-overs of one run apart. */
@@ -123,6 +125,7 @@ const claimsSchema = z.object({
     .object({ subscription: z.string().min(1), key: z.string().min(1), occurredAt: z.number() })
     .optional(),
   balance: balanceSchema.optional(),
+  approved: z.array(z.string().min(1)).optional(),
 });
 
 /** The signing secret can have any form, and the cipher derives its own key from this one. */

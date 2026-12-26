@@ -609,7 +609,12 @@ describe('a run on a host', () => {
       app.post(chatPath, (req, res) => {
         const claims = { purpose: 'responses_background' as const, responseId: 'response-1' };
         ingress
-          .handOverWorker(req, res, { ...claims, userId: 'user-1', sourceKeyId: 'key-1' })
+          .handOverWorker(
+            req,
+            res,
+            { ...claims, userId: 'user-1', sourceKeyId: 'key-1' },
+            { read: jest.fn() },
+          )
           .then(resolve, reject);
       });
     });
@@ -681,7 +686,9 @@ describe('a run on a host', () => {
     app.post('/api/agents/v1/responses', async (req, res) => {
       const claims = { purpose: 'responses_background' as const, responseId: 'response-1' };
       const owner = { userId: 'user-1', sourceKeyId: 'key-1' };
-      expect(await ingress.handOverWorker(req, res, { ...claims, ...owner })).toBe(true);
+      expect(
+        await ingress.handOverWorker(req, res, { ...claims, ...owner }, { read: jest.fn() }),
+      ).toBe(true);
       setTimeout(done, 200);
     });
     const origin = await listen(app);

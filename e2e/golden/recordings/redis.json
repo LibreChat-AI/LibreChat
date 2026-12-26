@@ -47,6 +47,7 @@
   "events/provider-refuses": 3,
   "events/started": 3,
   "events/steer": 3,
+  "limits/chat-a2a-empty-balance": 3,
   "limits/chat-empty-balance": 3,
   "limits/chat-low-balance": 3,
   "limits/resume-empty-balance": 3,

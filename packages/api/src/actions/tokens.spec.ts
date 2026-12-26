@@ -53,6 +53,8 @@ const secretsWith = (own: Partial<RunSecrets>): RunSecrets => ({
     signIn: jest.fn(),
     reject: jest.fn(),
   },
+  own: jest.fn(),
+  approvals: { getToolApprovalGrants: jest.fn(), rememberToolApprovalGrants: jest.fn() },
   ...own,
 });
 

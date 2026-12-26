@@ -2058,6 +2058,32 @@ describe('openRunSettings', () => {
     });
   });
 
+  it("leaves out an MCP server's client secret, which a run knows by the mark that both have", async () => {
+    const { withRunTicket } = await import('~/agents/host/context');
+    const { deriveRunKeys } = await import('~/agents/host/keys');
+    const [key, secret] = ['server-key', 'client-secret'].map(encryptV3);
+    const oauth = { client_id: 'client-1', client_secret: secret };
+    const config = { mcpConfig: { files: { apiKey: { key }, oauth } } };
+    const settings = openRunSettings(config);
+    expect(Object.fromEntries(settings)).toEqual({ [key]: 'server-key' });
+
+    const web = resolveRuntimeConfigSecrets(config).mcpConfig.files;
+    expect(web).toMatchObject({
+      apiKey: { key: 'server-key' },
+      oauth: { client_secret: 'client-secret' },
+    });
+    const grant = { keys: deriveRunKeys('f'.repeat(64), undefined), settings };
+    const run = withRunTicket('t', () => resolveRuntimeConfigSecrets(config), { grant }).mcpConfig
+      .files;
+    const mark = run.oauth.client_secret;
+    expect(run).toMatchObject({
+      apiKey: { key: 'server-key' },
+      secretMarks: { clientSecret: mark },
+    });
+    expect(web).toMatchObject({ secretMarks: { clientSecret: mark } });
+    expect([secret, 'client-secret']).not.toContain(mark);
+  });
+
   it('is where a run takes them from', async () => {
     const { withRunTicket } = await import('~/agents/host/context');
     const { deriveRunKeys } = await import('~/agents/host/keys');

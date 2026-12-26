@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ResourceType, ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { Located, LocateQuestion } from '../events/locate';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { AutomationCall } from '../automations/call';
@@ -64,6 +65,10 @@ export interface RunSecrets {
    *  member of the run's project. */
   search: (entityId?: string) => Promise<string>;
   servers: RunServers;
+  /** What the person approved for later calls. Only what they approved for this run is stored. */
+  approvals: RunApprovals;
+  /** Has the person made the owner of what the run made for them. */
+  own: (question: RunOwnQuestion) => Promise<void>;
   /** Has the web process post the answer of an event run that ended. */
   answer: (row: EventRow) => Promise<void>;
   /** Has the web process look up an item that the run wants to follow. */
@@ -73,6 +78,20 @@ export interface RunSecrets {
   /** The opened credentials of the settings that apply to the user now, by their stored form. */
   settings: () => Promise<Map<string, string>>;
 }
+
+export interface RunOwnQuestion {
+  type:
+    | ResourceType.AGENT
+    | ResourceType.SKILL
+    | ResourceType.ARTIFACT
+    | ResourceType.EVENT_CONNECTION;
+  id: string;
+}
+
+export type RunApprovals = Pick<
+  ToolApprovalGrantStorage,
+  'getToolApprovalGrants' | 'rememberToolApprovalGrants'
+>;
 
 /** One MCP server, as the run knows it. */
 export interface RunServerQuestion {

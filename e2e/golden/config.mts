@@ -46,9 +46,18 @@ export const COUNTED = {
 /** MCP servers that a person signs in to. */
 const SIGNED_IN = new Set(['locked', 'renewed']);
 
+/** Agents of this runtime answer on another system. */
+export const PARTNER = 'partner';
+
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
-  urls: { provider: string; mcp: string; identity?: { issuer: string } },
+  urls: {
+    provider: string;
+    mcp: string;
+    partner?: string;
+    identity?: { issuer: string };
+    service?: { issuer: string };
+  },
   {
     approvalSeconds,
     audited,
@@ -131,7 +140,13 @@ export function createConfig(
       multiConvo: true,
       ...(rare && { usageStats: true }),
     },
-    ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
+    ...(stored && {
+      actions: {
+        allowedAddresses: [urls.provider, ...(urls.service ? [urls.service.issuer] : [])].map(
+          (url) => new URL(url).host,
+        ),
+      },
+    }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
       plain: server('plain'),
@@ -207,6 +222,15 @@ export function createConfig(
           },
         }),
         fileSharing: { enabled: true },
+        ...(urls.partner && {
+          sdkRuntimes: {
+            [PARTNER]: {
+              label: 'Partner',
+              a2a: { card: urls.partner, allowedAddresses: [new URL(urls.partner).host] },
+              roles: ['ADMIN', 'USER'],
+            },
+          },
+        }),
         ...(stable && { promptCache: { stableContext: true } }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {

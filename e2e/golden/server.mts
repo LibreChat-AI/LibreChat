@@ -147,8 +147,12 @@ export interface Urls {
   mcp: string;
   code?: string;
   search?: string;
+  /** The card of an agent on another system. */
+  partner?: string;
   /** Its OpenID provider, and the certificate that one shows. */
   identity?: { issuer: string; ca: string };
+  /** Where a person signs in for an action, and the certificate that one shows. */
+  service?: { issuer: string; ca: string };
 }
 
 /** How a file's server differs from the plain one. */
@@ -165,7 +169,7 @@ export interface Setup {
   approvalSeconds?: number;
   /**
    * Balances are checked, text is moderated, and an API key has few runs: one at once and 20 a
-   * minute.
+   * minute. Agents can run on another system (`partner.mts`).
    */
   limited?: boolean;
   /** An API key's run may use only the MCP servers its owner approved for the key. */
@@ -178,6 +182,8 @@ export interface Setup {
   queryMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
+  /** A run's server never finds the running answer in its memory (`rebuilt.test.mts`). */
+  forgets?: boolean;
   /**
    * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
    * `UNWANTED` may not reach a model.
@@ -321,6 +327,7 @@ export class Server {
       }),
       ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
+      ...(urls.service && { NODE_EXTRA_CA_CERTS: urls.service.ca }),
       ...(urls.identity && {
         NODE_EXTRA_CA_CERTS: urls.identity.ca,
         ALLOW_SOCIAL_LOGIN: 'true',
@@ -336,6 +343,7 @@ export class Server {
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
       ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
+      ...(this.setup.forgets && { GOLDEN_FORGETS: 'true' }),
       ...(this.setup.limited && {
         AGENT_RUN_KEY_MAX: '20',
         AGENT_RUN_CONCURRENT_MAX: '1',

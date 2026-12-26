@@ -20,12 +20,14 @@ import { ToolValueNotFoundError } from '~/tools/value';
 import { RunRefusal, runQuestion } from './question';
 import { createRunAutomation } from './automation';
 import { signCodeApiToken } from '~/auth/codeapi';
+import { createRunApprovals } from './approvals';
 import { createRunServers } from './servers';
 import { signRagToken } from '~/crypto/jwt';
 import { createRunAnswer } from './answer';
 import { authorizeAgent } from '../access';
 import { getRunProject } from './context';
 import { createRunFind } from './find';
+import { createRunOwn } from './own';
 
 /** Where the web process opens or signs what one run is about to use. */
 export const RUN_SECRET_PATH = '/api/agents/host/secret';
@@ -125,6 +127,8 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
       workerSchema.parse(await want({ kind: 'worker', ...question })).status,
     search: (entityId) => lend({ kind: 'search', entityId, project: entityId && getRunProject() }),
     servers: createRunServers(ask),
+    approvals: createRunApprovals(ask),
+    own: createRunOwn(ask),
     answer: createRunAnswer(ask),
     find: createRunFind(ask),
     automate: createRunAutomation(ask),

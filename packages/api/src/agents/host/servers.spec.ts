@@ -16,7 +16,6 @@ import {
 } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { getMCPServerGeneration } from '~/mcp/oauth/cleanup';
-import { markSecret, openServer } from '~/mcp/sealed';
 import { digestToken, mintRunTicket } from './ticket';
 import { FlowStateManager } from '~/flow/manager';
 import { loadCurrentUserVars } from '~/mcp/auth';
@@ -26,7 +25,9 @@ import { MCPManager } from '~/mcp/MCPManager';
 import { createRunSecrets } from './secret';
 import { createRunAsker } from './question';
 import { getPluginAuthMap } from '../auth';
+import { openServer } from '~/mcp/sealed';
 import { withRunTicket } from './context';
+import { markSecret } from '~/mcp/mark';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),

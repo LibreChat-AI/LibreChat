@@ -223,6 +223,22 @@ describe('a reservation', () => {
   const held = async () =>
     (await web.findBalanceByUser(userId, { includeReservedCredits: true }))?.reservedCredits;
 
+  it('is released only at the amount it holds, and never adds credits', async () => {
+    const hold = { user: userId, reservationId: 'r-1' };
+    await web.upsertBalanceFields(userId, { tokenCredits: 5_000 });
+    await asRun(async () => {
+      await host.reserveBalance({ ...hold, amount: 40, expiresAt: new Date(Date.now() + 60_000) });
+      for (const amount of [39, 41, 1_000_000]) {
+        await host.releaseBalanceReservation({ ...hold, amount });
+      }
+      expect(await held()).toBe(40);
+      await host.releaseBalanceReservation({ ...hold, amount: 40 });
+      await host.releaseBalanceReservation({ ...hold, amount: 40 });
+    });
+    expect(await held()).toBe(0);
+    expect(await credits()).toBe(5_000);
+  });
+
   it('holds credits until it is released', async () => {
     await asRun(async () => {
       const reservation = await check(400);

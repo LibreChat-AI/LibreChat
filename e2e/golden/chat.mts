@@ -170,10 +170,12 @@ export class Chat {
     });
   }
 
-  /** Signs in where an MCP server's link leads, in the browser that shows the link. */
-  async signIn(server: string, link: string): Promise<Json> {
+  /** Signs in where the link of an MCP server or an action leads, in the browser that shows it. */
+  async signIn(place: string, link: string): Promise<Json> {
     const { token } = this.harness.owner;
-    const bound = await this.harness.client.request(`/api/mcp/${server}/oauth/bind`, {
+    /* The app shows the link a moment before it waits for the answer. No person is that fast. */
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const bound = await this.harness.client.request(`${place}/oauth/bind`, {
       method: 'POST',
       token,
     });

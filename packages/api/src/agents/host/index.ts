@@ -16,5 +16,6 @@ export { createRunCharges, createRunChargeSwitch } from './charge';
 export { createRunAsker } from './question';
 export { getRunSecrets } from './context';
 export { createRunViolationReport, createViolationLogger } from './violation';
+export { grantOwner } from './own';
 export { readTextKey, readUsageKey } from './keys';
 export { createRunQueueClient, createRunQueueRouter } from './queue';

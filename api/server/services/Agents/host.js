@@ -26,6 +26,7 @@ const ingress = createRunIngress({
   signingSecret,
   readGrant,
   readEventRow: createEventRowReader(GenerationJobManager),
+  jobs: GenerationJobManager,
   readTurnSignIn: createTurnSignInReader({
     readQueuedSession: createQueuedSessionReader({
       getQueuedOpenIDSession: db.getQueuedOpenIDSession,

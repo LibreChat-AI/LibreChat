@@ -10,6 +10,7 @@ const {
   setOAuthCsrfCookie,
   validateOAuthSession,
   OAUTH_SESSION_COOKIE,
+  completeActionSignIn,
   readActionSignInState,
 } = require('@librechat/api');
 const { findToken, updateToken, createToken } = require('~/models');
@@ -120,7 +121,11 @@ router.get('/:action_id/oauth/callback', async (req, res) => {
         createToken,
       },
     );
-    await flowManager.completeFlow(identifier, 'oauth', tokenData);
+    await completeActionSignIn(flowManager, {
+      identifier,
+      tokens: tokenData,
+      metadata: flowState.metadata,
+    });
 
     const serverName = flowState.metadata?.action_name || `Action ${action_id}`;
     const redirectUrl = `${basePath}/oauth/success?serverName=${encodeURIComponent(serverName)}`;

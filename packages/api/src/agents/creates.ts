@@ -7,8 +7,6 @@ import {
   ErrorTypes,
   Permissions,
   ResourceType,
-  AccessRoleIds,
-  PrincipalType,
   EModelEndpoint,
   PermissionTypes,
   AgentCapabilities,
@@ -37,6 +35,7 @@ import type { InstructionsPromptLinkErrorResponse } from './instructions/errors'
 import type { AgentManagementProjectionSource } from './management';
 import type { AgentCodeEnvironmentError } from './workspace';
 import type { AgentToolFilterDeps } from './attachable';
+import type { GrantPermission } from './host/own';
 import {
   validateStatefulCodeEnvironment,
   agentCodeEnvironmentErrorResponse,
@@ -63,6 +62,7 @@ import { getSafeErrorText } from '~/utils/errors';
 import { applySdkAgentBindingWrite } from './sdk';
 import { agentCreateSchema } from './validation';
 import { replaceEdgeSourceId } from './edges';
+import { grantOwner } from './host/own';
 
 /** Saved agents an agent definition references, split by why each one is refused. */
 export interface AgentReferenceCheck {
@@ -209,16 +209,6 @@ export type CreateAgentResult =
   | { ok: true; value: CreatedAgent }
   | { ok: false; error: CreateAgentError };
 
-/** Grant input accepted by `PermissionService.grantPermission`. */
-export interface CreateAgentGrant {
-  principalType: PrincipalType;
-  principalId: string;
-  resourceType: ResourceType;
-  resourceId: string;
-  accessRoleId: AccessRoleIds;
-  grantedBy: string;
-}
-
 /** Request-bound collaborators supplied by the caller; this module reads no app state. */
 export interface CreateAgentDeps extends AgentToolFilterDeps {
   /** Saves the agent; the caller adapts the stored record with `toCreatedAgent`. */
@@ -248,7 +238,7 @@ export interface CreateAgentDeps extends AgentToolFilterDeps {
     allowedMissingIds: Set<string>,
   ) => Promise<AgentReferenceCheck | null>;
   instructionsPromptAccess: Pick<InstructionsPromptAccess, 'validateLinkWrite'>;
-  grantPermission: (grant: CreateAgentGrant) => Promise<unknown>;
+  grantPermission: GrantPermission;
 }
 
 export interface CreateAgentContext {
@@ -277,27 +267,10 @@ export function isCodeInterpreterCapabilityEnabled(config: AppConfig | undefined
 async function grantOwnerPermissions(
   agent: CreatedAgent,
   userId: string,
-  grantPermission: CreateAgentDeps['grantPermission'],
+  grantPermission: GrantPermission,
 ): Promise<void> {
   try {
-    await Promise.all([
-      grantPermission({
-        principalType: PrincipalType.USER,
-        principalId: userId,
-        resourceType: ResourceType.AGENT,
-        resourceId: agent._id,
-        accessRoleId: AccessRoleIds.AGENT_OWNER,
-        grantedBy: userId,
-      }),
-      grantPermission({
-        principalType: PrincipalType.USER,
-        principalId: userId,
-        resourceType: ResourceType.REMOTE_AGENT,
-        resourceId: agent._id,
-        accessRoleId: AccessRoleIds.REMOTE_AGENT_OWNER,
-        grantedBy: userId,
-      }),
-    ]);
+    await grantOwner(grantPermission, { type: ResourceType.AGENT, id: agent._id, userId });
     logger.debug(`[createAgent] Granted owner permissions to user ${userId} for agent ${agent.id}`);
   } catch (permissionError) {
     logger.error(
