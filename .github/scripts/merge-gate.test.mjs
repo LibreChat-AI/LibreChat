@@ -124,6 +124,8 @@ const mergeGroup = (
 const NIGHTLY = 'coverage';
 /** Jobs a gate accepts as skipped by design: the schedule-only lookup. */
 const OPTIONAL = new Set([NIGHTLY]);
+/** The gates that take a runner on a pull request only when a job did not succeed. */
+const QUIET = SUITES.filter((suite) => suite.context !== 'e2e');
 const ran = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'success');
 const skipped = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'skipped');
 
@@ -288,8 +290,45 @@ test('opening a pull request and every later push to it run every job in full', 
     const suite = SUITES.find((entry) => entry.workflow === file);
     for (const action of ['opened', 'synchronize']) {
       const jobs = simulate(workflows[file], pullRequest(action));
-      assert.deepEqual(skipped(jobs), [], `${file} ${action}`);
+      assert.deepEqual(skipped(jobs), [gateOf(suite)[0]], `${file} ${action}`);
       assert.equal(gatePasses(suite, jobs), true, `${file} ${action}`);
+    }
+  }
+});
+
+test('a pull request whose jobs all passed skips every gate but e2e', () => {
+  for (const suite of SUITES) {
+    const [gate] = gateOf(suite);
+    const jobs = simulate(workflows[suite.workflow], pullRequest('synchronize'));
+    const expected = QUIET.includes(suite) ? 'skipped' : 'success';
+    assert.equal(jobs[gate].result, expected, suite.workflow);
+    assert.equal(gatePasses(suite, jobs, pullRequest('synchronize')), true, suite.workflow);
+  }
+});
+
+test('a pull request gate runs and fails when any job fails, is cancelled or is skipped', () => {
+  for (const suite of QUIET) {
+    const workflow = workflows[suite.workflow];
+    const [gate] = gateOf(suite);
+    for (const id of Object.keys(workflow.jobs).filter((job) => job !== gate)) {
+      for (const result of ['failure', 'cancelled', 'skipped']) {
+        const jobs = simulate(workflow, pullRequest('opened'), { forced: { [id]: result } });
+        const label = `${suite.workflow} ${id} ${result}`;
+        assert.equal(jobs[gate].result, 'success', `${label} gate must run`);
+        assert.equal(gatePasses(suite, jobs, pullRequest('opened')), false, label);
+      }
+    }
+  }
+});
+
+test('a gate always runs outside pull requests, as main promotion and the merge queue require', () => {
+  const push = { event_name: 'push', event: {} };
+  const manual = { event_name: 'workflow_dispatch', event: {} };
+  for (const suite of SUITES) {
+    const [gate] = gateOf(suite);
+    for (const github of [push, manual, mergeGroup()]) {
+      const jobs = simulate(workflows[suite.workflow], github);
+      assert.equal(jobs[gate].result, 'success', `${suite.workflow} ${github.event_name}`);
     }
   }
 });
