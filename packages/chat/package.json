@@ -84,7 +84,7 @@
   "scripts": {
     "clean": "rimraf dist",
     "b:clean": "bun run rimraf dist",
-    "build": "npm run clean && tsdown",
+    "build": "rimraf dist && tsdown",
     "build:locales": "node ../../scripts/i18n-chat.mts",
     "build:css": "node ../../scripts/css-chat.mts",
     "prepack": "npm run clean && npm run build:locales && cross-env PACK_CHAT=true tsdown && npm run build:css",
