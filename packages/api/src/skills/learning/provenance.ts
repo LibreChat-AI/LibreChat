@@ -32,18 +32,40 @@ export function createSkillLearningDeps(
     | 'getSkillLearningTargets'
     | 'findEntriesByResource'
     | 'findSharedResourceIds'
-  >,
+  > &
+    Partial<Pick<AllMethods, 'getSkillById'>>,
   canEditSkill: SkillLearningDeps['canEditSkill'],
+  options?: Pick<
+    SkillLearningDeps,
+    'canCreateSkill' | 'getDeploymentSkillById' | 'historyConfigured' | 'suggestionsConfigured'
+  > & {
+    skillRevisions?: { createSkillSuggestion?: unknown } | null;
+  },
 ): SkillLearningDeps {
+  let historyConfigured = options?.historyConfigured;
+  if (historyConfigured === undefined && options && 'skillRevisions' in options) {
+    historyConfigured = options.skillRevisions != null;
+  }
+  let suggestionsConfigured = options?.suggestionsConfigured;
+  if (suggestionsConfigured === undefined && options && 'skillRevisions' in options) {
+    suggestionsConfigured = options.skillRevisions?.createSkillSuggestion != null;
+  }
   return {
     findSkillsByName: db.listSkillLearningTargets,
     getSkillsByIds: db.getSkillLearningTargets,
+    ...(db.getSkillById ? { getSkillById: (id) => db.getSkillById!(id) } : {}),
     findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
     findSharedSkillIds: (skillIds, ownerId) =>
       db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId, PermissionBits.EDIT),
     findEditableSharedAgentIds: (agentIds, ownerId) =>
       db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
     canEditSkill,
+    ...(options?.canCreateSkill ? { canCreateSkill: options.canCreateSkill } : {}),
+    ...(options?.getDeploymentSkillById
+      ? { getDeploymentSkillById: options.getDeploymentSkillById }
+      : {}),
+    ...(historyConfigured !== undefined ? { historyConfigured } : {}),
+    ...(suggestionsConfigured !== undefined ? { suggestionsConfigured } : {}),
   };
 }
 

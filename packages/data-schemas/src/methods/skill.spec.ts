@@ -1850,6 +1850,20 @@ describe('Skill CRUD methods', () => {
     }
   });
 
+  it('updateSkill ignores a four-dash rule before `always-apply: true` in body', async () => {
+    const { skill } = await methods.createSkill(makeSkillInput({ name: 'body-four-dash' }));
+    expect(skill.alwaysApply).toBe(false);
+    const result = await methods.updateSkill({
+      id: skill._id.toString(),
+      expectedVersion: skill.version,
+      update: { body: '----\nalways-apply: true\n---\n\n# Body' },
+    });
+    expect(result.status).toBe('updated');
+    if (result.status === 'updated') {
+      expect(result.skill.alwaysApply).toBe(false);
+    }
+  });
+
   it('updateSkill refuses a body whose code-env-references line is not a boolean', async () => {
     const { skill } = await methods.createSkill(makeSkillInput({ name: 'body-references' }));
     const save = (value: string) =>
