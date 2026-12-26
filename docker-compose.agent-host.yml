@@ -108,7 +108,7 @@ services:
   # because each release has its own list of what the run process may do.
   mongodb-logins:
     image: ghcr.io/librechat-ai/librechat:${LIBRECHAT_IMAGE_TAG:-latest}
-    command: [node, /app/utils/docker/mongo-logins.js]
+    command: [node, /app/config/agent-host-logins.js]
     restart: 'no'
     depends_on:
       mongodb:

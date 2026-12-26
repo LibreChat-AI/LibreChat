@@ -11,7 +11,6 @@ on:
       - 'docker-compose.yml'
       - 'docker-compose.agent-host.yml'
       - 'agent-host.env.example'
-      - 'utils/docker/mongo-logins.js'
       - '.github/scripts/agent-host-*'
       - 'package.json'
       - 'package-lock.json'
@@ -211,9 +210,7 @@ jobs:
           services:
             api: { working_dir: /app, command: [npm, run, backend] }
             agent-host: { working_dir: /app }
-            mongodb-logins:
-              working_dir: /app
-              volumes: ['./utils/docker/mongo-logins.js:/app/utils/docker/mongo-logins.js:ro']
+            mongodb-logins: { working_dir: /app }
           EOF_YAML
           plain() { env -u UID docker compose -f docker-compose.yml "$@"; }
           overlay() { env -u UID docker compose -f docker-compose.yml -f docker-compose.agent-host.yml -f smoke-image.yml "$@"; }
