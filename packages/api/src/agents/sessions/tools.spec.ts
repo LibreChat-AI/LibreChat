@@ -23,6 +23,7 @@ function fixture() {
   const deps = {
     canReadAgentSessions: jest.fn(async (): Promise<boolean> => true),
     listReadableSessions: jest.fn(async () => ({ rows: [], next: { id: position.id } })),
+    checkSession: jest.fn(async () => null),
     listReadableAgents: jest.fn(async () => ({ rows: [], next: null })),
     getReadableSession: jest.fn(async () => null),
     readSessionUsage: jest.fn<
@@ -56,7 +57,9 @@ function fixture() {
     createSessionReader: jest.fn(
       (_budgets?: Parameters<SessionReadStorage['createSessionReader']>[0]) => deps,
     ),
-  } satisfies SessionReadStorage;
+    getUserById: jest.fn(async () => null),
+    isAgentTriggerPrincipalActive: jest.fn(async () => true),
+  } satisfies Parameters<typeof createSessionReadTools>[3];
   return { deps, storage };
 }
 

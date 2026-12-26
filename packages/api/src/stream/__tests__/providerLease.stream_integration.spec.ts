@@ -19,6 +19,7 @@ import { startRedis, sleep, waitUntil } from '~/cache/__tests__/outage.helper';
 import { RedisEventTransport } from '../implementations/RedisEventTransport';
 import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
+import { LOST_JOB_ERROR } from '../interfaces/IJobStore';
 import { executeWorkspaceTool } from '~/code/workspace';
 
 let redis: Awaited<ReturnType<typeof startRedis>>;
@@ -54,7 +55,10 @@ afterAll(async () => {
   await redis?.close();
 });
 
-async function replica(url = redis.url) {
+async function replica(
+  url = redis.url,
+  providerLease?: Parameters<GenerationJobManagerClass['configure']>[0]['providerLease'],
+) {
   const client = new Redis(url, {
     enableOfflineQueue: false,
     maxRetriesPerRequest: 0,
@@ -70,6 +74,7 @@ async function replica(url = redis.url) {
     isRedis: true,
     cleanupOnComplete: false,
     generationFence: fence,
+    providerLease,
   });
   replicas.push({ manager, client, subscriber });
   await waitUntil(() => client.status === 'ready' && subscriber.status === 'ready');
@@ -84,6 +89,16 @@ function directUrl(): string {
   return `redis://127.0.0.1:${redis.admin.options.port}`;
 }
 
+/** Waits by the clock of Redis, which need not run at the speed of this process's timers. */
+async function waitForRedisTime(end: number): Promise<void> {
+  for (;;) {
+    const [seconds, microseconds] = await redis.admin.time();
+    const left = end - (Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000));
+    if (left < 0) return;
+    await sleep(left + 20);
+  }
+}
+
 async function waitForLease(stream: string): Promise<void> {
   const key = `stream:{${stream}}:job`;
   const [expiry, grace] = await redis.admin.hmget(
@@ -92,9 +107,7 @@ async function waitForLease(stream: string): Promise<void> {
     'providerLeaseGraceMs',
   );
   expect(Number(expiry)).toBeGreaterThan(0);
-  const [seconds, microseconds] = await redis.admin.time();
-  const now = Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
-  await sleep(Math.max(0, Number(expiry) + Number(grace) - now) + 20);
+  await waitForRedisTime(Number(expiry) + Number(grace));
 }
 
 test('admits a successor after SIGKILL without waiting for the running job TTL', async () => {
@@ -312,6 +325,279 @@ test('default-on provider starts write a lease, while an explicit opt-out does n
         setting === false ? null : '10000',
       );
     }
+  });
+});
+
+describe('a run that shares its conversation', () => {
+  const lease = (stream: string) =>
+    redis.admin.hmget(`stream:{${stream}}:job`, 'providerLeaseExpiresAt', 'providerLeaseToken');
+
+  async function start(kind: 'api' | 'compaction', providerLease?: false) {
+    const { manager, store } = await replica(redis.url, providerLease ?? policy);
+    const conversation = randomUUID();
+    const stream = kind === 'api' ? randomUUID() : conversation;
+    const job = await manager.createJob(stream, owner, conversation, options);
+    const provider = job.metadata.providerExecutionId!;
+    if (kind === 'compaction') {
+      await redis.admin.hset(`stream:{${stream}}:job`, 'compact', '1');
+      const setting = providerLease ?? policy;
+      expect(
+        await manager.beginFencedChatProvider(stream, job.createdAt, provider, undefined, setting),
+      ).toBe(true);
+    } else {
+      expect(await manager.beginProviderExecution(stream, job.createdAt, provider)).toBe(true);
+    }
+    return { manager, store, stream, job, provider };
+  }
+
+  test.each(['api', 'compaction'] as const)(
+    'shows that its %s run is alive, and stops showing it once it drained',
+    async (kind) => {
+      const { manager, stream, job, provider } = await start(kind);
+      const [first, token] = await lease(stream);
+      expect(Number(first)).toBeGreaterThan(0);
+      expect(token).toBeNull();
+      await sleep(policy.ttlMs + policy.graceMs);
+      const [renewed] = await lease(stream);
+      expect(Number(renewed)).toBeGreaterThan(Number(first));
+      expect(job.abortController.signal.aborted).toBe(false);
+
+      expect(await manager.markProviderExecutionDrained(stream, job.createdAt, provider)).toBe(
+        true,
+      );
+      const [drained] = await lease(stream);
+      await sleep(policy.ttlMs);
+      expect((await lease(stream))[0]).toBe(drained);
+      expect(job.abortController.signal.aborted).toBe(false);
+    },
+  );
+
+  test('is not replaced by another run because its deadline passed', async () => {
+    const { stream } = await start('compaction');
+    const rival = await replica();
+    replicas[0].client.disconnect();
+    await sleep(policy.ttlMs * 2);
+    await expect(rival.manager.createJob(stream, owner, stream, options)).rejects.toThrow(
+      'Generation predecessor handoff could not be confirmed',
+    );
+  });
+
+  test('leaves the writes of another API run in the conversation alone', async () => {
+    const { manager } = await replica();
+    const conversation = randomUUID();
+    const runs = [randomUUID(), randomUUID()];
+    for (const run of runs) {
+      const job = await manager.createJob(run, owner, conversation, options);
+      expect(
+        await manager.beginProviderExecution(run, job.createdAt, job.metadata.providerExecutionId!),
+      ).toBe(true);
+    }
+    expect(
+      await db.connection
+        .collection('generationWriteFences')
+        .countDocuments({ conversationId: conversation }),
+    ).toBe(0);
+  });
+
+  test.each(['api', 'compaction'] as const)(
+    'starts its %s run without a deadline when leases are switched off',
+    async (kind) => {
+      const { stream } = await start(kind, false);
+      expect(await lease(stream)).toEqual([null, null]);
+    },
+  );
+});
+
+describe('a run whose process is gone', () => {
+  const recovery = { ...policy, recoverAfterMs: 500 };
+  const field = (stream: string, name: string) => redis.admin.hget(`stream:{${stream}}:job`, name);
+  /** The look for lost runs counts in whole seconds. */
+  const gone = async (stream: string) =>
+    waitForRedisTime(
+      Number(await field(stream, 'providerLeaseExpiresAt')) + recovery.recoverAfterMs + 1_000,
+    );
+
+  /** Looks now, whichever server looked last. */
+  async function look(server: Awaited<ReturnType<typeof replica>>) {
+    await redis.admin.del('stream:lost_provider_sweep');
+    await server.manager.endLostRuns();
+  }
+
+  /** The owner reaches Redis through the proxy, the servers that outlive it do not. */
+  async function start(kind: 'chat' | 'api') {
+    const dead = await replica(redis.url, recovery);
+    const servers = [
+      await replica(directUrl(), recovery),
+      await replica(directUrl(), recovery),
+    ] as const;
+    const conversation = randomUUID();
+    const stream = kind === 'api' ? randomUUID() : conversation;
+    const job = await dead.manager.createJob(stream, owner, conversation, options);
+    const provider = job.metadata.providerExecutionId!;
+    expect(
+      kind === 'api'
+        ? await dead.manager.beginProviderExecution(stream, job.createdAt, provider)
+        : await dead.manager.beginFencedChatProvider(
+            stream,
+            job.createdAt,
+            provider,
+            undefined,
+            policy,
+          ),
+    ).toBe(true);
+    return { dead, servers, stream, conversation, job, provider };
+  }
+
+  test.each(['chat', 'api'] as const)('ends once as failed (%s)', async (kind) => {
+    await withGenerationWrites(async () => {
+      const { servers, stream, conversation, job } = await start(kind);
+      const ended: string[] = [];
+      for (const { manager } of servers) {
+        const complete = manager.completeJob.bind(manager);
+        jest.spyOn(manager, 'completeJob').mockImplementation(async (...args) => {
+          ended.push(args[0]);
+          return complete(...args);
+        });
+      }
+      redis.block();
+      await gone(stream);
+      await Promise.all(
+        servers.map(async ({ manager, store }) => {
+          const claims = await store.findLostProviders(recovery.recoverAfterMs, 1);
+          expect(claims.length).toBeLessThanOrEqual(1);
+          await redis.admin.del('stream:lost_provider_sweep');
+          await manager.endLostRuns();
+        }),
+      );
+      await look(servers[1]);
+      expect(ended).toEqual([stream]);
+      expect(await servers[0].store.getJob(stream)).toMatchObject({
+        status: 'error',
+        error: LOST_JOB_ERROR,
+        providerDrained: true,
+      });
+      const next = await servers[1].manager.createJob(
+        kind === 'api' ? randomUUID() : stream,
+        owner,
+        conversation,
+        options,
+      );
+      expect(next.status).toBe('running');
+      expect(job.abortController.signal.aborted).toBe(false);
+    });
+  });
+
+  test('is left alone while its process renews, also after a short outage', async () => {
+    const { servers, stream, job } = await start('api');
+    await sleep(policy.ttlMs * 3);
+    await look(servers[0]);
+    redis.block();
+    await sleep(policy.ttlMs);
+    await look(servers[0]);
+    redis.restore();
+    await sleep(policy.ttlMs * 3);
+    await look(servers[0]);
+    expect((await servers[0].store.getJob(stream))?.status).toBe('running');
+    expect(job.abortController.signal.aborted).toBe(false);
+  });
+
+  test('saves nothing more and stops when its process comes back', async () => {
+    const { dead, servers, stream, job, provider } = await withGenerationWrites(async () => {
+      const run = await start('chat');
+      const { saveMessage } = createMethods(db);
+      const message = {
+        messageId: randomUUID(),
+        conversationId: run.stream,
+        text: 'partial',
+        isCreatedByUser: false,
+      };
+      expect(await saveMessage({ userId: owner }, message)).toMatchObject({ text: 'partial' });
+      redis.block();
+      await gone(run.stream);
+      await look(run.servers[0]);
+      await expect(
+        saveMessage({ userId: owner }, { ...message, text: 'late' }),
+      ).resolves.toBeNull();
+      expect(
+        await db.models.Message.findOne({ messageId: message.messageId }).lean(),
+      ).toMatchObject({ text: 'partial' });
+      return run;
+    });
+    redis.restore();
+    await waitUntil(() => job.abortController.signal.aborted);
+    expect(await dead.manager.completeJob(stream, undefined, job.createdAt)).toBe(false);
+    expect(await field(stream, 'providerExecutionId')).toBe(provider);
+    expect((await servers[0].store.getJob(stream))?.status).toBe('error');
+  });
+
+  describe('and whose process lives, but could not reach Redis as its turn ended', () => {
+    /** Its last step fails, so its job still says that it runs. */
+    async function endUnreachable() {
+      const run = await start('api');
+      const { dead, servers, stream, job, provider } = run;
+      const end = jest.fn(async () => {
+        await servers[0].manager.completeJob(stream, LOST_JOB_ERROR, job.createdAt, {
+          expectedProviderExecutionId: provider,
+        });
+      });
+      servers[0].manager.setLostRunHandler(end);
+      redis.block();
+      await waitUntil(() => dead.client.status !== 'ready');
+      await expect(
+        dead.manager.markProviderExecutionDrained(stream, job.createdAt, provider),
+      ).rejects.toThrow();
+      const comeBack = async () => {
+        redis.restore();
+        await waitUntil(() => dead.client.status === 'ready');
+        await dead.manager['retryFixedDrains']();
+      };
+      return { ...run, end, comeBack };
+    }
+
+    test('is ended by the server that took it over', async () => {
+      const { servers, stream, end, comeBack } = await endUnreachable();
+      const finish = end.getMockImplementation()!;
+      end.mockImplementation(async () => {
+        await comeBack();
+        expect((await servers[1].store.getJob(stream))?.status).toBe('running');
+        await finish();
+      });
+      await gone(stream);
+      await look(servers[0]);
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(await servers[1].store.getJob(stream)).toMatchObject({
+        status: 'error',
+        error: LOST_JOB_ERROR,
+      });
+    });
+
+    test('is ended by its own process when that comes back first', async () => {
+      const { servers, stream, end, comeBack } = await endUnreachable();
+      await comeBack();
+      await gone(stream);
+      await look(servers[0]);
+      expect(end).not.toHaveBeenCalled();
+      expect(await servers[1].store.getJob(stream)).toMatchObject({
+        status: 'error',
+        error: 'Generation interrupted',
+        providerDrained: true,
+      });
+    });
+  });
+
+  test('is taken over again when the server that was ending it dies too', async () => {
+    const { servers, stream } = await start('api');
+    redis.block();
+    await gone(stream);
+    const failing = jest.fn().mockRejectedValue(new Error('gone as well'));
+    servers[0].manager.setLostRunHandler(failing);
+    await look(servers[0]);
+    expect(failing).toHaveBeenCalledTimes(1);
+    await look(servers[1]);
+    expect((await servers[1].store.getJob(stream))?.status).toBe('running');
+    await redis.admin.hset(`stream:{${stream}}:job`, 'providerLossClaimedUntil', '1');
+    await look(servers[1]);
+    expect((await servers[1].store.getJob(stream))?.status).toBe('error');
   });
 });
 

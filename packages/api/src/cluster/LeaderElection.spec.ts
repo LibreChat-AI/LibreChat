@@ -62,6 +62,22 @@ describe('concurrent leader ownership checks', () => {
   });
 });
 
+describe('a process that never stands for leader', () => {
+  it('is not the leader, and does not touch the lock while nobody holds it', async () => {
+    jest.clearAllMocks();
+    await jest.isolateModulesAsync(async () => {
+      const cluster = await import('./index');
+      const { ioredisClient: redis } = await import('~/cache/redisClients');
+      expect(cluster.isLeaderCandidate()).toBe(true);
+      cluster.abstainFromLeadership();
+      expect(cluster.isLeaderCandidate()).toBe(false);
+      await expect(cluster.isLeader()).resolves.toBe(false);
+      expect(redis?.get).not.toHaveBeenCalled();
+      expect(redis?.set).not.toHaveBeenCalled();
+    });
+  });
+});
+
 describe('LeaderElection centralized shutdown integration', () => {
   const redis = ioredisClient as jest.Mocked<NonNullable<typeof ioredisClient>>;
 

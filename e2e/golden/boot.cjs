@@ -5,6 +5,10 @@
 const fs = require('fs');
 const path = require('path');
 
+/* As `agent-host.js` does first of all: importing the app's packages reads the `.env` here. */
+const isHost = process.env.GOLDEN_ENTRY === 'agent-host';
+if (isHost) require('@librechat/api/credentials').reserveWebSecrets();
+
 const paths = require('../../api/config/paths');
 if (process.env.GOLDEN_CLIENT !== 'true') {
   paths.dist = path.join(process.env.GOLDEN_HOME, 'dist');
@@ -12,7 +16,8 @@ if (process.env.GOLDEN_CLIENT !== 'true') {
 /* Images are saved below `publicPath` and read from `imageOutput`, so the two move together. */
 const exhibit = path.join(process.env.GOLDEN_HOME, 'exhibit');
 /* A junction needs no special rights on Windows; other systems ignore the type. */
-fs.symlinkSync(path.join(paths.publicPath, 'exhibit'), exhibit, 'junction');
+if (!fs.existsSync(exhibit))
+  fs.symlinkSync(path.join(paths.publicPath, 'exhibit'), exhibit, 'junction');
 paths.publicPath = process.env.GOLDEN_HOME;
 paths.imageOutput = path.join(process.env.GOLDEN_HOME, 'images');
 paths.uploads = path.join(process.env.GOLDEN_HOME, 'uploads');
@@ -30,4 +35,7 @@ if (drainMs > 0) {
   };
 }
 
-require('../setup/start-server').startServer();
+if (isHost) {
+  require('./reads.cjs').noteMissing(path.join(process.cwd(), 'missing'));
+  require('../../api/server/agent-host');
+} else require('../setup/start-server').startServer();

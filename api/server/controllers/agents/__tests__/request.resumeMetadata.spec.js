@@ -269,6 +269,7 @@ jest.mock('@librechat/api', () => ({
   isManualFire: jest.requireActual('@librechat/api').isManualFire,
   readEventBinding: jest.requireActual('@librechat/api').readEventBinding,
   readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
+  announceTurn: jest.requireActual('@librechat/api').announceTurn,
   updateChatTurnState: jest.requireActual('@librechat/api').updateChatTurnState,
   isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
@@ -983,8 +984,8 @@ describe('ResumableAgentController resume metadata', () => {
           targetAgent: 'agent_target',
           expiresAt: new Date(Date.now() + 60_000),
         });
-        const { admission } = await handoff.prepare(scope, id, input);
-        expect(admission).toBeDefined();
+        const { confirmed } = await handoff.prepare(scope, id, input);
+        expect(confirmed).toBeDefined();
         mockGenerationJobManager.claimGeneration.mockResolvedValue(wonGenerationClaim());
         const tools = jest.fn();
         const sendMessage = jest.fn();
@@ -1015,7 +1016,7 @@ describe('ResumableAgentController resume metadata', () => {
           jest.fn(),
           initializeClient,
           null,
-          admission,
+          handoff.admit(scope, confirmed),
         );
         expect(res.status).toHaveBeenCalledWith(409);
         expect(res.json).toHaveBeenCalledWith(

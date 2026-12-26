@@ -261,6 +261,7 @@ function handleArtifactBuild(body, res, output) {
 async function handleExec(req, res) {
   const body = await readJson(req);
   execs.push({
+    authorization: req.headers.authorization,
     lang: body.lang || '',
     codeLength: typeof body.code === 'string' ? body.code.length : 0,
     fileCount: Array.isArray(body.files) ? body.files.length : 0,

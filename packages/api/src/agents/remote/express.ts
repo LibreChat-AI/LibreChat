@@ -46,6 +46,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { loadChatEndpointConfig } from '~/endpoints/config';
 import { prepareResponseTitle } from '../responses/title';
 import { buildAgentScopedContext } from '../attachments';
+import { readTextKey, readUsageKey } from '../host/keys';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
@@ -506,7 +507,8 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     resolveMemoryAvailability: wiring.resolveMemoryAvailability,
     getLinkedInstructionsResolver: wiring.getLinkedInstructionsResolver,
     getTokenConfigStore: wiring.getTokenConfigStore,
-    getKey: wiring.getKey,
+    getTextKey: readTextKey,
+    getUsageKey: readUsageKey,
     getMCPManager: wiring.getMCPManager,
     agentLogHandler: wiring.agentLogHandler,
     getStrategyFunctions: wiring.getStrategyFunctions,

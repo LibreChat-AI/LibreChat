@@ -102,7 +102,15 @@ const LINE_PASS_INTERVAL_MS = 10_000;
 const LINE_PASS_MAX_IDLE_INTERVAL_MS = 60_000;
 const LINE_PASS_OWNERS = 50;
 
+/** The process that creates and delivers work, for one that only executes runs. */
+export interface AgentTriggerProducer {
+  enqueue: AgentTriggerService['enqueue'];
+  wake: (input: AgentTriggerCompletionExpedite) => Promise<void>;
+}
+
 export interface AgentTriggerServiceOptions {
+  /** Work is created and delivered there; no queue is read and no recovery runs here. */
+  producer?: AgentTriggerProducer;
   completionResultBatchSize?: number;
   completionSettleMs?: number;
   completionReceiptBatching?: boolean;
@@ -122,7 +130,13 @@ export interface AgentTriggerServiceOptions {
 
 /** A principal's deliveries resuming one conversation, or exact deliveries. */
 export type AgentTriggerCompletionExpedite =
-  | { user: string; conversationId: string; taskIds?: string[] }
+  | {
+      user: string;
+      conversationId: string;
+      taskIds?: string[];
+      /** The conversation's generation ended, which its queued turns wait for too. */
+      settled?: boolean;
+    }
   | { deliveryKeys: string[] };
 
 export interface AgentTriggerSourceDispatcher {
@@ -520,6 +534,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let purgeRecoveryPromise: Promise<boolean> | undefined;
   let purgeRecoveryLoop: ReturnType<typeof createIdleRecoveryLoop> | undefined;
   let deliveryReady = false;
+  let producer: AgentTriggerProducer | undefined;
   let stopping = false;
   const isPrincipalActive = deps.isPrincipalActive;
   const host: AgentTriggerExecutionHost = createAgentTriggerExecutionHost({
@@ -822,16 +837,25 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
    * having moved. Best effort: a missed expedite only means the delivery
    * re-checks at its backoff instead of immediately. */
   const expediteCompletions = withDetachedTelemetry(
-    (
-      input: AgentTriggerCompletionExpedite,
-      sourceIds: readonly string[] = 'user' in input && input.taskIds != null
-        ? [SUBAGENT_COMPLETION_SOURCE]
-        : COMPLETION_WAKEUP_SOURCES,
-    ): void => {
+    (input: AgentTriggerCompletionExpedite): void => {
+      if (producer != null) {
+        void producer
+          .wake(input)
+          .catch((error) =>
+            logger.warn(
+              '[agent-triggers] failed to wake waiting completion deliveries:',
+              getSafeErrorMetadata(error),
+            ),
+          );
+        return;
+      }
       const expedite = deps.methods?.expediteAgentTriggerDeliveries;
       if (expedite == null || !deliveryReady || stopping) {
         return;
       }
+      let sourceIds: readonly string[] = COMPLETION_WAKEUP_SOURCES;
+      if ('user' in input && input.taskIds != null) sourceIds = [SUBAGENT_COMPLETION_SOURCE];
+      else if ('user' in input && input.settled) sourceIds = SETTLED_CONVERSATION_SOURCES;
       void runAsSystem(() =>
         expedite({
           ...('user' in input
@@ -945,6 +969,12 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
 
   let unsubscribeGenerationSettled: (() => void) | undefined;
   let unsubscribePlaceFreed: (() => void) | undefined;
+  const watchSettledGenerations = (): void => {
+    unsubscribeGenerationSettled ??= deps.subscribeGenerationSettled?.(
+      ({ userId, conversationId }) =>
+        expediteCompletions({ user: userId, conversationId, settled: true }),
+    );
+  };
 
   const stop = async (): Promise<void> => {
     stopping = true;
@@ -967,7 +997,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   }
 
   return {
-    isReady: () => readyMethods() != null,
+    isReady: () => (producer != null ? !isShutdownInProgress() : readyMethods() != null),
     bindDispatch,
     initialize: (options = {}) => {
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
@@ -977,6 +1007,11 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
       bindDispatch(options.address);
+      if (options.producer != null) {
+        producer = options.producer;
+        watchSettledGenerations();
+        return Promise.resolve();
+      }
       if (deps.methods == null || deliveryReady) {
         return Promise.resolve();
       }
@@ -1049,11 +1084,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
          * settled generation wakes only those, not every waiting task of the user.
          * Queued turns move with them: wake-ups defer to a pending queued turn,
          * which must not wait out its own readiness backoff behind them. */
-        unsubscribeGenerationSettled ??= deps.subscribeGenerationSettled?.(
-          ({ userId, conversationId }) => {
-            expediteCompletions({ user: userId, conversationId }, SETTLED_CONVERSATION_SOURCES);
-          },
-        );
+        watchSettledGenerations();
         unsubscribePlaceFreed ??= deps.subscribePlaceFreed?.(
           withDetachedTelemetry<Parameters<PlaceFreedListener>, void>((userId, mayStart) => {
             void wakeWaiting(userId, mayStart).catch((error) =>
@@ -1085,6 +1116,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     stop,
     dispatch: dispatchForActivePrincipal,
     enqueue: async (envelope, options) => {
+      if (producer != null) return producer.enqueue(envelope, options);
       const methods = requireMethods();
       const prepared = prepareAgentTriggerDelivery(envelope, options);
       const awaitTerminalHandling =
@@ -1224,7 +1256,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       }),
     getBackgroundToolResultClaim: (input) =>
       runAsSystem(async () => {
-        const getClaim = requireMethods().getAgentBackgroundToolResultClaim;
+        const getClaim = requireCleanupMethods().getAgentBackgroundToolResultClaim;
         return getClaim == null ? null : getClaim(input);
       }),
     getBackgroundCompletionResultBatchSize: () => backgroundCompletionResultBatchSize,
@@ -1234,7 +1266,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     expediteCompletionWakeups: (input) => expediteCompletions(input),
     releaseBackgroundToolResultClaims: (input) =>
       runAsSystem(async () => {
-        const release = requireMethods().releaseAgentBackgroundToolResultClaims;
+        const release = requireCleanupMethods().releaseAgentBackgroundToolResultClaims;
         return release == null ? false : release(input);
       }),
     drainUser,

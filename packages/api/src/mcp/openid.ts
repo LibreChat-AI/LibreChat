@@ -17,7 +17,7 @@ type DirectBearerConfig = MCPOptions & {
   source?: 'yaml' | 'config' | 'user' | 'plugin';
 };
 
-function getAuthorizationHeader(
+export function getAuthorizationHeader(
   config: DirectBearerConfig,
 ): { name: string; value: string } | null {
   if (!('headers' in config) || !config.headers) {

@@ -162,6 +162,8 @@ service = createAgentTriggerService({
 const initializeAgentTriggerService = async (options) => {
   ephemeralRunAccess.bind(options?.getAccessibleMCPServers);
   await service.initialize(options);
+  /** Turns are queued and taken up where work is delivered, never where runs only execute. */
+  if (options?.producer) return;
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,
     idleCeilingMs: options?.idleCeilingMs,

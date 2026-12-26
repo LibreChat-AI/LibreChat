@@ -182,6 +182,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createToolValueReader: () => jest.fn(),
   createAgentModelHandlers: (deps) =>
     jest.requireActual('@librechat/api').createAgentModelHandlers(deps),
   createRemoteAgentPorts: (wiring) =>

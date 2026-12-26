@@ -180,6 +180,10 @@ export function checkVariables(): void {
  * only, allowing a new instance to establish its identity without storing secret values.
  */
 export async function checkCredentialDatabase(): Promise<void> {
+  /** A process that signs nobody in has no login secrets, so it is not one to record or compare. */
+  if (!process.env.JWT_SECRET && !process.env.JWT_REFRESH_SECRET) {
+    return;
+  }
   if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
     return;
   }

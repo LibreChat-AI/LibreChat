@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { logger } = require('@librechat/data-schemas');
 const { resolveMCPAppsPolicy } = require('librechat-data-provider');
 const {
+  agentSigningKeys,
   registerShutdownTask,
   setMCPToolsChangedHandler,
   getDeploymentPluginMcpServers,
@@ -88,8 +89,9 @@ function withPluginServers(configured) {
 
 /**
  * Initialize MCP servers
+ * @param {{ sealed?: boolean }} [options] `sealed` for a process that cannot open stored credentials
  */
-async function initializeMCPs() {
+async function initializeMCPs({ sealed } = {}) {
   const appConfig = await getAppConfig({ baseOnly: true });
   const mcpServers = withPluginServers(appConfig.mcpConfig);
 
@@ -109,6 +111,7 @@ async function initializeMCPs() {
         appConfig?.mcpAppSandbox?.maxActionPreviewChars,
         appConfig?.mcpAppSandbox?.operationLimits,
       ),
+      sealed,
     );
   } catch (error) {
     logger.error('[MCP] Failed to initialize MCPServersRegistry:', error);
@@ -126,7 +129,9 @@ async function initializeMCPs() {
       catalogRecoveryMaxStateEntries: appConfig?.mcpSettings?.catalogRecovery?.maxStateEntries,
       catalogRecoveryMaxDetachedDiscoveries:
         appConfig?.mcpSettings?.catalogRecovery?.maxDetachedDiscoveries,
-      appBindingCodec: createMCPAppBindingCodec(process.env.JWT_SECRET),
+      appBindingCodec: createMCPAppBindingCodec(
+        ...agentSigningKeys(process.env, 'mcp-app-binding'),
+      ),
     });
     startMCPAuthorizationFenceRetryWorker(invalidateCachedTools, {
       intervalMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryIntervalMs,

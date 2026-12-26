@@ -18,9 +18,9 @@ jest.mock('~/server/middleware/limiters/messageLimiters', () => ({
   agentRunConcurrency: mockGate,
 }));
 jest.mock('~/server/services/PermissionService', () => ({ getEffectivePermissions: jest.fn() }));
-jest.mock('~/server/services/ActionService', () => ({ decryptMetadata: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Agents/balance', () => ({}));
+jest.mock('~/server/services/Agents/host', () => ({ handOverWorker: jest.fn() }));
 jest.mock('~/models', () => ({}));
 
 require('../Responses');

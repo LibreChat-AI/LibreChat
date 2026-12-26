@@ -6,14 +6,27 @@ export interface PrivateTextCipher {
   revision(value: readonly string[]): string;
 }
 
-/** Uses the deployment credential key, domain-separated from credential encryption. */
-export function createPrivateTextCipher(hexKey: string): PrivateTextCipher {
-  if (!/^[a-fA-F0-9]{64}$/.test(hexKey)) {
+/** The deployment credential key, or the key already derived from it (`deriveTextKey`). */
+export type TextKey = string | Buffer;
+
+export const isTextKey = (key: TextKey | undefined): key is TextKey =>
+  typeof key === 'string' ? /^[a-fA-F0-9]{64}$/.test(key) : key?.length === 32;
+
+/** Domain-separated from credential encryption, so it opens nothing but private text. */
+export function deriveTextKey(hexKey: string): Buffer {
+  if (!isTextKey(hexKey)) {
     throw new Error('Private message encryption is unavailable.');
   }
-  const key = Buffer.from(
+  return Buffer.from(
     hkdfSync('sha256', Buffer.from(hexKey, 'hex'), '', 'librechat-owner-text-v1', 32),
   );
+}
+
+export function createPrivateTextCipher(textKey: TextKey): PrivateTextCipher {
+  if (!isTextKey(textKey)) {
+    throw new Error('Private message encryption is unavailable.');
+  }
+  const key = typeof textKey === 'string' ? deriveTextKey(textKey) : textKey;
   const aad = (binding: readonly string[]) =>
     Buffer.from(JSON.stringify(['owner-text-v1', ...binding]));
   return {

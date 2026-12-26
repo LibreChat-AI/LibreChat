@@ -2,6 +2,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import type axios from 'axios';
 import type { EntityFile, EntityResolverDeps } from './entity';
+import type { RagTokenSigner } from '~/crypto/jwt';
 import type { logAxiosError } from '~/utils/axios';
 import type { isEnabled } from '~/utils/common';
 import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
@@ -23,7 +24,7 @@ interface RagContextOptions extends EntityResolverDeps {
   ragApiUrl?: string;
   fullContextSetting?: string;
   httpClient: Pick<typeof axios, 'get' | 'post'>;
-  generateToken: (userId: string, entityId?: string) => string;
+  generateToken: RagTokenSigner;
   isEnabled: typeof isEnabled;
   logAxiosError: typeof logAxiosError;
 }
@@ -72,8 +73,8 @@ export function createRagContextHandlers({
     getResourcePermissionsMap,
   });
 
-  const request = (file: ContextFile, entity_id?: string): Promise<ContextResponse> => {
-    const Authorization = `Bearer ${generateToken(req.user.id, entity_id)}`;
+  const request = async (file: ContextFile, entity_id?: string): Promise<ContextResponse> => {
+    const Authorization = `Bearer ${await generateToken(req.user.id, entity_id)}`;
     if (useFullContext) {
       return httpClient.get<string>(`${ragApiUrl}/documents/${file.file_id}/context`, {
         headers: { Authorization },

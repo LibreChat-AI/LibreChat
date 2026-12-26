@@ -20,13 +20,11 @@ import { handleSteerRequest, getSteerMaxLength } from '../steering/request';
 import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { handleAgentQueuedTurnEnqueue } from '../queuedTurnHttp';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { fitsApprovalCard, SEND_MESSAGE } from './contract';
 import { getSessionOwner, isSessionOwner } from './owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isSessionSpendProtected } from './budget';
 import { toToolParameters } from '~/tools/schema';
-import { SEND_MESSAGE } from './contract';
-// Keep the title and full escaped text within the approval card’s description budget.
-const previewLimit = 1_024;
 const schema = z.object({
   conversation_id: z.uuid(),
   text: z.string().min(1).max(MAX_AGENT_QUEUED_TURN_TEXT_LENGTH),
@@ -300,12 +298,8 @@ export function createSessionSend(
           else if (input.success) target = await snapshot(input.data);
           if (!target) return deny('target conversation is unavailable or unsupported');
           const description = `Send to ${JSON.stringify(target.title || target.conversation_id)}: ${JSON.stringify(target.text)}`;
-          if (
-            description.length > previewLimit ||
-            /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/u.test(description)
-          ) {
+          if (!fitsApprovalCard(description))
             return deny('title and text cannot be shown in full for approval');
-          }
           return {
             decision: 'ask',
             allowedDecisions: ['approve', 'reject'],

@@ -110,6 +110,16 @@ export interface ReplyDeps {
   answer: (conversationId: string, user: string, window?: AnswerWindow) => Promise<string>;
   /** The source that posts for a connection's provider, or `null` when it is not configured. */
   source: (connection: Connection) => Promise<Source | null>;
+  /** Whether the item waits on an answer. Asked without opening the source or its secrets. */
+  awaits: (connection: Pick<Connection, 'provider'>, target: ReplyTarget) => boolean;
+}
+
+/** Whether a listed provider's item waits on an answer whatever its subscription chose. */
+export function awaitsReply(
+  connection: Pick<Connection, 'provider'>,
+  target: ReplyTarget,
+): boolean {
+  return describe(connection.provider)?.awaits?.(target) === true;
 }
 
 /** The words a waiting item is told when the run did not finish. */
@@ -157,7 +167,8 @@ export async function deliverReply(
     // The row's own outcome decides what is posted, not the caller's: a replayed delivery
     // never posts a run's answer as a failure, or the other way.
     const succeeded = (claimed.status ?? input.status) === 'success';
-    if (!succeeded && source.reply.awaits?.(target) !== true) {
+    const awaited = deps.awaits(connection, target);
+    if (!succeeded && !awaited) {
       await deps.runs.answered(input.ref, { state: 'failed', code: 'run_failed' });
       return;
     }
@@ -189,7 +200,6 @@ export async function deliverReply(
           : '';
     }
     // An item that waits on an answer is never left without one, even when the run wrote none.
-    const awaited = source.reply.awaits?.(target) === true;
     if (body.length === 0 && !awaited) {
       await deps.runs.answered(input.ref, { state: 'failed', code: 'reply_empty' });
       return;

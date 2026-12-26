@@ -92,6 +92,7 @@ const {
   resolveRunPause,
   waitsUnattended,
   showsApprovalCard,
+  sessionReadAdmission,
   sessionSendApprovalAsks,
   prepareSessionRunSpend,
   runSessionAssistantSideEffect,
@@ -3922,6 +3923,10 @@ class AgentClient extends BaseClient {
         deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
         messages: payload,
       });
+      const sessionReads = sessionReadAdmission(
+        this.options.sessionReads,
+        showsApprovalCard(this.options.req),
+      );
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
@@ -3936,6 +3941,7 @@ class AgentClient extends BaseClient {
           this.options.sessionSend,
           this.options.sessionStart,
         ),
+        sessionReads: sessionReads.asks,
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
         ? buildToolApprovalHooks({
@@ -3955,13 +3961,17 @@ class AgentClient extends BaseClient {
         ),
         ...approvalHooks(runGrant),
         ...(skillLearning?.admission ?? []),
+        ...sessionReads.hooks,
       ];
       const askUserQuestionAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);
       const runCanPause = canAgentGraphPause({
         policy: effectiveToolApprovalPolicy,
         agents: topLevelAgents,
         hostGeneratedToolNames: sessionSendApprovalAsks(
-          this.options.subagentTasks == null ? [] : [Constants.CHECK_BACKGROUND_TASK],
+          [
+            ...(this.options.subagentTasks == null ? [] : [Constants.CHECK_BACKGROUND_TASK]),
+            ...sessionReads.toolNames,
+          ],
           this.options.sessionSend,
           this.options.sessionStart,
         ),

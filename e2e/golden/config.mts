@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { Setup } from './server.mts';
+import { AUDIENCE, EXCHANGE_SCOPES } from './idp.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
@@ -7,6 +8,8 @@ export const PROVIDER = 'Golden';
 export const NATIVE = 'Golden Messages';
 /** The same provider again, which wants the reasoning of earlier tool calls back. */
 export const THINKING = 'Golden Thinking';
+/** The same provider, called with a key of the person's own (`Setup.stored`). */
+export const OWN = 'Golden Own';
 
 /** A word that the content filter keeps from the model, where a setup has one. */
 export const BLOCKED = 'BLOCKED';
@@ -40,9 +43,12 @@ export const COUNTED = {
   config: { roleCache: { enabled: true, changeStreamsEnabled: false, ttlMs: 300_000 } },
 } as const;
 
+/** MCP servers that a person signs in to. */
+const SIGNED_IN = new Set(['locked', 'renewed']);
+
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
-  urls: { provider: string; mcp: string },
+  urls: { provider: string; mcp: string; identity?: { issuer: string } },
   {
     approvalSeconds,
     audited,
@@ -50,20 +56,23 @@ export function createConfig(
     filtered,
     delegated,
     exhibits,
+    signIn,
     shown,
     counted,
     code,
     hook,
     stable,
     enforced,
+    stored,
   }: Setup,
+  runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>, initTimeout?: number) => ({
     type: 'streamable-http',
     url: `${urls.mcp}/${path}`,
     startup: false,
-    ...(path !== 'locked' && { requiresOAuth: false }),
+    ...(!SIGNED_IN.has(path) && { requiresOAuth: false }),
     ...(headers && { headers }),
     ...(initTimeout !== undefined && { initTimeout }),
   });
@@ -83,12 +92,14 @@ export function createConfig(
         ],
       },
     }),
+    ...(urls.identity && { backgroundSignIn: { enabled: true, runs: ['apiKeys', 'automations'] } }),
     ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...(exhibits && {
       exhibits: {
         enabled: true,
         origin: { url: 'http://artifacts.localhost' },
+        ...(signIn && { live: { enabled: true } }),
         /* Every run of a measurement saves more than a hundred, all for one person. */
         ...(shown && { maxPerUser: 1_000_000 }),
       },
@@ -118,6 +129,7 @@ export function createConfig(
       schedules: { use: true, minIntervalMinutes: 1 },
       multiConvo: true,
     },
+    ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
       plain: server('plain'),
@@ -138,6 +150,9 @@ export function createConfig(
         'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
         'X-Golden-Parent': '{{LIBRECHAT_BODY_PARENTMESSAGEID}}',
       }),
+      ...(urls.identity && {
+        exchanged: { ...server('exchanged'), obo: { scopes: EXCHANGE_SCOPES } },
+      }),
       locked: {
         ...server('locked'),
         requiresOAuth: true,
@@ -147,9 +162,26 @@ export function createConfig(
           client_id: 'golden',
         },
       },
+      ...(stored && {
+        valued: {
+          ...server('valued', { 'X-Golden-Value': '{{GOLDEN_VALUE}}' }),
+          customUserVars: { GOLDEN_VALUE: { title: 'Value', description: 'A saved value' } },
+        },
+        renewed: {
+          ...server('renewed'),
+          requiresOAuth: true,
+          oauth: {
+            authorization_url: `${urls.mcp}/authorize`,
+            token_url: `${urls.mcp}/grant`,
+            client_id: 'golden',
+          },
+        },
+      }),
     },
     endpoints: {
+      ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),
       agents: {
+        ...(runHost && { host: runHost }),
         capabilities: [
           'deferred_tools',
           'subagents',
@@ -172,7 +204,11 @@ export function createConfig(
           background: { enabled: true },
           a2a: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
+          ...(urls.identity && {
+            auth: { oidc: { enabled: true, issuer: urls.identity.issuer, audience: AUDIENCE } },
+          }),
         },
+        sessionSend: true,
         /* With approvals on, the results of a batch are passed on together. */
         toolApproval: {
           enabled: !exhibits,
@@ -216,6 +252,18 @@ export function createConfig(
           modelDisplayLabel: THINKING,
           customParams: { includeReasoningHistory: true },
         },
+        ...(stored
+          ? [
+              {
+                name: OWN,
+                apiKey: 'user_provided',
+                baseURL: urls.provider,
+                models: { default: [MODELS.other], fetch: false },
+                titleConvo: false,
+                modelDisplayLabel: OWN,
+              },
+            ]
+          : []),
       ],
     },
   };

@@ -27,7 +27,9 @@ import { requireApiKeyReentryForRebinding } from './reentry';
 import { ReadThroughCache } from './cache/ReadThroughCache';
 import { MCPServerInspector } from './MCPServerInspector';
 import { ServerConfigsDB } from './db/ServerConfigsDB';
+import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { RunReads } from './cache/RunReads';
 import { HiddenServers } from './hidden';
 import { cacheConfig } from '~/cache';
 import { withTimeout } from '~/utils';
@@ -306,6 +308,9 @@ export class MCPServersRegistry {
   private readonly allowlistResolver?: MCPAllowlistResolver;
   private readonly readThroughCache: ReadThroughCache<t.ParsedServerConfig | undefined>;
   private readonly readThroughCacheAll: ReadThroughAllCache<Record<string, t.ParsedServerConfig>>;
+  /** In place of the two above, in a process that cannot open their entries. */
+  private readonly runReads: RunReads<t.ParsedServerConfig | undefined>;
+  private readonly runReadsAll: RunReads<Record<string, t.ParsedServerConfig>>;
   private readonly pendingGetAllPromises = new Map<
     string,
     {
@@ -346,8 +351,9 @@ export class MCPServersRegistry {
     allowedAddresses?: string[] | null,
     allowlistResolver?: MCPAllowlistResolver,
     mcpApps: TMCPAppsPolicy = resolveMCPAppsPolicy(),
+    private readonly sealed = false,
   ) {
-    this.dbConfigsRepo = new ServerConfigsDB(mongoose);
+    this.dbConfigsRepo = new ServerConfigsDB(mongoose, sealed);
     this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false);
     this.configCacheRepo = ServerConfigsCacheFactory.create(CONFIG_CACHE_NAMESPACE, false);
     this.allowedDomains = allowedDomains;
@@ -356,17 +362,21 @@ export class MCPServersRegistry {
     this.mcpApps = mcpApps;
 
     const ttl = cacheConfig.MCP_REGISTRY_CACHE_TTL;
+    /** Their entries are encrypted, and one that does not open is deleted for everyone. */
+    const readTtl = sealed ? 0 : ttl;
+    this.runReads = new RunReads(ttl);
+    this.runReadsAll = new RunReads(ttl);
 
     /** Per-server entries are invalidated by targeted deletes. */
     this.readThroughCache = new ReadThroughCache<t.ParsedServerConfig | undefined>(
       'mcp-registry-read-through',
-      ttl,
+      readTtl,
       perServerStoreTransforms(),
     );
 
     this.readThroughCacheAll = new ReadThroughAllCache<Record<string, t.ParsedServerConfig>>(
       'mcp-registry-read-through-all',
-      ttl,
+      readTtl,
       serverMapStoreTransforms(),
     );
 
@@ -376,13 +386,19 @@ export class MCPServersRegistry {
     );
   }
 
-  /** Creates and initializes the singleton MCPServersRegistry instance */
+  /**
+   * Creates and initializes the singleton MCPServersRegistry instance.
+   *
+   * @param sealed For a process that cannot open stored credentials. It holds their marks, reads
+   * nothing from the caches that are encrypted, and leaves inspecting a server to the web process.
+   */
   public static createInstance(
     mongoose: typeof import('mongoose'),
     allowedDomains?: string[] | null,
     allowedAddresses?: string[] | null,
     allowlistResolver?: MCPAllowlistResolver,
     mcpApps?: TMCPAppsPolicy,
+    sealed?: boolean,
   ): MCPServersRegistry {
     if (!mongoose) {
       throw new Error(
@@ -401,6 +417,7 @@ export class MCPServersRegistry {
       allowedAddresses,
       allowlistResolver,
       mcpApps,
+      sealed,
     );
     return MCPServersRegistry.instance;
   }
@@ -662,6 +679,13 @@ export class MCPServersRegistry {
     return base ? this.overlayCandidate(serverName, base, candidate) : candidate;
   }
 
+  /** The web process inspects and stores the result, which this run then has to read. */
+  private async inspectThroughWeb(serverName?: string): Promise<void> {
+    await getRunSecrets()?.servers?.inspect(serverName);
+    this.runReads.forget();
+    this.runReadsAll.forget();
+  }
+
   /** The YAML entry for a name, else the principal's DB entry, through the per-server read cache. */
   private async readBaseServerConfig(
     serverName: string,
@@ -669,13 +693,17 @@ export class MCPServersRegistry {
     role?: string,
   ): Promise<t.ParsedServerConfig | undefined> {
     const cacheKey = this.getReadThroughCacheKey(serverName, userId, role);
+    const find = async () =>
+      (await this.cacheConfigsRepo.get(serverName)) ??
+      (await this.dbConfigsRepo.get(serverName, userId, role));
+    if (this.sealed) {
+      return this.runReads.read(cacheKey, find);
+    }
     const cached = await this.readThroughCache.getEntry(cacheKey);
     if (cached.hit) {
       return cached.value;
     }
-    const base =
-      (await this.cacheConfigsRepo.get(serverName)) ??
-      (await this.dbConfigsRepo.get(serverName, userId, role));
+    const base = await find();
     await this.readThroughCache.set(cacheKey, base, cached.fill);
     return base;
   }
@@ -786,6 +814,11 @@ export class MCPServersRegistry {
     // DB visibility depends on both user and role. Keep the role in the cache and
     // single-flight identity so a role change cannot reuse the previous ACL result.
     const cacheKey = scopedCacheKey(`${userId ?? '__no_user__'}::role:${role ?? '__no_role__'}`);
+    if (this.sealed) {
+      return this.runReadsAll.read(cacheKey, () =>
+        this.fetchBaseServerConfigs(cacheKey, userId, role),
+      );
+    }
 
     const cached = await this.readThroughCacheAll.get(cacheKey);
     if (cached.hit) {
@@ -1067,12 +1100,20 @@ export class MCPServersRegistry {
       );
       return undefined;
     }
+    const storage = isUserSourced(config) ? 'DB' : 'CACHE';
     try {
-      const result = await this.reinspectServer(
-        serverName,
-        isUserSourced(config) ? 'DB' : 'CACHE',
-        userId,
-      );
+      if (this.sealed) {
+        await this.inspectThroughWeb(serverName);
+        const configRepo = this.getConfigRepository(storage);
+        const found = await this.getReinspectionEntry({
+          configRepo,
+          serverName,
+          storageLocation: storage,
+          userId,
+        });
+        return found.inspectionFailed ? undefined : found;
+      }
+      const result = await this.reinspectServer(serverName, storage, userId);
       return result.config;
     } catch {
       logger.info('[MCPServersRegistry] Server is still unreachable after reinspection');
@@ -1542,6 +1583,10 @@ export class MCPServersRegistry {
     allowlists: ResolvedMCPAllowlists,
   ): Promise<t.ParsedServerConfig | undefined> {
     const prefix = '[MCP][config]';
+    if (this.sealed) {
+      await this.inspectThroughWeb();
+      return this.configCacheRepo.get(cacheKey);
+    }
     logger.info(`${prefix} Lazy-initializing config-source server`);
 
     const source = resolveServerSource(rawConfig, 'config');

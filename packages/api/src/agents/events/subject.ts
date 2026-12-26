@@ -48,11 +48,13 @@ import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { createManualCapSettlement } from './manual';
+import type { EventRow } from '~/agents/host/context';
 import type { AgentAccess } from '~/schedules/access';
 import type { GrantRenewal } from '~/auth/renewal';
 import type { RunSettings } from './settings';
 import type { ReplyTarget } from './provider';
 import type { ReplyDeps } from './reply';
+import type { RunRef } from './row';
 import {
   createRunGrantExecution,
   grantExecution,
@@ -77,11 +79,13 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
 import { getA2AFailureCode } from '~/agents/a2a/errors';
+import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
 import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
 import { matchesWatchRevision } from './controls';
+import { fromRow, recordOf, toRow } from './row';
 import { runSettings } from './settings';
 import { describe } from './providers';
 import { eventItem } from './item';
@@ -265,26 +269,6 @@ function turnOf(source: { resumed: boolean; origin?: unknown }): string {
   return source.origin ? 'report' : 'delivery';
 }
 
-/**
- * The run's own record: the subscription and the delivery that started it. Nothing for a turn
- * that reports earlier work, whose run is the one that began it and is recorded there, or for
- * a context that names no subscription or no delivery key.
- */
-function recordOf(executionContext?: ExecutionContext): RunRef | undefined {
-  const source = executionContext?.source;
-  if (source?.type !== 'trigger' || source.subject?.kind !== 'subscription' || source.origin)
-    return;
-  const key = source.delivery?.key;
-  if (!key) return;
-  return {
-    subject: { kind: 'subscription', id: source.subject.id },
-    delivery: { key, event: { occurredAt: source.delivery.event.occurredAt } },
-  };
-}
-
-/** A subscription's run, found by its delivery's key. */
-type RunRef = RecordedRunRef & { readonly delivery: { readonly key: string } };
-
 /** How a run outcome counts into its subscription's failure streak. */
 function counted(status: string): { failed: boolean } | undefined {
   if (status === 'success') return { failed: false };
@@ -411,6 +395,11 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
    * real outcome. Run as the system; answers how many it finished.
    */
   reconcile: () => Promise<number>;
+  /**
+   * Posts the answer of a run that ended in the process it was handed to. Settles once the answer
+   * is claimed on the run's row, and fails when that could not be written.
+   */
+  takeAnswer: (row: EventRow, owner: string) => Promise<void>;
   /** What the owner may allow the subscription's runs, and the grant they made. */
   service: RunGrantService<SubscriptionIdentity>;
   /**
@@ -955,20 +944,18 @@ export function createSubscriptionHost(deps: {
    * on a provider that can, and for an item that waits on an answer whatever was asked, such as
    * a Linear agent session. Nothing for an event about no item, or with no reply configured.
    */
-  async function answers(
+  function answers(
     subscription: Subscription,
     connection: Connection,
     target: ReplyTarget | null,
-  ): Promise<{ reply?: ReplyTarget; waiting?: boolean }> {
+  ): { reply?: ReplyTarget; waiting?: boolean } {
     if (deps.reply == null || target == null) return {};
     const asked =
       subscription.window?.scope !== 'group' &&
       replies(subscription) &&
       subscriptionShape(connection).reply === true;
     if (asked) return { reply: target };
-    return (await deps.reply.source(connection))?.reply?.awaits?.(target) === true
-      ? { reply: target, waiting: true }
-      : {};
+    return deps.reply.awaits(connection, target) ? { reply: target, waiting: true } : {};
   }
 
   /**
@@ -983,16 +970,14 @@ export function createSubscriptionHost(deps: {
     const target = replyTarget(detail);
     if (target == null) return null;
     const connection = await deps.getConnection(subscription.connection);
-    const source = connection == null ? null : await deps.reply.source(connection);
-    return source?.reply?.awaits?.(target) === true ? target : null;
+    return connection != null && deps.reply.awaits(connection, target) ? target : null;
   }
 
   /**
-   * Posts an ended run's answer back, after its outcome landed. Resolves once the post is claimed
-   * on the row, so the row may be marked settled; the post itself runs on, as the chat route's
-   * cleanup does. Rejects when it could not be claimed: the row then still owes it to the sweep.
+   * Claims an ended run's answer on its row and posts it. Resolves once it is claimed; the post
+   * itself runs on, as the chat route's cleanup does. Rejects when it could not be claimed.
    */
-  async function answer(ref: RunRef, owner: string, status: string): Promise<void> {
+  async function post(ref: RunRef, owner: string, status: string): Promise<void> {
     const reply = deps.reply;
     if (reply == null) return;
     const claimed = await deps.runs.answering(ref);
@@ -1012,6 +997,23 @@ export function createSubscriptionHost(deps: {
       },
     );
   }
+
+  /**
+   * Posts an ended run's answer back, after its outcome landed. Resolves once the post is claimed
+   * on the row, so the row may be marked settled. Rejects when it was not: the row then still owes
+   * it to the sweep. For a run that was handed over the web process does both, which has the
+   * connection's sign-in.
+   */
+  async function answer(ref: RunRef, owner: string, status: string): Promise<void> {
+    if (deps.reply == null) return;
+    const secrets = getRunSecrets();
+    if (secrets) return secrets.answer(toRow(ref));
+    await post(ref, owner, status);
+  }
+
+  /** The row says how the run ended. Without that nothing may pass for a success. */
+  const takeAnswer: SubscriptionHost['takeAnswer'] = (row, owner) =>
+    post(fromRow(row), owner, 'error');
 
   /**
    * The unique run row claims the delivery before its hourly debit. A lost or failed debit
@@ -1037,7 +1039,7 @@ export function createSubscriptionHost(deps: {
     const item = stops == null ? undefined : eventItem(eventDetail(req));
     const stopItem =
       item != null && describe(connection.provider)?.stopEvents?.(item) != null ? item : undefined;
-    const { reply, waiting } = await answers(subscription, connection, target);
+    const { reply, waiting } = answers(subscription, connection, target);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
@@ -1078,11 +1080,10 @@ export function createSubscriptionHost(deps: {
       const keepReply =
         !capped &&
         reply != null &&
-        (waiting === true ||
-          (await deps.reply?.source(connection))?.reply?.awaits?.(reply) === true);
+        (waiting === true || deps.reply?.awaits(connection, reply) === true);
       const ended = await deps.runs.declineAdmission(ref, status, { generation, keepReply });
       if (ended && (capped || keepReply))
-        void answer(ref, owner.id, status).catch((error: unknown) =>
+        await answer(ref, owner.id, status).catch((error: unknown) =>
           logger.warn('[events] an answer is left to the sweep', getSafeErrorMetadata(error)),
         );
       throw refusal(capped ? 'capped' : 'binding_mismatch', identityOf(subscription));
@@ -1574,6 +1575,7 @@ export function createSubscriptionHost(deps: {
     execution,
     ...(preflight && { preflight }),
     settle,
+    takeAnswer,
     close,
     reconcile,
     bounds: async () => {

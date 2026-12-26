@@ -290,6 +290,13 @@ It also checks in every case, even while recording, that each provider attempt t
 has exactly one usage record. Ids, times and durations are replaced in `normalize.mts`, and only
 there.
 
+`npm run e2e:golden:host` runs the same files with API runs in a process of their own
+(`endpoints.agents.host`) and holds them to the same recordings. It needs Redis. It also fails when
+such a run looks for a header or a field on its request that was not handed over. `host.test.mts`
+ends that process in the middle of a run. Redis also makes the stored rows of some runs note which
+run may write to them; `recordings/redis.json` holds how many rows of each case do. Refresh it with
+`GOLDEN_UPDATE=true npm run e2e:golden:host`, which leaves the other recordings alone.
+
 When a change is meant to alter a run, refresh the recordings and review their diff as part of the
 change:
 

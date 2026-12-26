@@ -324,6 +324,131 @@ it('keeps an owner without a tenant to records without one', async () => {
   }
 });
 
+it('reads records saved before isTemporary and unfinished existed', async () => {
+  const { Conversation, Message } = mongoose.models;
+  const [missing, empty] = [randomUUID(), randomUUID()];
+  const chat = {
+    user: String(user),
+    tenantId,
+    agent_id: agentId,
+    endpoint: 'agents',
+    title: 'Legacy',
+    createdAt,
+    updatedAt: createdAt,
+  };
+  const hiddenChats = [
+    { expiredAt: later },
+    { expiredAt: createdAt },
+    { isTemporary: null, expiredAt: later },
+    { isTemporary: true },
+    { retentionDeadline: createdAt },
+    { isArchived: true },
+    { messageDeletionInProgress: { startedAt: createdAt } },
+    { subagentThread: { parentConversationId: conversationId } },
+    { agentEventBinding: { bindingId: 'legacy-event' } },
+    { playgroundPublication: { until: later } },
+    { agent_id: 'agent_denied' },
+    { tenantId: 'other' },
+    { user: String(other) },
+  ].map((fields) => ({ ...chat, conversationId: randomUUID(), ...fields }));
+  const kept = { ...chat, conversationId: randomUUID(), isTemporary: false, expiredAt: later };
+  const message = {
+    tenantId,
+    user: String(user),
+    conversationId: missing,
+    createdAt,
+    isCreatedByUser: false,
+    text: 'Legacy answer',
+  };
+  const chats = await Conversation.collection.insertMany([
+    { ...chat, conversationId: missing },
+    { ...chat, conversationId: empty, isTemporary: null, expiredAt: null },
+    kept,
+    ...hiddenChats,
+  ]);
+  const messages = await Message.collection.insertMany([
+    { ...message, messageId: 'legacy-missing' },
+    {
+      ...message,
+      messageId: 'legacy-null',
+      isTemporary: null,
+      expiredAt: null,
+      unfinished: null,
+    },
+    { ...message, messageId: 'legacy-kept', isTemporary: false, expiredAt: later },
+    { ...message, messageId: 'legacy-private', privateText: 'secret' },
+    ...[
+      { unfinished: true },
+      { expiredAt: later },
+      { expiredAt: createdAt },
+      { isTemporary: null, expiredAt: later },
+      { isTemporary: true },
+      { isTemporary: false, expiredAt: createdAt },
+      { tenantId: 'other' },
+      { user: String(other) },
+    ].map((fields, index) => ({ ...message, messageId: `legacy-hidden-${index}`, ...fields })),
+  ]);
+  const commands: string[] = [];
+  const listener = ({ commandName }: { commandName: string }) => commands.push(commandName);
+  const client = mongoose.connection.getClient();
+  try {
+    await within(async () => {
+      client.on('commandStarted', listener);
+      try {
+        await db.listReadableSessions(scope, 20);
+        expect(commands).toEqual(['find', 'find', 'find', 'find', 'distinct']);
+        commands.length = 0;
+        await db.listReadableSessionEvents(scope, missing, 20);
+        expect(commands).toEqual(['find', 'find', 'find', 'distinct', 'aggregate', 'find']);
+      } finally {
+        client.off('commandStarted', listener);
+      }
+
+      const seen: string[] = [];
+      let hiddenPages = 0;
+      let after;
+      do {
+        const page = await db.listReadableSessions(scope, 2, after);
+        seen.push(...page.rows.map((row) => row.conversationId));
+        if (!page.rows.length && page.next) hiddenPages++;
+        after = page.next ?? undefined;
+      } while (after);
+      expect(seen).toEqual([kept.conversationId, empty, missing, conversationId]);
+      expect(hiddenPages).toBeGreaterThan(0);
+      for (const id of [missing, empty, kept.conversationId]) {
+        expect(await db.getReadableSession(scope, id)).toMatchObject({ conversationId: id });
+      }
+      for (const hidden of hiddenChats) {
+        expect(await db.getReadableSession(scope, hidden.conversationId)).toBeNull();
+      }
+
+      const events: Array<[string, string]> = [];
+      hiddenPages = 0;
+      after = undefined;
+      do {
+        const page = await db.listReadableSessionEvents(scope, missing, 2, after);
+        events.push(
+          ...(page?.rows ?? []).map(({ messageId, text }): [string, string] => [messageId, text]),
+        );
+        if (!page?.rows.length && page?.next) hiddenPages++;
+        after = page?.next ?? undefined;
+      } while (after);
+      expect(events).toEqual([
+        ['legacy-private', ''],
+        ['legacy-kept', 'Legacy answer'],
+        ['legacy-null', 'Legacy answer'],
+        ['legacy-missing', 'Legacy answer'],
+      ]);
+      expect(hiddenPages).toBeGreaterThan(0);
+    });
+  } finally {
+    await Promise.all([
+      Conversation.collection.deleteMany({ _id: { $in: Object.values(chats.insertedIds) } }),
+      Message.collection.deleteMany({ _id: { $in: Object.values(messages.insertedIds) } }),
+    ]);
+  }
+});
+
 it('returns only session-attributable prompt/completion rows', async () => {
   await within(async () => {
     expect(await db.readSessionUsage(scope, conversationId)).toEqual({
@@ -397,4 +522,95 @@ it('applies overrides to Mongo queries without changing authorization, paging or
     client.off('commandStarted', listener);
     await mongoose.models.Transaction.collection.deleteOne({ _id: tx.insertedId });
   }
+});
+
+it.each([
+  ['with a tenant', tenantId],
+  ['without tenants', undefined],
+])('finds a chat whose agent the owner may not use only when asked to, %s', async (_label, own) => {
+  const { Agent, AclEntry, Conversation, Message, Transaction } = mongoose.models;
+  const owner = new mongoose.Types.ObjectId();
+  const userId = String(owner);
+  const mine: SessionReaderScope = { ...scope, userId, tenantId: own };
+  const owned = own ? { tenantId: own } : {};
+  const run = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId: own, userId }, fn);
+  const [allowed, revoked, deleted, archived] = Array.from({ length: 4 }, () => randomUUID());
+  const base = {
+    ...owned,
+    user: userId,
+    endpoint: 'agents',
+    isTemporary: false,
+    createdAt,
+    updatedAt: createdAt,
+  };
+  const title = 'T'.repeat(300);
+  const { insertedId } = await Agent.collection.insertOne({ ...owned, id: 'agent_kept' });
+  await Promise.all([
+    Agent.collection.insertOne({ ...owned, id: 'agent_revoked' }),
+    AclEntry.collection.insertOne({
+      ...owned,
+      principalId: owner,
+      principalType: PrincipalType.USER,
+      resourceId: insertedId,
+      resourceType: ResourceType.AGENT,
+      permBits: PermissionBits.VIEW,
+    }),
+    Conversation.collection.insertMany([
+      { ...base, conversationId: allowed, agent_id: 'agent_kept', title: 'Kept' },
+      { ...base, conversationId: revoked, agent_id: 'agent_revoked', title },
+      { ...base, conversationId: deleted, agent_id: 'agent_gone', title: 'Gone' },
+      { ...base, conversationId: archived, agent_id: 'agent_gone', isArchived: true },
+    ]),
+    Message.collection.insertOne({
+      ...base,
+      conversationId: revoked,
+      messageId: `locked-${userId}`,
+      text: 'Mine',
+      isCreatedByUser: true,
+    }),
+    Transaction.collection.insertOne({
+      ...owned,
+      user: owner,
+      conversationId: revoked,
+      tokenType: 'prompt',
+      rawAmount: -3,
+    }),
+  ]);
+  await run(async () => {
+    const kept = expect.objectContaining({ conversationId: allowed, title: 'Kept' });
+    expect((await db.listReadableSessions(mine, 20)).rows).toEqual([kept]);
+    const locked = { createdAt, updatedAt: createdAt, locked: true };
+    expect((await db.listReadableSessions(mine, 20, undefined, true)).rows).toEqual([
+      { conversationId: deleted, ...locked },
+      { conversationId: revoked, ...locked },
+      kept,
+    ]);
+
+    expect(await db.checkSession(mine, allowed)).toMatchObject({ locked: false, title: 'Kept' });
+    expect(await db.checkSession(mine, deleted)).toMatchObject({ locked: true });
+    expect(await db.checkSession(mine, archived)).toBeNull();
+    expect(await db.checkSession(mine, conversationId)).toBeNull();
+    expect(await db.checkSession(mine, randomUUID())).toBeNull();
+
+    expect(await db.getReadableSession(mine, revoked)).toBeNull();
+    expect(await db.listReadableSessionEvents(mine, revoked, 20)).toBeNull();
+    expect(await db.readSessionUsage(mine, revoked)).toBeNull();
+
+    const access = await db.checkSession(mine, revoked);
+    if (!access) throw new Error('Expected the locked chat');
+    expect(access).toMatchObject({ locked: true, title });
+    const events = await db.listReadableSessionEvents(mine, revoked, 20, undefined, access);
+    expect(events?.rows).toMatchObject([{ text: 'Mine' }]);
+    expect((await db.readSessionUsage(mine, revoked, access))?.rows).toHaveLength(1);
+
+    /** Neither a check of another chat nor one this reader did not make opens a chat. */
+    expect(await db.readSessionUsage(mine, deleted, access)).toBeNull();
+    expect(await db.readSessionUsage(mine, revoked, { ...access })).toBeNull();
+    await Conversation.collection.updateOne(
+      { conversationId: revoked },
+      { $set: { agent_id: 'agent_gone' } },
+    );
+    expect(await db.listReadableSessionEvents(mine, revoked, 20, undefined, access)).toBeNull();
+    expect(await db.readSessionUsage(mine, revoked, access)).toBeNull();
+  });
 });

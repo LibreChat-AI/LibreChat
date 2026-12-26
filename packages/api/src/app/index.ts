@@ -16,6 +16,7 @@ export * from './checks';
 export * from './resolve';
 export { createBannerHandler } from './banner';
 export * from './shutdown';
+export * from './uncaught';
 export * from './server';
 export * from './readiness';
 export * from './origin';

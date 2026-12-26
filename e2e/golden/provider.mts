@@ -7,6 +7,9 @@ import { MODELS } from './config.mts';
 /** Text with this word is refused where moderation is on. */
 export const FORBIDDEN = 'forbidden';
 
+/** What an action reads, at the provider's address (`Setup.stored`). */
+export const STOCK = '/stock';
+
 export interface ToolUse {
   name: string;
   args: Record<string, unknown>;
@@ -55,6 +58,8 @@ export class Provider {
   attempts: Attempt[] = [];
   /** The temperature of each attempt. It is no part of a recording. */
   temperatures: unknown[] = [];
+  /** What each request was signed with, a model's or an action's. No part of a recording. */
+  bearers: (string | undefined)[] = [];
   /** Requests for which the case wrote no turn. */
   unscripted: string[] = [];
   /**
@@ -102,6 +107,7 @@ export class Provider {
   clear(): void {
     this.attempts = [];
     this.temperatures = [];
+    this.bearers = [];
     this.unscripted = [];
     this.followed = undefined;
     this.served.clear();
@@ -109,6 +115,12 @@ export class Provider {
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    this.bearers.push(req.headers.authorization);
+    if (req.method === 'GET' && req.url === `${STOCK}?item=tea`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ left: 3 }));
+      return;
+    }
     const body = await readJson(req);
     if (req.url?.endsWith('/moderations')) {
       const flagged = JSON.stringify(at(body, 'input')).includes(FORBIDDEN);

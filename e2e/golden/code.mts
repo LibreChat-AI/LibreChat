@@ -37,6 +37,13 @@ export class Code {
     return list(at(seen, 'execs')).map((exec) => list(at(exec, 'fileNames')).map(String));
   }
 
+  /** The token that each execution was signed in with, oldest first. */
+  async bearers(): Promise<unknown[]> {
+    const seen = await (await fetch(`${this.origin}/__debug/uploads`)).json();
+    const execs = at(seen, 'execs');
+    return Array.isArray(execs) ? execs.map((exec) => at(exec, 'authorization')) : [];
+  }
+
   async stop(): Promise<void> {
     if (!this.child || this.child.exitCode != null) return;
     const ended = once(this.child, 'exit');

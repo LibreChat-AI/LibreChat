@@ -28,10 +28,11 @@ import type {
 } from '~/agents/triggers/host';
 import type { ContinueGenerationState } from '~/agents/triggers/bindingResolver';
 import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
-import type { Providers, Referred } from './providers';
+import type { Located, LocateDeps, LocateQuestion } from './locate';
 import type { WatchSettings } from './settings';
 import type { People, Unseen } from './person';
 import type { EventConfig } from './settings';
+import type { Providers } from './providers';
 import type { ServerRequest } from '~/types';
 import {
   claims,
@@ -51,8 +52,9 @@ import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { eventSettings, watchSettings } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunSecrets } from '~/agents/host/context';
 import { laneKey } from '~/agents/triggers/delivery';
-import { ProviderError } from './provider';
+import { locateItem, readItem } from './locate';
 import { describe } from './providers';
 import { startLane } from './route';
 import { eventItem } from './item';
@@ -74,19 +76,12 @@ export function allowsWatching(subscription: Subscription, agentId: string): boo
  */
 export type WatchRefusal = 'invalid' | 'not_accessible' | 'limit' | 'unavailable';
 
-export interface WatchToolDeps {
+export interface WatchToolDeps extends LocateDeps {
   owner: { id: string; tenantId?: string };
   agentId: string;
   conversationId: string;
-  /** The owner's subscriptions on this agent that allow watching, already filtered. */
-  subscriptions: readonly Subscription[];
-  /** A connection of the caller's tenant by id, or `null`. */
-  connection: (id: string) => Promise<Pick<Connection, 'id' | 'status' | 'installation'> | null>;
-  /**
-   * Reads what was given as a pull request, by the provider that takes it: `null` when it is
-   * not one, and without the means to follow it while that provider is not configured.
-   */
-  refer: (input: string) => Promise<Referred | null>;
+  /** Asks the process that can reach the providers, where this one was handed the run. */
+  find?: (question: LocateQuestion) => Promise<Located>;
   watches: Pick<Watches, 'add' | 'list' | 'remove'>;
   settings: () => Promise<WatchSettings>;
 }
@@ -104,60 +99,35 @@ const answer = (value: Answer): string => JSON.stringify(value);
  * holds the repository's numeric id, so a rename does not lose it.
  */
 export async function watchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
-  const referred = await deps.refer(input);
-  if (referred == null) return { status: 'refused', reason: 'invalid' };
-  const { reference, watch } = referred;
-  if (watch == null) return { status: 'refused', reason: 'not_accessible' };
-  const tried = new Set<string>();
-  let outage = false;
-  for (const subscription of deps.subscriptions) {
-    if (tried.has(subscription.connection)) continue;
-    tried.add(subscription.connection);
-    const connection = await deps.connection(subscription.connection);
-    if (connection?.status !== 'active') continue;
-    let found;
-    try {
-      found = await watch.find(connection.installation, reference);
-    } catch (error) {
-      if (!(error instanceof ProviderError)) throw error;
-      outage = true;
-      continue;
-    }
-    if (!found.ok) {
-      if (found.error.code === 'limited') outage = true;
-      continue;
-    }
-    const settings = await deps.settings();
-    const added = await deps.watches.add(
-      deps.owner.id,
-      {
-        conversationId: deps.conversationId,
-        agentId: deps.agentId,
-        subscription: subscription.id,
-        connection: connection.id,
-        item: found.value.item,
-        label: found.value.label,
-        ...(found.value.url != null && { url: found.value.url }),
-      },
-      { max: settings.max, ttlMs: settings.ttlMs },
-    );
-    if (!added.ok) return { status: 'refused', reason: 'limit' };
-    return {
-      status: 'watching',
-      pullRequest: added.value.label,
-      ...(added.value.url != null && { url: added.value.url }),
-      until: added.value.expiresAt,
-      renewed: !added.created,
-    };
-  }
-  return { status: 'refused', reason: outage ? 'unavailable' : 'not_accessible' };
+  const located = await (deps.find?.({ item: input, agentId: deps.agentId }) ??
+    locateItem(deps, input));
+  if (!located.ok) return { status: 'refused', reason: located.reason };
+  if (located.through == null) return { status: 'refused', reason: 'not_accessible' };
+  const settings = await deps.settings();
+  const added = await deps.watches.add(
+    deps.owner.id,
+    {
+      conversationId: deps.conversationId,
+      agentId: deps.agentId,
+      ...located.through,
+    },
+    { max: settings.max, ttlMs: settings.ttlMs },
+  );
+  if (!added.ok) return { status: 'refused', reason: 'limit' };
+  return {
+    status: 'watching',
+    pullRequest: added.value.label,
+    ...(added.value.url != null && { url: added.value.url }),
+    until: added.value.expiresAt,
+    renewed: !added.created,
+  };
 }
 
 /** Stops following a pull request this conversation follows, found by its `owner/name#123`. */
 export async function unwatchPullRequest(deps: WatchToolDeps, input: string): Promise<Answer> {
-  const referred = await deps.refer(input);
-  if (referred == null) return { status: 'refused', reason: 'invalid' };
-  const wanted = referred.reference.toLowerCase();
+  const located = await (deps.find?.({ item: input }) ?? readItem(deps, input));
+  if (!located.ok) return { status: 'refused', reason: located.reason };
+  const wanted = located.reference.toLowerCase();
   const held = await deps.watches.list(deps.owner.id, deps.conversationId);
   const watch = held.find((entry) => entry.label.toLowerCase() === wanted);
   if (watch == null || !(await deps.watches.remove(watch.id, deps.owner.id))) {
@@ -607,6 +577,19 @@ export interface RunWatchTools {
   tools: GenericTool[];
 }
 
+type WatchOwner = { id: string; tenantId?: string; role?: string };
+
+export interface WatchToolHost {
+  /** The tools of one run, or nothing where its conversation may follow nothing. */
+  (run: {
+    user: Pick<IUser, 'id' | 'tenantId' | 'role'>;
+    agentId: string;
+    conversationId?: string | null;
+  }): Promise<RunWatchTools | undefined>;
+  /** Looks an item up for a run in another process, whose subscriptions are read again here. */
+  locate: (user: WatchOwner, question: LocateQuestion) => Promise<Located>;
+}
+
 /**
  * Builds, per run, the `watch` and `unwatch` tools a conversation's agent is offered. Nothing is
  * offered, and nothing is read beyond the config, while events are off; otherwise one read of
@@ -614,46 +597,69 @@ export interface RunWatchTools {
  * with `subscribe` is left to that tool. The providers are opened once for the host, so a
  * provider's tokens are reused across runs.
  */
-export function createWatchToolHost(
-  deps: WatchToolHostDeps,
-): (run: {
-  user: Pick<IUser, 'id' | 'tenantId' | 'role'>;
-  agentId: string;
-  conversationId?: string | null;
-}) => Promise<RunWatchTools | undefined> {
-  return async ({ user, agentId, conversationId }) => {
-    if (!user?.id || !agentId || !conversationId || conversationId === Constants.NEW_CONVO) return;
+export function createWatchToolHost(deps: WatchToolHostDeps): WatchToolHost {
+  async function open() {
     const events = (await deps.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events;
     const settings = eventSettings(events, deps.env);
-    if (settings == null) return;
+    return settings && { events, settings };
+  }
+
+  /** The owner's subscriptions on the agent that allow watching. */
+  async function allowed(user: WatchOwner, agentId: string): Promise<Subscription[]> {
     const tenantId = user.tenantId ?? null;
-    const subscriptions = (await deps.subscriptions.list(user.id, agentId)).filter(
+    return (await deps.subscriptions.list(user.id, agentId)).filter(
       (subscription) =>
         subscription.madeBy !== 'agent' &&
         allowsWatching(subscription, agentId) &&
         (subscription.tenantId ?? null) === tenantId,
     );
-    const tools = createWatchTools({
-      owner: { id: user.id, ...(user.tenantId != null && { tenantId: user.tenantId }) },
-      agentId,
-      conversationId,
-      subscriptions,
-      connection: async (id) => {
-        const found = await deps.connections.get(id);
-        if (!found || !deps.usable) return found;
-        const owner = {
-          id: user.id,
-          ...(user.role != null && { role: user.role }),
-          ...(user.tenantId != null && { tenantId: user.tenantId }),
-        };
-        return (await deps.usable(found, owner)) ? found : null;
-      },
-      refer: async (input) => deps.providers.refer(input, settings),
-      watches: deps.watches,
-      settings: async () => watchSettings(events),
-    });
-    return tools == null ? undefined : { agentId, tools };
+  }
+
+  const connectionOf =
+    (user: WatchOwner): LocateDeps['connection'] =>
+    async (id) => {
+      const found = await deps.connections.get(id);
+      if (!found || !deps.usable) return found;
+      const owner = {
+        id: user.id,
+        ...(user.role != null && { role: user.role }),
+        ...(user.tenantId != null && { tenantId: user.tenantId }),
+      };
+      return (await deps.usable(found, owner)) ? found : null;
+    };
+
+  const locate: WatchToolHost['locate'] = async (user, { item, agentId }) => {
+    const opened = await open();
+    if (opened == null) return { ok: false, reason: 'not_accessible' };
+    const refer: LocateDeps['refer'] = async (input) =>
+      deps.providers.refer(input, opened.settings);
+    if (!agentId) return readItem({ refer }, item);
+    const subscriptions = await allowed(user, agentId);
+    return locateItem({ subscriptions, connection: connectionOf(user), refer }, item);
   };
+
+  return Object.assign(
+    async ({ user, agentId, conversationId }: Parameters<WatchToolHost>[0]) => {
+      if (!user?.id || !agentId || !conversationId || conversationId === Constants.NEW_CONVO)
+        return;
+      const opened = await open();
+      if (opened == null) return;
+      const { events, settings } = opened;
+      const tools = createWatchTools({
+        owner: { id: user.id, ...(user.tenantId != null && { tenantId: user.tenantId }) },
+        agentId,
+        conversationId,
+        subscriptions: await allowed(user, agentId),
+        connection: connectionOf(user),
+        refer: async (input) => deps.providers.refer(input, settings),
+        find: getRunSecrets()?.find,
+        watches: deps.watches,
+        settings: async () => watchSettings(events),
+      });
+      return tools == null ? undefined : { agentId, tools };
+    },
+    { locate },
+  );
 }
 
 /** Watches listed at most for one trigger, the latest first. */

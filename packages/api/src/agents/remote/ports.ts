@@ -59,6 +59,7 @@ import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { resolveCallerParameters } from './parameters';
+import type { TextKey } from '~/protection/private/crypto';
 import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { PreparedTools, ToolBatch } from '../batch';
@@ -232,8 +233,10 @@ export interface RemoteAgentDeps
   getLinkedInstructionsResolver(): NonNullable<InitializeAgentParams['resolveLinkedInstructions']>;
   getTokenConfigStore(): TokenConfigStore | undefined;
   getMCPManager(): OpenAIRunContextParams['mcpManager'];
-  /** The deployment's key for what a run stores encrypted. */
-  getKey(): string | undefined;
+  /** The key for the private text a run stores encrypted. */
+  getTextKey(): TextKey | undefined;
+  /** The key that hides who used an item in the usage records. */
+  getUsageKey(): string | Buffer | undefined;
   agentLogHandler: EventHandler;
   /** Names the model, provider and agent a model call's usage belongs to. */
   contextualizeModelUsage(

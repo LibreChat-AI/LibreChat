@@ -187,7 +187,7 @@ export interface ResumeContentProtectionDependencies {
   ) => Promise<ResumeAction[] | null | undefined>;
   getUserMemories: (params: { userId: string; agentId?: string }) => Promise<MemoryContentInput[]>;
   getRoleByName: CheckAccessParams['getRoleByName'];
-  decryptMetadata: (metadata: Action['metadata']) => Promise<Action['metadata']>;
+  openActionMetadata: (action: ResumeAction) => Promise<Action['metadata']>;
   canAccessAgent: (agent: Agent, user: ResumeProtectionUser) => Promise<boolean>;
 }
 
@@ -694,7 +694,7 @@ async function getResumeActionSnapshots(
   return Promise.all(
     withFunctions.map(async (action) => ({
       ...action,
-      metadata: await dependencies.decryptMetadata(action.metadata),
+      metadata: await dependencies.openActionMetadata(action),
     })),
   );
 }

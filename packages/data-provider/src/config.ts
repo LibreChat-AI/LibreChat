@@ -2407,9 +2407,14 @@ export const DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS = 300_000;
  * stream that is silent while a tool runs is not closed underneath the client. */
 export const DEFAULT_STREAM_KEEPALIVE_INTERVAL_MS = 25_000;
 export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
-export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{ ttlMs: number; graceMs: number }> = {
+export const DEFAULT_REDIS_GENERATION_LEASE: Readonly<{
+  ttlMs: number;
+  graceMs: number;
+  recoverAfterMs: number;
+}> = {
   ttlMs: 10_000,
   graceMs: 2_000,
+  recoverAfterMs: 30_000,
 };
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
@@ -2788,6 +2793,39 @@ export const agentsEndpointSchema = baseEndpointSchema
   .merge(
     z.object({
       /* agents specific */
+      /**
+       * Executes agent runs in a process of their own (`npm run agent-host`) instead of the one
+       * that serves the app. Unset, they execute in the web process. Needs Redis streams. Read
+       * from librechat.yaml at startup only, by both processes.
+       */
+      host: z
+        .object({
+          /** Where the web process reaches the run process. Never publish this address. */
+          url: z.string().url(),
+          /** Where the run process reaches the web process, to queue a run's follow-up work. */
+          webUrl: z.string().url(),
+          /**
+           * File with the secret both processes share, 32 characters or more. Its holder can
+           * start a run as any user. Every line is accepted and the first is sent, so a new
+           * secret is added below, then moved to the top, and the old one removed last.
+           */
+          tokenFile: z.string().min(1),
+          /**
+           * How long the run process waits for the web process to queue a run's follow-up work.
+           * Work that was not confirmed in time counts as not queued.
+           */
+          queueTimeoutMs: z.number().int().min(1000).max(300000).default(30000),
+          /** How long the run process waits for the web process to answer with a user's token. */
+          tokenTimeoutMs: z.number().int().min(1000).max(300000).default(60000),
+          /**
+           * How long after it has ended a run may still ask for its user's tokens, for background
+           * tools that outlive it. Those stop after 30 minutes. A background subagent can take
+           * longer than this, and then goes on without new tokens.
+           */
+          ticketGraceMs: z.number().int().min(0).max(86400000).default(3600000),
+        })
+        .strict()
+        .optional(),
       /** Process-wide admission, shared across users, runtimes and resumed turns. */
       sdkHostModels: z
         .object({
@@ -2943,6 +2981,13 @@ export const agentsEndpointSchema = baseEndpointSchema
               .min(0)
               .max(30_000)
               .default(DEFAULT_REDIS_GENERATION_LEASE.graceMs),
+            /** How long a lease must have been expired before another server ends the run as failed. Longer than a Redis failover, or runs that are alive end with it. */
+            recoverAfterMs: z
+              .number()
+              .int()
+              .min(5_000)
+              .max(600_000)
+              .default(DEFAULT_REDIS_GENERATION_LEASE.recoverAfterMs),
           }),
         ])
         .default(DEFAULT_REDIS_GENERATION_LEASE),
@@ -8384,6 +8429,10 @@ export enum ErrorTypes {
    * The code environment was saved in the admin panel and the server does not send code to it.
    */
   CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
+  /**
+   * The server that was writing the answer is gone.
+   */
+  RUN_PROCESS_LOST = 'run_process_lost',
   /**
    * Moderation error
    */
