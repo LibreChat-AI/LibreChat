@@ -53,6 +53,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
 
   let authenticate = true;
   let callbackUser: string | undefined;
+  let authStrategy: string;
   let openid:
     | {
         appUserId: string;
@@ -176,6 +177,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     authenticate = true;
     callbackUser = undefined;
     openid = undefined;
+    authStrategy = 'openidJwt';
     payloads = {
       '/applications/@me': {
         id: applicationId,
@@ -234,6 +236,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     app.use((req, _res, next) => {
       const pairs = (req.get('cookie') ?? '').split(';').map((pair) => pair.trim().split('='));
       req.cookies = Object.fromEntries(pairs.filter(([name]) => name));
+      if (req.cookies.token_provider === 'openid') Object.assign(req, { authStrategy });
       if (openid)
         Object.assign(req, {
           session: { openidTokens: openid, reload: (done: () => void) => done() },
@@ -490,11 +493,12 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     expect(await scoped(async () => db.models.DiscordInstall.countDocuments())).toBe(0);
   });
 
-  it.each(['live', 'cookie-only', 'wrong-user', 'wrong-tenant'])(
+  it.each(['live', 'cookie-only', 'unconfirmed', 'wrong-user', 'wrong-tenant'])(
     'checks the %s OpenID session',
     async (kind) => {
       await register();
-      if (kind !== 'cookie-only')
+      if (kind === 'unconfirmed') authStrategy = 'jwt';
+      if (kind !== 'cookie-only' && kind !== 'unconfirmed')
         openid = {
           appUserId: kind === 'wrong-user' ? '000000000000000000000002' : userId,
           tenantId: kind === 'wrong-tenant' ? 'other' : tenantId,
@@ -511,7 +515,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
         expect((await callback(state, cookies(res))).headers.location).toContain(
           'result=connected',
         );
-      } else expect(res.status).toBe(403);
+      } else expect(res.status).toBe(kind === 'unconfirmed' ? 401 : 403);
     },
   );
 

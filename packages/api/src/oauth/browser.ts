@@ -43,15 +43,16 @@ function openIDSessionId(...person: string[]): string {
 
 /**
  * The browser session of a request signed in with OpenID tokens, which have no session record.
- * The request is already authenticated, so a session that this server does not hold is no sign-out.
- * One that it holds and that has run out is no session.
+ * A session that this server does not hold is no sign-out, as long as the OpenID strategy is what
+ * authenticated the request. One that it holds and that has run out is no session.
  */
 export function readOpenID(
-  req: Request,
+  req: Request & { authStrategy?: string },
   user: { id: string; tenantId?: string },
 ): DiscordBrowserSession | null {
   const identity = openIDIdentity(req);
   if (identity === 'expired') return null;
+  if (!identity && req.authStrategy !== 'openidJwt') return null;
   return {
     userId: identity?.appUserId ?? user.id,
     tenantId: identity ? identity.tenantId || undefined : user.tenantId,

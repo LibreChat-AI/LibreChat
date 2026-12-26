@@ -495,6 +495,7 @@ describe('Slack workspace installation', () => {
     server.use((req, _res, next) => {
       if (req.header('x-test-user'))
         Object.assign(req, {
+          authStrategy: req.header('x-test-strategy') ?? 'jwt',
           user: {
             id: principal.id,
             role: 'WORKSPACE_ADMIN',
@@ -1158,6 +1159,7 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('x-test-strategy', 'openidJwt')
       .set('Cookie', `token_provider=openid; ${browser}`)
       .send({})
       .expect(200);
@@ -1231,13 +1233,16 @@ describe('Slack workspace installation', () => {
     expect(complete.headers.location).toContain('/oauth/success');
   });
 
-  it('does not start a connection for a browser without a live session', async () => {
+  it.each([
+    ['an ended local', refreshCookie],
+    ['an unconfirmed OpenID', `token_provider=openid; ${refreshCookie}`],
+  ])('does not start a connection for %s session', async (_kind, cookie) => {
     await signOut();
     const refused = await http()
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
-      .set('Cookie', refreshCookie)
+      .set('Cookie', cookie)
       .send({})
       .expect(409);
     expect(refused.body.error.code).toBe('reauthenticate');
