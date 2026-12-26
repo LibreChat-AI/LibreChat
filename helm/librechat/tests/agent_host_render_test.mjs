@@ -198,9 +198,14 @@ try {
     /agentHost\.enabled needs this/,
   );
 
+  const uploads = {
+    volumes: [{ name: 'uploads', persistentVolumeClaim: { claimName: 'uploads' } }],
+    volumeMounts: [{ name: 'uploads', mountPath: '/app/uploads' }],
+  };
   const volume = (shared, accessModes) => ({
     librechat: { imageVolume: { enabled: true, accessModes } },
-    agentHost: { sharedImageVolume: shared },
+    agentHost: { sharedImageVolume: shared, ...uploads },
+    ...uploads,
   });
   const mounted = (value) =>
     find(objects(on, value), 'Deployment', HOST).spec.template.spec.volumes.some(
@@ -208,7 +213,13 @@ try {
     );
   refused(volume(null, 'ReadWriteMany'), /Set agentHost\.sharedImageVolume/);
   refused(volume(true, 'ReadWriteOnce'), /ReadWriteMany/);
-  assert.equal(mounted(volume(true, 'ReadWriteMany')), true);
+  const local = volume(true, 'ReadWriteMany');
+  assert.equal(mounted(local), true);
+  refused({ ...local, volumeMounts: [] }, /\/app\/uploads.*, volumeMounts has none/);
+  refused(
+    { ...local, agentHost: { ...local.agentHost, volumeMounts: [] } },
+    /\/app\/uploads.*agentHost\.volumeMounts has none/,
+  );
   assert.equal(mounted(volume(false, 'ReadWriteOnce')), false);
 
   console.log('Agent host chart: OK');

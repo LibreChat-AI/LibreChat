@@ -270,6 +270,14 @@ jobs:
             echo '::error::MongoDB answers without a login'
             exit 1
           fi
+          # A view of the users from an earlier release: the web process updates it as it starts.
+          hidden() { test "$(query "$run" '"password" in db.run_users.findOne()')" = false; }
+          hidden
+          query "$web" 'db.runCommand({ collMod: "run_users", viewOn: "users", pipeline: [] })'
+          if hidden; then echo '::error::The view was not changed for the test'; exit 1; fi
+          overlay restart api
+          for _ in $(seq 60); do hidden && break; sleep 2; done
+          if ! hidden; then echo '::error::The web process has not updated the view'; exit 1; fi
           # Process 1 is the run process. A program of the same user reads the environment of the
           # web process's `npm` there, but not of a process started from the copy of `node`.
           overlay exec -T api sh -c 'cat /proc/1/environ > /dev/null'

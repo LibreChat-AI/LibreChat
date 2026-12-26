@@ -363,7 +363,8 @@ agentHost:
   # Further environment entries, which may use valueFrom. global.librechat.env is not copied.
   env: []
   # Mount librechat.imageVolume here too. Has to be set while that volume is enabled: true when
-  # files are stored locally (needs accessModes ReadWriteMany), false with S3, Azure or Firebase.
+  # files are stored locally (needs accessModes ReadWriteMany, and a shared volume of your own at
+  # /app/uploads in both volumeMounts and agentHost.volumeMounts), false with S3, Azure or Firebase.
   sharedImageVolume: null
   # Volumes of this process only; those of the web process are not copied.
   volumes: []

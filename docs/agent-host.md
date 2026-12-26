@@ -146,6 +146,18 @@ db.createRole({ role: "agent-host", privileges, roles: [] })
 db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: ["agent-host"] })
 ```
 
+The web process keeps the view `run_users` up to date, which `readWrite` does not cover. Unless its
+login has `dbAdmin`, `dbOwner` or `root`, give it that right as well, here for a login `librechat`:
+
+```js
+db.createRole({
+  role: 'run-users-view',
+  privileges: [{ resource: { db: 'LibreChat', collection: 'run_users' }, actions: ['collMod'] }],
+  roles: [],
+});
+db.grantRolesToUser('librechat', ['run-users-view']);
+```
+
 Before each update, print the rights with the new tag and apply them with
 `db.updateRole("agent-host", { privileges })`, before the new run process starts.
 

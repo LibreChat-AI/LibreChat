@@ -178,7 +178,7 @@ Setup:
    db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: ["agent-host"] })
    ```
 
-   If `librechat.yaml` renames the checkpoint collections, replace `agent_checkpoints` and `agent_checkpoint_writes` in `rights.json` with those names first. Amazon DocumentDB 5 and older need one more right, see [With another MongoDB](../../docs/agent-host.md#with-another-mongodb).
+   If `librechat.yaml` renames the checkpoint collections, replace `agent_checkpoints` and `agent_checkpoint_writes` in `rights.json` with those names first. The web process also needs a right to update the view `run_users`, which `root` has and `readWrite` has not. For that, and for Amazon DocumentDB 5 and older, see [With another MongoDB](../../docs/agent-host.md#with-another-mongodb).
 
 3. Add `AGENT_SIGNING_KEY` to the Secret of the web process.
 4. Create the two Secrets of the run process. `run.env` holds `MONGO_URI` (`mongodb://agent-host:<password>@<release>-mongodb:27017/LibreChat?authSource=admin`), `AGENT_SIGNING_KEY`, the provider keys agents use, every other variable that `librechat.yaml` names for models, MCP servers or tools, and `METRICS_SECRET` if you scrape metrics. A password in `MONGO_URI` has to be URL-safe.
@@ -206,7 +206,23 @@ Setup:
              tokenFile: /etc/librechat/agent-host/token
    ```
 
-**Files.** With local file storage both processes have to see the same files. Set `agentHost.sharedImageVolume=true`, which needs `librechat.imageVolume.accessModes: ReadWriteMany`, or keep files in S3, Azure or Firebase and set it to `false`. The chart does not persist `/app/uploads`, so object storage is the better choice here.
+**Files.** Object storage is the better choice: keep files in S3, Azure or Firebase and set `agentHost.sharedImageVolume=false`. With local file storage both processes have to see the same files, so the chart asks for two shared volumes:
+
+- images: `agentHost.sharedImageVolume=true`, which needs `librechat.imageVolume.accessModes: ReadWriteMany`;
+- other uploads: a `ReadWriteMany` volume of your own at `/app/uploads` in both Deployments. It also keeps these files, which otherwise end with the pod.
+
+  ```yaml
+  volumes: &volumes
+    - name: uploads
+      persistentVolumeClaim:
+        claimName: librechat-uploads
+  volumeMounts: &mounts
+    - name: uploads
+      mountPath: /app/uploads
+  agentHost:
+    volumes: *volumes
+    volumeMounts: *mounts
+  ```
 
 **Network.** `agentHost.networkPolicy` allows the web process, other replicas of the run process and `metricsFrom` in, and out to DNS, the web process, those replicas, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies. It applies to the run process only. The web process calls remote A2A agents as well, so a policy of your own for it has to allow the way out to them.
 

@@ -90,7 +90,16 @@ the choice has to be made, and one volume in two pods has to allow it.
 {{- if and $shared (ne $volume.accessModes "ReadWriteMany") -}}
 {{- fail "agentHost.sharedImageVolume needs librechat.imageVolume.accessModes: ReadWriteMany" -}}
 {{- end -}}
-{{- if $shared -}}true{{- end -}}
+{{- if $shared -}}
+{{- range $where, $mounts := dict "volumeMounts" .Values.volumeMounts "agentHost.volumeMounts" .Values.agentHost.volumeMounts -}}
+{{- $found := false -}}
+{{- range $mounts -}}{{- if eq (.mountPath | trimSuffix "/") "/app/uploads" -}}{{- $found = true -}}{{- end -}}{{- end -}}
+{{- if not $found -}}
+{{- fail (printf "Files stored locally are also in /app/uploads: mount the same ReadWriteMany volume there in both Deployments, %s has none" $where) -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
 {{- end -}}
 {{- end }}
 

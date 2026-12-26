@@ -8,13 +8,20 @@ const { createRunPrivileges } = require('@librechat/api');
 
 const DATABASE = 'LibreChat';
 const RUN_ROLE = 'agent-host';
+const VIEW_ROLE = 'run-users-view';
+
+const ROLES = {
+  [RUN_ROLE]: createRunPrivileges(DATABASE),
+  /* The web process brings the view up to date that the run process reads users through. */
+  [VIEW_ROLE]: [{ resource: { db: DATABASE, collection: 'run_users' }, actions: ['collMod'] }],
+};
 
 const LOGINS = [
   { user: 'root', variable: 'MONGO_ROOT_PASSWORD', roles: ['root'] },
   {
     user: 'librechat',
     variable: 'MONGO_APP_PASSWORD',
-    roles: [{ role: 'readWrite', db: DATABASE }],
+    roles: [{ role: 'readWrite', db: DATABASE }, VIEW_ROLE],
   },
   { user: 'agent-host', variable: 'MONGO_AGENT_HOST_PASSWORD', roles: [RUN_ROLE] },
 ];
@@ -66,12 +73,11 @@ async function setUp() {
   const [root, ...others] = readLogins();
   const client = await connectAsRoot(root);
   const db = client.db();
-  const { roles } = await db.command({ rolesInfo: RUN_ROLE });
-  await db.command({
-    [roles.length ? 'updateRole' : 'createRole']: RUN_ROLE,
-    privileges: createRunPrivileges(DATABASE),
-    roles: [],
-  });
+  for (const [role, privileges] of Object.entries(ROLES)) {
+    const { roles } = await db.command({ rolesInfo: role });
+    const command = roles.length ? 'updateRole' : 'createRole';
+    await db.command({ [command]: role, privileges, roles: [] });
+  }
   for (const { user, ...login } of others) {
     const { users } = await db.command({ usersInfo: user });
     await db.command({ [users.length ? 'updateUser' : 'createUser']: user, ...login });
