@@ -122,8 +122,10 @@ const mergeGroup = (
 });
 /** Playwright's nightly coverage lookup, which runs on the schedule alone. */
 const NIGHTLY = 'coverage';
-/** Jobs a gate accepts as skipped by design: the schedule-only lookup. */
-const OPTIONAL = new Set([NIGHTLY]);
+/** Playwright's hold on the next dev run, which starts after the gate and on a push alone. */
+const WINDOW = 'window';
+/** Jobs skipped by design: the schedule-only lookup and the push-only window. */
+const OPTIONAL = new Set([NIGHTLY, WINDOW]);
 /** The gates that take a runner on a pull request only when a job did not succeed. */
 const QUIET = SUITES.filter((suite) => suite.context !== 'e2e');
 const ran = (jobs) => Object.keys(jobs).filter((id) => jobs[id].result === 'success');
@@ -135,7 +137,7 @@ test('every gated workflow starts for a merge group and closes in one gate over 
     assert.ok(workflow, `${suite.workflow} is missing`);
     assert.deepEqual(workflow.on.merge_group, { types: ['checks_requested'] }, suite.workflow);
     const [id, gate] = gateOf(suite);
-    const others = Object.keys(workflow.jobs).filter((job) => job !== id);
+    const others = Object.keys(workflow.jobs).filter((job) => job !== id && job !== WINDOW);
     assert.deepEqual([...needsOf(gate)].sort(), others.sort(), `${suite.workflow} gate needs`);
     assert.match(unwrap(gate.if), /^\s*!cancelled\(\)/, `${suite.workflow} gate condition`);
     for (const [job, definition] of Object.entries(workflow.jobs)) {
@@ -260,7 +262,7 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   for (const action of ['opened', 'synchronize']) {
     const run = simulate(workflow, pullRequest(action));
     assert.deepEqual(run.e2e_shards.matrix, profile, action);
-    assert.deepEqual(skipped(run), [NIGHTLY], action);
+    assert.deepEqual(skipped(run), [NIGHTLY, WINDOW], action);
   }
   const opened = simulate(workflow, pullRequest('opened'));
   const nightly = simulate(workflow, { event_name: 'schedule', event: {} });
