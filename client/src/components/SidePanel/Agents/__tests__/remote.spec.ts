@@ -73,9 +73,60 @@ describe('composeRuntimePayload', () => {
   });
 
   it('keeps an unlisted agent that never had a model as it is stored', () => {
-    const form = { agent: stored('gone'), sdk_runtime: bind('gone') };
-    const blank = { provider: 'openAI', model: '', tools: [] };
-    expect(composeRuntimePayload(form, {}, blank)).toEqual({ ...blank, model: 'gone' });
+    const form = {
+      agent: stored('gone', { provider: 'custom', tools: [] }),
+      sdk_runtime: bind('gone'),
+    };
+    const blank = { provider: '', model: '', tools: [] };
+    expect(
+      composeRuntimePayload(form, getRemoteChoice(endpointsConfig, bind('gone')), blank),
+    ).toEqual({ provider: 'custom', model: 'gone', tools: [] });
+  });
+
+  it('adds no tools when saving an unlisted remote agent, while still letting a stored one be removed', () => {
+    const unlisted = getRemoteChoice(endpointsConfig, bind('admin-only'));
+    const clean = { agent: stored('admin-only', { tools: [] }), sdk_runtime: bind('admin-only') };
+    expect(composeRuntimePayload(clean, unlisted, { ...saved, tools: ['web_search'] })).toEqual({
+      provider: 'openAI',
+      model: 'gpt-4o',
+      tools: [],
+    });
+
+    const refused = {
+      agent: stored('admin-only', { tools: ['web_search'] }),
+      sdk_runtime: bind('admin-only'),
+    };
+    expect(composeRuntimePayload(refused, unlisted, { ...saved, tools: [] })).toEqual({
+      provider: 'openAI',
+      model: 'gpt-4o',
+      tools: [],
+    });
+    expect(
+      composeRuntimePayload(refused, unlisted, { ...saved, tools: ['web_search', 'file_search'] }),
+    ).toEqual({
+      provider: 'openAI',
+      model: 'gpt-4o',
+      tools: ['web_search'],
+    });
+  });
+
+  it('switches an unlisted remote agent to a listed server or back to a local model', () => {
+    const toListed = {
+      agent: stored('admin-only', { tools: ['web_search'] }),
+      sdk_runtime: bind('travel'),
+    };
+    expect(
+      composeRuntimePayload(toListed, getRemoteChoice(endpointsConfig, bind('travel')), saved),
+    ).toMatchObject({
+      sdk_runtime: bind('travel'),
+      tools: [],
+    });
+
+    const toLocal = { agent: stored('admin-only'), sdk_runtime: null };
+    expect(composeRuntimePayload(toLocal, getRemoteChoice(endpointsConfig, null), saved)).toEqual({
+      ...saved,
+      sdk_runtime: null,
+    });
   });
 
   it('clears nothing on a later save, and adds no tool for files that are still attached', () => {
@@ -111,5 +162,28 @@ describe('showsLocalTools', () => {
     const agent = stored('travel', { tools: ['get_weather'] });
     expect(listRefused(agent)).toEqual(['com_ui_tools']);
     expect(showsLocalTools(choice, { agent, sdk_runtime: bind('travel') })).toBe(true);
+  });
+
+  it('hides them for an unlisted or removed remote agent unless a stored tool stops it', () => {
+    const unlisted = getRemoteChoice(endpointsConfig, bind('admin-only'));
+    const removed = getRemoteChoice({}, bind('gone'));
+
+    expect(
+      showsLocalTools(unlisted, { agent: stored('admin-only'), sdk_runtime: bind('admin-only') }),
+    ).toBe(false);
+    expect(showsLocalTools(removed, { agent: stored('gone'), sdk_runtime: bind('gone') })).toBe(
+      false,
+    );
+
+    const refused = stored('admin-only', { tools: ['web_search'] });
+    expect(showsLocalTools(unlisted, { agent: refused, sdk_runtime: bind('admin-only') })).toBe(
+      true,
+    );
+    expect(
+      showsLocalTools(getRemoteChoice(endpointsConfig, null), {
+        agent: stored('admin-only'),
+        sdk_runtime: null,
+      }),
+    ).toBe(true);
   });
 });
