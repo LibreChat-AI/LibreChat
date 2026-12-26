@@ -80,7 +80,6 @@ const {
   parseTrustedProxyHops,
   publicPageHeaders,
   createAzureReplacer,
-  installSocksProxySupport,
   handleUncaughtErrors,
   createRunQueueRouter,
 } = require('@librechat/api');
@@ -166,7 +165,6 @@ const host = HOST || 'localhost';
 const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 const app = express();
-installSocksProxySupport(axios);
 let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';

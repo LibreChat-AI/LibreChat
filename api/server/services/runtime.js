@@ -1,4 +1,5 @@
 const path = require('path');
+const axios = require('axios');
 const mongoose = require('mongoose');
 const {
   createSdkFileHost,
@@ -9,6 +10,7 @@ const {
   reportRoleCacheError,
   createEntraGroupFilter,
   initializeFileStorage,
+  installSocksProxySupport,
   getRemainingShutdownMs,
   hasDeploymentPluginHooks,
   getDeploymentPluginSkills,
@@ -35,6 +37,9 @@ const configureGenerationStorage = require('./GenerationStorage');
 const { recordExpiredScheduleApproval } = require('./Schedules');
 const getLogStores = require('~/cache/getLogStores');
 const agentEventMethods = require('~/models');
+
+/** For every process that loads this, before its first request. */
+installSocksProxySupport(axios);
 
 /** Reserved for the shutdown tasks that run after the generation job manager. */
 const SHUTDOWN_TEARDOWN_RESERVE_MS = 10_000;
