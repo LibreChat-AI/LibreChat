@@ -2,7 +2,13 @@ import mongoose from 'mongoose';
 import { ResourceType, PermissionBits, PrincipalType } from 'librechat-data-provider';
 import type { ChannelIdentityRecord } from './channelIdentity';
 import type { AgentChannelRecord } from './channel';
-import { interceptWrites, overtaken, stopAfter, topologies } from './test-helpers';
+import {
+  interceptWrites,
+  overtaken,
+  snapshotCollections,
+  stopAfter,
+  topologies,
+} from './test-helpers';
 import { closeChannelScope, hasChannelAuthority } from './channelScope';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
@@ -25,10 +31,11 @@ const users = { creator: 'c'.repeat(24), member: 'a'.repeat(24), manager: 'b'.re
 const bot = { teamId: 'T1', appId: 'A1', botUserId: 'U1' };
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId }, work);
 const rows = (name: string) => mongoose.models[name].collection;
-const methods = () => createAgentChannelMethods(mongoose);
-const identities = () => createChannelIdentityStorage(mongoose);
-const keys = () => createAgentApiKeyMethods(mongoose);
-const routes = () => createSlackRouteStorage(mongoose);
+let channels: ReturnType<typeof createAgentChannelMethods>;
+let identities: ReturnType<typeof createChannelIdentityStorage>;
+let keys: ReturnType<typeof createAgentApiKeyMethods>;
+let routes: ReturnType<typeof createSlackRouteStorage>;
+let runs: ReturnType<typeof createChannelRunStorage>;
 
 const own = (): AgentChannelRecord => ({
   channelId: 'own',
@@ -104,9 +111,9 @@ interface Writer {
   refused: object;
   stored: () => Promise<number>;
 }
-type Assignment = Parameters<ReturnType<typeof routes>['assign']>[0];
+type Assignment = Parameters<ReturnType<typeof createSlackRouteStorage>['assign']>[0];
 const assign = (channelId: string, overrides: Partial<Assignment> = {}) =>
-  routes().assign({
+  routes.assign({
     userId: users.manager,
     workspaceId,
     channelId,
@@ -120,31 +127,34 @@ const eraseAccount = async (userId: string) => {
   await closeResponseScopes(mongoose, owner);
   await eraseChannelPersistenceForUser(mongoose, owner);
 };
-const eraseChannel = (channelId: string) => methods().deleteAgentChannel(channelId, users.creator);
+const eraseChannel = (channelId: string) => channels.deleteAgentChannel(channelId, users.creator);
 
 /** What the maintenance job does about connections. */
 async function maintain(): Promise<void> {
   await runAsSystem(async () => {
-    const runs = createChannelRunStorage(mongoose);
     while (await runs.eraseLateRows(1));
     await runs.eraseLateRows(1);
   });
-  const { channels } = await runAsSystem(() => methods().listDeletingAgentChannels(undefined, 100));
-  for (const { channelId } of channels) await eraseChannel(channelId);
+  const { channels: deleting } = await runAsSystem(() =>
+    channels.listDeletingAgentChannels(undefined, 100),
+  );
+  for (const { channelId } of deleting) await eraseChannel(channelId);
 }
 
+const mutableCollections = [
+  'AgentChannel',
+  'ChannelIdentity',
+  'AgentApiKey',
+  'SlackRoute',
+  'SlackWorkspace',
+  'AclEntry',
+  'ChannelScope',
+  'ResponseScope',
+  'ChannelRun',
+] as const;
+const capture = () => snapshotCollections(mongoose, mutableCollections);
 const reset = async () => {
-  for (const name of [
-    'AgentChannel',
-    'ChannelIdentity',
-    'AgentApiKey',
-    'SlackRoute',
-    'SlackWorkspace',
-    'AclEntry',
-    'ChannelScope',
-    'ResponseScope',
-  ])
-    await rows(name).deleteMany({});
+  await Promise.all(mutableCollections.map((name) => rows(name).deleteMany({})));
 };
 
 describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
@@ -156,8 +166,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     createModels(mongoose);
     createChannelScopeModel(mongoose);
     createResponseScopeModel(mongoose);
-    createChannelRunStorage(mongoose);
-    routes();
+    runs = createChannelRunStorage(mongoose);
+    channels = createAgentChannelMethods(mongoose);
+    identities = createChannelIdentityStorage(mongoose);
+    keys = createAgentApiKeyMethods(mongoose);
+    routes = createSlackRouteStorage(mongoose);
   });
   beforeEach(() => scoped(reset));
   afterAll(async () => {
@@ -192,29 +205,29 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   const writers = {
     'a channel is created': {
       before: async () => undefined,
-      write: () => methods().createAgentChannel(own()),
+      write: () => channels.createAgentChannel(own()),
       refused: { error: expect.stringMatching(/Channel (owner unavailable|admission closed)/) },
       stored: () => rows('AgentChannel').countDocuments({}),
     },
     'an account is linked': {
       before: async () => {
-        await methods().createAgentChannel(own());
-        await identities().saveChannelIdentity(link(), null);
+        await channels.createAgentChannel(own());
+        await identities.saveChannelIdentity(link(), null);
       },
-      write: () => identities().saveChannelIdentity(accepted(), 'pending'),
+      write: () => identities.saveChannelIdentity(accepted(), 'pending'),
       refused: { result: false },
       stored: () => rows('ChannelIdentity').countDocuments({ userId: users.member }),
     },
     'a link is created': {
-      before: () => methods().createAgentChannel(own()),
-      write: () => identities().saveChannelIdentity(accepted(), null),
+      before: () => channels.createAgentChannel(own()),
+      write: () => identities.saveChannelIdentity(accepted(), null),
       refused: { result: false },
       stored: () => rows('ChannelIdentity').countDocuments({}),
     },
     'a bound key is issued': {
       before: async () => undefined,
       write: () =>
-        keys().createAgentApiKey({
+        keys.createAgentApiKey({
           userId: new mongoose.Types.ObjectId(users.member),
           name: 'Bound key',
           binding: { kind: 'channel', id: 'own' },
@@ -226,7 +239,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       before: async () => {
         await seedWorkspace();
         await allowManager();
-        await methods().createAgentChannel(hosted('first'));
+        await channels.createAgentChannel(hosted('first'));
       },
       write: () => assign('first'),
       refused: { result: { ok: false, code: 'channel_unavailable' } },
@@ -253,10 +266,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   ] as const)('keeps nothing when %s while %s is deleted', (name, deleted) =>
     scoped(async () => {
       const { before, write, refused, stored }: Writer = writers[name];
+      await before();
+      const restore = await capture();
       for (let index = 1, ran = true; ran; index++) {
         for (let last = 1, stopped = true; stopped; last++) {
-          await reset();
-          await before();
+          await restore();
           const result = await overtaken(mongoose, index, last, deletions[deleted], write);
           ran = result.ran;
           stopped = result.stopped;
@@ -269,8 +283,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           );
         }
       }
-      await reset();
-      await before();
+      await restore();
       await deletions[deleted]();
       expect(
         await write().then(
@@ -287,9 +300,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     (name) =>
       scoped(async () => {
         const { before, write, stored }: Writer = writers[name];
+        await before();
+        const restore = await capture();
         for (let last = 1, stopped = true; stopped; last++) {
-          await reset();
-          await before();
+          await restore();
           stopped = await stopAfter(mongoose, last, write);
           const left = await stored();
           // Nothing else knows whether the manager and the workspace were checked for a route.
@@ -308,15 +322,16 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('has no authority after the first write and is gone after the cleanup', () =>
       scoped(async () => {
+        await channels.createAgentChannel(own());
+        await identities.saveChannelIdentity(accepted(), null);
+        const restore = await capture();
         for (let last = 1, stopped = true; stopped; last++) {
-          await reset();
-          await methods().createAgentChannel(own());
-          await identities().saveChannelIdentity(accepted(), null);
+          if (last > 1) await restore();
           expect(await hasChannelAuthority(mongoose, authority)).toBe(true);
           stopped = await stopAfter(mongoose, last, () => eraseChannel('own'));
           expect(await hasChannelAuthority(mongoose, authority)).toBe(false);
           expect(
-            await methods().updateAgentChannel('own', users.creator, { status: 'active' }),
+            await channels.updateAgentChannel('own', users.creator, { status: 'active' }),
           ).toBeNull();
           await maintain();
           expect(await rows('AgentChannel').countDocuments({})).toBe(0);
@@ -327,7 +342,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     it('never gets credentials back from an activation', () =>
       scoped(async () => {
         const activate = () =>
-          methods().updateAgentChannel('own', users.creator, {
+          channels.updateAgentChannel('own', users.creator, {
             status: 'active',
             revision: 'v2',
             encryptedBotToken: 'late ciphertext',
@@ -338,12 +353,17 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           { ...own(), status: 'disabled' as const },
           { ...bare, status: 'pending_install' as const },
         ];
+        const snapshots = [];
+        for (const channel of inactive) {
+          await reset();
+          await channels.createAgentChannel(channel);
+          // Runs of other people keep the deleted channel until they are over.
+          await rows('ChannelRun').insertOne({ tenantId, channelId: 'own', state: 'executing' });
+          snapshots.push(await capture());
+        }
         for (let index = 1, ran = true; ran; index++)
-          for (const channel of inactive) {
-            await reset();
-            await methods().createAgentChannel(channel);
-            // Runs of other people keep the deleted channel until they are over.
-            await rows('ChannelRun').insertOne({ tenantId, channelId: 'own', state: 'executing' });
+          for (const restore of snapshots) {
+            await restore();
             const result = await overtaken(
               mongoose,
               index,
@@ -357,25 +377,24 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             expect(deleted).toMatchObject({ status: 'deleting' });
             expect(deleted).not.toHaveProperty('encryptedBotToken');
             expect(deleted).not.toHaveProperty('encryptedSigningSecret');
-            await rows('ChannelRun').deleteMany({});
           }
       }));
   });
 
   it('lets one of several parallel changes of a channel win', () =>
     scoped(async () => {
-      await methods().createAgentChannel(own());
+      await channels.createAgentChannel(own());
       const changes = await Promise.all(
         ['a', 'b', 'c', 'd'].map((revision) =>
-          methods().updateAgentChannel('own', users.creator, { revision }, 'active', 'v1'),
+          channels.updateAgentChannel('own', users.creator, { revision }, 'active', 'v1'),
         ),
       );
       const winners = changes.filter((change) => change != null);
       expect(winners).toHaveLength(1);
-      expect((await methods().getAgentChannel('own'))?.revision).toBe(winners[0].revision);
+      expect((await channels.getAgentChannel('own'))?.revision).toBe(winners[0].revision);
       const unconditional = await Promise.all(
         ['e', 'f', 'g'].map((revision) =>
-          methods().updateAgentChannel('own', users.creator, { revision }),
+          channels.updateAgentChannel('own', users.creator, { revision }),
         ),
       );
       expect(unconditional.every(Boolean)).toBe(true);
@@ -384,7 +403,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   it('checks a change against the channel it is applied to', () =>
     scoped(async () => {
       await seedWorkspace();
-      await methods().createAgentChannel({ ...own(), status: 'disabled' });
+      await channels.createAgentChannel({ ...own(), status: 'disabled' });
       const { encryptedBotToken: _token, encryptedSigningSecret: _secret, ...bare } = own();
       await rows('AgentChannel').replaceOne({ channelId: 'own' }, { ...bare, status: 'disabled' });
       const { outcome } = await overtaken(
@@ -392,7 +411,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         1,
         Infinity,
         () => rows('AgentChannel').updateOne({}, { $set: { encryptedBotToken: 'ciphertext' } }),
-        () => methods().updateAgentChannel('own', users.creator, { workspaceId }),
+        () => channels.updateAgentChannel('own', users.creator, { workspaceId }),
       );
       expect(outcome).toEqual({ error: expect.stringContaining('installation-owned credentials') });
       expect(await rows('AgentChannel').findOne({})).not.toHaveProperty('workspaceId');
@@ -408,20 +427,30 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         .sort({ channelId: 1 })
         .toArray(),
     });
-    const prepare = async () => {
-      await reset();
-      await seedWorkspace();
-      await allowManager();
-      await methods().createAgentChannel(hosted('first'));
-      await methods().createAgentChannel({
-        ...hosted('second', 'pending_install'),
-        createdBy: users.manager,
-      });
-    };
-    const occupy = async () => {
-      const result = await assign('first');
-      if (!result.ok) throw new Error(result.code);
-      return result.route?.revision;
+    let resetPrepared: () => Promise<void>;
+    let resetOccupied: () => Promise<void>;
+    let occupiedRevision: string | undefined;
+    beforeAll(() =>
+      scoped(async () => {
+        await reset();
+        await seedWorkspace();
+        await allowManager();
+        await channels.createAgentChannel(hosted('first'));
+        await channels.createAgentChannel({
+          ...hosted('second', 'pending_install'),
+          createdBy: users.manager,
+        });
+        resetPrepared = await capture();
+        const result = await assign('first');
+        if (!result.ok) throw new Error(result.code);
+        occupiedRevision = result.route?.revision;
+        resetOccupied = await capture();
+      }),
+    );
+    const prepare = () => resetPrepared();
+    const prepareOccupied = async () => {
+      await resetOccupied();
+      return occupiedRevision;
     };
     const endings = {
       bot_access_required: () => rows('AclEntry').deleteMany({}),
@@ -435,9 +464,9 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       'lets one of several parallel assignments of a %s target win',
       (target) =>
         scoped(async () => {
-          await prepare();
-          await methods().createAgentChannel(hosted('third'));
-          const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+          const expectedRevision =
+            target === 'occupied' ? await prepareOccupied() : (await prepare(), undefined);
+          await channels.createAgentChannel(hosted('third'));
           const results = await Promise.all([
             assign('second', { expectedRevision, activate: true }),
             assign('third', { expectedRevision }),
@@ -445,14 +474,14 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           ]);
           const winners = results.filter((result) => result.ok);
           expect(winners).toHaveLength(1);
-          const { routes: stored, channels } = await snapshot();
+          const { routes: stored, channels: savedChannels } = await snapshot();
           expect(stored).toHaveLength(1);
           expect(stored[0]).toMatchObject(
             winners[0].ok && winners[0].route
               ? { channelId: winners[0].route.channelId, revision: winners[0].route.revision }
               : {},
           );
-          expect(channels.find(({ channelId }) => channelId === 'second')).toMatchObject(
+          expect(savedChannels.find(({ channelId }) => channelId === 'second')).toMatchObject(
             results[0].ok ? { status: 'active' } : { status: 'pending_install', revision: 'v1' },
           );
         }),
@@ -465,8 +494,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           for (const target of ['free', 'occupied']) {
             const assigned: boolean[] = [];
             for (let index = 1, ran = true; ran; index++) {
-              await prepare();
-              const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+              const expectedRevision =
+                target === 'occupied' ? await prepareOccupied() : (await prepare(), undefined);
               const earlier = await snapshot();
               const result = await overtaken(mongoose, index, Infinity, endings[code], () =>
                 assign('second', { expectedRevision, activate: true }),
@@ -492,8 +521,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     it('does not bring back the route of a channel that was deleted meanwhile', () =>
       scoped(async () => {
         for (let last = 0, stopped = true; stopped; last++) {
-          await prepare();
-          const expectedRevision = await occupy();
+          const expectedRevision = await prepareOccupied();
           let writes = -1;
           const halt = () => {
             if (writes >= last) throw new Error('Server stopped');
@@ -526,14 +554,14 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
-    const followed = async () => (await routes().resolve(workspaceId, 'C1'))?.channelId;
+    const followed = async () => (await routes.resolve(workspaceId, 'C1'))?.channelId;
 
     it.each(['free', 'occupied'] as const)(
       'never sends messages to a refused assignment of a %s target',
       (target) =>
         scoped(async () => {
-          await prepare();
-          const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+          const expectedRevision =
+            target === 'occupied' ? await prepareOccupied() : (await prepare(), undefined);
           const before = target === 'occupied' ? 'first' : undefined;
           const seen: Array<string | undefined> = [];
           let ended = false;
@@ -556,8 +584,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     it('gives the target back when the new channel is deleted before the route is checked', () =>
       scoped(async () => {
         for (let last = 1, stopped = true; stopped; last++) {
-          await prepare();
-          const expectedRevision = await occupy();
+          const expectedRevision = await prepareOccupied();
           let writes = -1;
           const restore = interceptWrites(mongoose, {
             before: () => {
@@ -566,7 +593,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             after: async ({ name, collection }) => {
               if (writes >= 0) writes++;
               else if (name === 'replaceOne' && collection === 'slackroutes') {
-                await methods().deleteAgentChannel('second', users.manager);
+                await channels.deleteAgentChannel('second', users.manager);
                 writes = 0;
               }
             },
@@ -586,9 +613,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     it('gives the target back when the new channel is deleted before the route is stored', () =>
       scoped(async () => {
         for (let last = 1, stopped = true; stopped; last++) {
-          await prepare();
-          const expectedRevision = await occupy();
-          const erase = () => methods().deleteAgentChannel('second', users.manager);
+          const expectedRevision = await prepareOccupied();
+          const erase = () => channels.deleteAgentChannel('second', users.manager);
           const work = () => assign('second', { expectedRevision, activate: true });
           const result = await overtaken(mongoose, 2, last, erase, work);
           stopped = result.stopped;
@@ -606,8 +632,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       (_name, deleted, left) =>
         scoped(async () => {
           for (let last = 0, stopped = true; stopped; last++) {
-            await prepare();
-            const expectedRevision = await occupy();
+            const expectedRevision = await prepareOccupied();
             const owner = deleted === 'second' ? users.manager : users.creator;
             let erased: Promise<unknown> | undefined;
             let release = () => {};
@@ -623,7 +648,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
                 halt();
                 if (collection !== 'slackroutes' || writes >= 0) return;
                 if (name === 'replaceOne') {
-                  erased = methods().deleteAgentChannel(deleted, owner);
+                  erased = channels.deleteAgentChannel(deleted, owner);
                   await swept;
                 } else if (name === 'deleteMany') {
                   // The deletion has read the unchecked routes. The new one is stored only now.
@@ -659,8 +684,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('gives the target back when the server stops and the new channel is then deleted', () =>
       scoped(async () => {
-        await prepare();
-        const expectedRevision = await occupy();
+        const expectedRevision = await prepareOccupied();
         await stopAfter(mongoose, 2, () => assign('second', { expectedRevision, activate: true }));
         expect(await followed()).toBe('first');
         await closeChannelScope(mongoose, tenantId, 'second');
@@ -673,8 +697,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       (target) =>
         scoped(async () => {
           for (let last = 1, stopped = true; stopped; last++) {
-            await prepare();
-            const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+            const expectedRevision =
+              target === 'occupied' ? await prepareOccupied() : (await prepare(), undefined);
             stopped = await stopAfter(mongoose, last, () =>
               assign('second', { expectedRevision, activate: true }),
             );
@@ -690,8 +714,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('refuses an assignment that the cleanup took for an unfinished one', () =>
       scoped(async () => {
-        await prepare();
-        const expectedRevision = await occupy();
+        const expectedRevision = await prepareOccupied();
         const restore = interceptWrites(mongoose, {
           after: async ({ name, collection }) => {
             if (name !== 'replaceOne' || collection !== 'slackroutes') return;
@@ -702,15 +725,15 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         const result = await assign('second', { expectedRevision, activate: true });
         expect(result).toEqual({ ok: false, code: 'route_changed' });
         expect(await followed()).toBe('first');
-        expect((await routes().read(workspaceId))?.revision).toBe(expectedRevision);
+        expect((await routes.read(workspaceId))?.revision).toBe(expectedRevision);
       }));
 
     it.each(['free', 'occupied'] as const)(
       'keeps an assignment of a %s target that finished after the cleanup had read it',
       (target) =>
         scoped(async () => {
-          await prepare();
-          const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+          const expectedRevision =
+            target === 'occupied' ? await prepareOccupied() : (await prepare(), undefined);
           const read = async () =>
             mongoose.models.SlackRoute.findOne({ channelId: 'second', unchecked: true }).lean();
           let stale: Awaited<ReturnType<typeof read>> = null;
@@ -738,7 +761,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           const restore = interceptWrites(mongoose, {
             after: async () => {
               if (++count !== index) return;
-              const channel = await methods().getAgentChannel('second');
+              const channel = await channels.getAgentChannel('second');
               if (channel?.status === 'active')
                 other = await assign('second', { channelRevision: channel.revision });
             },
@@ -748,7 +771,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           ran = count >= index;
           expect([first.ok, other?.ok].filter(Boolean)).toHaveLength(1);
           expect(await followed()).toBe('second');
-          expect((await methods().getAgentChannel('second'))?.status).toBe('active');
+          expect((await channels.getAgentChannel('second'))?.status).toBe('active');
         }
       }));
 
@@ -778,15 +801,14 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     it('can be repeated after a stop behind any single write', () =>
       scoped(async () => {
         for (let last = 1, stopped = true; stopped; last++) {
-          await prepare();
-          const expectedRevision = await occupy();
+          const expectedRevision = await prepareOccupied();
           stopped = await stopAfter(mongoose, last, () =>
             assign('second', { expectedRevision, activate: true }),
           );
           const [current] = (await snapshot()).routes;
-          const channel = await methods().getAgentChannel('second');
+          const channel = await channels.getAgentChannel('second');
           // Nobody loses messages meanwhile: the target always has an active channel.
-          expect((await methods().getAgentChannel(current.channelId))?.status).toBe('active');
+          expect((await channels.getAgentChannel(current.channelId))?.status).toBe('active');
           expect(
             await assign('second', {
               expectedRevision: current.revision,
@@ -799,10 +821,9 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('removes a route for one of several parallel requests', () =>
       scoped(async () => {
-        await prepare();
-        const expectedRevision = (await occupy()) ?? '';
+        const expectedRevision = (await prepareOccupied()) ?? '';
         const input = { userId: users.manager, workspaceId, expectedRevision };
-        const results = await Promise.all([routes().remove(input), routes().remove(input)]);
+        const results = await Promise.all([routes.remove(input), routes.remove(input)]);
         expect(results.filter((result) => result.ok)).toHaveLength(1);
         expect(await rows('SlackRoute').countDocuments({})).toBe(0);
       }));
@@ -810,25 +831,26 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('revokes a link once, and a late acceptance cannot undo it', () =>
     scoped(async () => {
-      await methods().createAgentChannel(own());
+      await channels.createAgentChannel(own());
+      await identities.saveChannelIdentity(accepted(), null);
+      const restore = await capture();
       const owner = { tenantId, userId: users.member, linkId: 'link' };
       for (let index = 1, ran = true; ran; index++) {
-        await rows('ChannelIdentity').deleteMany({});
-        await identities().saveChannelIdentity(accepted(), null);
+        if (index > 1) await restore();
         const confirmation = link({ ...accepted(), state: 'active', revision: 'active' });
         const revoke = async () => {
-          const stored = await identities().readChannelLink(tenantId, 'link');
-          return identities().revokeChannelIdentity(
+          const stored = await identities.readChannelLink(tenantId, 'link');
+          return identities.revokeChannelIdentity(
             { ...owner, revision: stored?.revision ?? '' },
             'revoked',
           );
         };
         const result = await overtaken(mongoose, index, Infinity, revoke, () =>
-          identities().saveChannelIdentity(confirmation, 'accepted'),
+          identities.saveChannelIdentity(confirmation, 'accepted'),
         );
         ran = result.ran;
         if (!ran) expect(await revoke()).toBe(true);
-        expect(await identities().readChannelLink(tenantId, 'link')).toMatchObject({
+        expect(await identities.readChannelLink(tenantId, 'link')).toMatchObject({
           state: 'revoked',
           revision: 'revoked',
         });
@@ -837,8 +859,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('revokes exactly the listed links across channels', () =>
     scoped(async () => {
-      await methods().createAgentChannel(own());
-      await methods().createAgentChannel({ ...own(), channelId: 'other' });
+      await channels.createAgentChannel(own());
+      await channels.createAgentChannel({ ...own(), channelId: 'other' });
       const at = (channelId: string, linkId: string) =>
         link({
           ...accepted(),
@@ -851,15 +873,15 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         ['own', 'two'],
         ['other', 'three'],
       ])
-        expect(await identities().saveChannelIdentity(at(channelId, linkId), null)).toBe(true);
+        expect(await identities.saveChannelIdentity(at(channelId, linkId), null)).toBe(true);
       const listed = [
         { channelId: 'own', linkId: 'one', revision: 'accepted' },
         { channelId: 'own', linkId: 'two', revision: 'renewed meanwhile' },
         { channelId: 'other', linkId: 'three', revision: 'accepted' },
       ];
       const owner = { tenantId, userId: users.member };
-      expect(await identities().revokeChannelLinks(owner, listed, 'revoked')).toBe(2);
-      expect(await identities().revokeChannelLinks(owner, [], 'revoked')).toBe(0);
-      expect((await identities().readChannelLink(tenantId, 'two'))?.state).toBe('accepted');
+      expect(await identities.revokeChannelLinks(owner, listed, 'revoked')).toBe(2);
+      expect(await identities.revokeChannelLinks(owner, [], 'revoked')).toBe(0);
+      expect((await identities.readChannelLink(tenantId, 'two'))?.state).toBe('accepted');
     }));
 });

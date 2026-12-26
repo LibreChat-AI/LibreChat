@@ -1,17 +1,16 @@
 import mongoose from 'mongoose';
-import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChannelRunEnrollment, ChannelRunStorage } from './channelRun';
 import type { ChannelRunRecord } from '~/models/channelRun';
 import { closeResponseScopes, initializeResponseScopes, responseScopeKeys } from './responseScope';
 import { ChannelRunConflict, activeStates, laneKey, stopScopeKey } from './channelProtocol';
 import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
+import { interceptWrites, snapshotCollections, topologies } from './test-helpers';
 import { closeChannelScope, initializeChannelScope } from './channelScope';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createStoredResponseModel } from '~/models/response';
 import { createChannelRunStorage } from './channelRun';
-import { interceptWrites } from './test-helpers';
 import { createModels } from '~/models';
 
 jest.setTimeout(120_000);
@@ -236,68 +235,87 @@ async function maintain(): Promise<void> {
   await runAsSystem(() => storage.eraseLateRows(100));
 }
 
-async function reset(): Promise<void> {
+const mutableCollections = [
+  'ChannelRun',
+  'ChannelLane',
+  'SlackThreadRoute',
+  'AgentChannel',
+  'ChannelIdentity',
+  'ChannelScope',
+  'ResponseScope',
+  'StoredResponse',
+  'SlackWorkspace',
+  'Message',
+] as const;
+
+let resetPrepared: () => Promise<void>;
+const capture = async () => {
+  const restore = await snapshotCollections(mongoose, mutableCollections);
+  const savedClock = clock;
+  return async () => {
+    clock = savedClock;
+    posts = [];
+    await restore();
+  };
+};
+const reset = () => resetPrepared();
+
+async function seedInitial(): Promise<void> {
   clock = 1_000_000;
   posts = [];
-  for (const name of [
-    'ChannelRun',
-    'ChannelLane',
-    'SlackThreadRoute',
-    'AgentChannel',
-    'ChannelIdentity',
-    'ChannelScope',
-    'ResponseScope',
-    'StoredResponse',
-  ])
-    await mongoose.models[name].collection.deleteMany({});
   const workspaces = createSlackWorkspaceModel(mongoose);
-  await workspaces.collection.deleteMany({});
-  await mongoose.models.AgentChannel.create({
-    tenantId,
-    channelId,
-    agentId: 'agent',
-    createdBy: users.creator,
-    type: 'slack',
-    status: 'active',
-    credentialMode: 'per_user',
-    revision: 'v1',
-    workspaceId: 'workspace',
-  });
-  await workspaces.create({
-    teamId: 'T1',
-    appId: 'A1',
-    tenantId,
-    workspaceId: 'workspace',
-    teamName: 'Team',
-    botUserId: 'B1',
-    status: 'active',
-    revision: '1',
-    scopes: ['chat:write'],
-    installOrder: 1,
-  });
-  for (const name of ['ann', 'ben'] as const)
-    await mongoose.models.ChannelIdentity.create({
-      tenantId,
-      linkId: `link-${name}`,
-      revision: '1',
-      state: 'active',
-      userId: users[name],
-      ticketHash: `ticket-${name}`,
-      ticketExpiresAtMs: 1e12,
-      expiresAtMs: 1e12,
-      identity: {
-        tenantId,
-        channelId,
-        channelRevision: 'v1',
-        teamId: 'T1',
-        externalUserId: name,
-        agentId: 'agent',
-      },
-    });
-  await initializeResponseScopes(
-    mongoose,
-    responseScopeKeys({ userId: users.creator, tenantId }, '').slice(0, 1),
+  await Promise.all(
+    mutableCollections.map((name) => mongoose.models[name].collection.deleteMany({})),
   );
+  await Promise.all([
+    mongoose.models.AgentChannel.create({
+      tenantId,
+      channelId,
+      agentId: 'agent',
+      createdBy: users.creator,
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'v1',
+      workspaceId: 'workspace',
+    }),
+    workspaces.create({
+      teamId: 'T1',
+      appId: 'A1',
+      tenantId,
+      workspaceId: 'workspace',
+      teamName: 'Team',
+      botUserId: 'B1',
+      status: 'active',
+      revision: '1',
+      scopes: ['chat:write'],
+      installOrder: 1,
+    }),
+    ...(['ann', 'ben'] as const).map((name) =>
+      mongoose.models.ChannelIdentity.create({
+        tenantId,
+        linkId: `link-${name}`,
+        revision: '1',
+        state: 'active',
+        userId: users[name],
+        ticketHash: `ticket-${name}`,
+        ticketExpiresAtMs: 1e12,
+        expiresAtMs: 1e12,
+        identity: {
+          tenantId,
+          channelId,
+          channelRevision: 'v1',
+          teamId: 'T1',
+          externalUserId: name,
+          agentId: 'agent',
+        },
+      }),
+    ),
+    initializeResponseScopes(
+      mongoose,
+      responseScopeKeys({ userId: users.creator, tenantId }, '').slice(0, 1),
+    ),
+  ]);
 }
 
 /** What can end the authority of a run, and how it is stored. */
@@ -388,20 +406,6 @@ async function claimInTransaction(): Promise<ChannelRunRecord | null> {
   });
 }
 
-const topologies = {
-  standalone: async () => {
-    const server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    return { uri: server.getUri(), stop: () => server.stop() };
-  },
-  'replica set': async () => {
-    const server = await MongoMemoryReplSet.create({
-      replSet: { count: 1 },
-      instanceOpts: [{ args: ['--nounixsocket'] }],
-    });
-    return { uri: server.getUri(), stop: () => server.stop() };
-  },
-};
-
 describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   let stop: () => Promise<unknown>;
   beforeAll(async () => {
@@ -410,6 +414,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     await mongoose.connect(server.uri, { autoIndex: false });
     createModels(mongoose);
     storage = createChannelRunStorage(mongoose);
+    await scoped(seedInitial);
+    resetPrepared = await capture();
   });
   afterAll(async () => {
     await mongoose.disconnect();
@@ -481,9 +487,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('never lets a message overtake one that Slack already has confirmed', () =>
     scoped(async () => {
+      await admit(event('first'));
+      const restore = await capture();
       for (let index = 1, ran = true; ran; index++) {
-        await reset();
-        await admit(event('first'));
+        if (index > 1) await restore();
         const claimed: ChannelRunRecord[] = [];
         const tryClaim = async () => {
           const run = await claim();
@@ -593,13 +600,14 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('gives the thread to one run when a lower number is stored during a claim', () =>
     scoped(async () => {
+      const { run } = await admit(event('slow'));
+      await admit(event('fast'));
+      const slow = await runs().findOneAndDelete({ runId: run.runId });
+      const restore = await capture();
       for (let index = 1, ran = true; ran; index++) {
-        await reset();
-        const { run } = await admit(event('slow'));
-        await admit(event('fast'));
-        const slow = await runs().findOneAndDelete({ runId: run.runId });
+        if (index > 1) await restore();
         const overlap = async () => {
-          await runs().insertOne(slow!);
+          await runs().insertOne({ ...slow! });
           const other = await claim('other');
           if (other) await storage.prepareExecution(tenantId, fence(other), clock);
         };
@@ -610,9 +618,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('frees the thread at once when a claim loses to a run that has ended', () =>
     scoped(async () => {
+      await admit(event('only'));
+      const restore = await capture();
       for (let index = 1, ran = true; ran; index++) {
-        await reset();
-        await admit(event('only'));
+        if (index > 1) await restore();
         const finish = async () => work((await claim('other'))!);
         let result: ChannelRunRecord | null = null;
         ({ ran, result } = await beforeWrite(index, finish, () => claim()));
@@ -622,10 +631,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('lets only one of two claims win while the run ends in between', () =>
     scoped(async () => {
+      await admit(event('first'));
+      await admit(event('second'));
+      const restore = await capture();
       for (let index = 1, ran = true; ran; index++) {
-        await reset();
-        await admit(event('first'));
-        await admit(event('second'));
+        if (index > 1) await restore();
         const finish = async () => {
           const run = await claim('other');
           if (run) await work(run);
@@ -668,9 +678,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('starts a delivery once when requests for it come in together', () =>
       scoped(async () => {
+        const held = fence(await ready('message'));
+        const restore = await capture();
         for (let round = 0; round < 10; round++) {
-          await reset();
-          const held = fence(await ready('message'));
+          if (round > 0) await restore();
           const results = await Promise.allSettled(
             Array.from({ length: 6 }, () =>
               storage.beginDelivery(tenantId, held, 'message', clock),
@@ -690,20 +701,21 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           outcome: 'confirmed' as const,
           externalMessageKey,
         });
+        await admit(event('one'));
+        const run = (await claim())!;
+        const initialHeld = fence(run);
+        await storage.planProgress(
+          tenantId,
+          initialHeld,
+          { revision: 1, rendererVersion: 'test', text: 'Working' },
+          clock,
+        );
+        const restore = await capture();
         for (let round = 0; round < 10; round++) {
-          await reset();
-          await admit(event('one'));
-          const run = (await claim())!;
-          const held = fence(run);
-          await storage.planProgress(
-            tenantId,
-            held,
-            { revision: 1, rendererVersion: 'test', text: 'Working' },
-            clock,
-          );
+          if (round > 0) await restore();
           await Promise.all([
-            storage.beginProgress(tenantId, held, 1, clock),
-            storage.prepareExecution(tenantId, held, clock),
+            storage.beginProgress(tenantId, initialHeld, 1, clock),
+            storage.prepareExecution(tenantId, initialHeld, clock),
             storage.requestCancel(scope(), run.runId),
           ]);
           expect(await read(run.runId)).toMatchObject({
@@ -729,13 +741,14 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('ends a run once when its commit is repeated during any write of the first one', () =>
       scoped(async () => {
+        const run = await ready('message');
+        const held = fence(run);
+        await storage.beginDelivery(tenantId, held, 'message', clock);
+        const proof = { operationId: 'message', attempts: 1, externalMessageKey: 'sent' };
+        await storage.settleDelivery(tenantId, held, { ...proof, outcome: 'confirmed' }, clock);
+        const restore = await capture();
         for (let index = 1, ran = true; ran; index++) {
-          await reset();
-          const run = await ready('message');
-          const held = fence(run);
-          await storage.beginDelivery(tenantId, held, 'message', clock);
-          const proof = { operationId: 'message', attempts: 1, externalMessageKey: 'sent' };
-          await storage.settleDelivery(tenantId, held, { ...proof, outcome: 'confirmed' }, clock);
+          if (index > 1) await restore();
           const commit = () => storage.commitDelivery(tenantId, held, clock);
           let repeated: ChannelRunRecord | null = null;
           let result: ChannelRunRecord;
@@ -881,17 +894,18 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('frees the thread after a stop behind any write of the retirement', () =>
       scoped(async () => {
+        const { run } = await admit(event('one'));
+        await admit(event('two'));
+        await claim();
+        const lost = (await storage.claimAuthorityLost(
+          await read(run.runId),
+          'cleanup',
+          clock,
+          LEASE,
+        ))!;
+        const restore = await capture();
         for (let last = 1, stopped = true; stopped; last++) {
-          await reset();
-          const { run } = await admit(event('one'));
-          await admit(event('two'));
-          await claim();
-          const lost = (await storage.claimAuthorityLost(
-            await read(run.runId),
-            'cleanup',
-            clock,
-            LEASE,
-          ))!;
+          if (last > 1) await restore();
           stopped = await stopAfter(last, () =>
             storage.finishAuthorityLost(tenantId, fence(lost), clock),
           );
@@ -1034,10 +1048,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('keeps the target of the first request, also in parallel and after a stop', () =>
       scoped(async () => {
+        await admit(event('one'));
+        const run = (await claim())!;
+        const restore = await capture();
         for (let last = 1, stopped = true; stopped; last++) {
-          await reset();
-          await admit(event('one'));
-          const run = (await claim())!;
+          if (last > 1) await restore();
           stopped = await stopAfter(last, () => press(clock + 1));
           clock += 1;
           const results = await Promise.all(Array.from({ length: 5 }, () => press(clock)));
@@ -1048,10 +1063,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('obeys the newest click only, whichever is stored first', () =>
       scoped(async () => {
+        await admit(event('one'));
+        await claim();
+        const restore = await capture();
         for (let round = 0; round < 10; round++) {
-          await reset();
-          await admit(event('one'));
-          await claim();
+          if (round > 0) await restore();
           const at = clock;
           clock += 10;
           await Promise.all([3, 1, 5, 2, 4].map((offset) => press(at + offset)));
@@ -1156,23 +1172,28 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 });
 
 describe('beside servers that still use transactions', () => {
-  let server: MongoMemoryReplSet;
+  let stop: () => Promise<unknown>;
   beforeAll(async () => {
-    server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    await mongoose.connect(server.getUri(), { autoIndex: false });
+    const server = await topologies['replica set']();
+    stop = server.stop;
+    await mongoose.connect(server.uri, { autoIndex: false });
     createModels(mongoose);
     storage = createChannelRunStorage(mongoose);
+    await scoped(seedInitial);
+    resetPrepared = await capture();
   });
   afterAll(async () => {
     await mongoose.disconnect();
-    await server.stop();
+    await stop();
   });
 
   it('accepts an event once and works on one run per thread', () =>
     scoped(async () => {
+      await reset();
+      await storage.admit(event('warm', 'ben'), clock);
+      const restore = await capture();
       for (let round = 0; round < 25; round++) {
-        await reset();
-        await storage.admit(event('warm', 'ben'), clock);
+        if (round > 0) await restore();
         await Promise.allSettled([
           admitInTransaction(event('same')),
           admit(event('same')),

@@ -59,12 +59,13 @@ export function createConfig(
   }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
-  const server = (path: string, headers?: Record<string, string>) => ({
+  const server = (path: string, headers?: Record<string, string>, initTimeout?: number) => ({
     type: 'streamable-http',
     url: `${urls.mcp}/${path}`,
     startup: false,
     ...(path !== 'locked' && { requiresOAuth: false }),
     ...(headers && { headers }),
+    ...(initTimeout !== undefined && { initTimeout }),
   });
   return {
     version: '1.3.11',
@@ -120,14 +121,19 @@ export function createConfig(
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
       plain: server('plain'),
-      /* Nothing answers here. */
-      gone: server('gone'),
-      bound: server('bound', {
-        'X-Golden-User': '{{LIBRECHAT_USER_ID}}',
-        'X-Golden-Agent': '{{LIBRECHAT_AGENT_ID}}',
-        'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
-        'X-Golden-Message': '{{LIBRECHAT_BODY_MESSAGEID}}',
-      }),
+      /* Nothing answers here; abort retry backoff quickly instead of waiting 6s per connect. */
+      gone: server('gone', undefined, 500),
+      /* Local mock answers in a few ms (or after a 300ms hold); fail fast when marked down. */
+      bound: server(
+        'bound',
+        {
+          'X-Golden-User': '{{LIBRECHAT_USER_ID}}',
+          'X-Golden-Agent': '{{LIBRECHAT_AGENT_ID}}',
+          'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+          'X-Golden-Message': '{{LIBRECHAT_BODY_MESSAGEID}}',
+        },
+        1500,
+      ),
       parented: server('parented', {
         'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
         'X-Golden-Parent': '{{LIBRECHAT_BODY_PARENTMESSAGEID}}',
