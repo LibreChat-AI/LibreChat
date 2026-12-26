@@ -283,6 +283,37 @@ function registerTopologySuite(mode: 'standalone' | 'replica-set') {
       expect(collected.map((f) => f.file_id)).toEqual(expected.map((f) => f.file_id));
     });
 
+    it('returns zero for an empty library and honors independent metadata overrides on cursor pages', async () => {
+      const user = new mongoose.Types.ObjectId();
+      const options = { userId: user.toString(), limit: 1 };
+      const list = fileMethods.listFilesPage;
+      expect(await list(options)).toEqual({
+        files: [],
+        nextCursor: null,
+        total: 0,
+        facets: { sources: [], contexts: [] },
+      });
+
+      await File.collection.insertMany([
+        { user, file_id: 'first', updatedAt: new Date(2) },
+        { user, file_id: 'second', updatedAt: new Date(1) },
+      ]);
+      const first = await list(options);
+      const next = { ...options, cursor: first.nextCursor! };
+      const page = await list(next);
+      expect(page.files.map((file) => file.file_id)).toEqual(['second']);
+      expect(await list({ ...next, includeTotal: true })).toEqual({ ...page, total: 2 });
+      expect(await list({ ...next, includeFacets: true })).toEqual({
+        ...page,
+        facets: first.facets,
+      });
+      expect(await list({ ...next, includeTotal: true, includeFacets: true })).toEqual({
+        ...page,
+        total: 2,
+        facets: first.facets,
+      });
+    });
+
     it('maintains cursor stability under inserts and deletes between pages', async () => {
       const user = new mongoose.Types.ObjectId();
       const baseTime = new Date('2026-05-01T00:00:00.000Z').getTime();
