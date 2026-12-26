@@ -22,9 +22,9 @@ import {
   useRegisterLeaveGuard,
 } from '~/components/Workspace/Page/guard';
 import { artifactError, useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
+import { MAX_MARKS, isTooDeep, toKept, toSent } from './model';
 import { useKeepArtifactNotesMutation } from './useNotes';
 import Leave from '~/components/Workspace/Page/Leave';
-import { MAX_MARKS, toKept, toSent } from './model';
 import useLocalize from '~/hooks/useLocalize';
 import useBook, { useKey } from './useBook';
 import { useFit, useRoom } from './useFit';
@@ -233,6 +233,8 @@ export default function Layer({
     }
   };
 
+  /** Said while drawing, as the server takes all of the notes or none. */
+  const deep = onKept ? marks.findIndex(isTooDeep) : -1;
   const told = localize(
     book.isNamed ? 'com_ui_exhibit_notes_named' : 'com_ui_exhibit_notes_unnamed',
   );
@@ -244,6 +246,9 @@ export default function Layer({
       }
       const isCrowded = code === 'notes_full';
       return localize(isCrowded ? 'com_ui_exhibit_notes_full' : 'com_ui_exhibit_mark_failed');
+    }
+    if (deep !== -1) {
+      return localize('com_ui_exhibit_notes_deep', { 0: String(deep + 1) });
     }
     if (isFull) {
       return localize('com_ui_exhibit_mark_full', { 0: String(MAX_MARKS) });
@@ -383,7 +388,7 @@ export default function Layer({
               type="button"
               variant={onAsk ? 'outline' : 'submit'}
               onClick={() => share(onKept)}
-              disabled={!isUnsent || isLocked}
+              disabled={!isUnsent || isLocked || deep !== -1}
             >
               {localize('com_ui_exhibit_notes_keep')}
             </Button>

@@ -2947,6 +2947,7 @@
   "com_ui_exhibit_names_off": "Notes say \"Reader 1\" and only the day. With few people, others can still guess who wrote a note.",
   "com_ui_exhibit_names_on": "Everybody with access sees who wrote a note.",
   "com_ui_exhibit_notes": "Notes",
+  "com_ui_exhibit_notes_deep": "Mark {{0}} is too far down the page to be kept. Remove it to keep the others.",
   "com_ui_exhibit_notes_delete": "Delete note {{0}}",
   "com_ui_exhibit_notes_delete_failed": "The note could not be deleted. Try again.",
   "com_ui_exhibit_notes_error": "The notes could not be loaded.",

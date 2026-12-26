@@ -51,6 +51,9 @@ const authorOf = (
   return author ?? localize('com_ui_unknown');
 };
 
+/** Line breaks, and what cannot be seen. People choose their names themselves. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu;
+
 /** Without a name there is only the day, which is the same one everywhere. */
 const timeOf = ({ createdAt, isUnnamed }: TArtifactNote): string =>
   new Date(createdAt).toLocaleString(
@@ -244,7 +247,8 @@ export default function Kept({
             const said = note.note
               ? JSON.stringify(note.note)
               : localize('com_ui_exhibit_mark_no_note');
-            return `${i + 1}. ${authorOf(note, localize)}: ${said}`;
+            const author = note.author?.replace(UNSEEN, ' ').trim() || undefined;
+            return `${i + 1}. ${authorOf({ ...note, author }, localize)}: ${said}`;
           });
           const intro = localize('com_ui_exhibit_notes_request', { 0: title, 1: String(version) });
           onClose();

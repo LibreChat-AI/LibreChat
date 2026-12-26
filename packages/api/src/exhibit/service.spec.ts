@@ -2086,6 +2086,9 @@ describe('kept notes', () => {
     const user = newUser();
     const { url } = await create(user);
     const [pin] = kept.marks;
+    const last = await keep(user, url, { ...kept, marks: [{ ...pin, scroll: 32_760 }] });
+    expect(last.status).toBe(201);
+    await call(user, 'delete', `${url}/notes/${last.body.notes[0].noteId}`);
     const wrong: object[] = [
       { ...pin, element: { name: 'h1', text: 'Hi' } },
       { ...pin, points: [['PRIVATE', 1]] },
@@ -2100,7 +2103,7 @@ describe('kept notes', () => {
       },
       { ...pin, scroll: 97 },
       { ...pin, scroll: -8 },
-      { ...pin, scroll: 40_000 },
+      { ...pin, scroll: 32_768 },
       { ...pin, scroll: 'PRIVATE' },
       { ...pin, isInPart: 'PRIVATE' },
       { ...pin, type: 'pen' },

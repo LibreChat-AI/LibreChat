@@ -127,6 +127,7 @@ who can open it reads them.
 - A person deletes their own notes, and an editor any. They also end with the artifact and with the
   account of their author. `retentionDays` does not apply to them.
 - One person can have 100 notes on an artifact, and all people together 500.
+  No note can be kept further down a page than about 32,000 pixels.
 - A note is on one version. The list has those of all versions, and shows a note on its own version.
 - Public links and copies of an artifact have no notes, and do not say that there are any. Whoever
   only manages artifacts sees none either.

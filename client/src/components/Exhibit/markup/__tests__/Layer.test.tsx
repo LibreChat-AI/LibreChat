@@ -442,6 +442,23 @@ describe('keeping the notes on the artifact', () => {
     expect(keep.mock.calls[0][2].marks[0].points).toEqual([[406, 969]]);
   });
 
+  it('says which mark is too far down the page, and keeps the drawing', async () => {
+    answers.start = { page: 32_760, part: 0 };
+    keep.mockResolvedValue({ notes: [] });
+    await open({ canKeep: true });
+    draw([80, 60], [200, 200]);
+    expect(screen.getByRole('button', { name: 'Keep on artifact' })).toBeEnabled();
+    act(() => tell({ params: { page: 32_770, part: 0, isMoving: false } }));
+    draw([300, 60], [400, 200]);
+    expect(await screen.findByText(/Mark 2 is too far down the page/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Keep on artifact' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add to message' })).toBeEnabled();
+    await press('Remove mark 2');
+    await press('Keep on artifact');
+    await waitFor(() => expect(onKept).toHaveBeenCalledTimes(1));
+    expect(keep.mock.calls[0][2].marks.map(({ scroll }) => scroll)).toEqual([32_760]);
+  });
+
   it('is not there for whoever may not, and says who reads it for whoever may', async () => {
     const { unmount } = await open();
     expect(screen.queryByRole('button', { name: 'Keep on artifact' })).toBeNull();

@@ -1,4 +1,4 @@
-import { ARTIFACT_NOTE_STEP } from 'librechat-data-provider';
+import { ARTIFACT_NOTE_DEPTH, ARTIFACT_NOTE_STEP } from 'librechat-data-provider';
 import type { TArtifactMark, TArtifactElement, TArtifactNoteMark } from 'librechat-data-provider';
 
 /** Across and down, from 0 to 1 of what was visible of the page. */
@@ -118,23 +118,27 @@ const GRID = 16;
 const inGrid = (value: number): number =>
   (Math.min(GRID - 1, Math.floor(within(value) * GRID)) + 0.5) / GRID;
 
+/** How far the page was scrolled at a mark, with the part of it that the mark moves with. */
+function depthOf({ scroll, look }: Mark): number {
+  const distance = scroll.page + (look?.isInPart ? scroll.part : 0);
+  return Math.max(0, Math.round(distance / ARTIFACT_NOTE_STEP) * ARTIFACT_NOTE_STEP);
+}
+
+export const isTooDeep = (mark: Mark): boolean => depthOf(mark) > ARTIFACT_NOTE_DEPTH;
+
 /**
  * What is kept of a mark, where others read it. Nothing that the page has said is in it, except how
  * far it was scrolled, in steps.
  */
-export function toKept(
-  { type, points, scroll, look, isListed }: Mark,
-  note = '',
-): TArtifactNoteMark {
-  const isInPart = look?.isInPart === true;
-  const distance = scroll.page + (isInPart ? scroll.part : 0);
+export function toKept(mark: Mark, note = ''): TArtifactNoteMark {
+  const { type, points, look, isListed } = mark;
   const measure = (value: number) => thousandth(isListed ? inGrid(value) : value);
   const said = note.trim();
   return {
     type,
     points: points.map(([x, y]) => [measure(x), measure(y)]),
-    scroll: Math.max(0, Math.round(distance / ARTIFACT_NOTE_STEP) * ARTIFACT_NOTE_STEP),
-    ...(isInPart && { isInPart }),
+    scroll: depthOf(mark),
+    ...(look?.isInPart && { isInPart: true }),
     ...(said && { note: said }),
   };
 }

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ARTIFACT_NOTE_STEP, PermissionBits } from 'librechat-data-provider';
+import { ARTIFACT_NOTE_DEPTH, ARTIFACT_NOTE_STEP, PermissionBits } from 'librechat-data-provider';
 import type {
   TArtifact,
   TArtifactNote,
@@ -18,12 +18,11 @@ import { toArtifact } from './view';
 
 const MAX_NOTE = 500;
 const MAX_POINTS = 2_000;
-const MAX_SCROLL = 4_095 * ARTIFACT_NOTE_STEP;
 
 const point = z.tuple([thousandth, thousandth]);
 /** Strict: a name or a text of the page has no place in what others get to see. */
 const about = {
-  scroll: z.number().int().min(0).max(MAX_SCROLL).multipleOf(ARTIFACT_NOTE_STEP),
+  scroll: z.number().int().min(0).max(ARTIFACT_NOTE_DEPTH).multipleOf(ARTIFACT_NOTE_STEP),
   isInPart: z.literal(true).optional(),
   note: z
     .string()
