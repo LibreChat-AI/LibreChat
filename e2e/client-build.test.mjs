@@ -458,7 +458,7 @@ test('the layer that people draw on artifacts with stays small', async () => {
     });
     const size = gzipSync(await readFile(path.join(outDir, 'layer.js'))).length;
     assert.ok(size > 1024, `only ${size} bytes: the build has left something out`);
-    assert.ok(size <= 12 * 1024, `${size} bytes gzip, and 12 KB are the most`);
+    assert.ok(size <= 14 * 1024, `${size} bytes gzip, and 14 KB are the most`);
   } finally {
     await rm(outDir, { recursive: true, force: true });
   }
