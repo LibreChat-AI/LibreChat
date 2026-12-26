@@ -154,7 +154,12 @@ beforeAll(async () => {
     replSet: { count: 1 },
     instanceOpts: [{ args: ['--nounixsocket'] }],
   });
-  await mongoose.connect(mongo.getUri(), { autoIndex: false });
+  // Some tests set the clock to the deadline of a pause, an hour ahead. Mongoose reads a heartbeat
+  // that old as a lost connection, unless heartbeats are this far apart.
+  await mongoose.connect(mongo.getUri(), {
+    autoIndex: false,
+    heartbeatFrequencyMS: 3_600_000,
+  });
   createModels(mongoose);
   storage = createResponseStorage(mongoose);
 });

@@ -797,6 +797,9 @@ jobs:
       - name: Check mock server readiness configuration
         run: node --test e2e/readiness.test.mjs
 
+      - name: Check that leftover test databases are removed
+        run: node --test e2e/mongo.test.mjs
+
       - name: Check MCP Apps result gating and same-repository PR eligibility
         run: node --test e2e/mcp-apps/results.test.mjs e2e/mcp-apps/workflow.test.mjs
 

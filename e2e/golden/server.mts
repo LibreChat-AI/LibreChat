@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
+import { createFolder, stopMongo } from '../setup/mongo.js';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
@@ -208,13 +209,14 @@ export class Server {
   }
 
   private async createDatabase(): Promise<string> {
+    const dbPath = await createFolder();
     this.database = this.setup.replicated
       ? await MongoMemoryReplSet.create({
           replSet: { count: 1, ip: '127.0.0.1' },
-          instanceOpts: [{ launchTimeout: MONGO_MS }],
+          instanceOpts: [{ dbPath, launchTimeout: MONGO_MS }],
         })
       : await MongoMemoryServer.create({
-          instance: { ip: '127.0.0.1', launchTimeout: MONGO_MS },
+          instance: { dbPath, ip: '127.0.0.1', launchTimeout: MONGO_MS },
         });
     return this.database.getUri('golden');
   }
@@ -241,7 +243,7 @@ export class Server {
       await exited;
       clearTimeout(force);
     }
-    await this.database?.stop();
+    if (this.database) await stopMongo(this.database);
     if (process.env.GOLDEN_KEEP === 'true') {
       console.log(`Kept ${this.home}`);
       return;
