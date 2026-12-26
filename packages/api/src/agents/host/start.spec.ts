@@ -79,6 +79,21 @@ describe('startRunHost', () => {
     } else expect(exit).toHaveBeenCalledWith(1);
   });
 
+  it('does not take runs with the token for workers, whatever the configuration calls it', async () => {
+    const pairing = { allowPrincipalWorkers: true, tokenEnv: 'MY_WORKERS' };
+    const environments = [{ id: 'own', type: 'attached', pairing }];
+    deps.loadConfig = async () =>
+      ({ endpoints: { agents: { statefulCodeSessions: { environments } } } }) as never;
+    deps.env = { ...deps.env, MY_WORKERS: 'the-value' };
+    const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const failure = await startRunHost(deps).catch((error: Error) => error);
+    expect(steps).not.toContain('mount');
+    if (failure instanceof Error) {
+      expect(failure.message).toContain('MY_WORKERS');
+      expect(failure.message).not.toContain('the-value');
+    } else expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it('is alive, but not ready, until everything a run uses is connected', async () => {
     const during: number[] = [];
     deps.open = async () => {

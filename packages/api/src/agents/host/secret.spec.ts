@@ -50,6 +50,7 @@ const deps = {
   hasCapability: mocked<RunSecretDependencies['hasCapability']>(),
   getEffectivePermissions: mocked<RunSecretDependencies['getEffectivePermissions']>(),
   readActionToken: mocked<RunSecretDependencies['readActionToken']>(),
+  readWorker: mocked<RunSecretDependencies['readWorker']>(),
   getConfig: mocked<RunSecretDependencies['getConfig']>(),
 };
 const ended = new Map<string, number>();
@@ -282,6 +283,30 @@ describe('a sign-in to the code service', () => {
   it('needs no settings when it names no worker', async () => {
     expect(worker(await signIn())).toBeUndefined();
     expect(deps.getConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe('the state of a worker', () => {
+  const environments = [{ id: 'own', workerId: 'worker-own' }];
+  const question = { environmentId: 'own', workerId: 'worker-own', baseUrl: 'https://bridge.test' };
+  beforeEach(() => {
+    deps.getConfig.mockResolvedValue({
+      endpoints: { agents: { statefulCodeSessions: { environments } } },
+    } as unknown as Awaited<ReturnType<RunSecretDependencies['getConfig']>>);
+  });
+
+  it("is read among the environments of the ticket's user", async () => {
+    const status = { status: 'ready' as const, runtimes: ['bash'], leaseExpiresInMs: 45_000 };
+    deps.readWorker.mockResolvedValueOnce(status);
+    const asked = { ...question, bypassCache: true };
+    await expect(run((ask) => ask.worker(asked))).resolves.toEqual(status);
+    expect(deps.getConfig).toHaveBeenCalledWith(expect.objectContaining({ id: 'user-1' }));
+    expect(deps.readWorker).toHaveBeenCalledWith(expect.objectContaining(asked), environments);
+  });
+
+  it('is nothing where the web process cannot tell', async () => {
+    deps.readWorker.mockResolvedValueOnce(null);
+    await expect(run((ask) => ask.worker(question))).resolves.toBeNull();
   });
 });
 

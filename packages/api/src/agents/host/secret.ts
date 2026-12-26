@@ -7,6 +7,8 @@ import type { AgentAccessRecord, AgentAccessUser, AuthorizeAgentDeps } from '../
 import type { ActionToken, ActionTokenReader } from '~/actions/tokens';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { Admitted, RunAnswers, RunAsker } from './question';
+import type { WorkerStatusReader } from '~/code/capabilities';
+import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { ToolValueReader } from '~/tools/value';
 import type { Lent, RunSecrets } from './context';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
@@ -46,6 +48,13 @@ const secretRequest = runQuestion.extend({
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
     z.object({ kind: z.literal('sandbox'), worker: z.string().min(1).optional() }),
     z.object({
+      kind: z.literal('worker'),
+      workerId: z.string().min(1),
+      environmentId: z.string().min(1).optional(),
+      baseUrl: z.string(),
+      bypassCache: z.boolean().optional(),
+    }),
+    z.object({
       kind: z.literal('search'),
       /** An agent, or a person who added a file to `project`. */
       entityId: z.string().min(1).optional(),
@@ -61,6 +70,14 @@ const actionTokenSchema: z.ZodType<ActionToken | null> = z
   .object({ access_token: z.string().min(1), expires_at: z.string().optional() })
   .nullable();
 const lentSchema: z.ZodType<Lent> = z.object({ token: z.string(), until: z.number() });
+/** Already checked by the web process, which reads it from the bridge. */
+const workerSchema = z.object({
+  status: z
+    .custom<CodeBridgeWorkerStatus>(
+      (value) => typeof value === 'object' && value !== null && 'status' in value,
+    )
+    .nullable(),
+});
 
 /** The run process's side, for one run: a signature is used again for as long as it may be. */
 export function createRunSecrets(ask: RunAsker): RunSecrets {
@@ -96,6 +113,8 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
       actionTokenSchema.parse(await want({ kind: 'actionToken', ...question }, signal)) ??
       undefined,
     sandbox: (worker) => lend({ kind: 'sandbox', worker }),
+    worker: async (question) =>
+      workerSchema.parse(await want({ kind: 'worker', ...question })).status,
     search: (entityId) => lend({ kind: 'search', entityId, project: entityId && getRunProject() }),
   };
 }
@@ -106,6 +125,7 @@ export interface RunSecretDependencies {
   hasCapability: AuthorizeAgentDeps<AgentAccessRecord, AgentAccessUser>['hasCapability'];
   getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
   readActionToken: ActionTokenReader;
+  readWorker: WorkerStatusReader;
   getConfig: (
     user: IUser,
   ) => Promise<Pick<AppConfig, 'actions' | 'config' | 'endpoints' | 'filters' | 'timeouts'>>;
@@ -243,6 +263,11 @@ export function addRunSecretCalls(
           },
         });
         return token ?? null;
+      }
+      case 'worker': {
+        const { endpoints } = await deps.getConfig(user);
+        const environments = endpoints?.agents?.statefulCodeSessions?.environments;
+        return { status: await deps.readWorker(want, environments) };
       }
       case 'sandbox':
         if (want.worker) await requireWorker(admitted, want.worker);

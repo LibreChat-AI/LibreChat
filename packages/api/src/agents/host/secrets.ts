@@ -1,3 +1,4 @@
+import type { AppConfig } from '@librechat/data-schemas';
 import { AGENT_SIGNING_KEY_MIN_LENGTH } from '~/crypto/signing';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -30,6 +31,7 @@ export const WEB_SECRETS = [
   'CODEAPI_JWT_PRIVATE_KEY_BASE64',
   'CODEAPI_JWT_PRIVATE_JWK_JSON',
   'RAG_JWT_SECRET',
+  'CODE_BRIDGE_ADMIN_TOKEN',
 ] as const;
 
 const isSet = (value: string | undefined): value is string => Boolean(value?.trim());
@@ -45,15 +47,22 @@ export function reserveWebSecrets(env: NodeJS.ProcessEnv = process.env): void {
 
 /**
  * The run process does not start with a secret that is for the web process alone, rather than
- * clear it, because the operating system keeps showing what a process started with.
+ * clear it, because the operating system keeps showing what a process started with. `more` are the
+ * names that the configuration gives.
  */
-export function assertNoWebSecrets(env: Env): void {
-  const found = WEB_SECRETS.filter((name) => isSet(env[name]));
+export function assertNoWebSecrets(env: Env, more: readonly string[] = []): void {
+  const found = [...new Set([...WEB_SECRETS, ...more])].filter((name) => isSet(env[name]));
   if (found.length === 0) return;
   throw new Error(
     `The agent host must not have the web process's secrets ${found.join(', ')}. Remove them from its environment and from its env file (LIBRECHAT_ENV_PATH, by default .env.agent-host).`,
   );
 }
+
+/** Where the operator keeps the tokens that administer the workers of people. */
+export const readWorkerTokenNames = (config: Pick<AppConfig, 'endpoints'>): string[] =>
+  (config.endpoints?.agents?.statefulCodeSessions?.environments ?? []).flatMap(
+    ({ pairing }) => pairing?.tokenEnv ?? [],
+  );
 
 /**
  * The key that both processes need for what one signs and the other checks. Each checks it at

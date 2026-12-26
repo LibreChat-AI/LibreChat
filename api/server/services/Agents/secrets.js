@@ -1,6 +1,10 @@
 /** What the web process opens or signs for a run that executes elsewhere. */
 const { CacheKeys } = require('librechat-data-provider');
-const { createActionTokenReader, createToolValueReader } = require('@librechat/api');
+const {
+  createToolValueReader,
+  createActionTokenReader,
+  createWorkerStatusReader,
+} = require('@librechat/api');
 const { getEffectivePermissions } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getAppConfig } = require('~/server/services/Config');
@@ -13,6 +17,7 @@ module.exports = {
   hasCapability,
   getEffectivePermissions,
   readValue: createToolValueReader(db),
+  readWorker: createWorkerStatusReader(getAppConfig),
   readActionToken: createActionTokenReader({
     findToken: db.findToken,
     updateToken: db.updateToken,

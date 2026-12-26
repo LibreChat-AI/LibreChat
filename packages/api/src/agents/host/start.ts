@@ -13,12 +13,12 @@ import {
   registerShutdownTask,
   setupGracefulShutdown,
 } from '~/app/shutdown';
+import { assertNoWebSecrets, readWorkerTokenNames } from './secrets';
 import { createReadinessHandler } from '~/app/readiness';
 import { configureServerTimeouts } from '~/app/server';
 import { createAzureReplacer } from '~/cdn/response';
 import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
-import { assertNoWebSecrets } from './secrets';
 import { requireServiceToken } from './intake';
 import { createMetrics } from '~/app/metrics';
 import { refuseUnavailable } from './client';
@@ -61,6 +61,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   const { metricsMiddleware, metricsRouter } = createMetrics();
   await deps.connectDatabase();
   const config = await deps.loadConfig();
+  assertNoWebSecrets(deps.env, readWorkerTokenNames(config));
   const app = express();
   app.disable('x-powered-by');
   app.set('json replacer', createAzureReplacer(deps.env));

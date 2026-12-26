@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 
 /** The generation a chat turn began, or the one it answered. */
 export interface TurnGeneration {
@@ -18,6 +19,16 @@ export interface RunKeys {
   usage: Buffer;
   /** Signs a paused event run. */
   actor: Buffer;
+}
+
+/** A worker, as the code environment that a run selected names it. */
+export interface WorkerQuestion {
+  environmentId?: string;
+  workerId: string;
+  /** Compared with the operator's address, and never called. */
+  baseUrl: string;
+  /** Asks the worker anew, for a selection that is about to be stored. */
+  bypassCache?: boolean;
 }
 
 /** A credential, and until when it may be used again without asking, in milliseconds since 1970. */
@@ -44,6 +55,8 @@ export interface RunSecrets {
   ) => Promise<{ access_token: string; expires_at?: string } | undefined>;
   /** Signs the person in to the sandbox. */
   sandbox: (worker?: string) => Promise<string>;
+  /** What a worker the person may use can do now, or nothing where it cannot be reached. */
+  worker: (question: WorkerQuestion) => Promise<CodeBridgeWorkerStatus | null>;
   /** Signs the person in to the file search, for their own files or also those of an agent or a
    *  member of the run's project. */
   search: (entityId?: string) => Promise<string>;
