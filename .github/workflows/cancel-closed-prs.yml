@@ -33,7 +33,7 @@ jobs:
       # The script comes from dev, never from the pull request.
       - uses: actions/checkout@v5
         with:
-          ref: dev
+          ref: ci/cancel-closed-pr-runs
           persist-credentials: false
           sparse-checkout: .github/scripts
 
