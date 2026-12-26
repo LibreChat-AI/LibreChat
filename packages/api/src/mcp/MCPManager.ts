@@ -122,6 +122,7 @@ import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth';
 import { OAuthLifecycleRelay } from './oauth/pending';
+import { ListingRefusals } from './catalog/refusal';
 import { getMCPAgentConnectionKey } from './utils';
 import { isOwnedAbortError } from '~/utils/errors';
 import { markMCPToolResultError } from './status';
@@ -208,6 +209,8 @@ function getDiscoveryAuthenticationKind(
 export class MCPManager extends UserConnectionManager {
   private static instance: MCPManager | null;
   private readonly catalogRecoveryTracker: MCPServerCatalogRecoveryTracker;
+  /** Asked once for everybody this manager serves: it describes a server, not a person. */
+  private readonly listingRefusals = new ListingRefusals();
   private readonly recoveryCancellation = new WeakMap<
     Promise<void>,
     { controller: AbortController; waiters: number; connection: MCPConnection }
@@ -818,6 +821,7 @@ export class MCPManager extends UserConnectionManager {
       allowedDomains,
       allowedAddresses,
       ...(user && { cycles: this.cycles.for(user.id, serverName) }),
+      listingRefusals: this.listingRefusals,
       capabilityProfile,
       ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
         operationLimits: mcpApps.operationLimits,

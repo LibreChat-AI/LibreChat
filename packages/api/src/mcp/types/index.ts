@@ -289,6 +289,8 @@ export interface BasicConnectionOptions {
   operationLimits?: TMCPAppOperationLimits;
   /** Counts this user's connection cycles apart from everyone else's. */
   cycles?: CycleCounter;
+  /** Which servers refuse to list tools without a sign-in, shared by everybody the owner serves. */
+  listingRefusals?: import('../catalog/refusal').ListingRefusals;
 }
 
 /** User context for placeholder resolution in MCP connections (non-OAuth and OAuth alike) */

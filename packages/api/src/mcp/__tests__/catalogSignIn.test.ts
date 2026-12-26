@@ -101,11 +101,9 @@ describe('listing tools of servers that offer a sign-in', () => {
 
   let manager: MCPManager;
   let discovery: Partial<ToolDiscoveryOptions>;
-  let run = 0;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    run += 1;
     anonymous = {};
     requests = {};
     tokenReplies = {};
@@ -128,20 +126,19 @@ describe('listing tools of servers that offer a sign-in', () => {
     manager = new (MCPManager as unknown as new () => MCPManager)();
   });
 
-  const person = (id = 'ada') => ({ id: `${id}-${run}`, role: 'USER' }) as IUser;
+  const person = (id = 'ada') => ({ id: id, role: 'USER' }) as IUser;
 
-  /** A new path per test: what is remembered about a server outlives one test. */
   const server = (
     name: string,
     reply: Anonymous,
     overrides: Partial<ParsedServerConfig> = {},
   ): { serverName: string; serverConfig: ParsedServerConfig } => {
-    anonymous[`${name}-${run}`] = reply;
+    anonymous[name] = reply;
     return {
-      serverName: `${name}-${run}`,
+      serverName: name,
       serverConfig: {
         type: 'streamable-http',
-        url: `${base}/${name}-${run}/mcp`,
+        url: `${base}/${name}/mcp`,
         source: 'yaml',
         requiresOAuth: true,
         ...overrides,

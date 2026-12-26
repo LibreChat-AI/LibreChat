@@ -63,7 +63,6 @@ import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oau
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { preProcessGraphTokens } from '~/utils/graph';
-import { ListingRefusals } from './catalog/refusal';
 import { assertCredentialHosts } from './hosts';
 import { isAbortError } from '~/utils/errors';
 import { MCPConnection } from './connection';
@@ -110,6 +109,7 @@ export class MCPConnectionFactory {
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   protected readonly capabilityProfile: t.BasicConnectionOptions['capabilityProfile'];
   protected readonly cycles: t.BasicConnectionOptions['cycles'];
+  protected readonly listingRefusals: t.BasicConnectionOptions['listingRefusals'];
   protected readonly operationLimits: t.BasicConnectionOptions['operationLimits'];
 
   // OAuth-related properties (only set when useOAuth is true)
@@ -170,9 +170,6 @@ export class MCPConnectionFactory {
    */
   private static readonly SILENT_REFRESH_TIMEOUT_MS = 5_000;
   private static readonly SILENT_REFRESH_ABORT_GRACE_MS = 1_000;
-
-  /** Shared by everybody on this process: it says something about a server, not about a person. */
-  private static readonly listingRefusals = new ListingRefusals();
 
   /** Creates a new MCP connection with optional OAuth support */
   static async create(
@@ -551,7 +548,7 @@ export class MCPConnectionFactory {
 
     if (
       this.refusalMaxAgeMs != null &&
-      MCPConnectionFactory.listingRefusals.has(this.serverConfig, this.refusalMaxAgeMs)
+      this.listingRefusals?.has(this.serverConfig, this.refusalMaxAgeMs)
     ) {
       logger.debug(`${this.logPrefix} [Discovery] Server lists no tools without a sign-in`);
       return { tools: null, connection: null, oauthRequired, oauthUrl };
@@ -678,7 +675,6 @@ export class MCPConnectionFactory {
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
     });
 
-    const { listingRefusals } = MCPConnectionFactory;
     unauthConnection.on('oauthRequired', (event?: OAuthRequiredEvent) => {
       logger.debug(
         `${this.logPrefix} [Discovery] Unauthenticated connection requires OAuth, failing fast`,
@@ -688,7 +684,7 @@ export class MCPConnectionFactory {
         unauthConnection.emit('oauthFailed', new Error(message));
         return;
       }
-      listingRefusals.add(this.serverConfig);
+      this.listingRefusals?.add(this.serverConfig);
       unauthConnection.emit('oauthFailed', new MCPOAuthDeferredError(message));
     });
 
@@ -699,11 +695,11 @@ export class MCPConnectionFactory {
         const snapshot = await unauthConnection.fetchOrderedToolsSnapshot(this.deadlineMs, signal);
         await this.disposeQuietly(unauthConnection);
         if (snapshot.complete) {
-          listingRefusals.delete(this.serverConfig);
+          this.listingRefusals?.delete(this.serverConfig);
           return snapshot.tools;
         }
         if (isSignInChallenge(snapshot.authenticationError)) {
-          listingRefusals.add(this.serverConfig);
+          this.listingRefusals?.add(this.serverConfig);
         }
         return null;
       }
@@ -717,7 +713,7 @@ export class MCPConnectionFactory {
 
     /** Some servers accept `initialize` from anybody and ask for the sign-in from the health check on. */
     if (isSignInChallenge(unauthConnection.getLastConnectionCheckError())) {
-      listingRefusals.add(this.serverConfig);
+      this.listingRefusals?.add(this.serverConfig);
     }
     await this.disposeQuietly(unauthConnection);
 
@@ -755,6 +751,7 @@ export class MCPConnectionFactory {
     );
     this.capabilityProfile = basic.capabilityProfile;
     this.cycles = basic.cycles;
+    this.listingRefusals = basic.listingRefusals;
     this.operationLimits = basic.operationLimits;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
