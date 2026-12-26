@@ -15,14 +15,25 @@ import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useOptionalChatFormContext } from '~/Providers';
 import { useCachedMessages } from '~/data-provider';
 
+/** A pause by the request it made and the reply it was made on. */
+type Pause = { actionId: string; reply: string };
+
 /**
- * Whether the chat's last reply ends by saying that what it waited on expired. Only the last part
+ * The chat's last reply, when it ends by saying that what it waited on expired. Only the last part
  * counts: an edited rerun carries the notice of an older pause along, ahead of its own parts.
  */
-const endedByExpiry = (messages: TMessage[] | null | undefined): boolean => {
-  const content = messages?.[messages.length - 1]?.content;
-  const last = content?.[content.length - 1];
-  return last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR;
+const expiredReply = (messages: TMessage[] | null | undefined): string | null => {
+  const reply = messages?.[messages.length - 1];
+  const last = reply?.content?.[reply.content.length - 1];
+  const expired =
+    last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR;
+  return expired ? (reply?.messageId ?? null) : null;
+};
+
+/** The pause last recorded for a chat, by any of its tabs. */
+const readPause = (id: string): Pause | null => {
+  const [actionId, reply = ''] = getDraft(id)?.split('\n') ?? [];
+  return actionId ? { actionId, reply } : null;
 };
 
 /** Whether the composer already holds this block, as opposed to words that happen to occur in it. */
@@ -45,7 +56,7 @@ export default function useKeptPauseText(
   const enabled = conversationId != null && conversationId !== Constants.NEW_CONVO;
   const scope = enabled ? conversationId : '';
   const pending = useAtomValue(pendingApprovalActionFamily(scope));
-  const { data: expired } = useCachedMessages(scope, endedByExpiry);
+  const { data: expired } = useCachedMessages(scope, expiredReply);
   const formContext = useOptionalChatFormContext();
   const saveDrafts = useAskAnswerHost();
   const { isTemporary } = useChatSettings();
@@ -54,17 +65,18 @@ export default function useKeptPauseText(
   const store = useStore();
   /** The saved record is shared by every tab on this chat; each tab keeps its own as well, so
    *  the first one to take the text does not leave the others holding theirs. */
-  const seen = useRef<{ scope: string; actionId: string } | null>(null);
+  const seen = useRef<(Pause & { scope: string }) | null>(null);
 
   useEffect(() => {
     if (!scope) {
       return;
     }
     const pauseId = getPauseDraftId(scope);
-    if (expired !== true) {
+    if (expired == null) {
       if (pending != null) {
-        seen.current = { scope, actionId: pending.actionId };
-        setDraft({ id: pauseId, value: pending.actionId });
+        const { actionId, responseMessageId: reply = '' } = pending;
+        seen.current = { scope, actionId, reply };
+        setDraft({ id: pauseId, value: `${actionId}\n${reply}` });
       }
       return;
     }
@@ -73,14 +85,22 @@ export default function useKeptPauseText(
     if (pending != null) {
       return;
     }
-    /** The saved record is the newest pause; this tab's own is for when another tab took it. */
-    const actionId =
-      getDraft(pauseId) || (seen.current?.scope === scope ? seen.current.actionId : '');
-    if (!actionId) {
+    /** A tab can still show an older expiry while another has paused on a later reply, so only a
+     *  pause of the reply that expired is taken. The saved record is the newest pause; this tab's
+     *  own is for when another tab took it. */
+    const made = (pause: Pause | null) =>
+      pause != null && (!pause.reply || pause.reply === expired);
+    const recorded = readPause(pauseId);
+    const own = seen.current?.scope === scope ? seen.current : null;
+    const pause = [recorded, own].find(made);
+    if (!pause) {
       return;
     }
+    const { actionId } = pause;
     seen.current = null;
-    setDraft({ id: pauseId, value: '' });
+    if (made(recorded)) {
+      setDraft({ id: pauseId, value: '' });
+    }
 
     const answerId = getAskAnswerDraftId(actionId);
     const answers = store.get(askAnswerTextAtom);

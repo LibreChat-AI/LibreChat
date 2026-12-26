@@ -22,7 +22,7 @@ import useKeptPauseText from './useKeptPauseText';
 import { useAutoSave } from './useAutoSave';
 
 const submittingAtom = atom(true);
-const action = { actionId: 'a1' } as Agents.PendingAction;
+const action = { actionId: 'a1', responseMessageId: 'reply' } as Agents.PendingAction;
 const reply = (content: unknown[]) =>
   [{ messageId: 'reply', isCreatedByUser: false, content }] as unknown as TMessage[];
 const asking = reply([{ type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask' } }]);
@@ -211,7 +211,8 @@ describe('useKeptPauseText', () => {
     const older = { type: ContentTypes.ERROR, error: APPROVAL_EXPIRED_ERROR };
     const next = { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask-2' } };
     show(reply([older, next]));
-    store.set(pendingApprovalActionFamily('chat-1'), { actionId: 'a2' } as Agents.PendingAction);
+    const second = { ...action, actionId: 'a2' };
+    store.set(pendingApprovalActionFamily('chat-1'), second);
     store.set(askAnswerTextAtom, { a2: 'a ripe mango' });
     const { composer } = mount();
     expect(composer).toHaveValue('');
@@ -236,12 +237,28 @@ describe('useKeptPauseText', () => {
 
   it('takes the answer of the pause last recorded, not of one this tab saw earlier', async () => {
     const { composer } = mount();
-    setDraft({ id: getPauseDraftId('chat-1'), value: 'a2' });
+    setDraft({ id: getPauseDraftId('chat-1'), value: 'a2\nreply' });
     setDraft({ id: getAskAnswerDraftId('a2'), value: 'a ripe mango' });
 
     await expire();
 
     expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('leaves a later pause of another tab alone while this one still shows an older expiry', async () => {
+    const record = getPauseDraftId('chat-1');
+    setDraft({ id: record, value: 'a2\nreply-2' });
+    setDraft({ id: getAskAnswerDraftId('a2'), value: 'a ripe mango' });
+    store = createStore();
+    store.set(submittingAtom, false);
+    show(ended(APPROVAL_EXPIRED_ERROR));
+
+    const { composer } = mount();
+    await settle();
+
+    expect(composer).toHaveValue('');
+    expect(getDraft(getAskAnswerDraftId('a2'))).toBe('a ripe mango');
+    expect(getDraft(record)).toBe('a2\nreply-2');
   });
 
   it('keeps what this tab typed in the card when another tab saved something after it', async () => {
