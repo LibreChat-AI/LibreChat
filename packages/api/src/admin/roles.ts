@@ -1670,6 +1670,14 @@ export interface RolePermissionsUpdateConfig {
   errorMessage: string;
 }
 
+/** The role as `GET /api/roles/:roleName` answers it: without the database fields. */
+export function toRoleResponse<T extends { _id?: unknown; __v?: unknown }>(
+  role: T,
+): Omit<T, '_id' | '__v'> {
+  const { _id, __v, ...body } = role;
+  return body;
+}
+
 /**
  * Builds the `PUT /api/roles/:roleName/<type>` handler for one permission type:
  * writes only the submitted flags of the role that was read, answers 404 when that
