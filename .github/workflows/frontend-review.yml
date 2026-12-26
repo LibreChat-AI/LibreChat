@@ -66,10 +66,14 @@ env:
   NODE_OPTIONS: '--max-old-space-size=${{ secrets.NODE_MAX_OLD_SPACE_SIZE || 6144 }}'
 
 jobs:
+  # Keeps the job ID `client-build-regression` so `ci-setup.spec.ts` continues to validate
+  # its shared `node-modules-e2e` restore/save cache contract. Runs the five lightweight
+  # frontend checks (workspace package build, client typecheck, @librechat/client tests,
+  # Vite build verification, and client build recovery regression) on a single runner.
   client-build-regression:
-    name: Client build recovery regression
+    name: 'Checks: build, typecheck, client package tests, Vite build'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -114,177 +118,73 @@ jobs:
             packages/channel-gateway/node_modules
             api/node_modules
           key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
-      - run: google-chrome --version
-      - run: npm run test:client-build
-        env:
-          PLAYWRIGHT_CHANNEL: chrome
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider client-package chat
+      - name: Use pinned Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      # Each lane writes only to its own output directory (client/dist for Vite build,
+      # packages/client for Jest, isolated tmpdir fixtures for test:client-build, and
+      # read-only noEmit for client typecheck), so all four run safely in parallel after
+      # workspace packages are built above.
+      - name: Run typecheck, client package tests, Vite build, and build regression checks
+        shell: bash
+        run: |
+          set -uo pipefail
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+
+          names=()
+          pids=()
+
+          start() {
+            local name=$1
+            local cmd=$2
+            local idx=${#names[@]}
+            names+=("$name")
+            bash -euo pipefail -c "$cmd" >"$log_dir/$idx.log" 2>&1 &
+            pids+=($!)
+          }
+
+          start "TypeScript type checks (client)" "cd client && npm run typecheck"
+          start "Tests: @librechat/client" "cd packages/client && npm run test:ci"
+          start "Vite build verification" "cd client && npm run build:ci"
+          start "Client build recovery regression" "google-chrome --version && PLAYWRIGHT_CHANNEL=chrome npm run test:client-build"
+
+          failed=()
+          for i in "${!pids[@]}"; do
+            name=${names[$i]}
+            status=0
+            wait "${pids[$i]}" || status=$?
+            if [[ $status -eq 0 ]]; then
+              echo "::group::[PASS] $name"
+            else
+              echo "::group::[FAIL] $name (exit $status)"
+            fi
+            cat "$log_dir/$i.log"
+            echo "::endgroup::"
+            if [[ $status -ne 0 ]]; then
+              echo "::error::$name failed (exit $status)"
+              failed+=("$name")
+            fi
+          done
+
+          if [[ ${#failed[@]} -gt 0 ]]; then
+            echo "Failed checks: ${failed[*]}"
+            exit 1
+          fi
       # Here because this job has node_modules, always runs and gates no other job.
       - name: Test guard spec triggers
         if: ${{ !cancelled() }}
         run: node --test .github/scripts/guard-specs.test.mjs
 
-  build:
-    name: Build packages
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache@v5
-        with:
-          path: |
-            node_modules
-            client/node_modules
-            packages/client/node_modules
-            packages/chat/node_modules
-            packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
-          packages: data-provider client-package chat
-
-  typecheck:
-    name: TypeScript type checks (client)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache@v5
-        with:
-          path: |
-            node_modules
-            client/node_modules
-            packages/client/node_modules
-            packages/chat/node_modules
-            packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
-          packages: data-provider client-package chat
-
-      - name: Use pinned Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-
-      - name: Type check client
-        run: npm run typecheck
-        working-directory: client
-
   test-packages-chat:
-    name: 'Tests: @librechat/chat'
+    name: 'Tests: @librechat/chat (shard ${{ matrix.shard }}/2)'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache@v5
-        with:
-          path: |
-            node_modules
-            client/node_modules
-            packages/client/node_modules
-            packages/chat/node_modules
-            packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
-          packages: data-provider client-package
-
-      - name: Use pinned Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-
-      - name: Type check
-        run: npm run typecheck
-        working-directory: packages/chat
-
-      - name: Run unit tests
-        run: npm run test:ci
-        working-directory: packages/chat
-
-  test-packages-client:
-    name: 'Tests: @librechat/client'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache@v5
-        with:
-          path: |
-            node_modules
-            client/node_modules
-            packages/client/node_modules
-            packages/chat/node_modules
-            packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
-          packages: data-provider
-
-      - name: Run unit tests
-        run: npm run test:ci
-        working-directory: packages/client
-
-  test-ubuntu:
-    name: 'Tests: Ubuntu (shard ${{ matrix.shard }}/2)'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -316,16 +216,31 @@ jobs:
       - name: Restore or build workspace packages
         uses: ./.github/actions/package-builds
         with:
-          packages: data-provider client-package chat
+          packages: data-provider client-package
+
+      - name: Use pinned Bun
+        if: matrix.shard == 1
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Type check
+        if: matrix.shard == 1
+        run: npm run typecheck
+        working-directory: packages/chat
 
       - name: Run unit tests (shard ${{ matrix.shard }}/2)
-        run: npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/2
-        working-directory: client
+        run: npm run test:ci -- --shard=${{ matrix.shard }}/2
+        working-directory: packages/chat
 
-  build-verify:
-    name: Vite build verification
+  test-ubuntu:
+    name: 'Tests: Ubuntu (shard ${{ matrix.shard }}/4)'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
 
@@ -355,8 +270,9 @@ jobs:
         with:
           packages: data-provider client-package chat
 
-      - name: Build client
-        run: cd client && npm run build:ci
+      - name: Run unit tests (shard ${{ matrix.shard }}/4)
+        run: npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/4
+        working-directory: client
 
   # dev's merge queue requires this job by name (see merge-gate.yml). It depends on every
   # other job here, so a new job has to be added to `needs`; merge-gate.test.mjs fails
@@ -365,12 +281,8 @@ jobs:
     name: frontend
     needs:
       - client-build-regression
-      - build
-      - typecheck
       - test-packages-chat
-      - test-packages-client
       - test-ubuntu
-      - build-verify
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
