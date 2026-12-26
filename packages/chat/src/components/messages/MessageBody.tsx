@@ -125,6 +125,7 @@ function Body({
   const { thinkingContent, regularContent } = useMemo(() => parseThinkingContent(text), [text]);
   const pending = isSubmitting || isResuming;
   const showUnfinished =
+    !edit &&
     !pending &&
     unfinished &&
     shouldShowUnfinishedNotice({

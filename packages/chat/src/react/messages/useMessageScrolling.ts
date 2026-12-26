@@ -693,9 +693,21 @@ export default function useMessageScrolling({
     sentMessageRef.current = sentMessageId;
 
     const startedSubmitting = isSubmitting && !wasSubmittingRef.current;
+    const endedSubmitting = !isSubmitting && wasSubmittingRef.current;
 
     if (!isSubmitting) {
       wasSubmittingRef.current = false;
+      /** Keep a reader riding the bottom anchored when a terminal notice or footer mounts on the
+       *  settling commit, so the end marker stays in view without jumping back a scrolled reader. */
+      if (
+        endedSubmitting &&
+        abortScroll !== true &&
+        isRiding() &&
+        !isGlidingRef.current &&
+        performance.now() >= foldingUntilRef.current
+      ) {
+        followBottom();
+      }
     }
 
     /** The start of a turn is spent only once it can be acted on. A reader who

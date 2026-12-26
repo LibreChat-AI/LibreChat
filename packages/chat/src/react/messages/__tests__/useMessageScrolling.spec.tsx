@@ -783,6 +783,51 @@ describe('useMessageScrolling resize reconciliation', () => {
     expect(mockScrollToBottom).not.toHaveBeenCalled();
   });
 
+  it('keeps a reader riding the bottom anchored when a terminal notice mounts as submission ends', () => {
+    const view = renderScrolling({
+      contextOverrides: { isSubmitting: true, abortScroll: false },
+      messagesTree: [message],
+    });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 800;
+
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1064, configurable: true });
+    view.rerender(
+      <ScrollingInputsContext.Provider
+        value={createContextValue({ isSubmitting: false, abortScroll: false })}
+      >
+        <ScrollingHarness messagesTree={[{ ...message, unfinished: true }]} />
+      </ScrollingInputsContext.Provider>,
+    );
+
+    expect(scrollable.scrollTop).toBe(864);
+  });
+
+  it('does not pull a scrolled-up reader to the bottom when submission ends', () => {
+    const view = renderScrolling({
+      contextOverrides: { isSubmitting: true, abortScroll: false },
+      messagesTree: [message],
+    });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 400;
+    fireEvent.wheel(scrollable, { deltaY: -120 });
+
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1064, configurable: true });
+    view.rerender(
+      <ScrollingInputsContext.Provider
+        value={createContextValue({ isSubmitting: false, abortScroll: false })}
+      >
+        <ScrollingHarness messagesTree={[{ ...message, unfinished: true }]} />
+      </ScrollingInputsContext.Provider>,
+    );
+
+    expect(scrollable.scrollTop).toBe(400);
+  });
+
   /**
    * Sending arms a smooth glide down to the newest word, and the landing re-pins the
    * thread to the bottom. The landing is scheduled for the whole glide window, so a
