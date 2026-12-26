@@ -86,7 +86,10 @@ export interface ToolContexts<TContext> {
 
 /** What differs between the entry points. Each function is already bound to the run it serves. */
 export interface AgentRunHost<TAdmitted, TTurn extends RunTurn = RunTurn, TContext = unknown>
-  extends Pick<InitializeAgentParams, 'resolveWebSearchGrant' | 'resolveLinkedInstructions'> {
+  extends Pick<
+    InitializeAgentParams,
+    'resolveWebSearchGrant' | 'resolveRunCodeGrant' | 'resolveLinkedInstructions'
+  > {
   /** The entry point's own checks and reads, which run beside the ones of the run's access. */
   admit: () => Promise<TAdmitted>;
   /** Settles what the main agent is set up from. Nothing has been loaded for an agent yet. */
@@ -271,6 +274,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
       agentsConfig?.statefulCodeSessions?.allowedEnvironments,
     ),
     resolveWebSearchGrant: host.resolveWebSearchGrant,
+    resolveRunCodeGrant: host.resolveRunCodeGrant,
     resolveLinkedInstructions: host.resolveLinkedInstructions,
     recordLinkedPromptUsage: !run.isResume,
   };

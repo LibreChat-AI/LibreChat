@@ -51,6 +51,29 @@ describe('resolveAgentParameterSettings — web_search role gating', () => {
   });
 });
 
+describe('resolveAgentParameterSettings — code_execution role gating', () => {
+  const settings = (runCodeAllowed: boolean) =>
+    resolveAgentParameterSettings({
+      endpointsConfig: {},
+      startupConfig: undefined,
+      model: 'gemini-3.5-flash',
+      provider: 'google',
+      webSearchAllowed: true,
+      runCodeAllowed,
+    });
+
+  it('offers code_execution on google when the role grants RUN_CODE', () => {
+    expect(settings(true).visibleParameters.map((param) => param.key)).toContain('code_execution');
+  });
+
+  it('withholds code_execution but keeps it prunable when the role denies RUN_CODE', () => {
+    const denied = settings(false);
+    expect(denied.visibleParameters.map((param) => param.key)).not.toContain('code_execution');
+    const stored = { model: 'gemini-3.5-flash', code_execution: true } as never;
+    expect(pruneAgentModelParameters(stored, denied)).toEqual(stored);
+  });
+});
+
 /**
  * A parameter the role may not see is still part of the endpoint schema. Pruning
  * has to keep recognising it, or a user without the permission opening someone

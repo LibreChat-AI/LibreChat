@@ -190,6 +190,10 @@ export const conversationPreset: {
   url_context: {
     type: BooleanConstructor;
   };
+  /** Google API: server-side Code Execution tool */
+  code_execution: {
+    type: BooleanConstructor;
+  };
   disableStreaming: {
     type: BooleanConstructor;
   };
@@ -378,6 +382,10 @@ export const conversationPreset: {
   },
   /** Google API: URL Context tool (+ native YouTube video understanding) */
   url_context: {
+    type: Boolean,
+  },
+  /** Google API: server-side Code Execution tool */
+  code_execution: {
     type: Boolean,
   },
   disableStreaming: {

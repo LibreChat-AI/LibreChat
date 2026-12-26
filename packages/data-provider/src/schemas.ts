@@ -1546,6 +1546,8 @@ export const tConversationSchema = z.object({
   web_search: z.boolean().optional(),
   /* Google API: URL Context tool (+ native YouTube video understanding) */
   url_context: z.boolean().optional(),
+  /* Google API: server-side Code Execution tool */
+  code_execution: z.boolean().optional(),
   /* disable streaming */
   disableStreaming: z.boolean().optional(),
   /* agents */
@@ -1668,6 +1670,8 @@ export const tQueryParamsSchema = tConversationSchema
     web_search: true,
     /** @endpoints google */
     url_context: true,
+    /** @endpoints google */
+    code_execution: true,
     /** @endpoints openAI, custom, azureOpenAI */
     disableStreaming: true,
     /** @endpoints google, anthropic, bedrock */
@@ -1821,6 +1825,7 @@ export const googleBaseSchema = tConversationSchema.pick({
   thinkingLevel: true,
   web_search: true,
   url_context: true,
+  code_execution: true,
   fileTokenLimit: true,
   iconURL: true,
   greeting: true,

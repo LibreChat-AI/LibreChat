@@ -2148,6 +2148,62 @@ describe('getGoogleConfig', () => {
     });
   });
 
+  describe('Code Execution Functionality', () => {
+    const credentials = {
+      [AuthKeys.GOOGLE_API_KEY]: 'test-api-key',
+    };
+
+    it('should combine codeExecution with googleSearch and urlContext', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: {
+          model: 'gemini-3.5-flash',
+          web_search: true,
+          url_context: true,
+          code_execution: true,
+        },
+      });
+
+      expect(result.tools).toEqual([
+        { googleSearch: {} },
+        { urlContext: {} },
+        { codeExecution: {} },
+      ]);
+      expect(result.llmConfig).not.toHaveProperty('code_execution');
+    });
+
+    it('should not include the codeExecution tool when code_execution is false', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-3.5-flash', code_execution: false },
+      });
+
+      expect(result.tools).not.toContainEqual({ codeExecution: {} });
+    });
+
+    it('should let addParams override a defaultParams code_execution', () => {
+      const enabled = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-3.5-flash' },
+        defaultParams: { code_execution: true },
+      });
+      const overridden = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-3.5-flash' },
+        defaultParams: { code_execution: true },
+        addParams: { code_execution: false },
+      });
+
+      expect(enabled.tools).toContainEqual({ codeExecution: {} });
+      expect(overridden.tools).not.toContainEqual({ codeExecution: {} });
+    });
+
+    it('should disable code execution via dropParams', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-3.5-flash', code_execution: true },
+        dropParams: ['code_execution'],
+      });
+
+      expect(result.tools).not.toContainEqual({ codeExecution: {} });
+    });
+  });
+
   describe('Default and Add Parameters', () => {
     it('should apply default parameters when fields are undefined', () => {
       const credentials = {

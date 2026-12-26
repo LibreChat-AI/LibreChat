@@ -673,6 +673,7 @@ export function getGoogleConfig(
   const {
     web_search,
     url_context,
+    code_execution,
     thinkingLevel,
     thinking = googleSettings.thinking.default,
     thinkingBudget = googleSettings.thinkingBudget.default,
@@ -686,6 +687,7 @@ export function getGoogleConfig(
 
   let enableWebSearch = web_search;
   let enableUrlContext = url_context;
+  let enableCodeExecution = code_execution;
 
   const llmConfig = removeNullishValues(
     {
@@ -823,6 +825,13 @@ export function getGoogleConfig(
         continue;
       }
 
+      if (key === 'code_execution') {
+        if (enableCodeExecution === undefined && typeof value === 'boolean') {
+          enableCodeExecution = value;
+        }
+        continue;
+      }
+
       if (knownGoogleParams.has(key)) {
         /** Route known Google params to llmConfig only if undefined */
         applyDefaultParams(llmConfig as Record<string, unknown>, { [key]: value });
@@ -853,6 +862,13 @@ export function getGoogleConfig(
         continue;
       }
 
+      if (key === 'code_execution') {
+        if (typeof value === 'boolean') {
+          enableCodeExecution = value;
+        }
+        continue;
+      }
+
       if (knownGoogleParams.has(key)) {
         /** Route known Google params to llmConfig */
         (llmConfig as Record<string, unknown>)[key] = value;
@@ -874,6 +890,11 @@ export function getGoogleConfig(
 
       if (param === 'url_context') {
         enableUrlContext = false;
+        return;
+      }
+
+      if (param === 'code_execution') {
+        enableCodeExecution = false;
         return;
       }
 
@@ -954,6 +975,10 @@ export function getGoogleConfig(
         `[getGoogleConfig] url_context enabled but model "${urlContextModel}" does not support the URL Context tool (Gemini 2.5+ only); skipping.`,
       );
     }
+  }
+
+  if (enableCodeExecution) {
+    tools.push({ codeExecution: {} });
   }
 
   const resolvedThinkingLevel = (llmConfig as { thinkingConfig?: GoogleThinkingConfig })
