@@ -980,6 +980,8 @@ export class MCPConnectionFactory {
       if (this.oboRefreshError) {
         throw this.oboRefreshError;
       }
+      /** A stopped caller ends with its own reason, so that others who joined it go on alone. */
+      this.signal?.throwIfAborted();
       throw error;
     }
   }
@@ -1788,24 +1790,29 @@ export class MCPConnectionFactory {
   /**
    * Drops any cached COMPLETED `mcp_oauth` flow state so that
    * `handleOAuthRequired`'s recent-completion fast path can't re-serve the
-   * tokens that the resource server just rejected.
+   * tokens that the resource server just rejected. When none were `refused`, the sign-in can have
+   * ended since the caller found no tokens: then these are returned, and the state is kept.
    */
-  protected async invalidateCompletedOAuthFlow(): Promise<void> {
+  protected async invalidateCompletedOAuthFlow(refused = true): Promise<MCPOAuthTokens | null> {
     if (!this.flowManager || !this.userId) {
-      return;
+      return null;
     }
     const flowId = this.getBaseFlowId();
     try {
       const existing = await this.flowManager.getFlowState(flowId, 'mcp_oauth');
       if (!existing || existing.status !== 'COMPLETED') {
-        return;
+        return null;
       }
       const meta = existing.metadata as MCPOAuthFlowMetadata | undefined;
       if (!this.isCurrentTenantOAuthFlow(meta)) {
         logger.debug(
           `${this.logPrefix} Skipping completed mcp_oauth invalidation for a different tenant`,
         );
-        return;
+        return null;
+      }
+      const tokens = refused ? null : await this.getOAuthTokens().catch(() => null);
+      if (tokens) {
+        return tokens;
       }
       const oldState = meta?.state;
       const result = await this.flowManager.deleteFlowIfCurrent(
@@ -1820,6 +1827,7 @@ export class MCPConnectionFactory {
     } catch {
       logger.debug(`${this.logPrefix} Failed to invalidate completed mcp_oauth cache`);
     }
+    return null;
   }
 
   private isCurrentTenantOAuthFlow(meta: MCPOAuthFlowMetadata | undefined): boolean {
@@ -2403,7 +2411,14 @@ export class MCPConnectionFactory {
       // `handleOAuthRequired`'s recent-completion fast path can't re-serve the
       // tokens the resource server just rejected (see the `PENDING_STALE_MS`
       // window in `handleOAuthRequired`).
-      await this.invalidateCompletedOAuthFlow();
+      const signedInMeanwhile = await this.invalidateCompletedOAuthFlow(
+        data.skipSilentRefresh !== true || isRequestRecovery,
+      );
+      if (signedInMeanwhile) {
+        connection.setOAuthTokens(signedInMeanwhile);
+        connection.emit('oauthHandled', 'interactive' satisfies t.OAuthHandledSource);
+        return;
+      }
 
       if (this.remote) {
         const signedIn = await this.signInThroughWeb(oauthLeaseId, oauthLeaseGeneration);
