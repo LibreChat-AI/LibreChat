@@ -81,6 +81,10 @@ export class ResumableRun {
   /** Whether the server named the current submission's user message (`created`, or a resume's
    *  sync). Only a run whose identity it confirmed is remembered when the user leaves. */
   identityConfirmed = false;
+  /** Whether the pane's active run id has been renewed for the current submission. A fast run
+   *  that settles via `final` or terminal recovery without seeing `created` or `sync` still needs
+   *  a fresh run id so autoplay and live-reply observers treat its reply as a new run. */
+  activeRunRenewed = false;
 
   constructor(readonly scheduler: ResumableScheduler = browserScheduler) {}
 
