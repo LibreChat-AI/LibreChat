@@ -2514,6 +2514,52 @@ describe("the owner's grant, made through the consent service", () => {
       }
     });
 
+    it('keeps the tools the owner chose, whatever the agent has gained, until they choose again', async () => {
+      const tools = ['web_search', 'query_mcp_warehouse'];
+      const getNodes = async (ids: string[]) =>
+        ids.map((id) => ({
+          id,
+          provider: 'test',
+          model: 'test',
+          tools: [...tools],
+          agent_ids: [],
+        }));
+      host = served({ enrollment: enrollment(getNodes) });
+      const subscription = await made();
+      const identity = identityOf(subscription);
+      const choose = async (chosen: string[]) => {
+        const offered = await host.service.view(identity);
+        await host.service.confirm(identity, {
+          offerDigest: offered.offer!.digest,
+          expectedRevision: offered.revision,
+          lifetimeHours: 168,
+          allow: {},
+          tools: chosen,
+        });
+      };
+      await choose(['web_search']);
+      await age(subscription, 6 * DAY);
+      const before = await stored(subscription);
+      tools.push('list_mcp_warehouse');
+
+      await host.renewGrants(signedIn, bounds);
+
+      const after = await stored(subscription);
+      const { grantedAtMs, absoluteExpiresAtMs } = after!.grant!;
+      expect(absoluteExpiresAtMs).toBeGreaterThan(before!.grant!.absoluteExpiresAtMs!);
+      expect(after!.grant).toEqual({ ...before!.grant, grantedAtMs, absoluteExpiresAtMs });
+      expect(after!.grant!.tools).toEqual([{ agentId: AGENT, tools: ['web_search'] }]);
+      const { tools: shown } = await host.service.view(identity);
+      expect(shown.offered).toEqual(expect.arrayContaining(tools));
+      expect(shown.allowed).toEqual(['web_search']);
+
+      await choose(['web_search', 'list_mcp_warehouse']);
+      expect((await host.service.view(identity)).tools.allowed.sort()).toEqual([
+        'list_mcp_warehouse',
+        'web_search',
+      ]);
+    });
+
     it('renews nothing where the operator turned it off, or another tenant is named', async () => {
       host = served();
       const subscription = await made();
