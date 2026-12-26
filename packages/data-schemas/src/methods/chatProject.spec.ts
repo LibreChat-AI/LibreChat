@@ -275,6 +275,75 @@ describe('ChatProject methods', () => {
     expect(refreshedProject?.lastConversationAt?.toISOString()).toBe(visibleDate.toISOString());
   });
 
+  it('uses only visible chats in the tenant for the latest tie and expiry watermark', async () => {
+    await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+      const project = await methods.createChatProject(user, { name: 'Scoped stats' });
+      const chatProjectId = project._id!.toString();
+      const updatedAt = new Date();
+      const expiry = new Date(updatedAt.getTime() + 120_000);
+      const base = { user, chatProjectId, tenantId: 'tenant-a', updatedAt };
+      const hidden = {
+        ...base,
+        isTemporary: false,
+        expiredAt: new Date(updatedAt.getTime() + 60_000),
+        updatedAt: new Date(updatedAt.getTime() + 1000),
+      };
+      await Conversation.collection.insertMany([
+        { ...base, conversationId: 'expiring', isTemporary: false, expiredAt: expiry },
+        { ...base, conversationId: 'legacy' },
+        { ...hidden, conversationId: 'archived', isArchived: true },
+        { ...hidden, conversationId: 'child', subagentThread: { parentConversationId: 'legacy' } },
+        { ...hidden, conversationId: 'foreign', tenantId: 'tenant-b' },
+        { ...hidden, conversationId: 'other-owner', user: otherUser },
+        { ...hidden, conversationId: 'missing-flag', isTemporary: null },
+      ]);
+
+      const refreshed = await refreshChatProjectStatsForUser(mongoose, user, chatProjectId);
+      expect(refreshed).toMatchObject({
+        conversationCount: 2,
+        lastConversationId: 'legacy',
+        lastConversationAt: updatedAt,
+      });
+      expect(refreshed).not.toHaveProperty('nextConversationExpiryAt');
+      const stored = await ChatProject.findById(chatProjectId)
+        .select('+nextConversationExpiryAt')
+        .lean();
+      expect(stored?.nextConversationExpiryAt).toEqual(expiry);
+    });
+  });
+
+  it('falls back to legacy creation time and clears the stats when the last chat disappears', async () => {
+    const project = await methods.createChatProject(user, { name: 'Legacy chat' });
+    const chatProjectId = project._id!.toString();
+    const createdAt = new Date();
+    await Conversation.collection.insertOne({
+      user,
+      chatProjectId,
+      conversationId: 'legacy',
+      createdAt,
+    });
+
+    await expect(
+      refreshChatProjectStatsForUser(mongoose, user, chatProjectId),
+    ).resolves.toMatchObject({
+      conversationCount: 1,
+      lastConversationId: 'legacy',
+      lastConversationAt: createdAt,
+    });
+
+    await Conversation.deleteOne({ user, chatProjectId });
+    await refreshChatProjectStatsForUser(mongoose, user, chatProjectId);
+    const stored = await ChatProject.findById(chatProjectId)
+      .select('+nextConversationExpiryAt')
+      .lean();
+    expect(stored).toMatchObject({
+      conversationCount: 0,
+      lastConversationId: null,
+      lastConversationAt: null,
+      nextConversationExpiryAt: null,
+    });
+  });
+
   it('retries instead of overwriting a newer concurrent stats update', async () => {
     const project = await methods.createChatProject(user, { name: 'Concurrent Stats' });
     const chatProjectId = project._id!.toString();
@@ -1688,7 +1757,7 @@ describe('reconciling stale project stats after conversation TTL expiry', () => 
     }
 
     const beforeExpiry = await ChatProject.findById(projectId).lean<IChatProject>();
-    const countSpy = jest.spyOn(Conversation, 'countDocuments');
+    const aggregateSpy = jest.spyOn(Conversation, 'aggregate');
 
     // Before the first expiry: reads stay accurate and do not recount.
     jest.setSystemTime(new Date(t0.getTime() + 30 * 60_000));
@@ -1699,7 +1768,7 @@ describe('reconciling stale project stats after conversation TTL expiry', () => 
     expect(readEarly).not.toHaveProperty('nextConversationExpiryAt');
     expect(listEarly.projects[0]?.conversationCount).toBe(3);
     expect(listEarly.projects[0]).not.toHaveProperty('nextConversationExpiryAt');
-    expect(countSpy).not.toHaveBeenCalled();
+    expect(aggregateSpy).not.toHaveBeenCalled();
 
     // Past t1 (exp-1 expired but not yet deleted by MongoDB TTL): reconciles once and preserves updatedAt.
     jest.setSystemTime(new Date(t1.getTime() + 60_000));
@@ -1709,11 +1778,11 @@ describe('reconciling stale project stats after conversation TTL expiry', () => 
     expect(afterFirstExpiry?.updatedAt).toEqual(beforeExpiry?.updatedAt);
 
     // Steady state between t1 and t2: watermark moved to t2, so no recount happens.
-    countSpy.mockClear();
+    aggregateSpy.mockClear();
     jest.setSystemTime(new Date(t1.getTime() + 30 * 60_000));
     const steadyRead = await methods.getOwnedChatProject(owner, projectId);
     expect(steadyRead?.conversationCount).toBe(2);
-    expect(countSpy).not.toHaveBeenCalled();
+    expect(aggregateSpy).not.toHaveBeenCalled();
 
     // Past t2 and MongoDB TTL removes expired rows directly: listChatProjects reconciles to the remaining chat.
     jest.setSystemTime(new Date(t2.getTime() + 60_000));
@@ -1728,11 +1797,11 @@ describe('reconciling stale project stats after conversation TTL expiry', () => 
     expect(listAfterTtl.projects[0]).not.toHaveProperty('nextConversationExpiryAt');
 
     // No expiring chats remain: watermark is null, so later reads do not recount.
-    countSpy.mockClear();
+    aggregateSpy.mockClear();
     const afterReconcile = await methods.getOwnedChatProject(owner, projectId);
     expect(afterReconcile?.conversationCount).toBe(1);
     expect(afterReconcile?.updatedAt).toEqual(beforeExpiry?.updatedAt);
-    expect(countSpy).not.toHaveBeenCalled();
+    expect(aggregateSpy).not.toHaveBeenCalled();
   });
 
   it('reconciles a legacy project without an expiry watermark once on read', async () => {
@@ -1782,10 +1851,10 @@ describe('reconciling stale project stats after conversation TTL expiry', () => 
       updatedAt: staleAt,
     });
 
-    const countSpy = jest.spyOn(Conversation, 'countDocuments');
+    const aggregateSpy = jest.spyOn(Conversation, 'aggregate');
     const secondRead = await methods.getOwnedChatProject(owner, projectId);
     expect(secondRead?.conversationCount).toBe(2);
-    expect(countSpy).not.toHaveBeenCalled();
+    expect(aggregateSpy).not.toHaveBeenCalled();
   });
 
   it('maintains global lastConversationAt order and pagination across more than three pages of stale projects', async () => {
@@ -1945,7 +2014,9 @@ describe('reconciling stale project stats after conversation TTL expiry', () => 
       },
     );
 
-    jest.spyOn(Conversation, 'countDocuments').mockRejectedValueOnce(new Error('db unavailable'));
+    jest.spyOn(Conversation, 'aggregate').mockImplementationOnce(() => {
+      throw new Error('db unavailable');
+    });
 
     await expect(methods.getOwnedChatProject(owner, projectId)).rejects.toThrow('db unavailable');
   });
