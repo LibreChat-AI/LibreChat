@@ -55,4 +55,38 @@ describe('policyUrls', () => {
       }),
     ).toBe(false);
   });
+
+  it('publishes the URL for the requested language', () => {
+    const startupConfig = {
+      interface: {
+        privacyPolicy: {
+          externalUrl: { nl: 'https://example.com/privacy-nl', en: 'https://example.com/privacy' },
+        },
+        termsOfService: {
+          externalUrl: { nl: 'https://example.com/terms-nl', en: 'https://example.com/terms' },
+        },
+      },
+    };
+
+    expect(policyUrls(startupConfig, 'nl')).toEqual({
+      privacyPolicyUrl: 'https://example.com/privacy-nl',
+      termsOfServiceUrl: 'https://example.com/terms-nl',
+    });
+    expect(policyUrls(startupConfig, 'en')).toEqual({
+      privacyPolicyUrl: 'https://example.com/privacy',
+      termsOfServiceUrl: 'https://example.com/terms',
+    });
+  });
+
+  it('falls back to English when the requested language is missing', () => {
+    expect(publishedPolicyUrl({ en: 'https://example.com/privacy' }, 'nl')).toBe(
+      'https://example.com/privacy',
+    );
+  });
+
+  it('publishes nothing when the resolved locale URL would run script', () => {
+    expect(
+      publishedPolicyUrl({ nl: 'javascript:alert(1)', en: 'https://example.com/privacy' }, 'nl'),
+    ).toBeUndefined();
+  });
 });

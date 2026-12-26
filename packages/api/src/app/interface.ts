@@ -1,8 +1,11 @@
 import { isSafeLinkUrl } from 'librechat-data-provider';
-import type { TTermsOfService } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 
 type InterfaceConfig = NonNullable<AppConfig['interfaceConfig']>;
+
+type LocalizedExternalUrl =
+  | NonNullable<NonNullable<InterfaceConfig['privacyPolicy']>['externalUrl']>
+  | NonNullable<NonNullable<InterfaceConfig['termsOfService']>['externalUrl']>;
 
 type PreLoginInterface = Pick<
   InterfaceConfig,
@@ -27,8 +30,23 @@ function isYamlNode(value: unknown): value is YamlNode {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isLanguageMap(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function safeLocalizedExternalUrl(
+  externalUrl: Record<string, unknown>,
+): Record<string, string> | undefined {
+  const safe = Object.fromEntries(
+    Object.entries(externalUrl).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && isSafeLinkUrl(entry[1]),
+    ),
+  );
+  return Object.keys(safe).length > 0 ? safe : undefined;
+}
+
 /** The policy link without its `externalUrl` when `isSafeLinkUrl` refuses it. */
-function withSafeExternalUrl<T extends Pick<TTermsOfService, 'externalUrl'>>(
+function withSafeExternalUrl<T extends { externalUrl?: LocalizedExternalUrl }>(
   link: T | undefined,
 ): T | undefined {
   if (!link) {
@@ -37,6 +55,13 @@ function withSafeExternalUrl<T extends Pick<TTermsOfService, 'externalUrl'>>(
   const externalUrl: unknown = link.externalUrl;
   if (externalUrl == null || (typeof externalUrl === 'string' && isSafeLinkUrl(externalUrl))) {
     return link;
+  }
+  if (isLanguageMap(externalUrl)) {
+    const safe = safeLocalizedExternalUrl(externalUrl);
+    if (safe != null && Object.keys(safe).length === Object.keys(externalUrl).length) {
+      return link;
+    }
+    return { ...link, externalUrl: safe };
   }
   return { ...link, externalUrl: undefined };
 }
@@ -82,15 +107,30 @@ export function checkConfigPolicyLinks(config: unknown): ConfigPolicyLinkCheck {
   const checked: YamlNode = { ...interfaceConfig };
   for (const field of POLICY_LINK_FIELDS) {
     const link = interfaceConfig[field];
-    if (!isYamlNode(link) || typeof link.externalUrl !== 'string') {
+    if (!isYamlNode(link)) {
       continue;
     }
-    if (isSafeLinkUrl(link.externalUrl)) {
+    if (typeof link.externalUrl === 'string') {
+      if (isSafeLinkUrl(link.externalUrl)) {
+        continue;
+      }
+      const { externalUrl: _dropped, ...rest } = link;
+      checked[field] = rest;
+      dropped.push(`interface.${field}.externalUrl`);
       continue;
     }
-    const { externalUrl: _dropped, ...rest } = link;
-    checked[field] = rest;
-    dropped.push(`interface.${field}.externalUrl`);
+    if (!isLanguageMap(link.externalUrl)) {
+      continue;
+    }
+    const safe = safeLocalizedExternalUrl(link.externalUrl);
+    const unsafeKeys = Object.keys(link.externalUrl).filter(
+      (key) => safe == null || !(key in safe),
+    );
+    if (unsafeKeys.length === 0) {
+      continue;
+    }
+    checked[field] = { ...link, externalUrl: safe };
+    dropped.push(...unsafeKeys.map((key) => `interface.${field}.externalUrl.${key}`));
   }
   if (dropped.length === 0) {
     return { config, dropped };

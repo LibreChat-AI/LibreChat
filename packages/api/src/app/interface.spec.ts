@@ -106,6 +106,17 @@ describe('withSafePolicyLinks', () => {
       externalUrl: undefined,
     });
   });
+
+  it('keeps a language map and drops only an unsafe locale', () => {
+    const privacyPolicy = {
+      externalUrl: { nl: 'javascript:alert(1)', en: 'https://example.com/privacy' },
+      openNewTab: true,
+    };
+    expect(withSafePolicyLinks({ privacyPolicy }).privacyPolicy).toEqual({
+      externalUrl: { en: 'https://example.com/privacy' },
+      openNewTab: true,
+    });
+  });
 });
 
 describe('checkConfigPolicyLinks', () => {
@@ -145,5 +156,28 @@ describe('checkConfigPolicyLinks', () => {
       dropped: ['interface.privacyPolicy.externalUrl'],
     });
     expect(config.interface.privacyPolicy.externalUrl).toBe('\ufeffjavascript:alert(1)');
+  });
+
+  it('drops only the unsafe locale from a language map', () => {
+    const config = {
+      interface: {
+        privacyPolicy: {
+          externalUrl: { nl: 'javascript:alert(1)', en: 'https://example.com/privacy' },
+          openNewTab: true,
+        },
+      },
+    };
+
+    expect(checkConfigPolicyLinks(config)).toEqual({
+      config: {
+        interface: {
+          privacyPolicy: {
+            externalUrl: { en: 'https://example.com/privacy' },
+            openNewTab: true,
+          },
+        },
+      },
+      dropped: ['interface.privacyPolicy.externalUrl.nl'],
+    });
   });
 });

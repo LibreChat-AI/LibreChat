@@ -3938,6 +3938,36 @@ describe('policy link URLs', () => {
       parseInterface({ privacyPolicy: { externalUrl: 'mailto:privacy@example.com' } }).success,
     ).toBe(true);
   });
+
+  it('accepts language-keyed privacy and terms URLs and localized modal text', () => {
+    const result = parseInterface({
+      privacyPolicy: {
+        externalUrl: { nl: 'https://example.com/privacy-nl', en: 'https://example.com/privacy' },
+      },
+      termsOfService: {
+        externalUrl: { nl: 'https://example.com/terms-nl', en: '/terms' },
+        modalTitle: { nl: 'Voorwaarden', en: 'Terms' },
+        modalContent: { nl: '# Voorwaarden', en: '# Terms' },
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data.interface.privacyPolicy?.externalUrl).toEqual({
+      nl: 'https://example.com/privacy-nl',
+      en: 'https://example.com/privacy',
+    });
+  });
+
+  it('rejects a script URL inside a language-keyed policy map', () => {
+    const result = parseInterface({
+      privacyPolicy: {
+        externalUrl: { nl: 'javascript:alert(1)', en: 'https://example.com/privacy' },
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(result.success ? [] : result.error.issues.map((issue) => issue.path)).toEqual([
+      ['interface', 'privacyPolicy', 'externalUrl', 'nl'],
+    ]);
+  });
 });
 
 describe('built-in endpoint model lists', () => {

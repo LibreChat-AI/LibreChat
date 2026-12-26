@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ZodError } from 'zod';
 import type { TEndpointsConfig, TModelsConfig, TConfig } from './types';
+import type { LocalizedStringInput } from './schemas';
 import {
   MAX_SUBAGENTS,
   MAX_SUBAGENTS_CEILING,
@@ -4677,6 +4678,8 @@ const linkUrlSchema = z
   .string()
   .refine(isSafeLinkUrl, { message: 'must be an http(s), mailto: or tel: URL, or a relative URL' });
 
+const localizedLinkUrlSchema = z.union([linkUrlSchema, z.record(z.string(), linkUrlSchema)]);
+
 /**
  * Whether a configured brand image URL may become an `<img>` or icon `<link>` source: an http(s)
  * URL or a path relative to the app. Other schemes (`data:`, `javascript:`, `blob:`) and
@@ -4709,11 +4712,11 @@ export const logoSchema = z.object({
 export type TLogoConfig = z.infer<typeof logoSchema>;
 
 const termsOfServiceSchema = z.object({
-  externalUrl: linkUrlSchema.optional(),
+  externalUrl: localizedLinkUrlSchema.optional(),
   openNewTab: z.boolean().optional(),
   modalAcceptance: z.boolean().optional(),
-  modalTitle: z.string().optional(),
-  modalContent: z.string().or(z.array(z.string())).optional(),
+  modalTitle: localizedStringSchema.optional(),
+  modalContent: localizedStringSchema.or(z.array(z.string())).optional(),
 });
 
 export type TTermsOfService = z.infer<typeof termsOfServiceSchema>;
@@ -4994,7 +4997,7 @@ export const interfaceSchema = z
     playground: z.boolean().default(true),
     privacyPolicy: z
       .object({
-        externalUrl: linkUrlSchema.optional(),
+        externalUrl: localizedLinkUrlSchema.optional(),
         openNewTab: z.boolean().optional(),
       })
       .optional(),
@@ -6031,13 +6034,20 @@ export type TStartupConfig = {
 
 export type TSharedLinkStartupInterface = Pick<
   Partial<TInterfaceConfig>,
-  | 'privacyPolicy'
-  | 'termsOfService'
-  | 'codeHighlightThrottleMs'
-  | 'theme'
-  | 'artifactUndocking'
-  | 'analyticsConsent'
->;
+  'codeHighlightThrottleMs' | 'theme' | 'artifactUndocking' | 'analyticsConsent'
+> & {
+  privacyPolicy?: {
+    externalUrl?: LocalizedStringInput;
+    openNewTab?: boolean;
+  };
+  termsOfService?: {
+    externalUrl?: LocalizedStringInput;
+    openNewTab?: boolean;
+    modalAcceptance?: boolean;
+    modalTitle?: LocalizedStringInput;
+    modalContent?: LocalizedStringInput | string[];
+  };
+};
 
 export type TSharedLinkStartupConfig = Pick<TStartupConfig, 'appTitle'> &
   Pick<

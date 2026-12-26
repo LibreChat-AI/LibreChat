@@ -411,14 +411,25 @@ interface:
   # Privacy policy settings
   privacyPolicy:
     externalUrl: 'https://librechat.ai/privacy-policy'
+    # Or one URL per language, picked by the user's UI language:
+    # externalUrl:
+    #   en: 'https://librechat.ai/privacy-policy'
+    #   es: 'https://librechat.ai/es/privacy-policy'
     openNewTab: true
 
   # Terms of service
   termsOfService:
     externalUrl: 'https://librechat.ai/tos'
+    # Or one URL, title and body per language:
+    # externalUrl:
+    #   en: 'https://librechat.ai/tos'
+    #   es: 'https://librechat.ai/es/tos'
     openNewTab: true
     modalAcceptance: true
     modalTitle: 'Terms of Service for LibreChat'
+    # modalTitle:
+    #   en: 'Terms of Service for LibreChat'
+    #   es: 'Términos de servicio de LibreChat'
     modalContent: |
       # Terms and Conditions for LibreChat
 
