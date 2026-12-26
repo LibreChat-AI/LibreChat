@@ -4,8 +4,10 @@ import request from 'supertest';
 import { Run, Constants } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
+  mcpToolItem,
   Permissions,
   PermissionTypes,
+  Constants as ClientConstants,
   FileSources,
   AgentCapabilities,
   MAX_RUN_GRANT_ITEMS,
@@ -101,6 +103,7 @@ import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
+import { createSkillLister } from '~/agents/authority/groups';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createRunSecrets } from '~/agents/host/secret';
 import { createSubscriptionHandlers } from './handlers';
@@ -2636,12 +2639,44 @@ describe("the owner's grant, made through the consent service", () => {
 
 describe('saving a subscription, and the tool access it renews', () => {
   const HOUR = 3_600_000;
-  let nodes: Record<string, { tools: string[]; agent_ids?: string[] }>;
+  const WHOLE = `${ClientConstants.mcp_all}${ClientConstants.mcp_delimiter}orders`;
+  let nodes: Record<
+    string,
+    { tools: string[]; agent_ids?: string[]; skills?: string[]; skills_enabled?: boolean }
+  >;
   let app: express.Express;
+  /** What the MCP server answers when asked for its tools, and the owner's skills by id. */
+  let serverTools: string[] | Error | Promise<never>;
+  /** The names of the servers the owner can reach. */
+  let reachable: string[] | Error | Promise<never>;
+  let skills: Map<string, string>;
 
   beforeEach(() => {
     nodes = { [AGENT]: { tools: ['web_search', 'file_search'] } };
+    serverTools = ['read_mcp_orders', 'write_mcp_orders'];
+    reachable = ['orders'];
+    skills = new Map();
     host = build({
+      groups: {
+        listTools: async () => {
+          if (serverTools instanceof Error) throw serverTools;
+          return serverTools;
+        },
+        listSkills: createSkillLister<string>({
+          getRoleByName: async () =>
+            ({ permissions: { [PermissionTypes.SKILLS]: { [Permissions.USE]: true } } }) as IRole,
+          findAccessibleResources: async () => [...skills.keys()],
+          withDeploymentSkillIds: (ids) => ids,
+          listSkillsByAccess: async ({ accessibleIds }) => ({
+            skills: accessibleIds.map((_id) => ({
+              _id,
+              name: skills.get(_id)!,
+              authorName: 'Ada',
+            })),
+            after: null,
+          }),
+        }),
+      },
       getRoleByName: async () =>
         ({
           permissions: {
@@ -2652,13 +2687,21 @@ describe('saving a subscription, and the tool access it renews', () => {
       enrollment: {
         getAppConfig: async () =>
           ({
-            endpoints: { agents: { capabilities: [AgentCapabilities.tools] } },
+            endpoints: {
+              agents: { capabilities: [AgentCapabilities.tools, AgentCapabilities.skills] },
+            },
           }) as unknown as AppConfig,
         getModelsConfig: async () => ({ test: ['test'] }),
         ensureConfigServers: async () => ({}),
-        getServers: async () => ({
-          orders: { type: 'streamable-http', url: 'https://orders.example.com/mcp' } as const,
-        }),
+        getServers: async () => {
+          if (reachable instanceof Error) throw reachable;
+          return Object.fromEntries(
+            (await reachable).map((name) => [
+              name,
+              { type: 'streamable-http', url: 'https://orders.example.com/mcp' } as const,
+            ]),
+          );
+        },
         getNodes: async (ids: string[]) =>
           ids.map((id) => ({ id, provider: 'test', model: 'test', agent_ids: [], ...nodes[id] })),
         resolveGraphAccess: async () => ({}) as AgentGraphAccessContext,
@@ -2737,8 +2780,8 @@ describe('saving a subscription, and the tool access it renews', () => {
       });
 
   /** Starts the run of one delivery and loads the agent's tools, as its initialization does. */
-  async function run(subscription: Subscription, tools = nodes[AGENT].tools) {
-    const input = inputFor(delivery(subscription.id));
+  async function run(subscription: Subscription, tools = nodes[AGENT].tools, signal?: AbortSignal) {
+    const input = { ...inputFor(delivery(subscription.id)), signal };
     await place(input);
     const loaded = narrowGrantedTools(input.req, AGENT, tools);
     return { input, loaded };
@@ -2796,6 +2839,407 @@ describe('saving a subscription, and the tool access it renews', () => {
     expect(stored.tools).toEqual([{ agentId: AGENT, tools: ['file_search', 'web_search'] }]);
     nodes[AGENT].tools.push('execute_code');
     expect((await run(subscription)).loaded).toEqual(['web_search', 'file_search']);
+  });
+
+  describe('a whole server and all skills of an agent', () => {
+    const [ONE, TWO] = ['a'.repeat(24), 'b'.repeat(24)];
+    const singles = ['read_mcp_orders', 'write_mcp_orders'];
+
+    /** A grant made before each tool was named, which holds the groups as they are. */
+    async function heldWhole(...tools: string[]) {
+      const subscription = await made();
+      await grant(subscription, { tools: [{ agentId: AGENT, tools }] });
+      return subscription;
+    }
+
+    it('are offered and allowed one by one, without what is added later', async () => {
+      nodes[AGENT] = { tools: [WHOLE], skills_enabled: true };
+      skills.set(ONE, 'Release notes');
+      const subscription = await allowed(['read_mcp_orders', `skills:${ONE}`]);
+      const shown = await view(subscription);
+      expect(shown.tools).toMatchObject({
+        offered: ['read_mcp_orders', `skills:${ONE}`, 'write_mcp_orders'],
+        allowed: ['read_mcp_orders', `skills:${ONE}`],
+        labels: { [`skills:${ONE}`]: 'Release notes' },
+      });
+      serverTools = [...singles, 'remove_mcp_orders'];
+      skills.set(TWO, 'Later');
+      const { loaded, input } = await run(subscription, [
+        WHOLE,
+        'skills',
+        `skills:${ONE}`,
+        `skills:${TWO}`,
+      ]);
+      expect(loaded).toEqual(['read_mcp_orders', `skills:${ONE}`]);
+      const execution = grantExecution(input.context)!;
+      expect(execution.grants(AGENT, 'orders', 'read')).toBe(true);
+      expect(execution.grants(AGENT, 'orders', 'write')).toBe(false);
+      // The server is made ready for the run, and the agent may use the skill it was given.
+      expect(execution.grants(AGENT, 'orders', ClientConstants.mcp_all)).toBe(true);
+      expect(execution.grantsTool(AGENT, 'skills')).toBe(true);
+      const later = await view(subscription);
+      expect(later.tools.offered).toEqual(
+        expect.arrayContaining(['remove_mcp_orders', `skills:${TWO}`]),
+      );
+      await save(subscription, later).expect(200);
+      expect((await held(subscription)).tools).toEqual([
+        { agentId: AGENT, tools: ['read_mcp_orders', `skills:${ONE}`] },
+      ]);
+    });
+
+    it('become single items with the next save, where a grant holds them whole', async () => {
+      nodes[AGENT] = { tools: [WHOLE], skills_enabled: true };
+      skills.set(ONE, 'Release notes');
+      const subscription = await heldWhole(WHOLE, 'skills');
+      expect((await run(subscription, [WHOLE, 'skills'])).loaded).toEqual([WHOLE, 'skills']);
+      const shown = await view(subscription);
+      expect(shown.renewal?.tools).toEqual([
+        'read_mcp_orders',
+        `skills:${ONE}`,
+        'write_mcp_orders',
+      ]);
+      await save(subscription, shown).expect(200);
+      expect((await held(subscription)).tools).toEqual([
+        { agentId: AGENT, tools: ['read_mcp_orders', `skills:${ONE}`, 'write_mcp_orders'] },
+      ]);
+    });
+
+    it('keep what was allowed, and gain nothing, while the server does not answer', async () => {
+      nodes[AGENT] = { tools: [WHOLE, 'web_search'] };
+      const subscription = await allowed(['read_mcp_orders', 'web_search']);
+      serverTools = new Error('unreachable');
+      const shown = await view(subscription);
+      expect(shown.tools).toMatchObject({
+        offered: ['read_mcp_orders', 'web_search'],
+        unread: [WHOLE],
+      });
+      await save(subscription, shown).expect(200);
+      expect((await held(subscription)).tools).toEqual([
+        { agentId: AGENT, tools: ['read_mcp_orders', 'web_search'] },
+      ]);
+      const never = await made();
+      expect((await view(never)).tools).toMatchObject({ offered: ['web_search'], unread: [WHOLE] });
+    });
+
+    it('stay whole only for a grant that held them so, until the server answers a save', async () => {
+      nodes[AGENT] = { tools: [WHOLE] };
+      const subscription = await heldWhole(WHOLE);
+      serverTools = new Error('unreachable');
+      const { absoluteExpiresAtMs } = await held(subscription);
+      const shown = await view(subscription);
+      expect(shown.renewal?.expiresAtMs).toBe(absoluteExpiresAtMs);
+      await save(subscription, shown).expect(200);
+      // For no longer than it had: what the server gains meanwhile was not seen by its owner.
+      expect(await held(subscription)).toMatchObject({
+        absoluteExpiresAtMs,
+        tools: [{ agentId: AGENT, tools: [WHOLE] }],
+      });
+      serverTools = singles;
+      const next = await subscriptions.get(subscription.id);
+      await save(next!, await view(subscription)).expect(200);
+      expect((await held(subscription)).tools).toEqual([{ agentId: AGENT, tools: singles }]);
+    });
+
+    it('are not brought back whole once the grant has ended', async () => {
+      nodes[AGENT] = { tools: [WHOLE] };
+      const subscription = await heldWhole(WHOLE);
+      await expire(subscription);
+      serverTools = new Error('unreachable');
+      const shown = await view(subscription);
+      expect(shown.tools).toMatchObject({ offered: [], unread: [WHOLE] });
+      expect(shown).not.toHaveProperty('renewal');
+    });
+
+    it('do not take a tool for a skill because of how it is named', async () => {
+      const lookalike = 'skills:delete_mcp_orders';
+      nodes[AGENT] = { tools: [WHOLE], skills_enabled: true };
+      serverTools = [lookalike];
+      skills.set(ONE, 'Release notes');
+      const subscription = await heldWhole('skills');
+      const shown = await view(subscription);
+      expect(shown.tools).toMatchObject({
+        offered: [`skills:${ONE}`, lookalike],
+        kept: [`skills:${ONE}`],
+      });
+      expect(shown.renewal?.tools).toEqual([`skills:${ONE}`]);
+      // Nor does the tool, once allowed, let the agent use its skills.
+      const only = await heldWhole(lookalike);
+      const { input, loaded } = await run(only, [WHOLE]);
+      expect(loaded).toEqual([lookalike]);
+      expect(grantExecution(input.context)!.grantsTool(AGENT, 'skills')).toBe(false);
+    });
+
+    describe('of a server with the delimiter in its name', () => {
+      const github = 'github_mcp_server';
+      const [key, group] = [`read_mcp_${github}`, `${ClientConstants.mcp_all}_mcp_${github}`];
+      const item = mcpToolItem(github, 'read')!;
+
+      beforeEach(() => {
+        nodes[AGENT] = { tools: [group] };
+        serverTools = [key];
+        reachable = [github];
+      });
+
+      it.each([
+        ['alone', [github], true],
+        ['beside a server its name ends with', ['server', github], true],
+        ['after it was removed', ['orders'], false],
+        ['after it was replaced by a server its name ends with', ['server'], false],
+      ])('are offered, stored and used: %s', async (_when, names, used) => {
+        const subscription = await allowed([item]);
+        expect((await held(subscription)).tools).toEqual([{ agentId: AGENT, tools: [item] }]);
+        reachable = names;
+        const { input, loaded } = await run(subscription, [group, key]);
+        expect(loaded).toEqual(used ? [key] : []);
+        const execution = grantExecution(input.context)!;
+        // A call names the server it goes to, whatever the key was read as.
+        expect(execution.grants(AGENT, github, 'read')).toBe(true);
+        expect(execution.grants(AGENT, 'server', 'read_mcp_github')).toBe(false);
+        if (!used) return;
+        const shown = await view(subscription);
+        expect(shown.tools).toMatchObject({ offered: [item], kept: [item] });
+        await save(subscription, shown).expect(200);
+        expect((await held(subscription)).tools).toEqual([{ agentId: AGENT, tools: [item] }]);
+      });
+
+      it('are left out alone where the servers cannot be read, and an abort still ends the run', async () => {
+        nodes[AGENT] = { tools: [group, 'web_search'] };
+        const subscription = await allowed([item, 'web_search']);
+        const warn = jest.spyOn(logger, 'warn');
+        for (const failing of [new Error('unreachable'), new Promise<never>(() => undefined)]) {
+          warn.mockClear();
+          reachable = failing;
+          expect((await run(subscription)).loaded).toEqual(['web_search']);
+          expect(warn).toHaveBeenCalledTimes(1);
+        }
+        warn.mockRestore();
+        const stop = new AbortController();
+        const started = run(subscription, undefined, stop.signal);
+        stop.abort(new Error('stopped'));
+        await expect(started).rejects.toThrow('stopped');
+      });
+
+      it('are not used once their own server is gone, also when the key still reads the same', async () => {
+        nodes[AGENT] = { tools: [`${ClientConstants.mcp_all}_mcp_server`] };
+        reachable = ['server'];
+        const subscription = await allowed([mcpToolItem('server', 'read_mcp_github')!]);
+        reachable = ['orders'];
+        expect((await run(subscription, [key])).loaded).toEqual([]);
+      });
+
+      it("are not an agent's own entry that has the text of the stored form", async () => {
+        const subscription = await allowed([item]);
+        expect((await run(subscription, [item, key])).loaded).toEqual([key]);
+      });
+
+      it('are not used as the longer name once a server of that name appears', async () => {
+        nodes[AGENT] = { tools: [`${ClientConstants.mcp_all}_mcp_server`] };
+        reachable = ['server'];
+        const subscription = await allowed([mcpToolItem('server', 'read_mcp_github')!]);
+        expect((await run(subscription)).loaded).toEqual([key]);
+        reachable = ['server', github];
+        const { input, loaded } = await run(subscription);
+        expect(loaded).toEqual([]);
+        expect(grantExecution(input.context)!.grants(AGENT, github, 'read')).toBe(false);
+        expect((await view(subscription)).tools).toMatchObject({ offered: [], unclear: [key] });
+      });
+
+      it('are not used by a stored key, and start unticked for it', async () => {
+        const subscription = await heldWhole(key);
+        for (const names of [[github], ['server'], ['server', github]]) {
+          reachable = names;
+          const { input, loaded } = await run(subscription, [group, key]);
+          expect(loaded).toEqual([]);
+          const execution = grantExecution(input.context)!;
+          expect(execution.grants(AGENT, github, 'read')).toBe(false);
+          expect(execution.grants(AGENT, 'server', 'read_mcp_github')).toBe(false);
+        }
+        expect((await view(subscription)).tools).toMatchObject({
+          offered: [item],
+          allowed: [],
+          kept: [],
+        });
+      });
+
+      it('come from access to the whole server with the next save', async () => {
+        const subscription = await heldWhole(group);
+        expect((await run(subscription)).loaded).toEqual([group]);
+        const shown = await view(subscription);
+        expect(shown.renewal?.tools).toEqual([item]);
+        await save(subscription, shown).expect(200);
+        expect((await held(subscription)).tools).toEqual([{ agentId: AGENT, tools: [item] }]);
+        expect((await run(subscription)).loaded).toEqual([key]);
+      });
+    });
+
+    it('are not brought back tool by tool once the owner revoked them', async () => {
+      nodes[AGENT] = { tools: [WHOLE, 'web_search'], skills_enabled: true };
+      skills.set(ONE, 'Release notes');
+      const subscription = await heldWhole(WHOLE, 'skills', 'web_search');
+      const { revision } = await view(subscription);
+      await host.service.revoke(identityOf(subscription), revision!);
+      const shown = await view(subscription);
+      expect(shown.state).toBe('revoked');
+      expect(shown.tools.offered).toEqual([...singles, `skills:${ONE}`, 'web_search'].sort());
+      expect(shown.tools.kept).toEqual(['web_search']);
+      // Nor by a confirmation that does not say which tools.
+      await host.service.confirm(identityOf(subscription), {
+        offerDigest: shown.offer!.digest,
+        expectedRevision: shown.revision,
+        lifetimeHours: 1,
+        allow: {},
+      });
+      expect((await held(subscription)).tools).toEqual([{ agentId: AGENT, tools: ['web_search'] }]);
+    });
+
+    it('are each named above the button for access that has ended', async () => {
+      nodes[AGENT] = { tools: [WHOLE], skills_enabled: true };
+      skills.set(ONE, 'Release notes');
+      const subscription = await heldWhole(WHOLE, 'skills');
+      await expire(subscription);
+      const shown = await view(subscription);
+      const all = [...singles, `skills:${ONE}`].sort();
+      expect(shown).toMatchObject({ state: 'expired', renewal: { tools: all } });
+      await save(subscription, shown).expect(200);
+      expect((await held(subscription)).tools).toEqual([{ agentId: AGENT, tools: all }]);
+    });
+
+    it.each([
+      ['a tool', ['My orders'], 'read_mcp_My orders', 'read_mcp_My_orders'],
+      [
+        'a tool held apart from its server',
+        ['a_mcp_My orders'],
+        'read_mcp_a_mcp_My orders',
+        'read_mcp_a_mcp_My_orders',
+      ],
+    ])(
+      "keep %s its agent has by the server's own name, also once the agent is set up",
+      async (_what, names, raw, healed) => {
+        nodes[AGENT] = { tools: [raw] };
+        reachable = names;
+        const { offered } = (await view(await made())).tools;
+        const { loaded } = await run(await allowed(offered), [raw, healed]);
+        expect(loaded).toEqual([raw, healed]);
+      },
+    );
+
+    it("keep the marker of a server under either spelling of the server's name", async () => {
+      const marker = (name: string) => `${ClientConstants.mcp_server}_mcp_${name}`;
+      nodes[AGENT] = { tools: [] };
+      const subscription = await heldWhole('read_mcp_My_orders');
+      const spellings = [marker('My orders'), marker('My_orders')];
+      const { loaded } = await run(subscription, [...spellings, marker('orders')]);
+      expect(loaded).toEqual(spellings);
+    });
+
+    it('tell a skill on offer from one of its name that was allowed before', async () => {
+      nodes[AGENT] = { tools: [], skills: [ONE], skills_enabled: true };
+      skills.set(ONE, 'Release notes').set(TWO, 'Release notes');
+      const subscription = await heldWhole(`skills:${TWO}`);
+      const { labels } = (await view(subscription)).tools;
+      expect(labels![`skills:${ONE}`]).toBe('Release notes (Ada)');
+    });
+
+    it('say that the skills could not be listed, and name the ones allowed before', async () => {
+      nodes[AGENT] = { tools: [], skills_enabled: true };
+      skills.set(ONE, 'Release notes');
+      const subscription = await allowed([`skills:${ONE}`]);
+      const never = await made();
+      for (let i = 0; i < MAX_RUN_GRANT_ITEMS; i++)
+        skills.set(i.toString(16).padStart(24, '0'), `skill ${i}`);
+      expect((await view(subscription)).tools).toMatchObject({
+        offered: [`skills:${ONE}`],
+        unread: ['skills'],
+        labels: { [`skills:${ONE}`]: 'Release notes' },
+      });
+      expect(await view(never)).toMatchObject({
+        state: 'missing',
+        tools: { offered: [], unread: ['skills'] },
+      });
+      const { states } = await host.grantStates({ ownerId: OWNER, tenantId: null });
+      expect(states[never.id]).toBe('missing');
+    });
+
+    it('are said to be unread to an owner who creates a trigger', async () => {
+      nodes[AGENT] = { tools: [WHOLE] };
+      serverTools = new Error('unreachable');
+      const { body } = await request(app)
+        .post('/offer')
+        .set('x-user', OWNER)
+        .send({ agentId: AGENT })
+        .expect(200);
+      expect(body).toMatchObject({ state: 'missing', tools: { offered: [], unread: [WHOLE] } });
+    });
+
+    describe('when the owner signs in', () => {
+      const signIn = () =>
+        host.renewGrants(
+          { ownerId: OWNER, tenantId: null },
+          { signal: new AbortController().signal, concurrency: 4 },
+        );
+
+      it('are renewed as stored, by name, and one held whole is left to end', async () => {
+        nodes[AGENT] = { tools: [WHOLE, 'web_search'], skills_enabled: true };
+        skills.set(ONE, 'Release notes');
+        const items = [...singles, `skills:${ONE}`, 'web_search'].sort();
+        const named = await allowed(items, 168);
+        const older = await Promise.all([heldWhole(WHOLE), heldWhole('skills')]);
+        for (const subscription of [named, ...older]) await expire(subscription, 168);
+        const before = await held(named);
+        const ended = await Promise.all(older.map(held));
+        serverTools = [...singles, 'remove_mcp_orders'];
+        skills.set(TWO, 'Later');
+        nodes[AGENT].tools.push('file_search');
+        nodes[AGENT].agent_ids = ['agent_later'];
+        nodes.agent_later = { tools: [WHOLE, 'web_search'] };
+
+        await signIn();
+
+        const after = await held(named);
+        const { grantedAtMs, absoluteExpiresAtMs } = after;
+        expect(absoluteExpiresAtMs).toBeGreaterThan(Date.now() + 167 * HOUR);
+        expect(after).toEqual({ ...before, grantedAtMs, absoluteExpiresAtMs });
+        expect(after.tools).toEqual([{ agentId: AGENT, tools: items }]);
+        expect(await Promise.all(older.map(held))).toEqual(ended);
+        // Which its owner then allows by name.
+        expect((await view(older[0])).renewal?.tools).toEqual(
+          expect.arrayContaining(['read_mcp_orders', 'remove_mcp_orders']),
+        );
+      });
+
+      it('are renewed as stored while they cannot be listed, without waiting for it', async () => {
+        nodes[AGENT] = { tools: [WHOLE], skills_enabled: true };
+        skills.set(ONE, 'Release notes');
+        const items = ['read_mcp_orders', `skills:${ONE}`];
+        const subscription = await allowed(items, 168);
+        for (let i = 0; i < MAX_RUN_GRANT_ITEMS; i++)
+          skills.set(i.toString(16).padStart(24, '0'), `skill ${i}`);
+        const many = Array.from({ length: MAX_RUN_GRANT_ITEMS + 1 }, (_, i) => `t${i}_mcp_orders`);
+        for (const answer of [
+          new Error('unreachable'),
+          new Promise<never>(() => undefined),
+          many,
+          [],
+        ]) {
+          await expire(subscription, 168);
+          serverTools = answer;
+          await signIn();
+          const grant = await held(subscription);
+          expect(grant.absoluteExpiresAtMs).toBeGreaterThan(Date.now() + 167 * HOUR);
+          expect(grant.tools).toEqual([{ agentId: AGENT, tools: items }]);
+        }
+        expect(await view(subscription)).toMatchObject({ state: 'active', renewsOnSignIn: true });
+      });
+    });
+
+    it('are not asked of a server for the list of triggers', async () => {
+      nodes[AGENT] = { tools: [WHOLE] };
+      const subscription = await allowed(singles);
+      serverTools = new Error('asked');
+      expect(await host.grantStates({ ownerId: OWNER, tenantId: null })).toMatchObject({
+        states: { [subscription.id]: 'active' },
+      });
+    });
   });
 
   describe('allowed as the trigger is created', () => {

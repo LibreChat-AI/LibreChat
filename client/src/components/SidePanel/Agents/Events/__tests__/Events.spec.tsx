@@ -321,6 +321,30 @@ describe('event subscription editor invariants', () => {
     });
   });
 
+  it('names each skill, and a server whose tools could not be listed', async () => {
+    service.getAgentEventSubscriptionGrant.mockResolvedValue({
+      ...grant('active'),
+      everything: false,
+      tools: {
+        offered: ['skills:0123456789abcdef01234567', 'read_mcp_orders'],
+        allowed: ['skills:0123456789abcdef01234567', 'read_mcp_orders'],
+        servers: ['orders', 'slow'],
+        labels: { 'skills:0123456789abcdef01234567': 'refunds' },
+        unread: ['sys__all__sys_mcp_orders', 'sys__all__sys_mcp_slow'],
+      },
+      renewal: { lifetimeHours: 24, tools: ['skills:0123456789abcdef01234567', 'read_mcp_orders'] },
+    });
+    renderEditor({ stored: subscription });
+    const list = await screen.findByRole('list', { name: 'com_ui_events_grant_title' });
+    expect(within(list).getByText('com_ui_events_skill:refunds')).toBeInTheDocument();
+    expect(
+      within(list).getByText('com_ui_schedule_consent_tool_on_server:read,orders'),
+    ).toBeInTheDocument();
+    // Of `orders` a tool is allowed and stays; of `slow` nothing ever was.
+    expect(screen.getByText('com_ui_events_unread:orders')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_events_unread_server:slow')).toBeInTheDocument();
+  });
+
   it("shows the server's error code as words, never raw server text", async () => {
     service.updateAgentEventSubscription.mockRejectedValue(
       Object.assign(new Error('raw server text'), {

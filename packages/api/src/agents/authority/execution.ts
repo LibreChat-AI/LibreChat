@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
 import {
   AgentCapabilities,
@@ -7,8 +8,11 @@ import {
   codeWorkspaceDefaultsSchema,
   splitMCPToolKey,
   normalizeServerName,
+  normalizeMCPToolKey,
   stripServerNamePrefix,
   buildServerNameAliases,
+  isUnclearGrantItem,
+  createGrantItemReader,
 } from 'librechat-data-provider';
 import type {
   RunGrantIdentity,
@@ -27,15 +31,19 @@ import {
   isRunGrantToolItem,
   RunGrantPolicyError,
   getRunGrantToolDefinitionDigest,
+  grantItemKey,
   listedMCPKeys,
+  listedSingles,
 } from './policy';
+import { isOwnedAbortError, getSafeErrorMetadata } from '~/utils/errors';
 import { getRunGrantConfigurationRevision } from './configuration';
 import { grantWorkspaceDigest, RunGrantError } from './service';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
-import { isOwnedAbortError } from '~/utils/errors';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { owns } from './principal';
+
+const readItem = createGrantItemReader();
 
 export interface RunGrantInvocation<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   readonly identity: Identity;
@@ -301,6 +309,17 @@ export interface RunGrantExecutionDeps<Identity extends RunGrantIdentity = Sched
    */
   scoped?: boolean;
   /**
+   * Whether a grant names the tools of a server and the skills one by one, also for an agent
+   * that selects the server or its skills as a whole. Such an agent then loads the ones the
+   * grant names, where it would load none. An item whose key can be read in two ways allows
+   * nothing. One that holds server and tool apart is loaded only while its key means that tool
+   * among `serverNames`, the servers the owner can reach, asked for only where there is one.
+   * Where they cannot be read, only the items that need them are left out.
+   */
+  singles?: {
+    serverNames: (identity: Identity, signal?: AbortSignal) => Promise<readonly string[]>;
+  };
+  /**
    * Whether a completion turn for work a run sent to the background resolves this subject's
    * grant again. Absent, it does not, and a run under a grant starts nothing there.
    */
@@ -322,6 +341,8 @@ export interface RunGrantExecutionOptions {
    * placed without one may call no tool under the grant.
    */
   principal?: ExecutionPrincipal;
+  /** Ends the wait for what the grant is read with. */
+  signal?: AbortSignal;
   manual?: boolean;
   /** Require a live grant for this exact enabled configuration. */
   requiredConfigRevision?: number;
@@ -458,8 +479,60 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     /** The agents' tools that are not MCP tools, as the owner allowed them. */
     const others = new Map<string, ReadonlySet<string>>(
       deps.coversTools === true
-        ? (snapshot.enrollment?.tools ?? []).map(({ agentId, tools }) => [agentId, new Set(tools)])
+        ? (snapshot.enrollment?.tools ?? []).map(({ agentId, tools }) => [
+            agentId,
+            new Set(deps.singles ? tools.filter((tool) => !isUnclearGrantItem(tool)) : tools),
+          ])
         : [],
+    );
+    const apart = [...others.values()].some((items) =>
+      [...items].some((item) => grantItemKey(item) !== item),
+    );
+    const reached =
+      deps.singles && apart && now() < liveUntil
+        ? await deps.singles
+            .serverNames(capturedIdentity, options.signal)
+            .catch((error: unknown): string[] => {
+              options.signal?.throwIfAborted();
+              logger.warn(
+                '[RunGrant] The servers of a run were not read; it goes on without some tools',
+                {
+                  error: getSafeErrorMetadata(error),
+                },
+              );
+              return [];
+            })
+        : [];
+    const readKey = createGrantItemReader(reached);
+    /** Whether a key is the tool of an item that holds the two apart, on a server still there. */
+    const means = (key: string, item: string): boolean => {
+      const [held, found] = [readItem(item), readKey(key)];
+      return (
+        held.kind === 'mcp' &&
+        found.kind === 'mcp' &&
+        reached.includes(held.server) &&
+        held.server === found.server &&
+        held.tool === found.tool
+      );
+    };
+    /** The key to load an item by, or none where that key is another tool's now, or nobody's. */
+    const keyOf = (item: string): string[] => {
+      const key = grantItemKey(item);
+      return key === item || means(key, item) ? [key] : [];
+    };
+    /**
+     * The other keys an agent may have an allowed tool by: one held apart from its server, and
+     * one on a server whose name is written in two ways, by the agent and once it is set up.
+     */
+    const spelled = (item: string): string[] => {
+      const held = readItem(item);
+      if (!deps.singles || (held.kind !== 'mcp' && held.kind !== 'server')) return [];
+      if (grantItemKey(item) === item) return [normalizeMCPToolKey(item, [held.server])];
+      const raw = held.kind === 'mcp' ? `${held.tool}${Constants.mcp_delimiter}${held.server}` : '';
+      return [raw, grantItemKey(item)].filter((key) => means(key, item));
+    };
+    const otherKeys = new Map(
+      [...others].map(([agentId, items]) => [agentId, new Set([...items].flatMap(spelled))]),
     );
     const grantedServers = [...granted.keys()];
     const serverAliases = buildServerNameAliases(grantedServers);
@@ -509,7 +582,12 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       }
     }
     const allows = (agentId: string, toolKey: string): boolean =>
-      (whole || others.get(agentId)?.has(toolKey) === true) && now() < liveUntil;
+      (whole ||
+        (others.get(agentId)?.has(toolKey) === true &&
+          // An agent's own entry may read as an item that holds a tool apart. It is not that tool.
+          (!deps.singles || grantItemKey(toolKey) === toolKey)) ||
+        otherKeys.get(agentId)?.has(toolKey) === true) &&
+      now() < liveUntil;
     /** An MCP tool the grant names for the agent among its other tools. */
     const names = (agentId: string, serverName: string, selectionName: string): boolean =>
       listedMCPKeys(serverName, selectionName).some(
@@ -531,9 +609,28 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       if (whole || isGrantedKey(agentId, toolKey) || allows(agentId, toolKey)) return true;
       const marker = `${Constants.mcp_server}${Constants.mcp_delimiter}`;
       if (!toolKey.startsWith(marker) || now() >= liveUntil) return false;
-      const suffix = `${Constants.mcp_delimiter}${toolKey.slice(marker.length)}`;
-      return [...(others.get(agentId) ?? [])].some((key) => key.endsWith(suffix));
+      const server = toolKey.slice(marker.length);
+      const read = createGrantItemReader([server]);
+      const name = normalizeServerName(server);
+      return [...(others.get(agentId) ?? [])].some((key) => {
+        const item = read(key);
+        return (
+          (item.kind === 'mcp' || item.kind === 'server') &&
+          normalizeServerName(item.server) === name
+        );
+      });
     };
+    /** The single items the grant names for the agent of a group the agent selects as a whole. */
+    const named = (agentId: string, group: string): string[] =>
+      deps.singles ? listedSingles(others.get(agentId) ?? [], group) : [];
+    /**
+     * The same as tools to load, while the grant lasts. Skills are no tool to load: a run asks
+     * for each of them by itself.
+     */
+    const singles = (agentId: string, key: string): string[] =>
+      key !== AgentCapabilities.skills && now() < liveUntil
+        ? named(agentId, key).flatMap(keyOf)
+        : [];
     let fenced = false;
     /** Share concurrent policy reads without caching an exemption for later calls. */
     let required: Promise<boolean> | undefined;
@@ -639,7 +736,10 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
           whole ||
           tools?.has(selectionName) === true ||
           tools?.has(Constants.mcp_all) === true ||
-          lists(agentId, serverName, selectionName)
+          lists(agentId, serverName, selectionName) ||
+          // Asked for the server as a whole: it is made ready for whatever is named there.
+          (selectionName === Constants.mcp_all &&
+            singles(agentId, `${selectionName}${Constants.mcp_delimiter}${serverName}`).length > 0)
         );
       },
       narrow: (agentId: string, toolKeys: readonly string[]) => {
@@ -648,19 +748,26 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
           toolKeys.some(
             (key) =>
               key !== AgentCapabilities.skills &&
+              readItem(key).kind !== 'skill' &&
               (key.includes(Constants.mcp_delimiter) || isRunGrantToolItem(key)),
           )
         )
           withhold();
         return enrolled || deps.scoped === true
-          ? toolKeys.filter((key) => loads(agentId, key))
+          ? [
+              ...new Set(
+                toolKeys.flatMap((key) => (loads(agentId, key) ? [key] : singles(agentId, key))),
+              ),
+            ]
           : [...toolKeys];
       },
       withoutSkills: withhold,
       grantsTool: (agentId: string, toolKey: string) => {
-        const allowed = allows(agentId, toolKey);
+        // What an agent uses its skills with is allowed by any one of them.
+        const held = toolKey === AgentCapabilities.skills ? named(agentId, toolKey) : [];
+        const allowed = allows(agentId, toolKey) || (held.length > 0 && now() < liveUntil);
         // Loaded while the grant held, called once it had ended.
-        if (!allowed && (whole || others.get(agentId)?.has(toolKey))) withhold();
+        if (!allowed && (whole || held.length > 0 || others.get(agentId)?.has(toolKey))) withhold();
         return allowed;
       },
       coversTools: deps.coversTools === true,

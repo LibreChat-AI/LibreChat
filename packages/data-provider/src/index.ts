@@ -70,6 +70,7 @@ export * from './types/insights';
 export * from './types/usage';
 export * from './types/traces';
 export * from './types/transport';
+export * from './grants';
 export * from './handoff';
 export type {
   OutputTextProtectionPolicy,

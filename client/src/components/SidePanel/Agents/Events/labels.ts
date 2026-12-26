@@ -1,5 +1,5 @@
 import { isAxiosError } from 'axios';
-import { MAX_RUN_GRANT_ITEMS } from 'librechat-data-provider';
+import { MAX_RUN_GRANT_ITEMS, hasNothingToGrant } from 'librechat-data-provider';
 import type {
   EventActivityOutcome,
   SubscriptionFilterKey,
@@ -225,7 +225,7 @@ export function grantWarning({
   targets,
   tools,
 }: RunGrantView): TranslationKeys | undefined {
-  const bare = targets.length === 0 && tools.offered.length === 0 && !tools.servers?.length;
+  const bare = hasNothingToGrant({ targets, tools });
   // Without an offer nothing could be read, which is not the same as nothing to allow.
   return bare && (state !== 'changed' || offer != null) ? undefined : grantLabels[state];
 }

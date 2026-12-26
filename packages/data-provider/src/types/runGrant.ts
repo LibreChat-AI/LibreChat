@@ -15,7 +15,9 @@ export const SUBSCRIPTION_APPROVAL_REASON = 'subscription_owner_approval';
 /** The same, when a tool-approval policy hook fails to load or run and fails closed. */
 export const HOOK_FAILURE_APPROVAL_REASON = 'tool_approval_hook_failed';
 
-const identifier = z.string().trim().min(1).max(256);
+/** The most characters of one entry of a grant's list. */
+export const MAX_RUN_GRANT_ITEM_LENGTH = 256;
+const identifier = z.string().trim().min(1).max(MAX_RUN_GRANT_ITEM_LENGTH);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const safeUrl = z
   .string()
@@ -93,9 +95,9 @@ export type RunGrantCredentialMode = RunGrantResource['credentialMode'];
 
 const MAX_AGENT_TOOLS = 256;
 const MAX_SERVER_AGENTS = 100;
-/** The most of an agent's other tools a grant lists for it. */
-export const MAX_RUN_GRANT_ITEMS = MAX_AGENT_TOOLS;
-/** The most agents a grant lists other tools for. */
+/** The most items a grant lists for one agent beside its declared servers' tools. */
+export const MAX_RUN_GRANT_ITEMS = 1000;
+/** The most agents a grant lists such items for. */
 export const MAX_RUN_GRANT_AGENTS = MAX_SERVER_AGENTS;
 /**
  * The most distinct tools one server can hold across the agents that select them. Lists kept
@@ -109,6 +111,9 @@ export const runGrantToolSelectionSchema = z
     tools: z.array(identifier).min(1).max(MAX_AGENT_TOOLS),
   })
   .strict();
+const runGrantItemSelectionSchema = runGrantToolSelectionSchema.extend({
+  tools: z.array(identifier).min(1).max(MAX_RUN_GRANT_ITEMS),
+});
 export type RunGrantToolSelection = z.infer<typeof runGrantToolSelectionSchema>;
 
 export const runGrantTargetSchema = z
@@ -195,7 +200,7 @@ function enrollmentFields<Consent extends z.ZodTypeAny>(consent: Consent) {
        * The agents' tools that are not MCP tools (code execution, web search, an action) that
        * the owner allowed, per agent. Absent: none of them is allowed.
        */
-      tools: z.array(runGrantToolSelectionSchema).max(MAX_SERVER_AGENTS).optional(),
+      tools: z.array(runGrantItemSelectionSchema).max(MAX_SERVER_AGENTS).optional(),
       /**
        * The whole agent, as it is and as it becomes: every tool, skill and MCP server its
        * agents use, including one added after the grant was made. `consents` lists the
@@ -387,6 +392,8 @@ export interface RunGrantRenewal {
   lifetimeHours: number;
   /** As `tools.allowed`. */
   tools: string[];
+  /** The end it cannot outlast, while it still holds a server or the skills as a whole. */
+  expiresAtMs?: number;
 }
 
 export const revokeRunGrantSchema = z.object({ expectedRevision: identifier }).strict();
@@ -423,6 +430,20 @@ export interface RunGrantView {
      * which the key alone does not when a name contains the delimiter.
      */
     servers?: string[];
+    /** Further servers, by name, that listed items are on and no agent uses now. */
+    unusedServers?: string[];
+    /** The names of items that are not named by their own key, such as a single skill. */
+    labels?: Record<string, string>;
+    /**
+     * Selections of a whole server or of all skills whose tools could not be listed. What the
+     * stored grant allows of them stays on offer, and nothing is added.
+     */
+    unread?: string[];
+    /**
+     * Tools the agents select that a grant naming each tool cannot hold, as no one server can be
+     * told for their key.
+     */
+    unclear?: string[];
   };
   /** Whether the stored grant is for the whole agent, including what is added to it later. */
   everything: boolean;

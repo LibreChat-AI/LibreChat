@@ -63,6 +63,33 @@ keeps working until its end, which signing in does not move, or the owner's next
 turns it into the tools of that moment. The owner may choose the tools as the subscription is created: the choice is checked
 against the offer it was made from (`draft`) and stored in the same insert.
 
+For the same reason a whole MCP server or all skills an agent selects are offered and stored as
+the single tools (`<tool>_mcp_<server>`) and skills (`skills:<id>`) of that moment (`groups.ts`,
+the `groups` option of the service), and the run is held to them (`singles` in the execution's
+deps). The tools of a server come from the owner's cached list, else from their own connection,
+which never starts a sign-in. A server that does not answer within
+`mcpSettings.catalogRecovery.discoveryTimeoutMs` is reported in `tools.unread`: what
+the grant holds of it stays, nothing is added, and the save goes through. A grant stored with the
+marker of a whole group keeps its meaning until its end or the owner's next save; a save while
+the group cannot be read carries the marker on, but not past the end it had, and its owner's
+sign-in never renews it. A sign-in renews single items as they are stored and lists no group.
+Schedules and API keys pass neither option and still hold the group.
+
+What an entry of a grant's list stands for (a tool of a server, a whole server, one skill, all
+skills, or another tool) is read in one place, `createGrantItemReader` in `librechat-data-provider`,
+by the server, the run and the client. It reads the entry's full form, never a part of its text.
+
+An entry names exactly one server's tool, whichever servers there are when it is read. A key with
+the delimiter in it more than once does not (`isUnclearGrantItem`), so an event subscription's grant
+holds such a tool as `mcp:<server>:<tool>`, both encoded (`mcpToolItem`). A run loads it only while
+its key means that tool of that server and the server is still among the owner's, and a call is
+checked by the two names. Where the owner's servers cannot be read, only such tools are left out. A stored key of
+that kind allows nothing. A replica that does not know the form leaves the tool out. A tool is
+not offered, and is reported in `tools.unclear`, where another server of the same agent or a longer
+server name has the same key, where no server is known for it, or where the item would be too long.
+An agent's own entry that reads as one of the stored forms (`mcp:...`, `skills:<id>`) is no such item:
+it is reported there too and never offered, and one that reads as `mcp:...` is never loaded either.
+
 Three accessors read the grant a request's run is under, whatever subject holds it:
 `grantExecution`, `asksEveryUse` (for "Always allow" on an approval card) and `approvalHooks`
 (tells run admission the grant can pause the run). A run may pause for its owner only where

@@ -1,6 +1,6 @@
 import { Button, Spinner } from '@librechat/client';
 import type { EventFormModel } from './EventFields';
-import GrantTools, { grantEnd, grantToolLabel } from '~/components/MCP/GrantTools';
+import GrantTools, { grantEnd, GrantGroups, grantToolLabel } from '~/components/MCP/GrantTools';
 import { grantWarning } from '~/components/SidePanel/Agents/Events/labels';
 import RenewalNote from '~/components/MCP/RenewalNote';
 import { useLocalize } from '~/hooks';
@@ -57,10 +57,7 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
       <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
     ) : null;
   }
-  const servers = data.tools.servers ?? [];
-  const tools = [
-    ...new Set(renewing?.tools.map((tool) => grantToolLabel(tool, servers, localize, true))),
-  ];
+  const tools = renewing?.tools ?? [];
   /** Nothing is renewed, and there is access an edit would end. */
   const ends = renewing == null && data.state === 'active' && grantWarning(data) == null;
   return (
@@ -72,11 +69,17 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
         <p>{localize('com_ui_schedule_consent_everything_allowed')}</p>
       )}
       {data.renewsOnSignIn && <p>{localize('com_ui_schedule_consent_renews')}</p>}
+      {!readOnly && <GrantGroups data={data} />}
       {!readOnly && renewing != null && (
         <>
           <p>
             {localize('com_ui_events_renews', {
-              time: new Date(Date.now() + renewing.lifetimeHours * HOUR_MS).toLocaleString(),
+              time: new Date(
+                Math.min(
+                  Date.now() + renewing.lifetimeHours * HOUR_MS,
+                  renewing.expiresAtMs ?? Infinity,
+                ),
+              ).toLocaleString(),
             })}
           </p>
           {tools.length > 0 && (
@@ -85,7 +88,7 @@ export default function EventAccess({ f, readOnly }: { f: EventFormModel; readOn
               className="text-text-primary flex list-disc flex-col ps-4 wrap-anywhere"
             >
               {tools.map((tool) => (
-                <li key={tool}>{tool}</li>
+                <li key={tool}>{grantToolLabel(tool, data.tools, localize, true)}</li>
               ))}
             </ul>
           )}

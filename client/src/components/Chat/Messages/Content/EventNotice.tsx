@@ -34,16 +34,18 @@ function Notice({ subscription }: { subscription: Subscription }) {
       { text: localize('com_ui_events_notice_continue_text') },
       { overrideFiles: [], overrideQuotes: [], overrideManualSkills: [], overrideReasoning: null },
     );
-  const lacks = grant.data != null && grantWarning(grant.data) != null;
+  const lack = grant.data != null ? grantWarning(grant.data) : undefined;
   const allowed = asked && grant.data?.state === 'active';
-  if (!open && !lacks && !allowed) return null;
+  if (!open && lack == null && !allowed) return null;
+  /** Access that ended is named as the trigger's own page names it. */
+  const shown = lack === 'com_ui_events_grant_expired' ? lack : 'com_ui_events_notice_no_tools';
   return (
     <div
       role="status"
       className="border-border-light text-text-secondary mt-1 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs"
     >
       <p className="min-w-0 flex-1 basis-48">
-        {localize(allowed ? 'com_ui_events_notice_allowed' : 'com_ui_events_notice_no_tools')}
+        {localize(allowed ? 'com_ui_events_notice_allowed' : shown)}
       </p>
       {allowed ? (
         <Button type="button" variant="outline" size="xs" disabled={isSubmitting} onClick={goOn}>
