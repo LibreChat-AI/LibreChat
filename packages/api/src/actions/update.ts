@@ -612,6 +612,10 @@ export async function loadAgentActionSets<
   return matched;
 }
 
+function isActionToolName(tool: unknown): tool is string {
+  return typeof tool === 'string' && isActionTool(tool);
+}
+
 /**
  * Keeps Action documents referenced by their agent's `actions` list, plus legacy actions whose
  * domain (and operationId when `raw_spec` is present) matches an uncovered action tool in
@@ -635,11 +639,7 @@ export function filterAttachedActions<
     byAgent.set(agent.id, {
       ids: new Set(extractActionIds(agent.actions)),
       domains: getAttachedActionDomainKeys(agent.actions),
-      actionTools: Array.isArray(agent.tools)
-        ? agent.tools.filter(
-            (tool): tool is string => typeof tool === 'string' && isActionTool(tool),
-          )
-        : [],
+      actionTools: Array.isArray(agent.tools) ? agent.tools.filter(isActionToolName) : [],
     });
   }
   /** Enrich each agent's covered domains with the live `metadata.domain` of its attached actions
@@ -702,10 +702,15 @@ export async function listEditableAttachedActions<
     limit: null,
     includeActions: true,
   });
-  const editableAgentIds = agentsResponse.data.map((agent) => agent.id);
-  if (editableAgentIds.length === 0) {
+  const hasAttachments = agentsResponse.data.some(
+    ({ actions, tools }) =>
+      (Array.isArray(actions) && actions.some((ref) => parseActionRef(ref) != null)) ||
+      (Array.isArray(tools) && tools.some(isActionToolName)),
+  );
+  if (!hasAttachments) {
     return [];
   }
+  const editableAgentIds = agentsResponse.data.map((agent) => agent.id);
   const storedActions = await deps.getActions({ agentId: editableAgentIds });
   return filterAttachedActions(agentsResponse.data, storedActions);
 }
