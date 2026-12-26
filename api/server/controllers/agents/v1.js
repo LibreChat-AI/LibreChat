@@ -1210,7 +1210,9 @@ const revertAgentVersionHandler = async (req, res) => {
 
     // Permissions are enforced via route middleware (ACL EDIT)
 
-    const actions = await loadAttachedAgentActions(id, revertVersion.actions, db.getActions);
+    const actions = await loadAttachedAgentActions(id, revertVersion.actions, db.getActions, {
+      primary: true,
+    });
 
     if (
       sendAgentRefusal(

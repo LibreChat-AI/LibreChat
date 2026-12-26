@@ -349,13 +349,18 @@ export async function loadAttachedAgentActions<T>(
   getActions: (
     query: { agentId: string; actionId: string[] },
     includeSensitive?: boolean,
+    options?: { primary?: boolean },
   ) => Promise<T[] | null | undefined>,
+  options?: { primary?: boolean },
 ): Promise<T[]> {
   const actionIds = extractActionIds(agentActions);
   if (actionIds.length === 0) {
     return [];
   }
-  return (await getActions({ agentId, actionId: actionIds }, true)) ?? [];
+  const result = options
+    ? await getActions({ agentId, actionId: actionIds }, true, options)
+    : await getActions({ agentId, actionId: actionIds }, true);
+  return result ?? [];
 }
 
 /**

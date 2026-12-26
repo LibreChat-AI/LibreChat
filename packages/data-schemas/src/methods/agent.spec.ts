@@ -40,6 +40,7 @@ import { adjustAgentFavoriteCounts, favoritedAgentIds } from '~/utils/favorites'
 import { backfillAgentFavoriteCounts } from '~/migrations/agentFavorites';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
+import { createActionMethods } from './action';
 import agentSchema from '~/schema/agent';
 import { createModels } from '~/models';
 
@@ -4426,56 +4427,201 @@ describe('Agent Methods', () => {
     });
 
     test('rolls back and throws 409 when an authorized action is deleted mid-restore', async () => {
-      const agentId = `agent_${uuidv4()}`;
-      const authorId = new mongoose.Types.ObjectId();
-      const actionId = `act_${uuidv4()}`;
-      const actionRef = `api---example---com${actionDelimiter}${actionId}`;
-      const actionTool = `ping${actionDelimiter}api---example---com`;
+      const actionMethods = createActionMethods(mongoose);
+      getActions.mockImplementation(actionMethods.getActions);
+      try {
+        const agentId = `agent_${uuidv4()}`;
+        const authorId = new mongoose.Types.ObjectId();
+        const actionId = `act_${uuidv4()}`;
+        const actionRef = `api---example---com${actionDelimiter}${actionId}`;
+        const actionTool = `ping${actionDelimiter}api---example---com`;
 
-      await createAgent({
-        id: agentId,
-        name: 'Race Agent',
-        provider: 'test',
-        model: 'test-model',
-        tools: [],
-        author: authorId,
-      });
-      await mongoose.models.Action.create({
-        user: authorId,
-        action_id: actionId,
-        agent_id: agentId,
-        metadata: { domain: 'api.example.com' },
-      });
-      await updateAgent({ id: agentId }, { actions: [actionRef], tools: [actionTool] });
-      await revertAgentVersion({ id: agentId }, 0);
-      const beforeRace = await getAgent({ id: agentId }, {});
+        await createAgent({
+          id: agentId,
+          name: 'Race Agent',
+          provider: 'test',
+          model: 'test-model',
+          tools: [],
+          author: authorId,
+        });
+        await mongoose.models.Action.create({
+          user: authorId,
+          action_id: actionId,
+          agent_id: agentId,
+          metadata: { domain: 'api.example.com' },
+        });
+        await updateAgent({ id: agentId }, { actions: [actionRef], tools: [actionTool] });
+        await revertAgentVersion({ id: agentId }, 0);
+        const beforeRace = await getAgent({ id: agentId }, {});
 
-      const realUpdate = Agent.findOneAndUpdate.bind(Agent);
-      const spy = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
-        ...args: Parameters<typeof Agent.findOneAndUpdate>
-      ) => {
-        const query = realUpdate(...args);
-        const realLean = query.lean.bind(query);
-        query.lean = (async (...leanArgs: Parameters<typeof query.lean>) => {
-          const result = await realLean(...leanArgs);
-          await mongoose.models.Action.deleteOne({ action_id: actionId, agent_id: agentId });
-          return result;
-        }) as typeof query.lean;
-        return query;
-      }) as typeof Agent.findOneAndUpdate);
+        let writeLanded = false;
+        const realUpdate = Agent.findOneAndUpdate.bind(Agent);
+        const spy = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
+          ...args: Parameters<typeof Agent.findOneAndUpdate>
+        ) => {
+          const query = realUpdate(...args);
+          const realLean = query.lean.bind(query);
+          query.lean = (async (...leanArgs: Parameters<typeof query.lean>) => {
+            const result = await realLean(...leanArgs);
+            writeLanded = result != null;
+            await mongoose.models.Action.deleteOne({ action_id: actionId, agent_id: agentId });
+            return result;
+          }) as typeof query.lean;
+          return query;
+        }) as typeof Agent.findOneAndUpdate);
 
-      await expect(
-        revertAgentVersion({ id: agentId }, 1, {
-          actions: [actionRef],
-          tools: [actionTool],
-        }),
-      ).rejects.toMatchObject({ statusCode: 409 });
-      spy.mockRestore();
+        await expect(
+          revertAgentVersion({ id: agentId }, 1, {
+            actions: [actionRef],
+            tools: [actionTool],
+          }),
+        ).rejects.toMatchObject({ statusCode: 409 });
+        spy.mockRestore();
 
-      const afterRace = await getAgent({ id: agentId }, {});
-      expect(afterRace?.actions).toBeUndefined();
-      expect(afterRace?.tools).toEqual([]);
-      expect(afterRace?.versions?.length).toBe(beforeRace?.versions?.length);
+        expect(writeLanded).toBe(true);
+        const afterRace = await getAgent({ id: agentId }, {});
+        expect(afterRace?.actions).toBeUndefined();
+        expect(afterRace?.tools).toEqual([]);
+        expect(afterRace?.versions?.length).toBe(beforeRace?.versions?.length);
+      } finally {
+        getActions.mockReset().mockResolvedValue([]);
+      }
+    });
+
+    test('preserves concurrently attached replacement action tools when rollback cannot overwrite a newer revision', async () => {
+      const actionMethods = createActionMethods(mongoose);
+      getActions.mockImplementation(actionMethods.getActions);
+      try {
+        const agentId = `agent_${uuidv4()}`;
+        const authorId = new mongoose.Types.ObjectId();
+        const actionAId = `actA_${uuidv4()}`;
+        const actionBId = `actB_${uuidv4()}`;
+        const domainKey = 'api---example---com';
+        const refA = `${domainKey}${actionDelimiter}${actionAId}`;
+        const refB = `${domainKey}${actionDelimiter}${actionBId}`;
+        const sharedTool = `ping${actionDelimiter}${domainKey}`;
+
+        await createAgent({
+          id: agentId,
+          name: 'Concurrent Action Replacement Agent',
+          provider: 'test',
+          model: 'test-model',
+          tools: [],
+          author: authorId,
+        });
+        await mongoose.models.Action.create({
+          user: authorId,
+          action_id: actionAId,
+          agent_id: agentId,
+          metadata: { domain: 'api.example.com' },
+        });
+        await updateAgent({ id: agentId }, { actions: [refA], tools: [sharedTool] });
+        await revertAgentVersion({ id: agentId }, 0);
+
+        let concurrentAttachRan = false;
+        const realUpdate = Agent.findOneAndUpdate.bind(Agent);
+        const spy = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementationOnce(((
+          ...args: Parameters<typeof Agent.findOneAndUpdate>
+        ) => {
+          const query = realUpdate(...args);
+          const realLean = query.lean.bind(query);
+          query.lean = (async (...leanArgs: Parameters<typeof query.lean>) => {
+            const result = await realLean(...leanArgs);
+            await mongoose.models.Action.deleteOne({ action_id: actionAId, agent_id: agentId });
+            await mongoose.models.Action.create({
+              user: authorId,
+              action_id: actionBId,
+              agent_id: agentId,
+              metadata: { domain: 'api.example.com' },
+            });
+            await Agent.updateOne(
+              { id: agentId },
+              {
+                $addToSet: { actions: refB, tools: sharedTool },
+                $set: { updatedAt: new Date(Date.now() + 60_000) },
+              },
+              { timestamps: false },
+            );
+            concurrentAttachRan = true;
+            return result;
+          }) as typeof query.lean;
+          return query;
+        }) as typeof Agent.findOneAndUpdate);
+
+        await expect(
+          revertAgentVersion({ id: agentId }, 1, {
+            actions: [refA],
+            tools: [sharedTool],
+          }),
+        ).rejects.toMatchObject({ statusCode: 409 });
+        spy.mockRestore();
+
+        expect(concurrentAttachRan).toBe(true);
+        const afterRace = await getAgent({ id: agentId }, {});
+        expect(afterRace?.actions).toEqual([refB]);
+        expect(afterRace?.tools).toEqual([sharedTool]);
+      } finally {
+        getActions.mockReset().mockResolvedValue([]);
+      }
+    });
+
+    test('reads primary action records during pre- and post-write restore checks', async () => {
+      const actionMethods = createActionMethods(mongoose);
+      getActions.mockImplementation(actionMethods.getActions);
+      try {
+        const agentId = `agent_${uuidv4()}`;
+        const authorId = new mongoose.Types.ObjectId();
+        const actionId = `act_${uuidv4()}`;
+        const actionRef = `api---example---com${actionDelimiter}${actionId}`;
+        const actionTool = `ping${actionDelimiter}api---example---com`;
+
+        await createAgent({
+          id: agentId,
+          name: 'Primary Read Agent',
+          provider: 'test',
+          model: 'test-model',
+          tools: [],
+          author: authorId,
+        });
+        await mongoose.models.Action.create({
+          user: authorId,
+          action_id: actionId,
+          agent_id: agentId,
+          metadata: { domain: 'api.example.com' },
+        });
+        await updateAgent({ id: agentId }, { actions: [actionRef], tools: [actionTool] });
+        await revertAgentVersion({ id: agentId }, 0);
+
+        const readCalls: string[] = [];
+        const realFind = mongoose.models.Action.find.bind(mongoose.models.Action);
+        const findSpy = jest.spyOn(mongoose.models.Action, 'find').mockImplementation(((
+          ...args: Parameters<typeof mongoose.models.Action.find>
+        ) => {
+          const query = realFind(...args);
+          const realRead = query.read.bind(query);
+          query.read = ((...readArgs: Parameters<typeof query.read>) => {
+            readCalls.push(String(readArgs[0]));
+            return realRead(...readArgs);
+          }) as typeof query.read;
+          return query;
+        }) as typeof mongoose.models.Action.find);
+
+        let restored: IAgent;
+        try {
+          restored = await revertAgentVersion({ id: agentId }, 1, {
+            actions: [actionRef],
+            tools: [actionTool],
+          });
+        } finally {
+          findSpy.mockRestore();
+        }
+
+        expect(restored.actions).toEqual([actionRef]);
+        expect(restored.tools).toEqual([actionTool]);
+        expect(readCalls).toEqual(['primary', 'primary']);
+      } finally {
+        getActions.mockReset().mockResolvedValue([]);
+      }
     });
 
     test('renews a code environment reference until the guarded write settles', async () => {

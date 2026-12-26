@@ -949,7 +949,11 @@ export interface AgentDeps {
   /** Removes all ACL permissions for a resource. Injected from PermissionService. */
   removeAllPermissions: (params: { resourceType: string; resourceId: unknown }) => Promise<void>;
   /** Gets actions. Created by createActionMethods. */
-  getActions: (query: ActionQuery, includeSensitive?: boolean) => Promise<unknown[]>;
+  getActions: (
+    query: ActionQuery,
+    includeSensitive?: boolean,
+    options?: { primary?: boolean },
+  ) => Promise<unknown[]>;
   /** Returns resource IDs solely owned by the given user. From createAclEntryMethods. */
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
@@ -3547,7 +3551,10 @@ export function createAgentMethods(
     options: RevertAgentVersionOptions = {},
   ): Promise<IAgent> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const agent = await Agent.findOne(searchParameter);
+    const agentQuery = Agent.findOne(searchParameter);
+    const agent = await (typeof agentQuery?.read === 'function'
+      ? agentQuery.read('primary')
+      : agentQuery);
     if (!agent) {
       throw new Error('Agent not found');
     }
@@ -3612,7 +3619,9 @@ export function createAgentMethods(
       if (ids.length === 0) {
         return new Set();
       }
-      const found = (await getActions({ agentId: agent.id, actionId: ids }, false)) as Array<{
+      const found = (await getActions({ agentId: agent.id, actionId: ids }, false, {
+        primary: true,
+      })) as Array<{
         action_id?: string;
         agent_id?: string;
       }>;
@@ -3818,7 +3827,9 @@ export function createAgentMethods(
         const counter = await Agent.findOne(
           { _id: revertedAgent._id },
           { favoriteCount: 1, favoriteRaisedAt: 1 },
-        ).lean();
+        )
+          .read('primary')
+          .lean();
         const originalAgent = agent.toObject() as IAgent;
         const rolledBack = await Agent.replaceOne(
           {
@@ -3841,35 +3852,67 @@ export function createAgentMethods(
 
       const pullUnverifiedActions = async (
         entries: ReadonlyArray<{ ref: string; domain: string; actionId: string }>,
-        survivingIds: ReadonlySet<string>,
       ): Promise<void> => {
-        const survivingDomains = new Set(
-          restoredActionEntries
-            .filter((entry) => survivingIds.has(entry.actionId))
-            .map((entry) => entry.domain),
-        );
-        const exclusiveLostDomains = new Set(
-          entries.map((entry) => entry.domain).filter((domain) => !survivingDomains.has(domain)),
-        );
-        const lostTools = (revertedAgent.tools ?? []).filter((tool) => {
-          if (!isActionTool(tool)) {
-            return false;
+        const lostRefSet = new Set(entries.map((entry) => entry.ref));
+        const maxAttempts = 5;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const current = await Agent.findOne(
+            { _id: revertedAgent._id },
+            { actions: 1, tools: 1, updatedAt: 1 },
+          )
+            .read('primary')
+            .lean<{ actions?: string[]; tools?: string[]; updatedAt?: Date } | null>();
+          if (!current) {
+            return;
           }
-          for (const domain of exclusiveLostDomains) {
-            const suffix = `${actionDelimiter}${domain}`;
-            if (tool.length > suffix.length && tool.endsWith(suffix)) {
-              return true;
+          const currentActions = Array.isArray(current.actions) ? current.actions : [];
+          const presentLostRefs = currentActions.filter((ref) => lostRefSet.has(ref));
+          if (presentLostRefs.length === 0) {
+            return;
+          }
+          const remainingDomains = new Set<string>();
+          for (const ref of currentActions) {
+            if (lostRefSet.has(ref)) {
+              continue;
+            }
+            const parts = parseActionRef(ref);
+            if (parts) {
+              remainingDomains.add(parts.domain);
             }
           }
-          return false;
-        });
-        await Agent.updateOne(
-          { _id: revertedAgent._id },
-          {
-            $pull: {
-              actions: { $in: entries.map((entry) => entry.ref) },
-              ...(lostTools.length > 0 ? { tools: { $in: lostTools } } : {}),
+          const exclusiveLostDomains = new Set(
+            entries.map((entry) => entry.domain).filter((domain) => !remainingDomains.has(domain)),
+          );
+          const currentTools = Array.isArray(current.tools) ? current.tools : [];
+          const lostTools = currentTools.filter((tool) => {
+            if (!isActionTool(tool)) {
+              return false;
+            }
+            for (const domain of exclusiveLostDomains) {
+              const suffix = `${actionDelimiter}${domain}`;
+              if (tool.length > suffix.length && tool.endsWith(suffix)) {
+                return true;
+              }
+            }
+            return false;
+          });
+          const result = await Agent.updateOne(
+            { _id: revertedAgent._id, updatedAt: current.updatedAt },
+            {
+              $pull: {
+                actions: { $in: presentLostRefs },
+                ...(lostTools.length > 0 ? { tools: { $in: lostTools } } : {}),
+              },
             },
+          );
+          if (result.matchedCount > 0) {
+            return;
+          }
+        }
+        logger.warn(
+          '[revertAgentVersion] Exhausted retries cleaning up unverified restored actions',
+          {
+            agentId: agent.id,
           },
         );
       };
@@ -3883,7 +3926,7 @@ export function createAgentMethods(
         try {
           const restoredOriginal = await rollbackWrite();
           if (!restoredOriginal) {
-            await pullUnverifiedActions(restoredActionEntries, new Set());
+            await pullUnverifiedActions(restoredActionEntries);
           }
         } catch (rollbackError) {
           logger.error(
@@ -3901,7 +3944,7 @@ export function createAgentMethods(
         const restoredOriginal = await rollbackWrite();
         if (!restoredOriginal) {
           /** A concurrent writer moved the document; remove only the vanished action refs and their exclusive tools. */
-          await pullUnverifiedActions(lostEntries, stillExisting);
+          await pullUnverifiedActions(lostEntries);
         }
         throw new AgentRevisionConflictError();
       }

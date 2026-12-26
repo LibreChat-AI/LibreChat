@@ -12,7 +12,11 @@ import {
   getAgentRestoreErrorStatus,
   resolveRestoredMCPServerNames,
 } from './restore';
-import { filterAttachedActions, legacyActionDomainEncode } from '~/actions/update';
+import {
+  filterAttachedActions,
+  legacyActionDomainEncode,
+  loadAttachedAgentActions,
+} from '~/actions/update';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -734,6 +738,19 @@ describe('authorizeAgentRestore', () => {
         ],
       );
       expect(filtered).toEqual([{ agent_id: 'agent-a', action_id: 'act-1' }]);
+    });
+
+    it('loadAttachedAgentActions forwards primary read option when requested', async () => {
+      const getActions = jest.fn(async () => [{ action_id: 'act-1' }]);
+      await loadAttachedAgentActions(
+        'agent-1',
+        [`api---example---com${actionDelimiter}act-1`],
+        getActions,
+        { primary: true },
+      );
+      expect(getActions).toHaveBeenCalledWith({ agentId: 'agent-1', actionId: ['act-1'] }, true, {
+        primary: true,
+      });
     });
   });
 });
