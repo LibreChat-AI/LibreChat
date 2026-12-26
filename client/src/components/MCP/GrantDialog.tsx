@@ -189,7 +189,6 @@ function Grant({
               {localize('com_ui_schedule_consent_deadline', {
                 time: new Date(data.expiresAtMs).toLocaleString(),
               })}
-              {data.renewsOnSignIn && <> {localize('com_ui_schedule_consent_renews')}</>}
             </p>
           )}
           {data.codeWorkspaces?.length ? (
