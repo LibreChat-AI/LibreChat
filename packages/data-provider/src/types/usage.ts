@@ -31,6 +31,21 @@ export type UsagePage = { items: UsageRow[]; page: number; hasMore: boolean };
 /** Why a tool call gave no result. `exit` stands apart: a command often ends that way on purpose. */
 export const toolCauses = ['failed', 'timeout', 'empty', 'unstarted', 'exit'] as const;
 export type ToolCause = (typeof toolCauses)[number];
+/** What kind of error ended a call, as far as the error says. `other` is every error not named here. */
+export const toolFaults = [
+  'auth',
+  'denied',
+  'rate',
+  'network',
+  'input',
+  'busy',
+  'space',
+  'other',
+] as const;
+export type ToolFault = (typeof toolFaults)[number];
+/** The reasons of a doubtful rating that point to something an administrator can change. */
+export const toolDoubts = ['cut_off', 'nothing_relevant', 'wrong_target'] as const;
+export type ToolDoubt = (typeof toolDoubts)[number];
 /** Stands for every tool name the agent does not have. No real tool can have this name. */
 export const UNKNOWN_TOOL = '?';
 

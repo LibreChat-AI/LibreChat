@@ -1,4 +1,5 @@
-import { createConfiguredTurnUsage } from './record';
+import type { ToolRating } from 'librechat-data-provider';
+import { getFixes, createConfiguredTurnUsage } from './record';
 
 describe('createConfiguredTurnUsage', () => {
   const user = { id: 'user-1', tenantId: 'tenant-1' };
@@ -70,5 +71,83 @@ describe('createConfiguredTurnUsage', () => {
       expect.objectContaining({ kind: 'mcp', itemId: 'server-1', failed: true }),
       expect.objectContaining({ kind: 'tool', itemId: 'lookup_mcp_server', cause: 'failed' }),
     );
+  });
+});
+
+describe('the ratings of a turn', () => {
+  const doubt = (probability: number, reason: ToolRating['reason']): ToolRating => ({
+    verdict: 'partly',
+    probability,
+    reason,
+  });
+  const later = () => new Promise((resolve) => setImmediate(resolve));
+
+  function setup(insights?: Parameters<typeof getFixes>[0]) {
+    const write = jest.fn().mockResolvedValue(undefined);
+    const usage = createConfiguredTurnUsage(
+      { usageStats: true, insights },
+      { user: { id: 'user-1' } },
+      { getSecret: () => 'key', write },
+    )!;
+    return { usage, write };
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('waits for the next write, and needs only one of its own without any', async () => {
+    const { usage, write } = setup();
+    usage.rating('find', 'agent_a', doubt(0.1, 'cut_off'));
+    usage.rating('find', 'agent_a', doubt(0.9, undefined));
+    usage.rating('find', 'agent_b', doubt(0.2, 'cut_off'));
+    await later();
+    expect(write).not.toHaveBeenCalled();
+
+    usage.tool('find');
+    await later();
+    await later();
+    const counted = (agentId: string, ratings: object) =>
+      expect.objectContaining({ kind: 'call', itemId: 'find', uses: 0, agentId, ratings });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'tool', itemId: 'find' }),
+      counted('agent_a', { rated: 2, cut_off: 1 }),
+      counted('agent_b', { rated: 1, cut_off: 1 }),
+    );
+    jest.runOnlyPendingTimers();
+    await later();
+    expect(write).toHaveBeenCalledTimes(1);
+
+    for (let i = 0; i < 9; i++) usage.rating('find', 'agent_a', doubt(0.9, undefined));
+    jest.runOnlyPendingTimers();
+    await later();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenLastCalledWith(counted('agent_a', { rated: 9 }));
+  });
+
+  it.each<[string, ToolRating, number | undefined, object]>([
+    ['a sure doubt', doubt(0.3, 'wrong_target'), undefined, { rated: 1, wrong_target: 1 }],
+    ['a weak doubt', doubt(0.31, 'wrong_target'), undefined, { rated: 1 }],
+    ['a weak doubt that is enough', doubt(0.45, 'cut_off'), 0.55, { rated: 1, cut_off: 1 }],
+    ['a reason that shares no cause', doubt(0.1, 'only_part'), undefined, { rated: 1 }],
+    ['a "no" without a chance', { verdict: 'no', reason: 'cut_off' }, 1, { rated: 1, cut_off: 1 }],
+    ['a "partly" without a chance', { verdict: 'partly', reason: 'cut_off' }, 0.5, { rated: 1 }],
+  ])('counts %s', async (_name, rating, minDoubt, ratings) => {
+    const { usage, write } = setup(minDoubt == null ? undefined : { fixes: { minDoubt } });
+    usage.rating('find', undefined, rating);
+    jest.runOnlyPendingTimers();
+    await later();
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ ratings, agentId: undefined }));
+  });
+
+  it('reads the rule as it is set, and the default for one that is not valid', () => {
+    expect(getFixes(true)).toEqual({ minDoubt: 0.7 });
+    expect(getFixes({ enabled: true, limit: 5 })).toEqual({ minDoubt: 0.7 });
+    expect(getFixes({ fixes: { minDoubt: 0.9 } })).toEqual({ minDoubt: 0.9 });
+    expect(getFixes({ fixes: { minDoubt: 70 } })).toEqual({ minDoubt: 0.7 });
   });
 });

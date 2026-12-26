@@ -2788,6 +2788,14 @@ export const a2aRuntimeSchema = z
   });
 export type A2ARuntimeOptions = z.infer<typeof a2aRuntimeSchema>;
 
+/** When tool calls that missed for the same reason are worth a hint in Insights. */
+export const insightsFixesSchema = z.object({
+  /** How sure a rating (`endpoints.agents.toolRating`) must be that a call missed before it counts,
+   *  from 0.5 to 1. Applies to calls from now on: earlier ones were counted as they came. */
+  minDoubt: z.number().min(0.5).max(1).default(0.7),
+});
+export type TInsightsFixes = z.infer<typeof insightsFixesSchema>;
+
 /** Who rates whether a tool call's result delivers what the call was for. */
 export const toolRatingSchema = z.object({
   /** Sends the input and output of tool calls to the service below. */
@@ -5211,6 +5219,7 @@ export const interfaceSchema = z
           enabled: z.boolean().optional(),
           /** Rows in each ranking: models, agents, top and quiet people. */
           limit: z.number().int().min(1).max(50).optional(),
+          fixes: insightsFixesSchema.partial().optional(),
         }),
       ])
       .optional(),

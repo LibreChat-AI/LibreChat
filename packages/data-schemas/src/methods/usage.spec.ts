@@ -303,6 +303,42 @@ describe('tool results', () => {
     expect([await getUsageComparison(scope), await getUsageSections(scope)]).toEqual(before);
   });
 
+  it('keeps the calls of an agent in one row for everyone, beside the reports', async () => {
+    const { getToolResults, getUsageSections } = createUsageMethods(mongoose);
+    const call = { ...tool, kind: 'call', agentId: 'agent_a' } as const;
+    const scope = { ...report, order: 'desc', configured: ['server'] } as const;
+    await recordItemUsage(tool);
+    const before = [await getToolResults(report), await getUsageSections(scope)];
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        recordItemUsage(
+          { ...call, userId: 'account-' + i, cause: 'failed', fault: 'auth' },
+          { ...call, userId: 'account-' + i, agentId: undefined, cause: 'exit', fault: 'busy' },
+        ),
+      ),
+    );
+    await recordItemUsage({ ...call, uses: 0, ratings: { rated: 3, cut_off: 1 } });
+    await recordItemUsage({ ...call, tenantId: 'two' });
+
+    const rows = await model.find({ kind: 'call', tenantId: 'one' }).sort({ itemId: 1 }).lean();
+    const shared = { tenantId: 'one', kind: 'call', actor: '', day: now, lastUsed: now };
+    const kept = { _id: expect.anything(), __v: 0, expiresAt: new Date('2100-04-01') };
+    expect(rows).toEqual([
+      { ...shared, ...kept, itemId: '/lookup', uses: 20, failed: 0, exit: 20, busy: 20 },
+      {
+        ...shared,
+        ...kept,
+        itemId: 'agent_a/lookup',
+        uses: 20,
+        failed: 20,
+        auth: 20,
+        rated: 3,
+        cut_off: 1,
+      },
+    ]);
+    expect([await getToolResults(report), await getUsageSections(scope)]).toEqual(before);
+  });
+
   it('sorts by count or by share, and puts tools with few calls last by share', async () => {
     const { getToolResults } = createUsageMethods(mongoose);
     const add = (itemId: string, uses: number, failed: number, exit = 0) =>
@@ -331,7 +367,7 @@ describe('tool results', () => {
     expect(await getToolResults({ ...share, limit: 3 })).toMatchObject({ hasMore: true });
   });
 
-  it('knows that tools were counted later than the rest', async () => {
+  it('knows that tools, and the calls of agents, were counted later than the rest', async () => {
     const { updateUsageCoverage, getUsageSince } = createUsageMethods(mongoose);
     const tenantId = 'upgraded';
     await mongoose.models.UsageCoverage.collection.insertOne({
@@ -344,6 +380,12 @@ describe('tool results', () => {
     await updateUsageCoverage(tenantId, new Date('2100-01-05'), 90);
     const today = new Date('2100-01-06');
     expect(await getUsageSince(tenantId, today, 'tool')).toEqual(now);
+    expect(await getUsageSince(tenantId, today, 'call')).toEqual(now);
+    await mongoose.models.UsageCoverage.collection.updateOne(
+      { tenantId },
+      { $unset: { calls: 1 } },
+    );
+    expect(await getUsageSince(tenantId, today, 'call')).toBeNull();
     expect(await getUsageSince(tenantId, today)).toEqual(new Date('2099-12-20'));
   });
 });
