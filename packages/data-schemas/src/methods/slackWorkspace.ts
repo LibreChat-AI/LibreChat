@@ -146,10 +146,10 @@ export function createSlackWorkspaceStorage(
   }
 
   /* The change to the workspace stands either way; the next connection ends whatever is left. */
-  const endLinks = ({ appId, teamId, workspaceId }: Omit<SlackConnection, 'tenantId'>) =>
-    endSlackLinks(mongoose, { tenantId: tenant(), appId, teamId, workspaceId }).catch((error) =>
+  const endLinks = (connection: Omit<SlackConnection, 'tenantId'>) =>
+    endSlackLinks(mongoose, { ...connection, tenantId: tenant() }).catch((error) =>
       logger.warn('[slackWorkspace] Account links of an ended workspace connection not ended', {
-        workspaceId,
+        workspaceId: connection.workspaceId,
         error: error instanceof Error ? error.name : 'unknown',
       }),
     );
@@ -436,6 +436,7 @@ export function createSlackWorkspaceStorage(
       if (!(await generations.exists({ ...app, revision: expectedRevision }).read('primary')))
         return 'conflict';
       if (await isActive(appId)) return 'workspace_in_use';
+      const endedAt = new Date();
       // No installation that starts or is checked from here on can complete.
       const fence = nanoid();
       const fenced = await generations
@@ -471,7 +472,8 @@ export function createSlackWorkspaceStorage(
         .select('appId teamId workspaceId')
         .read('primary')
         .lean();
-      for (const workspace of left) await endLinks(workspace);
+      for (const { appId, teamId, workspaceId } of left)
+        await endLinks({ appId, teamId, workspaceId, endedAt });
       await runAsSystem(() => releaseAppOwner(appId, myTenant));
       return 'removed';
     },
@@ -552,6 +554,7 @@ export function createSlackWorkspaceStorage(
               (await isForeignOwned(appId, tenantId, now)) ? 'workspace_in_use' : 'stale_install',
             );
           }
+          const endedAt = new Date();
           const current = await workspaces.findOne({ appId, teamId }).read('primary').lean();
           if (flow.workspaceId) {
             const target =
@@ -577,6 +580,7 @@ export function createSlackWorkspaceStorage(
               appId,
               teamId,
               workspaceId: current.workspaceId,
+              endedAt,
             });
           const ownership = await claimAppOwner(appId, tenantId, now);
           if (ownership.kind === 'retry') continue;
@@ -793,6 +797,7 @@ export function createSlackWorkspaceStorage(
           $inc: { writes: 1 },
         });
         const revision = nanoid();
+        const endedAt = new Date();
         const disconnected = await workspaces.updateOne(
           { _id: current._id, revision: current.revision },
           {
@@ -806,7 +811,7 @@ export function createSlackWorkspaceStorage(
           },
         );
         if (!disconnected.matchedCount) continue;
-        await endLinks({ appId: current.appId, teamId: current.teamId, workspaceId });
+        await endLinks({ appId: current.appId, teamId: current.teamId, workspaceId, endedAt });
         await settleBotManagers(mongoose, current._id);
         await createSlackUserPreferenceModel(mongoose).deleteMany({
           tenantId: tenant() || '_',
@@ -831,6 +836,7 @@ export function createSlackWorkspaceStorage(
     },
     async remove(workspaceId, expectedRevision) {
       const revision = nanoid();
+      const endedAt = new Date();
       const removed = await workspaces
         .findOneAndUpdate(
           {
@@ -845,7 +851,7 @@ export function createSlackWorkspaceStorage(
         .select('appId teamId')
         .lean();
       if (!removed) return false;
-      await endLinks({ appId: removed.appId, teamId: removed.teamId, workspaceId });
+      await endLinks({ appId: removed.appId, teamId: removed.teamId, workspaceId, endedAt });
       await createSlackUserPreferenceModel(mongoose).deleteMany({
         tenantId: tenant() || '_',
         workspaceId,

@@ -11,6 +11,8 @@ export interface SlackConnection {
   appId: string;
   teamId: string;
   workspaceId: string;
+  /** Taken before the change that ended it was read: a link written later belongs to a new one. */
+  endedAt: Date;
 }
 
 /**
@@ -20,7 +22,7 @@ export interface SlackConnection {
  */
 export async function endSlackLinks(
   mongoose: typeof import('mongoose'),
-  { tenantId, appId, teamId, workspaceId }: SlackConnection,
+  { tenantId, appId, teamId, workspaceId, endedAt }: SlackConnection,
 ): Promise<void> {
   const connections = await createAgentChannelModel(mongoose)
     .find({
@@ -35,7 +37,14 @@ export async function endSlackLinks(
   const revision = nanoid();
   const end = (links: QueryFilter<ChannelIdentityRecord>) =>
     identities.updateMany(
-      { ...slackIdentityFilter, tenantId: tenantId || '_', state: { $ne: 'revoked' }, ...links },
+      {
+        ...slackIdentityFilter,
+        tenantId: tenantId || '_',
+        state: { $ne: 'revoked' },
+        /* Also matches a link from before links carried this time. */
+        updatedAt: { $not: { $gt: endedAt } },
+        ...links,
+      },
       {
         $set: { state: 'revoked', revision },
         $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '', replayOutcome: '' },

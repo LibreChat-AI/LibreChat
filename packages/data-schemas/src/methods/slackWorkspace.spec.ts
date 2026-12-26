@@ -954,6 +954,28 @@ describe('organization-owned Slack workspaces', () => {
         expect(await ended()).toEqual(['linked']);
       }));
 
+    it('made after a reconnect stay when the disconnect before it finishes late', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await seed([{ name: 'linked' }]);
+        const identities = createChannelIdentityModel(db);
+        const write = identities.updateMany.bind(identities);
+        const reconnectFirst = async (...args: Parameters<typeof write>) => {
+          await connected('again');
+          await seed([{ name: 'relinked' }]);
+          await identities.collection.updateOne(
+            { linkId: 'relinked' },
+            { $set: { updatedAt: new Date() } },
+          );
+          return write(...args);
+        };
+        jest
+          .spyOn(identities, 'updateMany')
+          .mockImplementationOnce(reconnectFirst as unknown as typeof identities.updateMany);
+        expect(await store.disconnect(workspace.workspaceId)).toBe(true);
+        expect(await ended()).toEqual(['linked']);
+      }));
+
     it('stay when a workspace is first connected, or connected again while connected', () =>
       scoped('org-a', async () => {
         await seed([{ name: 'linked' }]);
