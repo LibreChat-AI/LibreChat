@@ -97,8 +97,10 @@ test.describe('rated tool calls', () => {
     await expect(header).toHaveAccessibleName(/Tool results to look at: 1$/);
 
     await words.click();
-    const note = view.getByRole('note', { name: `About "${LABELS[1]}"` });
-    await expect(note).toContainText('The result was cut off before the part it needed.');
+    const note = view.getByRole('note', { name: `Automatic check of "${LABELS[1]}"` });
+    await expect(note).toContainText(
+      'Automatic check: The result was cut off before the part it needed.',
+    );
     await expect(note.getByRole('button', { name: 'Look again' })).toBeVisible();
     /** A press while the group still unfolds can miss the button, which moves with it. */
     await expect(note).toBeInViewport({ ratio: 1 });

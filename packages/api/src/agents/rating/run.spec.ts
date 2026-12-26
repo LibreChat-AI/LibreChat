@@ -155,6 +155,28 @@ describe('the rater of a run', () => {
     ]);
   });
 
+  it.each<[string, string, string | undefined]>([
+    ['kept when nothing was left out', 'short', 'cut_off'],
+    [
+      'kept when the agent got only a part',
+      `${'x'.repeat(2_000)}… [truncated: 90000 chars exceeded 2000 limit] …`,
+      'cut_off',
+    ],
+    ['left out when only the service got a part', 'x'.repeat(2_000), undefined],
+  ])('"cut off" is %s', async (_name, output, reason) => {
+    const { rate, shown } = setup({ charLimit: 1_000 });
+    reply = answer({ delivered: delivered('no', 0.2), why: why('cut_off') });
+    await rate({ output });
+    expect(shown).toEqual([{ verdict: 'no', probability: 0.2, ...(reason && { reason }) }]);
+  });
+
+  it('keeps any other reason when only the service got a part', async () => {
+    const { rate, shown } = setup({ charLimit: 1_000 });
+    reply = answer({ delivered: delivered('partly', 0.2), why: why('only_part') });
+    await rate({ output: 'x'.repeat(2_000) });
+    expect(shown).toEqual([{ verdict: 'partly', probability: 0.2, reason: 'only_part' }]);
+  });
+
   it('asks a second question about a tool search and takes the average', async () => {
     const { rate, shown } = setup();
     reply = answer({

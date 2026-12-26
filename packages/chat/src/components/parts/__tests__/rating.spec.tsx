@@ -172,7 +172,10 @@ describe('the note of a call in doubt', () => {
   ])('stands once, right under the row of %s', (name, args) => {
     show(part(DOUBT, name, args));
     const note = screen.getByTestId('doubt-note');
-    expect(note).toHaveTextContent('The result was cut off before the part it needed.');
+    expect(note).toHaveTextContent(
+      /^Automatic check: The result was cut off before the part it needed\.$/,
+    );
+    expect(note).toHaveAccessibleName(/^Automatic check of ".+"$/);
     expect(note.previousElementSibling?.querySelector('button')).not.toBeNull();
   });
 

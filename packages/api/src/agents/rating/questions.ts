@@ -65,12 +65,14 @@ function isKey<T extends string>(record: Record<T, string>, key: string): key is
   return Object.keys(record).includes(key);
 }
 
-/** The rating the answers amount to, or nothing when the main question has no usable answer. */
-export function readRating({
-  why,
-  reached,
-  delivered,
-}: Record<string, DecisionAnswer | undefined>): ToolRating | undefined {
+/**
+ * The rating the answers amount to, or nothing when the main question has no usable answer. With a
+ * `gap` that only the rating model had, `cut_off` may mean that gap, so it is no reason to give.
+ */
+export function readRating(
+  { why, reached, delivered }: Record<string, DecisionAnswer | undefined>,
+  gap: boolean,
+): ToolRating | undefined {
   if (!isChoiceAnswer(delivered) || !isKey(VERDICTS, delivered.choice)) return;
   const verdict = delivered.choice;
   let probability = delivered.probabilities?.yes;
@@ -79,7 +81,8 @@ export function readRating({
   }
   /** The chance decides whether a call is in doubt, so a "yes" can need its reason too. */
   const doubtful = probability == null ? verdict !== 'yes' : probability <= 0.5;
-  const reason =
+  const cause =
     doubtful && isChoiceAnswer(why) && isKey(REASONS, why.choice) ? why.choice : undefined;
+  const reason = gap && cause === 'cut_off' ? undefined : cause;
   return { verdict, ...(probability != null && { probability }), ...(reason && { reason }) };
 }

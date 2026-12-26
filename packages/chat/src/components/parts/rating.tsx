@@ -118,7 +118,7 @@ function DoubtNote({ call, open = false }: NoteProps): ReactElement {
       className="border-status-warning bg-surface-secondary text-text-primary ms-8 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-e-md border-s-2 px-3 py-1.5 text-sm"
     >
       <span className="min-w-0 flex-1 basis-48">
-        {reason}
+        <span className="text-text-secondary">{localize('com_ui_rating_automatic')}</span> {reason}
         {open && certainty(rating) === 'sure' && (
           <span className="text-text-secondary"> ({localize('com_ui_rating_sure')})</span>
         )}

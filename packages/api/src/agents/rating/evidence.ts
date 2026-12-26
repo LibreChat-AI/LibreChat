@@ -14,6 +14,13 @@ export interface RatedCall {
   outputFormat?: string;
 }
 
+export interface Evidence {
+  /** What the rating model is shown. */
+  state: DecisionState;
+  /** Whether the output was shortened for the rating model only: the agent got all of it. */
+  gap: boolean;
+}
+
 const INPUT_CHARS = 2_000;
 /** The mark the SDK leaves in an output that was too long for the agent. */
 const CUT_BEFORE = /… \[truncated: (\d+) chars exceeded \d+ limit\] …/;
@@ -42,33 +49,41 @@ function readOutput({ output, outputFormat }: RatedCall): string | undefined {
 }
 
 /** Numbers of our own, sent beside the output, so nothing inside the output can pass as them. */
-function describe(output: string, limit: number): string {
+function describe(output: string, limit: number): { facts: string; gap: boolean } {
   const size = Number(CUT_BEFORE.exec(output)?.[1] ?? 0);
   const got = output.length;
-  const agent = size > got ? `The agent got ${count(got)}.` : 'The agent got all.';
-  const shown =
-    got > limit
-      ? `Shown here: the first and last ${count(Math.floor(limit / 2))}.`
-      : 'All is shown.';
-  return `The output has ${count(Math.max(size, got))} characters. ${agent} ${shown}`;
+  const partial = size > got;
+  const long = got > limit;
+  const agent = partial ? `The agent got ${count(got)}.` : 'The agent got all.';
+  const shown = long
+    ? `Shown here: the first and last ${count(Math.floor(limit / 2))}.`
+    : 'All is shown.';
+  return {
+    facts: `The output has ${count(Math.max(size, got))} characters. ${agent} ${shown}`,
+    gap: long && !partial,
+  };
 }
 
 /**
  * What the rating model is shown of a call. Nothing for a call that says no intent, and for one that
  * went to the background: its output only says that it was started.
  */
-export function getEvidence(call: RatedCall, limit: number): DecisionState | undefined {
+export function getEvidence(call: RatedCall, limit: number): Evidence | undefined {
   if (isBackgroundRequested(call.args)) return;
   const intent = readIntent(call.args);
   const output = intent && readOutput(call);
   if (!intent || !output) return;
   const args = stripIntentArg(call.args);
   const input = typeof args === 'string' ? args : (JSON.stringify(args) ?? '');
+  const { facts, gap } = describe(output, limit);
   return {
-    facts: describe(output, limit),
-    tool: call.name,
-    intent,
-    input: shorten(input, INPUT_CHARS),
-    output: shorten(output, limit),
+    gap,
+    state: {
+      facts,
+      tool: call.name,
+      intent,
+      input: shorten(input, INPUT_CHARS),
+      output: shorten(output, limit),
+    },
   };
 }

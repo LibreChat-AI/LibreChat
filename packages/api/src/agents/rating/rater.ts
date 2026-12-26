@@ -85,21 +85,21 @@ export function createRater({
   };
 
   const ask = async (call: RatedCall): Promise<ToolRating | undefined> => {
-    const state = getEvidence(call, charLimit);
-    if (!state || seen.size >= maxPerRun || stopped.signal.aborted) return;
+    const evidence = getEvidence(call, charLimit);
+    if (!evidence || seen.size >= maxPerRun || stopped.signal.aborted) return;
     seen.add(call.stepId);
     open++;
     try {
       const { answers, usage } = await model.decide({
-        state,
         timeoutMs,
+        state: evidence.state,
         label: 'tool-rating',
         signal: stopped.signal,
         questions: getQuestions(call.name),
       });
       used.inputTokens += usage?.inputTokens ?? 0;
       used.outputTokens += usage?.outputTokens ?? 0;
-      if (!stopped.signal.aborted) return readRating(answers);
+      if (!stopped.signal.aborted) return readRating(answers, evidence.gap);
     } catch (error) {
       if (!stopped.signal.aborted) warn('A tool call was not rated', error);
     } finally {

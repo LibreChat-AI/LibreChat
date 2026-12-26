@@ -3,7 +3,7 @@ import { getEvidence } from './evidence';
 
 describe('getEvidence', () => {
   const show = (call: Partial<RatedCall>, limit = 1_000) =>
-    getEvidence({ stepId: 's', name: 'shell', args: { intent: 'Testing' }, ...call }, limit);
+    getEvidence({ stepId: 's', name: 'shell', args: { intent: 'Testing' }, ...call }, limit)?.state;
 
   it('cuts the middle of a long output and says how much is missing', () => {
     const output = `start${'x'.repeat(2_000)}end`;
