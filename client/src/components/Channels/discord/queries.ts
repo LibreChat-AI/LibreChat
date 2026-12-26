@@ -56,7 +56,7 @@ export function useDiscordServerless(principal: string, enabled: boolean): boole
     { enabled, retry: false, cacheTime: 0, getNextPageParam: (page) => page.next },
   );
   return (
-    guilds.isSuccess &&
+    guilds.data !== undefined &&
     !guilds.hasNextPage &&
     !guilds.data.pages.some((page) => page.guilds.some((guild) => guild.state === 'active'))
   );

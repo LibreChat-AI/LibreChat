@@ -5,6 +5,7 @@ import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import Refresh, { useRefresh } from './Refresh';
+import { failedRead } from '~/utils/reload';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import Reveal from './Reveal';
@@ -27,7 +28,7 @@ export default function Commands({
     () => dataService.getDiscordCommands(app.applicationId, app.revision),
     { retry: false, cacheTime: 0, enabled: !rejected },
   );
-  const check = useRefresh(status, app.applicationId + app.revision);
+  const check = useRefresh(status, app.applicationId + app.revision, { quiet: true });
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
     mutationFn: () => dataService.registerDiscordCommands(app.applicationId, app.revision),
@@ -45,7 +46,7 @@ export default function Commands({
   let line = localize('com_ui_discord_app_unchecked');
   if (rejected) line = localize('com_ui_discord_commands_after_token');
   else if (status.isLoading) line = localize('com_ui_loading');
-  else if (!status.isError && result) {
+  else if (!failedRead(status) && result) {
     line =
       result.state === 'conflict'
         ? localize(
@@ -64,7 +65,8 @@ export default function Commands({
             )[result.state],
           );
   }
-  const needed = status.isSuccess && (result?.state === 'pending' || result?.state === 'missing');
+  const needed =
+    !failedRead(status) && (result?.state === 'pending' || result?.state === 'missing');
   let action: ReactNode = null;
   if (needed)
     action = (
@@ -73,7 +75,7 @@ export default function Commands({
         size="sm"
         variant={result.state === 'missing' ? 'outline' : 'submit'}
         className="shrink-0"
-        disabled={register.isLoading || status.isFetching}
+        disabled={register.isLoading}
         onClick={() => register.mutate()}
       >
         {localize(

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryKeys } from 'librechat-data-provider';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   ChannelProviderLinksPage,
   ChannelProviderSummary,
@@ -145,7 +145,7 @@ function setup() {
     </QueryClientProvider>,
   );
   const isSignInStale = () => client.getQueryState(signInKey)?.isInvalidated;
-  return { user: userEvent.setup(), isSignInStale, ...view };
+  return { user: userEvent.setup(), client, isSignInStale, ...view };
 }
 
 async function openDiscord(user: ReturnType<typeof userEvent.setup>) {
@@ -599,6 +599,29 @@ describe('manage dialog', () => {
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Load more' })).toBeEnabled(),
     );
+  });
+
+  test('Load more asks for no next page when the reload it waited for fails', async () => {
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1')], 'c2'));
+    const { user, client } = setup();
+    const dialog = await openDiscord(user);
+    const more = await within(dialog).findByRole('button', { name: 'Load more' });
+    let fail = () => {};
+    api.getChannelProviderLinks.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new Error('offline'));
+        }),
+    );
+    act(() => void client.invalidateQueries([QueryKeys.channelProviderLinks]));
+    await waitFor(() => expect(api.getChannelProviderLinks).toHaveBeenCalledTimes(2));
+    await user.click(more);
+    act(() => fail());
+    expect(await within(dialog).findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(api.getChannelProviderLinks.mock.calls).toEqual([
+      ['discord', undefined],
+      ['discord', undefined],
+    ]);
   });
 
   test('Disconnect all names the count, can be cancelled, and sends the summary count', async () => {

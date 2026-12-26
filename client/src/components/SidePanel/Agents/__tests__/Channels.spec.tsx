@@ -1619,6 +1619,65 @@ describe('organization workspace connections', () => {
     expect(screen.queryByText('com_ui_slack_workspaces_admin')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toBeEnabled();
   });
+  test('a background reload keeps the routing form and the typed channel', async () => {
+    rows = [{ ...configured, status: 'active' }];
+    const user = userEvent.setup();
+    const { client } = renderChannels();
+    await openConnection(user, 'active');
+    await user.click(
+      await screen.findByRole('button', { name: 'com_ui_channels_workspace_add_assignment' }),
+    );
+    await user.click(
+      await screen.findByRole('radio', { name: 'com_ui_channels_workspace_specific' }),
+    );
+    const field = screen.getByLabelText('com_ui_channels_workspace_channel_id');
+    await user.type(field, 'C999');
+    const assign = screen.getByRole('button', { name: 'com_ui_channels_workspace_assign' });
+    await waitFor(() => expect(assign).toBeEnabled());
+
+    let fail!: (error: Error) => void;
+    jest
+      .mocked(dataService.listAgentChannels)
+      .mockImplementationOnce(
+        () => new Promise<AgentChannel[]>((_resolve, reject) => (fail = reject)),
+      );
+    /* The query library tells the screen about a reload on a later tick. */
+    const rendered = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    void client.refetchQueries();
+    await rendered();
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue('C999');
+    expect(field).toHaveFocus();
+    expect(field).toBeEnabled();
+    expect(assign).toBeInTheDocument();
+    expect(assign).toBeEnabled();
+
+    fail(new Error('private-error'));
+    await rendered();
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue('C999');
+    expect(field).toHaveFocus();
+    expect(assign).toBeEnabled();
+  });
+  test('an action clicked during a reload waits for it and refuses a changed connection', async () => {
+    rows = [{ ...configured, status: 'active' }];
+    const user = userEvent.setup();
+    const { client } = renderChannels();
+    await openConnection(user, 'active');
+    const disable = await screen.findByRole('button', { name: 'com_ui_channels_disable' });
+    let finish!: (rows: AgentChannel[]) => void;
+    jest
+      .mocked(dataService.listAgentChannels)
+      .mockImplementationOnce(() => new Promise<AgentChannel[]>((resolve) => (finish = resolve)));
+    void client.refetchQueries([QueryKeys.agentChannels]);
+    /* The query library tells the screen about a reload on a later tick. */
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    await user.click(disable);
+    expect(dataService.disableAgentChannel).not.toHaveBeenCalled();
+    await act(async () => finish([{ ...configured, status: 'active', revision: 'changed' }]));
+    await failed('com_ui_channels_workspace_route_error');
+    expect(dataService.disableAgentChannel).not.toHaveBeenCalled();
+  });
   test('shows assignment status instead of a disabled action for the selected destination', async () => {
     rows = [{ ...configured, status: 'active' }];
     jest
@@ -2084,38 +2143,43 @@ describe('organization workspace connections', () => {
     expect(dataService.createAgentChannel).not.toHaveBeenCalled();
   });
 
-  test.each([false, true])(
-    'workspace read failure blocks creation instead of falling back to manual (cached=%s)',
-    async (cached) => {
-      const user = userEvent.setup();
-      if (!cached)
-        jest.mocked(dataService.getSlackWorkspaces).mockRejectedValue(new Error('private-error'));
-      const { client } = renderChannels();
-      await openAdd(user);
-      if (cached) {
-        await chooseBot(user);
-        jest.mocked(dataService.getSlackWorkspaces).mockRejectedValue(new Error('private-error'));
-        await act(async () => {
-          await client.invalidateQueries([QueryKeys.slackWorkspaces]);
-        });
-      }
-      await screen.findByText('com_ui_channels_workspace_load_error');
-      expect(
-        screen.queryByRole('radio', { name: 'com_ui_channel_link_shared' }),
-      ).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
-      expect(screen.queryByText('private-error')).not.toBeInTheDocument();
-      jest
-        .mocked(dataService.getSlackWorkspaces)
-        .mockResolvedValue({ configured: true, canManage: true, workspaces: [workspace] });
-      await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-      await screen.findByRole('combobox', { name: 'com_ui_channels_slack_bot' });
-      expect(
-        screen.queryByRole('radio', { name: 'com_ui_channel_link_shared' }),
-      ).not.toBeInTheDocument();
-      expect(dataService.createAgentChannel).not.toHaveBeenCalled();
-    },
-  );
+  test('workspace read failure blocks creation instead of falling back to manual', async () => {
+    const user = userEvent.setup();
+    jest.mocked(dataService.getSlackWorkspaces).mockRejectedValue(new Error('private-error'));
+    renderChannels();
+    await openAdd(user);
+    await screen.findByText('com_ui_channels_workspace_load_error');
+    expect(
+      screen.queryByRole('radio', { name: 'com_ui_channel_link_shared' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
+    expect(screen.queryByText('private-error')).not.toBeInTheDocument();
+    jest
+      .mocked(dataService.getSlackWorkspaces)
+      .mockResolvedValue({ configured: true, canManage: true, workspaces: [workspace] });
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await screen.findByRole('combobox', { name: 'com_ui_channels_slack_bot' });
+    expect(
+      screen.queryByRole('radio', { name: 'com_ui_channel_link_shared' }),
+    ).not.toBeInTheDocument();
+    expect(dataService.createAgentChannel).not.toHaveBeenCalled();
+  });
+  test('keeps the chosen bot after a failed reload and creates nothing on an unread list', async () => {
+    const user = userEvent.setup();
+    const { client } = renderChannels();
+    await openAdd(user);
+    await chooseBot(user);
+    jest.mocked(dataService.getSlackWorkspaces).mockRejectedValue(new Error('private-error'));
+    await act(async () => {
+      await client.invalidateQueries([QueryKeys.slackWorkspaces]);
+    });
+    expect(screen.getByRole('combobox', { name: 'com_ui_channels_slack_bot' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+    await failed();
+    expect(screen.queryByText('private-error')).not.toBeInTheDocument();
+    expect(dataService.createWorkspaceAgentChannel).not.toHaveBeenCalled();
+    expect(dataService.createAgentChannel).not.toHaveBeenCalled();
+  });
   test('opening the picker loads the remaining bots while creation waits', async () => {
     let finish!: (value: Awaited<ReturnType<typeof dataService.getSlackWorkspaces>>) => void;
     jest.mocked(dataService.getSlackWorkspaces).mockImplementation(async (cursor) => {

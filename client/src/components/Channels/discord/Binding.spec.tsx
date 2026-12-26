@@ -238,7 +238,7 @@ it('lists managed bindings and requires confirmation before removing an existing
   );
 });
 
-it('shows the refreshed inspection after a rejected assignment and keeps the draft on a guild refetch error', async () => {
+it('shows the refreshed inspection after a rejected assignment and keeps the draft and says nothing on a guild refetch error', async () => {
   const { client } = renderBinding();
   const user = userEvent.setup();
   const input = await screen.findByLabelText('com_ui_discord_channel_link');
@@ -267,9 +267,10 @@ it('shows the refreshed inspection after a rejected assignment and keeps the dra
   await act(async () => {
     await client.invalidateQueries([QueryKeys.discordGuilds]);
   });
-  expect(await screen.findByText('com_ui_discord_guild_error')).toBeVisible();
+  expect(screen.queryByText('com_ui_discord_guild_error')).not.toBeInTheDocument();
   expect(input).toHaveValue('789');
-  expect(screen.getByRole('button', { name: 'com_ui_discord_assign' })).toBeDisabled();
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_discord_occupied');
+  expect(screen.getByRole('button', { name: 'com_ui_discord_replace_assignment' })).toBeEnabled();
 });
 
 it('says why a write was refused instead of reporting a change', async () => {

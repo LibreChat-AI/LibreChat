@@ -22,6 +22,7 @@ import { ManifestView, slackCreateUrl } from '~/components/SidePanel/Agents/Chan
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { failedRead } from '~/utils/reload';
 import { IdError, validId } from './ids';
 import useNotify from '../useNotify';
 import AddButton from '../AddButton';
@@ -107,7 +108,8 @@ export default function Add({
   const copy = useCopyToClipboard({ text: manifest });
   /* Apps with an active workspace are left out, so keep reading pages until one can connect. */
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
-  const searching = apps.isSuccess && !apps.isError && registrations.length === 0 && hasNextPage;
+  const unread = registrations.length === 0 && hasNextPage === true;
+  const searching = apps.data !== undefined && !apps.isError && unread;
   useEffect(() => {
     if (searching && !isFetchingNextPage) void fetchNextPage();
   }, [searching, isFetchingNextPage, fetchNextPage]);
@@ -121,7 +123,7 @@ export default function Add({
       form.signingSecret?.trim(),
   );
   const disabled = busy || save.isLoading;
-  const settled = apps.isSuccess && !searching;
+  const settled = apps.data !== undefined && !failedRead(apps) && !unread;
   const none = settled && registrations.length === 0;
   const open = () => {
     save.reset();

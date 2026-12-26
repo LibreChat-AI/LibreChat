@@ -39,6 +39,7 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
+import { failedRead } from '~/utils/reload';
 import Application from './Application';
 import { Body, Footer } from '../Frame';
 import useNotify from '../useNotify';
@@ -53,7 +54,12 @@ import Empty from '../Empty';
 import { cn } from '~/utils';
 import Mark from '../Mark';
 
-type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
+type Registration = {
+  data?: DiscordRegistrationStatus;
+  error: unknown;
+  isLoading: boolean;
+  isError: boolean;
+};
 
 export default function DiscordSettings({ hint = 'dialog' }: { hint?: 'dialog' | 'row' }) {
   const { agentsConfig } = useGetAgentsConfig();
@@ -225,7 +231,7 @@ function Management({
   const staleForm =
     editing != null &&
     editing !== 'new' &&
-    query.isSuccess &&
+    query.data !== undefined &&
     !saving &&
     !applications.some(
       (app) => app.applicationId === editing.applicationId && app.revision === editing.revision,
@@ -233,7 +239,7 @@ function Management({
   const managed = managing
     ? applications.find((app) => app.applicationId === managing.value)
     : undefined;
-  const staleApp = managing?.open === true && query.isSuccess && !managed;
+  const staleApp = managing?.open === true && query.data !== undefined && !managed;
   useEffect(() => {
     if (!staleForm && !staleApp) return;
     changed();
@@ -244,7 +250,7 @@ function Management({
     [QueryKeys.discordGuilds, principal],
     ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
     {
-      enabled: query.isSuccess,
+      enabled: query.data !== undefined,
       retry: false,
       cacheTime: 0,
       getNextPageParam: (page) => page.next,
@@ -335,8 +341,8 @@ function Management({
     setPhase(next ? 'open' : 'closing');
   };
   let summary = localize('com_ui_loading');
-  if (query.isError || guilds.isError) summary = localize('com_ui_discord_inventory_error');
-  else if (query.isSuccess && guilds.isSuccess) {
+  if (failedRead(query) || failedRead(guilds)) summary = localize('com_ui_discord_inventory_error');
+  else if (query.data && guilds.data) {
     summary =
       query.hasNextPage || guilds.hasNextPage
         ? localize('com_ui_discord_inventory_partial')
@@ -359,7 +365,7 @@ function Management({
     if (!enabled) return [localize('com_ui_discord_app_paused'), 'neutral'];
     const result = registration(app);
     if (!result || result.isLoading) return [localize('com_ui_loading'), 'neutral'];
-    if (result.isError) return [localize('com_ui_discord_app_unchecked'), 'neutral'];
+    if (failedRead(result)) return [localize('com_ui_discord_app_unchecked'), 'neutral'];
     const state = result.data;
     // The bot dialog shows no slash command state, so a conflict carries its fix here.
     if (state?.state === 'conflict' && state.command)
@@ -384,7 +390,7 @@ function Management({
     if (live) return [localize('com_ui_discord_app_ready'), 'success'];
     // "No servers" needs the whole list; a loading, failed or partial one only says it is unknown.
     if (guilds.isLoading) return [localize('com_ui_loading'), 'neutral'];
-    if (!guilds.isSuccess || guilds.hasNextPage)
+    if (!guilds.data || guilds.hasNextPage)
       return [localize('com_ui_discord_app_servers_unknown'), 'neutral'];
     return [localize('com_ui_discord_app_no_servers'), 'neutral'];
   };
@@ -464,7 +470,7 @@ function Management({
         onClose={() => setForm(shut)}
         onRestore={() => restore(opener)}
         footer={
-          query.isSuccess && (
+          query.data && (
             <OGDialogFooter className="items-center">
               <Button
                 type="button"
@@ -484,7 +490,7 @@ function Management({
         <Application
           id={formId}
           key={app === 'new' ? 'new' : app.revision}
-          verified={query.isSuccess}
+          verified={query.data !== undefined && !failedRead(query)}
           app={app === 'new' ? undefined : app}
           callback={app === 'new' && callback ? <Callback url={callback} /> : null}
           principal={principal}
@@ -508,7 +514,9 @@ function Management({
     const guild = removing.value;
     const current = servers.find((item) => item.installationId === guild.installationId);
     const valid =
-      guilds.isSuccess && current?.revision === guild.revision && current.state === 'active';
+      guilds.data !== undefined &&
+      current?.revision === guild.revision &&
+      current.state === 'active';
     confirmation = (
       <Confirm
         open={removing.open}
@@ -517,16 +525,16 @@ function Management({
         description={localize('com_ui_discord_disconnect_explain')}
         action={localize('com_ui_discord_disconnect_server')}
         loading={disconnect.isLoading}
-        disabled={!valid || guilds.isFetching}
+        disabled={!valid || failedRead(query) || failedRead(guilds)}
         onConfirm={() => {
-          if (valid && !guilds.isFetching) disconnect.mutate(current);
+          if (valid) disconnect.mutate(current);
         }}
         onClose={() => setRemoving(shut)}
         onRestore={() => restore('discord-server-' + guild.installationId)}
         failure={top === 'confirm' && failure}
       >
         {guildError(4)}
-        {removing.open && !valid && guilds.isSuccess && !disconnect.isLoading && (
+        {removing.open && !valid && guilds.data && !disconnect.isLoading && (
           <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>
         )}
       </Confirm>
@@ -537,7 +545,7 @@ function Management({
     const app = deleting.value;
     const name = app.name || app.applicationId;
     const current = applications.find((item) => item.applicationId === app.applicationId);
-    const valid = query.isSuccess && current?.revision === app.revision;
+    const valid = query.data !== undefined && current?.revision === app.revision;
     deletion = (
       <Confirm
         open={deleting.open}
@@ -546,9 +554,9 @@ function Management({
         description={localize('com_ui_discord_remove_explain')}
         action={localize('com_ui_discord_remove_app')}
         loading={removal.isLoading}
-        disabled={!valid || query.isFetching}
+        disabled={!valid || failedRead(query)}
         onConfirm={() => {
-          if (valid && !query.isFetching) removal.mutate(current);
+          if (valid) removal.mutate(current);
         }}
         onClose={() => setDeleting(shut)}
         onRestore={() => restore('discord-remove-' + app.applicationId)}
@@ -658,7 +666,7 @@ function Management({
             </div>
             {guildError(3)}
             {guilds.isLoading && <Loading />}
-            {guilds.isSuccess && !guilds.hasNextPage && own.length === 0 && (
+            {guilds.data && !guilds.hasNextPage && own.length === 0 && (
               <p className="text-text-secondary text-sm">
                 {localize('com_ui_discord_servers_empty')}
               </p>
@@ -697,8 +705,8 @@ function Management({
   const empty = applications.length === 0 && !query.hasNextPage;
 
   let content: ReactNode = null;
-  if (phase !== 'closed' && !query.isSuccess && !query.isError) content = <Loading />;
-  else if (phase !== 'closed' && query.isSuccess) {
+  if (phase !== 'closed' && !query.data && !query.isError) content = <Loading />;
+  else if (phase !== 'closed' && query.data && !failedRead(query)) {
     const known = new Set(applications.map((app) => app.applicationId));
     const orphans = servers.filter((guild) => !known.has(guild.applicationId));
     const Add = empty ? Button : AddButton;

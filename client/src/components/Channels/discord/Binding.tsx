@@ -18,6 +18,7 @@ import { failureCode, failureMessage } from './failure';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
 import Refresh, { useRefresh } from './Refresh';
+import { failedRead } from '~/utils/reload';
 import useNotify from '../useNotify';
 import Confirm from '../Confirm';
 import Reveal from './Reveal';
@@ -138,14 +139,14 @@ export default function Binding({
       ]);
     },
   });
+  /* A reload keeps the last answer on screen; the server refuses a write from a stale one. */
   const ready =
     !!channel &&
     channel === stable &&
-    status.isSuccess &&
-    !status.isFetching &&
+    !failedRead(status) &&
     !write.isLoading &&
-    guilds.isSuccess &&
-    !guilds.isFetching;
+    guilds.data !== undefined &&
+    !failedRead(guilds);
   const state = ready ? status.data : undefined;
   const inspection = state?.inspection;
   let statusText = localize('com_ui_discord_access_needed');
@@ -159,7 +160,7 @@ export default function Binding({
   else if (
     existing.isLoading ||
     guilds.isLoading ||
-    (status.isFetching && !!channel && channel === stable)
+    (status.isLoading && status.isFetching && !!channel && channel === stable)
   )
     message = localize('com_ui_loading');
   else if (state) {
@@ -211,10 +212,13 @@ export default function Binding({
   const retryBindings = useRefresh(existing);
   const retryGuilds = useRefresh(guilds);
   const retryStatus = useRefresh(status, stable);
+  /* A list on screen stays as it is through a failed reload; a failed later page still says so. */
+  const unlisted = (list: typeof existing | typeof guilds) =>
+    !list.data || failedRead(list) || list.hasNextPage === true;
   const actionable = active.length > 0 || !!selected;
   const body = (
     <section className="-m-1 flex min-h-0 flex-col gap-3 overflow-y-auto p-1">
-      {existing.isSuccess && (
+      {existing.data && !failedRead(existing) && (
         <section aria-label={localize('com_ui_discord_existing')}>
           <h3 className={labelVariants({ variant: 'field' })}>
             {localize('com_ui_discord_existing')}
@@ -263,7 +267,7 @@ export default function Binding({
           )}
         </section>
       )}
-      <Reveal open={retryBindings.failed} gap={3}>
+      <Reveal open={retryBindings.failed && unlisted(existing)} gap={3}>
         <Alert variant="error">
           {localize('com_ui_discord_bindings_error')}{' '}
           <Button
@@ -278,7 +282,7 @@ export default function Binding({
           </Button>
         </Alert>
       </Reveal>
-      <Reveal open={retryGuilds.failed} gap={3}>
+      <Reveal open={retryGuilds.failed && unlisted(guilds)} gap={3}>
         <Alert variant="error">
           {localize('com_ui_discord_guild_error')}{' '}
           <Button
@@ -293,7 +297,7 @@ export default function Binding({
           </Button>
         </Alert>
       </Reveal>
-      {guilds.isSuccess && !active.length && !guilds.hasNextPage && (
+      {guilds.data && !active.length && !guilds.hasNextPage && (
         <Alert variant="warning">
           {localize('com_ui_discord_no_servers')}{' '}
           <Button type="button" variant="alert-action" onClick={openSettings}>
@@ -363,7 +367,10 @@ export default function Binding({
           <p id={id + '-help'} className="sr-only">
             {localize('com_ui_discord_copy_channel')}
           </p>
-          <Reveal open={retryStatus.failed && channel === stable} gap={3}>
+          <Reveal
+            open={retryStatus.failed && channel === stable && (!status.data || failedRead(status))}
+            gap={3}
+          >
             <Alert variant="error">
               {localize('com_ui_discord_inspect_failed')}{' '}
               <Button
