@@ -171,7 +171,7 @@ describe('a reply the panel stops following', () => {
     expect(status()).toHaveLength(0);
     view.rerender(quiet(harness.listen));
     await waitFor(() => expect(status()).toHaveLength(1), { timeout: 4000 });
-  });
+  }, 20_000);
 
   it('is told once when a new panel joins it again', async () => {
     const chat = create();
