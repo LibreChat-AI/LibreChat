@@ -1327,6 +1327,27 @@ describe('one-time schedules', () => {
 });
 
 describe('repeating schedules that end', () => {
+  // Half past the hour, away from the hourly run: just after a full hour, that run is before an
+  // end an hour ago and may still start. Only the date is held; the engine keeps its timers.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-01T12:30:00Z'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
   const inHours = (hours: number) => new Date(Date.now() + hours * 60 * 60_000);
   /** One that runs every hour, due a minute ago, with an end `hours` from now. */
   const ending = (hours: number, over: Partial<FireableSchedule> = {}) =>
