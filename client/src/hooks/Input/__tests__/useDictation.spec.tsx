@@ -688,4 +688,30 @@ describe('useDictation', () => {
     expect(ask).not.toHaveBeenCalled();
     expect(currentText()).toBe('put-aside message');
   });
+
+  it('does not abort the shared recognizer when answer mode changes after a previous take completed', () => {
+    const { result, rerender, currentText, setTextValue, setAnswerDraftId } = setup({
+      draft: '',
+      answerDraftId: null,
+    });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('completed words'));
+    act(() => mockOnTranscriptionComplete('completed words'));
+    mockIsListening = false;
+    act(() => rerender());
+
+    mockAbort.mockClear();
+    setAnswerDraftId('ask-answer:a1');
+    setTextValue('');
+    act(() => rerender());
+
+    expect(mockAbort).not.toHaveBeenCalled();
+
+    // Even without calling abortRecording, any stale callback from the earlier take is ignored.
+    act(() => mockOnTranscriptionComplete('late stale words'));
+    expect(ask).not.toHaveBeenCalled();
+    expect(currentText()).toBe('');
+  });
 });

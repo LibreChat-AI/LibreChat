@@ -273,8 +273,6 @@ export default function useDictation({
   const [unattended, setUnattended] = useState(false);
   /** Outlives the recording: the words of the take can still be on their way. */
   const startedByAppRef = useRef(false);
-  /** Tracks whether a take has been started and not yet dropped. */
-  const inTakeRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
   const isLoadingRef = useRef(isLoading === true);
@@ -290,7 +288,6 @@ export default function useDictation({
     takeIdRef.current += 1;
     modeRef.current = 'drop';
     spentRef.current = true;
-    inTakeRef.current = false;
     setDiscarded(true);
     setSettling(false);
     setPendingSend(false);
@@ -307,17 +304,21 @@ export default function useDictation({
     }
     previousAnswerDraftIdRef.current = next;
     /** Switching between a normal message and a question's answer box changes who owns
-     *  the composer. Drop any in-flight take without resetting the field so a late
-     *  transcript or auto-send never replaces the restored draft or sends an answer by itself. */
+     *  the composer. Only abort the speech engine while this composer actually owns an
+     *  active or in-flight take (so another pane's browser recognizer is never aborted);
+     *  otherwise invalidate stale callbacks without touching the engine. */
     if (
-      inTakeRef.current ||
       activeRef.current ||
       isLoadingRef.current ||
       settlingRef.current ||
       pendingSendRef.current
     ) {
       drop();
+      return;
     }
+    takeIdRef.current += 1;
+    modeRef.current = 'drop';
+    spentRef.current = true;
   }, [answerDraftId, drop]);
 
   /* The engines only report a completed transcription when Auto Send Text is
@@ -359,7 +360,6 @@ export default function useDictation({
       heardRef.current = false;
       stoppedRef.current = false;
       startedByAppRef.current = startedByApp;
-      inTakeRef.current = true;
       setUnattended(startedByApp);
       setDiscarded(false);
       setPendingSend(false);
