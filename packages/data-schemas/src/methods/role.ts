@@ -9,11 +9,13 @@ import {
   DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
   removeNullishValues,
 } from 'librechat-data-provider';
-import type { QueryFilter, Model } from 'mongoose';
+import type { AnyBulkWriteOperation, QueryFilter, Model } from 'mongoose';
 import type { CacheStore, IRole, IUser, RoleRenameJournal } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { createSeedIndexGate, isDuplicateKeyError } from '~/utils/seed';
 import { BASE_CONFIG_PRINCIPAL_ID } from '~/admin/capabilities';
+import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { evictAuthUserDocsForUsers } from '~/utils/eviction';
 import { createSystemGrantMethods } from './systemGrant';
 import { createAclEntryMethods } from './aclEntry';
@@ -172,6 +174,14 @@ export function createRoleMethods(
   ) => Promise<IUser[]>;
   countUsersByRole: (roleName: string) => Promise<number>;
 } {
+  const { ensureSeedIndexes: ensureRoleSeedIndexes, ensureIndexes: ensureRoleIndexes } =
+    createSeedIndexGate({
+      model: () => mongoose.models.Role,
+      uniqueKeys: { name: 1, tenantId: 1 },
+      duplicateKey: (doc) => [doc.name ?? null, doc.tenantId ?? null],
+      describeGroup: (doc) => `role "${String(doc.name ?? '')}"`,
+    });
+
   /** The index uses one key per partition and name, including legacy platform partitions. */
   function reservationKey(name: string): string {
     const tenant = getTenantId();
@@ -206,82 +216,131 @@ export function createRoleMethods(
 
   /**
    * Initialize platform default roles, never tenant copies, regardless of caller context.
-   * Creates the default roles (ADMIN, USER) if they don't exist in the database.
-   * Updates existing roles with new permission types if they're missing.
+   * Ensures the unique `{ name, tenantId }` index is built before writing, creates missing
+   * default roles (ADMIN, USER) idempotently, and backfills only missing fields on existing
+   * roles so admin edits are never overwritten.
    */
   async function initializeRoles(): Promise<void> {
     return runAsSystem(async () => {
+      await ensureRoleSeedIndexes();
       const Role = mongoose.models.Role;
 
-      for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
-        // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
-        const filter = { name: roleName, ...tenantPartitionFilter('initializeRoles') };
-        // eslint-disable-next-line no-restricted-syntax -- Platform-only filter; raw read exposes the off-schema field.
-        const legacyDoc = await Role.collection.findOne(filter);
-        if (legacyDoc?.permissions) {
-          const set: Record<string, unknown> = {};
-          const unset: Record<string, ''> = {};
-          for (const permType of ['PROMPTS', 'AGENTS']) {
-            const block = legacyDoc.permissions[permType];
-            if (block && 'SHARED_GLOBAL' in block) {
-              if (!('SHARE' in block)) {
-                set[`permissions.${permType}.SHARE`] = block.SHARED_GLOBAL;
+      await Promise.all(
+        [SystemRoles.ADMIN, SystemRoles.USER].map(async (roleName) => {
+          // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
+          const filter = { name: roleName, ...tenantPartitionFilter('initializeRoles') };
+          // eslint-disable-next-line no-restricted-syntax -- Platform-only filter; raw read exposes the off-schema field.
+          const legacyDoc = await Role.collection.findOne(filter);
+          if (legacyDoc?.permissions) {
+            const set: Record<string, unknown> = {};
+            const unset: Record<string, ''> = {};
+            for (const permType of ['PROMPTS', 'AGENTS']) {
+              const block = legacyDoc.permissions[permType];
+              if (block && 'SHARED_GLOBAL' in block) {
+                if (!('SHARE' in block)) {
+                  set[`permissions.${permType}.SHARE`] = block.SHARED_GLOBAL;
+                }
+                unset[`permissions.${permType}.SHARED_GLOBAL`] = '';
               }
-              unset[`permissions.${permType}.SHARED_GLOBAL`] = '';
+            }
+            if (Object.keys(unset).length) {
+              const update: Record<string, unknown> = { $unset: unset };
+              if (Object.keys(set).length) {
+                update.$set = set;
+              }
+              // eslint-disable-next-line no-restricted-syntax -- Platform-only filter; raw $unset drops the off-schema field.
+              await Role.collection.updateOne({ ...filter, _id: legacyDoc._id }, update);
             }
           }
-          if (Object.keys(unset).length) {
-            const update: Record<string, unknown> = { $unset: unset };
-            if (Object.keys(set).length) {
-              update.$set = set;
-            }
-            // eslint-disable-next-line no-restricted-syntax -- Platform-only filter; raw $unset drops the off-schema field.
-            await Role.collection.updateOne({ ...filter, _id: legacyDoc._id }, update);
-          }
-        }
-        let role = await Role.findOne(filter);
-        const defaultPerms = roleDefaults[roleName].permissions;
 
-        if (!role) {
-          role = new Role({ ...roleDefaults[roleName], description: '' });
-        } else {
-          if (role.description == null) {
-            role.description = '';
+          let role = await Role.findOne(filter).read('primary').lean<IRole>();
+          const defaultPerms = roleDefaults[roleName].permissions;
+
+          if (!role) {
+            try {
+              await new Role({ ...roleDefaults[roleName], description: '' }).save();
+              return;
+            } catch (error) {
+              if (!isDuplicateKeyError(error)) {
+                throw error;
+              }
+              role = await Role.findOne(filter).read('primary').lean<IRole>();
+              if (!role) {
+                throw error;
+              }
+            }
           }
-          const permissions = role.toObject()?.permissions ?? {};
-          role.permissions = role.permissions || {};
+
+          const ops: AnyBulkWriteOperation[] = [];
+          if (role.description == null) {
+            ops.push({
+              updateOne: {
+                filter: { _id: role._id, description: null },
+                update: { $set: { description: '' } },
+              },
+            });
+          }
+
+          if (role.permissions === null) {
+            await Role.updateOne(
+              { _id: role._id, permissions: { $eq: null, $exists: true } },
+              { $set: { permissions: {} } },
+            );
+          }
+
+          const permissions = (role.permissions ?? {}) as Record<
+            string,
+            Record<string, unknown> | null | undefined
+          >;
           for (const permType of Object.keys(defaultPerms)) {
             const defaultBlock = defaultPerms[permType as keyof typeof defaultPerms] as Record<
               string,
               unknown
             >;
-            const existingBlock = permissions[permType] as
-              | Record<string, unknown>
-              | null
-              | undefined;
+            const existingBlock = permissions[permType];
             if (existingBlock == null) {
-              role.permissions[permType] = defaultBlock;
+              ops.push({
+                updateOne: {
+                  filter: { _id: role._id, [`permissions.${permType}`]: null },
+                  update: { $set: { [`permissions.${permType}`]: defaultBlock } },
+                },
+              });
               continue;
             }
-            const mergedBlock: Record<string, unknown> = { ...existingBlock };
-            /** Sharing with groups split off SHARE: a role stored before it inherits SHARE. */
-            if (
+            const shareInherited =
               isShareScopeType(permType) &&
-              mergedBlock[Permissions.SHARE_GROUPS] == null &&
-              mergedBlock[Permissions.SHARE] != null
-            ) {
-              mergedBlock[Permissions.SHARE_GROUPS] = mergedBlock[Permissions.SHARE];
+              existingBlock[Permissions.SHARE_GROUPS] == null &&
+              existingBlock[Permissions.SHARE] != null;
+            if (shareInherited) {
+              const path = `permissions.${permType}.${Permissions.SHARE_GROUPS}`;
+              ops.push({
+                updateOne: {
+                  filter: { _id: role._id, [path]: null },
+                  update: { $set: { [path]: existingBlock[Permissions.SHARE] } },
+                },
+              });
             }
             for (const field of Object.keys(defaultBlock)) {
-              if (mergedBlock[field] == null) {
-                mergedBlock[field] = defaultBlock[field];
+              if (shareInherited && field === Permissions.SHARE_GROUPS) {
+                continue;
+              }
+              if (existingBlock[field] == null) {
+                const path = `permissions.${permType}.${field}`;
+                ops.push({
+                  updateOne: {
+                    filter: { _id: role._id, [path]: null },
+                    update: { $set: { [path]: defaultBlock[field] } },
+                  },
+                });
               }
             }
-            role.permissions[permType] = mergedBlock;
           }
-        }
-        await role.save();
-      }
+
+          if (ops.length > 0) {
+            await tenantSafeBulkWrite(Role, ops, { ordered: false });
+          }
+        }),
+      );
     });
   }
 
@@ -341,11 +400,34 @@ export function createRoleMethods(
       const role = await query.lean().exec();
 
       if (!role && systemRoleValues.has(roleName)) {
-        const newRole = await new Role(roleDefaults[roleName as keyof typeof roleDefaults]).save();
-        if (cache) {
-          await cache.set(scopedCacheKey(roleName), newRole);
+        await ensureRoleIndexes();
+        try {
+          const newRole = await new Role(
+            roleDefaults[roleName as keyof typeof roleDefaults],
+          ).save();
+          if (cache) {
+            await cache.set(scopedCacheKey(roleName), newRole);
+          }
+          return newRole.toObject() as IRole;
+        } catch (createError) {
+          if (!isDuplicateKeyError(createError)) {
+            throw createError;
+          }
+          let retryQuery = Role.findOne(roleDocumentFilter(roleName, 'getRoleByName')).read(
+            'primary',
+          );
+          if (fieldsToSelect) {
+            retryQuery = retryQuery.select(fieldsToSelect);
+          }
+          const existing = await retryQuery.lean().exec();
+          if (!existing) {
+            throw createError;
+          }
+          if (cache) {
+            await cache.set(scopedCacheKey(roleName), existing);
+          }
+          return existing as unknown as IRole;
         }
-        return newRole.toObject() as IRole;
       }
       if (cache) {
         await cache.set(scopedCacheKey(roleName), role);
@@ -375,11 +457,12 @@ export function createRoleMethods(
     if (role || !systemRoleValues.has(roleName)) {
       return role;
     }
+    await ensureRoleIndexes();
     try {
       const created = await new Role(roleDefaults[roleName as keyof typeof roleDefaults]).save();
       return created.toObject() as IRole;
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
+      if (isDuplicateKeyError(error)) {
         return read();
       }
       throw error;
@@ -773,6 +856,7 @@ export function createRoleMethods(
       throw new RoleConflictError(`Cannot create role with reserved system name: ${name}`);
     }
     const Role = mongoose.models.Role;
+    await ensureRoleIndexes();
     await recoverRoleRename(trimmed);
     const existing = await Role.findOne({
       $and: [

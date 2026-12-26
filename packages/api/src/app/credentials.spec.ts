@@ -114,4 +114,31 @@ describe('checkCredentialDatabase', () => {
     expect(warn).not.toHaveBeenCalled();
     expect(credentialNames).toHaveLength(4);
   });
+
+  it('handles concurrent E11000 upsert races and still verifies persisted fingerprints', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation();
+    const peerFingerprints = { ...getCredentialFingerprints(), JWT_SECRET: 'peer-fingerprint' };
+    const collection = getCredentialMetadataCollection();
+
+    jest.spyOn(mongoose.connection.db!, 'collection').mockReturnValue({
+      ...collection,
+      findOne: collection.findOne.bind(collection),
+      updateOne: jest.fn(async () => {
+        await collection.insertOne({
+          _id: credentialMetadataId,
+          fingerprints: peerFingerprints,
+          createdAt: new Date(),
+        });
+        throw Object.assign(new Error('E11000 duplicate key error'), { code: 11000 });
+      }),
+    } as unknown as Collection);
+
+    await checkCredentialDatabase();
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('JWT_SECRET'));
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('Unable to inspect database credential metadata'),
+      expect.anything(),
+    );
+  });
 });

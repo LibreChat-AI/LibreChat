@@ -203,19 +203,27 @@ export async function checkCredentialDatabase(): Promise<void> {
     if (!metadata) {
       if (!hasUsers) {
         const activeFingerprints = getCredentialFingerprints();
-        const result = await collection.updateOne(
-          { _id: credentialMetadataId },
-          {
-            $setOnInsert: {
-              _id: credentialMetadataId,
-              fingerprints: activeFingerprints,
-              createdAt: new Date(),
+        let upserted = false;
+        try {
+          const result = await collection.updateOne(
+            { _id: credentialMetadataId },
+            {
+              $setOnInsert: {
+                _id: credentialMetadataId,
+                fingerprints: activeFingerprints,
+                createdAt: new Date(),
+              },
             },
-          },
-          { upsert: true },
-        );
+            { upsert: true },
+          );
+          upserted = result.upsertedCount === 1;
+        } catch (upsertError) {
+          if ((upsertError as { code?: unknown })?.code !== 11000) {
+            throw upsertError;
+          }
+        }
         metadata = await collection.findOne({ _id: credentialMetadataId });
-        if (result.upsertedCount === 1) {
+        if (upserted) {
           logger.info(
             '[credentials] New database detected. Credential fingerprints were recorded for future key-drift checks.',
           );

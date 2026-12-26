@@ -2,6 +2,8 @@ import { AccessRoleIds, ResourceType } from 'librechat-data-provider';
 import type { Model, Types, ClientSession, DeleteResult } from 'mongoose';
 import type { IAccessRole } from '~/types';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { createSeedIndexGate, isDuplicateKeyError } from '~/utils/seed';
 import { RoleBits } from '~/common';
 
 export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
@@ -21,6 +23,16 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
     session?: ClientSession,
   ) => Promise<IAccessRole[]>;
 } {
+  const { ensureSeedIndexes: ensureAccessRoleSeedIndexes, ensureIndexes: ensureAccessRoleIndexes } =
+    createSeedIndexGate({
+      model: () => mongoose.models.AccessRole,
+      uniqueKeys: { accessRoleId: 1, tenantId: 1 },
+      duplicateKey: (doc) => [doc.accessRoleId ?? null, doc.tenantId ?? null],
+      describeGroup: (doc) => `access role "${String(doc.accessRoleId ?? '')}"`,
+      remediationHint:
+        'Resolve duplicate accessroles manually after checking aclentries.roleId references so the unique index can be built.',
+    });
+
   /** True inside a tenant's own context; false with no context or a system one. */
   function inTenantScope(): boolean {
     const tenantId = getTenantId();
@@ -127,6 +139,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
    * @returns The created role document
    */
   async function createRole(roleData: Partial<IAccessRole>): Promise<IAccessRole> {
+    await ensureAccessRoleIndexes();
     const AccessRole = mongoose.models.AccessRole as Model<IAccessRole>;
     return await AccessRole.create(roleData);
   }
@@ -392,18 +405,47 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
       },
     ];
 
+    await ensureAccessRoleSeedIndexes();
+    const partition = tenantPartitionFilter('seedDefaultRoles');
+    const existing = await AccessRole.find(partition).read('primary').lean<IAccessRole[]>();
+    const existingById = new Map(existing.map((role) => [role.accessRoleId, role]));
     const result: Record<string, IAccessRole> = {};
 
+    const missing: typeof defaultRoles = [];
     for (const role of defaultRoles) {
-      const upsertedRole = await AccessRole.findOneAndUpdate(
-        { accessRoleId: role.accessRoleId },
-        { $setOnInsert: role },
-        { upsert: true, returnDocument: 'after' },
-      ).lean<IAccessRole>();
-
-      if (upsertedRole) {
-        result[role.accessRoleId] = upsertedRole;
+      const found = existingById.get(role.accessRoleId);
+      if (found) {
+        result[role.accessRoleId] = found;
+      } else {
+        missing.push(role);
       }
+    }
+
+    const seeded = await Promise.all(
+      missing.map(async (role) => {
+        try {
+          const created = await AccessRole.create(role);
+          return [role.accessRoleId, created.toObject() as IAccessRole] as const;
+        } catch (error) {
+          if (!isDuplicateKeyError(error)) {
+            throw error;
+          }
+          const winner = await AccessRole.findOne({
+            accessRoleId: role.accessRoleId,
+            ...partition,
+          })
+            .read('primary')
+            .lean<IAccessRole>();
+          if (!winner) {
+            throw error;
+          }
+          return [role.accessRoleId, winner] as const;
+        }
+      }),
+    );
+
+    for (const [id, role] of seeded) {
+      result[id] = role;
     }
 
     return result;
