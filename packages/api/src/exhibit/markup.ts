@@ -95,6 +95,10 @@ const inWords = ({ name, text: said }: ArtifactMarkupElement): string =>
 const HOW_TO_READ =
   'Note n of the message is about the element of mark n, not about the artifact as a whole: "rename" there means the text of that element, not the title of the artifact. "button (3 of 4)" is the third of four buttons with the same text, in the order of the page. Handle every note.';
 
+/** A text or a picture has no script of ours in it that could tell. */
+const UNKNOWN_SCROLL =
+  'It is not known how far this was scrolled, so the places are only within what was visible. If the note does not say which part is meant, ask.';
+
 /** What the agent reads about a drawing. The notes are in the person's message, by number. */
 export const describeMarkup = ({
   size,
@@ -108,6 +112,7 @@ export const describeMarkup = ({
   version: number,
   how_to_read: HOW_TO_READ,
   visible_area: `${size[0]}x${size[1]}`,
+  ...(marks.every(({ element: at }) => !at) && { scroll: UNKNOWN_SCROLL }),
   marks: marks.map(({ type, box, element: at, inside = [] }, index) => ({
     n: index + 1,
     kind: type,

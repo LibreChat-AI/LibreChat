@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TArtifactNote } from 'librechat-data-provider';
 import type { Marked, MarkLink } from '../../bridge';
 import type { MarkupProps } from '../Markup';
@@ -151,6 +151,23 @@ it('lists every note with who wrote it, and draws those of this version', async 
   expect(drawn()).toEqual(['2', '3']);
 });
 
+it("tells somebody else's marks from one's own, and not only by the color", async () => {
+  await open([
+    note('a', { note: 'Too low' }),
+    note('b', { note: 'Mine', isOwn: true, author: 'Me', points: [[200, 200]] }),
+    note('c', { note: 'Whose?', author: undefined, isUnnamed: true, points: [[800, 800]] }),
+  ]);
+  const page = screen.getByTestId('exhibit-sketch');
+  const isRing = (number: number) =>
+    page
+      .querySelector(`[data-mark="${number}"] circle:last-of-type`)
+      ?.classList.contains('text-text-inverted');
+  expect([1, 2, 3].map(isRing)).toEqual([true, false, true]);
+  expect(within(page).getByText('Too low').previousSibling).toHaveTextContent('Carl');
+  expect(within(page).getByText('Mine').previousSibling).toBeNull();
+  expect(within(page).getByText('Whose?').previousSibling).toHaveTextContent('A reader');
+});
+
 it('says neither who wrote a note without a name, nor when on that day', async () => {
   const unnamed = { author: undefined, isUnnamed: true, createdAt: '2026-12-01' } as const;
   await open([
@@ -291,7 +308,7 @@ it('offers another try when the notes could not be loaded', async () => {
   );
   await screen.findByText('The notes could not be loaded.');
   await press('Retry');
-  expect(await screen.findByText('Note a')).toBeVisible();
+  expect(await screen.findByRole('listitem')).toHaveTextContent('Note a');
 });
 
 it('goes from the list to drawing, and has only what the person may do', async () => {

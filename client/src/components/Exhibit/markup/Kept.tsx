@@ -182,9 +182,9 @@ export default function Kept({
   const shown = here.filter(({ note }) => isAlike(sizeOf(note), size));
   const marks = shown.map(({ mark }) => mark);
   const notes = new Map(shown.map(({ note }) => [note.noteId, note]));
-  const authorOf = ({ id }: Mark): string | undefined => {
+  const otherOf = ({ id }: Mark): string | undefined => {
     const note = notes.get(id);
-    return !note || note.isOwn ? undefined : (note.author ?? localize('com_ui_unknown'));
+    return !note || note.isOwn ? undefined : authorOf(note, localize);
   };
   const scale = useFit(link, room, size, false);
   const drift = ({ scroll, look }: Mark, at = now): number =>
@@ -296,7 +296,7 @@ export default function Kept({
             driftOf={(mark) => drift(mark)}
             numberOf={(i) => shown[i].number}
             noteOf={({ id }) => notes.get(id)?.note}
-            authorOf={authorOf}
+            authorOf={otherOf}
           />
         </div>,
         link.stage,
