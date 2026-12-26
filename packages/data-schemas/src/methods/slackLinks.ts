@@ -11,7 +11,7 @@ export interface SlackConnection {
   appId: string;
   teamId: string;
   workspaceId: string;
-  /** Taken before the change that ended it was read: a link written later belongs to a new one. */
+  /** Taken before the change that ended it was read: a later link step belongs to a new one. */
   endedAt: Date;
 }
 
@@ -42,7 +42,7 @@ export async function endSlackLinks(
         tenantId: tenantId || '_',
         state: { $ne: 'revoked' },
         /* Also matches a link from before links carried this time. */
-        updatedAt: { $not: { $gt: endedAt } },
+        revisedAt: { $not: { $gt: endedAt } },
         ...links,
       },
       {

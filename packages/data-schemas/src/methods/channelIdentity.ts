@@ -648,6 +648,7 @@ export function createChannelIdentityStorage(
       const fields: Omit<ChannelIdentityRecord, 'tenantId' | 'linkId'> = {
         identity: record.identity,
         revision: record.revision,
+        revisedAt: new Date(),
         ...(isWorkspace ? { scope: 'workspace' as const } : {}),
         ...(record.originChannelId ? { originChannelId: record.originChannelId } : {}),
         ...(record.originAppVerified === true ? { originAppVerified: true } : {}),

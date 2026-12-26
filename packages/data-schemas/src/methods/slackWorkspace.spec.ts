@@ -11,6 +11,7 @@ import { migrateSlackWorkspaceAppIndex } from '~/migrations/slackWorkspaceIndexe
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
+import { createChannelIdentityStorage } from './channelIdentity';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { createAgentChannelModel } from '~/models/channel';
 import { closeResponseScopes } from './responseScope';
@@ -965,13 +966,37 @@ describe('organization-owned Slack workspaces', () => {
           await seed([{ name: 'relinked' }]);
           await identities.collection.updateOne(
             { linkId: 'relinked' },
-            { $set: { updatedAt: new Date() } },
+            { $set: { revisedAt: new Date() } },
           );
           return write(...args);
         };
         jest
           .spyOn(identities, 'updateMany')
           .mockImplementationOnce(reconnectFirst as unknown as typeof identities.updateMany);
+        expect(await store.disconnect(workspace.workspaceId)).toBe(true);
+        expect(await ended()).toEqual(['linked']);
+      }));
+
+    it('end with their connection although their handle is refreshed while it ends', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await seed([{ name: 'linked' }]);
+        const identities = createChannelIdentityModel(db);
+        const write = identities.updateMany.bind(identities);
+        const refreshFirst = async (...args: Parameters<typeof write>) => {
+          expect(
+            await createChannelIdentityStorage(db).updateChannelIdentityHandle({
+              tenantId: 'org-a',
+              linkId: 'linked',
+              revision: 'revision-linked',
+              actorHandle: 'ada',
+            }),
+          ).toBe(true);
+          return write(...args);
+        };
+        jest
+          .spyOn(identities, 'updateMany')
+          .mockImplementationOnce(refreshFirst as unknown as typeof identities.updateMany);
         expect(await store.disconnect(workspace.workspaceId)).toBe(true);
         expect(await ended()).toEqual(['linked']);
       }));

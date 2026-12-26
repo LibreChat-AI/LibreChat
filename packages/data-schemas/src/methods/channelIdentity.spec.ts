@@ -107,6 +107,21 @@ it('lets only one concurrent revision transition win and preserves the selected 
     );
   }));
 
+it('records when a link step was written, which a handle refresh leaves as it was', () =>
+  scope(async () => {
+    const revisedAt = async () => (await storage.readChannelLink(tenantId, 'link'))?.revisedAt;
+    await storage.saveChannelIdentity(identity(), null);
+    const issued = await revisedAt();
+    expect(issued).toBeInstanceOf(Date);
+    await storage.updateChannelIdentityHandle({
+      tenantId,
+      linkId: 'link',
+      revision: 'one',
+      actorHandle: 'ada',
+    });
+    expect(await revisedAt()).toEqual(issued);
+  }));
+
 it('removes prior account metadata when a replacement ticket is issued', () =>
   scope(async () => {
     await storage.saveChannelIdentity(
