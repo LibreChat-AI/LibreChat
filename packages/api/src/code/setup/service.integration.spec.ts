@@ -272,9 +272,8 @@ describe('browser setup durable lifecycle', () => {
   let mongo: MongoMemoryServer;
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
-    await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   });
   beforeEach(async () => {
     await mongoose.connection.dropDatabase();

@@ -31,11 +31,14 @@ const tenantId = 'cleanup-tenant';
 const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId }, work);
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   storage = createChannelRunStorage(mongoose);
-  await Promise.all([mongoose.models.ChannelRun.init(), mongoose.models.ChannelLane.init()]);
+  await Promise.all([
+    mongoose.models.ChannelRun.createIndexes(),
+    mongoose.models.ChannelLane.createIndexes(),
+  ]);
 });
 afterAll(async () => {
   await mongoose.disconnect();

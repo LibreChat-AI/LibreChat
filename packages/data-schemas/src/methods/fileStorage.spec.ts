@@ -46,7 +46,7 @@ beforeAll(async () => {
   delete process.env.TENANT_ISOLATION_STRICT;
   _resetStrictCache();
   mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   const models = createModels(mongoose);
   modelNames = Object.keys(models);
   Object.assign(mongoose.models, models);
@@ -95,7 +95,7 @@ describe('file storage fence', () => {
       expect(reservation!.expiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 3_600_000);
       expect(reservation?.filepath).toBeUndefined();
       expect(reservation?.storageOperations?.provisioning).toBeUndefined();
-      await File.init();
+      await File.createIndexes();
       expect(await File.collection.indexes()).toContainEqual(
         expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 3600 }),
       );
