@@ -1112,15 +1112,20 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       return tagged.slice(0, limit + 1);
     };
 
-    const [rows, total, facetRows] = await Promise.all([
+    // Facets cover the full library, independent of filters and the page cursor.
+    const countWithFacets = includeTotal && includeFacets && !search && !source && !context;
+    const [rows, filteredTotal, facetRows] = await Promise.all([
       fetchRows(),
-      includeTotal ? File.countDocuments(baseFilter) : Promise.resolve(undefined),
+      includeTotal && !countWithFacets
+        ? File.countDocuments(baseFilter)
+        : Promise.resolve(undefined),
       includeFacets
-        ? File.aggregate<FileListFacets>([
+        ? File.aggregate<FileListFacets & { total?: number }>([
             { $match: facetsMatch },
             {
               $group: {
                 _id: null,
+                ...(countWithFacets && { total: { $sum: 1 } }),
                 sources: { $addToSet: { $ifNull: ['$source', null] } },
                 contexts: { $addToSet: { $ifNull: ['$context', null] } },
               },
@@ -1152,6 +1157,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       });
     }
 
+    const total = countWithFacets ? (facetRows?.[0]?.total ?? 0) : filteredTotal;
     const facets =
       facetRows !== undefined
         ? {
