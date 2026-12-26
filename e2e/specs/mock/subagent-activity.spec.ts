@@ -61,6 +61,8 @@ async function recordActivityStreams(page: Page): Promise<() => Promise<string[]
 }
 
 test.describe('detached subagent activity', () => {
+  test.describe.configure({ mode: 'parallel' });
+
   test('streams two child runs into the shared panel and restores terminal activity @scenario:subagent-panel-streams-child-activity-once', async ({
     page,
   }) => {

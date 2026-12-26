@@ -32,6 +32,7 @@ import {
 // Use full Chromium locally, matching CI's Chrome, without trace or video capture
 // competing with protocol calls under CPU throttling. Failure screenshots remain enabled.
 test.use({ channel: process.env.E2E_CHROMIUM_CHANNEL ?? 'chromium', trace: 'off', video: 'off' });
+test.describe.configure({ mode: 'parallel' });
 
 test.describe('deployment theme first paint (light)', () => {
   test.use({ colorScheme: 'light', viewport: { width: 1280, height: 800 } });

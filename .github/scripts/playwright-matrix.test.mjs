@@ -21,15 +21,16 @@ const defaults = [...shards.strategy.matrix.matchAll(/fromJSON\('([^']+)'\)/g)].
 );
 const [prMatrix, coveredNight, fullNight] = defaults;
 
-function assertPartition(matrix, store, suite, count) {
+function assertPartition(matrix, store, suite, project, workers, count) {
   const lanes = matrix.include.filter(
-    (lane) => lane.stream_store === store && lane.suite === suite,
+    (lane) => lane.stream_store === store && lane.suite === suite && lane.project === project,
   );
   assert.equal(lanes.length, count);
   assert.deepEqual(
     lanes.map((lane) => lane.shard),
     Array.from({ length: count }, (_, index) => `${index + 1}/${count}`),
   );
+  assert.ok(lanes.every((lane) => lane.workers === workers));
   assert.ok(
     lanes.every((lane) => lane.redis_image === (store === 'redis' ? 'redis:7-alpine' : '')),
   );
@@ -67,10 +68,12 @@ function resolve(github, { inputs = {}, coverage = {}, vars = {} } = {}) {
       shards: runs('e2e_shards'),
       tooling: runs('e2e_tooling'),
       mcp: runs('mcp_tool_list_changed'),
+      recovery: runs('replica_recovery'),
       apps: runs('mcp_apps'),
       gate: runs('e2e'),
     },
     matrix: interpolate(shards.strategy.matrix, context, functions),
+    toolingMatrix: interpolate(workflow.jobs.e2e_tooling.strategy.matrix, context, functions),
     group: interpolate(workflow.concurrency.group, context, functions),
     cancels: interpolate(workflow.concurrency['cancel-in-progress'], context, functions),
   };
@@ -81,6 +84,7 @@ const everyLane = {
   shards: true,
   tooling: true,
   mcp: true,
+  recovery: true,
   apps: true,
   gate: true,
 };
@@ -94,28 +98,34 @@ function gateFails(results, event = 'push') {
       e2e_shards: { result: results.shards ?? 'success' },
       mcp_apps: { result: results.apps ?? 'success' },
       mcp_tool_list_changed: { result: results.mcp ?? 'success' },
+      replica_recovery: { result: results.recovery ?? 'success' },
       e2e_tooling: { result: results.tooling ?? 'success' },
     },
   });
 }
 
-test('the pull request profile uses thirty-six memory shards and four Redis transport shards', () => {
+test('the pull request profile splits chrome and chrome-serial across 40 lanes', () => {
   assert.equal(defaults.length, 3);
   assert.equal(prMatrix.include.length, 40);
-  assertPartition(prMatrix, 'memory', 'full', 36);
-  assertPartition(prMatrix, 'redis', 'transport', 4);
+  assertPartition(prMatrix, 'memory', 'full', 'chrome', 2, 29);
+  assertPartition(prMatrix, 'memory', 'full', 'chrome-serial', 1, 6);
+  assertPartition(prMatrix, 'redis', 'transport', 'chrome', 2, 4);
+  assertPartition(prMatrix, 'redis', 'transport', 'chrome-serial', 1, 1);
 });
 
 test('nightly and default manual runs retain full-suite coverage on both stores', () => {
   assert.equal(workflow.on.workflow_dispatch.inputs.coverage.default, 'full');
-  assert.equal(fullNight.include.length, 46);
-  assertPartition(fullNight, 'memory', 'full', 36);
-  assertPartition(fullNight, 'redis', 'full', 10);
+  assert.equal(fullNight.include.length, 45);
+  assertPartition(fullNight, 'memory', 'full', 'chrome', 2, 29);
+  assertPartition(fullNight, 'memory', 'full', 'chrome-serial', 1, 6);
+  assertPartition(fullNight, 'redis', 'full', 'chrome', 2, 8);
+  assertPartition(fullNight, 'redis', 'full', 'chrome-serial', 1, 2);
 });
 
 test('a night whose head already passed a push run drops the memory shards and keeps every Redis shard', () => {
   assert.equal(coveredNight.include.length, 10);
-  assertPartition(coveredNight, 'redis', 'full', 10);
+  assertPartition(coveredNight, 'redis', 'full', 'chrome', 2, 8);
+  assertPartition(coveredNight, 'redis', 'full', 'chrome-serial', 1, 2);
   assert.deepEqual(
     coveredNight.include,
     fullNight.include.filter((lane) => lane.stream_store === 'redis'),
@@ -207,11 +217,12 @@ test('the nightly asks whether a green push run exists for its own commit, and a
   assert.equal(failed.output, '');
 });
 
-test('PR and nightly matrices preserve both registered-email change modes on one memory shard', () => {
+test('PR and nightly matrices preserve both registered-email change modes on one memory chrome shard', () => {
   for (const matrix of [prMatrix, fullNight]) {
     const emailLanes = matrix.include.filter((lane) => lane.email_change === 'true');
     assert.equal(emailLanes.length, 1);
     assert.equal(emailLanes[0].stream_store, 'memory');
+    assert.equal(emailLanes[0].project, 'chrome');
     assert.match(emailLanes[0].shard, /^1\//);
   }
   assert.equal(
@@ -236,34 +247,43 @@ test('every shard has a unique job name and artifact namespace', () => {
   }
 });
 
-test('every lane plans its shard from the recorded timings in its own config, on one worker', () => {
+test('every lane plans its shard statically by project and passes project and workers via CLI', () => {
   const step = shards.steps.find((entry) => entry.id === 'suite');
   assert.equal(step.if, undefined);
-  assert.match(step.run, /playwright-shards\.mjs plan[\s\S]*--shard '\$\{\{ matrix\.shard \}\}'/);
-  assert.match(step.run, /--config="\$E2E_CONFIG" --list/);
-  assert.match(step.run, /--config="\$E2E_CONFIG" --test-list=e2e\/\.generated\/shard-tests\.txt/);
-  assert.doesNotMatch(step.run, /--workers/);
+  assert.match(
+    step.run,
+    /playwright-shards\.mjs plan[\s\S]*--dir e2e\/specs\/mock[\s\S]*--config "\$E2E_CONFIG"[\s\S]*--project '\$\{\{ matrix\.project \}\}'[\s\S]*--shard '\$\{\{ matrix\.shard \}\}'/,
+  );
+  assert.doesNotMatch(step.run, /--list/);
+  assert.match(
+    step.run,
+    /npx playwright test[\s\S]*--config="\$E2E_CONFIG"[\s\S]*--project='\$\{\{ matrix\.project \}\}'[\s\S]*--workers='\$\{\{ matrix\.workers \}\}'[\s\S]*--test-list=e2e\/\.generated\/shard-tests\.txt/,
+  );
   /** Every shard runs its whole partition; no step subtracts specs from the plan. */
   assert.doesNotMatch(step.run, /--skip/);
   assert.equal(step.env.E2E_SKIP, undefined);
   /** No step shards a lane by test count any more. */
   assert.ok(shards.steps.every((entry) => !/--shard=/.test(entry.run ?? '')));
-  const lane = (suite, store) =>
+  const lane = (suite, store, project) =>
     Object.fromEntries(
       ['E2E_CONFIG', 'E2E_SHARD_RESERVE'].map((key) => [
         key,
-        interpolate(step.env[key], { matrix: { suite, stream_store: store } }, {}),
+        interpolate(step.env[key], { matrix: { suite, stream_store: store, project } }, {}),
       ]),
     );
-  assert.deepEqual(lane('full', 'memory'), {
+  assert.deepEqual(lane('full', 'memory', 'chrome'), {
     E2E_CONFIG: 'e2e/playwright.config.mock.ts',
-    E2E_SHARD_RESERVE: '1:160',
+    E2E_SHARD_RESERVE: '1:250',
   });
-  assert.deepEqual(lane('full', 'redis'), {
+  assert.deepEqual(lane('full', 'memory', 'chrome-serial'), {
     E2E_CONFIG: 'e2e/playwright.config.mock.ts',
     E2E_SHARD_RESERVE: '',
   });
-  assert.deepEqual(lane('transport', 'redis'), {
+  assert.deepEqual(lane('full', 'redis', 'chrome'), {
+    E2E_CONFIG: 'e2e/playwright.config.mock.ts',
+    E2E_SHARD_RESERVE: '',
+  });
+  assert.deepEqual(lane('transport', 'redis', 'chrome'), {
     E2E_CONFIG: 'e2e/playwright.config.redis.ts',
     E2E_SHARD_RESERVE: '',
   });
@@ -273,6 +293,16 @@ test('every lane plans its shard from the recorded timings in its own config, on
   );
   assert.match(config, /workers: 1,/);
   assert.equal(shards['runs-on'], 'ubuntu-latest');
+  /** Shards restore caches read-only on PRs and save only from shard 1 on push to dev/main. */
+  const cacheSteps = shards.steps.filter((entry) => /^actions\/cache(@|\/)/.test(entry.uses ?? ''));
+  assert.ok(cacheSteps.length > 0);
+  for (const entry of cacheSteps) {
+    assert.doesNotMatch(entry.uses, /^actions\/cache@/, `${entry.name} must split restore/save`);
+    if (entry.uses.startsWith('actions/cache/save@')) {
+      assert.match(entry.if, /github\.event_name == 'push'/, entry.name);
+      assert.match(entry.if, /matrix\.artifact == 'memory-1-of-29'/, entry.name);
+    }
+  }
 });
 
 const timingsStep = shards.steps.find((entry) => entry.id === 'timings');
@@ -291,7 +321,7 @@ function resolveTimings(
   {
     artifacts = [],
     recorded = '{"files":{"a.spec.ts":2}}',
-    lane = 'memory-3-of-36',
+    lane = 'memory-3-of-29',
     fail = '',
     failures = 99,
   } = {},
@@ -417,7 +447,7 @@ test('shards resolve the newest dev timings created ten minutes before their run
   ];
   const recorded = JSON.stringify({ files: { 'a.spec.ts': 2, 'gone.spec.ts': 'slow' } }, null, 2);
   const planned = '{"files":{"a.spec.ts":2}}\n';
-  const plans = ['memory-3-of-36', 'redis-transport-2-of-4'].map((lane) => {
+  const plans = ['memory-3-of-29', 'redis-transport-2-of-4'].map((lane) => {
     const resolved = resolveTimings(t, { artifacts, recorded, lane });
     assert.equal(resolved.status, 0, resolved.log);
     assert.equal(resolved.fetched, 'repos/fixture/repo/actions/artifacts/2/zip\n');
@@ -470,7 +500,7 @@ test('missing or malformed recorded timings put every shard on the committed fil
     assert.equal(resolved.outputs.file, 'e2e/timings.mock.json');
     assert.equal(resolved.planned, COMMITTED);
     assert.equal(
-      resolved.outputs.memory_3_of_36,
+      resolved.outputs.memory_3_of_29,
       `${sha(COMMITTED)} the committed e2e/timings.mock.json`,
     );
   }
@@ -502,14 +532,14 @@ function agreement(plans) {
 }
 
 test('the gate fails a run whose shards planned from different timings', () => {
-  const same = { memory_1_of_36: 'abc artifact 2', memory_2_of_36: 'abc artifact 2' };
+  const same = { memory_1_of_29: 'abc artifact 2', memory_2_of_29: 'abc artifact 2' };
   assert.equal(agreement(same).status, 0);
   /** Two artifacts with the same content plan the same partition. */
-  assert.equal(agreement({ ...same, memory_3_of_36: 'abc artifact 9' }).status, 0);
+  assert.equal(agreement({ ...same, memory_3_of_29: 'abc artifact 9' }).status, 0);
   assert.equal(agreement({}).status, 0);
-  const split = agreement({ ...same, memory_3_of_36: 'def the committed e2e/timings.mock.json' });
+  const split = agreement({ ...same, memory_3_of_29: 'def the committed e2e/timings.mock.json' });
   assert.equal(split.status, 1);
-  assert.match(split.stdout, /memory_3_of_36: def/);
+  assert.match(split.stdout, /memory_3_of_29: def/);
   assert.match(split.stdout + split.stderr, /re-run all jobs/);
 });
 
@@ -549,6 +579,7 @@ test('the required gate still waits for all shards and rejects failures without 
     'coverage',
     'e2e_shards',
     'mcp_tool_list_changed',
+    'replica_recovery',
     'mcp_apps',
     'e2e_tooling',
   ]);
@@ -558,6 +589,7 @@ test('the required gate still waits for all shards and rejects failures without 
   const verify = gate.steps.at(-1);
   assert.match(verify.if, /needs\.e2e_shards\.result != 'success'/);
   assert.match(verify.if, /needs\.mcp_apps\.result != 'success'/);
+  assert.match(verify.if, /needs\.replica_recovery\.result != 'success'/);
   assert.match(verify.if, /needs\.mcp_tool_list_changed\.result != 'success'/);
   assert.equal(verify.run, 'exit 1');
   assert.equal(resolve(pullRequest('synchronize')).cancels, true);
@@ -567,7 +599,7 @@ test('no lane waits for a codegraph decision', () => {
   const text = readFileSync(new URL('../workflows/playwright-mock.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(text, /codegraph/i);
   assert.deepEqual(shards.needs, ['coverage']);
-  for (const id of ['mcp_tool_list_changed', 'mcp_apps', 'e2e_tooling']) {
+  for (const id of ['mcp_tool_list_changed', 'replica_recovery', 'mcp_apps', 'e2e_tooling']) {
     assert.equal(workflow.jobs[id].needs, undefined, id);
   }
 });
@@ -582,8 +614,10 @@ test('a push to dev runs every lane on the pull request matrix with nothing narr
   assert.equal(gateFails({ shards: 'failure' }), true);
   assert.equal(gateFails({ apps: 'failure' }), true);
   assert.equal(gateFails({ mcp: 'failure' }), true);
-  /** No event skips the MCP lanes, so a skipped one is always a fault. */
+  assert.equal(gateFails({ recovery: 'failure' }), true);
+  /** No event skips the MCP or recovery lanes, so a skipped one is always a fault. */
   assert.equal(gateFails({ mcp: 'skipped' }), true);
+  assert.equal(gateFails({ recovery: 'skipped' }), true);
   /** A tooling lane with nothing to check still succeeds, so a skipped one is always a fault. */
   assert.equal(gateFails({ tooling: 'failure' }), true);
   assert.equal(gateFails({ tooling: 'skipped' }), true);
@@ -604,6 +638,7 @@ function levels(github, options) {
     coverage: jobs.coverage,
     e2e_shards: jobs.shards,
     mcp_tool_list_changed: jobs.mcp,
+    replica_recovery: jobs.recovery,
     mcp_apps: jobs.apps,
     e2e_tooling: jobs.tooling,
     e2e: jobs.gate,
@@ -627,17 +662,25 @@ test('every run but the nightly waits for two job levels: the lanes, then the ga
   assert.equal(levels(nightly), 3);
 });
 
-test('each tooling lane selects its own group of e2e/setup/tooling.ts', () => {
+test('tooling collapses to one runner on PRs and keeps the 3-way matrix on push/merge_group/schedule', () => {
   const tooling = workflow.jobs.e2e_tooling;
   const names = Object.keys(groups);
   assert.equal(tooling.needs, undefined);
-  assert.deepEqual(tooling.strategy.matrix.group, names);
+  assert.deepEqual(resolve(pullRequest('opened')).toolingMatrix, { group: ['pr'] });
+  for (const github of [
+    pushToDev,
+    nightly,
+    manual,
+    event('merge_group', 'refs/heads/gh-readonly-queue/dev/pr-1'),
+  ]) {
+    assert.deepEqual(resolve(github).toolingMatrix, { group: names }, github.event_name);
+  }
   assert.equal(tooling.if, shards.if.replace(/^!cancelled\(\) &&\s*\(([\s\S]*)\)$/, '$1'));
   const paths = tooling.steps.find((step) => step.id === 'paths');
   assert.deepEqual(Object.keys(yaml.load(paths.with.filters)), names);
   assert.equal(paths.if, "github.event_name == 'pull_request'");
   const scope = tooling.steps.find((step) => step.id === 'scope');
-  /** Every step after the decision runs only for a selected group. */
+  /** Every step after the decision runs only when at least one group is selected. */
   const after = tooling.steps.slice(tooling.steps.indexOf(scope) + 1);
   assert.ok(after.length > 10);
   for (const step of after) {
@@ -658,15 +701,26 @@ test('each tooling lane selects its own group of e2e/setup/tooling.ts', () => {
       },
     });
     assert.equal(result.status, 0, result.stderr);
-    const decided = readFileSync(output, 'utf8');
+    const decided = Object.fromEntries(
+      readFileSync(output, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    );
     rmSync(dirname(output), { recursive: true, force: true });
-    return decided === 'run=true\n';
+    return decided;
   };
-  assert.equal(decide('pull_request', '["inline","theme"]', 'theme'), true);
-  assert.equal(decide('pull_request', '["inline"]', 'baseline'), false);
-  assert.equal(decide('pull_request', '[]', 'inline'), false);
+  assert.deepEqual(decide('pull_request', '["inline","theme"]', 'pr'), {
+    run: 'true',
+    groups: 'inline theme',
+  });
+  assert.deepEqual(decide('pull_request', '["baseline"]', 'pr'), {
+    run: 'true',
+    groups: 'baseline',
+  });
+  assert.deepEqual(decide('pull_request', '[]', 'pr'), {});
   for (const event of ['push', 'merge_group', 'schedule', 'workflow_dispatch']) {
-    assert.equal(decide(event, '', 'baseline'), true, event);
+    assert.deepEqual(decide(event, '', 'baseline'), { run: 'true', groups: 'baseline' }, event);
   }
 });
 
@@ -725,6 +779,7 @@ test('pull request, nightly and manual runs resolve as they did without the push
     shards: false,
     tooling: false,
     mcp: false,
+    recovery: false,
     apps: false,
     gate: false,
   });

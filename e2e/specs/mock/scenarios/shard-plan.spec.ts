@@ -7,17 +7,20 @@ import { expect, test } from '@playwright/test';
 import { inOneProject, repoRoot, run } from './lint.helpers';
 
 /**
- * CI splits the mock suite across thirty-six memory shards with
- * `.github/scripts/playwright-shards.mjs`, planned from the recorded timings every shard of a run
- * resolves alike, or from `e2e/timings.mock.json` when there are none. These scenarios run the
- * real `plan` and `record` commands, and the workflow's own timings step against a stand-in for
- * `gh`, over temporary fixtures (and the committed timings) and read what they write; no browser
- * is involved.
+ * CI splits the mock suite across twenty-nine parallel memory chrome shards and six chrome-serial
+ * shards with `.github/scripts/playwright-shards.mjs`, planned from the recorded timings every
+ * shard of a run resolves alike, or from `e2e/timings.mock.json` when there are none. These
+ * scenarios run the real `plan` and `record` commands, and the workflow's own timings step against
+ * a stand-in for `gh`, over temporary fixtures (and the committed timings) and read what they
+ * write; no browser is involved.
  */
 
 const SCRIPT = resolve(repoRoot, '.github/scripts/playwright-shards.mjs');
 const TIMINGS = resolve(repoRoot, 'e2e/timings.mock.json');
-const SHARDS = 36;
+const MOCK_DIR = resolve(repoRoot, 'e2e/specs/mock');
+const MOCK_CONFIG = resolve(repoRoot, 'e2e/playwright.config.mock.ts');
+const CHROME_SHARDS = 29;
+const SERIAL_SHARDS = 6;
 
 /** A `playwright test --list --reporter=json` report: tests nested in a describe per file. */
 function listing(files: Record<string, number>) {
@@ -45,16 +48,17 @@ function scratch(): string {
 
 type Plan = { shards: string[][]; estimates: number[] };
 
-/** Every shard's plan, the way the thirty-six CI jobs each compute their own. */
+/** Every shard's plan, the way the CI jobs each compute their own. */
 function planAll(
   dir: string,
-  options: { files: Record<string, number>; timings: string; reserve?: string },
+  options: { files: Record<string, number>; timings: string; reserve?: string; total?: number },
 ): Plan {
+  const total = options.total ?? CHROME_SHARDS;
   const list = join(dir, 'list.json');
   writeFileSync(list, JSON.stringify(listing(options.files)));
   const shards: string[][] = [];
   let estimates: number[] = [];
-  for (let index = 1; index <= SHARDS; index++) {
+  for (let index = 1; index <= total; index++) {
     const out = join(dir, `shard-${index}.txt`);
     const result = run(process.execPath, [
       SCRIPT,
@@ -64,7 +68,48 @@ function planAll(
       '--timings',
       options.timings,
       '--shard',
-      `${index}/${SHARDS}`,
+      `${index}/${total}`,
+      '--reserve',
+      options.reserve ?? '',
+      '--out',
+      out,
+    ]);
+    expect(result.status, result.output).toBe(0);
+    shards.push(readFileSync(out, 'utf8').split('\n').filter(Boolean));
+    const line = /estimated seconds per shard: ([\d ]+)/.exec(result.stdout);
+    expect(line, result.output).not.toBeNull();
+    estimates = line![1].trim().split(' ').map(Number);
+  }
+  return { shards, estimates };
+}
+
+/** Plans every shard of a project via static discovery, as CI shards do. */
+function planProject(
+  dir: string,
+  options: {
+    project: 'chrome' | 'chrome-serial';
+    total: number;
+    timings: string;
+    reserve?: string;
+  },
+): Plan {
+  const shards: string[][] = [];
+  let estimates: number[] = [];
+  for (let index = 1; index <= options.total; index++) {
+    const out = join(dir, `${options.project}-shard-${index}.txt`);
+    const result = run(process.execPath, [
+      SCRIPT,
+      'plan',
+      '--dir',
+      MOCK_DIR,
+      '--config',
+      MOCK_CONFIG,
+      '--project',
+      options.project,
+      '--timings',
+      options.timings,
+      '--shard',
+      `${index}/${options.total}`,
       '--reserve',
       options.reserve ?? '',
       '--out',
@@ -188,26 +233,43 @@ test.beforeEach(() => {
   inOneProject();
 });
 
-test('the committed timings plan thirty-six memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
+test('the committed timings plan chrome and chrome-serial memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
   const dir = scratch();
   try {
-    const { files } = JSON.parse(readFileSync(TIMINGS, 'utf8')) as {
-      files: Record<string, number>;
-    };
-    const suite = Object.fromEntries(Object.keys(files).map((file) => [file, 1]));
-    const { shards, estimates } = planAll(dir, {
-      files: suite,
+    const chrome = planProject(dir, {
+      project: 'chrome',
+      total: CHROME_SHARDS,
       timings: TIMINGS,
-      reserve: '1:160',
+      reserve: '1:250',
     });
-    expectExactCover(shards, Object.keys(files));
-    const total = Object.values(files).reduce((sum, seconds) => sum + seconds, 0) + 160;
-    const even = total / SHARDS;
-    expect(Math.max(...estimates), `per-shard estimates ${estimates.join(' ')}`).toBeLessThan(
-      even * 1.05,
-    );
-    expect(Math.min(...estimates), `per-shard estimates ${estimates.join(' ')}`).toBeGreaterThan(
-      even * 0.95,
+    const chromeAvg = chrome.estimates.reduce((sum, seconds) => sum + seconds, 0) / CHROME_SHARDS;
+    expect(
+      Math.max(...chrome.estimates),
+      `per-shard chrome estimates ${chrome.estimates.join(' ')}`,
+    ).toBeLessThan(chromeAvg * 1.05);
+    expect(
+      Math.min(...chrome.estimates),
+      `per-shard chrome estimates ${chrome.estimates.join(' ')}`,
+    ).toBeGreaterThan(chromeAvg * 0.95);
+
+    const serial = planProject(dir, {
+      project: 'chrome-serial',
+      total: SERIAL_SHARDS,
+      timings: TIMINGS,
+    });
+    const serialAvg = serial.estimates.reduce((sum, seconds) => sum + seconds, 0) / SERIAL_SHARDS;
+    expect(
+      Math.max(...serial.estimates),
+      `per-shard serial estimates ${serial.estimates.join(' ')}`,
+    ).toBeLessThan(serialAvg * 1.05);
+    expect(
+      Math.min(...serial.estimates),
+      `per-shard serial estimates ${serial.estimates.join(' ')}`,
+    ).toBeGreaterThan(serialAvg * 0.95);
+
+    const combined = [...chrome.shards.flat(), ...serial.shards.flat()];
+    expect(new Set(combined).size, 'chrome and chrome-serial shards must be disjoint').toBe(
+      combined.length,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -238,7 +300,7 @@ test('recorded timings reach every shard as the one copy the run resolved @scena
       2,
     );
     // Lanes resolve on their own runners and report the same plan to the gate.
-    const lanes = ['memory-1-of-36', 'memory-36-of-36', 'redis-transport-2-of-4'].map((lane) =>
+    const lanes = ['memory-1-of-29', 'memory-29-of-29', 'redis-transport-2-of-4'].map((lane) =>
       shardTimings(dir, lane, published),
     );
     expect(new Set(lanes.map(({ plan }) => plan)).size).toBe(1);
@@ -267,7 +329,7 @@ test('recorded timings that cannot be read leave every shard on the committed fi
   for (const recorded of unreadable) {
     const dir = scratch();
     try {
-      const { file, plan } = shardTimings(dir, 'memory-1-of-36', recorded);
+      const { file, plan } = shardTimings(dir, 'memory-1-of-29', recorded);
       expect(file, String(recorded)).toBe('e2e/timings.mock.json');
       expect(plan, String(recorded)).toMatch(/ the committed e2e\/timings\.mock\.json$/);
     } finally {

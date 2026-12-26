@@ -10,6 +10,8 @@ import {
   sendMessage,
 } from './helpers';
 
+test.describe.configure({ mode: 'parallel' });
+
 type SelectionTarget = {
   /** Needle whose first character begins the range. */
   from: string;

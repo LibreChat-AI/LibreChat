@@ -99,6 +99,8 @@ async function typeDuringRun(page: Page, text: string) {
 }
 
 test.describe('mid-run steering and queuing', () => {
+  test.describe.configure({ mode: 'parallel' });
+
   /* The composer ships with Enter queueing during a run; these tests exercise
      the steer route, so pin the during-run default to steering. Cmd/Ctrl+Enter
      then carries the queue path, which the queue tests below rely on. */
