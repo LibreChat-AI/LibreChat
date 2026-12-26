@@ -102,6 +102,10 @@ def fixtures():
     return result
 
 
+GATE_CONDITION = ("    if: ${{ !cancelled() && "
+                  "(github.event_name != 'pull_request' || !success()) }}")
+
+
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         self.data = fixtures()
@@ -497,8 +501,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
                     re.compile(rf'^    name:\s+{re.escape(gate_name)}\s*$', re.M),
                 )
             lines = text.splitlines()
+            # The gate, the last job, may skip itself on a pull request whose other jobs all
+            # passed. On every other event it runs, so promotion still finds each job successful.
+            gate = lines.index('  gate:')
+            self.assertFalse([line for line in lines[gate + 1:] if re.match(r'  [\w-]+:', line)])
+            self.assertEqual(lines.count(GATE_CONDITION), 1, filename)
+            self.assertGreater(lines.index(GATE_CONDITION), gate, filename)
             for idx, line in enumerate(lines):
-                if 'github.event_name' not in line:
+                if 'github.event_name' not in line or line == GATE_CONDITION:
                     continue
                 next_line = lines[idx + 1] if idx + 1 < len(lines) else ''
                 self.assertRegex(
