@@ -15,6 +15,7 @@ import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { RequestUser } from '~/types';
 import {
+  processReportedContexts,
   processModelData,
   extractBaseURL,
   isUserProvided,
@@ -96,6 +97,8 @@ export interface FetchModelsParams extends CatalogDiscoveryOptions {
   userIdQuery?: boolean;
   /** Whether to create token configuration from API response */
   createTokenConfig?: boolean;
+  /** Also read context windows from lists without OpenRouter pricing (llama.cpp, vLLM) */
+  reportedContext?: boolean;
   /** Cache key for token configuration (uses name if omitted) */
   tokenKey?: string;
   /** Optional headers for the request */
@@ -257,6 +260,7 @@ export async function fetchModels({
   azure = false,
   userIdQuery = false,
   createTokenConfig = true,
+  reportedContext = false,
   tokenKey,
   headers,
   userObject,
@@ -306,7 +310,7 @@ export async function fetchModels({
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
   const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
   const cacheKey = shouldCache
-    ? modelsCacheKey(baseURL ?? '', apiKey, provider, bearerAuth, guard != null)
+    ? modelsCacheKey(baseURL ?? '', apiKey, provider, bearerAuth, guard != null, reportedContext)
     : '';
   const requestTimeout = resolveModelFetchTimeout(timeout);
   /** Include effective timeout so concurrent callers with different budgets do not starve each other. */
@@ -436,8 +440,13 @@ export async function fetchModels({
     const input = res.data;
 
     const validationResult = inputSchema.safeParse(input);
-    if (validationResult.success && createTokenConfig) {
-      const endpointTokenConfig = processModelData(input);
+    let endpointTokenConfig: Record<string, Record<string, number>> | undefined;
+    if (createTokenConfig && validationResult.success) {
+      endpointTokenConfig = processModelData(input);
+    } else if (createTokenConfig && reportedContext) {
+      endpointTokenConfig = processReportedContexts(input);
+    }
+    if (endpointTokenConfig != null) {
       try {
         const cache = tokenConfigCache();
         await cache.set(tokenKey ?? name, endpointTokenConfig);
@@ -465,13 +474,17 @@ export async function fetchModels({
   return models;
 }
 
-/** A guarded request has a key of its own, so it never joins or reuses an unguarded one. */
+/**
+ * A guarded request has a key of its own, so it never joins or reuses an unguarded one.
+ * Reported contexts change the cached token config, so they get their own key too.
+ */
 function modelsCacheKey(
   baseURL: string,
   apiKey: string,
   provider?: TEndpoint['provider'],
   bearerAuth = false,
   guarded = false,
+  reportedContext = false,
 ): string {
   const key = JSON.stringify([
     baseURL,
@@ -479,6 +492,7 @@ function modelsCacheKey(
     provider ?? null,
     bearerAuth === true,
     ...(guarded ? ['stored'] : []),
+    ...(reportedContext ? ['reportedContext'] : []),
   ]);
   return crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
 }

@@ -45,7 +45,12 @@ jest.mock('~/app/config', () => ({
   getCustomEndpointConfig: (...args: unknown[]) => mockGetCustomEndpointConfig(...args),
 }));
 
-import { getTokenConfigKey, initializeCustom, toFreeTokenConfig } from './initialize';
+import {
+  usesFetchedTokenConfig,
+  getTokenConfigKey,
+  initializeCustom,
+  toFreeTokenConfig,
+} from './initialize';
 import { SCOPED_TOKEN_CONFIG_KEY_PREFIX } from '../keys';
 
 function createParams(overrides: {
@@ -1273,6 +1278,119 @@ describe('initializeCustom: stored reasoning effort', () => {
     expect(mockGetOpenAIConfig.mock.calls[0][1].modelOptions).not.toHaveProperty(
       'reasoning_effort',
     );
+  });
+});
+
+describe('initializeCustom – models.fetchTokenConfig', () => {
+  const { fetchModels } = jest.requireMock('~/endpoints/models');
+  const { tokenConfigCache } = jest.requireMock('~/cache');
+  const reported = { 'Qwen4-35B-A3B-Q5_K_S': { context: 262144 } };
+
+  function createLocalParams(models: Record<string, unknown>): BaseInitializeParams {
+    const local = {
+      name: 'llama.cpp',
+      apiKey: 'sk-local',
+      baseURL: 'http://llama.local:8080/v1',
+      models,
+    };
+    mockGetCustomEndpointConfig.mockReturnValue(local);
+    return {
+      req: {
+        user: { id: 'user-1' },
+        body: {},
+        /** Declared in librechat.yaml, so its private address is allowed */
+        config: { config: { endpoints: { custom: [local] } } },
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'llama.cpp',
+      model_parameters: { model: 'Qwen4-35B-A3B-Q5_K_S' },
+      db: { getUserKeyValues: jest.fn() } as unknown as BaseInitializeParams['db'],
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchModels.mockReset().mockResolvedValue([]);
+  });
+
+  it('uses the cached reported contexts without fetching again', async () => {
+    const get = jest.fn().mockResolvedValue(reported);
+    tokenConfigCache.mockReturnValueOnce({ get });
+
+    const result = await initializeCustom(
+      createLocalParams({ default: ['m'], fetch: true, fetchTokenConfig: true }),
+    );
+
+    expect(get).toHaveBeenCalledWith('llama.cpp');
+    expect(fetchModels).not.toHaveBeenCalled();
+    expect(result.endpointTokenConfig).toEqual(reported);
+  });
+
+  it('fetches the model list with reported contexts when nothing is cached', async () => {
+    const entries = new Map<string, unknown>();
+    tokenConfigCache.mockReturnValueOnce({ get: async (key: string) => entries.get(key) });
+    fetchModels.mockImplementationOnce(async ({ tokenKey }: { tokenKey: string }) => {
+      entries.set(tokenKey, reported);
+      return Object.keys(reported);
+    });
+
+    const result = await initializeCustom(
+      createLocalParams({ default: ['m'], fetch: true, fetchTokenConfig: true }),
+    );
+
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'llama.cpp',
+        tokenKey: 'llama.cpp',
+        reportedContext: true,
+      }),
+    );
+    expect(result.endpointTokenConfig).toEqual(reported);
+  });
+
+  it('does not retry a recently failed fetch on the next turn', async () => {
+    const entries = new Map<string, unknown>();
+    const cache = {
+      get: async (key: string) => entries.get(key),
+      set: async (key: string, value: unknown) => entries.set(key, value),
+    };
+    tokenConfigCache.mockReturnValueOnce(cache).mockReturnValueOnce(cache);
+    const models = { default: ['m'], fetch: true, fetchTokenConfig: true };
+
+    await initializeCustom(createLocalParams(models));
+    await initializeCustom(createLocalParams(models));
+
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps ignoring fetched token config for endpoints that do not opt in', async () => {
+    const get = jest.fn().mockResolvedValue(reported);
+    tokenConfigCache.mockReturnValueOnce({ get });
+
+    const result = await initializeCustom(createLocalParams({ default: ['m'], fetch: true }));
+
+    expect(get).not.toHaveBeenCalled();
+    expect(fetchModels).not.toHaveBeenCalled();
+    expect(result.endpointTokenConfig).toBeUndefined();
+  });
+
+  it('does not read reported contexts for OpenRouter unless it opts in', async () => {
+    const params = createLocalParams({ default: ['m'], fetch: true });
+    params.endpoint = 'openrouter';
+
+    await initializeCustom(params);
+
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'openrouter', reportedContext: false }),
+    );
+  });
+
+  it('tells which endpoints use fetched token config', () => {
+    expect(usesFetchedTokenConfig('OpenRouter', {})).toBe(true);
+    expect(usesFetchedTokenConfig('helicone', {})).toBe(true);
+    expect(usesFetchedTokenConfig('llama.cpp', { models: { default: ['m'] } })).toBe(false);
+    expect(
+      usesFetchedTokenConfig('llama.cpp', { models: { default: ['m'], fetchTokenConfig: true } }),
+    ).toBe(true);
   });
 });
 

@@ -228,9 +228,10 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
     } of resolved) {
       const { models, headers: endpointHeaders } = endpoint;
       const fetchTimeout = resolveModelFetchTimeout(models?.fetchTimeoutMs);
-      // Include the provider, header fingerprint, and effective fetch timeout so two
-      // admin-trusted endpoints that share the same baseURL+apiKey do not reuse each
-      // other's filtered list or starve a longer timeout budget within the same request.
+      // Include the provider, header fingerprint, effective fetch timeout and reported-context
+      // opt-in so two admin-trusted endpoints that share the same baseURL+apiKey do not reuse
+      // each other's filtered list or token config, or starve a longer timeout budget within
+      // the same request.
       const uniqueKey = crypto
         .createHash('sha256')
         .update(
@@ -242,6 +243,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             headersFingerprint(endpointHeaders),
             fetchTimeout,
             baseURLIsStored,
+            models?.fetchTokenConfig === true,
           ]),
         )
         .digest('hex');
@@ -268,6 +270,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             userIdQuery: models.userIdQuery,
             tokenKey,
             timeout: models.fetchTimeoutMs,
+            reportedContext: models.fetchTokenConfig === true,
             ...options,
           });
         }
@@ -318,6 +321,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
                 /** Fetched with the user's key/URL - always user-scoped */
                 tokenKey: getTokenConfigKey(endpoint, name, req.user?.id ?? '', tenantId),
                 timeout: models.fetchTimeoutMs,
+                reportedContext: models.fetchTokenConfig === true,
                 ...options,
               });
             })();
