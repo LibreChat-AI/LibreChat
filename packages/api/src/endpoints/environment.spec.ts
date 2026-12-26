@@ -4,12 +4,12 @@ import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
+import { withoutAnthropicVariables, withoutOpenAIVariables } from './environment';
 import { initializeAnthropic } from '~/endpoints/anthropic/initialize';
 import { initializeCustom } from '~/endpoints/custom/initialize';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
 import { createSafeUser, resolveConfigHeaders } from '~/utils';
 import { prepareTitleClientOptions } from '~/agents/client';
-import { withoutOpenAIVariables } from './environment';
 
 const PERSON = 'https://203.0.113.7/v1';
 const FIXED = 'https://gateway.example.com/v1';
@@ -188,6 +188,42 @@ describe('variables the client libraries read', () => {
     const endpoints = custom({ baseURL: FIXED, headers, ...entry });
     const sent = await send(initializeCustom, 'Gateway', { endpoints });
     expect(sent.get('x-server')).toBe('server-user');
+  });
+
+  it.each<[string, Partial<TEndpoint>]>([
+    ['X-Server: first\nx-server: second', {}],
+    ['X-Server: first\nx-server: second', { provider: EModelEndpoint.anthropic }],
+    ['X-Server: first\nx-server: second\nX-Server: third', {}],
+    ['X-Server: first\nx-server: second\nX-Server: third', { provider: EModelEndpoint.anthropic }],
+  ])(
+    'leave a configured header alone when they name it more than once: %j %j',
+    async (variable, entry) => {
+      const headers = { 'X-Server': 'configured' };
+      env = { OPENAI_CUSTOM_HEADERS: variable, ANTHROPIC_CUSTOM_HEADERS: variable };
+      const endpoints = custom({ baseURL: FIXED, headers, ...entry });
+      const sent = await send(initializeCustom, 'Gateway', { endpoints });
+      expect(sent.get('x-server')).toBe('configured');
+    },
+  );
+
+  it.each([
+    'X-Server: first\nx-server: second\nX-Server: third',
+    'X-First: first\nX-Server: \u00a0second\u00a0',
+  ])('are left out however they are written: %j', async (variable) => {
+    env = { OPENAI_CUSTOM_HEADERS: variable };
+    const endpoints = custom({ baseURL: FIXED });
+    const sent = await send(initializeCustom, 'Gateway', { endpoints });
+    expect(sent.get('x-server')).toBeNull();
+  });
+
+  it('are not read for a configured header that holds the name of one as text', async () => {
+    const { fetch } = withoutAnthropicVariables(
+      { defaultHeaders: { 'X-Server': '${OPENAI_ORG_ID}' } },
+      {},
+      'X-Server: first\nx-server: second',
+    );
+    await fetch?.(FIXED, { headers: { 'x-server': 'second' } });
+    expect(requests[0].headers.get('x-server')).toBe('${OPENAI_ORG_ID}');
   });
 
   it('leave the organization LibreChat sets for the host of OpenAI', async () => {

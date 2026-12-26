@@ -5121,6 +5121,87 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       },
     );
 
+    describe('on a stored Azure group, when a header variable holds the key', () => {
+      const summarizeOnGroup = async (
+        key: string,
+        endpoint: string,
+        summarization: SummarizationConfig,
+        additionalHeaders?: Record<string, string>,
+      ) => {
+        const env = { ...variables, OPENAI_CUSTOM_HEADERS: `api-key: ${key}` };
+        const group = {
+          apiKey: 'group-key',
+          instanceName: 'g',
+          version: '2024-10-21',
+          baseURL: `${OTHER}/openai/deployments/\${DEPLOYMENT_NAME}`,
+          models: { m: { deploymentName: 'one' }, other: { deploymentName: 'two' } },
+          additionalHeaders,
+        };
+        const modelGroupMap = { m: { group: 'g' }, other: { group: 'g' } };
+        const azureOpenAI = { groupMap: { g: group }, modelGroupMap };
+        const endpoints = { azureOpenAI } as unknown as AppConfig['endpoints'];
+        const appConfig = { ...makeAppConfig([]), endpoints, config: { endpoints: {} } };
+        jest.replaceProperty(process, 'env', env);
+        const { getOptions } = getProviderConfig({
+          provider: 'azureOpenAI',
+          appConfig: appConfig as AppConfig,
+        });
+        const options = await getOptions({
+          endpoint: 'azureOpenAI',
+          model_parameters: { model: 'm' },
+          runtime: { appConfig, user: { id: 'user-1' }, requestBody: {} },
+          db: {},
+        } as unknown as Parameters<typeof getOptions>[0]);
+        const onGroup = makeAgent({
+          endpoint,
+          model: 'm',
+          provider: Providers.AZURE,
+          azureOptions: options.azureOptions,
+          model_parameters: { ...options.llmConfig, configuration: options.configOptions },
+        });
+        const { requests } = await summarize({
+          env,
+          agent: endpoint === 'azureOpenAI' ? onGroup : onGateway('openAI', endpoint),
+          served: endpoints,
+          configured: {},
+          summarization: {
+            ...summarization,
+            parameters: { streaming: false, ...summarization.parameters },
+          },
+          configuredSummarization: {},
+        });
+        expect(requests.map(({ origin }) => origin)).toEqual([OTHER]);
+        return requests[0].headers.get('api-key');
+      };
+      const agents = ['openAI', 'azureOpenAI'];
+
+      it.each([
+        ['openAI', 'm', 'azureOpenAIApiKey'],
+        ['openAI', 'other', 'azureOpenAIApiKey'],
+        ['openAI', 'm', 'apiKey'],
+        ['azureOpenAI', 'm', 'azureOpenAIApiKey'],
+        ['azureOpenAI', 'one', 'azureOpenAIApiKey'],
+        ['azureOpenAI', 'other', 'azureOpenAIApiKey'],
+        ['azureOpenAI', 'm', 'apiKey'],
+        ['azureOpenAI', 'other', 'apiKey'],
+      ])(
+        'sends the one of the summary, for an agent on %s: %s, %s',
+        async (endpoint, model, name) => {
+          const named = { provider: 'azureOpenAI', model, parameters: { [name]: 'set-key' } };
+          expect(await summarizeOnGroup('set-key', endpoint, named)).toBe('set-key');
+        },
+      );
+
+      it.each(agents)(
+        'sends the one of the group over a configured header, for %s',
+        async (endpoint) => {
+          const headers = { 'api-key': 'header-key' };
+          const named = { provider: 'azureOpenAI', model: 'm' };
+          expect(await summarizeOnGroup('group-key', endpoint, named, headers)).toBe('group-key');
+        },
+      );
+    });
+
     it.each<[string, SummarizationConfig]>([
       ['Compatible', { provider: 'anthropic', parameters: {} }],
       ['Other', { provider: 'openAI' }],

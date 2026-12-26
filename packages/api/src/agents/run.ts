@@ -1850,11 +1850,15 @@ function withoutServerVariables(
   const merged = { ...inherited, ...options };
   const { createClient, clientOptions, configuration } = merged;
   const isAnthropic = provider === Providers.ANTHROPIC;
+  const isAzure = provider === Providers.AZURE;
   /** Without a key in its options, a client takes the one of its variable. */
   const serverKey = isAnthropic ? process.env.ANTHROPIC_API_KEY : process.env.OPENAI_API_KEY;
-  const key = [merged.apiKey, isAnthropic && merged.anthropicApiKey, serverKey].find(
-    isNonEmptyString,
-  );
+  const key = [
+    isAzure && merged.azureOpenAIApiKey,
+    merged.apiKey,
+    isAnthropic && merged.anthropicApiKey,
+    !isAzure && serverKey,
+  ].find(isNonEmptyString);
   if (isAnthropic) {
     /** A client factory with a sign-in of its own takes care of this itself. */
     return createClient != null
@@ -1871,12 +1875,12 @@ function withoutServerVariables(
   if (!isOpenAILikeProvider(provider)) {
     return options;
   }
-  const credential = provider === Providers.AZURE ? 'api-key' : 'authorization';
+  const credential = isAzure ? 'api-key' : 'authorization';
   return {
     ...options,
     configuration: withoutOpenAIVariables(
       isPlainObject(configuration) ? configuration : {},
-      key ? { [credential]: provider === Providers.AZURE ? key : `Bearer ${key}` } : {},
+      key ? { [credential]: isAzure ? key : `Bearer ${key}` } : {},
       process.env.OPENAI_CUSTOM_HEADERS,
     ),
   };
@@ -2894,9 +2898,16 @@ function shapeSummarizationConfig(
     provider === fallbackProvider &&
     clientOverrides == null &&
     leavesVariablesOut(inheritedParameters) &&
-    ['apiKey', 'configuration', 'clientOptions'].some((option) => guarded?.[option] != null);
+    ['apiKey', 'azureOpenAIApiKey', 'configuration', 'clientOptions'].some(
+      (option) => guarded?.[option] != null,
+    );
+  /** The Azure client prefers this key to the one its new options were set up with. */
+  const replacesAzureKey =
+    provider === Providers.AZURE &&
+    isNonEmptyString(guarded?.azureOpenAIApiKey) &&
+    leavesVariablesOut(guarded ?? undefined);
   const guardedParameters =
-    guarded !== null && (resolvedTarget.isForeign === true || replacesClient)
+    guarded !== null && (resolvedTarget.isForeign === true || replacesClient || replacesAzureKey)
       ? withoutServerVariables(provider, guarded, inheritedParameters)
       : guarded;
 

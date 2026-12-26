@@ -1,4 +1,3 @@
-import { extractEnvVariable } from 'librechat-data-provider';
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { OpenAIConfiguration } from '~/types';
 import { toHeaderText } from '~/utils/sendable';
@@ -19,32 +18,43 @@ const LIBRARY_HEADERS: Readonly<Record<string, string>> = {
   'content-type': 'application/json',
 };
 
-/** The headers a variable holds, one `Name: value` a line, as the libraries read them. */
-function parseHeaders(value: string | undefined): Array<[name: string, value: string]> {
-  const headers = new Headers();
+/**
+ * The headers a variable holds, one `Name: value` a line. A name can be there more than once, and
+ * its case decides which value the libraries send, so all of them are kept.
+ */
+function parseHeaders(value: string | undefined): Map<string, Set<string>> {
+  const headers = new Map<string, Set<string>>();
   for (const line of value?.trim().split('\n') ?? []) {
     const colon = line.indexOf(':');
     try {
-      headers.set(line.slice(0, Math.max(colon, 0)).trim(), line.slice(colon + 1).trim());
+      const header = new Headers([
+        [line.slice(0, Math.max(colon, 0)).trim(), line.slice(colon + 1).trim()],
+      ]);
+      for (const [name, text] of header) {
+        headers.set(name, (headers.get(name) ?? new Set()).add(text));
+      }
     } catch {
       /** Not a header: the library sends no request with it either. */
     }
   }
-  return [...headers];
+  return headers;
 }
 
-/** The values an endpoint's headers are configured with, by lowercase name. */
+/**
+ * The headers a client is configured with, by lowercase name. They are taken as they are: a
+ * placeholder is filled in elsewhere, and what it was filled in with is no placeholder again.
+ */
 function getConfigured(headers: object | null | undefined): Map<string, string | undefined> {
   return new Map(
     Object.entries(headers ?? {}).map(([name, value]) => [
       name.toLowerCase(),
-      typeof value === 'string' ? toHeaderText(extractEnvVariable(value)).trim() : undefined,
+      typeof value === 'string' ? toHeaderText(value).trim() : undefined,
     ]),
   );
 }
 
 interface Wrapped {
-  /** What the headers are compared with, until the placeholders of a request are filled in. */
+  /** The configured headers, replaced once the placeholders of a request are filled in. */
   configured: ReturnType<typeof getConfigured>;
   /** The transport below, unset for the one the library uses by itself. */
   fetch: Fetch | undefined;
@@ -68,31 +78,35 @@ export function getWrappedFetch(fetch: unknown): unknown {
 
 /**
  * `fetch` without the headers the library took from its `variable`, given as its value. The library
- * puts them over its own, so `own` holds what goes out in their place. A header stays when `headers`
- * sets the same value. The same name is not enough: a placeholder without a value for this user is
- * left out later. A `fetch` made here before is replaced, as `headers` and `own` are the newer ones.
+ * puts them over its own, so what `headers` or else `own` holds goes out in their place. A header
+ * that is only configured with a placeholder, without a value for this user, is left out. A `fetch`
+ * made here before is replaced, as `headers` and `own` are the newer ones. The Azure client sends its
+ * key over a configured `api-key`.
  */
 function withoutVariableHeaders(
   variable: string | undefined,
-  current: Fetch | undefined,
+  transport: Fetch | undefined,
   headers: object | null | undefined,
   own: Record<string, string>,
 ): Fetch | undefined {
   const added = parseHeaders(variable);
-  if (added.length === 0) {
-    return current;
+  if (added.size === 0) {
+    return transport;
   }
-  const fetch = getWrappedFetch(current) as Fetch | undefined;
+  const fetch = getWrappedFetch(transport) as Fetch | undefined;
   const wrapped: Wrapped = { configured: getConfigured(headers), fetch };
   const replaced: Record<string, string> = { ...LIBRARY_HEADERS, ...own };
   const send: Fetch = (input, init) => {
     const sent = new Headers(init?.headers);
-    for (const [name, value] of added) {
-      if (sent.get(name) !== value || wrapped.configured.get(name) === value) {
+    for (const [name, values] of added) {
+      const current = sent.get(name);
+      if (current == null || !values.has(current)) {
         continue;
       }
-      if (replaced[name] != null) {
-        sent.set(name, toHeaderText(replaced[name]));
+      const configured = wrapped.configured.get(name);
+      const value = name === 'api-key' ? (own[name] ?? configured) : (configured ?? replaced[name]);
+      if (value != null) {
+        sent.set(name, toHeaderText(value));
       } else {
         sent.delete(name);
       }
