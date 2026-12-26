@@ -2076,7 +2076,7 @@ export function createMessageMethods(
       const scopes = claim
         ? new Map<string, { user: string; conversationId: string; retention: boolean }>()
         : undefined;
-      const bulkOps = messages.map((message) => {
+      const bulkOps = messages.map((message, index) => {
         const { user, conversationId } = message;
         if (scopes) {
           if (
@@ -2139,6 +2139,7 @@ export function createMessageMethods(
           normalizedMessage.isUserSubmitted = true;
         }
         return {
+          index,
           updateOne: {
             filter: {
               messageId: message.messageId,
@@ -2276,7 +2277,7 @@ export function createMessageMethods(
           onWrite: (inserted, id) => {
             if (inserted) {
               repaired.upsertedCount++;
-              repaired.upsertedIds[bulkOps.indexOf(op)] = id;
+              repaired.upsertedIds[op.index] = id;
             } else {
               repaired.matchedCount++;
               repaired.modifiedCount++;
@@ -2287,7 +2288,7 @@ export function createMessageMethods(
       if (!guarded.length) return result;
       const upsertedIds: Record<number, unknown> = { ...repaired.upsertedIds };
       for (const [index, id] of Object.entries(result?.upsertedIds ?? {})) {
-        upsertedIds[bulkOps.indexOf(ordinary[Number(index)])] = id;
+        upsertedIds[ordinary[Number(index)]?.index ?? -1] = id;
       }
       return {
         insertedCount: 0,
