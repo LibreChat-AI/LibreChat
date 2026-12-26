@@ -83,6 +83,21 @@ export interface RunGrantStorage<Identity extends RunGrantIdentity = ScheduledMC
 }
 export type ScheduleMCPConsentStorage = RunGrantStorage<ScheduledMCPIdentity>;
 
+/** Where a grant's end can be moved on, for a subject whose owner's sign-in renews it. */
+export interface RunGrantExtension<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
+  /**
+   * Moves when a stored grant ends to a later time, and changes nothing else: its revision,
+   * tools, recipients, pins and marks stay, so a run under it goes on. False where `basis` is no
+   * longer the grant in force for its subject's configuration, or already ends as late.
+   */
+  extendRunGrant: (input: {
+    identity: Identity;
+    basis: RunGrant<Identity>;
+    grantedAtMs: number;
+    absoluteExpiresAtMs: number;
+  }) => Promise<boolean>;
+}
+
 type Filter = Record<string, unknown>;
 type Row = Record<string, unknown>;
 
@@ -199,7 +214,7 @@ function snapshotOf<Identity extends RunGrantIdentity>(
 function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
   holder: GrantHolder<Identity>,
   now: () => number,
-): RunGrantStorage<Identity> {
+): RunGrantStorage<Identity> & RunGrantExtension<Identity> {
   const revisionFilter = (path: string, revision: string | null): Filter =>
     revision == null
       ? { [path]: { $exists: false } }
@@ -290,6 +305,34 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
       }
       return false;
     },
+    async extendRunGrant({ identity, basis, grantedAtMs, absoluteExpiresAtMs }) {
+      const path = holder.path(identity);
+      const earlier = { $lt: absoluteExpiresAtMs };
+      const filter: Filter = {
+        ...holder.scope(identity),
+        ...holder.fence(identity, { expectedConfigRevision: basis.scheduleRevision }),
+        ...revisionFilter(path, basis.revision),
+        [`${path}.scheduleRevision`]: basis.scheduleRevision,
+        [`${path}.revokedAtMs`]: null,
+        [`${path}.consents.${basis.consents.length}`]: { $exists: false },
+      };
+      const lifetime: Row = {};
+      // A grant made before it held its own lifetime keeps that on its consents alone.
+      const holders = [
+        ...(basis.absoluteExpiresAtMs != null ? [path] : []),
+        ...basis.consents.map((_consent, index) => `${path}.consents.${index}`),
+      ];
+      for (const at of holders) {
+        filter[`${at}.revokedAtMs`] = null;
+        filter[`${at}.absoluteExpiresAtMs`] = earlier;
+        lifetime[`${at}.grantedAtMs`] = grantedAtMs;
+        lifetime[`${at}.absoluteExpiresAtMs`] = absoluteExpiresAtMs;
+      }
+      const result = await holder
+        .model()
+        .updateOne(filter, { $set: lifetime }, { timestamps: false });
+      return result.matchedCount === 1;
+    },
     async admitRunGrant(input) {
       const path = holder.path(input.identity);
       const result = await holder.model().updateOne(
@@ -369,7 +412,7 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
 export function createScheduleMCPConsentStorage(
   mongoose: typeof import('mongoose'),
   options: { now?: () => number } = {},
-): ScheduleMCPConsentStorage {
+): ScheduleMCPConsentStorage & RunGrantExtension {
   return createEmbeddedGrantStorage<ScheduledMCPIdentity>(
     {
       model: () => mongoose.models.Schedule as unknown as Model<Row>,
@@ -471,7 +514,9 @@ export interface OwnedRunGrant {
   snapshot: RunGrantSnapshot<SubscriptionIdentity>;
 }
 
-export interface SubscriptionGrantStorage extends RunGrantStorage<SubscriptionIdentity> {
+export interface SubscriptionGrantStorage
+  extends RunGrantStorage<SubscriptionIdentity>,
+    RunGrantExtension<SubscriptionIdentity> {
   /**
    * The grant every subscription of one owner holds, in one read: the same documents
    * `readRunGrant` would find one by one, as their owner within their tenant reads them.

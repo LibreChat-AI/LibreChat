@@ -388,6 +388,8 @@ export interface RunGrantView {
   state: 'missing' | 'active' | 'expired' | 'revoked' | 'changed' | 'unsupported';
   revision: string | null;
   expiresAtMs: number | null;
+  /** The end moves on by itself each time the owner signs in, while nothing it allows changed. */
+  renewsOnSignIn?: true;
   /** With an offer, every server and tool the owner may choose from; otherwise the stored grant. */
   targets: RunGrantTarget[];
   /** The tools the stored grant allows, by server. Empty when there is none. */
@@ -422,6 +424,8 @@ export interface RunGrantView {
   offer: {
     digest: string;
     maxLifetimeHours: number;
+    /** A grant made for at least this long is renewed at sign-in. Absent where none is. */
+    renewsFromHours?: number;
     everything?: true;
     workspaceDigest?: string;
   } | null;

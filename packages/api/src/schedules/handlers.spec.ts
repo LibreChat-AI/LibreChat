@@ -109,6 +109,30 @@ describe('toWireSchedule', () => {
     expect(toWireSchedule(fullScheduleDoc()).hasMCPConsent).toBeUndefined();
   });
 
+  it('says when tool access ends, where the deployment asks for it', () => {
+    const limits = { mcpConsent: { enabled: true, maxLifetimeHours: 168 } };
+    const endsAt = new Date('2026-12-01T08:00:00Z');
+    const mcpConsent = {
+      version: 1 as const,
+      revision: 'grant',
+      scheduleRevision: 0,
+      consents: [],
+      everything: true as const,
+      grantedAtMs: 1,
+      absoluteExpiresAtMs: endsAt.getTime(),
+      revokedAtMs: null,
+    };
+    const held = { mcpConsent, configRevision: 0 };
+    const ends = (overrides: Partial<ISchedule>, given: typeof limits | object = limits) =>
+      toWireSchedule(fullScheduleDoc(overrides), given).accessEndsAt;
+    expect(ends(held)).toBe(endsAt.toISOString());
+    expect(ends(held, {})).toBeUndefined();
+    expect(ends({ mcpConsent: undefined })).toBeUndefined();
+    // Withdrawn, or made for the schedule before an edit: not a matter of time.
+    expect(ends({ ...held, mcpConsent: { ...mcpConsent, revokedAtMs: 2 } })).toBeUndefined();
+    expect(ends({ ...held, configRevision: 1 })).toBeUndefined();
+  });
+
   it('says a due run is waiting until it is on record', () => {
     const due = new Date(Date.now() - 60_000);
     const schedule = fullScheduleDoc({ nextRunAt: due, enabled: true });

@@ -6,6 +6,7 @@ import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
 import type { MutableRefObject, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import GrantTools, { useGrantChoice } from './GrantTools';
+import RenewalNote from './RenewalNote';
 import { useLocalize } from '~/hooks';
 
 /** Where a grant is read and written: a schedule's, or an API key's for one agent. */
@@ -188,6 +189,7 @@ function Grant({
               {localize('com_ui_schedule_consent_deadline', {
                 time: new Date(data.expiresAtMs).toLocaleString(),
               })}
+              {data.renewsOnSignIn && <> {localize('com_ui_schedule_consent_renews')}</>}
             </p>
           )}
           {data.codeWorkspaces?.length ? (
@@ -213,8 +215,10 @@ function Grant({
                 max={data.offer.maxLifetimeHours}
                 value={hours}
                 disabled={busy}
+                aria-describedby={`${inputId}-renewal`}
                 onChange={(event) => setHours(Number(event.target.value))}
               />
+              <RenewalNote id={`${inputId}-renewal`} hours={hours} offer={data.offer} />
               <Button
                 size="compact"
                 variant="submit"

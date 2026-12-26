@@ -40,6 +40,7 @@ describe('useEventGrantStates', () => {
   beforeEach(() => {
     mockGetGrants.mockReset().mockResolvedValue({
       states: { sub_1: 'missing', sub_2: 'active', sub_3: 'changed' },
+      ends: { sub_2: 1000 },
     });
     mockGetGrant.mockReset();
     mockConfirm.mockReset().mockResolvedValue({ state: 'active' });
@@ -49,9 +50,9 @@ describe('useEventGrantStates', () => {
   it('reads every subscription’s grant state in one request, never one per card', async () => {
     const { states } = setup();
     await waitFor(() => expect(states.result.current.size).toBe(3));
-    expect(states.result.current.get('sub_1')).toBe('missing');
-    expect(states.result.current.get('sub_2')).toBe('active');
-    expect(states.result.current.get('sub_3')).toBe('changed');
+    expect(states.result.current.get('sub_1')?.state).toBe('missing');
+    expect(states.result.current.get('sub_2')).toEqual({ state: 'active', endsAt: 1000 });
+    expect(states.result.current.get('sub_3')?.state).toBe('changed');
     expect(mockGetGrants).toHaveBeenCalledTimes(1);
     expect(mockGetGrant).not.toHaveBeenCalled();
   });
@@ -75,7 +76,7 @@ describe('useEventGrantStates', () => {
 
   it('reads every state again after one grant is confirmed, so its badge clears', async () => {
     const { states, wrapper } = setup();
-    await waitFor(() => expect(states.result.current.get('sub_1')).toBe('missing'));
+    await waitFor(() => expect(states.result.current.get('sub_1')?.state).toBe('missing'));
     mockGetGrants.mockResolvedValue({
       states: { sub_1: 'active', sub_2: 'active', sub_3: 'changed' },
     });
@@ -89,14 +90,14 @@ describe('useEventGrantStates', () => {
         everything: true,
       });
     });
-    await waitFor(() => expect(states.result.current.get('sub_1')).toBe('active'));
+    await waitFor(() => expect(states.result.current.get('sub_1')?.state).toBe('active'));
     expect(mockGetGrants).toHaveBeenCalledTimes(2);
     expect(mockGetGrant).not.toHaveBeenCalled();
   });
 
   it('reads every state again after a subscription is edited, which can leave its grant behind', async () => {
     const { states, wrapper } = setup();
-    await waitFor(() => expect(states.result.current.get('sub_2')).toBe('active'));
+    await waitFor(() => expect(states.result.current.get('sub_2')?.state).toBe('active'));
     mockGetGrants.mockResolvedValue({
       states: { sub_1: 'missing', sub_2: 'changed', sub_3: 'changed' },
     });
@@ -104,7 +105,7 @@ describe('useEventGrantStates', () => {
     await act(async () => {
       await result.current.update.mutateAsync({ id: 'sub_2', payload: { prompt: 'Other.' } });
     });
-    await waitFor(() => expect(states.result.current.get('sub_2')).toBe('changed'));
+    await waitFor(() => expect(states.result.current.get('sub_2')?.state).toBe('changed'));
     expect(mockGetGrants).toHaveBeenCalledTimes(2);
   });
 });

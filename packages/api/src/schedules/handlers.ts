@@ -1,5 +1,6 @@
 import { logger, stoppedByPerson } from '@librechat/data-schemas';
 import {
+  grantLifetime,
   runMissedReasons,
   decideScheduleWaitSchema,
   createSchedulePayloadSchema,
@@ -100,7 +101,10 @@ export type WireSchedule = Pick<
   | 'createdAt'
   | 'updatedAt'
 > &
-  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin' | 'waiting' | 'mcpWait'> & {
+  Pick<
+    TSchedule,
+    'hasMCPConsent' | 'accessEndsAt' | 'cadence' | 'origin' | 'waiting' | 'mcpWait'
+  > & {
     lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
@@ -172,6 +176,13 @@ function toWireWait({ mcpWait, nextRunAt }: ISchedule): TScheduleMCPWait | undef
   };
 }
 
+/** When the grant made for the schedule as it is now ends. One withdrawn has ended for good. */
+function accessEnd({ mcpConsent, configRevision }: ISchedule): number | undefined {
+  if (mcpConsent == null || mcpConsent.scheduleRevision !== (configRevision ?? 0)) return undefined;
+  const { expiresAtMs, revoked } = grantLifetime(mcpConsent);
+  return revoked ? undefined : expiresAtMs;
+}
+
 function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
   const reason = lastRun && missedReasonOf(lastRun.status, lastRun.error);
   return reason ? { ...lastRun!, reason } : lastRun;
@@ -186,14 +197,17 @@ function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
  */
 export function toWireSchedule(
   schedule: ISchedule,
-  limits?: Pick<ScheduleLimits, 'projectId'> & Partial<Pick<ScheduleLimits, 'enabled'>>,
+  limits?: Pick<ScheduleLimits, 'projectId'> &
+    Partial<Pick<ScheduleLimits, 'enabled' | 'mcpConsent'>>,
   inFlight: readonly IScheduleRun[] = [],
 ): WireSchedule {
   const waiting = isWaiting(schedule, inFlight, limits);
   const mcpWait = waiting ? toWireWait(schedule) : undefined;
+  const accessEndsAt = limits?.mcpConsent?.enabled === true ? accessEnd(schedule) : undefined;
   return {
     id: schedule.id,
     ...(schedule.mcpConsent && { hasMCPConsent: true }),
+    ...(accessEndsAt != null && { accessEndsAt: new Date(accessEndsAt).toISOString() }),
     user: schedule.user,
     name: schedule.name,
     prompt: schedule.prompt,

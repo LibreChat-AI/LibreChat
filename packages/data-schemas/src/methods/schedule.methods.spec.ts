@@ -4500,3 +4500,61 @@ describe('getScheduledChat', () => {
     expect(winner).not.toContain('COLLSCAN');
   });
 });
+
+describe('resumeSchedule', () => {
+  const nextRunAt = new Date('2030-01-01T08:00:00Z');
+  const consent = (revision = 'grant-1'): ISchedule['mcpConsent'] => ({
+    version: 1,
+    revision,
+    scheduleRevision: 3,
+    consents: [],
+    everything: true,
+    grantedAtMs: 1,
+    absoluteExpiresAtMs: 2,
+    revokedAtMs: null,
+  });
+  const stopped = (overrides: Partial<ISchedule> = {}) =>
+    Schedule.create(
+      scheduleData({
+        enabled: false,
+        disabledReason: 'mcp_reauth_required',
+        configRevision: 3,
+        failureCount: 1,
+        mcpConsent: consent(),
+        ...overrides,
+      }),
+    );
+  const resume = (schedule: Pick<ISchedule, 'id' | 'user'>) =>
+    methods.resumeSchedule({
+      id: schedule.id,
+      userId: schedule.user,
+      reason: 'mcp_reauth_required',
+      configRevision: 3,
+      grantRevision: 'grant-1',
+      nextRunAt,
+    });
+
+  it('turns the schedule on for its next time and keeps the grant made for it', async () => {
+    const schedule = await stopped();
+    expect(await resume(schedule)).toBe(true);
+    const after = await getSchedule(schedule.id);
+    expect(after).toMatchObject({ enabled: true, nextRunAt, failureCount: 0, configRevision: 3 });
+    expect(after.disabledReason).toBeUndefined();
+    expect(after.mcpConsent).toEqual(consent());
+    // A second sign-in finds nothing left to do.
+    expect(await resume(schedule)).toBe(false);
+  });
+
+  it.each<[string, Partial<ISchedule>]>([
+    ['its owner paused', { disabledReason: undefined }],
+    ['another reason stopped', { disabledReason: 'too_many_failures' }],
+    ['its owner edited since', { configRevision: 4 }],
+    ['has a withdrawn grant', { mcpConsent: consent('revoked') }],
+    ['has no run left', { finishedAt: new Date() }],
+    ['is being deleted', { deleting: true }],
+  ])('leaves off a schedule that %s', async (_name, overrides) => {
+    const schedule = await stopped(overrides);
+    expect(await resume(schedule)).toBe(false);
+    expect((await Schedule.findOne({ id: schedule.id }).lean())?.enabled).toBe(false);
+  });
+});

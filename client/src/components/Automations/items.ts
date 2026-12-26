@@ -1,12 +1,12 @@
 import type {
   TSchedule,
-  RunGrantView,
   Subscription,
   ConnectionChoice,
   ConnectionProvider,
   SubscriptionActors,
 } from 'librechat-data-provider';
 import type { MissingServer } from '~/components/SidePanel/Schedules/useMissingServers';
+import type { GrantStanding } from '~/data-provider/Events';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
 import {
@@ -20,6 +20,9 @@ import { getMessageTimestamp } from '~/utils';
 import { resultWords } from './results';
 
 export type AutomationKind = 'schedule' | 'event';
+
+/** How long before tool access ends its owner is told: long enough to come back and renew it. */
+const ENDS_SOON_MS = 24 * 3_600_000;
 
 export interface AttentionState {
   /** `success` for what works again and only has its run left to make up for. */
@@ -84,6 +87,21 @@ function missingNote(
   return localize('com_ui_automations_missed_server', { 0: name });
 }
 
+/** That tool access has ended, or will within a day. */
+function accessNote(endsAt: number, localize: LocalizeFunction): string | undefined {
+  const left = endsAt - Date.now();
+  if (left <= 0) return localize('com_ui_events_grant_expired');
+  return left < ENDS_SOON_MS ? localize('com_ui_automations_access_ends_soon') : undefined;
+}
+
+/** Whether the last run failed only because tool access had ended, and it is given again. */
+function accessRestored({ enabled, accessEndsAt, lastRun }: TSchedule): boolean {
+  if (!enabled || accessEndsAt == null || lastRun?.status !== 'error') return false;
+  if (new Date(accessEndsAt).getTime() <= Date.now()) return false;
+  const failed = (lastRun.mcp ?? []).filter((o) => o.status !== 'ready' && o.skipped !== true);
+  return failed.length > 0 && failed.every((o) => o.reason === 'consent_expired');
+}
+
 export function scheduleItem(
   schedule: TSchedule,
   localize: LocalizeFunction,
@@ -107,7 +125,7 @@ export function scheduleItem(
   const note = named == null ? undefined : missingNote(named, schedule, localize);
   if (note != null && schedule.mcpWait == null) {
     attention = { tone: named?.back === true ? 'success' : 'warning', label: note, detail: note };
-  } else if (rowState.tone === 'error') {
+  } else if (rowState.tone === 'error' && !accessRestored(schedule)) {
     attention = {
       tone: 'error',
       label:
@@ -127,6 +145,12 @@ export function scheduleItem(
     };
   }
 
+  const access =
+    attention == null && schedule.enabled && schedule.accessEndsAt != null
+      ? accessNote(new Date(schedule.accessEndsAt).getTime(), localize)
+      : undefined;
+  if (access != null) attention = { tone: 'warning', label: access, detail: access };
+
   let next: string | undefined;
   if (schedule.waiting) {
     next = localize(resultWords.waiting);
@@ -139,7 +163,7 @@ export function scheduleItem(
     kind: 'schedule',
     name: schedule.name,
     agentId: schedule.agent_id,
-    note,
+    note: note ?? access,
     when: describeSchedule(schedule, localize, locale, hour12, weekStartsOn),
     enabled: schedule.enabled,
     finished: schedule.finishedAt != null,
@@ -156,7 +180,7 @@ export function eventItem(
   decided: readonly SubscriptionActors[] | undefined,
   connectionText: (connection: ConnectionChoice) => string,
   localize: LocalizeFunction,
-  grantState?: RunGrantView['state'],
+  { state: grantState, endsAt }: Partial<GrantStanding> = {},
 ): AutomationItem {
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
@@ -186,10 +210,17 @@ export function eventItem(
   } else if (grantWarningKey != null) {
     attention = {
       tone: 'warning',
-      label: localize('com_ui_automations_state_attention'),
+      label: localize(
+        grantState === 'expired' ? grantWarningKey : 'com_ui_automations_state_attention',
+      ),
       detail: localize(grantWarningKey),
     };
   }
+  const access =
+    attention == null && subscription.enabled && endsAt != null
+      ? accessNote(endsAt, localize)
+      : undefined;
+  if (access != null) attention = { tone: 'warning', label: access, detail: access };
 
   return {
     id: subscription.id,
@@ -200,6 +231,7 @@ export function eventItem(
     when:
       connection != null ? connectionText(connection) : localize('com_ui_events_connection_gone'),
     enabled: subscription.enabled && subscription.suspended == null,
+    note: access,
     attention,
     codeWorkspaces: connection?.shape?.codeWorkspaces === true,
     subscription,

@@ -64,6 +64,34 @@ describe('createLoginController authMethod', () => {
     }
   });
 
+  describe('what follows a sign-in', () => {
+    const login = async (deps: LoginDependencies, user: StoredTwoFactorAccount) => {
+      const controller = createLoginController(deps);
+      const res = mockResponse();
+      await controller({ user } as unknown as Parameters<typeof controller>[0], res);
+      return res;
+    };
+
+    it('starts once the answer is sent', async () => {
+      const onSignIn = jest.fn();
+      const user = makeUser();
+      const res = await login(makeDeps({ onSignIn }), user);
+      expect(onSignIn).toHaveBeenCalledWith(user);
+      expect(jest.mocked(res.send).mock.invocationCallOrder[0]).toBeLessThan(
+        onSignIn.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not start while a second factor is owed, or when no session could be made', async () => {
+      const onSignIn = jest.fn();
+      await login(makeDeps({ onSignIn }), makeUser({ twoFactorEnabled: true }));
+      const setAuthTokens = jest.fn().mockRejectedValue(new Error('store unavailable'));
+      const failed = await login(makeDeps({ onSignIn, setAuthTokens }), makeUser());
+      expect(failed.status).toHaveBeenCalledWith(500);
+      expect(onSignIn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('the two-factor challenge branch', () => {
     it('carries the overriding auth method into the 2FA challenge token', async () => {
       const generate2FATempToken = jest.fn().mockReturnValue('2fa-temp-token');

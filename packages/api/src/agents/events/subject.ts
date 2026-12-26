@@ -10,6 +10,16 @@ import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  RunGrantView,
+  SubscriptionIdentity,
+  Subscription,
+  Connection,
+  ScheduleRunStatus,
+  SubscriptionGrantStates,
+} from 'librechat-data-provider';
+import type {
   SubscriptionGrantStorage,
   TriggerRunGeneration,
   RunGrantStorage,
@@ -20,15 +30,6 @@ import type {
   Watches,
   IUser,
 } from '@librechat/data-schemas';
-import type {
-  RunGrantFailureReason,
-  ScheduleMCPOutcome,
-  RunGrantView,
-  SubscriptionIdentity,
-  Subscription,
-  Connection,
-  ScheduleRunStatus,
-} from 'librechat-data-provider';
 import type {
   RunGrantExecution,
   RunGrantExecutionFactory,
@@ -47,6 +48,7 @@ import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { createManualCapSettlement } from './manual';
 import type { AgentAccess } from '~/schedules/access';
+import type { GrantRenewal } from '~/auth/renewal';
 import type { RunSettings } from './settings';
 import type { ReplyTarget } from './provider';
 import type { ReplyDeps } from './reply';
@@ -75,6 +77,8 @@ import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
 import { getA2AFailureCode } from '~/agents/a2a/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { RENEWAL_CONCURRENCY } from '~/auth/renewal';
+import { mapWithConcurrency } from '~/utils/promise';
 import { isTriggered } from '~/agents/chat/origin';
 import { checkAccess } from '~/middleware/access';
 import { matchesWatchRevision } from './controls';
@@ -411,9 +415,12 @@ export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
   service: RunGrantService<SubscriptionIdentity>;
   /**
    * The state of the grant every subscription of one owner holds, by subscription id, as
-   * `service.view` would read each. A subscription whose grant cannot be read is left out.
+   * `service.view` would read each, and when each in force ends. A subscription whose grant
+   * cannot be read is left out.
    */
-  grantStates: (owner: SubscriptionOwner) => Promise<Record<string, RunGrantView['state']>>;
+  grantStates: (owner: SubscriptionOwner) => Promise<SubscriptionGrantStates>;
+  /** Renews the grants of an owner who has signed in; see `RunGrantService.refresh`. */
+  renewGrants: GrantRenewal;
   execution: RunGrantExecutionFactory<SubscriptionIdentity>;
   /** Present when the host was given what a readiness check needs. */
   preflight?: SubscriptionPreflight;
@@ -605,6 +612,15 @@ export function createSubscriptionHost(deps: {
         const user = await loadOwner(identity, source.findUser);
         return user != null && (await mayUseMCP(user));
       },
+      signIn: {
+        renews: async (identity) => {
+          const user = await loadOwner(identity, source.findUser);
+          if (!user) return false;
+          const config = await source.getAppConfig(getAppConfigOptionsFromUser(user));
+          return config?.endpoints?.agents?.events?.renewGrantsOnSignIn !== false;
+        },
+        extend: deps.storage.extendRunGrant,
+      },
       resolveEnrollment: targets,
       resolveTools: tools,
       resolveServers: servers,
@@ -624,15 +640,14 @@ export function createSubscriptionHost(deps: {
 
   /**
    * Every grant of the owner is read at once, the owner once, and each agent's access and
-   * offer once however many of the owner's subscriptions run it. Each grant's state is then
-   * what `service.view` would answer for it alone.
+   * offer once however many of the owner's subscriptions run it. What the service answers for
+   * each grant is what `service` would for it alone.
    */
-  const grantStates: SubscriptionHost['grantStates'] = async (owner) => {
+  const ownedGrants = async (owner: SubscriptionOwner) => {
     const [owned, user] = await Promise.all([
       deps.storage.readOwnedRunGrants(owner),
       loadOwner(owner),
     ]);
-    if (owned.length === 0) return {};
     const snapshots = new Map(
       owned.map(({ identity, snapshot }) => [identity.subscriptionId, snapshot]),
     );
@@ -648,18 +663,51 @@ export function createSubscriptionHost(deps: {
         },
       },
     );
-    const states: Record<string, RunGrantView['state']> = {};
+    return { owned, batch };
+  };
+
+  const grantStates: SubscriptionHost['grantStates'] = async (owner) => {
+    const { owned, batch } = await ownedGrants(owner);
+    const states: SubscriptionGrantStates['states'] = {};
+    const ends: Record<string, number> = {};
     await Promise.all(
       owned.map(async ({ identity }) => {
         try {
-          states[identity.subscriptionId] = shownState(await batch.view(identity));
+          const view = await batch.view(identity);
+          const state = shownState(view);
+          states[identity.subscriptionId] = state;
+          if (state === 'active' && view.expiresAtMs != null)
+            ends[identity.subscriptionId] = view.expiresAtMs;
         } catch (error) {
           // A grant its own read would refuse is left out, as that read leaves it unshown.
           if (!(error instanceof RunGrantError)) throw error;
         }
       }),
     );
-    return states;
+    return { states, ends };
+  };
+
+  const renewGrants: GrantRenewal = async (owner, signal) => {
+    const { owned, batch } = await ownedGrants(owner);
+    // One its owner turned off is theirs to turn on. `suspended` leaves it on, held by the server.
+    const held = owned.filter(({ snapshot }) => snapshot.enabled && snapshot.enrollment != null);
+    await mapWithConcurrency(held, RENEWAL_CONCURRENCY, async ({ identity }) => {
+      if (signal.aborted) return;
+      try {
+        const grant = await batch.refresh(identity, { signal });
+        if (grant?.renewed)
+          logger.info(
+            `[signIn] Renewed what subscription ${identity.subscriptionId} may use from ` +
+              `${new Date(grant.endedAtMs).toISOString()} to ` +
+              new Date(grant.expiresAtMs).toISOString(),
+          );
+      } catch (error) {
+        logger.warn(
+          `[signIn] Could not renew what subscription ${identity.subscriptionId} may use`,
+          getSafeErrorMetadata(error),
+        );
+      }
+    });
   };
 
   const granted = createRunGrantExecution<SubscriptionIdentity>({
@@ -1515,6 +1563,7 @@ export function createSubscriptionHost(deps: {
     restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
     grantStates,
+    renewGrants,
     execution,
     ...(preflight && { preflight }),
     settle,

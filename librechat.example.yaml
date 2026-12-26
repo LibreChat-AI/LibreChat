@@ -560,6 +560,19 @@ interface:
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).
   #   mcpPreflightTimeoutMs: 300000
+  #   # What an owner allows a schedule to use while they are away.
+  #   mcpConsent:
+  #     # Off by default. When on, a schedule runs with the tools its owner allowed it.
+  #     enabled: true
+  #     # Longest an owner may allow it for, in hours (1-8760). Default 168.
+  #     maxLifetimeHours: 168
+  #     # From this time, a schedule its owner never allowed anything can use no MCP tools.
+  #     # requireAfter: '2027-01-31T00:00:00Z'
+  #     # Starts that time again whenever the owner signs in, so the schedules of someone who
+  #     # keeps coming back keep running. Nothing new is allowed, and nothing withdrawn, changed or
+  #     # paused comes back. Time given for less than 168 hours (or `maxLifetimeHours`, when that is
+  #     # less) is left to end. A session that stays open is not a sign-in. Default true.
+  #     renewOnSignIn: true
   #   # Require every schedule to be filed under a chat project. Enforced on
   #   # create/update AND at each fire, so turning it on stops (auto-disables)
   #   # schedules that predate it rather than letting their runs land loose.
@@ -1742,6 +1755,10 @@ endpoints:
   #     # Seconds a subscription's check that an MCP server is ready is reused (0 to 3600; 0
   #     # checks on every delivery). Default 300.
   #     # readyTtlSeconds: 300
+  #     # Starts the time an owner gave a subscription's tools again whenever the owner signs in.
+  #     # Nothing new is allowed, and nothing withdrawn, changed or paused comes back. Time given
+  #     # for less than 168 hours is left to end. Default true.
+  #     # renewGrantsOnSignIn: true
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and

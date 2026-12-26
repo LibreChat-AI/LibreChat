@@ -436,6 +436,8 @@ export interface Subscription {
  */
 export interface SubscriptionGrantStates {
   states: Record<string, RunGrantView['state']>;
+  /** When each grant in force ends, in milliseconds. A server from before this sends none. */
+  ends?: Record<string, number>;
 }
 
 export interface SubscriptionsResponse {

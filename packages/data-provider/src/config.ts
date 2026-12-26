@@ -3626,6 +3626,10 @@ export const agentsEndpointSchema = baseEndpointSchema
               maxPerPass: z.number().int().min(1).max(1000).optional(),
             })
             .optional(),
+          /** Moves the end of the tool access an owner already gave a subscription each time they
+           *  sign in. Nothing new is allowed. Access given for less than 168 hours was made to
+           *  end and is left alone. Default true. */
+          renewGrantsOnSignIn: z.boolean().optional(),
           /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
            *  never retries one on its own. Runs only while events are on and `github` is
            *  configured, on one replica at a time. A redelivery arrives at the webhook signed,
@@ -5294,6 +5298,12 @@ export const interfaceSchema = z
             .object({
               enabled: z.boolean().optional(),
               maxLifetimeHours: z.number().int().min(1).max(8760).optional(),
+              /**
+               * Moves the end of what an owner already allowed each time they sign in. Nothing
+               * new is allowed. A grant shorter than `maxLifetimeHours` or 168 hours, whichever
+               * is less, was made to end and is left alone. Default true.
+               */
+              renewOnSignIn: z.boolean().optional(),
               /**
                * From this instant a schedule its owner never authorized can no longer use
                * MCP tools. Unset, such schedules keep running until their next edit.

@@ -106,7 +106,11 @@ export {
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
-export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export type {
+  OwnedRunGrant,
+  RunGrantExtension,
+  SubscriptionGrantStorage,
+} from './methods/runGrant';
 export {
   fixedOccurrenceToken,
   withFixedScheduleWriter,

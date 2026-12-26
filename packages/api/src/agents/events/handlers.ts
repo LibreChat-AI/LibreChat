@@ -135,7 +135,7 @@ export interface SubscriptionHandlersDeps {
   manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
   receipts?: AgentTriggerDeliveryMethods['getManualSubscriptionReceipts'];
   grants: () => RunGrantService<SubscriptionIdentity>;
-  /** The state of every grant one owner's subscriptions hold, read together. */
+  /** The state of every grant one owner's subscriptions hold and when it ends, read together. */
   grantStates: SubscriptionHost['grantStates'];
   /**
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
@@ -992,11 +992,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     }),
 
     grants: handler(async (req, res) => {
-      const states = await deps.grantStates({
+      const grants: SubscriptionGrantStates = await deps.grantStates({
         ownerId: req.user.id,
         tenantId: req.user.tenantId ?? null,
       });
-      res.json({ states } satisfies SubscriptionGrantStates);
+      res.json(grants);
     }),
     grant: {
       get: (req, res) => grants().get(req, res),
