@@ -38,7 +38,10 @@ export interface SlackWorkspaceStorage {
   /** Credentials and the OAuth installation fence share the same organization/app revision. */
   app(appId: string): Promise<SlackInstallGeneration | null>;
   apps(cursor?: string, limit?: number): Promise<{ apps: SlackAppRegistration[]; next?: string }>;
-  /** The saved signing secrets of the current organization: all, one app's, or one team's apps'. */
+  /**
+   * The saved signing secrets of the current organization, newest saved first: all, one app's, or
+   * those of the apps active in one team.
+   */
   signingSecrets(
     appId?: string,
     teamId?: string,
@@ -393,7 +396,7 @@ export function createSlackWorkspaceStorage(
     async signingSecrets(appId, teamId) {
       const installed = teamId
         ? await workspaces
-            .find({ tenantId: tenant() ?? null, teamId })
+            .find({ tenantId: tenant() ?? null, teamId, status: 'active' })
             .select('appId')
             .read('primary')
             .lean()
@@ -406,8 +409,8 @@ export function createSlackWorkspaceStorage(
           ...(installed ? { appId: { $in: installed.map((record) => record.appId) } } : {}),
           ...(appId ? { appId } : {}),
         })
-        /* An app added again keeps its row, so the row's own age does not say how new it is. */
-        .sort({ addedAt: -1, _id: -1 })
+        /* The row outlives its secrets, so its own age does not say which one Slack checks next. */
+        .sort({ secretSavedAt: -1, _id: -1 })
         .limit(SIGNER_APP_LIMIT)
         .select('+encryptedSigningSecret')
         .read('primary')
@@ -456,10 +459,11 @@ export function createSlackWorkspaceStorage(
             appId,
             clientId,
             revision,
-            ...(current.clientId ? {} : { addedAt: new Date() }),
             ...(name ? { name } : {}),
             ...(encryptedClientSecret ? { encryptedClientSecret } : {}),
-            ...(encryptedSigningSecret ? { encryptedSigningSecret } : {}),
+            ...(encryptedSigningSecret
+              ? { encryptedSigningSecret, secretSavedAt: new Date() }
+              : {}),
           },
           ...(Object.keys(unset).length ? { $unset: unset } : {}),
           $inc: { writes: 1 },

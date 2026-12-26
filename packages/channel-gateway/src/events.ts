@@ -231,7 +231,12 @@ const challengeSchema = z.object({
 });
 const appIdSchema = z.string().regex(/^A[A-Z0-9]{1,255}$/);
 const namedApp = z.object({ api_app_id: appIdSchema });
-const namedTeam = z.object({ team: z.object({ id: z.string().regex(/^[\w-]{1,256}$/) }) });
+const shortcutSchema = z.object({
+  type: z.literal('message_action'),
+  team: z.object({ id: z.string().regex(/^[\w-]{1,256}$/) }),
+});
+/* The oldest a signature may ever be: the most `signatureToleranceSeconds` can be set to. */
+const UNNAMED_AGE_SECONDS = 300;
 
 /** The text Slack's address check asks to have returned; the caller has checked the signature. */
 export function slackChallenge(body: Buffer): string | undefined {
@@ -260,11 +265,28 @@ export function namedSlackApp(
   }
 }
 
-/** The team an interaction names, which narrows the apps one that names no app can come from. */
-export function slackTeam(body: Buffer): string | undefined {
+/**
+ * What a request that names no app can be: Slack's address check, or a message shortcut, signed now
+ * and typed as Slack types it. A shortcut's team narrows the apps it can come from. Nothing is proven
+ * by it: whatever it does not describe is refused before the server is asked.
+ */
+export function unnamedSlackRequest(
+  kind: 'events' | 'interactions' | 'commands',
+  body: Buffer,
+  headers: { timestamp: string; contentType?: unknown },
+  now = Date.now(),
+): { challenge?: string; teamId?: string } | undefined {
+  if (Math.abs(now / 1000 - Number(headers.timestamp)) > UNNAMED_AGE_SECONDS) return undefined;
+  if (typeof headers.contentType !== 'string') return undefined;
+  const type = headers.contentType.split(';')[0].trim();
+  if (kind === 'events' && type === 'application/json') {
+    const challenge = slackChallenge(body);
+    return challenge === undefined ? undefined : { challenge };
+  }
+  if (kind !== 'interactions' || type !== 'application/x-www-form-urlencoded') return undefined;
   try {
     const payload = new URLSearchParams(body.toString()).get('payload') ?? '';
-    return namedTeam.parse(JSON.parse(payload)).team.id;
+    return { teamId: shortcutSchema.parse(JSON.parse(payload)).team.id };
   } catch {
     return undefined;
   }

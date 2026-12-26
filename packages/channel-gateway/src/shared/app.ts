@@ -6,21 +6,20 @@ import type { ShortcutPromptCache } from '../app';
 import type { SlackChannels } from '../providers';
 import type { Logger } from '../types';
 import {
-  parseSignedWebhook,
-  parseSlashCommand,
-  normalizeEvent,
-  isSlackMessage,
-  slackChallenge,
-  namedSlackApp,
-  slackTeam,
-} from '../events';
-import {
   HOME_ACTION_IDS,
   WORKSPACE_HOME_ACTION_IDS,
   buildAgentPickerResponse,
   buildAppHomeView,
   parseSelectedChannelId,
 } from '../home';
+import {
+  parseSignedWebhook,
+  parseSlashCommand,
+  normalizeEvent,
+  isSlackMessage,
+  namedSlackApp,
+  unnamedSlackRequest,
+} from '../events';
 import { SHORTCUT_ASK_BLOCK_ID, SHORTCUT_MODAL_CALLBACK_ID } from '../shortcuts';
 import { ingressReaders, resolveGatewayConfig } from '../config';
 import { GatewayApp, interactionSchema } from '../app';
@@ -40,7 +39,7 @@ const lifecycleEvents = new Set<string>(SLACK_CHANNEL_LIFECYCLE_EVENTS);
 const signatureShape = /^v0=[a-f0-9]{64}$/;
 const timestampShape = /^\d{1,12}$/;
 /* Slack's address check names no app and no team, so every saved secret is tried: it is tiny. */
-const ADDRESS_CHECK_BYTES = 64 * 1024;
+const ADDRESS_CHECK_BYTES = 4 * 1024;
 /* How long Slack's address check waits to be recorded, out of the 2 s a delivery has in all. */
 const CHECK_RECORD_MS = 500;
 
@@ -120,18 +119,19 @@ export class SharedGatewayApp {
           timestampShape.test(timestamp)
             ? { signature, timestamp }
             : undefined;
-        /* What no saved app can have sent is refused here. A command always names its app. */
-        if (!named && (!signed || kind === 'commands')) {
-          record.decide('invalid_signature');
-          return unsigned;
-        }
         if (!named && kind === 'events' && body.length > ADDRESS_CHECK_BYTES) {
           record.decide('payload_too_large');
           return { status: 413, body: { error: 'payload_too_large' } };
         }
-        /* A shortcut can be as large as its message, and only its team's apps are tried. */
-        const teamId = !named && kind === 'interactions' ? slackTeam(body) : undefined;
-        if (!named && kind === 'interactions' && !teamId) {
+        /* What no saved app can have sent is refused here, before the server is asked. */
+        const unnamed =
+          !named && signed
+            ? unnamedSlackRequest(kind, body, {
+                timestamp: signed.timestamp,
+                contentType: headers.contentType,
+              })
+            : undefined;
+        if (!named && !unnamed) {
           record.decide('invalid_signature');
           return unsigned;
         }
@@ -142,7 +142,7 @@ export class SharedGatewayApp {
             {
               tenantId,
               ...(appId && { appId }),
-              ...(teamId && { teamId }),
+              ...(unnamed?.teamId && { teamId: unnamed.teamId }),
               ...signed,
               body: body.toString('base64'),
               addressCheck,
@@ -153,7 +153,7 @@ export class SharedGatewayApp {
         let appId = named;
         /* Slack's address check and some shortcuts name no app: whoever signed them is the app. */
         if (!appId) {
-          const challenge = kind === 'events' ? slackChallenge(body) : undefined;
+          const challenge = unnamed?.challenge;
           const found = await signer(undefined, challenge !== undefined);
           if (!found.signed || !found.appId) {
             /* Signed, yet no single app: two saved apps hold the secret. */

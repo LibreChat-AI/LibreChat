@@ -329,16 +329,19 @@ describe('organization-owned Slack workspaces', () => {
     });
   });
 
-  it('counts an app added again as new among the secrets tried for an unnamed request', async () => {
+  it('tries an app whose secret was just saved first, however long ago it was added', async () => {
     await scoped('org-a', async () => {
       await store.configureApp(appCredentials, userId);
-      await store.removeApp('A123', (await store.app('A123'))!.revision);
       for (let index = 0; index < 100; index++)
         await store.configureApp({ ...appCredentials, appId: `A9${index}` }, userId);
-      await store.configureApp(appCredentials, userId);
-      const tried = (await store.signingSecrets()).map(({ appId }) => appId);
+      await store.configureApp(
+        { ...appCredentials, encryptedSigningSecret: 'replaced' },
+        userId,
+        (await store.app('A123'))!.revision,
+      );
+      const tried = await store.signingSecrets();
       expect(tried).toHaveLength(100);
-      expect(tried).toContain('A123');
+      expect(tried[0].appId).toBe('A123');
     });
   });
 

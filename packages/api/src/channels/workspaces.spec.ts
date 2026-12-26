@@ -580,6 +580,8 @@ describe('Slack workspace installation', () => {
       isPrincipalActive: async () => true,
       hasCapability: async () => true,
       gatewayReadsTenantAddresses: async () => reads,
+      browserSessions: createDiscordBrowserSessionStorage(db),
+      sessionSecret: 'slack-workspace-test-secret',
       fetch: request,
       logError: jest.fn(),
     });

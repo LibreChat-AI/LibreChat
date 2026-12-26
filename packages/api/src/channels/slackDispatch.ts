@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  logger,
   getTenantId,
   runAsSystem,
   tenantStorage,
@@ -33,6 +34,8 @@ import { readSlackJSON } from './workspaces';
 const installation = sharedSlackRouteLookupSchema.shape;
 /* A tenant segment taken from a callback address, which `holdsApps` judges. */
 const addressedTenant = z.string().min(1).max(128);
+/* A shortcut names no app, so each app of its team costs a decryption and a signature. */
+const TEAM_APP_LIMIT = 10;
 const scopeInput = z.object({ tenantId: addressedTenant, appId: installation.appId });
 const routeInput = sharedSlackRouteLookupSchema.safeExtend({ tenantId: tenantIdSchema });
 const lifecycleInput = z
@@ -113,6 +116,8 @@ export function createSlackDispatchHandlers(deps: {
   };
   /* Saved secrets already reported as unreadable, so that each is logged once per process. */
   const unreadable = new Set<string>();
+  /* Teams already reported as having more apps than a shortcut is tried against. */
+  const crowded = new Set<string>();
   /** A secret that cannot be decrypted signs nothing, and must not stop the other apps' checks. */
   const readSecret = async (app: { appId: string; encryptedSigningSecret: string }) => {
     try {
@@ -240,7 +245,18 @@ export function createSlackDispatchHandlers(deps: {
         }
         const body = Buffer.from(input.data.body, 'base64');
         const given = Buffer.from(signature);
-        const saved = await deps.workspaces.signingSecrets(appId, teamId);
+        let saved = await deps.workspaces.signingSecrets(appId, teamId);
+        if (teamId && saved.length > TEAM_APP_LIMIT) {
+          saved = saved.slice(0, TEAM_APP_LIMIT);
+          const team = `${tenantId}:${teamId}`;
+          if (!crowded.has(team)) {
+            crowded.add(team);
+            logger.warn(
+              `[SlackDispatch] Only the ${TEAM_APP_LIMIT} apps with the newest secrets are tried ` +
+                `for a shortcut that names no app, and team ${teamId} has more`,
+            );
+          }
+        }
         const signers = await Promise.all(
           saved.map(async (app) => {
             const secret = await readSecret(app);

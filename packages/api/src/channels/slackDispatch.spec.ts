@@ -753,9 +753,11 @@ describe('shared Slack service routing', () => {
     expect(JSON.stringify(logError.mock.calls)).not.toContain('v3:');
   });
 
-  it('tries only the apps installed in the team a request names', async () => {
+  it('tries only the apps active in the team a request names', async () => {
     await scoped(() => install());
-    await scoped(() => register('A456', 'signing-secret'));
+    /* Same secret, disconnected from that team: it neither answers nor blocks the active one. */
+    const left = await scoped(() => install('T123', 'xoxb-second', 'A456'));
+    await scoped(() => storage.disconnect(left.workspaceId));
     const from = async (teamId: string) =>
       (await post('/signer', { ...signed('signing-secret'), teamId }).expect(200)).body;
     expect(await from('T123')).toEqual({ signed: true, appId: 'A123' });

@@ -91,7 +91,9 @@ export function slackAppName(value: string): string {
     .replace(/\s+/g, ' ')
     .replace(/\p{Default_Ignorable_Code_Point}|[^\p{L}\p{M}\p{N} ._-]/gu, '')
     .replace(/ {2,}/g, ' ')
-    .trim();
+    .trim()
+    /* A mark with no letter before it has nothing to sit on. */
+    .replace(/^[\p{M} ]+/u, '');
   const points = Array.from(kept);
   let end = Math.min(points.length, SLACK_APP_NAME_LENGTH);
   /* A letter and the marks on it are kept or dropped together. */
@@ -129,7 +131,13 @@ export function nameSlackManifest(
   };
 }
 
-export const slackAppNameSchema = z.string().trim().transform(slackAppName);
+/* What may be typed: far more than Slack keeps, and little enough to clean at no cost. */
+const SLACK_APP_NAME_INPUT_LENGTH = 200;
+export const slackAppNameSchema = z
+  .string()
+  .trim()
+  .max(SLACK_APP_NAME_INPUT_LENGTH)
+  .transform(slackAppName);
 export const configureSlackAppSchema = z
   .object({
     appId: z

@@ -776,15 +776,17 @@ describe('callback addresses that name no app', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     jest.restoreAllMocks();
   });
-  function send(path: string, bytes: string, secret = 'test-signature') {
-    const timestamp = String(Math.floor(Date.now() / 1000));
+  function send(path: string, bytes: string, secret = 'test-signature', age = 0, type = '') {
+    const timestamp = String(Math.floor(Date.now() / 1000) - age);
     const digest = createHmac('sha256', secret).update(`v0:${timestamp}:${bytes}`).digest('hex');
     return fetch(base + path, {
       method: 'POST',
       headers: {
-        'Content-Type': path.startsWith('/slack/events/')
-          ? 'application/json'
-          : 'application/x-www-form-urlencoded',
+        'Content-Type':
+          type ||
+          (path.startsWith('/slack/events/')
+            ? 'application/json'
+            : 'application/x-www-form-urlencoded'),
         'X-Slack-Signature': `v0=${digest}`,
         'X-Slack-Request-Timestamp': timestamp,
       },
@@ -810,7 +812,19 @@ describe('callback addresses that name no app', () => {
   it('refuses what no saved app can have sent without asking the server', async () => {
     const command = await send('/slack/commands/org.a', 'command=%2Fagent&team_id=T1');
     const teamless = await send('/slack/interactions/org.a', 'payload=%7B%7D');
-    const large = await send('/slack/events/org.a', check.padEnd(70 * 1024));
+    const large = await send('/slack/events/org.a', check.padEnd(5 * 1024));
+    const form = (payload: object) => `payload=${encodeURIComponent(JSON.stringify(payload))}`;
+    const shortcut = form({ type: 'message_action', team: { id: 'T1' } });
+    const interactions = '/slack/interactions/org.a';
+    const others = await Promise.all([
+      send(interactions, form({ type: 'block_actions', team: { id: 'T1' } })),
+      send(interactions, shortcut, undefined, 301),
+      send(interactions, shortcut, undefined, 0, 'text/plain'),
+      send('/slack/events/org.a', JSON.stringify({ type: 'event_callback', team_id: 'T1' })),
+      send('/slack/events/org.a', check, undefined, 301),
+      send('/slack/events/org.a', check, undefined, 0, 'text/plain'),
+    ]);
+    expect(others.map(({ status }) => status)).toEqual([401, 401, 401, 401, 401, 401]);
     const misaddressed = await send('/slack/interactions/org.a', check);
     const unsigned = await fetch(`${base}/slack/events/org.a`, { method: 'POST', body: check });
     const statuses = [command, teamless, large, misaddressed, unsigned].map(({ status }) => status);
