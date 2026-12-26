@@ -81,12 +81,17 @@ describe('createA2ADirectory', () => {
     expect(server.requests).toEqual([]);
   });
 
-  it('says only that an agent is unavailable, and asks it again after a while', async () => {
+  it('says only that an agent is unavailable with the time left, and asks it again after a while', async () => {
     const get = await serve('USER', { supportedInterfaces: [] });
     const check = async () => {
-      const { status, body } = await get('travel');
+      const { status, body, headers } = await get('travel');
       expect(status).toBe(503);
-      expect(body).toEqual({ code: ErrorTypes.A2A_UNAVAILABLE });
+      expect(body).toEqual({
+        code: ErrorTypes.A2A_UNAVAILABLE,
+        retryAfterSeconds: expect.any(Number),
+      });
+      expect(body.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(headers['retry-after']).toBe(String(body.retryAfterSeconds));
     };
     await Promise.all([check(), check(), check()]);
     await check();

@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Alert, Button, Dropdown, Spinner, labelVariants } from '@librechat/client';
@@ -6,6 +6,7 @@ import type { A2AAgentOption } from 'librechat-data-provider';
 import type { RemoteChoice } from './remote';
 import type { AgentForm } from '~/common';
 import { isRemoteChoice, isRuntimeChanged, listCleared, listRefused } from './remote';
+import { getRetryAfterSeconds } from '~/utils/errors';
 import { useA2AAgentQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -16,7 +17,31 @@ const LOCAL = '-';
 /** What the picked agent says of itself, or that it does not answer. */
 function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
   const localize = useLocalize();
-  const { data, isError, isFetching, refetch } = useA2AAgentQuery(agent.id);
+  const { data, isError, isFetching, refetch, error, errorUpdatedAt } = useA2AAgentQuery(agent.id);
+  const retryAfter = isError ? getRetryAfterSeconds(error) : undefined;
+  const [remaining, setRemaining] = useState(0);
+
+  useEffect(() => {
+    if (!isError || retryAfter == null || retryAfter <= 0) {
+      setRemaining(0);
+      return;
+    }
+    const deadline = (errorUpdatedAt || Date.now()) + retryAfter * 1000;
+    const initial = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    setRemaining(initial);
+    if (initial <= 0) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setRemaining(left);
+      if (left <= 0) {
+        window.clearInterval(id);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [agent.id, errorUpdatedAt, isError, retryAfter]);
+
   if (isFetching) {
     return (
       <p role="status" className="text-text-secondary flex items-center gap-2 text-xs">
@@ -26,14 +51,25 @@ function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
     );
   }
   if (isError || !data) {
+    const waiting = remaining > 0;
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-status-error min-w-0 flex-1 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="alert" className="text-status-error min-w-0 flex-1 text-xs">
           {localize('com_agents_remote_failed', { 0: agent.label })}
         </p>
-        <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={waiting}
+          onClick={() => void refetch()}
+        >
           <RefreshCw className="size-4" aria-hidden="true" />
-          {localize('com_ui_retry')}
+          <span className={waiting ? 'tabular-nums' : undefined}>
+            {waiting
+              ? localize('com_agents_remote_retry_in', { seconds: remaining })
+              : localize('com_ui_retry')}
+          </span>
         </Button>
       </div>
     );
@@ -109,8 +145,7 @@ export default function RemoteSelect({
         id={captionId}
         className={cn(
           'block w-full wrap-anywhere',
-          labelVariants(),
-          'font-medium',
+          labelVariants({ variant: 'field' }),
           captionClassName,
         )}
       >

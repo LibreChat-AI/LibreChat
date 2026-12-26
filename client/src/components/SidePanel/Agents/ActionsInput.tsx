@@ -279,7 +279,7 @@ export default function ActionsInput({
       </div>
       {(data || showSkeleton) && (
         <div className="mt-4 flex min-h-0 flex-1 flex-col">
-          <h3 className={cn(labelVariants(), 'mb-1 shrink-0 font-medium')}>
+          <h3 className={cn(labelVariants({ variant: 'field' }), 'mb-1 shrink-0')}>
             {localize('com_ui_available_actions')}
           </h3>
           <div className="min-h-0 flex-1 overflow-y-auto">
