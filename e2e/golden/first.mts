@@ -70,6 +70,8 @@ const DELAYS = option('delays', '0,5').split(',').map(Number);
 const SCENES = option('scenes', 'plain,setup,long').split(',');
 const OUT = option('out', '');
 const CALIBRATE = process.argv.includes('--calibrate');
+/** The `after` side executes its runs in a process of their own. Both sides then use Redis. */
+const HOST = process.argv.includes('--host');
 /** Earlier turns of the long conversation. */
 const HISTORY = 20;
 
@@ -352,6 +354,7 @@ async function round(
   harness: Harness,
   delayMs: number,
   { first, lead, places }: Seat,
+  hosted: boolean,
   body: (sides: Side[]) => Promise<void>,
 ): Promise<void> {
   const started: Partial<Record<Name, Awaited<ReturnType<Harness['beside']>>>> = {};
@@ -362,6 +365,8 @@ async function round(
       started[name] = await harness.beside({
         queryMs: delayMs,
         root: path.join(BUILDS, places[name]),
+        redis: HOST,
+        host: hosted && name === 'after',
       });
     const { before, after } = started;
     if (!before || !after) throw new Error('A server did not start');
@@ -375,8 +380,13 @@ async function round(
   }
 }
 
-async function measureScenes(delayMs: number, pair: Pair, names: string[]): Promise<Row[]> {
-  const harness = new Harness({ queryMs: delayMs });
+async function measureScenes(
+  delayMs: number,
+  pair: Pair,
+  names: string[],
+  hosted = false,
+): Promise<Row[]> {
+  const harness = new Harness({ queryMs: delayMs, redis: HOST, host: HOST });
   await harness.start();
   try {
     const rows: Row[] = [];
@@ -390,7 +400,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
         samples.after.push(these.after);
         const seat = seats(r);
         await seated(pair, seat.places, () =>
-          round(harness, delayMs, seat, async (sides) => {
+          round(harness, delayMs, seat, hosted, async (sides) => {
             /** A few runs on each side first, which load what the first run of a server loads. */
             for (const side of sides)
               for (let warm = 0; warm < WARM; warm++) {
@@ -420,6 +430,7 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
         });
       }
       rows.push(...compare(name, delayMs, samples));
+      tails.push(...extra(name, delayMs, hosted, samples));
       console.log(`${name}, ${delayMs} ms per query: done`);
     }
     return rows;
@@ -428,6 +439,35 @@ async function measureScenes(delayMs: number, pair: Pair, names: string[]): Prom
   }
 }
 
+/** What the 95th percentile of `after` has on top of that of `before`, with its 95% range. */
+function extra(scene: string, delayMs: number, hosted: boolean, samples: Samples): string[] {
+  const pick = <T,>(values: T[]): T[] =>
+    Array.from({ length: values.length }, () => values[Math.floor(Math.random() * values.length)]);
+  return (['model', 'text'] as const).map((point) => {
+    const rounds = (side: Name) => samples[side].map((runs) => runs.map((sample) => sample[point]));
+    const [before, after] = [rounds('before'), rounds('after')];
+    const indexes = before.map((_, index) => index);
+    const gaps = Array.from({ length: 1000 }, () => {
+      const chosen = pick(indexes);
+      const top = (side: number[][]) =>
+        percentile(
+          chosen.flatMap((i) => pick(side[i])),
+          0.95,
+        );
+      return top(after) - top(before);
+    });
+    const [low, high] = [percentile(before.flat(), 0.95), percentile(after.flat(), 0.95)];
+    return (
+      `| ${hosted ? 'separate' : 'same'} | ${scene} | ${delayMs} ms | ${point} | ${ms(low)} | ${ms(high)} | ` +
+      `${ms(high - low)} | ${ms(percentile(gaps, 0.025))} to ${ms(percentile(gaps, 0.975))} |`
+    );
+  });
+}
+
+const tails = [
+  '| After side | Scene | Added per query | Until | Before p95 | After p95 | Extra | 95% range |',
+  '|---|---|---|---|---|---|---|---|',
+];
 const ms = (value: number) => `${value.toFixed(2)} ms`;
 const share = (value: number) => `${(value * 100).toFixed(2)}%`;
 
@@ -489,12 +529,14 @@ if (CALIBRATE) {
 }
 report.rows = [];
 for (const delay of DELAYS)
-  for (const row of await measureScenes(delay, { before: 'before', after: 'after' }, SCENES))
+  for (const row of await measureScenes(delay, { before: 'before', after: 'after' }, SCENES, HOST))
     report.rows.push({ ...row, within: verdict(row, report.calibration) });
 summary.push(
   '\n**Before against after**\n',
   table(report.rows, (row) => verdict(row, report.calibration)),
 );
+
+summary.push('\n**Slowest 5%**\n', tails.join('\n'));
 
 const markdown = summary.join('\n');
 console.log(`\n${markdown}\n`);

@@ -44,14 +44,19 @@ jobs:
   compare:
     name: Time to first token, before and after
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
+    services:
+      redis:
+        image: redis:7.4
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
 
       - name: Check out the build before the change
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.before || 'dev' }}
+          ref: ${{ inputs.before || 'a15b963835a95b0c24bb02ac0a24c52d8a2a5c18' }}
           path: builds/before
 
       - name: Check out the build with the change
@@ -104,7 +109,7 @@ jobs:
           SCENES: ${{ inputs.scenes || 'plain,setup,long' }}
           DELAYS: ${{ inputs.delays || '0,5' }}
         run: >-
-          node e2e/golden/first.mts --calibrate --builds builds --runs "$RUNS" --scenes "$SCENES"
+          node e2e/golden/first.mts --host --calibrate --builds builds --runs "$RUNS" --scenes "$SCENES"
           --delays "$DELAYS" --out first-token.json
 
       - name: Keep the result
