@@ -67,20 +67,22 @@ export function getWrappedFetch(fetch: unknown): unknown {
 }
 
 /**
- * `fetch` without the headers the library took from its `variable`, given as its value. The library puts them over its own,
- * so `own` holds what goes out in their place. A header stays when `headers` sets the same value.
- * The same name is not enough: a placeholder without a value for this user is left out later.
+ * `fetch` without the headers the library took from its `variable`, given as its value. The library
+ * puts them over its own, so `own` holds what goes out in their place. A header stays when `headers`
+ * sets the same value. The same name is not enough: a placeholder without a value for this user is
+ * left out later. A `fetch` made here before is replaced, as `headers` and `own` are the newer ones.
  */
 function withoutVariableHeaders(
   variable: string | undefined,
-  fetch: Fetch | undefined,
+  current: Fetch | undefined,
   headers: object | null | undefined,
   own: Record<string, string>,
 ): Fetch | undefined {
   const added = parseHeaders(variable);
   if (added.length === 0) {
-    return fetch;
+    return current;
   }
+  const fetch = getWrappedFetch(current) as Fetch | undefined;
   const wrapped: Wrapped = { configured: getConfigured(headers), fetch };
   const replaced: Record<string, string> = { ...LIBRARY_HEADERS, ...own };
   const send: Fetch = (input, init) => {

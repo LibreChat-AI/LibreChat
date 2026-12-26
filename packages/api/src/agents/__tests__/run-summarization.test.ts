@@ -5104,6 +5104,23 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       },
     );
 
+    it.each(['Compatible', 'Other'])(
+      'sends the key set for the summary when a header variable holds the same one, for an agent on %s',
+      async (endpoint) => {
+        const same = {
+          ...variables,
+          OPENAI_CUSTOM_HEADERS: 'Authorization: Bearer set-key',
+          ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: set-key',
+        };
+        const summarization = { parameters: { apiKey: 'set-key' } };
+        const { requests } = await send(endpoint, same, summarization, withCompatible);
+        expect(requests).toHaveLength(1);
+        const sent = JSON.stringify([...requests[0].headers]);
+        expect(sent).toContain('set-key');
+        expect(sent).not.toContain('other-key');
+      },
+    );
+
     it.each<[string, SummarizationConfig]>([
       ['Compatible', { provider: 'anthropic', parameters: {} }],
       ['Other', { provider: 'openAI' }],
