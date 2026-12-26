@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { useToastContext } from '@librechat/client';
-import type { AgentWithVersions, VersionContext, VersionRecord } from './types';
+import type { AgentState, AgentWithVersions, VersionContext, VersionRecord } from './types';
 import {
   useGetAgentVersionsQuery,
   useRevertAgentVersionMutation,
@@ -55,20 +55,7 @@ export default function VersionPanel() {
 
   const agentWithVersions = agent as AgentWithVersions | undefined;
 
-  const currentAgent = useMemo(() => {
-    if (!agentWithVersions) return null;
-    return {
-      name: agentWithVersions.name,
-      description: agentWithVersions.description,
-      instructions: agentWithVersions.instructions,
-      instructionsPrompt: agentWithVersions.instructionsPrompt,
-      artifacts: agentWithVersions.artifacts,
-      capabilities: agentWithVersions.capabilities,
-      tools: agentWithVersions.tools,
-      edges: agentWithVersions.edges,
-      tool_resources: agentWithVersions.tool_resources,
-    };
-  }, [agentWithVersions]);
+  const currentAgent: AgentState = useMemo(() => agentWithVersions ?? null, [agentWithVersions]);
 
   const versionRecords = useMemo<VersionRecord[]>(() => versionsData ?? [], [versionsData]);
 

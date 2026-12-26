@@ -116,4 +116,10 @@ describe('RemoteSelect', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(screen.getByText('null')).toBeInTheDocument();
   });
+
+  it('keeps the refused-tools warning in sight on an unlisted remote agent that carries tools', async () => {
+    render(<Harness saved="gone" tools={['web_search']} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('"gone" is not one of the remote agents');
+    expect(screen.getByText(/cannot run with: Tools\./)).toBeInTheDocument();
+  });
 });

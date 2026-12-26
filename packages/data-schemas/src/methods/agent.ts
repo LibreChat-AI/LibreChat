@@ -3507,6 +3507,7 @@ export function createAgentMethods(
     const unsetOnRestore: Record<string, 1> = {};
     for (const field of [
       'sdk_runtime',
+      'model_parameters',
       'code_environment_id',
       'code_workspace_id',
       'code_additional_workspace_ids',
@@ -3541,7 +3542,14 @@ export function createAgentMethods(
       holdsState(compared, newest);
     const written = Object.keys(revertToVersion);
     const changesNothing =
-      Object.keys(unsetOnRestore).every((field) => compared[field] === undefined) &&
+      Object.keys(unsetOnRestore).every(
+        (field) =>
+          compared[field] === undefined ||
+          (field === 'model_parameters' &&
+            typeof compared[field] === 'object' &&
+            compared[field] !== null &&
+            Object.keys(compared[field] as Record<string, unknown>).length === 0),
+      ) &&
       holdsState(Object.fromEntries(written.map((key) => [key, compared[key]])), revertToVersion);
 
     const revertUpdate: Record<string, unknown> = { $set: revertToVersion };

@@ -5,7 +5,7 @@ import { Alert, Button, Dropdown, Spinner, labelVariants } from '@librechat/clie
 import type { A2AAgentOption } from 'librechat-data-provider';
 import type { RemoteChoice } from './remote';
 import type { AgentForm } from '~/common';
-import { isRuntimeChanged, listCleared, listRefused } from './remote';
+import { isRemoteChoice, isRuntimeChanged, listCleared, listRefused } from './remote';
 import { useA2AAgentQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -52,7 +52,7 @@ function RemoteSummary({ agent }: { agent: A2AAgentOption }) {
 }
 
 /** What a save does to the settings that a remote agent has no use for, before it is saved. */
-function RemoteNote({ id }: { id: string }) {
+function RemoteNote({ id, unlisted }: { id: string; unlisted?: string }) {
   const localize = useLocalize();
   const { control, getValues } = useFormContext<AgentForm>();
   const agent = useWatch({ control, name: 'agent' });
@@ -63,8 +63,12 @@ function RemoteNote({ id }: { id: string }) {
     .join(', ');
   return (
     <div id={id} className="flex flex-col gap-2">
-      <p className="text-text-secondary text-xs">{localize('com_agents_remote_note')}</p>
-      {names && (
+      {unlisted ? (
+        <Alert variant="warning">{localize('com_agents_remote_unlisted', { 0: unlisted })}</Alert>
+      ) : (
+        <p className="text-text-secondary text-xs">{localize('com_agents_remote_note')}</p>
+      )}
+      {names && (!unlisted || !changed) && (
         <Alert variant="warning" role="status">
           {localize(changed ? 'com_agents_remote_clears' : 'com_agents_remote_refused', {
             0: names,
@@ -77,16 +81,18 @@ function RemoteNote({ id }: { id: string }) {
 
 /** Whether the agent runs on a model, or on a remote agent that the operator set up. */
 export default function RemoteSelect({
-  choice: { options, picked, unlisted },
+  choice,
   captionClassName,
 }: {
   choice: RemoteChoice;
   captionClassName?: string;
 }) {
+  const { options, picked, unlisted } = choice;
   const localize = useLocalize();
   const captionId = useId();
   const noteId = useId();
   const { setValue } = useFormContext<AgentForm>();
+  const remote = isRemoteChoice(choice);
 
   const items = [
     { value: LOCAL, label: localize('com_agents_runs_on_model') },
@@ -118,7 +124,7 @@ export default function RemoteSelect({
           options={items}
           testId="agent-runs-on"
           aria-labelledby={captionId}
-          aria-describedby={picked || unlisted ? noteId : undefined}
+          aria-describedby={remote ? noteId : undefined}
           onChange={(id) =>
             setValue('sdk_runtime', id === LOCAL ? null : { id, protocolVersion: 1 }, {
               shouldDirty: true,
@@ -126,12 +132,7 @@ export default function RemoteSelect({
           }
         />
         {picked && <RemoteSummary agent={picked} />}
-        {picked && <RemoteNote id={noteId} />}
-        {unlisted && (
-          <Alert id={noteId} variant="warning">
-            {localize('com_agents_remote_unlisted', { 0: unlisted })}
-          </Alert>
-        )}
+        {remote && <RemoteNote id={noteId} unlisted={unlisted} />}
       </div>
     </>
   );
