@@ -17,6 +17,7 @@ const {
   requireTermsAcceptance,
   strictConfigMiddleware,
 } = require('~/server/middleware');
+const ownAccessContext = require('~/server/middleware/ownAccess');
 const { checkRemoteAgentsFeature } = require('./middleware');
 
 /** What a signed-in caller of a remote agent route has to pass, for every request. */
@@ -26,6 +27,7 @@ const callerAccess = [
   strictConfigMiddleware,
   checkRemoteAgentsFeature,
   keyRunContext,
+  ownAccessContext,
 ];
 
 const steps = {

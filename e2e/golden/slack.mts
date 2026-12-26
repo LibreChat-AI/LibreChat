@@ -68,7 +68,7 @@ export async function connectSlack(harness: Harness, agent: string) {
 
   /** Takes the next message, and reads what to send for it: a request and a key for it alone. */
   const prepare = async (threadContext?: string) => {
-    const claimed = await post('/claim', { owner: 'gateway' });
+    const claimed = await post('/claim', { owner: 'gateway', private: true });
     const fence = at(claimed, 'fence') as Json;
     const path = `/${text(fence, 'runId')}`;
     const prepared = await post(`${path}/response/prepare`, {

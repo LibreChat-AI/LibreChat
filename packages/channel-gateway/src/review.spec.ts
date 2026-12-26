@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import type { ResponseReviewDecision } from 'librechat-data-provider';
 import type { ChannelBundle, Review } from './types';
@@ -14,6 +15,8 @@ import {
 import { ChannelClient } from './client';
 import { loadConfig } from './config';
 import { SlackClient } from './slack';
+
+jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn() }));
 
 const config = loadConfig({
   CHANNEL_SERVICE_TOKEN: 'test-service',
@@ -940,5 +943,120 @@ describe('one-click key-value HITL approval cards', () => {
       'chat.postEphemeral',
       'views.open',
     ]);
+  });
+});
+
+describe('Post here', () => {
+  const press = (flow: ReviewFlow) =>
+    flow.control(
+      'channel_run_post',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      pressed(),
+      bundle,
+    );
+  const pressed = (): ReviewInteraction => ({
+    ...interaction(),
+    responseUrl: 'https://hooks.slack.com/actions/T1/1/token',
+  });
+  const run = {
+    runId: 'run',
+    channelId: 'binding',
+    revision: 'r1',
+    sequence: 1,
+    state: 'delivering',
+    cancellationRequested: false,
+    privacy: { private: true, shownAt: 1, postedAt: 2 },
+    admission: {
+      channelId: 'binding',
+      externalEventId: 'event',
+      externalChannelId: 'C1',
+      externalThreadKey: 'C1:123.4',
+      externalMessageKey: 'C1:123.4',
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      input: 'Hello',
+    },
+    snapshot: { status: 'completed', text: 'Three meetings', responseId: 'resp', elapsedMs: 1 },
+    plan: {
+      rendererVersion: 'slack-structured-v1',
+      parts: [
+        { operationId: 'answer', kind: 'message', text: 'Three meetings', required: true },
+        { operationId: 'file', kind: 'artifact', text: 'week.pdf', required: true },
+      ],
+    },
+    receipts: [],
+  };
+
+  const refusal = (error: string, status = 409) =>
+    new Response(JSON.stringify({ error }), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  /** What the person reads on their copy, one entry for each time it was drawn. */
+  const drawn = (slack: jest.Mock) =>
+    slack.mock.calls
+      .filter(([url]) => String(url).includes('hooks.slack.com/actions'))
+      .map(([, init]) => String(init?.body));
+
+  test.each([
+    ['run_already_posted', 409, 'You chose to post this for everyone.'],
+    ['run_post_failed', 409, 'This was not posted.'],
+    ['channel_authority_changed', 403, 'This was not posted.'],
+  ])(
+    'takes the button off the copy, and says that it is posted only once it is (%s)',
+    async (error, status, said) => {
+      const { flow, backend, slack } = setup();
+      backend
+        .mockResolvedValueOnce(json({ run }))
+        .mockResolvedValueOnce(json({ run }))
+        .mockResolvedValueOnce(refusal(error, status));
+      jest.mocked(delay).mockImplementation(async () => undefined);
+      await press(flow);
+      await new Promise((resolve) => setImmediate(resolve));
+      const [first, last, ...more] = drawn(slack);
+      expect(first).toContain('This is being posted for everyone.');
+      expect(first).toContain('File: week.pdf.');
+      expect(first).not.toContain('when you post');
+      expect(last).toContain(said);
+      expect(more).toEqual([]);
+      expect(first + last).not.toContain('channel_run_post');
+      expect(backend).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  test('posts nothing while a file is gone, and offers to post the answer without it', async () => {
+    const { flow, backend, slack } = setup();
+    backend.mockResolvedValueOnce(json({ run, missing: ['week.pdf'] }));
+    await press(flow);
+    const [copy, ...more] = drawn(slack);
+    expect(more).toEqual([]);
+    expect(copy).toContain('Not posted yet: week.pdf is not available any more.');
+    expect(copy).toContain('Only you see this.');
+    const { blocks } = JSON.parse(copy);
+    const [button] = blocks.at(-1).elements;
+    expect(button.text.text).toBe('Post without files');
+
+    backend.mockResolvedValueOnce(refusal('run_already_posted'));
+    await flow.control('channel_run_post', button.value, pressed(), bundle);
+    const [, init] = backend.mock.calls.at(-1)!;
+    expect(JSON.parse(String(init?.body))).toMatchObject({ revision: 'r1', withoutFiles: true });
+  });
+
+  test.each([
+    [409, 'run_already_posted', 'You already posted this answer.'],
+    [409, 'run_post_failed', 'Your answer could not be posted in the channel.'],
+    [409, 'run_answer_gone', 'This answer is not available any more.'],
+    [409, 'private_run', 'Ask again and only you will see the answer.'],
+    [403, 'channel_action_forbidden', 'Only the person who asked can post this answer.'],
+    [403, 'channel_authority_changed', 'You cannot use this agent here any more'],
+  ])('answers %s %s in plain words, to the person who pressed', async (status, error, text) => {
+    const { flow, backend, slack } = setup();
+    backend.mockResolvedValueOnce(refusal(error, status));
+    await press(flow);
+    expect(slack).toHaveBeenCalledTimes(1);
+    const [url, init] = slack.mock.calls[0];
+    expect(String(url)).toContain('chat.postEphemeral');
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get('user')).toBe('U1');
+    expect(body.get('text')).toContain(text);
   });
 });

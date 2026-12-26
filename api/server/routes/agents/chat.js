@@ -34,6 +34,7 @@ const { negotiateExistingGenerationProtocol } = require('~/server/controllers/ag
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const backgroundSignIn = require('~/server/services/BackgroundSignIn');
 const { runSignIn } = require('~/server/services/Agents/host');
+const ownAccessContext = require('~/server/middleware/ownAccess');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
@@ -131,6 +132,7 @@ const resumeController = async (req, res, next) => {
 router.post(
   '/resume',
   createKeyRunResume(GenerationJobManager),
+  ownAccessContext,
   balance.admitResume({
     jobs: GenerationJobManager,
     getProtocol: negotiateExistingGenerationProtocol,

@@ -71,6 +71,21 @@ const keyChanged = 'api_key_authority_changed';
 const requestChanged = 'idempotency_conflict';
 /** Refusals a caller may act on; any other code stays hidden. */
 const namedLimits = new Set(['token_balance', 'concurrent_runs_exceeded', 'rate_limit_exceeded']);
+/** Why a public step of a private run was refused, or why its answer is not posted. */
+const namedPrivacy = new Set([
+  'private_run',
+  'run_already_posted',
+  'run_post_failed',
+  'run_answer_gone',
+  'channel_action_forbidden',
+  'channel_authority_changed',
+]);
+/** Why a file of an answer cannot be sent, however often it is asked for. */
+export const FILE_REFUSALS: ReadonlySet<string> = new Set([
+  'artifact_unavailable',
+  'artifact_changed',
+  'artifact_too_large',
+]);
 const namedRefusals = new Set<string>([keyChanged, requestChanged, ...CHANNEL_RUN_REFUSALS]);
 
 export class ServiceClient {
@@ -143,7 +158,9 @@ export class ServiceClient {
           (response.status === 403 && name === 'channel_link_required') ||
           (response.status === 409 && name === 'trace_unavailable') ||
           (response.status === 409 && name === 'event_conflict') ||
+          (response.status === 409 && FILE_REFUSALS.has(name)) ||
           (response.status === 409 && name === 'run_action_unavailable') ||
+          ([403, 409].includes(response.status) && namedPrivacy.has(name)) ||
           (response.status === 429 && namedLimits.has(name)) ||
           (response.status < 500 && (namedRefusals.has(name) || ADMISSION_REFUSALS.has(name)))
         )

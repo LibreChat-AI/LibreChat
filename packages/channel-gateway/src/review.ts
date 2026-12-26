@@ -1,10 +1,18 @@
 import { z } from 'zod';
 import { isSlackReplyURL } from 'librechat-data-provider';
-import type { Agents, ChannelRunActor, ResponseReviewDecision } from 'librechat-data-provider';
+import { setTimeout as delay } from 'node:timers/promises';
+import type {
+  Agents,
+  ChannelRunView,
+  ChannelRunActor,
+  ResponseReviewDecision,
+} from 'librechat-data-provider';
 import type { PlainTextElement, ModalView, InputBlock, Button } from '@slack/types';
 import type { SlackClient, SlackBlocks } from './slack';
 import type { ChannelBundle, Review } from './types';
 import type { ChannelClient } from './client';
+import type { PostState } from './private';
+import { POST_ACTION, PRIVATE_TEXTS, accessLost, postFailed, privateAnswer } from './private';
 import { ServiceError, expectedServiceFailure as expectedFailure } from './transport';
 import { IdentityFlow, safePrivateURL } from './identity';
 import { sendPrivate } from './notice';
@@ -39,6 +47,10 @@ export type ReviewAck =
 const controlSchema = z
   .object({ runId: z.string().min(1).max(256), revision: z.string().min(1).max(256) })
   .strict();
+const postSchema = controlSchema.extend({ withoutFiles: z.literal(true).optional() }).strict();
+type PostControl = z.infer<typeof postSchema>;
+/** When to ask how a posted answer fares, one after the other. */
+const FOLLOW_MS = [1000, 2000, 3000, 5000, 8000, 13_000, 20_000];
 const referenceSchema = controlSchema
   .extend({
     actionId: z.string().min(1).max(256),
@@ -568,7 +580,9 @@ export class ReviewFlow {
   ): Promise<void> {
     const caller = actor(interaction, bundle);
     if (value.length > 1024 || !interaction.channelId) throw new Error('Invalid run control');
-    const control = controlSchema.parse(JSON.parse(value));
+    const control = (actionId === POST_ACTION ? postSchema : controlSchema).parse(
+      JSON.parse(value),
+    );
     if (control.revision !== bundle.channel.revision)
       return this.reject(interaction, bundle, signal);
     try {
@@ -614,6 +628,8 @@ export class ReviewFlow {
           interaction.threadTs,
         );
       }
+      if (actionId === POST_ACTION)
+        return await this.post(control, caller, interaction, bundle, signal);
       if (actionId !== 'channel_run_review' && actionId !== 'channel_native_write')
         throw new Error('Unsupported run control');
       let review: Review;
@@ -738,17 +754,110 @@ export class ReviewFlow {
     }
   }
 
+  /** Sends the answer a person saw to the channel, once, and says on their copy how that goes. */
+  private async post(
+    control: PostControl,
+    caller: ChannelRunActor,
+    interaction: ReviewInteraction,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let answer: Awaited<ReturnType<ChannelClient['post']>>;
+    try {
+      answer = await this.client.post(control, caller, signal);
+    } catch (error) {
+      const code = error instanceof ServiceError ? error.code : '';
+      const texts: Record<string, string> = {
+        private_run: PRIVATE_TEXTS.stopped,
+        run_already_posted: 'You already posted this answer.',
+        run_post_failed: postFailed(this.appTitle),
+        run_answer_gone: `This answer is not available any more. If you did not delete the chat, it is in your ${this.appTitle} chats.`,
+        channel_action_forbidden: 'Only the person who asked can post this answer.',
+        channel_authority_changed: accessLost(this.appTitle),
+      };
+      if (!texts[code]) throw error;
+      return this.reject(interaction, bundle, signal, texts[code]);
+    }
+    const { run, missing } = answer;
+    if (!missing) {
+      if (await this.redraw(run, 'posting', interaction, signal))
+        void this.follow(control, caller, run, interaction);
+      return;
+    }
+    if (await this.redraw(run, { missing }, interaction, signal)) return;
+    const message = privateAnswer(run, this.appTitle, { missing }).at(-1);
+    if (!message) return;
+    const { channelId: channel, actorId: user, threadTs } = interaction;
+    await sendPrivate(
+      this.slack,
+      bundle.credentials.botToken,
+      { channel, user, ...message, ...(threadTs ? { thread_ts: threadTs } : {}) },
+      signal,
+    );
+  }
+
+  /** Says on the person's copy whether the answer arrived. Best effort: what went wrong is also
+   * said in a message of its own, and until then the copy says that it is on its way. */
+  private async follow(
+    control: PostControl,
+    caller: ChannelRunActor,
+    run: ChannelRunView,
+    interaction: ReviewInteraction,
+  ): Promise<void> {
+    for (const wait of FOLLOW_MS) {
+      await delay(wait, undefined, { ref: false });
+      try {
+        await this.client.post(control, caller);
+      } catch (error) {
+        const code = error instanceof ServiceError ? error.code : '';
+        if (code === 'run_already_posted') {
+          await this.redraw(run, 'posted', interaction);
+          return;
+        }
+        if (['run_post_failed', 'run_answer_gone', 'channel_authority_changed'].includes(code)) {
+          await this.redraw(run, 'failed', interaction);
+          return;
+        }
+      }
+    }
+  }
+
+  /** Draws the end of the person's copy again, where the button is. */
+  private async redraw(
+    run: ChannelRunView,
+    state: PostState,
+    interaction: ReviewInteraction,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      const last = privateAnswer(run, this.appTitle, state).at(-1);
+      return Boolean(
+        last?.blocks && (await this.replace(interaction, last.text, last.blocks, signal)),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /** Replaces the pressed message by plain lines, so that no button stays on it. */
-  private async replaceAsked(
+  private replaceAsked(
     interaction: ReviewInteraction,
     text: string,
     lines: string[],
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const { responseUrl } = interaction;
+    const blocks: SlackBlocks = lines.map((line) => ({ type: 'section', text: plain(line) }));
+    return this.replace(interaction, text, blocks, signal);
+  }
+
+  private async replace(
+    { responseUrl }: ReviewInteraction,
+    text: string,
+    blocks: SlackBlocks,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     if (!responseUrl || !isSlackReplyURL(responseUrl)) return false;
     try {
-      const blocks: SlackBlocks = lines.map((line) => ({ type: 'section', text: plain(line) }));
       await this.slack.replacePrivateReply(responseUrl, { text, blocks }, signal);
       return true;
     } catch {

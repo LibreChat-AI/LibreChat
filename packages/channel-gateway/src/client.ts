@@ -6,6 +6,7 @@ import {
   channelStorageConfigSchema,
 } from 'librechat-data-provider';
 import type {
+  ChannelRunUnposted,
   ChannelRunActor,
   ChannelRunAdmission,
   ChannelRunView,
@@ -34,7 +35,7 @@ import type {
   BackgroundResponse,
 } from './types';
 import type { GatewayConfig } from './config';
-import { ServiceClient, ServiceError, boundedBody } from './transport';
+import { ServiceClient, boundedBody } from './transport';
 
 const codePointBounded = (maxPoints: number) =>
   z
@@ -285,9 +286,15 @@ export class ChannelClient extends ServiceClient {
   ): Promise<{ runId: string; duplicate: boolean }> {
     return this.runs('', input, signal);
   }
-  async claim(owner: string, signal?: AbortSignal): Promise<Lease | null> {
-    const lease = await this.runs<Lease | null>('/claim', { owner }, signal, null);
-    if (lease === null) return null;
+  async claim(owner: string, signal?: AbortSignal): Promise<Lease | ChannelRunUnposted | null> {
+    // `private` says that this gateway keeps the answer of a private run out of the channel.
+    const lease = await this.runs<Lease | ChannelRunUnposted | null>(
+      '/claim',
+      { owner, private: true },
+      signal,
+      null,
+    );
+    if (lease === null || 'unposted' in lease) return lease;
     if (
       !validFence(lease?.fence, { owner }) ||
       !Number.isSafeInteger(lease.leaseExpiresAt) ||
@@ -296,6 +303,32 @@ export class ChannelClient extends ServiceClient {
       throw new Error('Invalid channel run lease');
     this.assertRun(lease.run, lease.fence.runId);
     return lease;
+  }
+  /** Whether the person still has to be told that their private run works. */
+  async tell(fence: ChannelRunFence, signal?: AbortSignal): Promise<boolean> {
+    const { told } = await this.runs<{ told: boolean }>(
+      `/${encodeURIComponent(fence.runId)}/tell`,
+      { fence },
+      signal,
+    );
+    return told === true;
+  }
+  /**
+   * Sends an answer its person saw to the channel. Nothing is sent while `missing` names files that
+   * are gone, until the person asks for the answer without them.
+   */
+  async post(
+    { runId, revision, withoutFiles }: { runId: string; revision: string; withoutFiles?: true },
+    actor: ChannelRunActor,
+    signal?: AbortSignal,
+  ): Promise<{ run: ChannelRunView; missing?: string[] }> {
+    const answer = await this.runs<{ run: ChannelRunView; missing?: string[] }>(
+      `/${encodeURIComponent(runId)}/post`,
+      { actor, revision, ...(withoutFiles && { withoutFiles }) },
+      signal,
+    );
+    this.assertRun(answer?.run, runId);
+    return answer;
   }
   async renew(fence: ChannelRunFence, signal?: AbortSignal): Promise<LeaseRenewal> {
     const lease = await this.runs<LeaseRenewal>(
@@ -547,10 +580,7 @@ export class ChannelClient extends ServiceClient {
       { fence },
       signal,
     );
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new ServiceError(response.status);
-    }
+    if (!response.ok) await this.decode(response);
     let filename: string;
     try {
       filename = decodeURIComponent(response.headers.get('X-Artifact-Filename') ?? '');

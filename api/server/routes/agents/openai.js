@@ -49,6 +49,7 @@ const {
 } = require('./middleware');
 const redaction = require('~/server/services/Agents/redaction');
 const runIngress = require('~/server/services/Agents/host');
+const ownAccessContext = require('~/server/middleware/ownAccess');
 const { chatCompletion } = require('./execution');
 const db = require('~/models');
 
@@ -74,6 +75,7 @@ router.use(requireTermsAcceptance);
 router.use(strictConfigMiddleware);
 router.use(checkRemoteAgentsFeature);
 router.use(keyRunContext);
+router.use(ownAccessContext);
 
 /**
  * @route POST /v1/events/bindings

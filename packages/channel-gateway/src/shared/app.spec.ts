@@ -742,7 +742,7 @@ it('routes action references by durable run/link/message identity and rejects a 
     kind: 'link',
     linkId: 'link-a',
   });
-  for (const actionId of ['channel_run_cancel', 'channel_run_retry']) {
+  for (const actionId of ['channel_run_cancel', 'channel_run_retry', 'channel_run_post']) {
     expect(
       slackRouteLookup(
         {

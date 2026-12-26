@@ -610,6 +610,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       return signInPage;
     }
   };
+  let warnedOutdated = false;
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
@@ -995,6 +996,15 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_run_claim' });
         return;
       }
+      if (!parsed.data.private) {
+        if (!warnedOutdated)
+          deps.warn?.(
+            'The Slack gateway is older than this LibreChat server and would post private answers in the channel. Messages from Slack wait until the gateway runs the same version as the server: update the gateway.',
+          );
+        warnedOutdated = true;
+        res.status(409).json({ error: 'gateway_outdated' });
+        return;
+      }
       if (isSlackAppUnanswered(channel)) {
         res.status(204).end();
         return;
@@ -1022,10 +1032,8 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const fence = { runId: run.runId, owner: run.leaseOwner!, epoch: run.leaseEpoch };
-      /** A gateway that cannot show an answer to one person is served as before: in the channel. */
-      const holdsPrivate = parsed.data.private === true;
       run = await deps.storage.decidePrivacy(run.tenantId, fence, now(), async (undecided) =>
-        !holdsPrivate || isDirectMessage(undecided) ? false : deps.usesOwnAccess(undecided),
+        isDirectMessage(undecided) ? false : deps.usesOwnAccess(undecided),
       );
       res.json({
         run: await presentRun(channel, run),

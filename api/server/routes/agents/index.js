@@ -76,6 +76,7 @@ const db = require('~/models');
 const { getFiles, getConvoCodeApprovalMode, getScheduledChat } = db;
 const stop = require('~/server/services/Agents/stop');
 const runIngress = require('~/server/services/Agents/host');
+const ownAccessContext = require('~/server/middleware/ownAccess');
 const responses = require('./responses');
 const a2a = require('./a2a');
 const {
@@ -173,6 +174,7 @@ router.use((req, _res, next) => {
 router.use(applyMemoryPolicy);
 // A delivery an API key posted spends under that key and keeps a record of its run.
 router.use(keyRunContext);
+router.use(ownAccessContext);
 router.post('/chat/fixed/dispatch', authenticateFixedDispatch);
 router.use(protectDetachedDispatchTelemetry);
 // Denials may persist submitted text on chat control routes too. Load policy before

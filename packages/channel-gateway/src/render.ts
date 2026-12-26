@@ -33,7 +33,8 @@ export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
 export const artifactFailureNotice =
   'One or more attachments could not be confirmed. The answer is preserved; uncertain uploads will not be duplicated automatically.';
-const chunkLimit = 39_000;
+/** The bytes of text one message may have; Slack takes 40,000 characters. */
+export const chunkLimit = 39_000;
 const presentationLimit = 64_000;
 function withinCharacters(value: string, limit: number): boolean {
   let count = 0;
@@ -964,6 +965,11 @@ export function validArtifact(artifact: ChannelArtifact): boolean {
   );
 }
 
+/** The files that a stored plan delivers with the answer. */
+export function artifactParts({ plan }: ChannelRunView): ChannelDeliveryPart[] {
+  return plan?.parts.filter((part) => part.kind === 'artifact') ?? [];
+}
+
 /** The API offers the answer itself as a file; only the rendered reply shows whether it is needed. */
 function isAnswerFile(artifact: ChannelArtifact): boolean {
   return artifact.artifactId === `answer:${artifact.sha256}`;
@@ -1132,7 +1138,9 @@ function named(text: string, appTitle: string): string {
 }
 
 /** Whether others than the sender read what is said about this run. */
-function shared({ admission }: ChannelRunView): boolean {
+function shared({ admission, privacy, snapshot }: ChannelRunView): boolean {
+  // A private answer may still be posted, but how a private run failed is only ever told to them.
+  if (snapshot?.status === 'failed' && privacy?.private) return false;
   return !admission.externalChannelId.startsWith('D');
 }
 
