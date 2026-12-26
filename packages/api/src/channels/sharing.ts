@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { AccessRoleIds, PrincipalType, ResourceType } from 'librechat-data-provider';
-import { logger, getTenantId, slackShareKey, SlackBotSharingError } from '@librechat/data-schemas';
+import {
+  logger,
+  getTenantId,
+  slackShareKey,
+  isSlackShareHeld,
+  SlackBotSharingError,
+} from '@librechat/data-schemas';
 import type { SlackWorkspaceStorage, SlackBotShareJoin, AllMethods } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction, RequestHandler, RequestParamHandler } from 'express';
 import type { TPrincipal } from 'librechat-data-provider';
@@ -104,7 +110,7 @@ export function createSlackBotSharing(deps: {
     };
   }>;
   entries: AllMethods['findResourcePermissionEntries'];
-  findRole: AllMethods['getPartitionRole'];
+  roleExists: (name: string) => Promise<boolean>;
   /** Verifies users and groups as every other share does; drops the ones that do not exist. */
   prepare: ReturnType<typeof createPrincipalService>['prepare'];
   /** Whether this person may look people and groups up in the directory. */
@@ -193,10 +199,7 @@ export function createSlackBotSharing(deps: {
       return;
     }
     const stored = await deps.entries(ResourceType.SLACK_BOT, workspace.resourceId);
-    const entries = stored.filter(
-      (entry) =>
-        !workspace.revoking.includes(slackShareKey(entry.principalType, entry.principalId)),
-    );
+    const entries = stored.filter((entry) => !isSlackShareHeld(workspace.revoking, entry));
     const people: TPrincipal[] = workspace.managers.map(({ id, name, email, avatar }) => ({
       type: PrincipalType.USER,
       id,
@@ -302,7 +305,7 @@ export function createSlackBotSharing(deps: {
         .map((principal) => principal.id as string);
     const added = names(granted);
     const named = [...new Set([...added, ...names(revoked)])];
-    const found = await Promise.all(named.map((name) => deps.findRole(name)));
+    const found = await Promise.all(named.map((name) => deps.roleExists(name)));
     const missing = named.filter((_, index) => !found[index]);
     if (!missing.length) return true;
     if (missing.some((name) => added.includes(name))) return false;

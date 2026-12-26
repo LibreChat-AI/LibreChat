@@ -94,10 +94,35 @@ export class SlackBotSharingError extends Error {
  */
 const SAVING = 'saving-';
 
-/** One share as it is named on the workspace while it is out of effect. */
+/** One share as a save names it; also how a held group or everyone is named on the workspace. */
 export function slackShareKey(type: string, id?: string | Types.ObjectId | null): string {
   const value = id == null ? '' : String(id);
   return `${type}:${type === PrincipalType.GROUP ? value.toLowerCase() : value}`;
+}
+
+/*
+ * A role is renamed in place and its entries move to the new name, so an unfinished save never
+ * holds a role by name. It marks the roles held and names, by their own ids, the role entries that
+ * stay in effect: the one to be taken off and the one not added yet are both left out.
+ */
+const ROLES_HELD = 'roles';
+const KEPT = 'kept:';
+
+const isRoleHold = (key: string) => key === ROLES_HELD || key.startsWith(KEPT);
+
+/** Whether an unfinished save, by what it holds on the workspace, puts an entry out of effect. */
+export function isSlackShareHeld(
+  revoking: readonly string[],
+  entry: {
+    _id?: string | Types.ObjectId;
+    principalType: string;
+    principalId?: string | Types.ObjectId | null;
+  },
+): boolean {
+  if (entry.principalType === PrincipalType.ROLE) {
+    return revoking.includes(ROLES_HELD) && !revoking.includes(`${KEPT}${entry._id}`);
+  }
+  return revoking.includes(slackShareKey(entry.principalType, entry.principalId));
 }
 
 const shareOf = (key: string): SlackBotShare => {
@@ -125,7 +150,7 @@ export interface SlackBotSharing {
   managers: SlackBotManager[];
   /** The resource id of the entries for its groups, roles and everyone. */
   resourceId: string;
-  /** The keys of the shares that are out of effect, whose entries count for nothing. */
+  /** What an unfinished save holds out of effect; `isSlackShareHeld` reads it. */
   revoking: string[];
 }
 
@@ -366,10 +391,16 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
     return entries.flatMap((entry) => {
       const record = filed.get(String(entry.resourceId));
       const { principalType, principalId } = entry;
-      const key = slackShareKey(principalType, principalId);
-      return !record || record.revoking?.includes(key)
+      return !record || isSlackShareHeld(record.revoking ?? [], entry)
         ? []
-        : [{ workspace: String(record._id), type: principalType, key }];
+        : [
+            {
+              workspace: String(record._id),
+              id: String(entry._id),
+              type: principalType,
+              key: slackShareKey(principalType, principalId),
+            },
+          ];
     });
   }
 
@@ -531,22 +562,34 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
       const listed = current ? await listOf(current) : [];
       const keys = (shares: SlackBotShare[] = []) =>
         shares.map(({ type, id }) => slackShareKey(type, id));
-      const left = current?.revoking ?? [];
+      const left = (current?.revoking ?? []).filter((key) => !isRoleHold(key));
       const dropped = left.filter((key) => !canRemove(key));
       if (dropped.length) {
         logger.warn(
           `[SlackBotAccess] Dropped ${dropped.length} held share(s) that name nothing to remove`,
         );
       }
-      const active = new Set(
-        current ? (await shareEntries([current])).map((share) => share.key) : [],
-      );
-      const held = [
+      const active = current ? await shareEntries([current]) : [];
+      const effective = new Set(active.map((share) => share.key));
+      const revoked = new Set(keys(input.revoked));
+      const named = [
         ...new Set([
           ...left.filter(canRemove),
-          ...keys(input.revoked),
-          ...keys(input.granted).filter((key) => !active.has(key)),
+          ...revoked,
+          ...keys(input.granted).filter((key) => !effective.has(key)),
         ]),
+      ].map((key) => ({ key, ...shareOf(key) }));
+      const roles = named.filter(({ type }) => type === PrincipalType.ROLE);
+      const rolesHeld = roles.length > 0 || current?.revoking?.includes(ROLES_HELD) === true;
+      const kept = new Set(
+        active
+          .filter(({ type, key }) => type === PrincipalType.ROLE && !revoked.has(key))
+          .map(({ id }) => id),
+      );
+      const others = named.filter(({ type }) => type !== PrincipalType.ROLE);
+      const held = [
+        ...others.map(({ key }) => key),
+        ...(rolesHeld ? [ROLES_HELD, ...[...kept].map((id) => `${KEPT}${id}`)] : []),
       ];
       const claim = `${SAVING}${nanoid()}`;
       const taken =
@@ -568,8 +611,33 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         return { ok: false, code: 'workspace_changed' };
       }
       claimed = true;
-      await write(held.map(shareOf), session, (params) =>
-        session ? { ...params, session } : params,
+      /* The roles to remove, as their entries name them now. */
+      const stored = rolesHeld
+        ? await acl
+            .find({
+              tenantId: own.tenantId,
+              resourceType: ResourceType.SLACK_BOT,
+              resourceId: shareId(input.workspaceId),
+              principalType: PrincipalType.ROLE,
+            })
+            .select('principalId')
+            .session(session ?? null)
+            .read('primary')
+            .lean()
+        : [];
+      const names = new Set([
+        ...stored
+          .filter((entry) => !kept.has(String(entry._id)))
+          .map((entry) => String(entry.principalId)),
+        ...roles.map(({ id }) => String(id)),
+      ]);
+      await write(
+        [
+          ...others.map(({ type, id }) => ({ type, id })),
+          ...[...names].map((id) => ({ type: PrincipalType.ROLE, id })),
+        ],
+        session,
+        (params) => (session ? { ...params, session } : params),
       );
       const revision = nanoid();
       const done = await workspaces.updateOne(

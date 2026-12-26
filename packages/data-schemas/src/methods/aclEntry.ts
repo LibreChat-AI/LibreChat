@@ -176,6 +176,7 @@ export type JoinedPrincipal = {
 
 /** One ACL entry of a resource with its role label and principal details, for the sharing UI. */
 export type ResourcePermissionEntry = {
+  _id?: Types.ObjectId | string;
   principalType: string;
   principalId?: Types.ObjectId | string;
   permBits: number;

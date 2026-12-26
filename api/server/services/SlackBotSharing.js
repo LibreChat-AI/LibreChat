@@ -32,7 +32,7 @@ module.exports = createSlackBotSharing({
       process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
   }),
   entries: db.findResourcePermissionEntries,
-  findRole: db.getPartitionRole,
+  roleExists: async (name) => Boolean(await db.getPartitionRole(name)),
   prepare: preparePermissionPrincipals,
   isDirectoryEnabled: entraIdPrincipalFeatureEnabled,
   listing: db,

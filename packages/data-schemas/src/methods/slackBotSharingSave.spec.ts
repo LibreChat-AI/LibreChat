@@ -5,6 +5,7 @@ import type { SlackBotShare, SlackBotShareSession } from './slackBotAccess';
 import type { SlackWorkspaceStorage } from './slackWorkspace';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { tenantStorage } from '~/config/tenantContext';
+import { createAclEntryMethods } from './aclEntry';
 import { createModels } from '~/models';
 
 const appId = 'A1';
@@ -231,6 +232,54 @@ describe.each([
       expect(await who()).toEqual([chosen]);
     }),
   );
+
+  it('keeps what a stopped save held out of effect after its roles are renamed', () =>
+    scoped(async () => {
+      const rename = async (from: string, to: string) => {
+        await createAclEntryMethods(mongoose).moveAclEntriesToPrincipal(
+          PrincipalType.ROLE,
+          from,
+          to,
+        );
+        await rows('User').updateMany({ role: from }, { $set: { role: to } });
+      };
+      /* A role the save does not touch. */
+      await rows('User').updateOne(
+        { _id: new mongoose.Types.ObjectId(admin) },
+        { $set: { role: 'OPS' } },
+      );
+      await put(role('OPS'));
+      /* One role is still to be taken off, and the other is written but not yet in effect. */
+      await expect(
+        replace(async (_held, session) => {
+          await put(role('AUDIT'), session);
+          throw stopped;
+        }),
+      ).rejects.toThrow();
+
+      await rename('SUPPORT', 'HELPDESK');
+      await rename('AUDIT', 'REVIEW');
+      await rename('OPS', 'OPERATIONS');
+      expect(await who()).toEqual(atomic ? [admin, listed, member, holder] : [admin]);
+
+      expect(
+        await store.setBotManagers({
+          workspaceId,
+          revision: await revision(),
+          userIds: [chosen],
+          actorId: admin,
+          maxManagers: 5,
+          write: async (held, session) => void (await drop(held, session)),
+        }),
+      ).toMatchObject({ ok: true });
+
+      expect(await who()).toEqual(atomic ? [admin, member, holder, chosen] : [admin, chosen]);
+      const left = await rows('AclEntry').distinct('principalId', {
+        resourceId,
+        principalType: PrincipalType.ROLE,
+      });
+      expect(left.sort()).toEqual(atomic ? ['HELPDESK', 'OPERATIONS'] : ['OPERATIONS']);
+    }));
 
   it('lets no save build on one that is still writing', () =>
     scoped(async () => {
