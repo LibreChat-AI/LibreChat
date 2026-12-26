@@ -82,7 +82,7 @@ export class Client {
           if (!frame) continue;
           if (options.step && frames.length === 0)
             this.timeline.add('client', `${options.step} first event`);
-          if (options.step && !texted && at(frame.data, 'event') === 'on_message_delta') {
+          if (options.step && !texted && hasText(frame.data)) {
             texted = true;
             this.timeline.add('client', `${options.step} first text`);
           }
@@ -120,6 +120,13 @@ export class Client {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   }
+}
+
+/** A browser that comes after the first text gets it in the snapshot that its stream begins with. */
+function hasText(data: unknown): boolean {
+  if (at(data, 'event') === 'on_message_delta') return true;
+  const content = at(data, 'resumeState', 'aggregatedContent');
+  return Array.isArray(content) && content.some((part) => Boolean(at(part, 'text')));
 }
 
 function mime(response: Response): string {
