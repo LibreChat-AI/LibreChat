@@ -95,7 +95,8 @@ test.describe('signing in renews what automations may use', () => {
       expect(answer.status(), await answer.text()).toBe(200);
       return answer.json();
     };
-    const allow = async (path: string): Promise<RunGrantView> => {
+    /** The whole agent, as a schedule starts, or the tools named, as an event has to. */
+    const allow = async (path: string, tools?: string[]): Promise<RunGrantView> => {
       const view = await read(request, path);
       expect(view.offer?.renewsFromHours).toBe(LIFETIME);
       const confirmed = await request.post(path, {
@@ -105,7 +106,7 @@ test.describe('signing in renews what automations may use', () => {
           expectedRevision: view.revision,
           lifetimeHours: LIFETIME,
           allow: {},
-          everything: true,
+          ...(tools ? { tools } : { everything: true }),
         },
       });
       expect(confirmed.status(), await confirmed.text()).toBe(200);
@@ -144,7 +145,8 @@ test.describe('signing in renews what automations may use', () => {
     });
     const grantPath = `${SUBSCRIPTIONS}/${encodeURIComponent(subscription.id)}/grant`;
     for (const { id } of [ending, stopped]) await allow(consentPath(id));
-    await allow(grantPath);
+    const { tools: chosen } = await allow(grantPath, ['calculator']);
+    expect(chosen.allowed).toEqual(['calculator']);
     const { revision } = await allow(consentPath(withdrawn.id));
     const revoked = await request.delete(consentPath(withdrawn.id), {
       headers,
@@ -212,6 +214,7 @@ test.describe('signing in renews what automations may use', () => {
         .poll(async () => (await read(request, path)).expiresAtMs, { timeout: 30_000 })
         .toBeGreaterThanOrEqual(signedInAt + LIFETIME * HOUR);
     }
+    expect((await read(request, grantPath)).tools.allowed).toEqual(['calculator']);
     expect((await read(request, consentPath(withdrawn.id))).state).toBe('revoked');
 
     await page.reload();
