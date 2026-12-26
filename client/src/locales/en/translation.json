@@ -1095,6 +1095,7 @@
   "com_agents_remote_missing": "{{0}} (not available)",
   "com_agents_remote_note": "The remote agent uses its own model, instructions and tools. The model, instructions and files set here stay saved, but are not used.",
   "com_agents_remote_refused": "This agent still has settings that a remote agent cannot run with: {{0}}. Remove them and save.",
+  "com_agents_remote_retry_in": "Retry in {{seconds}}s",
   "com_agents_remote_unlisted": "\"{{0}}\" is not one of the remote agents you can choose here. It stays until you choose something else.",
   "com_agents_run_code_files": "Files below are for the code environment only:",
   "com_agents_run_code_info": "Lets the agent write and run code in a secure sandbox to handle calculations, data analysis, and file processing.",

@@ -13,10 +13,19 @@ export interface A2ADirectoryDeps {
   connect: (options: A2ARuntimeOptions) => Promise<A2AAgentSummary>;
 }
 
+type A2ADirectoryError = { code: string; retryAfterSeconds?: number };
+
 type A2ADirectoryHandler = (
   req: ServerRequest & { params: { id: string } },
-  res: Response<A2AAgentSummary | { code: string }>,
+  res: Response<A2AAgentSummary | A2ADirectoryError>,
 ) => Promise<void>;
+
+type CardReadResult =
+  | { ok: true; agent: A2AAgentSummary }
+  | { ok: false; retryAfterSeconds: number };
+
+const secondsLeft = (until: number, now: number): number =>
+  until > now ? Math.ceil((until - now) / 1000) : 0;
 
 /** Says what a remote agent says of itself, for the person who is about to pick it. */
 export function createA2ADirectory({ connect }: A2ADirectoryDeps): A2ADirectoryHandler {
@@ -24,23 +33,30 @@ export function createA2ADirectory({ connect }: A2ADirectoryDeps): A2ADirectoryH
   const failed = new Map<string, number>();
 
   /** The card, with a limit on how long and how often anyone can make us ask for it. */
-  async function readCard({
-    runtimeId,
-    options,
-  }: A2ABinding): Promise<A2AAgentSummary | undefined> {
+  async function readCard({ runtimeId, options }: A2ABinding): Promise<CardReadResult> {
     const key = `${runtimeId} ${options.card}`;
-    if ((failed.get(key) ?? 0) > Date.now()) return undefined;
+    const now = Date.now();
+    const cachedUntil = failed.get(key) ?? 0;
+    if (cachedUntil > now) {
+      return { ok: false, retryAfterSeconds: secondsLeft(cachedUntil, now) };
+    }
     try {
       const agent = await withTimeout(connect(options), options.checkTimeoutMs);
       failed.delete(key);
-      return agent;
+      return { ok: true, agent };
     } catch (error) {
-      failed.set(key, Date.now() + options.checkRetryMs);
+      const failedAt = Date.now();
+      const existingUntil = failed.get(key) ?? 0;
+      const retryMs = Math.max(0, options.checkRetryMs);
+      const until = existingUntil > failedAt ? existingUntil : failedAt + retryMs;
+      if (until > failedAt) {
+        failed.set(key, until);
+      }
       logger.warn(
         `[a2a] The card of "${runtimeId}" could not be used`,
         getSafeErrorMetadata(error),
       );
-      return undefined;
+      return { ok: false, retryAfterSeconds: secondsLeft(until, failedAt) };
     }
   }
 
@@ -56,12 +72,20 @@ export function createA2ADirectory({ connect }: A2ADirectoryDeps): A2ADirectoryH
       res.status(404).json({ code: ErrorTypes.SDK_RUNTIME_UNAVAILABLE });
       return;
     }
-    const agent = await readCard(binding);
-    if (!agent) {
+    const result = await readCard(binding);
+    if (!result.ok) {
+      if (result.retryAfterSeconds > 0) {
+        res.set('Retry-After', String(result.retryAfterSeconds));
+        res.status(503).json({
+          code: ErrorTypes.A2A_UNAVAILABLE,
+          retryAfterSeconds: result.retryAfterSeconds,
+        });
+        return;
+      }
       res.status(503).json({ code: ErrorTypes.A2A_UNAVAILABLE });
       return;
     }
-    const { name, description, host } = agent;
+    const { name, description, host } = result.agent;
     res.json({ name, description, host });
   };
 }

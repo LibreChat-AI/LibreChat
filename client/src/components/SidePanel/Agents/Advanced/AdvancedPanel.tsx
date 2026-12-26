@@ -91,7 +91,7 @@ export default function AdvancedPanel({
             }
           >
             {/* Labelled like the fields above it; the value takes whatever width is left. */}
-            <span className={cn(labelVariants(), 'text-1xs w-auto shrink-0 font-medium')}>
+            <span className={cn(labelVariants({ variant: 'field' }), 'text-1xs w-auto shrink-0')}>
               {localize(name)}
             </span>
             <div className="flex min-w-0 flex-1 justify-end">

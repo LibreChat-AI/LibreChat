@@ -66,6 +66,30 @@ type ApiErrorData = {
   error?: unknown;
   message?: unknown;
   agent_ids?: unknown;
+  retryAfterSeconds?: unknown;
+};
+
+/**
+ * Returns the remaining retry delay in whole seconds when a failed response carries
+ * `response.data.retryAfterSeconds` or a numeric `Retry-After` header.
+ */
+export const getRetryAfterSeconds = (error: unknown): number | undefined => {
+  const fromBody = getApiErrorData(error)?.retryAfterSeconds;
+  if (typeof fromBody === 'number' && Number.isFinite(fromBody) && fromBody > 0) {
+    return Math.ceil(fromBody);
+  }
+  if (error != null && typeof error === 'object' && 'response' in error) {
+    const headers = (error as { response?: { headers?: Record<string, unknown> } }).response
+      ?.headers;
+    const rawHeader = headers?.['retry-after'] ?? headers?.['Retry-After'];
+    if (typeof rawHeader === 'string' && /^\d+$/.test(rawHeader.trim())) {
+      const parsed = Number(rawHeader.trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+  }
+  return undefined;
 };
 
 const getNonEmptyString = (value: unknown): string | undefined => {
