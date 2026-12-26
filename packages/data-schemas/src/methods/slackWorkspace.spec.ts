@@ -8,9 +8,12 @@ import {
   createSlackInstallGenerationModel,
 } from '~/models/slackWorkspace';
 import { migrateSlackWorkspaceAppIndex } from '~/migrations/slackWorkspaceIndexes';
+import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
+import { createChannelIdentityStorage } from './channelIdentity';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
+import { createAgentChannelModel } from '~/models/channel';
 import { closeResponseScopes } from './responseScope';
 import { eraseLateConnections } from './channelLate';
 
@@ -830,5 +833,209 @@ describe('organization-owned Slack workspaces', () => {
       await start('after-expired-claim');
       expect((await finish('after-expired-claim', 'TSECOND')).ok).toBe(true);
     });
+  });
+
+  describe('Slack account links', () => {
+    type Seed = {
+      name: string;
+      state?: 'pending' | 'accepted' | 'active';
+      tenantId?: string;
+      teamId?: string;
+      appId?: string;
+      channelId?: string;
+      provider?: 'discord';
+    };
+    const seed = (rows: Seed[]) =>
+      runAsSystem(() =>
+        createChannelIdentityModel(db).collection.insertMany(
+          rows.map(
+            ({ name, state = 'active', tenantId = 'org-a', provider, channelId, ...actor }) => {
+              const { teamId = 'T123', appId = 'A123' } = actor;
+              return {
+                tenantId,
+                linkId: name,
+                revision: `revision-${name}`,
+                state,
+                ticketHash: `ticket-${name}`,
+                ...(channelId ? {} : { scope: 'workspace' }),
+                identity: {
+                  tenantId,
+                  teamId,
+                  appId,
+                  channelId: channelId ?? `workspace:${teamId}:${appId}`,
+                  externalUserId: `U-${name}`,
+                  ...(provider ? { provider } : {}),
+                },
+              };
+            },
+          ),
+        ),
+      );
+    const agentConnection = (channelId: string, workspaceId?: string) =>
+      runAsSystem(() =>
+        createAgentChannelModel(db).collection.insertOne({
+          channelId,
+          tenantId: 'org-a',
+          type: 'slack',
+          ...(workspaceId ? { workspaceId } : {}),
+        }),
+      );
+    const ended = async () =>
+      (
+        await runAsSystem(async () =>
+          createChannelIdentityModel(db).find({ state: 'revoked' }).lean(),
+        )
+      )
+        .map((row) => row.linkId)
+        .sort();
+    const revive = () =>
+      runAsSystem(async () => {
+        await createChannelIdentityModel(db).updateMany({}, { $set: { state: 'active' } });
+      });
+    const connected = async (hash: string) => {
+      await start(hash);
+      const result = await finish(hash);
+      if (!result.ok) throw new Error(result.code);
+      return result.workspace;
+    };
+
+    it('end with the workspace they were made in, and only those', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await agentConnection('through-workspace', workspace.workspaceId);
+        await agentConnection('own-slack-app');
+        await seed([
+          { name: 'linked' },
+          { name: 'pending', state: 'pending' },
+          { name: 'accepted', state: 'accepted' },
+          { name: 'per-agent', channelId: 'through-workspace' },
+          { name: 'own-app', channelId: 'own-slack-app' },
+          { name: 'other-team', teamId: 'T999' },
+          { name: 'other-app', appId: 'A999' },
+          { name: 'other-tenant', tenantId: 'org-b' },
+          { name: 'discord', provider: 'discord' },
+        ]);
+        expect(await store.disconnect(workspace.workspaceId)).toBe(true);
+        expect(await ended()).toEqual(['accepted', 'linked', 'pending', 'per-agent']);
+      }));
+
+    it.each(['disconnected', 'removed'])(
+      'do not come back when a %s workspace is connected again',
+      (status) =>
+        scoped('org-a', async () => {
+          const workspace = await connected('first');
+          await agentConnection('through-workspace', workspace.workspaceId);
+          await seed([{ name: 'linked' }, { name: 'per-agent', channelId: 'through-workspace' }]);
+          await store.disconnect(workspace.workspaceId);
+          if (status === 'removed') {
+            const current = await store.read(workspace.workspaceId);
+            expect(await store.remove(workspace.workspaceId, current!.revision)).toBe(true);
+          }
+          /* As a server from before the update leaves them. */
+          await revive();
+          await connected('again');
+          expect(await ended()).toEqual(['linked', 'per-agent']);
+        }),
+    );
+
+    it('end with a removal of the workspace or its app, if a disconnect left them', () =>
+      scoped('org-a', async () => {
+        await store.configureApp(appCredentials, userId);
+        const workspace = await connected('first');
+        await seed([{ name: 'linked' }]);
+        await store.disconnect(workspace.workspaceId);
+        /* As a failed write, or a server from before the update, leaves them. */
+        await revive();
+        const current = await store.read(workspace.workspaceId);
+        await store.remove(workspace.workspaceId, current!.revision);
+        expect(await ended()).toEqual(['linked']);
+        await revive();
+        const app = await store.app('A123');
+        expect(await store.removeApp('A123', app!.revision)).toBe('removed');
+        expect(await ended()).toEqual(['linked']);
+      }));
+
+    it('made after a reconnect stay when the disconnect before it finishes late', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await seed([{ name: 'linked' }]);
+        const identities = createChannelIdentityModel(db);
+        const write = identities.updateMany.bind(identities);
+        const reconnectFirst = async (...args: Parameters<typeof write>) => {
+          await connected('again');
+          await seed([{ name: 'relinked' }]);
+          await identities.collection.updateOne(
+            { linkId: 'relinked' },
+            { $set: { revisedAt: new Date() } },
+          );
+          return write(...args);
+        };
+        jest
+          .spyOn(identities, 'updateMany')
+          .mockImplementationOnce(reconnectFirst as unknown as typeof identities.updateMany);
+        expect(await store.disconnect(workspace.workspaceId)).toBe(true);
+        expect(await ended()).toEqual(['linked']);
+      }));
+
+    it('end with their connection although their handle is refreshed while it ends', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await seed([{ name: 'linked' }]);
+        const identities = createChannelIdentityModel(db);
+        const write = identities.updateMany.bind(identities);
+        const refreshFirst = async (...args: Parameters<typeof write>) => {
+          expect(
+            await createChannelIdentityStorage(db).updateChannelIdentityHandle({
+              tenantId: 'org-a',
+              linkId: 'linked',
+              revision: 'revision-linked',
+              actorHandle: 'ada',
+            }),
+          ).toBe(true);
+          return write(...args);
+        };
+        jest
+          .spyOn(identities, 'updateMany')
+          .mockImplementationOnce(refreshFirst as unknown as typeof identities.updateMany);
+        expect(await store.disconnect(workspace.workspaceId)).toBe(true);
+        expect(await ended()).toEqual(['linked']);
+      }));
+
+    it('stay when a workspace is first connected, or connected again while connected', () =>
+      scoped('org-a', async () => {
+        await seed([{ name: 'linked' }]);
+        await connected('first');
+        await connected('again');
+        expect(await ended()).toEqual([]);
+      }));
+
+    it('do not hold up a disconnect, and end at the next connection if they could not before', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await seed([{ name: 'linked' }]);
+        jest
+          .spyOn(createChannelIdentityModel(db), 'updateMany')
+          .mockRejectedValueOnce(new Error('unavailable'));
+        expect(await store.disconnect(workspace.workspaceId)).toBe(true);
+        expect((await store.read(workspace.workspaceId))?.status).toBe('disconnected');
+        expect(await ended()).toEqual([]);
+        await connected('again');
+        expect(await ended()).toEqual(['linked']);
+      }));
+
+    it('keep a workspace disconnected while earlier ones cannot be ended', () =>
+      scoped('org-a', async () => {
+        const workspace = await connected('first');
+        await store.disconnect(workspace.workspaceId);
+        await seed([{ name: 'linked' }]);
+        jest
+          .spyOn(createChannelIdentityModel(db), 'updateMany')
+          .mockRejectedValueOnce(new Error('unavailable'));
+        await start('failing');
+        await expect(finish('failing')).rejects.toThrow('unavailable');
+        expect(await store.route('A123', 'T123')).toBeNull();
+        await connected('retry');
+        expect(await ended()).toEqual(['linked']);
+      }));
   });
 });
