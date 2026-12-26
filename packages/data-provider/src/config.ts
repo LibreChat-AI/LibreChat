@@ -3494,10 +3494,6 @@ export const agentsEndpointSchema = baseEndpointSchema
             .optional(),
         })
         .optional(),
-      /** Agent events: deliveries an outside service signs and posts, such as a review on a pull
-       *  request, read into the events an agent can be subscribed to. Off unless `enabled` is
-       *  true. Read from librechat.yaml only: the credentials named here belong to the whole
-       *  deployment, so no config document can change where they are sent. */
       /** Bounds the renewal of a person's automations that follows their sign-in. */
       signInRenewal: z
         .object({
@@ -3508,6 +3504,10 @@ export const agentsEndpointSchema = baseEndpointSchema
           timeoutSeconds: z.number().int().min(1).max(600).optional(),
         })
         .optional(),
+      /** Agent events: deliveries an outside service signs and posts, such as a review on a pull
+       *  request, read into the events an agent can be subscribed to. Off unless `enabled` is
+       *  true. Read from librechat.yaml only: the credentials named here belong to the whole
+       *  deployment, so no config document can change where they are sent. */
       events: z
         .object({
           /** Turn on only once every replica runs a version that knows event subscriptions: an
