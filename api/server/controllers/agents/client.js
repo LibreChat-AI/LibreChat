@@ -263,6 +263,7 @@ const {
   settleAssistantPrefix,
   assistantFailureNotice,
   createRunLoop,
+  createChatRater,
   processAssistantStream,
   isTriggered,
   readEventBinding,
@@ -4359,6 +4360,7 @@ class AgentClient extends BaseClient {
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
         const loopPromise = createRunLoop({
+          rater: createChatRater(this, abortController.signal, db),
           agentUsage: this.options.agentUsage,
           sessionSpend,
           onSkillPrimed: this.options.onSkillPrimed,
@@ -5135,6 +5137,7 @@ class AgentClient extends BaseClient {
         activityPhase?.handlers(offsetHandlers) ??
         (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
       const loop = await createRunLoop({
+        rater: createChatRater(this, abortController.signal, db),
         sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
         sdkFiles: this.options.sdkFiles,
         ...createA2ARunOptions(this.options, {

@@ -289,6 +289,10 @@ export type TScheduleOrigin = { conversationId: string };
 
 export type TSchedule = {
   hasMCPConsent?: boolean;
+  /** When the tool access its owner gave it ends, unless they withdrew it or edited since. */
+  accessEndsAt?: string;
+  /** When that access was given, or last renewed. Sent with `accessEndsAt`. */
+  accessGivenAt?: string;
   id: string;
   user: string;
   name: string;

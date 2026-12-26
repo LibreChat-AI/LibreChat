@@ -254,6 +254,19 @@ describe('event subscription editor invariants', () => {
       });
     });
 
+    it('say that signing in renews them, for as long as any is ticked', async () => {
+      const offered = offer(['a_tool']);
+      service.getAgentEventSubscriptionOffer.mockResolvedValue({
+        ...offered,
+        offer: { ...offered.offer!, renewsFromHours: 168 },
+      });
+      renderEditor();
+      await box('a_tool');
+      expect(screen.getByText('com_ui_schedule_consent_renews')).toBeInTheDocument();
+      await userEvent.click(await box('a_tool'));
+      expect(screen.queryByText('com_ui_schedule_consent_renews')).toBeNull();
+    });
+
     it('are none when every one is unticked', async () => {
       service.getAgentEventSubscriptionOffer.mockResolvedValue(offer(['a_tool']));
       service.createAgentEventSubscription.mockResolvedValue(subscription);

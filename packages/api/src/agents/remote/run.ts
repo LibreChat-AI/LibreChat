@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { ContentTypes, EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { ContentTypes, EModelEndpoint, ResourceType, StepEvents } from 'librechat-data-provider';
 import {
   Callback,
   StepTypes,
@@ -15,7 +15,12 @@ import type {
   SubagentUpdateEvent,
   SummarizeCompleteEvent,
 } from '@librechat/agents';
-import type { ChannelRunActivity, ToolCause } from 'librechat-data-provider';
+import type {
+  ToolCause,
+  ToolRating,
+  ToolRatingEvent,
+  ChannelRunActivity,
+} from 'librechat-data-provider';
 import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type {
@@ -34,6 +39,7 @@ import type { AgentExecutionEnrollment } from './lifecycle';
 import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
 import type { RunSummary } from '../responses/types';
+import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
 import {
@@ -57,11 +63,13 @@ import { createMcpServerNameResolver } from '../mcpIdentity';
 import { createToolTimingAdapter } from '../toolTiming';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { createRunRater } from '../rating/run';
 import { isUnseenCall } from '../truncation';
 import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
 import { isA2AAgent } from '../a2a/context';
 import { createRunEnding } from './ending';
+import { usageDeps } from '../chat/usage';
 import { createRunLoop } from '../loop';
 import { createRun } from '../run';
 
@@ -234,6 +242,38 @@ export function createRemoteUsageSettlement(
   };
 }
 
+/** Rates the tool calls of a stored answer, for the person who opens its conversation. */
+export function createRemoteRater(
+  { runId, principal, conversationId, execution }: RemoteRunStep,
+  { appConfig, isTemporary }: Pick<RemoteAgentServices, 'appConfig' | 'isTemporary'>,
+  { db }: Pick<RemoteAgentDeps, 'db'>,
+): RunParams['rater'] {
+  const { userId } = principal;
+  return createRunRater({
+    appConfig,
+    isTemporary: isTemporary(),
+    signal: execution.signal,
+    getValueKey: db.getValueKey,
+    charge: (charge) =>
+      recordCollectedUsage(usageDeps(db), {
+        ...charge,
+        user: userId,
+        conversationId,
+        messageId: runId,
+      }),
+    /** The API stores no step with a call. */
+    save: async ({ id }, rating) =>
+      id != null &&
+      db.addToolRating({
+        rating,
+        userId,
+        conversationId,
+        toolCallId: id,
+        messageId: runId,
+      }),
+  });
+}
+
 export interface RemoteRunParams
   extends RemoteRunStep,
     Pick<
@@ -250,6 +290,8 @@ export interface RemoteRunParams
   sdkFiles?: RunParams['sdkFiles'];
   processRun?: ResponseExecutionRuntime['processRun'];
   settleUsage: SettleUsage;
+  /** Rates the calls of a run whose answer is stored: its caller is not sent the ratings. */
+  rater?: RunParams['rater'];
   /** Publishes the answer so far, for a run whose caller shows it while it is written. */
   preview?: AnswerPreview;
   /** Takes what the run's subagents do, for an answer that is stored. */
@@ -267,6 +309,8 @@ export interface RemoteRun {
   readSummary: () => RunSummary | undefined;
   /** Why calls of the answer gave no result, by call. */
   readCauses: () => ReadonlyMap<string, ToolCause>;
+  /** Whether the results of the answer's calls deliver, by call. */
+  readRatings: () => ReadonlyMap<string, ToolRating>;
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -353,6 +397,27 @@ function collectAnswer(
       return modelEnd?.handle(name, data, metadata, ...rest);
     },
   };
+  const ratings = new Map<string, ToolRating>();
+  /** The SDK does not know this event, so the type of its handlers has no payload for it. */
+  const rated = (_event: string, data: unknown): void => {
+    const { id, rating } = data as ToolRatingEvent;
+    const part = contentParts[stepMap.get(id)?.index ?? -1];
+    if (part?.type === ContentTypes.TOOL_CALL && part.tool_call?.id) {
+      ratings.set(part.tool_call.id, rating);
+    }
+  };
+  /** The step whose result an answer keeps for a call: a provider may repeat an id in a later step,
+   *  and an answer of the API holds the first result under it. */
+  const kept = new Map<string, string>();
+  const completed = collecting[GraphEvents.ON_RUN_STEP_COMPLETED];
+  collecting[GraphEvents.ON_RUN_STEP_COMPLETED] = {
+    handle: (name, data: { result: ToolEndEvent } | undefined, ...rest) => {
+      const { id, tool_call } = data?.result ?? {};
+      if (id && tool_call?.id && !kept.has(tool_call.id)) kept.set(tool_call.id, id);
+      return completed?.handle(name, data, ...rest);
+    },
+  };
+  collecting[StepEvents.ON_TOOL_RATING] = { handle: rated };
   const causes = new Map<string, ToolCause>();
   const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
   collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
@@ -387,8 +452,9 @@ function collectAnswer(
             }
           };
           const own = contentParts[step.index];
-          if (closed.cause && own?.type === ContentTypes.TOOL_CALL && own.tool_call?.id)
-            causes.set(own.tool_call.id, closed.cause);
+          const ownId = own?.type === ContentTypes.TOOL_CALL ? own.tool_call?.id : undefined;
+          if (closed.cause && ownId && (kept.get(ownId) ?? closed.id) === closed.id)
+            causes.set(ownId, closed.cause);
           stamp(own);
           if (stepCallIds.size > 0) {
             for (let i = 0; i < contentParts.length; i++) {
@@ -436,6 +502,9 @@ function collectAnswer(
     handlers: collecting,
     readSummary: () => summary,
     readCauses: () => causes,
+    readRatings: () => ratings,
+    /** Whether the answer keeps the result of this call. */
+    keeps: ({ id, stepId }: RatedCall) => id != null && kept.get(id) === stepId,
   };
 }
 
@@ -467,6 +536,7 @@ export async function createRemoteRun(
     preview,
     subagents,
     contextMeta,
+    rater,
   }: RemoteRunParams,
   services: RemoteAgentServices,
   helpers: RunHelpers = {
@@ -521,6 +591,10 @@ export async function createRemoteRun(
   const graph: RunParams = {
     messages,
     ...options,
+    rater: rater && {
+      ...rater,
+      rate: async (call, show) => (answer.keeps(call) ? rater.rate(call, show) : undefined),
+    },
     agentUsage: turnUsage?.agents,
     tokenCounter,
     sdkModelHost: services.sdkModelHost,
@@ -612,6 +686,7 @@ export async function createRemoteRun(
     execute,
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
+    readRatings: answer.readRatings,
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

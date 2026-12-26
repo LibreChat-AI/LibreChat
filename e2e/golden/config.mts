@@ -98,6 +98,7 @@ export function createConfig(
     stable,
     enforced,
     stored,
+    granted,
     rare,
     programs,
   }: Setup,
@@ -162,8 +163,13 @@ export function createConfig(
     }),
     interface: {
       remoteAgents: { use: true, create: true },
-      schedules: { use: true, minIntervalMinutes: 1 },
+      schedules: {
+        use: true,
+        minIntervalMinutes: 1,
+        ...(granted && { mcpConsent: { enabled: true } }),
+      },
       multiConvo: true,
+      ...(granted && { agentEvents: { use: true, create: true } }),
       ...(rare && { usageStats: true }),
     },
     ...(stored && {
@@ -226,6 +232,7 @@ export function createConfig(
       ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),
       agents: {
         ...(runHost && { host: runHost }),
+        ...(granted && { events: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',

@@ -754,6 +754,9 @@ export type ApprovalExpiredHandler = (
   job: SerializableJobData,
 ) => void | Promise<void>;
 
+/** Saves on the paused reply why its approval ended. It may be called more than once for a job. */
+export type ExpiryReasonWriter = (job: SerializableJobData) => Promise<void>;
+
 /** Ends a run whose process died, the way its kind ends. */
 export type LostRunHandler = (job: t.GenerationJob) => Promise<void>;
 
@@ -1170,6 +1173,7 @@ class GenerationJobManagerClass {
   /** Optional host hook; the generic stream runtime does not know what external
    * durable work (scheduled chats, webhooks, etc.) a generation represents. */
   private approvalExpiredHandler: ApprovalExpiredHandler | undefined;
+  private expiryReasonWriter: ExpiryReasonWriter | undefined;
   private terminalHostActionHandler: TerminalHostActionHandler | undefined;
   private lostRunHandler: LostRunHandler | undefined;
   private lostRunInterval: NodeJS.Timeout | null = null;
@@ -1422,6 +1426,11 @@ class GenerationJobManagerClass {
    * stream package to any particular trigger/scheduler implementation. */
   setApprovalExpiredHandler(handler?: ApprovalExpiredHandler): void {
     this.approvalExpiredHandler = handler;
+  }
+
+  /** Installs what saves the reason of an expired approval before any stream ends with it. */
+  setExpiryReasonWriter(writer?: ExpiryReasonWriter): void {
+    this.expiryReasonWriter = writer;
   }
 
   /**
@@ -6716,6 +6725,12 @@ class GenerationJobManagerClass {
         // `aborted` so a late subscriber still needs the stored terminal error.
         if (runtime.errorEvent || terminalJob.error) {
           const errorToSend = runtime.errorEvent ?? terminalJob.error;
+          if (
+            terminalJob.error === APPROVAL_EXPIRED_ERROR &&
+            terminalJob.terminalHostActionPending === true
+          ) {
+            await this.saveExpiryReason(terminalJob);
+          }
           if (errorToSend) {
             logger.debug(
               `[GenerationJobManager] Sending stored error to late subscriber: ${streamId}`,
@@ -11010,7 +11025,9 @@ class GenerationJobManagerClass {
       // consume it — a store with no handler owes no action and accumulates nothing.
       {
         markHostActionPending:
-          this.approvalExpiredHandler != null || this.terminalHostActionHandler != null,
+          this.approvalExpiredHandler != null ||
+          this.expiryReasonWriter != null ||
+          this.terminalHostActionHandler != null,
       },
     );
     if (expiredJob == null) {
@@ -11033,10 +11050,29 @@ class GenerationJobManagerClass {
     return true;
   }
 
+  /**
+   * Whoever is told that an approval expired may load the chat right away, so this comes first. It
+   * needs nothing from the run, which may still be ending. A failure does not hold up the stream:
+   * the job keeps its pending marker, and a later sweep saves the reason.
+   */
+  private async saveExpiryReason(job: SerializableJobData): Promise<boolean> {
+    try {
+      await this.expiryReasonWriter?.(job);
+      return true;
+    } catch (err) {
+      logger.error(
+        `[GenerationJobManager] The reason of an expired approval was not saved: ${job.streamId}`,
+        getSafeErrorMetadata(err),
+      );
+      return false;
+    }
+  }
+
   private async runApprovalExpiredHandler(
     streamId: string,
     job: SerializableJobData,
   ): Promise<void> {
+    const saved = await this.saveExpiryReason(job);
     // An expiry racing a fixed pause drain must not consume its schedule outbox early.
     if (job.fixedScheduleToken && job.providerDrained !== true) return;
     try {
@@ -11049,6 +11085,7 @@ class GenerationJobManagerClass {
           (await this.jobStore.getContentParts(streamId, job.createdAt))?.content ?? [],
         );
       }
+      if (!saved) return;
       // Success: the durable host action is settled. Clear its pending marker, fenced to
       // this exact generation so a replacement at the same streamId keeps its own state.
       // A no-op handler (or none) clears harmlessly, so non-scheduled jobs never linger.
@@ -11236,8 +11273,9 @@ class GenerationJobManagerClass {
         // successful ack prevents duplicate work. The terminal SSE relay below is
         // separately idempotent (emitError's errorEvent flag) and always runs so a
         // loser-replica subscriber still gets a terminal event.
-        if (job.terminalHostActionPending === true && job.providerDrained !== false) {
-          await this.runApprovalExpiredHandler(streamId, job);
+        if (job.terminalHostActionPending === true) {
+          if (job.providerDrained === false) await this.saveExpiryReason(job);
+          else await this.runApprovalExpiredHandler(streamId, job);
         }
         await this.notifyApprovalExpiredRuntime(streamId, job.createdAt, runtime);
         const released = this.releaseJobOwnership(streamId, job.createdAt);

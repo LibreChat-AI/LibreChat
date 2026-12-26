@@ -22,6 +22,15 @@ export const RUN_CHARGE_PATH = '/api/agents/host/charge';
 /** Pauses between tries while the web process cannot be reached, such as during its restart. */
 const RETRY_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000];
 
+/** For a debit that arrived in time and waited in the web process. */
+const RETRY_MARGIN_MS = 60_000;
+
+/** How long after its first try a charge may arrive again. */
+function retryWindow(queueTimeoutMs: number): number {
+  const pauses = RETRY_MS.reduce((sum, pause) => sum + pause, 0);
+  return (RETRY_MS.length + 1) * queueTimeoutMs + pauses + RETRY_MARGIN_MS;
+}
+
 const spent = z.number().nonpositive();
 const credits = z.number().nonnegative();
 const id = z.string().min(1).max(100);
@@ -194,6 +203,8 @@ export interface RunChargeDependencies {
 export function addRunChargeCalls(
   router: Router,
   signingSecret: () => string,
+  /** `endpoints.agents.host.queueTimeoutMs`, once the settings were read. */
+  queueTimeoutMs: () => number,
   { db }: RunChargeDependencies,
 ): void {
   async function write(run: RunTicket, charge: Charge): Promise<object> {
@@ -209,7 +220,10 @@ export function addRunChargeCalls(
         const { tokenCredits } = await db.updateBalance({
           user,
           balanceConfig: balance,
-          debitId: charge.debitId,
+          debit: {
+            id: charge.debitId,
+            until: new Date(Date.now() + retryWindow(queueTimeoutMs())),
+          },
           incrementValue: -charge.credits,
         });
         return { left: tokenCredits };

@@ -1,5 +1,5 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { tenantStorage } from '@librechat/data-schemas';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { GenerationJobManager, LostRunHandler } from '~/stream/GenerationJobManager';
 import type { BackgroundResponsesHost } from './responses/host';
@@ -72,6 +72,8 @@ export function createLostRunHandler({
       },
       { ...deps.stop, jobs: deps.jobs },
     );
+    if (!ended.ok)
+      logger.warn(`[agents] A run whose process is gone was not ended: ${ended.error.code}`);
     if (ended.ok && ended.value.persistenceFailed)
       throw new Error('The answer of a run whose process is gone could not be saved');
   };

@@ -75,9 +75,15 @@ const balanceSchema: Schema<t.IBalance> = new Schema<t.IBalance>({
     type: Number,
     select: false,
   },
-  /** Ids of the latest debits that may be sent again; the write that debits adds its id here */
+  /** Debits that may be sent again until then; the write that debits adds its id here */
   appliedDebits: {
-    type: [String],
+    type: [
+      {
+        _id: false,
+        id: { type: String, required: true },
+        until: { type: Date, required: true },
+      },
+    ],
     default: undefined,
     select: false,
   },

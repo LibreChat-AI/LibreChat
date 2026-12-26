@@ -3,11 +3,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { probeRequest } from '@librechat/agents/decisions';
 import { loadWebSearchConfig } from '@librechat/data-schemas';
 import {
   PrincipalType,
   RerankerTypes,
   SearchProviders,
+  toolRatingSchema,
   ScraperProviders,
   mapModelToAzureConfig,
 } from 'librechat-data-provider';
@@ -27,6 +29,7 @@ import {
 } from './secrets';
 import { createEnvReferencePolicy, neutralizeEnvReferences } from '~/app/allowlist';
 import { resolveTenantCredentials } from '~/langfuse/utils';
+import { createRatingModel } from '~/agents/rating/model';
 import { resolveConfigOverrides } from '~/app/overrides';
 import { prepareOpenAITTSRequest } from '~/files/speech';
 import { uploadMistralOCR } from '~/files/mistral/crud';
@@ -83,7 +86,7 @@ function webSearchReader(key: TWebSearchKeys, selection: TWebSearchConfigInput):
 }
 
 /**
- * A local OCR provider that records the bearer token of each request and
+ * A local provider, of OCR and of tool ratings, that records the bearer token of each request and
  * fails it, so an upload stops after the reader has sent its key.
  */
 const ocrProvider = {
@@ -311,6 +314,18 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
       resolveTenantCredentials({ publicKey: 'pk-lf-runtime', secretKey: stored })?.secretKey,
   },
   'ocr.apiKey': { module: 'packages/api/src/files/mistral/crud.ts', probe: sendOCRUpload },
+  'endpoints.agents.toolRating.apiKey': {
+    module: 'packages/api/src/agents/rating/model.ts',
+    probe: async (stored) => {
+      const { baseURL, tokens, allowedAddress } = ocrProvider;
+      const toolRating = toolRatingSchema.parse({ enabled: true, apiKey: stored, baseURL });
+      const endpoints = { agents: { toolRating }, allowedAddresses: [allowedAddress] };
+      const model = createRatingModel(toolRating, { endpoints } as unknown as AppConfig);
+      await expect(model?.decide(probeRequest())).rejects.toThrow();
+      /** A failed request is sent again. */
+      return tokens.splice(0)[0];
+    },
+  },
   'speech.tts.openai.apiKey': {
     module: 'packages/api/src/files/speech.ts',
     probe: async (stored) => {

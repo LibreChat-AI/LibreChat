@@ -484,6 +484,9 @@ interface:
   # Allow the artifacts pane to be moved into its own browser window
   # (desktop only; the mobile sheet is unaffected). Default: true.
   artifactUndocking: true
+  # Tell people when the server was updated after their tab loaded, with a button that reloads the
+  # page. Off here also stops the server from sending the code that tabs compare. Default: true.
+  # updateNotice: true
   # Continue a subagent's thread as a chat in the side panel, beside the conversation,
   # instead of navigating to the new chat. Default: true.
   sideChat: true
@@ -560,6 +563,19 @@ interface:
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).
   #   mcpPreflightTimeoutMs: 300000
+  #   # What an owner allows a schedule to use while they are away.
+  #   mcpConsent:
+  #     # Off by default. When on, a schedule runs with the tools its owner allowed it.
+  #     enabled: true
+  #     # Longest an owner may allow it for, in hours (1-8760). Default 168.
+  #     maxLifetimeHours: 168
+  #     # From this time, a schedule its owner never allowed anything can use no MCP tools.
+  #     # requireAfter: '2027-01-31T00:00:00Z'
+  #     # Starts that time again whenever the owner signs in, so the schedules of someone who
+  #     # keeps coming back keep running. Nothing new is allowed, and nothing withdrawn, changed or
+  #     # paused comes back. Time given for less than 168 hours (or `maxLifetimeHours`, when that is
+  #     # less) is left to end. A session that stays open is not a sign-in. Default true.
+  #     renewOnSignIn: true
   #   # Require every schedule to be filed under a chat project. Enforced on
   #   # create/update AND at each fire, so turning it on stops (auto-disables)
   #   # schedules that predate it rather than letting their runs land loose.
@@ -1574,6 +1590,15 @@ endpoints:
   #     principalWorkers:
   #       enabled: true
   #       maxPerUser: 25
+  #       # People approve a computer in the browser (`lc-code setup`) instead of copying a pairing
+  #       # code. On by default wherever people may connect computers, at the DOMAIN_CLIENT address
+  #       # from .env. Needs CODEAPI_BRIDGE_RECOVERY_SERVER_ID on Code API; without it, Settings
+  #       # offers only the pairing code. Set enabled to false to turn it off, here or for a role.
+  #       browserSetup:
+  #         enabled: true
+  #         instance: https://chat.example.com # overrides DOMAIN_CLIENT
+  #         readyWaitMs: 1000 # how long Settings waits for Code API to say it is ready
+  #         readyCacheMs: 300000 # how long a yes is kept; a no is kept for 30 seconds at most
   #     # An environment saved in the admin panel is used only when this list has one with the
   #     # same baseURL.
   #     # Route an agent to an operator-managed Code API or to a Code API whose
@@ -1695,6 +1720,25 @@ endpoints:
   #     completionReceiptBatching: true
   #     # Allow owners to cooperatively cancel ordinary background tools, including BYOM Bash.
   #     ordinaryToolCancellation: false
+  #   # (optional) Rates whether each tool call delivered what its label says, and shows it in the
+  #   # chat. Off by default. Needs the `tool_intents` capability, because the label is the intent.
+  #   # Turning it on sends the input and output of tool calls to the service named here.
+  #   # Nothing is sent for temporary chats, where chat content is protected (`filters`,
+  #   # `messageFilter.pii`, output protection) or with `langfuse.privacy.mode: metricsOnly`.
+  #   toolRating:
+  #     enabled: true
+  #     provider: openrouter # or typesafe, cloudflare, laya, http
+  #     apiKey: '${TOOL_RATING_API_KEY}'
+  #     # Only for a server of your own, or a provider without an address (cloudflare, laya, http):
+  #     # baseURL: 'https://rating.example.com/v1/decisions'
+  #     # model: 'jev-latest'
+  #     # US dollars per million input tokens. Without a known price the tokens are recorded and
+  #     # nobody is charged.
+  #     # price: 0.05
+  #     # Characters of an output that are sent: its start and its end.
+  #     charLimit: 8000
+  #     maxPerRun: 100
+  #     timeoutMs: 5000
   #   # (optional) Agent events: signed deliveries from a GitHub App start agent runs, and an
   #   # agent can follow a pull request from its conversation. Off unless `enabled` is true, and
   #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
@@ -1777,6 +1821,15 @@ endpoints:
   #     # Seconds a subscription's check that an MCP server is ready is reused (0 to 3600; 0
   #     # checks on every delivery). Default 300.
   #     # readyTtlSeconds: 300
+  #     # Starts the time an owner gave a subscription's tools again whenever the owner signs in.
+  #     # Nothing new is allowed, and nothing withdrawn, changed or paused comes back. Time given
+  #     # for less than 168 hours is left to end. Default true.
+  #     # renewGrantsOnSignIn: true
+  #   # (optional) Bounds the work that renews a person's schedules and event subscriptions after
+  #   # they sign in. It never delays the sign-in; what is left over waits for the next one.
+  #   signInRenewal:
+  #     concurrency: 4     # automations of one kind renewed at once per sign-in (1 to 50)
+  #     timeoutSeconds: 30 # longest one sign-in's renewal may take (1 to 600)
   #   # (optional) Show a conversation's pull request in the chat header and the sidebar. It is on
   #   # as soon as the server has a GitHub token and a repository scope, with no switch needed:
   #   # the token is `token` below, else the first of GITHUB_PULL_REQUEST_TOKEN, GITHUB_TOKEN and
@@ -2703,8 +2756,12 @@ endpoints:
 #     maxPerMinute: 30       # Reports one person may send in a minute
 #   markup:                  # People draw on an artifact and add notes, to show their agent what they mean
 #     enabled: false         # (default: false) turn it on only after every server was updated
+#     keep: false            # (default: false) notes can also be kept on the artifact, for everybody who sees it.
+#                            # Like `enabled`, only after every server was updated
+#     maxNotes: 500          # Kept notes on one artifact
+#     maxNotesPerPerson: 100 # Those of one person on one artifact
 #     # retentionDays: 90    # The most days a drawing lasts. Without it: as long as the chat it was sent in
-#     maxPerMinute: 30       # Drawings one person may send in a minute
+#     maxPerMinute: 30       # Drawings one person may send or keep in a minute
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or

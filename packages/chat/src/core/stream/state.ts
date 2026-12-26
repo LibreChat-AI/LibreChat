@@ -8,6 +8,7 @@ import type {
   ArtifactVersionEvent,
   SubagentUpdateEvent,
   SandboxStartingEvent,
+  ToolRatingEvent,
 } from 'librechat-data-provider';
 
 export type StepEvent =
@@ -20,6 +21,7 @@ export type StepEvent =
   | { event: StepEvents.ON_TOOL_PREPARATION; data: Agents.ToolPreparationMarker }
   | { event: StepEvents.ON_RUN_STEP_COMPLETED; data: { result: Agents.ToolEndEvent } }
   | { event: StepEvents.ON_RUN_STEP_CLOSED; data: Agents.RunStepClosedEvent }
+  | { event: StepEvents.ON_TOOL_RATING; data: ToolRatingEvent }
   | { event: StepEvents.ON_SUMMARIZE_START; data: Agents.SummarizeStartEvent }
   | { event: StepEvents.ON_SUMMARIZE_DELTA; data: Agents.SummarizeDeltaEvent }
   | { event: StepEvents.ON_SUMMARIZE_COMPLETE; data: Agents.SummarizeCompleteEvent }

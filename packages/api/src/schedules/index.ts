@@ -20,6 +20,7 @@ export * from './issuance';
 export * from './types';
 export * from './mcp';
 export * from './names';
+export * from './renewal';
 export * from './tools';
 export { createScheduleWriter } from './write';
 

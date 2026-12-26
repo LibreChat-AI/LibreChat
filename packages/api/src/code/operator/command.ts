@@ -26,9 +26,10 @@ import {
   editSessions,
   renderAgents,
 } from './edit';
-import { checkSetup, normalizeBaseURL, normalizeInstance } from './check';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
 import { checkConfigPolicyLinks } from '~/app/interface';
+import { checkSetup, normalizeBaseURL } from './check';
+import { normalizeInstance } from '../setup/instance';
 import { checkConfigTheme } from '~/app/theme';
 
 export const CODE_SETUP_USAGE: string = [
@@ -41,7 +42,7 @@ export const CODE_SETUP_USAGE: string = [
   '  --check                Only check. Changes nothing; exits with 1 when something is missing.',
   '  --code-api <address>   Address of Code API, such as https://code.example.com/v1',
   '  --instance <address>   Address people open LibreChat at, such as https://chat.example.com',
-  '  --browser <on|off>     Whether people can approve a computer in the browser',
+  '  --browser <on|off>     Whether people can approve a computer in the browser (default: on)',
   '  --limit <level>        The most a computer may do: look, edit, or run',
   '  --yes                  Write without asking',
   '  -h, --help             Show this help',
@@ -150,11 +151,12 @@ async function load(deps: CodeSetupDependencies): Promise<Loaded> {
 }
 
 function report(results: CheckResult[], write: CodeSetupDependencies['write']): boolean {
-  for (const { ok, message, fix } of results) {
-    write(`${ok ? 'ok     ' : 'TO DO  '}${message}`);
+  for (const { ok, optional, message, fix } of results) {
+    const mark = optional ? 'NOTE   ' : 'TO DO  ';
+    write(`${ok ? 'ok     ' : mark}${message}`);
     for (const line of fix ?? []) write(`         ${line}`);
   }
-  return results.every(({ ok }) => ok);
+  return results.every(({ ok, optional }) => ok || optional);
 }
 
 async function answer<T>(
@@ -218,7 +220,8 @@ async function choose(
   if (baseURL == null) throw new SetupInputError('Add the address of Code API with --code-api.');
   baseURL = required(normalizeBaseURL(baseURL), PROBLEMS.codeApi);
 
-  let browser = flags.browser == null ? setup?.enabled === true : parseSwitch(flags.browser);
+  let browser =
+    flags.browser == null ? undefined : required(parseSwitch(flags.browser), PROBLEMS.browserFlag);
   if (flags.browser == null && flags.instance != null) browser = true;
   if (flags.browser == null && flags.instance == null && asks) {
     browser = await answer(
@@ -226,14 +229,15 @@ async function choose(
       'May people approve their computer in the browser? Without it they copy a code by hand.',
       parseSwitch,
       PROBLEMS.browser,
-      setup?.enabled === true ? 'yes' : 'no',
+      setup?.enabled === false ? 'no' : 'yes',
     );
   }
-  let instance: string | undefined;
-  if (required(browser, PROBLEMS.browserFlag)) {
+  let browserSetup: SetupChoices['browserSetup'];
+  if (browser === false) browserSetup = { enabled: false };
+  if (browser === true) {
     const known = setup?.instance ?? deps.publicURL;
     const value = flags.instance ?? known;
-    instance =
+    const instance =
       flags.instance == null && asks
         ? await answer(
             deps,
@@ -243,6 +247,7 @@ async function choose(
             known,
           )
         : required(value == null ? undefined : normalizeInstance(value), PROBLEMS.instance);
+    browserSetup = { enabled: true, instance };
   }
 
   let limit = flags.limit == null ? undefined : required(parseLimit(flags.limit), PROBLEMS.limit);
@@ -256,7 +261,7 @@ async function choose(
       readLimit(plane),
     );
   }
-  return { baseURL, instance, limit };
+  return { baseURL, browserSetup, limit };
 }
 
 function paste(block: string, write: CodeSetupDependencies['write']): void {

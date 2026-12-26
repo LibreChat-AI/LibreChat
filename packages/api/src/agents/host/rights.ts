@@ -102,6 +102,8 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   artifactblobs: APPEND,
   artifactlinks: READ,
   artifactreports: READ,
+  /* Drawings on artifacts. A run reads them, and they last as long as the chats that name them. */
+  artifactmarkups: ['find', 'update', 'remove'],
   auditlogs: ['find', 'insert', 'listIndexes'],
 
   /* Bans. */

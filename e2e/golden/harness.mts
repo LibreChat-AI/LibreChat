@@ -299,7 +299,7 @@ export function setup(options: Setup = {}): Harness {
 }
 
 /** As `setup`, with a second server of the same installation; `second` talks to that one. */
-export function pair(options: Setup): { harness: Harness; second: Client } {
+export function pair(options: Setup): { harness: Harness; second: Client; log: () => string } {
   const harness = new Harness(options);
   let other: Server | undefined;
   before(
@@ -323,5 +323,6 @@ export function pair(options: Setup): { harness: Harness; second: Client } {
     if (!other) throw new Error('The second server has not started');
     return other.origin;
   };
-  return { harness, second: new Client(origin, harness.timeline) };
+  const log = () => other?.tail() ?? '';
+  return { harness, second: new Client(origin, harness.timeline), log };
 }

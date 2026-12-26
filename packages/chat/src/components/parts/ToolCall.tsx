@@ -36,6 +36,7 @@ import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
 import { TOOL_ROW_CLASSES } from './rows';
 import { ToolAuthWarning } from './auth';
+import { RowNote } from './rating';
 
 const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary overflow-hidden rounded-lg border`;
 
@@ -575,6 +576,7 @@ export default function ToolCall({
           />
         </div>
       )}
+      <RowNote open={showInfo && phase === 'completed'} />
       <div
         className="tool-call-expand"
         style={

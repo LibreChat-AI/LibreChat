@@ -4,6 +4,7 @@ export * from './bedrock';
 export * from './balance';
 export * from './config';
 export * from './clientLimits';
+export * from './revision';
 export * from './footer';
 export * from './theme';
 export * from './themes';

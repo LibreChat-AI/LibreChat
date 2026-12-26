@@ -83,6 +83,7 @@ jest.mock('../Convo', () => ({
 }));
 
 import ProjectsSection from '../ProjectsSection';
+import { stubStartupConfig } from 'test/requests';
 
 const renderSection = (editor?: React.ReactNode) =>
   render(
@@ -243,7 +244,7 @@ describe('ProjectsSection row menus', () => {
 
 describe('sidebar project editing', () => {
   beforeEach(() => {
-    jest.spyOn(request, 'get').mockResolvedValue({ appTitle: 'LibreChat' });
+    stubStartupConfig({ appTitle: 'LibreChat' });
   });
   afterEach(() => jest.restoreAllMocks());
   const edit = (row: number) => {

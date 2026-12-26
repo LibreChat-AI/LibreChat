@@ -3,6 +3,7 @@ import type { PointerEvent, RefObject } from 'react';
 import type { NavLink } from '~/common';
 import { isRtlElement } from '~/hooks/Nav/useDirection';
 import SidePanelNav from '~/components/SidePanel/Nav';
+import { UpdateLine } from '~/components/Update';
 import ExpandedPanel from './ExpandedPanel';
 import { useLocalize } from '~/hooks';
 
@@ -67,7 +68,12 @@ function Sidebar({
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
           >
-            <SidePanelNav links={links} expanded={expanded} />
+            <div className="flex h-full flex-col">
+              <div className="min-h-0 flex-1">
+                <SidePanelNav links={links} expanded={expanded} />
+              </div>
+              <UpdateLine className="mx-2 mb-2" />
+            </div>
           </nav>
         )}
       </div>

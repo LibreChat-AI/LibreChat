@@ -22,6 +22,7 @@
     "reinstall": "node config/update.js -l -g",
     "smart-reinstall": "node config/smart-reinstall.js",
     "b:lock": "bun pm migrate --force && bun install --lockfile-only",
+    "b:shared": "bun install --frozen-lockfile --config=bunfig.shared.toml",
     "b:reinstall": "bun config/update.js -b -l -g",
     "reinstall:docker": "node config/update.js -d -g",
     "update:local": "node config/update.js -l",

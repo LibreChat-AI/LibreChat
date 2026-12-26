@@ -11,6 +11,7 @@ const {
   generateBackupCodes,
 } = require('~/server/services/twoFactorService');
 const { setAuthTokens } = require('~/server/services/AuthService');
+const { onSignIn } = require('~/server/services/SignIn');
 const {
   getUserById,
   updateUser,
@@ -25,6 +26,7 @@ const {
 module.exports = createEnrollmentControllers({
   endpoint: getAzureResponseEndpoint(process.env),
   getAppConfig,
+  onSignIn,
   getUserById,
   getTOTPSecret,
   matchTOTPStep,

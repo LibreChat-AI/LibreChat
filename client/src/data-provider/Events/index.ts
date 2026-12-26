@@ -335,22 +335,36 @@ export function useEventOffer(agentId: string, enabled = true) {
   );
 }
 
+/** How a grant stands, and when it was given and ends while it is in force. */
+export interface GrantStanding {
+  state: RunGrantView['state'];
+  endsAt?: number;
+  givenAt?: number;
+}
+
 /**
  * The state of the grant every subscription the caller owns holds, by subscription id, read in
  * one request so a list can group the ones that need attention before it renders. Empty while
  * disabled, loading or failed; a subscription whose grant could not be read is absent.
  */
-export function useEventGrantStates(enabled = true): Map<string, RunGrantView['state']> {
+export function useEventGrantStates(enabled = true): Map<string, GrantStanding> {
   const query = useQuery<SubscriptionGrantStates>(
     [QueryKeys.agentEventSubscriptionGrants],
     () => dataService.getAgentEventSubscriptionGrants(),
     { enabled, retry: false, refetchOnWindowFocus: true },
   );
-  const states = query.data?.states;
-  return useMemo(
-    () => new Map(enabled && states != null ? Object.entries(states) : []),
-    [enabled, states],
-  );
+  const grants = query.data;
+  return useMemo(() => {
+    const standings = new Map<string, GrantStanding>();
+    if (!enabled || grants == null) return standings;
+    for (const [id, state] of Object.entries(grants.states))
+      standings.set(id, {
+        state,
+        endsAt: grants.ends?.[id],
+        givenAt: grants.given?.[id],
+      });
+    return standings;
+  }, [enabled, grants]);
 }
 
 export function useEventGrantMutations(id: string) {

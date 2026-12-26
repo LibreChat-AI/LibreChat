@@ -212,6 +212,8 @@ export interface Setup {
   signIn?: boolean;
   /** A person's own provider key (`OWN` in `config.mts`), actions, and a signed-in code service. */
   stored?: boolean;
+  /** Automations ask their owner which tools they may use, and events are accepted. */
+  granted?: boolean;
   /**
    * What few deployments turn on: agents that build agents, approvals an agent asks for and
    * remembers, and counts of what is used. Nothing caches the groups a person is in.

@@ -53,6 +53,8 @@ export interface FunctionTool {
  * Based on the configuration defined in api/server/services/Config/getAppConfig.js
  */
 export interface AppConfig {
+  /** Changes whenever the settings this config was built from do; equal settings share one. */
+  revision?: string;
   /** The main custom configuration */
   config: Partial<TCustomConfig>;
   /** OCR configuration */

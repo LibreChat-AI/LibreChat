@@ -46,7 +46,7 @@ function build(
     connections,
     access: async () => 'ok',
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
-    grantStates: async () => ({}),
+    grantStates: async () => ({ states: {} }),
     runs: createTriggerRuns(mongoose),
     receipts: methods.getManualSubscriptionReceipts,
     ...(withLog && { log }),

@@ -747,7 +747,8 @@ export type TCodeControlPlane = {
 export type TCodeEnvironmentsResponse = {
   environments: TCodeEnvironmentSummary[];
   controlPlanes: TCodeControlPlane[];
-  /** The address `lc-code setup` takes, when this user may approve a computer in the browser. */
+  /** The address `lc-code setup` takes, when this user may approve a computer in the browser
+   *  and Code API can finish it. */
   setupInstance?: string;
 };
 
@@ -1524,6 +1525,12 @@ export type TUpdateFeedbackResponse = {
   messageId: string;
   conversationId: string;
   feedback?: TMinimalFeedback;
+};
+
+/** Names one tool call of a message. A provider may repeat a call id, so its step belongs to it. */
+export type TAcceptRatingRequest = {
+  toolCallId: string;
+  stepId?: string;
 };
 
 export type TBalanceResponse = {

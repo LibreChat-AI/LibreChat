@@ -75,11 +75,98 @@ describe('Automations items', () => {
         ['write', 'any'],
         (c) => c.provider,
         localize,
-        state,
+        { state },
       ).attention;
     expect(attention('agent', 'missing')).toBeUndefined();
     expect(attention('agent', 'changed')).toBeDefined();
     expect(attention(undefined, 'missing')).toBeDefined();
+  });
+
+  describe('tool access about to end', () => {
+    const HOUR = 3_600_000;
+    const event = (endsAt: number, overrides: Partial<Subscription> = {}, givenAt?: number) =>
+      eventItem(
+        { ...baseSubscription, ...overrides },
+        connections,
+        ['write', 'any'],
+        (c) => c.provider,
+        localize,
+        { state: 'active', endsAt, givenAt },
+      ).attention?.label;
+    const timed = (endsAt: number, overrides: Partial<TSchedule> = {}, givenAt?: number) =>
+      scheduleItem(
+        {
+          ...baseSchedule,
+          accessEndsAt: new Date(endsAt).toISOString(),
+          ...(givenAt != null && { accessGivenAt: new Date(givenAt).toISOString() }),
+          ...overrides,
+        },
+        localize,
+        'en',
+        true,
+        0,
+      ).attention?.label;
+
+    it.each([
+      ['schedule', timed],
+      ['event', event],
+    ])('is told a day before, and once it has ended, for a %s', (_kind, label) => {
+      expect(label(Date.now() + 25 * HOUR)).toBeUndefined();
+      expect(label(Date.now() + 23 * HOUR)).toBe('com_ui_automations_access_ends_soon');
+      expect(label(Date.now() - 1)).toBe('com_ui_events_grant_expired');
+      // Paused by its owner: nothing runs, so nothing is asked of them.
+      expect(label(Date.now() - 1, { enabled: false })).toBeUndefined();
+    });
+
+    it.each([
+      ['schedule', timed],
+      ['event', event],
+    ])('says nothing of a %s just given a day, until its last quarter', (_kind, label) => {
+      const at = (left: number, length: number) => {
+        const endsAt = Date.now() + left * HOUR;
+        return label(endsAt, {}, endsAt - length * HOUR);
+      };
+      expect(at(24, 24)).toBeUndefined();
+      expect(at(7, 24)).toBeUndefined();
+      expect(at(5, 24)).toBe('com_ui_automations_access_ends_soon');
+      // A week is still told of a day before, not a quarter of a week.
+      expect(at(25, 168)).toBeUndefined();
+      expect(at(23, 168)).toBe('com_ui_automations_access_ends_soon');
+    });
+
+    it('names an ended grant the same way when the server says it has ended', () => {
+      const { attention } = eventItem(
+        baseSubscription,
+        connections,
+        ['write', 'any'],
+        (c) => c.provider,
+        localize,
+        { state: 'expired' },
+      );
+      expect(attention?.label).toBe('com_ui_events_grant_expired');
+    });
+
+    it('asks nothing about a run that failed for ended access once it is given again', () => {
+      const expired = {
+        server: 'warehouse',
+        status: 'mcp_reauth_required',
+        reason: 'consent_expired',
+      } as const;
+      const failed = (mcp: NonNullable<TSchedule['lastRun']>['mcp']): Partial<TSchedule> => ({
+        lastRun: { status: 'error', firedAt: '2026-12-01T08:00:00Z', mcp },
+      });
+      const later = Date.now() + 100 * HOUR;
+      expect(timed(later, failed([expired]))).toBeUndefined();
+      expect(timed(Date.now() - 1, failed([expired]))).toBe('com_ui_automations_result_failed');
+      expect(
+        timed(later, failed([expired, { server: 'mail', status: 'mcp_reauth_required' }])),
+      ).toBe('com_ui_automations_result_failed');
+    });
+
+    it('does not hide what went wrong in the last run', () => {
+      const lastRun = { status: 'error', firedAt: '2026-12-01T08:00:00Z' } as const;
+      expect(timed(Date.now() - 1, { lastRun })).toBe('com_ui_automations_result_failed');
+    });
   });
 
   it('keeps a failed schedule under Needs attention while its next run waits', () => {

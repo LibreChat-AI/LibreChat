@@ -35,6 +35,18 @@ describe('Babel versions for react-ts previews', () => {
       expect(dependencies['@babel/runtime']).toBe('7.29.17');
     },
   );
+
+  it.each(['application/vnd.react', 'react', 'application/vnd.mermaid', 'text/html', 'unknown'])(
+    'pins every preview dependency for %s to an exact version',
+    (type) => {
+      const dependencies = getDependencies(type);
+      const entries = Object.entries(dependencies);
+      expect(entries.length).toBeGreaterThan(0);
+      for (const [pkg, version] of entries) {
+        expect([pkg, version]).toEqual([pkg, expect.stringMatching(/^\d+\.\d+\.\d+$/)]);
+      }
+    },
+  );
 });
 
 describe('SVG artifact template mapping (#16087)', () => {

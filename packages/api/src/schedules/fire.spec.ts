@@ -1419,6 +1419,27 @@ it('never reserves or dispatches a new chat for a stored fixed target', async ()
 });
 
 describe('a server that cannot be reached', () => {
+  // Two hours after the daily run, as a wait also ends shortly before the schedule's next run.
+  // Only the date is held; the timers stay real.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-01T15:00:00Z'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
   const WAITING: ScheduleLimits = { ...LIMITS, mcpWaitMinutes: 5 };
   const down = (server = 'ClickStack') =>
     new PreflightError([

@@ -21,6 +21,7 @@ import ProgressText from './ProgressText';
 import PtcToolTrace from './PtcToolTrace';
 import BareStatus from './BareStatus';
 import CopyButton from './CopyButton';
+import { RowNote } from './rating';
 import LangIcon from './LangIcon';
 
 /** The SDK's sandbox executors emit this line in place of empty stdout. */
@@ -236,6 +237,7 @@ export default function BashCall({
           />
         </div>
       )}
+      <RowNote open={showCode && phase === 'completed'} />
       <div
         className="tool-call-expand"
         style={

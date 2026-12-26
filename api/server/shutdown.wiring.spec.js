@@ -131,6 +131,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         configureServerTimeouts: () => {},
         setupGracefulShutdown: () => events.push('setupGracefulShutdown'),
         GenerationJobManager: {
+          setExpiryReasonWriter() {},
           setApprovalExpiredHandler() {},
           setAdmissionGuard() {},
           setTerminalHostActionHandler() {},
@@ -596,6 +597,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         shellOpenerHeaders: () => ({}),
         configureServerTimeouts: () => {},
         GenerationJobManager: {
+          setExpiryReasonWriter() {},
           setApprovalExpiredHandler() {},
           setAdmissionGuard() {},
           setTerminalHostActionHandler() {},

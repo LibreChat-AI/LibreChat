@@ -26,6 +26,8 @@ jest.mock('~/server/services/twoFactorService', () => ({
   generateBackupCodes: (...args) => store.generateBackupCodes(...args),
 }));
 
+jest.mock('~/server/services/SignIn', () => ({ onSignIn: jest.fn() }));
+
 jest.mock('~/server/services/AuthService', () => ({
   setAuthTokens: (...args) => mockSetAuthTokens(...args),
 }));

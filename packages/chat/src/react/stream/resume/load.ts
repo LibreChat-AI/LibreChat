@@ -44,7 +44,7 @@ export function useResumeOnLoad(
   getMessages: () => TMessage[] | undefined,
   runIndex = 0,
   messagesLoaded = true,
-): void {
+): boolean {
   const jotaiStore = useStore();
   const cache = useChatHost().useMessageCache();
   const setSubmission = useSetAtom(submissionByIndex(runIndex));
@@ -207,6 +207,7 @@ export function useResumeOnLoad(
     dataUpdatedAt: streamStatusUpdatedAt,
     isSuccess,
     isFetching,
+    isError,
   } = streamHost.useStreamStatus(conversationId, shouldCheck, visit);
 
   useEffect(() => {
@@ -506,4 +507,19 @@ export function useResumeOnLoad(
     hasLiveSubmissionForThisConvo,
     attachedGenerationCreatedAt,
   });
+
+  return (
+    resumableEnabled &&
+    Boolean(conversationId) &&
+    conversationId !== Constants.NEW_CONVO &&
+    !isSubmitting &&
+    (attachedGenerationCreatedAt != null ||
+      (!hasActiveSubmissionForThisConvo &&
+        processedConvoRef.current !== conversationId &&
+        (isFetching ||
+          !messagesLoaded ||
+          !startupConfigSettled ||
+          (isSuccess && streamStatus?.active === true && Boolean(streamStatus.streamId)) ||
+          (!isSuccess && isError !== true))))
+  );
 }

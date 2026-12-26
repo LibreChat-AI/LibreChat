@@ -165,7 +165,7 @@ beforeEach(async () => {
   grantStates = jest.fn<
     ReturnType<SubscriptionHost['grantStates']>,
     Parameters<SubscriptionHost['grantStates']>
-  >(async () => ({}));
+  >(async () => ({ states: {} }));
   app = build();
 });
 
@@ -643,10 +643,13 @@ describe('the grant', () => {
   });
 
   it("reads every grant of the caller's subscriptions together, as the caller", async () => {
-    grantStates.mockResolvedValueOnce({ one: 'missing', two: 'active' });
+    grantStates.mockResolvedValueOnce({
+      states: { one: 'missing', two: 'active' },
+      ends: { two: 1 },
+    });
     const res = await request(app).get('/subscriptions/grants').set('x-tenant', 'tenant-a');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ states: { one: 'missing', two: 'active' } });
+    expect(res.body).toEqual({ states: { one: 'missing', two: 'active' }, ends: { two: 1 } });
     expect(grantStates).toHaveBeenCalledWith({ ownerId: OWNER, tenantId: 'tenant-a' });
     await request(app).get('/subscriptions/grants').set('x-user', OTHER);
     expect(grantStates).toHaveBeenLastCalledWith({ ownerId: OTHER, tenantId: null });

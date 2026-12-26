@@ -44,3 +44,20 @@ export type ToolResultsPage = {
   partial: boolean;
 };
 export type UsageSection = ItemUsage & { kind: UsageKind; items: UsageRow[] };
+
+/** A check of whether a tool call's result delivers what its label says. Never holds text of either. */
+export interface ToolRating {
+  verdict: 'yes' | 'partly' | 'no';
+  /** The chance that the result delivers in full, from 0 to 1. Absent when the check gives none. */
+  probability?: number;
+  reason?: 'cut_off' | 'nothing_relevant' | 'only_part' | 'wrong_target' | 'other';
+  /** The reader said that the result is fine. The verdict of the check stays as it was. */
+  accepted?: boolean;
+}
+
+/** Payload of `StepEvents.ON_TOOL_RATING`. It follows the close of the step, so nothing waits for it. */
+export interface ToolRatingEvent {
+  /** The run step of the call. */
+  id: string;
+  rating: ToolRating;
+}

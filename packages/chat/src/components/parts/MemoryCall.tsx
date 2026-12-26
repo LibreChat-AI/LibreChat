@@ -16,6 +16,7 @@ import { AttachmentGroup } from './Attachment';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
 import MemoryInfo from './MemoryInfo';
+import { RowNote } from './rating';
 
 export default function MemoryCall({
   toolName,
@@ -100,6 +101,7 @@ export default function MemoryCall({
           />
         </div>
       )}
+      <RowNote open={showCode && phase === 'completed'} />
       <div
         className="tool-call-expand"
         style={

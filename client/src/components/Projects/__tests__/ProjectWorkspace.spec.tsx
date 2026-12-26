@@ -10,6 +10,7 @@ import type {
   TConversation,
 } from 'librechat-data-provider';
 import ProjectWorkspace from '../ProjectWorkspace';
+import { stubStartupConfig } from 'test/requests';
 import store from '~/store';
 
 jest.mock('@librechat/client', () => ({
@@ -132,6 +133,7 @@ const renderWorkspace = (client = createQueryClient()) =>
 
 describe('ProjectWorkspace', () => {
   let getSpy: jest.SpyInstance;
+  let configSpy: jest.SpyInstance;
   let projectRequests: URL[];
   let convoRequests: URL[];
   let handleProjectRequest: (url: URL) => Promise<TChatProject>;
@@ -145,11 +147,9 @@ describe('ProjectWorkspace', () => {
     handleOtherRequest = async () => ({ ...sampleProject, _id: 'proj-2', permissions: 1 });
     handleConvosRequest = async () => ({ conversations: [], nextCursor: null });
 
+    configSpy = stubStartupConfig({ ragEnabled: false, projects: {} });
     getSpy = jest.spyOn(request, 'get').mockImplementation(async (rawUrl: string) => {
       const parsed = new URL(rawUrl, 'http://localhost');
-      if (parsed.pathname === '/api/config') {
-        return { ragEnabled: false, projects: {} };
-      }
       if (parsed.pathname === '/api/agents/chat/active') {
         return { activeJobIds: [] };
       }
@@ -170,6 +170,7 @@ describe('ProjectWorkspace', () => {
 
   afterEach(() => {
     getSpy.mockRestore();
+    configSpy.mockRestore();
   });
 
   it('formats large conversationCount in the chats heading', async () => {

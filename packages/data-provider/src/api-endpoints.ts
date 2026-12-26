@@ -943,6 +943,12 @@ export const artifactReport = (id: string, number: number) =>
 
 export const artifactMarkup = (id: string, number: number) =>
   `${artifactVersion(id, number)}/markup`;
+export const artifactNotes = (id: string) => `${artifact(id)}/notes`;
+export const artifactNoteNames = (id: string) => `${artifact(id)}/note-names`;
+export const artifactNote = (id: string, noteId: string) =>
+  `${artifactNotes(id)}/${encodeURIComponent(noteId)}`;
+export const artifactVersionNotes = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/notes`;
 export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;
 export const artifactQuestion = (id: string, number: number) =>
   `${artifactVersion(id, number)}/consent`;
@@ -1060,6 +1066,10 @@ export const banner = () => `${BASE_URL}/api/banner`;
 // Message Feedback
 export const feedback = (conversationId: string, messageId: string) =>
   `${BASE_URL}/api/messages/${conversationId}/${messageId}/feedback`;
+
+// Rating of a tool call
+export const toolRating = (conversationId: string, messageId: string) =>
+  `${BASE_URL}/api/messages/${encodeURIComponent(conversationId)}/${encodeURIComponent(messageId)}/rating`;
 
 // Two-Factor Endpoints
 export const enableTwoFactor = () => `${BASE_URL}/api/auth/2fa/enable`;

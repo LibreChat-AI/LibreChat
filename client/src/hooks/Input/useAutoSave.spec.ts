@@ -1,4 +1,5 @@
 const mockSetDraftEphemeralAgent = jest.fn();
+const mockSaveDrafts = { current: true };
 
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
@@ -9,7 +10,7 @@ jest.mock('recoil', () => ({
 jest.mock('~/store', () => ({ ephemeralAgentByConvoId: (id: string) => id }));
 
 jest.mock('~/Providers/ChatSettingsContext', () => ({
-  useChatSettings: () => ({ saveDrafts: true }),
+  useChatSettings: () => ({ saveDrafts: mockSaveDrafts.current }),
 }));
 
 jest.mock('~/Providers', () => ({
@@ -1857,5 +1858,39 @@ describe('useAutoSave composer registration', () => {
 
     expect(setDraft).not.toHaveBeenCalled();
     jest.useRealTimers();
+  });
+});
+
+describe('useAutoSave — what a reload brings back', () => {
+  const uploaded = { file_id: 'uploaded', progress: 1 } as ExtendedFile;
+  const files = new Map([['uploaded', uploaded]]);
+  const setup = () =>
+    renderHook(() =>
+      useAutoSave({
+        conversationId: 'convo-stored',
+        textAreaRef: makeTextAreaRef(),
+        files,
+        setFiles: jest.fn(),
+      }),
+    ).result.current.isStored;
+
+  afterEach(() => {
+    mockSaveDrafts.current = true;
+  });
+
+  it('counts the words and files the saved draft holds, and no others', () => {
+    const isStored = setup();
+    mockGetDraft.mockReturnValue('words');
+    expect(isStored('words', files)).toEqual({ text: true, files: true });
+    expect(isStored('words and more', files).text).toBe(false);
+    const running = { file_id: 'running', progress: 0.5 } as ExtendedFile;
+    expect(isStored('words', new Map([['running', running]])).files).toBe(false);
+  });
+
+  it('counts nothing while drafts are not saved', () => {
+    mockSaveDrafts.current = false;
+    const isStored = setup();
+    mockGetDraft.mockReturnValue('words');
+    expect(isStored('words', files)).toEqual({ text: false, files: false });
   });
 });

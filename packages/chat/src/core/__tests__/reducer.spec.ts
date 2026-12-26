@@ -162,6 +162,23 @@ describe('reduceStep', () => {
     },
   );
 
+  it('puts a rating on the call of its step, and drops one for an unseen step', () => {
+    const state = createStreamState();
+    const { ctx, read } = createContext();
+    const rate = (id: string, verdict: 'yes' | 'no'): StepEvent => ({
+      event: StepEvents.ON_TOOL_RATING,
+      data: { id, rating: { verdict } },
+    });
+    reduceStep(state, toolStep('s0', 0, 'one', 'find'), ctx);
+    reduceStep(state, toolStep('s1', 1, 'two', 'find'), ctx);
+    reduceStep(state, rate('s1', 'no'), ctx);
+    reduceStep(state, rate('s9', 'yes'), ctx);
+    const calls = responseContent(read())?.map((part) =>
+      part?.type === ContentTypes.TOOL_CALL ? part.tool_call.rating : undefined,
+    );
+    expect(calls).toEqual([undefined, { verdict: 'no' }]);
+  });
+
   it('holds deltas for an unseen step and replays them, in order, when it opens', () => {
     const state = createStreamState();
     const { ctx, writes, read } = createContext();

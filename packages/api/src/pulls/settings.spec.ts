@@ -235,4 +235,41 @@ describe('resolvePullRequestRecording', () => {
       enabled: false,
     });
   });
+
+  describe('in a process without the secrets', () => {
+    const oauth = { clientId: '${PR_ID}', clientSecret: '${PR_SECRET}' };
+    const recorded = { enabled: true, host: 'github.com' };
+
+    it('records when people can connect their account', () => {
+      expect(resolvePullRequestRecording({ oauth }, {})).toEqual(recorded);
+      expect(resolvePullRequestRecording(undefined, {}, { github: { oauthApp: oauth } })).toEqual(
+        recorded,
+      );
+      expect(resolvePullRequestRecording(undefined, {}, { github: { app: oauth } })).toEqual(
+        recorded,
+      );
+    });
+
+    it('records when a token is configured for some repositories', () => {
+      const token = '${PR_TOKEN}';
+      expect(resolvePullRequestRecording({ token, allowAllRepositories: true }, {})).toEqual(
+        recorded,
+      );
+      expect(resolvePullRequestRecording({ token }, {}).enabled).toBe(false);
+    });
+
+    it('still records nothing when the settings turn it off or name no variable', () => {
+      const github = { oauthApp: oauth, features: { pulls: false } };
+      expect(resolvePullRequestRecording({ enabled: false, oauth }, {}).enabled).toBe(false);
+      expect(resolvePullRequestRecording(undefined, {}, { github }).enabled).toBe(false);
+      expect(
+        resolvePullRequestRecording({ oauth: { clientId: 'id', clientSecret: 'secret' } }, {})
+          .enabled,
+      ).toBe(false);
+    });
+
+    it('does not offer lookups there', () => {
+      expect(isPullRequestFeatureActive({ oauth }, {})).toBe(false);
+    });
+  });
 });

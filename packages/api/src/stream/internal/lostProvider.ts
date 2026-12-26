@@ -104,6 +104,10 @@ export async function endLostProviders({
   stopping: () => boolean;
   end: (lost: LostProvider) => Promise<void>;
 }): Promise<void> {
+  const later = ({ streamId }: LostProvider, reason: string) =>
+    logger.warn(
+      `[GenerationJobManager] A run whose process is gone is left for later, ${reason}: ${streamId}`,
+    );
   const found = await store.findLostProviders(afterMs, LOST_PROVIDER_LOOK_MS);
   for (const lost of found) {
     if (stopping()) return;
@@ -112,8 +116,14 @@ export async function endLostProviders({
       const job = await store.getJob(lost.streamId);
       if (job?.createdAt !== lost.createdAt) continue;
       const epoch = job.providerWritesFenced ? await fenceOwner(job, fence) : undefined;
-      if (job.providerWritesFenced && epoch == null) continue;
-      if (!(await store.releaseLostProvider(lost, epoch))) continue;
+      if (job.providerWritesFenced && epoch == null) {
+        later(lost, 'as its process may still save');
+        continue;
+      }
+      if (!(await store.releaseLostProvider(lost, epoch))) {
+        later(lost, 'as its job has changed');
+        continue;
+      }
       logger.warn(`[GenerationJobManager] Ending a run whose process is gone: ${lost.streamId}`);
       await end(lost);
     } catch (error) {

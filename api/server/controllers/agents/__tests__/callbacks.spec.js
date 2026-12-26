@@ -6,6 +6,7 @@ jest.mock('nanoid', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  stampToolRating: jest.requireActual('@librechat/api').stampToolRating,
   getEditSource: jest.requireActual('@librechat/api').getEditSource,
   getReplacer: jest.requireActual('@librechat/api').getReplacer,
   collectGoogleThoughtSignatures: (...args) =>
@@ -2072,6 +2073,43 @@ describe('tool dispatch timing', () => {
       toolPreparationDurationMs: 50_000,
       toolExecutionDurationMs: 200,
     });
+  });
+});
+
+describe('tool rating', () => {
+  it('keeps the rating on the stored call and sends it on', async () => {
+    const { GenerationJobManager } = require('@librechat/api');
+    const { GraphEvents, createContentAggregator } = jest.requireActual('@librechat/agents');
+    const { getDefaultHandlers } = require('../callbacks');
+    const { contentParts, aggregateContent, stepMap } = createContentAggregator();
+    const handlers = getDefaultHandlers({
+      res: { write: jest.fn() },
+      contentParts,
+      stepMap,
+      aggregateContent,
+      toolEndCallback: jest.fn(),
+      collectedUsage: [],
+      streamId: 'run',
+    });
+    aggregateContent({
+      event: GraphEvents.ON_RUN_STEP,
+      data: {
+        id: 'step-1',
+        index: 0,
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [{ id: 'call-1', name: 'query', args: '{}' }],
+        },
+      },
+    });
+    const data = { id: 'step-1', rating: { verdict: 'yes', probability: 0.9 } };
+    await handlers[StepEvents.ON_TOOL_RATING].handle(StepEvents.ON_TOOL_RATING, data);
+    expect(contentParts[0].tool_call.rating).toEqual(data.rating);
+    expect(GenerationJobManager.emitChunk).toHaveBeenCalledWith(
+      'run',
+      { event: StepEvents.ON_TOOL_RATING, data },
+      expect.anything(),
+    );
   });
 });
 

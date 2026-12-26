@@ -469,4 +469,46 @@ describe('HoverButtons', () => {
       expect(screen.queryByTestId('regenerate-generation-button')).toBeNull();
     });
   });
+
+  it('keeps Regenerate enabled and keyboard-reachable on a blank stopped answer', () => {
+    const emptyStopped = {
+      ...answer,
+      text: '',
+      content: [],
+      unfinished: true,
+      error: false,
+    } as TMessage;
+    const regenerate = jest.fn();
+    render(
+      <ChatContext.Provider
+        value={{ index: 0, isSubmitting: false, readOnly: false } as ChatContract}
+      >
+        <MessagesHostProvider
+          host={createMessagesHost({ useGetMessages: () => () => [question, emptyStopped] })}
+        >
+          <HoverButtons
+            index={0}
+            isLast={true}
+            isEditing={false}
+            message={emptyStopped}
+            conversation={conversation}
+            enterEdit={jest.fn()}
+            regenerate={regenerate}
+            handleContinue={jest.fn()}
+            copyToClipboard={jest.fn()}
+            getCanCopy={() => false}
+            latestMessageId={emptyStopped.messageId}
+          />
+        </MessagesHostProvider>
+      </ChatContext.Provider>,
+    );
+    const button = screen.getByRole('button', { name: 'Regenerate' });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('aria-hidden');
+    expect(button).not.toHaveAttribute('tabindex', '-1');
+    button.focus();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(regenerate).toHaveBeenCalledTimes(1);
+  });
 });

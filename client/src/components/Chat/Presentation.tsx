@@ -359,6 +359,7 @@ export default function Presentation({
               onAsk={hasAgent ? askAgent : undefined}
               fileLimit={startupConfig?.exhibitsFileSizeLimit}
               canMark={startupConfig?.exhibitsMarkup}
+              canNote={startupConfig?.exhibitsNotes}
             />
           </PublicLinksContext.Provider>
         </Suspense>

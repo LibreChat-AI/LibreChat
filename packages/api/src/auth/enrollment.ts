@@ -13,6 +13,7 @@ import type {
   StoredTwoFactorAccount,
 } from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
+import type { SignInListener } from './renewal';
 import {
   TOKEN_RETIREMENT_FIELDS,
   hasPasswordResetSince,
@@ -134,6 +135,7 @@ export type EnrollmentUserWrite = (
 export interface EnrollmentControllerDependencies
   extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret'> {
   endpoint?: string;
+  onSignIn?: SignInListener;
   getAppConfig?: TwoFactorConfigReader;
   updateUser: EnrollmentUserWrite;
   /** Resolves once no cached auth document from before the enrollment can be served. */
@@ -293,7 +295,9 @@ export function createEnrollmentControllers(
         return res.status(401).json({ message: 'Invalid or expired temporary token' });
       }
 
-      return res.status(200).json({ token: authToken, user: userData });
+      res.status(200).json({ token: authToken, user: userData });
+      deps.onSignIn?.(user);
+      return res;
     } catch (err) {
       logger.error('[verify2FAWithTempToken]', err);
       return res.status(500).json({ message: 'Something went wrong' });
@@ -407,7 +411,9 @@ export function createEnrollmentControllers(
           .json({ message: 'Password was reset during setup, please sign in again' });
       }
 
-      return res.status(200).json({ token: authToken, user: userData });
+      res.status(200).json({ token: authToken, user: userData });
+      deps.onSignIn?.(result.user);
+      return res;
     } catch (err) {
       logger.error('[finalize2FASetup]', err);
       return res.status(500).json({ message: 'Something went wrong' });

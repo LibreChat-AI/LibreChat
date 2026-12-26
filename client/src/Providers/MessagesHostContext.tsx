@@ -1,9 +1,13 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useSetAtom, useAtomValue } from 'jotai';
+import { useToastContext } from '@librechat/client';
 import { useRecoilState, useRecoilValue } from 'recoil';
 import { coveredByCompaction } from 'librechat-data-provider';
 import { EventSubagentActivityGroup } from '@librechat/chat/components';
-import { useUpdateFeedbackMutation } from 'librechat-data-provider/react-query';
+import {
+  useAcceptRatingMutation,
+  useUpdateFeedbackMutation,
+} from 'librechat-data-provider/react-query';
 import {
   setDefaultMessagesHost,
   useStreamedAttachments,
@@ -12,6 +16,7 @@ import {
 import type {
   ForkEvents,
   MessageFeedbackWrite,
+  RatingAccept,
   MessageCopy,
   MessagesHost,
   MessageCopyInput,
@@ -21,6 +26,7 @@ import type {
 } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import {
+  useLocalize,
   hasCopyableText,
   useNavigateToConvo,
   getMessageClipboardSource,
@@ -148,6 +154,21 @@ function useAppMessageFeedback(conversationId: string, messageId: string): Messa
   );
 }
 
+function useAppAcceptRating(conversationId: string, messageId: string): RatingAccept {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const { mutateAsync } = useAcceptRatingMutation(conversationId, messageId);
+  return useCallback<RatingAccept>(
+    (call) => {
+      /** On the request itself: the control that sent it is gone by the time it fails. */
+      mutateAsync(call).catch(() =>
+        showToast({ message: localize('com_ui_rating_fine_error'), status: 'error' }),
+      );
+    },
+    [mutateAsync, localize, showToast],
+  );
+}
+
 function useAppHasPendingTurn(conversationId: string): boolean {
   return useAtomValue(revealedQueuedTurnFamily(conversationId)) != null;
 }
@@ -185,6 +206,7 @@ export const appMessagesHost: MessagesHost = {
   useGetAddedConvo,
   useStreamedAttachments,
   useMessageFeedback: useAppMessageFeedback,
+  useAcceptRating: useAppAcceptRating,
   renderMessageAudio: (props) => <AppMessageAudio {...props} />,
   renderMessageUsage: (props) => <MessageUsage {...props} />,
   useScreenshotTarget: () => useScreenshot().screenshotTargetRef,

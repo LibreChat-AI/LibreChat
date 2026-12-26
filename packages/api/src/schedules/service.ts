@@ -591,6 +591,7 @@ export function createScheduleLimitsResolver(
           ...(config.mcpConsent.requireAfter != null && {
             requireAfterMs: Date.parse(config.mcpConsent.requireAfter),
           }),
+          ...(config.mcpConsent.renewOnSignIn === false && { renewOnSignIn: false as const }),
         },
       }),
       maxPerUser: config.maxPerUser ?? DEFAULT_SCHEDULE_LIMITS.maxPerUser,

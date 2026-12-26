@@ -2,6 +2,8 @@ import express from 'express';
 import type { Router } from 'express';
 import type {
   TArtifact,
+  TArtifactNote,
+  TKeepArtifactNotes,
   TArtifactVersion,
   TArtifactVersionSummary,
 } from '../../packages/data-provider/src/types/exhibits.ts';
@@ -108,6 +110,8 @@ export function createLibrary(
   const reports = new Map<string, unknown>();
   /** What was sent of each drawing. */
   const markups: unknown[] = [];
+  /** What was kept on each artifact. Everybody but the person `ana` reads it as hers. */
+  const kept = new Map<string, TArtifactNote[]>();
 
   const artifactOf = (id: string, { permissions, versions, fixture }: Shelf): TArtifact => ({
     _id: id,
@@ -118,6 +122,7 @@ export function createLibrary(
     kind: fixture?.kind ?? 'html',
     title: fixture?.title ?? 'Garden shop report',
     currentVersion: versions.length,
+    ...(kept.get(id)?.length && { isNoted: true }),
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   });
@@ -203,6 +208,33 @@ export function createLibrary(
   router.post('/:id/versions/:number/markup', ({ body }, res) => {
     markups.push(body);
     res.status(201).json({ markupId: `mk_${String(markups.length).padStart(16, '0')}` });
+  });
+  router.get('/:id/notes', ({ params }, res) => {
+    const notes = (kept.get(params.id) ?? []).map((note) => ({ ...note, isOwn: false }));
+    res.json({ notes });
+  });
+  router.post('/:id/versions/:number/notes', ({ params, body }, res) => {
+    const input: TKeepArtifactNotes = body;
+    const notes = kept.get(params.id) ?? [];
+    const added = input.marks.map((mark, i) => ({
+      ...mark,
+      size: input.size,
+      version: Number(params.number),
+      noteId: `nt_${notes.length + i}`,
+      author: 'Ana',
+      isOwn: true,
+      createdAt: new Date(Date.UTC(2026, 11, 1, 9)).toISOString(),
+    }));
+    kept.set(params.id, [...notes, ...added]);
+    res.status(201).json({ notes: kept.get(params.id) });
+  });
+  router.delete('/:id/notes/:noteId', ({ params }, res) => {
+    const notes = kept.get(params.id) ?? [];
+    kept.set(
+      params.id,
+      notes.filter(({ noteId }) => noteId !== params.noteId),
+    );
+    res.status(204).end();
   });
   router.get('/:id/versions/:number/report', ({ params }, res) => {
     res.json(reports.get(`${params.id}:${params.number}`) ?? null);

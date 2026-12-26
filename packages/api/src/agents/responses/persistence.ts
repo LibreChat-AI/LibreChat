@@ -9,7 +9,13 @@ import type { Agents } from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from './types';
 import type { CitationReceipt } from './annotations';
 import type { InternalMessage } from './service';
-import { responseCauses, responseSubagents, responseSummary, responseToolRound } from './types';
+import {
+  responseCauses,
+  responseRatings,
+  responseSubagents,
+  responseSummary,
+  responseToolRound,
+} from './types';
 import { attachSubagentContent, copySubagentBuffers } from '../aggregation';
 
 const rootParent = String(Constants.NO_PARENT);
@@ -56,6 +62,7 @@ export function projectResponseMessage(
         | typeof responseSummary
         | typeof responseSubagents
         | typeof responseCauses
+        | typeof responseRatings
       >
     >,
   mcpServerNames?: Readonly<Record<string, string>>,
@@ -96,6 +103,7 @@ export function projectResponseMessage(
         runStepStatus = response.status;
       }
       const cause = response[responseCauses]?.get(item.call_id);
+      const rating = response[responseRatings]?.get(item.call_id);
       const rawServerName = !isClientTool ? mcpServerNames?.[item.call_id] : undefined;
       const mcpServerName =
         typeof rawServerName === 'string' && rawServerName.length > 0
@@ -114,6 +122,7 @@ export function projectResponseMessage(
             : {}),
           ...(runStepStatus ? { runStepStatus } : {}),
           ...(cause && { cause }),
+          ...(rating && { rating }),
           ...(result !== undefined ? { output: result.output } : {}),
         },
       });

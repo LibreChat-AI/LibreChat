@@ -4,6 +4,7 @@ import type {
   IArtifactBlob,
   IArtifactLink,
   IArtifactMarkup,
+  IArtifactNote,
   IArtifactReport,
   IArtifactConsent,
   IArtifactVersion,
@@ -13,6 +14,7 @@ import {
   artifactBlobSchema,
   artifactLinkSchema,
   artifactMarkupSchema,
+  artifactNoteSchema,
   artifactReportSchema,
   artifactConsentSchema,
   artifactVersionSchema,
@@ -61,6 +63,14 @@ export function createArtifactMarkupModel(
   return (
     mongoose.models.ArtifactMarkup ||
     mongoose.model<IArtifactMarkup>('ArtifactMarkup', artifactMarkupSchema)
+  );
+}
+
+export function createArtifactNoteModel(mongoose: typeof import('mongoose')): Model<IArtifactNote> {
+  applyTenantIsolation(artifactNoteSchema);
+  return (
+    mongoose.models.ArtifactNote ||
+    mongoose.model<IArtifactNote>('ArtifactNote', artifactNoteSchema)
   );
 }
 

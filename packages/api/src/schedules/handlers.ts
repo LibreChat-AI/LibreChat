@@ -1,5 +1,6 @@
 import { logger, stoppedByPerson } from '@librechat/data-schemas';
 import {
+  grantLifetime,
   runMissedReasons,
   decideScheduleWaitSchema,
   createSchedulePayloadSchema,
@@ -36,8 +37,8 @@ import {
 } from './write';
 import { hasEnd, onceAt, readCadence, storeCadence, computeNextRunAt } from './cadence';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
+import { grantLength, RunGrantError } from '~/agents/authority/service';
 import { preflightCode } from '~/agents/authority/preflight';
-import { RunGrantError } from '~/agents/authority/service';
 
 export { computeCreateDigest } from './write';
 
@@ -100,7 +101,16 @@ export type WireSchedule = Pick<
   | 'createdAt'
   | 'updatedAt'
 > &
-  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin' | 'waiting' | 'mcpWait'> & {
+  Pick<
+    TSchedule,
+    | 'hasMCPConsent'
+    | 'accessEndsAt'
+    | 'accessGivenAt'
+    | 'cadence'
+    | 'origin'
+    | 'waiting'
+    | 'mcpWait'
+  > & {
     lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
@@ -172,6 +182,23 @@ function toWireWait({ mcpWait, nextRunAt }: ISchedule): TScheduleMCPWait | undef
   };
 }
 
+/**
+ * From when until when the grant made for the schedule as it is now allows anything. One
+ * withdrawn has ended for good.
+ */
+function accessTimes({
+  mcpConsent,
+  configRevision,
+}: ISchedule): Pick<WireSchedule, 'accessEndsAt' | 'accessGivenAt'> {
+  if (mcpConsent == null || mcpConsent.scheduleRevision !== (configRevision ?? 0)) return {};
+  const { expiresAtMs, revoked } = grantLifetime(mcpConsent);
+  if (revoked) return {};
+  return {
+    accessEndsAt: new Date(expiresAtMs).toISOString(),
+    accessGivenAt: new Date(expiresAtMs - grantLength(mcpConsent)).toISOString(),
+  };
+}
+
 function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
   const reason = lastRun && missedReasonOf(lastRun.status, lastRun.error);
   return reason ? { ...lastRun!, reason } : lastRun;
@@ -186,7 +213,8 @@ function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
  */
 export function toWireSchedule(
   schedule: ISchedule,
-  limits?: Pick<ScheduleLimits, 'projectId'> & Partial<Pick<ScheduleLimits, 'enabled'>>,
+  limits?: Pick<ScheduleLimits, 'projectId'> &
+    Partial<Pick<ScheduleLimits, 'enabled' | 'mcpConsent'>>,
   inFlight: readonly IScheduleRun[] = [],
 ): WireSchedule {
   const waiting = isWaiting(schedule, inFlight, limits);
@@ -194,6 +222,7 @@ export function toWireSchedule(
   return {
     id: schedule.id,
     ...(schedule.mcpConsent && { hasMCPConsent: true }),
+    ...(limits?.mcpConsent?.enabled === true && accessTimes(schedule)),
     user: schedule.user,
     name: schedule.name,
     prompt: schedule.prompt,

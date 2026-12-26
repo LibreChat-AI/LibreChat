@@ -4,6 +4,7 @@ import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
 import PublicLink from './public/Section';
 import reveal from './live/reveal';
+import Names from './Names';
 
 /** What the page of the newest version can read, for the person who gives it to others. */
 function Reads({ artifactId }: { artifactId: string }) {
@@ -33,16 +34,20 @@ export default function Sharing({
   shown,
   isLive,
   artifactId,
+  hidesNames,
 }: {
   kind: TArtifactKind;
   shown: number;
   isLive?: boolean;
   artifactId: string;
+  /** Notes on it are shown without names. */
+  hidesNames?: boolean;
 }) {
   const localize = useLocalize();
   const { data: startup } = useGetStartupConfig();
   return (
     <>
+      {startup?.exhibitsNotes && <Names artifactId={artifactId} isNamed={!hidesNames} />}
       <p className="text-text-secondary text-sm">{localize('com_ui_exhibit_share_copies')}</p>
       {isLive && startup?.exhibitsLive && <Reads artifactId={artifactId} />}
       <PublicLink artifactId={artifactId} kind={kind} shown={shown} />

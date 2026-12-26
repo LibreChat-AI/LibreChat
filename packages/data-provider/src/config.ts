@@ -278,6 +278,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
+  'endpoints.agents.signInRenewal': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -2787,6 +2788,46 @@ export const a2aRuntimeSchema = z
   });
 export type A2ARuntimeOptions = z.infer<typeof a2aRuntimeSchema>;
 
+/** Who rates whether a tool call's result delivers what the call was for. */
+export const toolRatingSchema = z.object({
+  /** Sends the input and output of tool calls to the service below. */
+  enabled: z.boolean().default(false),
+  /** Sets the address, the model and the request format, each of which can be changed below. */
+  provider: z.enum(['openrouter', 'typesafe', 'cloudflare', 'laya', 'http']).default('openrouter'),
+  apiKey: z.string().optional(),
+  apiKeyPreview: z.string().optional(),
+  /** The full address of the decision endpoint. */
+  baseURL: z.string().optional(),
+  model: z.string().optional(),
+  /** US dollars per million input tokens, for a model whose price is not known. */
+  price: z.number().min(0).optional(),
+  /** Characters of an output that are sent: its start and its end. */
+  charLimit: z.number().int().min(500).max(100_000).default(8_000),
+  maxPerRun: z.number().int().min(1).max(1_000).default(100),
+  timeoutMs: z.number().int().min(100).max(30_000).default(5_000),
+});
+export type TToolRating = z.infer<typeof toolRatingSchema>;
+
+/** Approval of a person's own computer in the browser. On wherever personal computers are allowed. */
+export const codeBrowserSetupSchema = z.object({
+  /** `false` keeps it off, also when only a role or a person has it in their own settings. */
+  enabled: z.boolean().optional().default(true),
+  /** Canonical public instance URL, including the deployment prefix. Defaults to DOMAIN_CLIENT. */
+  instance: z.string().url().optional(),
+  maxPending: z.number().int().min(1).max(512).optional().default(128),
+  maxPerIp: z.number().int().min(1).max(512).optional().default(5),
+  requestsPerMinute: z.number().int().min(1).max(20000).optional().default(1200),
+  requestsPerIpMinute: z.number().int().min(1).max(2000).optional().default(120),
+  proofWindowMs: z.number().int().min(10000).max(120000).optional().default(60000),
+  maxProofsPerAttempt: z.number().int().min(320).max(10000).optional().default(1024),
+  reconcileIntervalMs: z.number().int().min(1000).max(60000).optional().default(10000),
+  retentionMs: z.number().int().min(600000).max(604800000).optional().default(86400000),
+  /** How long Settings waits for Code API to say whether it can finish a setup. */
+  readyWaitMs: z.number().int().min(100).max(10000).optional().default(1000),
+  /** How long that answer is kept when it is yes. A no is kept for 30 seconds at most. */
+  readyCacheMs: z.number().int().min(1000).max(3600000).optional().default(300000),
+});
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -3000,6 +3041,7 @@ export const agentsEndpointSchema = baseEndpointSchema
         .default(DEFAULT_REDIS_GENERATION_LEASE),
       /** Aggregate parameter schema size and maximum nesting for Responses function tools. */
       responsesToolSchemaLimits: responsesToolSchemaLimitsSchema.optional(),
+      toolRating: toolRatingSchema.optional(),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
@@ -3256,39 +3298,7 @@ export const agentsEndpointSchema = baseEndpointSchema
               enabled: z.boolean().optional(),
               /** Defaults to five. Zero disables enrollment; existing machines remain usable. */
               maxPerUser: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-              browserSetup: z
-                .object({
-                  enabled: z.boolean().optional().default(false),
-                  /** Canonical public instance URL, including the deployment prefix. */
-                  instance: z.string().url(),
-                  maxPending: z.number().int().min(1).max(512).optional().default(128),
-                  maxPerIp: z.number().int().min(1).max(512).optional().default(5),
-                  requestsPerMinute: z.number().int().min(1).max(20000).optional().default(1200),
-                  requestsPerIpMinute: z.number().int().min(1).max(2000).optional().default(120),
-                  proofWindowMs: z.number().int().min(10000).max(120000).optional().default(60000),
-                  maxProofsPerAttempt: z
-                    .number()
-                    .int()
-                    .min(320)
-                    .max(10000)
-                    .optional()
-                    .default(1024),
-                  reconcileIntervalMs: z
-                    .number()
-                    .int()
-                    .min(1000)
-                    .max(60000)
-                    .optional()
-                    .default(10000),
-                  retentionMs: z
-                    .number()
-                    .int()
-                    .min(600000)
-                    .max(604800000)
-                    .optional()
-                    .default(86400000),
-                })
-                .optional(),
+              browserSetup: codeBrowserSetupSchema.optional(),
             })
             .optional(),
           /** Server-only policy letting a conversation's owner move its sealed attached decision
@@ -3493,6 +3503,16 @@ export const agentsEndpointSchema = baseEndpointSchema
             .optional(),
         })
         .optional(),
+      /** Bounds the renewal of a person's automations that follows their sign-in. */
+      signInRenewal: z
+        .object({
+          /** Automations of one kind renewed at once for one sign-in. Default 4. */
+          concurrency: z.number().int().min(1).max(50).optional(),
+          /** Longest one sign-in's renewal may take, in seconds; what is left waits for the
+           *  next sign-in. Default 30. */
+          timeoutSeconds: z.number().int().min(1).max(600).optional(),
+        })
+        .optional(),
       /** Agent events: deliveries an outside service signs and posts, such as a review on a pull
        *  request, read into the events an agent can be subscribed to. Off unless `enabled` is
        *  true. Read from librechat.yaml only: the credentials named here belong to the whole
@@ -3679,6 +3699,10 @@ export const agentsEndpointSchema = baseEndpointSchema
               maxPerPass: z.number().int().min(1).max(1000).optional(),
             })
             .optional(),
+          /** Moves the end of the tool access an owner already gave a subscription each time they
+           *  sign in. Nothing new is allowed. Access given for less than 168 hours was made to
+           *  end and is left alone. Default true. */
+          renewGrantsOnSignIn: z.boolean().optional(),
           /** Asks GitHub to send again the deliveries the webhook failed to take, since GitHub
            *  never retries one on its own. Runs only while events are on and `github` is
            *  configured, on one replica at a time. A redelivery arrives at the webhook signed,
@@ -5221,6 +5245,8 @@ export const interfaceSchema = z
     /** Tool keys (and `'mcp'` or an MCP server name) pinned to the prompt bar by default */
     defaultPinnedTools: z.array(z.string()).optional(),
     buildInfo: z.boolean().optional(),
+    /** Offers a reload in tabs whose app files or settings are older than the server's. */
+    updateNotice: z.boolean().optional(),
     /** Allows Lia, the welcome screen mascot. Users still opt in from Settings. */
     mascot: z.boolean().optional(),
     remoteAgents: z
@@ -5347,6 +5373,12 @@ export const interfaceSchema = z
             .object({
               enabled: z.boolean().optional(),
               maxLifetimeHours: z.number().int().min(1).max(8760).optional(),
+              /**
+               * Moves the end of what an owner already allowed each time they sign in. Nothing
+               * new is allowed. A grant shorter than `maxLifetimeHours` or 168 hours, whichever
+               * is less, was made to end and is left alone. Default true.
+               */
+              renewOnSignIn: z.boolean().optional(),
               /**
                * From this instant a schedule its owner never authorized can no longer use
                * MCP tools. Unset, such schedules keep running until their next edit.
@@ -5520,6 +5552,7 @@ export const interfaceSchema = z
     fileSearch: true,
     fileCitations: true,
     buildInfo: true,
+    updateNotice: true,
     mascot: true,
     landingHeading: 'entity',
     landingFooter: true,
@@ -5937,6 +5970,8 @@ export type TStartupConfig = {
   exhibitsLive?: { cacheSeconds: number; minRefreshSeconds: number };
   /** People may draw on artifacts for their agent. */
   exhibitsMarkup?: true;
+  /** Notes can be kept on an artifact, for everybody who may see it. */
+  exhibitsNotes?: true;
   /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
    *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
   exhibitsPublicLinks?: boolean;
@@ -7302,13 +7337,28 @@ export const exhibitsConfigSchema = z
     markup: z
       .object({
         enabled: z.boolean().default(false),
-        /** The most days a drawing lasts, even if its chat is still there. */
+        /**
+         * Notes can also be kept on the artifact. Whoever sees it reads them, except through a public
+         * link. Turning this off hides them and deletes none.
+         */
+        keep: z.boolean().default(false),
+        /** Kept notes on one artifact. Two people at the same moment can go over it a little. */
+        maxNotes: z.number().int().min(1).max(2_000).default(500),
+        /** Those of one person on one artifact. */
+        maxNotesPerPerson: z.number().int().min(1).max(500).default(100),
+        /** The most days a drawing lasts, even if its chat is still there. Kept notes stay. */
         retentionDays: z.number().int().min(1).max(3_650).optional(),
-        /** Drawings one person may send in a minute. */
+        /** Drawings one person may send or keep in a minute. */
         maxPerMinute: z.number().int().min(1).max(1_000).default(30),
       })
       .strict()
-      .default({ enabled: false, maxPerMinute: 30 }),
+      .default({
+        enabled: false,
+        keep: false,
+        maxNotes: 500,
+        maxNotesPerPerson: 100,
+        maxPerMinute: 30,
+      }),
     /**
      * Links that open one artifact for people without an account. Only who may share the artifact,
      * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.

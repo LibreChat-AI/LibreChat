@@ -14,6 +14,7 @@ const {
 const { GraphEvents, GraphNodeKeys, summarizeEvent } = require('@librechat/agents');
 const {
   sendEvent,
+  stampToolRating,
   getModelEndUsage,
   buildModelEndUsageEvent,
   collectGoogleThoughtSignatures,
@@ -526,6 +527,12 @@ function getDefaultHandlers({
             }
           }
         }
+        await emitForJob({ event, data });
+      },
+    },
+    [StepEvents.ON_TOOL_RATING]: {
+      handle: async (event, data) => {
+        stampToolRating({ contentParts, stepMap }, data);
         await emitForJob({ event, data });
       },
     },

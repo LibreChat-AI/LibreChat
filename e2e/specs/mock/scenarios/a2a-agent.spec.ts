@@ -354,9 +354,16 @@ test('cancels the remote task on Stop, and shows our error for its failure @scen
     await stopButton(page).click();
     await expect(stopButton(page)).toBeHidden();
     await expect.poll(() => server.calls()).toContain('CancelTask');
+    await expect(
+      messagesView(page)
+        .getByRole('alert')
+        .filter({ hasText: 'This response stopped before it finished.' }),
+    ).toHaveCount(1);
     await sendMessage(page, 'Please fail');
     await expect(answer(page, 'The remote agent could not complete the task.')).toBeVisible();
-    await expect(messagesView(page).getByRole('alert')).not.toContainText('REMOTE STACK TRACE');
+    await expect(
+      messagesView(page).getByRole('alert').filter({ hasText: 'REMOTE STACK TRACE' }),
+    ).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('a2a-failure.png') });
   });
 });

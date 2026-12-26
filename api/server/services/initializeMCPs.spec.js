@@ -98,6 +98,9 @@ jest.mock('@librechat/api', () => ({
   get publishAppTools() {
     return jest.requireActual('@librechat/api').publishAppTools;
   },
+  get startAuthorizationRetries() {
+    return jest.requireActual('@librechat/api').startAuthorizationRetries;
+  },
   agentSigningKeys: jest.fn(() => ['signing-key']),
   createMCPAppBindingCodec: jest.fn(() => mockAppBindingCodec),
   get createMCPPolicyResolver() {

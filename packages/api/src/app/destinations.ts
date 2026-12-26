@@ -23,6 +23,7 @@ import {
 import { referencedNames, visitExpandedStrings } from './allowlist';
 import { asRecord, getDestinationValues } from './rebinding';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
+import { getRatingAddress } from '~/agents/rating/address';
 import { isUserProvided } from '~/utils/common';
 
 /**
@@ -256,6 +257,9 @@ function getEntry(config: AppConfig, at: readonly string[]): Omit<Reference, 'na
   if (section === 'endpoints' && key === 'groupMap') {
     const group = config.endpoints?.[EModelEndpoint.azureOpenAI]?.groupMap?.[at[3]];
     return { entry: at.slice(0, 4), addresses: getAzureGroupAddresses(group ?? {}) };
+  }
+  if (section === 'endpoints' && kind === EModelEndpoint.agents && key === 'toolRating') {
+    return { entry, addresses: [getRatingAddress(config.endpoints?.agents?.toolRating)] };
   }
   if (section === 'endpoints') {
     return { entry: at, addresses: getBuiltInAddresses(config, kind) };

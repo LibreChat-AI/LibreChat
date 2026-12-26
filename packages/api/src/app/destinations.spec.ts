@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
+import { probeRequest } from '@librechat/agents/decisions';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { Providers, initializeModel } from '@librechat/agents';
 import { AppService, logger, getPlatformSectionFingerprint } from '@librechat/data-schemas';
@@ -8,6 +9,7 @@ import {
   ErrorTypes,
   EModelEndpoint,
   PrincipalType,
+  toolRatingSchema,
   listConfiguredSpeechProviders,
 } from 'librechat-data-provider';
 import type { AppConfig, ConfigOverrideLayer } from '@librechat/data-schemas';
@@ -22,6 +24,7 @@ import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createLoadConfigModels } from '~/endpoints/config/models';
 import { initializeCustom } from '~/endpoints/custom/initialize';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
+import { createRatingModel } from '~/agents/rating/model';
 import { isEndpointBlocked } from '~/endpoints/address';
 import { reportRefusedReference } from './destinations';
 import { uploadMistralOCR } from '~/files/mistral/crud';
@@ -460,6 +463,30 @@ describe('OCR', () => {
     const { config } = await serve([stored()], yaml);
     await expect(upload(config)).rejects.toThrow('OCR is not available.');
     expect(requests).toEqual([]);
+  });
+});
+
+describe('rating tool calls', () => {
+  it('sends the key to a paired address only', async () => {
+    const toolRating = {
+      enabled: true,
+      provider: 'typesafe',
+      apiKey: REFERENCE,
+      baseURL: `${origin}/rate`,
+    };
+    const stored = layer({ endpoints: { agents: { toolRating } } });
+    const rate = async (yaml?: Yaml) => {
+      const { config, refused } = await serve([stored], yaml);
+      const settings = toolRatingSchema.parse(config.endpoints?.agents?.toolRating);
+      const model = createRatingModel(settings, config);
+      await model?.decide(probeRequest()).catch(() => undefined);
+      return refused.map(({ name }) => name);
+    };
+    await expect(rate()).resolves.toEqual(['GATEWAY_KEY']);
+    expect(requests).toEqual([]);
+
+    await expect(rate(listed(`${origin}/rate`))).resolves.toEqual([]);
+    expect(requests[0].key).toContain(KEY);
   });
 });
 

@@ -171,12 +171,14 @@ export function createRunQueueRouter({
 
   let authenticate: RequestHandler | undefined;
   let graceMs = 0;
+  let timeoutMs = 0;
   const router = Router();
   router.use((req, res, next) => {
     const current = authenticate ? undefined : settings();
     if (current) {
       authenticate = requireServiceToken(current.tokens);
       graceMs = current.ticketGraceMs;
+      timeoutMs = current.queueTimeoutMs;
     }
     if (!authenticate) return refuse(res, 404, 'not_found');
     authenticate(req, res, next);
@@ -209,7 +211,7 @@ export function createRunQueueRouter({
     service.expediteCompletionWakeups(parsed.data);
     res.status(204).end();
   });
-  if (charges) addRunChargeCalls(router, signingSecret, charges);
+  if (charges) addRunChargeCalls(router, signingSecret, () => timeoutMs, charges);
   if (signIn) {
     const answer = createRunAnswers(() => graceMs, { ...signIn, signingSecret, tickets });
     addRunSignInCalls(router, answer, { ...signIn, tickets });

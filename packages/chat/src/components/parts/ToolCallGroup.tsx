@@ -34,6 +34,7 @@ import { getSourceDomains } from './sources';
 import ToolGroupHeader from './group/Header';
 import SearchVerticals from './verticals';
 import ToolGroupBody from './group/Body';
+import { DoubtCount } from './rating';
 import { useFoldParts } from './fold';
 
 export interface ToolCallGroupProps {
@@ -187,6 +188,7 @@ export default function ToolCallGroup({
     let cancelledCount = 0;
     let unreportedCount = 0;
     let emptyCount = 0;
+    let doubtfulCount = 0;
     let preparingCount = 0;
     let executingCount = 0;
 
@@ -218,6 +220,9 @@ export default function ToolCallGroup({
       if (tool.empty) {
         emptyCount++;
       }
+      if (tool.doubtful) {
+        doubtfulCount++;
+      }
       if (tool.unreported) {
         unreportedCount++;
       }
@@ -244,6 +249,7 @@ export default function ToolCallGroup({
       cancelledCount,
       unreportedCount,
       emptyCount,
+      doubtfulCount,
       preparingCount,
       executingCount,
       toolNameSummary,
@@ -646,7 +652,13 @@ export default function ToolCallGroup({
     );
   }
   const groupDetail = groupDetailParts.filter(Boolean).join(' · ');
-  const groupAriaLabel = [groupLabel, groupDetail, hasReasoning ? localize('com_ui_thoughts') : '']
+  const { doubtfulCount } = activitySummary;
+  const groupAriaLabel = [
+    groupLabel,
+    groupDetail,
+    doubtfulCount > 0 && localize('com_ui_rating_look_label', { 0: String(doubtfulCount) }),
+    hasReasoning && localize('com_ui_thoughts'),
+  ]
     .filter(Boolean)
     .join(', ');
   const visibleGroupDetail = groupDetailParts
@@ -693,6 +705,7 @@ export default function ToolCallGroup({
           label={groupLabel}
           detail={visibleGroupDetail}
           note={emptyNote}
+          doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}
           expanded={isExpanded}
           hidden={flattenGroup}

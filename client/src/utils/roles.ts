@@ -75,6 +75,10 @@ export const ROLE_LOCALIZATIONS: Record<AccessRoleIds, RoleKeys> = {
     name: 'com_ui_role_viewer',
     description: 'com_ui_artifact_role_viewer_desc',
   },
+  artifact_commenter: {
+    name: 'com_ui_role_commenter',
+    description: 'com_ui_artifact_role_commenter_desc',
+  },
   artifact_editor: {
     name: 'com_ui_role_editor',
     description: 'com_ui_artifact_role_editor_desc',

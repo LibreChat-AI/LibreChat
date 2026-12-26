@@ -11,7 +11,7 @@ import { at, text } from './json.mts';
  * A server dies in the middle of one run of each kind. Another server of the same installation
  * has to end them, without asking the model again. The times are the ones an installation has.
  */
-const { harness, second } = pair({ redis: true });
+const { harness, second, log } = pair({ redis: true });
 const chat = new Chat(harness, second);
 const HALF = 'Half an answer';
 /** A lease of 10 seconds, 30 seconds of patience, and a look every 15. */
@@ -26,7 +26,8 @@ async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean): P
   for (;;) {
     const value = await read();
     if (ready(value)) return value;
-    if (Date.now() > deadline) throw new Error(`Still waiting: ${JSON.stringify(value)}`);
+    if (Date.now() > deadline)
+      throw new Error(`Still waiting: ${JSON.stringify(value)}\nThe other server said:\n${log()}`);
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }

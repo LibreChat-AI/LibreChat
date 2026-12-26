@@ -26,6 +26,13 @@ import { logRefusals } from './refusals';
 const web = new Mongoose();
 const user = new Types.ObjectId().toString();
 const day = 24 * 60 * 60 * 1000;
+const drawing: Parameters<AllMethods['saveArtifactMarkup']>[0] = {
+  artifactId: 'artifact_one',
+  number: 1,
+  user,
+  size: [800, 600],
+  marks: [{ type: 'pin', box: [500, 500, 0, 0] }],
+};
 let mongo: MongoMemoryReplSet;
 type Projection = { $project: Record<string, 0> };
 /** The same database twice: as the web process has it, and as the run process may use it. */
@@ -251,6 +258,23 @@ describe('with the rights of the run process', () => {
     expect(await rows('artifactversions').countDocuments()).toBeLessThan(4);
   });
 
+  it('a drawing is read, stays with the chat that names it, and goes with it', async () => {
+    const conversationId = '11111111-1111-4111-8111-111111111111';
+    const markupId = await all.saveArtifactMarkup(drawing);
+    expect(await run.getArtifactMarkup({ markupId, user })).toMatchObject({ marks: drawing.marks });
+    await run.saveConvo({ userId: user }, { conversationId, endpoint: 'agents' });
+    const text = `1. Bigger (markup ${markupId})`;
+    await run.saveMessage(
+      { userId: user },
+      { messageId: 'drawing', conversationId, isCreatedByUser: true, text },
+    );
+    expect(await rows('artifactmarkups').findOne({ markupId })).toMatchObject({
+      chats: [conversationId],
+    });
+    await run.deleteConvos(user, { conversationId });
+    expect(await rows('artifactmarkups').countDocuments({ markupId })).toBe(0);
+  });
+
   it('an item is followed, renewed and let go, and a Stop is looked for', async () => {
     const watches = createWatches(mongoose);
     const draft = {
@@ -410,6 +434,10 @@ describe('a command without a right', () => {
       deleted: true,
       failedCleanupSteps: [],
     });
+  });
+
+  it('is one that makes a drawing', async () => {
+    await expect(run.saveArtifactMarkup(drawing)).rejects.toThrow('not authorized');
   });
 
   it('is one that reads or stores an approval', async () => {

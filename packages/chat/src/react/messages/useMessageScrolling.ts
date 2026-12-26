@@ -86,6 +86,10 @@ const foldDuration = 240;
  *  answered before the next frame, which starts the transition, and the one after reports it. */
 const foldFrames = 3;
 
+/** How long after submission ends to keep riding terminal layout growth (such as a stopped
+ *  notice or action bar) that commits on a follow-up render or ResizeObserver pass. */
+const settleWindow = 400;
+
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
   typeof window.matchMedia === 'function' &&
@@ -132,6 +136,8 @@ export default function useMessageScrolling({
   const suppressNextResizeFollowRef = useRef(false);
   /** Until when the thread's height belongs to a panel the reader has just opened or closed. */
   const foldingUntilRef = useRef(0);
+  /** Until when post-submission terminal growth still belongs to the turn that just settled. */
+  const settlingUntilRef = useRef(0);
   /** The finger that last scrolled the thread: where it is, and whether it has moved up through the
    *  thread (down the screen) since it came down. It outlives the touch, whose momentum still
    *  scrolls, and is dropped once a wheel, a key, a mouse or a trip to the end takes over. */
@@ -412,6 +418,7 @@ export default function useMessageScrolling({
     }
     glideInterruptedRef.current = true;
     isStuckRef.current = false;
+    settlingUntilRef.current = 0;
     /** Writing the position it has reached stops the browser's own animation. */
     const reached = scrollEl.scrollTop;
     scrollEl.scrollTop = reached;
@@ -503,8 +510,10 @@ export default function useMessageScrolling({
        *  could never resume the ride while the button, which touches no wheel,
        *  always could. Whether the reader is riding the stream is answered here by
        *  where they actually are and which way they were going. */
-      /** With following off, `holdEnd` still covers late rows, though never a running reply. */
-      const following = isSubmitting ? followResponse : holdEnd && wasOnEnd;
+      /** With following off, `holdEnd` still covers late rows, though never a running reply.
+       *  A short settle window after submission ends covers terminal notices mounted as a run stops. */
+      const settling = followResponse && performance.now() < settlingUntilRef.current;
+      const following = isSubmitting ? followResponse : (holdEnd || settling) && wasOnEnd;
       if (shouldFollowResize && following && isRiding()) {
         followBottom();
       }
@@ -568,6 +577,7 @@ export default function useMessageScrolling({
 
     const suppressNextResizeFollow = () => {
       suppressNextResizeFollowRef.current = true;
+      settlingUntilRef.current = 0;
     };
 
     /** A panel takes many frames to reach its height, and each of them is the reader's doing as
@@ -633,6 +643,7 @@ export default function useMessageScrolling({
       if (event.deltaY < 0) {
         isStuckRef.current = false;
         glideInterruptedRef.current = true;
+        settlingUntilRef.current = 0;
         return;
       }
       /** Next frame, not now: React binds `Message`'s handler at the root, above
@@ -648,7 +659,11 @@ export default function useMessageScrolling({
     const onTouchMove = (event: TouchEvent) => {
       const y = event.touches[0].clientY;
       const finger = fingerRef.current;
-      fingerRef.current = { y, up: finger != null && (finger.up || y > finger.y) };
+      const up = finger != null && (finger.up || y > finger.y);
+      if (up) {
+        settlingUntilRef.current = 0;
+      }
+      fingerRef.current = { y, up };
     };
     /** A touch presses first, so its own `touchstart` follows this and has the last word. */
     const dropFinger = () => {
@@ -693,9 +708,24 @@ export default function useMessageScrolling({
     sentMessageRef.current = sentMessageId;
 
     const startedSubmitting = isSubmitting && !wasSubmittingRef.current;
+    const endedSubmitting = !isSubmitting && wasSubmittingRef.current;
 
     if (!isSubmitting) {
       wasSubmittingRef.current = false;
+      /** Keep a reader riding the bottom anchored when a terminal notice or footer mounts on or
+       *  immediately after the settling commit, without jumping back a scrolled reader. */
+      const canSettleFollow =
+        abortScroll !== true &&
+        isRiding() &&
+        !isGlidingRef.current &&
+        performance.now() >= foldingUntilRef.current;
+      if (endedSubmitting && canSettleFollow) {
+        settlingUntilRef.current = performance.now() + settleWindow;
+      }
+      if (performance.now() < settlingUntilRef.current && canSettleFollow) {
+        followBottom();
+        rememberResting();
+      }
     }
 
     /** The start of a turn is spent only once it can be acted on. A reader who
@@ -738,6 +768,7 @@ export default function useMessageScrolling({
     followBottom,
     followResponse,
     isRiding,
+    rememberResting,
     sentMessageId,
   ]);
 
