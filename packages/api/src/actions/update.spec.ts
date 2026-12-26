@@ -33,6 +33,7 @@ import type { ActionMetadata } from 'librechat-data-provider';
 import {
   buildActionOAuthTokenDeleteQueries,
   legacyActionDomainEncode,
+  listEditableAttachedActions,
   planAgentActionUpdate,
   getAgentActionWriteStatus,
   planActionSave,
@@ -203,4 +204,41 @@ describe('removeAgentActionRef', () => {
       removeAgentActionRef(['api_action_target', 'api_action_target-other'], 'target'),
     ).toEqual({ actions: ['api_action_target-other'], domain: 'api' });
   });
+});
+
+describe('listEditableAttachedActions', () => {
+  it('can list agents without usable refs or action tools when action storage is unavailable', async () => {
+    const data = [
+      { id: 'empty', actions: [], tools: [] },
+      { id: 'missing' },
+      { id: 'invalid', actions: [null, 'bad_action_'], tools: [42, 'search', 'x_action_y_mcp_z'] },
+    ];
+    await expect(
+      listEditableAttachedActions(['editable'], {
+        getListAgentsByAccess: async () => ({ data }),
+        getActions: async () => {
+          throw new Error('unavailable');
+        },
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it.each([{ actions: ['ex---test_action_live'] }, { tools: ['echo_action_ex---test'] }])(
+    'keeps matches for a later agent with %j',
+    async (attachment) => {
+      const data = [{ id: 'empty' }, { id: 'agent', ...attachment }];
+      const live = { agent_id: 'agent', action_id: 'live', metadata: { domain: 'ex.test' } };
+      const rows = [
+        { ...live, agent_id: 'empty' },
+        { ...live, action_id: 'detached', metadata: { domain: 'other.test' } },
+        live,
+      ];
+      await expect(
+        listEditableAttachedActions(['editable'], {
+          getListAgentsByAccess: async () => ({ data }),
+          getActions: async ({ agentId }) => rows.filter((row) => agentId.includes(row.agent_id)),
+        }),
+      ).resolves.toEqual([live]);
+    },
+  );
 });
