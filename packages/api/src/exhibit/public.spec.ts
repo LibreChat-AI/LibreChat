@@ -1003,6 +1003,8 @@ describe('the address a visitor loads an artifact from', () => {
 
     it('answers four fields, and nothing about the artifact, its owner, its tenant or the link', async () => {
       const { owner, id, resource, link } = await share();
+      /** Somebody has kept notes on it. */
+      await mongoose.models.Artifact.updateOne({ artifactId: id }, { notedAt: new Date() });
       const answer = await visit(serve(), link.linkId)
         .set('Cookie', 'refreshToken=abc; token_provider=librechat')
         .set('Authorization', `Bearer ${owner.id}`);

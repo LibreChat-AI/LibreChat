@@ -50,9 +50,11 @@ import type {
   ListInput,
 } from './input';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
+import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactBuilder } from './builder';
+import type { ArtifactNotes } from './notes';
 import type { ArtifactStore } from './store';
 import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
@@ -66,6 +68,7 @@ import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createEmbedReview } from './embed/review';
 import { grantOwner } from '~/agents/host/own';
+import { createArtifactNotes } from './notes';
 import { buildSettingsOf } from './builder';
 import { findLinks } from './live/links';
 
@@ -76,14 +79,7 @@ const DECLINE_MS = 10 * 60 * 1000;
 const OWNER_BITS =
   PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE;
 
-/** Who is asking, and the configuration that applies to them. */
-export interface ArtifactCaller {
-  user: CapabilityUser;
-  config: AppConfig;
-}
-
-export type ArtifactFailed = { ok: false; error: TArtifactError['error'] };
-export type ArtifactOutcome<T> = { ok: true; value: T } | ArtifactFailed;
+export type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome';
 
 export interface ArtifactFile {
   path: string;
@@ -144,6 +140,10 @@ export interface ArtifactServiceDeps {
     | 'saveArtifactReport'
     | 'saveArtifactMarkup'
     | 'getArtifactMarkup'
+    | 'nameArtifactNotes'
+    | 'keepArtifactNotes'
+    | 'listArtifactNotes'
+    | 'deleteArtifactNote'
     | 'listArtifactVersions'
     | 'findAccessibleResources'
     | 'getEffectivePermissionsForResources'
@@ -223,6 +223,7 @@ export interface ArtifactService {
     id: string,
     markupId: string,
   ) => Promise<LeanArtifactMarkup | null>;
+  notes: ArtifactNotes;
   /** What was reported to this person about a version that the caller has just opened or saved. */
   findReport: (
     caller: ArtifactCaller,
@@ -288,7 +289,10 @@ function refuseLive(caller: ArtifactCaller, kind: ArtifactKind): ArtifactFailed 
 /** What the startup configuration tells a signed-in client about the artifact library. */
 export const exhibitCapabilities = (
   config?: AppConfig,
-): Pick<TStartupConfig, 'exhibitsLive' | 'exhibitsMarkup' | 'exhibitsFileSizeLimit'> & {
+): Pick<
+  TStartupConfig,
+  'exhibitsLive' | 'exhibitsMarkup' | 'exhibitsNotes' | 'exhibitsFileSizeLimit'
+> & {
   exhibitsEnabled: boolean;
 } => {
   const settings = config?.[EXHIBITS_CONFIG_KEY];
@@ -299,11 +303,13 @@ export const exhibitCapabilities = (
   /** A server of an earlier release may have left a configuration without this in the cache. */
   const live = exhibitsConfigSchema.shape.live.parse(settings.live);
   const { cacheSeconds, minRefreshSeconds } = live;
+  const markup = markupSettingsOf(config);
   return {
     exhibitsEnabled: true,
     exhibitsFileSizeLimit: Math.floor(limit * MB),
     ...(live.enabled && { exhibitsLive: { cacheSeconds, minRefreshSeconds } }),
-    ...(markupSettingsOf(config).enabled && { exhibitsMarkup: true as const }),
+    ...(markup.enabled && { exhibitsMarkup: true as const }),
+    ...(markup.enabled && markup.keep && { exhibitsNotes: true as const }),
   };
 };
 
@@ -1136,6 +1142,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     report,
     markup,
     findMarkup,
+    notes: createArtifactNotes({ db, check }),
     findReport,
     archive,
     publish,

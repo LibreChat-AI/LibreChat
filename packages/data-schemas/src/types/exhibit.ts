@@ -32,6 +32,12 @@ export interface IArtifact {
   currentVersion: number;
   /** Whether the page of the live version may make calls. */
   isLive?: boolean;
+  /** When a note was kept on it last, while there is one. Saves opening it a query. */
+  notedAt?: Date;
+  /** Notes are shown without the names of their authors. */
+  hidesNames?: boolean;
+  /** Highest number given to a person who kept notes without a name. */
+  readerCount?: number;
   /** Highest version number handed to a writer, published or not. */
   lastNumber: number;
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
@@ -311,6 +317,58 @@ export interface IArtifactMarkup {
   tenantId?: string;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/**
+ * One note that a person has kept on a version, with its mark. Everybody who sees the artifact reads
+ * it, and the author of the page may be one of them. So nothing here was written by the page, and the
+ * positions that come from it are in coarse steps.
+ */
+export interface IArtifactNote {
+  noteId: string;
+  artifactId: string;
+  number: number;
+  user: Types.ObjectId;
+  /** Width and height of what was visible, in CSS pixels. */
+  size: number[];
+  type: ArtifactMarkupMark['type'];
+  /** Across and down, in thousandths of what was visible. */
+  points: number[][];
+  /**
+   * How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. With
+   * `isFixed`, the part alone, if anything.
+   */
+  scroll: number;
+  isInPart?: boolean;
+  isFixed?: boolean;
+  note?: string;
+  /**
+   * The author was told that others see their name. Never changed later, and without it the name
+   * is shown to nobody.
+   */
+  isNamed?: boolean;
+  /** Stands for the author where they were told that their name is not shown. */
+  reader?: number;
+  tenantId?: string;
+  createdAt: Date;
+}
+
+export type LeanArtifactNote = IArtifactNote & { _id: Types.ObjectId };
+
+export type ArtifactNoteMark = Pick<
+  IArtifactNote,
+  'type' | 'points' | 'scroll' | 'isInPart' | 'isFixed' | 'note'
+>;
+
+export interface KeepArtifactNotesInput {
+  artifactId: string;
+  number: number;
+  user: string;
+  size: number[];
+  isNamed: boolean;
+  marks: ArtifactNoteMark[];
+  /** The most notes on the artifact, and of this person there. */
+  limits: { all: number; each: number };
 }
 
 export type LeanArtifactMarkup = IArtifactMarkup & { _id: Types.ObjectId };

@@ -16,11 +16,11 @@ const SKIPPED = new Set(['node_modules', 'dist', 'coverage', '__tests__', '__moc
 const TEST_FILE = /\.(spec|test)\.[cm]?[jt]sx?$/;
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 
-const BIT = 'PermissionBits\\.(?:VIEW|EDIT|DELETE|SHARE|VIEW_INSIGHTS)';
+const BIT = 'PermissionBits\\.(?:VIEW|EDIT|DELETE|SHARE|VIEW_INSIGHTS|COMMENT)';
 const SINGLE = new RegExp(`^${BIT}$`);
 const TERNARY = new RegExp(`^[\\w.!]+ \\? ${BIT} : ${BIT}$`);
 const TYPE_ANNOTATION = /^(?:number|PermissionBits)$/;
-const DOC_EXAMPLE = /^(?:1|2|4|8|16)$/;
+const DOC_EXAMPLE = /^(?:1|2|4|8|16|32)$/;
 /** A property value ends at the next separator; an assignment runs to the end of the statement. */
 const ASSIGNMENT = /\brequiredPermissions?\??\s*(?::\s*([^,;)}\n]+)|=(?!=)\s*([^;\n]+))/g;
 

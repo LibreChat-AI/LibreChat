@@ -1,12 +1,16 @@
+import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TArtifactView, TLiveCall, TStartupConfig } from 'librechat-data-provider';
 import Sharing from '../Sharing';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
-  return { ...actual, dataService: { ...actual.dataService, getArtifact: jest.fn() } };
+  return {
+    ...actual,
+    dataService: { ...actual.dataService, getArtifact: jest.fn(), nameArtifactNotes: jest.fn() },
+  };
 });
 let mockStartup: Partial<TStartupConfig>;
 jest.mock('~/data-provider', () => ({
@@ -82,4 +86,41 @@ it('asks for nothing when the page has no live data, or while that is off', () =
   open(true);
   expect(screen.queryByText(/gets live data/)).toBeNull();
   expect(loaded).not.toHaveBeenCalled();
+});
+
+describe('names on notes', () => {
+  const change = jest.mocked(dataService.nameArtifactNotes);
+  const names = () => screen.getByRole('switch', { name: 'Notes show names' });
+  const { artifact } = view({});
+
+  it('are offered only where notes can be kept', () => {
+    open();
+    expect(screen.queryByRole('switch')).toBeNull();
+  });
+
+  it('are on, and turned off and on at once', async () => {
+    mockStartup = { exhibitsNotes: true };
+    change.mockResolvedValueOnce({ ...artifact, hidesNames: true });
+    open();
+    expect(names()).toBeChecked();
+    expect(names()).toHaveAccessibleDescription(/sees who wrote/);
+    await userEvent.click(names());
+    expect(change).toHaveBeenLastCalledWith('sales', false);
+    await waitFor(() => expect(names()).toBeEnabled());
+    expect(names()).not.toBeChecked();
+    expect(names()).toHaveAccessibleDescription(/others can still guess/);
+    change.mockResolvedValueOnce(artifact);
+    await userEvent.click(names());
+    expect(change).toHaveBeenLastCalledWith('sales', true);
+    await waitFor(() => expect(names()).toBeChecked());
+  });
+
+  it('stay as they were when that fails', async () => {
+    mockStartup = { exhibitsNotes: true };
+    change.mockRejectedValueOnce(new Error('down'));
+    open();
+    await userEvent.click(names());
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be saved');
+    expect(names()).toBeChecked();
+  });
 });

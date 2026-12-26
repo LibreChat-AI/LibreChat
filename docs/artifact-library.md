@@ -90,8 +90,11 @@ reads where each mark is, and what the page has there, with `read_artifact`.
 exhibits:
   markup:
     enabled: true
+    keep: false # Notes can also be kept on the artifact, for everybody who sees it
+    maxNotes: 500 # Kept notes on one artifact
+    maxNotesPerPerson: 100 # Those of one person on one artifact
     # retentionDays: 90   # The most days a drawing lasts. Without it: as long as its chat
-    maxPerMinute: 30 # Drawings one person may send in a minute
+    maxPerMinute: 30 # Drawings one person may send or keep in a minute
 ```
 
 - Off by default. Update every server before turning it on: an older one does not keep a drawing
@@ -103,6 +106,42 @@ exhibits:
 - On a page with [live data](#live-artifacts) the agent gets the kind of each element and none of
   its text.
 - "Note on a place" does the same without drawing, for a keyboard or a screen reader.
+
+### Notes on the artifact
+
+With `exhibits.markup.keep`, people can also keep their notes on the artifact itself, where everybody
+who can open it reads them.
+
+- The role **Commenter** in the sharing dialog lets somebody view an artifact and leave notes on it.
+  Editors and owners can do so too, also where the artifact was shared before this existed. Viewers
+  read the notes, and can draw for their own agent.
+- Notes show who wrote them and when. Whoever may share the artifact can turn that off with "Notes
+  show names" in the sharing dialog. A note then says "Reader 1" and the day, to everybody, owners
+  and editors included. The number stands for one person on this artifact alone.
+- The line next to "Keep on artifact" says whether others will see the name, and a note stays as its
+  author was told. Turning names on again never shows a name on a note that was kept without one.
+  Turning them off also hides the names on older notes, which then say "A reader".
+- Without names, others can still guess who wrote a note, from its words or because few people have
+  access.
+- The author of a note is always stored, so that people can delete their own and an administrator can
+  look into abuse. No screen and no route shows it: it is `user` in the collection `artifactnotes`,
+  next to `noteId` and `artifactId`.
+- A person deletes their own notes, and an editor any. They also end with the artifact and with the
+  account of their author. `retentionDays` does not apply to them.
+- One person can have 100 notes on an artifact (`maxNotesPerPerson`, at most 500), and all people
+  together 500 (`maxNotes`, at most 2,000). The list has all of them, so more make it slower.
+  No note can be kept further down a page than about 32,000 pixels.
+- A note is on one version. The list has those of all versions, and shows a note on its own version.
+- Public links and copies of an artifact have no notes, and do not say that there are any. Whoever
+  only manages artifacts sees none either.
+- An agent reads a kept note only when somebody adds the notes to a message.
+- Nothing that the page contains is stored with a note.
+- The rules under `filters.files` apply to the text of a note before it is stored.
+- Turning `keep` off hides the notes and deletes none.
+- Set `keep` only after every server was updated, and take it out before going back: an older release
+  does not start with a setting that it does not know. A server of an older release does not list an
+  artifact for a Commenter. The address of the artifact works there, and nobody sees more than they
+  should.
 
 ## React artifacts
 

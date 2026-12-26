@@ -20,10 +20,16 @@ describe('getRoleLocalizationKeys', () => {
   it('names the artifact roles as the other types do, and describes them as artifacts', () => {
     const roles = [
       AccessRoleIds.ARTIFACT_VIEWER,
+      AccessRoleIds.ARTIFACT_COMMENTER,
       AccessRoleIds.ARTIFACT_EDITOR,
       AccessRoleIds.ARTIFACT_OWNER,
     ].map(getRoleLocalizationKeys);
-    expect(roles.map(({ name }) => english[name])).toEqual(['Viewer', 'Editor', 'Owner']);
+    expect(roles.map(({ name }) => english[name])).toEqual([
+      'Viewer',
+      'Commenter',
+      'Editor',
+      'Owner',
+    ]);
     for (const { description } of roles) {
       expect(english[description]).toMatch(/artifact/);
     }

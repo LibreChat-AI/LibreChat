@@ -67,7 +67,7 @@ theorem principalTypes_complete (p : Principal) : p.typeName ∈ principalTypes 
 /-- `permissionBits_are_single_bits` shows these are exactly `SingleBit` from `Bits.lean`. -/
 def permissionBits : List (String × Bits) :=
   [("VIEW", VIEW), ("EDIT", EDIT), ("DELETE", DELETE), ("SHARE", SHARE),
-    ("VIEW_INSIGHTS", VIEW_INSIGHTS)]
+    ("VIEW_INSIGHTS", VIEW_INSIGHTS), ("COMMENT", COMMENT)]
 
 theorem permissionBits_are_single_bits (b : Bits) :
     SingleBit b ↔ b ∈ permissionBits.map (·.2) := by
@@ -199,26 +199,26 @@ def shareHeader (n : Nat) : String :=
 public, then near misses: another tenant, another resource type, another resource. -/
 def resourceAtoms (rt other : ResourceType) : List AclEntry :=
   let a : Option TenantId := some "tenant-a"
-  [ ⟨.user viewerId, rt, targetId, 1#5, a⟩,
-    ⟨.user viewerId, rt, targetId, 3#5, a⟩,
-    ⟨.user viewerId, rt, targetId, 15#5, a⟩,
-    ⟨.role "USER", rt, targetId, 1#5, a⟩,
-    ⟨.group g1, rt, targetId, 1#5, a⟩,
-    ⟨.group g2, rt, targetId, 15#5, a⟩,
-    ⟨.pub, rt, targetId, 1#5, a⟩,
-    ⟨.user viewerId, rt, targetId, 15#5, some "tenant-b"⟩,
-    ⟨.user viewerId, other, targetId, 15#5, a⟩,
-    ⟨.user viewerId, rt, otherId, 15#5, a⟩ ]
+  [ ⟨.user viewerId, rt, targetId, 1#6, a⟩,
+    ⟨.user viewerId, rt, targetId, 3#6, a⟩,
+    ⟨.user viewerId, rt, targetId, 15#6, a⟩,
+    ⟨.role "USER", rt, targetId, 1#6, a⟩,
+    ⟨.group g1, rt, targetId, 1#6, a⟩,
+    ⟨.group g2, rt, targetId, 15#6, a⟩,
+    ⟨.pub, rt, targetId, 1#6, a⟩,
+    ⟨.user viewerId, rt, targetId, 15#6, some "tenant-b"⟩,
+    ⟨.user viewerId, other, targetId, 15#6, a⟩,
+    ⟨.user viewerId, rt, otherId, 15#6, a⟩ ]
 
 /-- Rows that must not grant the viewer: another user, a role or group they lack, bit 16 with VIEW
 (`17`, which still covers VIEW), and a row with no tenant. -/
 def negativeResourceAtoms (rt : ResourceType) : List AclEntry :=
   let a : Option TenantId := some "tenant-a"
-  [ ⟨.user strangerId, rt, targetId, 15#5, a⟩,
-    ⟨.role "ADMIN", rt, targetId, 15#5, a⟩,
-    ⟨.group g3, rt, targetId, 15#5, a⟩,
-    ⟨.user viewerId, rt, targetId, 17#5, a⟩,
-    ⟨.user viewerId, rt, targetId, 15#5, none⟩ ]
+  [ ⟨.user strangerId, rt, targetId, 15#6, a⟩,
+    ⟨.role "ADMIN", rt, targetId, 15#6, a⟩,
+    ⟨.group g3, rt, targetId, 15#6, a⟩,
+    ⟨.user viewerId, rt, targetId, 17#6, a⟩,
+    ⟨.user viewerId, rt, targetId, 15#6, none⟩ ]
 
 def agentAtoms : List AclEntry := resourceAtoms "agent" "sharedLink"
 def sharedLinkAtoms : List AclEntry := resourceAtoms "sharedLink" "agent"

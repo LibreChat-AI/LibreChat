@@ -1,4 +1,5 @@
-import type { TArtifactMark, TArtifactElement } from 'librechat-data-provider';
+import { ARTIFACT_NOTE_DEPTH, ARTIFACT_NOTE_STEP } from 'librechat-data-provider';
+import type { TArtifactMark, TArtifactElement, TArtifactNoteMark } from 'librechat-data-provider';
 
 /** Across and down, from 0 to 1 of what was visible of the page. */
 export type Point = readonly [number, number];
@@ -38,6 +39,8 @@ export interface Mark extends Shape {
   /** Where the page stood when it was drawn. */
   scroll: Scroll;
   look?: Look;
+  /** The page has said where it is: it was chosen from the list of places. */
+  isListed?: boolean;
 }
 
 /** The server takes no more. */
@@ -107,5 +110,36 @@ export function toSent(mark: Mark): TArtifactMark {
     box: [thousandth(left), thousandth(top), thousandth(width), thousandth(height)],
     ...(element && { element }),
     ...(inside?.length && { inside }),
+  };
+}
+
+/** Of the places that a page names, others learn no more than one in 16 by 16. */
+const GRID = 16;
+const inGrid = (value: number): number =>
+  (Math.min(GRID - 1, Math.floor(within(value) * GRID)) + 0.5) / GRID;
+
+/** How far the page was scrolled at a mark, with the part of it that the mark moves with. */
+function depthOf({ scroll, look }: Mark): number {
+  const distance = (look?.isFixed ? 0 : scroll.page) + (look?.isInPart ? scroll.part : 0);
+  return Math.max(0, Math.round(distance / ARTIFACT_NOTE_STEP) * ARTIFACT_NOTE_STEP);
+}
+
+export const isTooDeep = (mark: Mark): boolean => depthOf(mark) > ARTIFACT_NOTE_DEPTH;
+
+/**
+ * What is kept of a mark, where others read it. Nothing that the page has said is in it, except how
+ * far it was scrolled, in steps.
+ */
+export function toKept(mark: Mark, note = ''): TArtifactNoteMark {
+  const { type, points, look, isListed } = mark;
+  const measure = (value: number) => thousandth(isListed ? inGrid(value) : value);
+  const said = note.trim();
+  return {
+    type,
+    points: points.map(([x, y]) => [measure(x), measure(y)]),
+    scroll: depthOf(mark),
+    ...(look?.isInPart && { isInPart: true }),
+    ...(look?.isFixed && { isFixed: true }),
+    ...(said && { note: said }),
   };
 }

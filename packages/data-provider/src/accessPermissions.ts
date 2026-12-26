@@ -65,6 +65,8 @@ export enum PermissionBits {
   SHARE = 8,
   /** 10000 - Can view Insights data for an agent when VIEW is also present */
   VIEW_INSIGHTS = 16,
+  /** 100000 - Can leave notes on an artifact. EDIT allows it too, so no older grant needs this bit. */
+  COMMENT = 32,
 }
 
 /**
@@ -90,6 +92,7 @@ export enum AccessRoleIds {
   SKILL_EDITOR = 'skill_editor',
   SKILL_OWNER = 'skill_owner',
   ARTIFACT_VIEWER = 'artifact_viewer',
+  ARTIFACT_COMMENTER = 'artifact_commenter',
   ARTIFACT_EDITOR = 'artifact_editor',
   ARTIFACT_OWNER = 'artifact_owner',
   PROJECT_VIEWER = 'project_viewer',

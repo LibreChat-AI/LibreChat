@@ -10,17 +10,12 @@ import type { TArtifactError, TArtifactMarkup, TExhibitsConfig } from 'librechat
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { LimiterDependencies } from '~/middleware/limiter';
 import type { Parsed } from './input';
+import { MAX_BYTES, MAX_MARKS, UNSEEN, side, thousandth } from './marks';
 import { createLimiter } from '~/middleware/limiter';
 
-/** Not settings: the editor keeps to the same numbers, and an agent pays for every mark. */
-const MAX_BYTES = 64 * 1024;
-const MAX_MARKS = 30;
 const MAX_INSIDE = 6;
 const MAX_TEXT = 80;
-const MAX_SIDE = 20_000;
 
-/** Control characters, line breaks, and marks that turn the direction of the text around. */
-const UNSEEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
 /** Half of a character that was cut in two. */
 const CUT = /[\uD800-\uDBFF]$/;
 
@@ -29,8 +24,6 @@ const text = z
   .string()
   .transform((value) => value.replace(UNSEEN, ' ').trim().slice(0, MAX_TEXT).replace(CUT, ''));
 const element = z.object({ name: text, text: text.optional() });
-const thousandth = z.number().int().min(0).max(1_000);
-const side = z.number().int().min(1).max(MAX_SIDE);
 
 const markupSchema = z.object({
   size: z.tuple([side, side]),
@@ -102,6 +95,10 @@ const inWords = ({ name, text: said }: ArtifactMarkupElement): string =>
 const HOW_TO_READ =
   'Note n of the message is about the element of mark n, not about the artifact as a whole: "rename" there means the text of that element, not the title of the artifact. "button (3 of 4)" is the third of four buttons with the same text, in the order of the page. Handle every note.';
 
+/** A text or a picture has no script of ours in it that could tell. */
+const UNKNOWN_SCROLL =
+  'It is not known how far this was scrolled, so the places are only within what was visible. If the note does not say which part is meant, ask.';
+
 /** What the agent reads about a drawing. The notes are in the person's message, by number. */
 export const describeMarkup = ({
   size,
@@ -115,6 +112,7 @@ export const describeMarkup = ({
   version: number,
   how_to_read: HOW_TO_READ,
   visible_area: `${size[0]}x${size[1]}`,
+  ...(marks.every(({ element: at }) => !at) && { scroll: UNKNOWN_SCROLL }),
   marks: marks.map(({ type, box, element: at, inside = [] }, index) => ({
     n: index + 1,
     kind: type,

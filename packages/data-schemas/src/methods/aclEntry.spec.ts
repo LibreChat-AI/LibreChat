@@ -2261,11 +2261,11 @@ describe('AclEntry Model Tests', () => {
   });
 
   describe('permissionBitSupersets', () => {
-    test('requiredBits=0 matches every permBits value in [0, 31]', () => {
+    test('requiredBits=0 matches every permBits value in [0, 63]', () => {
       const result = permissionBitSupersets(0);
-      expect(result).toHaveLength(32);
+      expect(result).toHaveLength(64);
       expect([...result].sort((a, b) => a - b)).toEqual(
-        Array.from({ length: 32 }, (_, value) => value),
+        Array.from({ length: 64 }, (_, value) => value),
       );
     });
 
@@ -2275,9 +2275,10 @@ describe('AclEntry Model Tests', () => {
           PermissionBits.EDIT |
           PermissionBits.DELETE |
           PermissionBits.SHARE |
-          PermissionBits.VIEW_INSIGHTS,
+          PermissionBits.VIEW_INSIGHTS |
+          PermissionBits.COMMENT,
       );
-      expect([...result].sort((a, b) => a - b)).toEqual([31]);
+      expect([...result].sort((a, b) => a - b)).toEqual([63]);
     });
 
     test('every returned value is a bitwise superset of requiredBits', () => {
@@ -2287,6 +2288,7 @@ describe('AclEntry Model Tests', () => {
         PermissionBits.DELETE,
         PermissionBits.SHARE,
         PermissionBits.VIEW_INSIGHTS,
+        PermissionBits.COMMENT,
         PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS,
         PermissionBits.VIEW | PermissionBits.EDIT,
         PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE,
@@ -2301,12 +2303,12 @@ describe('AclEntry Model Tests', () => {
     test('returns exactly the values satisfying $bitsAllSet semantics', () => {
       /**
        * Parity check against the literal definition: for every required mask,
-       * the returned set must equal the set of all v in [0,31] whose bits
+       * the returned set must equal the set of all v in [0,63] whose bits
        * include `required`.
        */
-      for (let required = 0; required <= 31; required++) {
+      for (let required = 0; required <= 63; required++) {
         const expected: number[] = [];
-        for (let v = 0; v <= 31; v++) {
+        for (let v = 0; v <= 63; v++) {
           if ((v & required) === required) {
             expected.push(v);
           }
@@ -2347,7 +2349,8 @@ describe('AclEntry Model Tests', () => {
         PermissionBits.EDIT |
         PermissionBits.DELETE |
         PermissionBits.SHARE |
-        PermissionBits.VIEW_INSIGHTS;
+        PermissionBits.VIEW_INSIGHTS |
+        PermissionBits.COMMENT;
       const FIRST_TRUNCATED_32_BIT_VALUE = 2 ** 32;
       const SHARED_EMPTY = permissionBitSupersets(MAX + 1);
 
@@ -2459,7 +2462,8 @@ describe('AclEntry Model Tests', () => {
       PermissionBits.EDIT |
       PermissionBits.DELETE |
       PermissionBits.SHARE |
-      PermissionBits.VIEW_INSIGHTS;
+      PermissionBits.VIEW_INSIGHTS |
+      PermissionBits.COMMENT;
 
     test('accepts permBits at the upper bound (all enum bits set)', async () => {
       const resource = new mongoose.Types.ObjectId();

@@ -11,17 +11,23 @@ export interface Book {
   next: Mark[][];
   /** By the id of the mark, and not undone with it. */
   notes: Readonly<Record<string, string>>;
+  /**
+   * What the person was told: whether others see their name with notes that they keep. It stays as it
+   * was when they began, also if the artifact changes.
+   */
+  isNamed: boolean;
 }
 
 const MAX_STEPS = 100;
 
-export const emptyBook = (key: string, size: Size): Book => ({
+export const emptyBook = (key: string, size: Size, isNamed = true): Book => ({
   key,
   size,
   marks: [],
   past: [],
   next: [],
   notes: {},
+  isNamed,
 });
 
 export const change = (book: Book, marks: Mark[]): Book => ({

@@ -6,6 +6,8 @@ import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities'
 export type ArtifactOperation =
   | 'metadata'
   | 'content'
+  /** Keeping a note on the artifact, where others read it. */
+  | 'comment'
   | 'edit'
   | 'archive'
   | 'delete'
@@ -16,6 +18,8 @@ export type ArtifactOperation =
 
 interface Rule {
   bit: PermissionBits;
+  /** Takes one of these as well. */
+  oneOf?: number;
   /** Also open to holders of MANAGE_ARTIFACTS, who have no grant on the artifact. */
   managed: boolean;
 }
@@ -27,12 +31,21 @@ interface Rule {
 const rules: Record<ArtifactOperation, Rule> = {
   metadata: { bit: PermissionBits.VIEW, managed: true },
   content: { bit: PermissionBits.VIEW, managed: false },
+  /** EDIT is enough, since grants from before there was a bit for this do not have it. */
+  comment: {
+    bit: PermissionBits.VIEW,
+    oneOf: PermissionBits.COMMENT | PermissionBits.EDIT,
+    managed: false,
+  },
   edit: { bit: PermissionBits.EDIT, managed: false },
   archive: { bit: PermissionBits.DELETE, managed: true },
   delete: { bit: PermissionBits.DELETE, managed: true },
   share: { bit: PermissionBits.SHARE, managed: false },
   withdraw: { bit: PermissionBits.SHARE, managed: true },
 };
+
+const allows = ({ bit, oneOf }: Rule, permissions: number): boolean =>
+  (permissions & bit) === bit && (oneOf === undefined || (permissions & oneOf) !== 0);
 
 export type ArtifactAccess =
   | { ok: true; permissions: number }
@@ -59,7 +72,6 @@ export function createArtifactFilter({
     if (ids.length === 0) {
       return new Set();
     }
-    const { bit } = rules[operation];
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
@@ -70,7 +82,7 @@ export function createArtifactFilter({
       ResourceType.ARTIFACT,
       ids,
     );
-    return new Set(ids.filter((id) => ((permissions.get(id) ?? 0) & bit) === bit));
+    return new Set(ids.filter((id) => allows(rules[operation], permissions.get(id) ?? 0)));
   };
 }
 
@@ -96,17 +108,17 @@ export function createArtifactAccess({
   hasCapability,
 }: ArtifactAccessDeps): CheckArtifactAccess {
   return async (user, id, operation) => {
-    const { bit, managed } = rules[operation];
+    const rule = rules[operation];
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
       idOnTheSource: user.idOnTheSource,
     });
     const permissions = await db.getEffectivePermissions(principals, ResourceType.ARTIFACT, id);
-    if ((permissions & bit) === bit) {
+    if (allows(rule, permissions)) {
       return { ok: true, permissions };
     }
-    if (managed && (await hasCapability(user, SystemCapabilities.MANAGE_ARTIFACTS))) {
+    if (rule.managed && (await hasCapability(user, SystemCapabilities.MANAGE_ARTIFACTS))) {
       return { ok: true, permissions };
     }
     const visible = (permissions & PermissionBits.VIEW) === PermissionBits.VIEW;

@@ -2734,8 +2734,12 @@ endpoints:
 #     maxPerMinute: 30       # Reports one person may send in a minute
 #   markup:                  # People draw on an artifact and add notes, to show their agent what they mean
 #     enabled: false         # (default: false) turn it on only after every server was updated
+#     keep: false            # (default: false) notes can also be kept on the artifact, for everybody who sees it.
+#                            # Like `enabled`, only after every server was updated
+#     maxNotes: 500          # Kept notes on one artifact
+#     maxNotesPerPerson: 100 # Those of one person on one artifact
 #     # retentionDays: 90    # The most days a drawing lasts. Without it: as long as the chat it was sent in
-#     maxPerMinute: 30       # Drawings one person may send in a minute
+#     maxPerMinute: 30       # Drawings one person may send or keep in a minute
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or
