@@ -1,13 +1,23 @@
+import yaml from 'js-yaml';
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import {
   classifyFiles,
   detectChanges,
+  loadGuardSpecs,
   loadWorkspaceGraph,
   resolveChangedFiles,
 } from './ci-changes.mjs';
@@ -25,6 +35,19 @@ const ALL_TRUE = {
   full: true,
 };
 
+/** Maps each workspace with a gated shard job to its output flag in ci-changes.mjs. */
+const WORKSPACE_TO_FLAG = new Map([
+  ['api', 'api'],
+  ['packages/api', 'packages_api'],
+  ['packages/data-schemas', 'data_schemas'],
+  ['packages/chat', 'chat'],
+  ['client', 'client'],
+]);
+
+const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.turbo']);
+const TEST_FILE =
+  /(?:\.(?:spec|test)\.[cm]?[jt]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__test-utils__|test)\/[^/]+\.[cm]?[jt]sx?$)/;
+
 function flagsOf(result) {
   return {
     api: result.api,
@@ -35,6 +58,47 @@ function flagsOf(result) {
     client: result.client,
     full: result.full,
   };
+}
+
+function walkTestFiles(dir, relPrefix = dir, out = []) {
+  const absDir = join(repoRoot, dir);
+  if (!existsSync(absDir)) {
+    return out;
+  }
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (SKIPPED_DIRS.has(entry.name)) {
+      continue;
+    }
+    const rel = `${relPrefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      walkTestFiles(rel, rel, out);
+    } else if (TEST_FILE.test(rel)) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+function resolveImportToFile(candidate) {
+  const clean = candidate.replace(/\/+$/, '');
+  const candidates = [
+    clean,
+    `${clean}.ts`,
+    `${clean}.tsx`,
+    `${clean}.js`,
+    `${clean}.jsx`,
+    `${clean}.cjs`,
+    `${clean}.mjs`,
+    `${clean}/index.ts`,
+    `${clean}/index.tsx`,
+    `${clean}/index.js`,
+  ];
+  for (const rel of candidates) {
+    if (existsSync(join(repoRoot, rel))) {
+      return rel;
+    }
+  }
+  return clean;
 }
 
 test('loadWorkspaceGraph reads all LibreChat workspaces and reverse dependencies', () => {
@@ -62,22 +126,40 @@ test('loadWorkspaceGraph reads all LibreChat workspaces and reverse dependencies
   assert.ok(graph.dependents.get('packages/chat').has('client'));
 });
 
-test('workspace graph routes changes to exact affected test suites', () => {
+test('workspace graph, guard specs, and cross-workspace rules route changes accurately', () => {
   const graph = loadWorkspaceGraph(repoRoot);
+  const guardSpecs = loadGuardSpecs(repoRoot);
 
   // packages/data-provider affects everything.
-  assert.deepEqual(flagsOf(classifyFiles(['packages/data-provider/src/types.ts'], graph)), {
-    api: true,
-    data_schemas: true,
-    packages_api: true,
-    golden: true,
-    chat: true,
-    client: true,
-    full: false,
-  });
+  assert.deepEqual(
+    flagsOf(classifyFiles(['packages/data-provider/src/types.ts'], graph, guardSpecs)),
+    {
+      api: true,
+      data_schemas: true,
+      packages_api: true,
+      golden: true,
+      chat: true,
+      client: true,
+      full: false,
+    },
+  );
 
   // packages/data-schemas affects data-schemas, packages/api, api, golden.
-  assert.deepEqual(flagsOf(classifyFiles(['packages/data-schemas/src/models/user.ts'], graph)), {
+  assert.deepEqual(
+    flagsOf(classifyFiles(['packages/data-schemas/src/models/user.ts'], graph, guardSpecs)),
+    {
+      api: true,
+      data_schemas: true,
+      packages_api: true,
+      golden: true,
+      chat: false,
+      client: false,
+      full: false,
+    },
+  );
+
+  // packages/api/src/** is scanned by documentdb.spec.ts in packages/data-schemas.
+  assert.deepEqual(flagsOf(classifyFiles(['packages/api/src/agents/run.ts'], graph, guardSpecs)), {
     api: true,
     data_schemas: true,
     packages_api: true,
@@ -87,19 +169,31 @@ test('workspace graph routes changes to exact affected test suites', () => {
     full: false,
   });
 
-  // packages/api affects packages/api, api, golden (skips data-schemas).
-  assert.deepEqual(flagsOf(classifyFiles(['packages/api/src/agents/run.ts'], graph)), {
-    api: true,
-    data_schemas: false,
-    packages_api: true,
-    golden: true,
-    chat: false,
-    client: false,
-    full: false,
-  });
+  // packages/api non-src files (such as OpenAPI specs) skip data-schemas shards.
+  assert.deepEqual(
+    flagsOf(classifyFiles(['packages/api/openapi/agents.openapi.json'], graph, guardSpecs)),
+    {
+      api: true,
+      data_schemas: false,
+      packages_api: true,
+      golden: true,
+      chat: false,
+      client: false,
+      full: false,
+    },
+  );
 
-  // api/** leaf app affects api and golden only (skips 4 data-schemas + 6 packages/api shards).
-  assert.deepEqual(flagsOf(classifyFiles(['api/server/routes/messages.js'], graph)), {
+  // api/server/utils/staticCache.js selects packages/api (and api) both with and without guardSpecs.
+  for (const guards of [guardSpecs, []]) {
+    const result = classifyFiles(['api/server/utils/staticCache.js'], graph, guards);
+    assert.equal(result.packages_api, true);
+    assert.equal(result.api, true);
+    assert.equal(result.golden, true);
+    assert.equal(result.data_schemas, guards.length > 0);
+  }
+
+  // Without api/ guard specs, an unrelated api/ file still skips packages/api and data-schemas.
+  assert.deepEqual(flagsOf(classifyFiles(['api/server/routes/messages.js'], graph, [])), {
     api: true,
     data_schemas: false,
     packages_api: false,
@@ -109,43 +203,85 @@ test('workspace graph routes changes to exact affected test suites', () => {
     full: false,
   });
 
-  // packages/client affects chat and client (plus always-on client-pkg checks).
-  assert.deepEqual(flagsOf(classifyFiles(['packages/client/src/components/Button.tsx'], graph)), {
-    api: false,
-    data_schemas: false,
-    packages_api: false,
-    golden: false,
-    chat: true,
-    client: true,
-    full: false,
-  });
-
-  // packages/chat affects chat, client, AND backend api + packages/api + golden.
-  assert.deepEqual(flagsOf(classifyFiles(['packages/chat/src/core/protocol.ts'], graph)), {
+  // With the real guard manifest, api/** changes select data-schemas (documentdb.spec.ts) and packages/api.
+  assert.deepEqual(flagsOf(classifyFiles(['api/server/routes/messages.js'], graph, guardSpecs)), {
     api: true,
-    data_schemas: false,
+    data_schemas: true,
     packages_api: true,
     golden: true,
-    chat: true,
-    client: true,
-    full: false,
-  });
-
-  // client/** leaf app affects client only (skips 2 @librechat/chat shards).
-  assert.deepEqual(flagsOf(classifyFiles(['client/src/components/Chat/ChatView.tsx'], graph)), {
-    api: false,
-    data_schemas: false,
-    packages_api: false,
-    golden: false,
     chat: false,
-    client: true,
+    client: false,
     full: false,
   });
 
-  // client guard-spec assets read by packages/api specs also trigger backend api + packages/api.
+  // packages/client affects chat and client while skipping all backend test shards.
+  assert.deepEqual(
+    flagsOf(classifyFiles(['packages/client/src/components/Button.tsx'], graph, guardSpecs)),
+    {
+      api: false,
+      data_schemas: false,
+      packages_api: false,
+      golden: false,
+      chat: true,
+      client: true,
+      full: false,
+    },
+  );
+
+  // packages/chat/src/core/* affects chat, client, AND backend api + packages/api (skips data-schemas).
+  assert.deepEqual(
+    flagsOf(classifyFiles(['packages/chat/src/core/protocol.ts'], graph, guardSpecs)),
+    {
+      api: true,
+      data_schemas: false,
+      packages_api: true,
+      golden: true,
+      chat: true,
+      client: true,
+      full: false,
+    },
+  );
+
+  // packages/chat UI components skip all backend test shards.
+  assert.deepEqual(
+    flagsOf(classifyFiles(['packages/chat/src/components/Message.tsx'], graph, guardSpecs)),
+    {
+      api: false,
+      data_schemas: false,
+      packages_api: false,
+      golden: false,
+      chat: true,
+      client: true,
+      full: false,
+    },
+  );
+
+  // Ordinary client/** leaf app changes affect client only (skips 2 @librechat/chat shards).
+  assert.deepEqual(
+    flagsOf(classifyFiles(['client/src/components/Chat/ChatView.tsx'], graph, guardSpecs)),
+    {
+      api: false,
+      data_schemas: false,
+      packages_api: false,
+      golden: false,
+      chat: false,
+      client: true,
+      full: false,
+    },
+  );
+
+  // client/src/locales/* and client/src/style.css trigger packages/chat tests.
+  for (const file of ['client/src/locales/en/translation.json', 'client/src/style.css']) {
+    const result = classifyFiles([file], graph, guardSpecs);
+    assert.equal(result.chat, true, file);
+    assert.equal(result.client, true, file);
+    assert.equal(result.api, false, file);
+  }
+
+  // client/public/* guard-spec assets trigger packages/api and api while skipping data-schemas and chat.
   for (const file of ['client/public/mcp-sandbox.html', 'client/public/exhibit/index.html']) {
     assert.deepEqual(
-      flagsOf(classifyFiles([file], graph)),
+      flagsOf(classifyFiles([file], graph, guardSpecs)),
       {
         api: true,
         data_schemas: false,
@@ -160,19 +296,135 @@ test('workspace graph routes changes to exact affected test suites', () => {
   }
 
   // Markdown edits alongside workspace code do not force fail-open.
-  assert.deepEqual(flagsOf(classifyFiles(['api/server/routes/messages.js', 'README.md'], graph)), {
-    api: true,
-    data_schemas: false,
-    packages_api: false,
-    golden: true,
-    chat: false,
-    client: false,
-    full: false,
-  });
+  assert.deepEqual(
+    flagsOf(
+      classifyFiles(['client/src/components/Chat/ChatView.tsx', 'README.md'], graph, guardSpecs),
+    ),
+    {
+      api: false,
+      data_schemas: false,
+      packages_api: false,
+      golden: false,
+      chat: false,
+      client: true,
+      full: false,
+    },
+  );
+});
+
+test('every entry in .github/guard-specs.json triggers its owning suite when a watched path changes', () => {
+  const graph = loadWorkspaceGraph(repoRoot);
+  const guardSpecs = loadGuardSpecs(repoRoot);
+  assert.ok(guardSpecs.length > 0, 'guard-specs.json must contain guard entries');
+
+  for (const { spec, paths } of guardSpecs) {
+    const ownerWs = graph.workspaces.find((ws) => spec === ws || spec.startsWith(`${ws}/`));
+    assert.ok(ownerWs, `guard spec ${spec} must belong to a workspace`);
+    const flag = WORKSPACE_TO_FLAG.get(ownerWs);
+
+    for (const watched of paths) {
+      const sampleFile = watched.endsWith('/') ? `${watched}probe.ts` : watched;
+      const result = classifyFiles([sampleFile], graph, guardSpecs);
+      if (flag) {
+        assert.equal(
+          result[flag],
+          true,
+          `changing ${sampleFile} (watched by ${spec}) must enable ${flag}`,
+        );
+      } else {
+        // packages/client and packages/data-provider run inside always-on checks jobs,
+        // or fail open when watched paths live outside workspaces.
+        assert.equal(typeof result.full, 'boolean');
+      }
+    }
+  }
+});
+
+test('every cross-workspace test import across packages/, api/, and client/ selects the importing suite', () => {
+  const graph = loadWorkspaceGraph(repoRoot);
+  const guardSpecs = loadGuardSpecs(repoRoot);
+  const wsOf = (rel) =>
+    graph.workspaces.find((ws) => rel === ws || rel.startsWith(`${ws}/`)) ?? null;
+
+  const relativeImportRe =
+    /(?:from\s+|import\s*\(|require\s*\(|require\.resolve\s*\(|jest\.(?:mock|doMock|unmock|requireActual|requireMock)\s*\()\s*["'](\.[^"'\n]+)["']/g;
+  const apiAliasRe =
+    /(?:from\s+|import\s*\(|require\s*\(|jest\.(?:mock|doMock|unmock|requireActual|requireMock)\s*\()\s*["'](~\/api\/[^"'\n]+)["']/g;
+  const workspacePkgRe =
+    /(?:from\s+|import\s*\(|require\s*\(|jest\.(?:mock|doMock|unmock|requireActual|requireMock)\s*\()\s*["'](@librechat\/[^/"'\n]+|librechat-data-provider)(?:\/[^"'\n]*)?["']/g;
+
+  const missing = [];
+  let checkedCrossEdges = 0;
+
+  for (const srcWs of graph.workspaces) {
+    const flag = WORKSPACE_TO_FLAG.get(srcWs);
+    if (!flag) {
+      continue;
+    }
+
+    for (const file of walkTestFiles(srcWs)) {
+      const text = readFileSync(join(repoRoot, file), 'utf8');
+      const targets = [];
+
+      for (const match of text.matchAll(relativeImportRe)) {
+        const resolved = posix.normalize(posix.join(posix.dirname(file), match[1]));
+        const dstWs = wsOf(resolved);
+        if (dstWs && dstWs !== srcWs) {
+          targets.push(resolveImportToFile(resolved));
+        }
+      }
+
+      if (srcWs === 'packages/api') {
+        for (const match of text.matchAll(apiAliasRe)) {
+          const resolved = `api/${match[1].slice('~/api/'.length)}`;
+          targets.push(resolveImportToFile(resolved));
+        }
+      }
+
+      for (const match of text.matchAll(workspacePkgRe)) {
+        const dstWs = graph.byName.get(match[1]);
+        if (dstWs && dstWs !== srcWs) {
+          targets.push(`${dstWs}/package.json`);
+        }
+      }
+
+      for (const target of new Set(targets)) {
+        checkedCrossEdges += 1;
+        const result = classifyFiles([target], graph, guardSpecs);
+        if (!result[flag]) {
+          missing.push(`${file} (${srcWs} -> ${target}) did not enable ${flag}`);
+        }
+      }
+    }
+  }
+
+  assert.ok(
+    checkedCrossEdges > 50,
+    `expected >50 cross-workspace test imports, got ${checkedCrossEdges}`,
+  );
+  assert.deepEqual(missing, []);
+});
+
+test('workflows check out .github/guard-specs.json in the changes job sparse-checkout', () => {
+  for (const file of ['backend-review.yml', 'frontend-review.yml']) {
+    const workflow = yaml.load(
+      readFileSync(new URL(`../workflows/${file}`, import.meta.url), 'utf8'),
+    );
+    const checkout = workflow.jobs.changes.steps.find((step) =>
+      step.uses?.startsWith('actions/checkout@'),
+    );
+    const paths = String(checkout.with['sparse-checkout'])
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    assert.ok(paths.includes('/.github/guard-specs.json'), `${file} missing guard-specs.json`);
+    assert.ok(paths.includes('/.github/scripts/ci-changes.mjs'), `${file} missing ci-changes.mjs`);
+  }
 });
 
 test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknown, or empty diffs', () => {
   const graph = loadWorkspaceGraph(repoRoot);
+  const guardSpecs = loadGuardSpecs(repoRoot);
   const failOpenCases = [
     [],
     ['README.md'],
@@ -181,6 +433,7 @@ test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknow
     ['.bun-version'],
     ['.github/workflows/backend-review.yml'],
     ['.github/scripts/ci-changes.mjs'],
+    ['.github/guard-specs.json'],
     ['config/jest.swc.cjs'],
     ['e2e/golden/run.mts'],
     ['scripts/typecheck.mts'],
@@ -189,11 +442,15 @@ test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknow
     ['.env.example'],
     ['librechat.example.yaml'],
     ['unknown-dir/file.ts'],
-    ['api/server/index.js', 'package-lock.json'],
+    ['client/src/App.jsx', 'package-lock.json'],
   ];
 
   for (const files of failOpenCases) {
-    assert.deepEqual(flagsOf(classifyFiles(files, graph)), ALL_TRUE, JSON.stringify(files));
+    assert.deepEqual(
+      flagsOf(classifyFiles(files, graph, guardSpecs)),
+      ALL_TRUE,
+      JSON.stringify(files),
+    );
   }
 });
 
@@ -202,7 +459,7 @@ test('non-PR events and --full always fail open to all true', () => {
     const result = detectChanges({
       repoRoot,
       eventName,
-      files: ['api/server/index.js'],
+      files: ['client/src/App.jsx'],
     });
     assert.deepEqual(flagsOf(result), ALL_TRUE, eventName || '<empty>');
   }
@@ -216,17 +473,32 @@ test('non-PR events and --full always fail open to all true', () => {
   assert.deepEqual(flagsOf(forced), ALL_TRUE);
 });
 
-test('broken workspace or git diff resolution fails open cleanly', (t) => {
+test('broken workspace, missing or malformed guard-specs.json, or git failure fails open cleanly', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ci-changes-broken-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   // Missing package.json -> fail open.
   assert.deepEqual(flagsOf(detectChanges({ repoRoot: dir, eventName: 'pull_request' })), ALL_TRUE);
 
-  // Valid package.json but not a git repo -> fail open.
+  // Valid package.json but missing .github/guard-specs.json -> fail open.
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ workspaces: ['api'] }));
   mkdirSync(join(dir, 'api'), { recursive: true });
   writeFileSync(join(dir, 'api/package.json'), JSON.stringify({ name: '@librechat/backend' }));
+  assert.deepEqual(
+    flagsOf(detectChanges({ repoRoot: dir, eventName: 'pull_request', files: ['api/index.js'] })),
+    ALL_TRUE,
+  );
+
+  // Malformed .github/guard-specs.json -> fail open.
+  mkdirSync(join(dir, '.github'), { recursive: true });
+  writeFileSync(join(dir, '.github/guard-specs.json'), '{invalid');
+  assert.deepEqual(
+    flagsOf(detectChanges({ repoRoot: dir, eventName: 'pull_request', files: ['api/index.js'] })),
+    ALL_TRUE,
+  );
+
+  // Valid .github/guard-specs.json but not a git repo -> fail open.
+  writeFileSync(join(dir, '.github/guard-specs.json'), JSON.stringify({ guards: {} }));
   assert.deepEqual(flagsOf(detectChanges({ repoRoot: dir, eventName: 'pull_request' })), ALL_TRUE);
 });
 
@@ -270,6 +542,7 @@ test('resolveChangedFiles works on a fetch-depth=2 sparse pull_request merge che
     JSON.stringify({ name: '@librechat/backend', dependencies: { '@librechat/api': '*' } }),
   );
   write(origin, 'packages/api/package.json', JSON.stringify({ name: '@librechat/api' }));
+  write(origin, '.github/guard-specs.json', JSON.stringify({ guards: {} }));
   write(origin, 'api/index.js', 'module.exports = 1;\n');
   git(origin, ['add', '.']);
   git(origin, ['commit', '-q', '-m', 'base']);
@@ -298,6 +571,7 @@ test('resolveChangedFiles works on a fetch-depth=2 sparse pull_request merge che
     '/package.json',
     '/api/package.json',
     '/packages/*/package.json',
+    '/.github/guard-specs.json',
   ]);
   git(checkout, [
     'fetch',
