@@ -33,6 +33,7 @@ import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
 import { normalizeEndpointReferences } from './references';
 import { reportRefusedReference } from './destinations';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunGrant } from '~/agents/host/context';
 import { getConfigLoadFailure } from './loader';
 import { checkAppConfigTheme } from './theme';
 
@@ -583,6 +584,8 @@ export interface GetAppConfigOptions {
    * `refresh`, the YAML base config is not reloaded.
    */
   bypassOverrideCache?: boolean;
+  /** Leave stored credentials as stored, for a reader that opens the ones it needs itself. */
+  sealed?: boolean;
 }
 
 /** What `resolveConfigLayers` resolves: one set of override documents, as `getAppConfig` merges them. */
@@ -780,17 +783,25 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   const scopeVersions = new WeakMap<AppConfig, string>();
   const warnRebinding = createRebindingWarner();
   const runtimeConfigs = new WeakMap<AppConfig, AppConfig>();
+  const runConfigs = new WeakMap<object, WeakMap<AppConfig, AppConfig>>();
 
   /**
    * A merged config with its stored credentials decrypted for runtime readers. The override cache
    * (shared through Redis when `APP_CONFIG` is not kept in memory) holds the config as merged,
-   * with ciphertext; each read decrypts it, once per cached object.
+   * with ciphertext; each read decrypts it, once per cached object. What a run was handed over is
+   * kept for that run only.
    */
   function withRuntimeSecrets(merged: AppConfig): AppConfig {
-    let resolved = runtimeConfigs.get(merged);
+    const grant = getRunGrant();
+    let configs = grant ? runConfigs.get(grant) : runtimeConfigs;
+    if (grant && !configs) {
+      configs = new WeakMap();
+      runConfigs.set(grant, configs);
+    }
+    let resolved = configs?.get(merged);
     if (!resolved) {
       resolved = resolveRuntimeConfigSecrets(merged);
-      runtimeConfigs.set(merged, resolved);
+      configs?.set(merged, resolved);
     }
     return resolved;
   }
@@ -1079,7 +1090,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       resolvedPrincipals,
       skipRuntimeAugmentation,
       bypassOverrideCache,
+      sealed,
     } = options;
+    const withSecrets = sealed ? (config: AppConfig) => config : withRuntimeSecrets;
 
     const ambientTenantId = getTenantId();
     const requestedTenantId = tenantId === SYSTEM_TENANT_ID ? undefined : tenantId;
@@ -1183,9 +1196,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       }
       if (cachedMerged) {
         if (cachedMerged === BASE_OVERRIDE_SENTINEL) {
-          return await augment(withRuntimeSecrets(scopedBaseConfig));
+          return await augment(withSecrets(scopedBaseConfig));
         }
-        return await augment(withRuntimeSecrets(cachedMerged));
+        return await augment(withSecrets(cachedMerged));
       }
     }
 
@@ -1256,7 +1269,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
         );
       }
     }
-    return await augment(withRuntimeSecrets(merged));
+    return await augment(withSecrets(merged));
   }
 
   /**

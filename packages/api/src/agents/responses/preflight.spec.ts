@@ -292,7 +292,7 @@ async function fixture(
       getUserMemories: async () => [],
       getRoleByName: jest.fn().mockResolvedValue({ permissions: {} }),
       checkAccess: async () => true,
-      decryptMetadata: async (metadata) => metadata,
+      openActionMetadata: async ({ metadata }) => metadata,
     },
   };
   const job = await manager.getJob(responseId);

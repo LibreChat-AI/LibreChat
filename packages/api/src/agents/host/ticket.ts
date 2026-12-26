@@ -46,6 +46,8 @@ export interface RunTicketClaims {
   runId: string;
   userId: string;
   tenantId?: string;
+  /** How the user signed in, as `req.authStrategy` names it. The sandbox is told. */
+  authStrategy?: string;
   /** Absent where the run has no tokens to ask for. A person's is sealed in the ticket. */
   signIn?: RunSignIn;
   /** A chat turn, answered as soon as it has begun, so the answer names what it began. */
@@ -77,6 +79,7 @@ const claimsSchema = z.object({
   runId: z.string().min(1),
   userId: z.string().min(1),
   tenantId: z.string().min(1).optional(),
+  authStrategy: z.string().min(1).optional(),
   signIn: z
     .discriminatedUnion('kind', [
       z.object({ kind: z.literal('apiKey') }),

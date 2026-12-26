@@ -156,7 +156,8 @@ export async function refreshAccessToken(
     client_url: string;
     identifier: string;
     refresh_token: string;
-    token_exchange_method: TokenExchangeMethodEnum;
+    /** A `TokenExchangeMethodEnum`; anything else sends the client in the body. */
+    token_exchange_method?: string | null;
     encrypted_oauth_client_id: string;
     encrypted_oauth_client_secret: string;
     allowedAddresses?: string[] | null;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes, randomInt } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
 import { COUNTED, createConfig } from './config.mts';
@@ -95,13 +95,19 @@ const SECRETS = {
   JWT_SECRET: secret(32),
   JWT_REFRESH_SECRET: secret(32),
 };
-/** What signs people in, which the process that executes API runs refuses to start with. */
+/** What signs people in, also to the file search. The process that executes runs refuses it. */
 const LOGIN = {
   JWT_SECRET: undefined,
   JWT_REFRESH_SECRET: undefined,
+  RAG_JWT_SECRET: undefined,
+  CODEAPI_JWT_PRIVATE_KEY: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
 const signsIn = (name: string) => name.startsWith('OPENID_') || name.startsWith('ALLOW_SOCIAL_');
+/** Signs people in to the code service, where a setup has it check them. */
+const CODE_KEY = generateKeyPairSync('ed25519')
+  .privateKey.export({ type: 'pkcs8', format: 'pem' })
+  .toString();
 const SIGNING = { AGENT_SIGNING_KEY: secret(32), RAG_JWT_SECRET: secret(32) };
 
 export async function freePort(): Promise<number> {
@@ -195,6 +201,8 @@ export interface Setup {
   enforced?: boolean;
   /** People can sign in with OpenID (`idp.mts`), and an MCP server wants their token exchanged. */
   signIn?: boolean;
+  /** A person's own provider key (`OWN` in `config.mts`), actions, and a signed-in code service. */
+  stored?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -297,6 +305,7 @@ export class Server {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
       }),
+      ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
       ...(urls.identity && {
         NODE_EXTRA_CA_CERTS: urls.identity.ca,

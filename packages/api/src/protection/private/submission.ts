@@ -12,8 +12,8 @@ import type {
 } from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
+import type { PrivateTextCipher, TextKey } from './crypto';
 import type { AssistantConfig } from '../assistant';
-import type { PrivateTextCipher } from './crypto';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
@@ -82,7 +82,7 @@ export function readSealedPrivateText(req: object): SealedPrivateText | undefine
 }
 
 /** Goes on with text that the ingress of another process protected with the same key. */
-export function restorePrivateText(req: object, sealed: SealedPrivateText, key: string): void {
+export function restorePrivateText(req: object, sealed: SealedPrivateText, key: TextKey): void {
   capture(req, { ...sealed, cipher: createPrivateTextCipher(key) });
 }
 

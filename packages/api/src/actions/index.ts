@@ -6,6 +6,7 @@ export * from './persist';
 export * from './protection';
 export * from './save';
 export * from './signin';
+export * from './tokens';
 export * from './tools';
 export * from './transport';
 export * from './update';

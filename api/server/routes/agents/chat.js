@@ -18,6 +18,7 @@ const {
   createQueuedSessionMiddleware,
   createKeyRunResume,
   createImageAreaGate,
+  readTextKey,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -62,7 +63,7 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
 const restoreResumeContext = createChatResumeContext({
   jobs: GenerationJobManager,
   resolveFixed: createFixedApprovalResolver({
-    getKey: () => process.env.CREDS_KEY,
+    getKey: readTextKey,
     registry: { getFixedScheduleJob },
     canAccess: require('~/server/services/Schedules/pause'),
     jobs: GenerationJobManager,

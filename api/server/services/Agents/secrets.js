@@ -1,0 +1,29 @@
+/** What the web process opens or signs for a run that executes elsewhere. */
+const { CacheKeys } = require('librechat-data-provider');
+const {
+  createToolValueReader,
+  createActionTokenReader,
+  createWorkerStatusReader,
+} = require('@librechat/api');
+const { getEffectivePermissions } = require('~/server/services/PermissionService');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { getAppConfig } = require('~/server/services/Config');
+const { getActionFlowStateManager } = require('~/config');
+const getLogStores = require('~/cache/getLogStores');
+const db = require('~/models');
+
+module.exports = {
+  db,
+  hasCapability,
+  getEffectivePermissions,
+  readValue: createToolValueReader(db),
+  readWorker: createWorkerStatusReader(getAppConfig),
+  readActionToken: createActionTokenReader({
+    findToken: db.findToken,
+    updateToken: db.updateToken,
+    createToken: db.createToken,
+    getFlows: () => getActionFlowStateManager(getLogStores(CacheKeys.FLOWS)),
+  }),
+  getConfig: ({ id, role, tenantId, idOnTheSource }) =>
+    getAppConfig({ role, userId: id, tenantId, idOnTheSource }),
+};

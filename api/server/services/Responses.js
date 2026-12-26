@@ -4,6 +4,7 @@ const {
   cancelPausedA2ATasks,
   createKeyAuthority,
   createPrivateTextCipher,
+  readTextKey,
   createAgentTriggerProducerBinding,
   checkRemoteAgentAccess,
   getRemoteAgentPermissions,
@@ -13,10 +14,10 @@ const {
   GenerationJobManager,
   withSourceIdentity,
   getSafeErrorMetadata,
+  openActionMetadata,
 } = require('@librechat/api');
 const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
-const { decryptMetadata } = require('./ActionService');
 const { handOverWorker } = require('./Agents/host');
 const balance = require('./Agents/balance');
 const { getAppConfig } = require('./Config');
@@ -68,7 +69,7 @@ const dependencies = {
   isQueueReady: producer.isReady,
   signingSecret: () => process.env.JWT_SECRET,
   handOver: handOverWorker,
-  getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
+  getFileCipher: () => createPrivateTextCipher(readTextKey()),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
   cancelPausedA2A: cancelPausedA2ATasks,
@@ -91,7 +92,7 @@ const host = createInteractiveResponsesHost({
     getActions: db.getActions,
     getUserMemories: db.getUserMemories,
     getRoleByName: db.getRoleByName,
-    decryptMetadata,
+    openActionMetadata,
   },
 });
 

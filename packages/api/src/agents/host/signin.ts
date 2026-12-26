@@ -1,39 +1,24 @@
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
 import { exhibitsConfigSchema } from 'librechat-data-provider';
-import { logger, tenantStorage } from '@librechat/data-schemas';
-import type {
-  AllMethods,
-  AppConfig,
-  IUser,
-  ResponseStorage,
-  StoredResponseStatus,
-} from '@librechat/data-schemas';
-import type { Response, Router } from 'express';
-import type { BackgroundSignInRequiredReason } from '~/auth/background/errors';
-import type { GenerationJobManager } from '~/stream/GenerationJobManager';
+import type { AppConfig, IUser } from '@librechat/data-schemas';
+import type { Router } from 'express';
 import type { OboTokenResolver, OboTrustChecker } from '~/mcp/oauth/obo';
 import type { BackgroundSignInTokens } from '~/auth/background/service';
 import type { RemoteTokenSource } from '~/auth/background/http';
-import type { TicketLedger, TurnGeneration } from './ledger';
 import type { LimitedExchange } from '~/mcp/oauth/exchange';
+import type { Admitted, RunAnswers } from './question';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RunSignIn, RunTicket } from './ticket';
 import type { createPersonTokens } from './person';
 import type { RunHostSettings } from './settings';
-import {
-  BACKGROUND_SIGN_IN_REQUIRED_CODE,
-  BackgroundSignInRequiredError,
-} from '~/auth/background/errors';
-import { getOboFailureReason, isRetryableOboExchangeError } from '~/mcp/oauth/obo';
+import type { TicketLedger } from './ledger';
+import { createRunAsker, RunRefusal, runQuestion } from './question';
 import { createAuthIdentityContext } from '~/utils/identity';
-import { digestToken, readRunTicket } from './ticket';
 import { forwardsIdToken } from '~/middleware/openid';
-import { getSafeErrorMetadata } from '~/utils/errors';
-import { getRunTicket, getRunTurn } from './context';
 import { DEFAULT_GRAPH_SCOPES } from '~/utils/oidc';
-import { withSourceIdentity } from '~/app/service';
 import { getOpenIDCredential } from '~/mcp/utils';
-import { turnSchema } from './ledger';
+import { digestToken } from './ticket';
 
 /** Where the web process answers a run that needs a token of its user. */
 export const RUN_SIGN_IN_PATHS = {
@@ -41,22 +26,6 @@ export const RUN_SIGN_IN_PATHS = {
   exchange: '/api/agents/host/exchange',
 } as const;
 
-const reasons = [
-  'missing',
-  'expired',
-  'idle',
-  'refused',
-  'unreadable',
-  'identity_mismatch',
-  'permission_lost',
-  'not_eligible',
-] as const satisfies readonly BackgroundSignInRequiredReason[];
-
-const runQuestion = z.object({
-  ticket: z.string(),
-  /** The generation of a chat turn, for when the answer that named it was lost. */
-  turn: turnSchema.optional(),
-});
 const tokenRequest = runQuestion.extend({
   /** The token the run got last. It is only compared, and replaced early when `renew` is set. */
   issued: z.string().optional(),
@@ -89,29 +58,6 @@ const exchangedSchema: z.ZodType<ExchangedToken> = z.object({
   expires_in: z.number().optional(),
   expires_at: z.number().optional(),
 });
-const refusalSchema = z.object({
-  error: z.object({
-    code: z.string(),
-    reason: z.enum(reasons).optional(),
-    retryable: z.boolean().optional(),
-  }),
-});
-
-/** The web process did not give a token. Carries its code only, never what a provider wrote. */
-export class RunSignInError extends Error {
-  /** Where the exchange's own callers read a code they tell apart. */
-  readonly oboFailureReason: string;
-
-  constructor(
-    readonly code: string,
-    readonly retryable: boolean,
-  ) {
-    super(`The web process gave no token (${code})`);
-    this.name = 'RunSignInError';
-    this.oboFailureReason = code;
-  }
-}
-
 export interface RunSignInClient {
   /** The user's current tokens, or `null` when this run does not carry any. */
   token: (input: {
@@ -129,39 +75,10 @@ export interface RunSignInClient {
   source: () => RemoteTokenSource;
 }
 
-/** The run process's side. Each question is asked once; whoever needs the token may ask again. */
-export function createRunSignInClient({
-  web,
-  tokenTimeoutMs,
-}: Pick<RunHostSettings, 'web' | 'tokenTimeoutMs'>): RunSignInClient {
-  async function ask(path: string, question: object, signal?: AbortSignal): Promise<unknown> {
-    const ticket = getRunTicket();
-    if (!ticket) throw new RunSignInError('missing_run_ticket', false);
-    const timeout = AbortSignal.timeout(tokenTimeoutMs);
-    let response: globalThis.Response;
-    let answer: unknown;
-    try {
-      response = await fetch(new URL(path, web.url), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
-        body: JSON.stringify({ ...question, ticket, turn: getRunTurn() }),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      answer = await response.json();
-    } catch {
-      signal?.throwIfAborted();
-      throw new RunSignInError('unavailable', true);
-    }
-    if (response.ok) return answer;
-    const refusal = refusalSchema.safeParse(answer);
-    if (!refusal.success) throw new RunSignInError('unavailable', response.status >= 500);
-    const { code, reason, retryable = response.status >= 500 } = refusal.data.error;
-    if (code === BACKGROUND_SIGN_IN_REQUIRED_CODE && reason) {
-      throw new BackgroundSignInRequiredError(reason);
-    }
-    throw new RunSignInError(code, retryable);
-  }
-
+export function createRunSignInClient(
+  settings: Pick<RunHostSettings, 'web' | 'tokenTimeoutMs'>,
+): RunSignInClient {
+  const ask = createRunAsker(settings);
   const token: RunSignInClient['token'] = async ({ signal, ...question }) =>
     tokensSchema.nullable().parse(await ask(RUN_SIGN_IN_PATHS.token, question, signal));
 
@@ -216,12 +133,7 @@ export function createRunSignInSwitch(): RunSignInSwitch {
 }
 
 export interface RunSignInDependencies {
-  signingSecret: () => string;
-  tickets: Pick<TicketLedger, 'read' | 'end' | 'follow' | 'claimRenewal'>;
-  /** Says how far the generation of a chat turn is. */
-  jobs: Pick<typeof GenerationJobManager, 'getGenerationSettlementState'>;
-  db: Pick<AllMethods, 'findUser' | 'isAgentTriggerPrincipalActive'>;
-  responses: Pick<ResponseStorage, 'readState'>;
+  tickets: Pick<TicketLedger, 'claimRenewal'>;
   /** The current tokens of the person who sent a chat turn. */
   readPerson: ReturnType<typeof createPersonTokens>;
   /** What this user's runs are configured with. */
@@ -241,86 +153,15 @@ export interface RunSignInDependencies {
   env: Pick<NodeJS.ProcessEnv, 'GRAPH_API_SCOPES'>;
 }
 
-/** The ticket or this deployment does not allow what a run asked for. Asking again changes nothing. */
-class RunSignInRefusal extends Error {
-  constructor(
-    readonly code: string,
-    readonly runId?: string,
-  ) {
-    super(`A run was refused a token (${code})`);
-    this.name = 'RunSignInRefusal';
-  }
-}
-
-const ENDED: ReadonlySet<StoredResponseStatus> = new Set<StoredResponseStatus>([
-  'completed',
-  'failed',
-  'incomplete',
-  'cancelled',
-]);
-
-/** A chat turn names its generation long before this, or it began none. */
-const TURN_START_MS = 10 * 60 * 1000;
-
-interface Admitted {
-  run: RunTicket;
-  user: IUser;
-}
-
 /**
  * The web side. Whose token it is, which sign-in it comes from and what it may be exchanged for
  * are read from the ticket and from this process's own settings, never from the question.
  */
 export function addRunSignInCalls(
   router: Router,
-  graceMs: () => number,
+  answer: RunAnswers,
   deps: RunSignInDependencies,
 ): void {
-  /** When the run ended, or nothing while it goes on. A response that is gone ended long ago. */
-  async function endOf(run: RunTicket, named?: TurnGeneration): Promise<number | undefined> {
-    const { ticketId } = run;
-    if (run.queued) {
-      const response = await deps.responses.readState(run, run.runId);
-      if (!response) return 0;
-      return ENDED.has(response.status) ? response.updatedAt.getTime() : undefined;
-    }
-    const noted = await deps.tickets.read(ticketId);
-    if (typeof noted === 'number') return noted;
-    if (!run.turn) return undefined;
-    const entry = noted ?? named;
-    if (!entry) return run.issuedAt + TURN_START_MS;
-    if (!noted) await deps.tickets.follow(ticketId, entry);
-    /** Its chat may be at a later turn by now, whose job is not this run's. */
-    const job = await deps.jobs.getGenerationSettlementState(entry.streamId);
-    if (job && job.createdAt !== entry.createdAt) return job.createdAt;
-    if (job?.status === 'running' || job?.status === 'requires_action') return undefined;
-    if (job?.completedAt != null) return job.completedAt;
-    await deps.tickets.end(ticketId);
-    return Date.now();
-  }
-
-  /** The run and its user, while the run may still ask. */
-  async function admit({ ticket, turn }: z.infer<typeof runQuestion>): Promise<Admitted> {
-    const run = readRunTicket(ticket, deps.signingSecret());
-    if (!run) throw new RunSignInRefusal('invalid_run_ticket');
-    const { userId, tenantId } = run;
-    const [endedAt, found, isActive] = await tenantStorage.run({ tenantId, userId }, async () =>
-      Promise.all([
-        endOf(run, turn),
-        deps.db.findUser({ _id: userId }),
-        deps.db.isAgentTriggerPrincipalActive(userId),
-      ]),
-    );
-    if (endedAt != null && endedAt + graceMs() <= Date.now()) {
-      throw new RunSignInRefusal('run_ended', run.runId);
-    }
-    if (!found || !isActive || (found.tenantId ?? tenantId) !== tenantId) {
-      throw new RunSignInRefusal('run_user_unavailable', run.runId);
-    }
-    /** The stored account is a plain record, which has no `id` of its own. */
-    return { run, user: Object.assign({}, withSourceIdentity(found), { id: userId }) };
-  }
-
   async function issue(
     { signIn }: RunTicket,
     user: IUser,
@@ -379,54 +220,12 @@ export function addRunSignInCalls(
       scopesOf(user, server),
       isCallers ? { access_token: assertion } : issue(run, user, { issued: assertion }),
     ]);
-    if (!scopes) throw new RunSignInRefusal('exchange_not_configured', runId);
-    if (!tokens) throw new RunSignInRefusal('no_sign_in', runId);
+    if (!scopes) throw new RunRefusal('exchange_not_configured', runId);
+    if (!tokens) throw new RunRefusal('no_sign_in', runId);
     logger.info("[agent host] A run exchanges its user's token", { runId, userId, server });
     const context = createAuthIdentityContext({ user, requestUser: user, tenantId });
     return resolve(user, tokens.access_token, scopes, !fresh, context, server);
   }
-
-  const refuse = (
-    res: Response,
-    status: number,
-    error: { code: string; reason?: BackgroundSignInRequiredReason; retryable?: boolean },
-  ): void => void res.status(status).json({ error });
-
-  /** What a provider or the store wrote can quote a credential, so only a code is passed on. */
-  function fail(res: Response, error: unknown): void {
-    if (error instanceof BackgroundSignInRequiredError) {
-      return refuse(res, 403, { code: error.code, reason: error.reason });
-    }
-    if (error instanceof RunSignInRefusal) {
-      const { code, runId } = error;
-      logger.warn('[agent host] A run was refused a token', { code, runId });
-      return refuse(res, 403, { code: error.code });
-    }
-    logger.error('[agent host] A run got no token', getSafeErrorMetadata(error));
-    const retryable = isRetryableOboExchangeError(error);
-    const code = getOboFailureReason(error) ?? 'token_unavailable';
-    refuse(res, retryable ? 503 : 502, { code, retryable });
-  }
-
-  const answer =
-    <T extends z.infer<typeof runQuestion>>(
-      schema: z.ZodType<T>,
-      work: (admitted: Admitted, question: T) => Promise<object | null>,
-    ) =>
-    async (req: { body?: unknown }, res: Response): Promise<void> => {
-      res.set('Cache-Control', 'no-store');
-      const parsed = schema.safeParse(req.body);
-      if (!parsed.success) return refuse(res, 400, { code: 'invalid_token_request' });
-      try {
-        const admitted = await admit(parsed.data);
-        const { userId, tenantId } = admitted.run;
-        res.json(
-          await tenantStorage.run({ tenantId, userId }, async () => work(admitted, parsed.data)),
-        );
-      } catch (error) {
-        fail(res, error);
-      }
-    };
 
   router.post('/token', answer(tokenRequest, give));
   router.post('/exchange', answer(exchangeRequest, exchange));

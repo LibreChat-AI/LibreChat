@@ -25,7 +25,7 @@ type Options = {
   retentionDays?: number;
   user?: { id?: string; tenantId?: string } | null;
   isResume?: boolean;
-  secret?: string;
+  secret?: string | Buffer;
   write?: UsageWriter;
 };
 
@@ -101,7 +101,7 @@ type UsageSettings = { usageStats?: boolean; usageStatsRetentionDays?: number };
 export function createConfiguredTurnUsage(
   settings: UsageSettings | undefined,
   { user, isResume }: Pick<Options, 'user' | 'isResume'>,
-  { getSecret, write }: { getSecret: () => string | undefined; write?: UsageWriter },
+  { getSecret, write }: { getSecret: () => string | Buffer | undefined; write?: UsageWriter },
 ): TurnUsage | undefined {
   return createTurnUsage({
     enabled: settings?.usageStats,
@@ -116,14 +116,14 @@ export function createConfiguredTurnUsage(
 /** Bind collection to the foreground turn, before any agents or tools are initialized. */
 export function withTurnUsage<T extends { req: ServerRequest; isResume?: boolean }, R>(
   initialize: (params: T & { turnUsage?: TurnUsage }) => R,
-  storage: Pick<Options, 'secret' | 'write'>,
+  storage: { getSecret: () => string | Buffer | undefined; write?: UsageWriter },
 ): (params: T) => R {
   return (params: T) => {
     const { req, isResume } = params;
     const turnUsage = createConfiguredTurnUsage(
       req.config?.interfaceConfig,
       { user: req.user, isResume },
-      { getSecret: () => storage.secret, write: storage.write },
+      storage,
     );
     return initialize({ ...params, turnUsage });
   };

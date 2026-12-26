@@ -63,12 +63,6 @@ describe('readRunHostSettings', () => {
     ['no signing key', { AGENT_SIGNING_KEY: ' ' }, 'needs AGENT_SIGNING_KEY'],
     ['a short signing key', { AGENT_SIGNING_KEY: 'short' }, 'at least 32 characters'],
     ['the login key as its signing key', { AGENT_SIGNING_KEY: env.JWT_SECRET }, 'must differ'],
-    ['no key for the RAG API', { RAG_API_URL: 'http://rag:8000' }, 'needs RAG_JWT_SECRET'],
-    [
-      'the login key for the RAG API',
-      { RAG_API_URL: 'http://rag:8000', RAG_JWT_SECRET: env.JWT_SECRET },
-      'must differ',
-    ],
   ])('refuses %s', (_name, changed, message) => {
     writeFileSync(tokenFile, next);
     expect(() => read({ host }, true, changed)).toThrow(message);

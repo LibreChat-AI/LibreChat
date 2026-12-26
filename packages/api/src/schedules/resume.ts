@@ -14,6 +14,7 @@ import type {
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { TurnFailure } from '~/agents/authority/settle';
+import type { TextKey } from '~/protection/private/crypto';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import type { ConversationClaim } from './claim';
@@ -50,7 +51,7 @@ export function readFixedApproval(req: object): Target | undefined {
 }
 
 export function createFixedApprovalResolver(deps: {
-  getKey: () => string | undefined;
+  getKey: () => TextKey | undefined;
   canAccess: (target: Target) => Promise<boolean>;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'getJob'>;

@@ -2,6 +2,7 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { PrepareResponseRunPromptParams, PreparedResponseRunPrompt } from '../remote/prompt';
+import type { TextKey } from '~/protection/private/crypto';
 import type { InternalMessage } from './service';
 import type { InputItem } from './types';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
@@ -16,7 +17,7 @@ export function prepareResponseReasoningPrompt<T extends PreparedResponseRunProm
     principal: { userId: string; tenantId?: string | null };
     primaryConfig: Agent;
     runAgents: readonly Agent[];
-    key?: string;
+    key?: TextKey;
     request: {
       input: string | InputItem[];
       include?: readonly string[];

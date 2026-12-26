@@ -849,7 +849,7 @@ describe('assertResumeRuntimeContentAllowed', () => {
       getActions: jest.fn().mockResolvedValue([]),
       getUserMemories: jest.fn().mockResolvedValue([{ key: 'note', value: 'PRIVATE-NOTE' }]),
       getRoleByName: jest.fn(),
-      decryptMetadata: jest.fn(),
+      openActionMetadata: jest.fn(),
       canAccessAgent: jest.fn().mockResolvedValue(true),
     };
     const pii = {
@@ -889,7 +889,7 @@ describe('assertResumeRuntimeContentAllowed', () => {
       getActions: jest.fn().mockRejectedValue(new Error('inactive action policy was loaded')),
       getUserMemories: jest.fn().mockRejectedValue(new Error('inactive memory policy was loaded')),
       getRoleByName: jest.fn(),
-      decryptMetadata: jest.fn().mockRejectedValue(new Error('inactive metadata was decrypted')),
+      openActionMetadata: jest.fn().mockRejectedValue(new Error('inactive metadata was decrypted')),
       canAccessAgent: jest.fn().mockResolvedValue(true),
     };
     const input = {
@@ -927,7 +927,7 @@ describe('assertResumeRuntimeContentAllowed', () => {
     await expect(assertResumeContentAllowed(input, dependencies)).resolves.toBeUndefined();
     expect(dependencies.getActions).not.toHaveBeenCalled();
     expect(dependencies.getUserMemories).not.toHaveBeenCalled();
-    expect(dependencies.decryptMetadata).not.toHaveBeenCalled();
+    expect(dependencies.openActionMetadata).not.toHaveBeenCalled();
   });
 
   describe('linked agent instructions', () => {
@@ -938,7 +938,7 @@ describe('assertResumeRuntimeContentAllowed', () => {
       getActions: jest.fn().mockResolvedValue([]),
       getUserMemories: jest.fn().mockResolvedValue([]),
       getRoleByName: jest.fn(),
-      decryptMetadata: jest.fn(),
+      openActionMetadata: jest.fn(),
       canAccessAgent: jest.fn().mockResolvedValue(true),
     });
     const agentInstructionsPolicy = {

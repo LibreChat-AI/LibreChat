@@ -2,26 +2,36 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { RunHandover, RunHandoverProtocol, RunHandoverRequest } from './handover';
-import type { TicketLedger, TurnGeneration } from './ledger';
 import type { RunSignIn, RunTicketClaims } from './ticket';
+import type { RunGrant, TurnGeneration } from './context';
 import type { WorkerClaims } from '../responses/worker';
 import type { RunHostTarget } from './client';
+import type { TicketLedger } from './ledger';
 import { rejectPrivateTextAdmission } from '~/protection/private/submission';
+import { createRunHandover, packRunGrant } from './handover';
 import { refuseQueuedSession } from '../queuedSession';
 import { digestToken, mintRunTicket } from './ticket';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readTurnGeneration } from './generation';
-import { createRunHandover } from './handover';
 import { createTicketLedger } from './ledger';
 import { sendRun } from './client';
 import { isTurn } from './turn';
+
+/** Whose run it is. A queued response names its user only by id. */
+export interface RunOwner {
+  userId: string;
+  tenantId?: string;
+  user?: RunHandoverRequest['user'];
+}
 
 export interface RunIngressDependencies {
   /** Signs the ticket of each run. */
   signingSecret: () => string;
   /** Whose tokens a chat turn may use. */
   readTurnSignIn: (req: RunHandoverRequest) => Promise<RunSignIn | undefined>;
-  /** Told what became of a run that may ask for tokens. */
+  /** What a run of this user needs from the start, and only this process can open or derive. */
+  readGrant: (owner: RunOwner) => Promise<RunGrant>;
+  /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
 
@@ -52,6 +62,7 @@ function readRunSignIn(req: RunHandoverRequest): RunSignIn | undefined {
 export function createRunIngress({
   signingSecret,
   readTurnSignIn,
+  readGrant,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
   let target: RunHostTarget | undefined;
@@ -65,7 +76,7 @@ export function createRunIngress({
     to: RunHostTarget,
     req: RunHandoverRequest,
     res: Response,
-    input: Pick<RunHandover, 'protocol' | 'worker'>,
+    input: Pick<RunHandover, 'protocol' | 'worker' | 'grant'>,
     claims: RunTicketClaims & { requestId: string },
   ): Promise<void> {
     const { requestId, ...run } = claims;
@@ -78,7 +89,7 @@ export function createRunIngress({
     const handover = createRunHandover(req, { ...input, requestId, ticket, hasTokens });
     /** The run decides about its private text there. Whoever asks here is refused, not kept waiting. */
     rejectPrivateTextAdmission(req);
-    if (!run.signIn || run.queued) return sendRun(to, handover, res);
+    if (run.queued) return sendRun(to, handover, res);
     let begun: TurnGeneration | undefined;
     let answered = false;
     try {
@@ -100,8 +111,15 @@ export function createRunIngress({
     request: RunHandoverRequest,
     res: Response,
   ): Promise<void> {
+    const { user, authStrategy } = request;
     const turn = isTurn(protocol);
+    const requestId = request.requestId ?? randomUUID();
+    const tenantId = request.tenantId ?? user?.tenantId;
+    const userId = user?.id ?? '';
     let signIn = readRunSignIn(request);
+    const granted = readGrant({ userId, tenantId, user });
+    /** Awaited below, where its failure is reported. */
+    granted.catch(() => undefined);
     if (turn && signIn?.kind !== 'apiKey' && signIn?.kind !== 'key') {
       try {
         signIn = await readTurnSignIn(request);
@@ -111,17 +129,17 @@ export function createRunIngress({
         return refuseQueuedSession(res);
       }
     }
-    const requestId = request.requestId ?? randomUUID();
-    const tenantId = request.tenantId ?? request.user?.tenantId;
     const claims = {
       requestId,
       runId: requestId,
-      userId: request.user?.id ?? '',
+      userId,
       ...(tenantId ? { tenantId } : {}),
+      ...(authStrategy ? { authStrategy } : {}),
       ...(signIn ? { signIn } : {}),
       ...(turn ? { turn } : {}),
     };
-    return send(to, request, res, { protocol }, claims);
+    const grant = packRunGrant(await granted);
+    return send(to, request, res, { protocol, grant }, claims);
   }
 
   return {
@@ -139,11 +157,13 @@ export function createRunIngress({
       if (!target) return false;
       const request = req as RunHandoverRequest;
       const { userId, tenantId, responseId: runId, sourceKeyId: keyId } = claims;
+      const to = target;
+      const grant = packRunGrant(await readGrant({ userId, tenantId }));
       await send(
-        target,
+        to,
         request,
         res,
-        { protocol: 'responses', worker: claims },
+        { protocol: 'responses', worker: claims, grant },
         {
           requestId: request.requestId ?? randomUUID(),
           runId,

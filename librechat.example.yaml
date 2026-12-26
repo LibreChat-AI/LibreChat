@@ -1233,9 +1233,9 @@ endpoints:
   #   # Execute agents API runs in a second process, started with `npm run agent-host` and a PORT of
   #   # its own (3081 by default). Unset, they execute in the web process. Both processes read this
   #   # file at startup. The second one reads its environment from .env.agent-host: a copy of .env
-  #   # without what only the web process uses (JWT_SECRET, OPENID_CLIENT_SECRET, EMAIL_PASSWORD and
-  #   # the like), with which it does not start. Both need the same AGENT_SIGNING_KEY, USE_REDIS and USE_REDIS_STREAMS, and
-  #   # the same RAG_JWT_SECRET when they use the RAG API.
+  #   # without what only the web process uses (JWT_SECRET, OPENID_CLIENT_SECRET, EMAIL_PASSWORD,
+  #   # RAG_JWT_SECRET, CODEAPI_JWT_PRIVATE_KEY and the like), with which it does not start. Both
+  #   # need the same AGENT_SIGNING_KEY, USE_REDIS and USE_REDIS_STREAMS.
   #   # Neither address is for the public: use a private network, or https between machines.
   #   host:
   #     url: http://localhost:3081      # where the web process reaches the second one

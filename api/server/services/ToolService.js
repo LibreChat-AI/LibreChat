@@ -28,6 +28,7 @@ const {
   getCodeFileLocation,
   getMissingCustomUserVars,
   getCodeApiAuthHeaders,
+  openActionMetadata,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
   getMCPServerNamesFromTools,
@@ -111,7 +112,6 @@ const {
 const {
   createActionTool,
   legacyDomainEncode,
-  decryptMetadata,
   loadActionSets,
   domainParser,
 } = require('./ActionService');
@@ -244,7 +244,7 @@ const prepareStoredActionsForUse = async ({ actions, filters, decrypt }) => {
   const decryptedActions = await Promise.all(
     actions.map(async (action) => ({
       ...action,
-      metadata: await decryptMetadata(action.metadata),
+      metadata: await openActionMetadata(action),
     })),
   );
   if (filters != null) {

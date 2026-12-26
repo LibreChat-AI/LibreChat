@@ -1,7 +1,7 @@
 const { nanoid } = require('nanoid');
 const { GraphEvents, sleep } = require('@librechat/agents');
 const { tool } = require('@librechat/agents/langchain/tools');
-const { logger, decryptV2 } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const {
   sendEvent,
   isAbortError,
@@ -10,11 +10,10 @@ const {
   getSafeErrorMetadata,
   describeActionFailure,
   getOAuthCallbackUrl,
-  refreshAccessToken,
   GenerationJobManager,
   getActionTransport,
   encryptSensitiveValue,
-  decryptSensitiveValue,
+  createActionTokenReader,
   validateActionOAuthMetadata,
   assertActionSignInAttended,
   signActionSignInState,
@@ -33,6 +32,13 @@ const { getLogStores } = require('~/cache');
 
 const protocolRegex = /^https?:\/\//;
 const replaceSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
+
+const readActionToken = createActionTokenReader({
+  findToken,
+  updateToken,
+  createToken,
+  getFlows: () => getActionFlowStateManager(getLogStores(CacheKeys.FLOWS)),
+});
 
 /** @param {string} domain */
 function stripProtocol(domain) {
@@ -273,7 +279,6 @@ async function createActionTool({
                 }
                 await sleep(3000);
                 metadata.oauth_access_token = result.access_token;
-                metadata.oauth_refresh_token = result.refresh_token;
                 const expiresAt = getTokenExpiresAt(result.expires_in);
                 metadata.oauth_token_expires_at = expiresAt?.toISOString();
               } catch (error) {
@@ -289,84 +294,17 @@ async function createActionTool({
               }
             };
 
-            const tokenPromises = [];
-            tokenPromises.push(findToken({ userId, type: 'oauth', identifier }));
-            tokenPromises.push(
-              findToken({
-                userId,
-                type: 'oauth_refresh',
-                identifier: `${identifier}:refresh`,
-              }),
-            );
-            const [tokenData, refreshTokenData] = await Promise.all(tokenPromises);
-
-            if (tokenData) {
-              // Valid token exists, add it to metadata for setAuth
-              metadata.oauth_access_token = await decryptV2(tokenData.token);
-              if (refreshTokenData) {
-                metadata.oauth_refresh_token = await decryptV2(refreshTokenData.token);
-              }
-              metadata.oauth_token_expires_at = tokenData.expiresAt.toISOString();
-            } else if (!refreshTokenData) {
-              // No tokens exist, need to authenticate
-              await requestLogin();
-            } else if (refreshTokenData) {
-              // Refresh token is still valid, use it to get new access token
-              try {
-                const refresh_token = await decryptV2(refreshTokenData.token);
-                const refreshTokens = async () =>
-                  await refreshAccessToken(
-                    {
-                      userId,
-                      identifier,
-                      refresh_token,
-                      client_url: metadata.auth.client_url,
-                      encrypted_oauth_client_id: encrypted.oauth_client_id,
-                      token_exchange_method: metadata.auth.token_exchange_method,
-                      encrypted_oauth_client_secret: encrypted.oauth_client_secret,
-                      allowedAddresses,
-                      allowedDomains,
-                      operatorDomains,
-                      timeout: timeoutMs,
-                    },
-                    {
-                      findToken,
-                      updateToken,
-                      createToken,
-                    },
-                  );
-                const flowsCache = getLogStores(CacheKeys.FLOWS);
-                const flowManager = getActionFlowStateManager(flowsCache);
-                /** Also shared across this user's runs for the action; see the
-                 *  authorization flow above for why it is detached, not
-                 *  signalled. */
-                const refreshData = await detachOnAbort(
-                  flowManager.createFlowWithHandler(
-                    `${identifier}:refresh`,
-                    'oauth_refresh',
-                    refreshTokens,
-                  ),
-                  config?.signal,
-                );
-                metadata.oauth_access_token = refreshData.access_token;
-                if (refreshData.refresh_token) {
-                  metadata.oauth_refresh_token = refreshData.refresh_token;
-                }
-                const expiresAt = getTokenExpiresAt(refreshData.expires_in);
-                metadata.oauth_token_expires_at = expiresAt?.toISOString();
-              } catch (error) {
-                /** The refresh did not fail — this run stopped waiting on it.
-                 *  Falling through to `requestLogin` would emit an OAuth prompt
-                 *  and open pending authorization state for a turn that is over. */
-                if (isAbortError(error)) {
-                  throw error;
-                }
-                logger.error(
-                  'Failed to refresh token, requesting new login:',
-                  getSafeErrorMetadata(error),
-                );
-                await requestLogin();
-              }
+            const token = await readActionToken({
+              userId,
+              metadata: { ...metadata, ...encrypted },
+              actionId: action_id,
+              agentId: action.agent_id,
+              limits: { allowedAddresses, allowedDomains, operatorDomains, timeoutMs },
+              signal: config?.signal,
+            });
+            if (token) {
+              metadata.oauth_access_token = token.access_token;
+              metadata.oauth_token_expires_at = token.expires_at;
             } else {
               await requestLogin();
             }
@@ -453,42 +391,10 @@ async function encryptMetadata(metadata) {
   return encryptedMetadata;
 }
 
-/**
- * Decrypts sensitive metadata values for an action.
- *
- * @param {ActionMetadata} metadata - The action metadata to decrypt.
- * @returns {Promise<ActionMetadata>} The updated action metadata with decrypted values.
- */
-async function decryptMetadata(metadata) {
-  const decryptedMetadata = { ...metadata };
-
-  // ServiceHttp
-  if (metadata.auth && metadata.auth.type === AuthTypeEnum.ServiceHttp) {
-    if (metadata.api_key) {
-      decryptedMetadata.api_key = await decryptSensitiveValue(metadata.api_key);
-    }
-  }
-
-  // OAuth
-  else if (metadata.auth && metadata.auth.type === AuthTypeEnum.OAuth) {
-    if (metadata.oauth_client_id) {
-      decryptedMetadata.oauth_client_id = await decryptSensitiveValue(metadata.oauth_client_id);
-    }
-    if (metadata.oauth_client_secret) {
-      decryptedMetadata.oauth_client_secret = await decryptSensitiveValue(
-        metadata.oauth_client_secret,
-      );
-    }
-  }
-
-  return decryptedMetadata;
-}
-
 module.exports = {
   legacyDomainEncode,
   createActionTool,
   encryptMetadata,
-  decryptMetadata,
   loadActionSets,
   domainParser,
 };

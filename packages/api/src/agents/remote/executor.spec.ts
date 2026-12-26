@@ -399,7 +399,8 @@ describe('createRemoteAgentExecutor', () => {
     ];
     Object.assign(deps, {
       db: { isSubagentOwnerAdmissible, getMessages: async () => rows },
-      getKey: () => undefined,
+      getTextKey: () => undefined,
+      getUsageKey: () => undefined,
       getMCPManager: () => ({}),
     });
     const createRemoteRun = jest.fn<never, [RemoteRunParams]>(() => {

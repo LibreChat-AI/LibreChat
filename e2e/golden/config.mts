@@ -8,6 +8,8 @@ export const PROVIDER = 'Golden';
 export const NATIVE = 'Golden Messages';
 /** The same provider again, which wants the reasoning of earlier tool calls back. */
 export const THINKING = 'Golden Thinking';
+/** The same provider, called with a key of the person's own (`Setup.stored`). */
+export const OWN = 'Golden Own';
 
 /** A word that the content filter keeps from the model, where a setup has one. */
 export const BLOCKED = 'BLOCKED';
@@ -58,6 +60,7 @@ export function createConfig(
     hook,
     stable,
     enforced,
+    stored,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
 ): Record<string, unknown> {
@@ -123,6 +126,7 @@ export function createConfig(
       schedules: { use: true, minIntervalMinutes: 1 },
       multiConvo: true,
     },
+    ...(stored && { actions: { allowedAddresses: [new URL(urls.provider).host] } }),
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
       plain: server('plain'),
@@ -157,6 +161,7 @@ export function createConfig(
       },
     },
     endpoints: {
+      ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),
       agents: {
         ...(runHost && { host: runHost }),
         capabilities: [
@@ -229,6 +234,18 @@ export function createConfig(
           modelDisplayLabel: THINKING,
           customParams: { includeReasoningHistory: true },
         },
+        ...(stored
+          ? [
+              {
+                name: OWN,
+                apiKey: 'user_provided',
+                baseURL: urls.provider,
+                models: { default: [MODELS.other], fetch: false },
+                titleConvo: false,
+                modelDisplayLabel: OWN,
+              },
+            ]
+          : []),
       ],
     },
   };
