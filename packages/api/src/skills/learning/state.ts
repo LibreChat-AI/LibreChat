@@ -116,6 +116,8 @@ export interface SkillLearningDeps {
   canCreateSkill?: (params: { req: ServerRequest }) => Promise<boolean>;
   /** Reads the current skill body/metadata so `edit_file` header/size errors can fail before asking. */
   getSkillById?: (id: string) => Promise<SkillLearningSnapshot | null>;
+  /** Looks up an operator-managed deployment skill by id, so read-only targets refuse before asking. */
+  getDeploymentSkillById?: (id: string) => { name: string } | null;
   /** Whether skill revision persistence is configured; defaults to true when omitted. */
   historyConfigured?: boolean;
   /** Whether skill suggestion persistence is configured; defaults to true when omitted. */

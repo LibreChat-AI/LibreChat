@@ -37,9 +37,19 @@ export function createSkillLearningDeps(
   canEditSkill: SkillLearningDeps['canEditSkill'],
   options?: Pick<
     SkillLearningDeps,
-    'canCreateSkill' | 'historyConfigured' | 'suggestionsConfigured'
-  >,
+    'canCreateSkill' | 'getDeploymentSkillById' | 'historyConfigured' | 'suggestionsConfigured'
+  > & {
+    skillRevisions?: { createSkillSuggestion?: unknown } | null;
+  },
 ): SkillLearningDeps {
+  let historyConfigured = options?.historyConfigured;
+  if (historyConfigured === undefined && options && 'skillRevisions' in options) {
+    historyConfigured = options.skillRevisions != null;
+  }
+  let suggestionsConfigured = options?.suggestionsConfigured;
+  if (suggestionsConfigured === undefined && options && 'skillRevisions' in options) {
+    suggestionsConfigured = options.skillRevisions?.createSkillSuggestion != null;
+  }
   return {
     findSkillsByName: db.listSkillLearningTargets,
     getSkillsByIds: db.getSkillLearningTargets,
@@ -51,12 +61,11 @@ export function createSkillLearningDeps(
       db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
     canEditSkill,
     ...(options?.canCreateSkill ? { canCreateSkill: options.canCreateSkill } : {}),
-    ...(options?.historyConfigured !== undefined
-      ? { historyConfigured: options.historyConfigured }
+    ...(options?.getDeploymentSkillById
+      ? { getDeploymentSkillById: options.getDeploymentSkillById }
       : {}),
-    ...(options?.suggestionsConfigured !== undefined
-      ? { suggestionsConfigured: options.suggestionsConfigured }
-      : {}),
+    ...(historyConfigured !== undefined ? { historyConfigured } : {}),
+    ...(suggestionsConfigured !== undefined ? { suggestionsConfigured } : {}),
   };
 }
 

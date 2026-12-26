@@ -27,6 +27,7 @@ const {
   createSkillLearningDeps,
   createSkillManagementFileSaver,
   createSkillStorageResolver,
+  getDeploymentSkillById,
   isDeploymentSkillFileSource,
   getDeploymentSkillDownloadStream,
   bindToolPlan,
@@ -346,8 +347,8 @@ function getSkillToolDeps() {
 function getSkillLearningDeps() {
   return createSkillLearningDeps(db, canEditSkill, {
     canCreateSkill,
-    historyConfigured: skillToolDeps.skillRevisions != null,
-    suggestionsConfigured: skillToolDeps.skillRevisions?.createSkillSuggestion != null,
+    getDeploymentSkillById,
+    skillRevisions: skillToolDeps.skillRevisions,
   });
 }
 

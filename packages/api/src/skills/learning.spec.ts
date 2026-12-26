@@ -5,7 +5,6 @@ import { authorizeSkillWrite, resolveSkillLearningRun, shouldGuideSkill } from '
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { captureChatTurnOrigin } from '~/agents/chat/origin';
-import * as deployment from './deployment';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
@@ -437,28 +436,20 @@ describe('pre-review refusals before asking', () => {
 
   it('refuses read-only deployment skill and bundled files on read-only skills before asking', async () => {
     const deploymentId = '0123456789abcdef01234567';
-    const spy = jest
-      .spyOn(deployment, 'getDeploymentSkillById')
-      .mockImplementation((id) =>
-        id.toString() === deploymentId
-          ? ({ _id: deploymentId, name: 'house', source: 'deployment' } as never)
-          : null,
-      );
-    try {
-      const deploymentRun = resolveSkillLearningRun({
-        req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
-        agents: [{ ...AGENT, accessibleSkillIds: [deploymentId] }],
-        deps: makeDeps([]),
-      });
-      const deploymentOut = await deploymentRun!.hook(true)(
-        editInput({ path: 'skills/house/SKILL.md' }),
-        signal,
-      );
-      expect(deploymentOut.decision).toBe('deny');
-      expect(deploymentOut.reason).toContain('read-only');
-    } finally {
-      spy.mockRestore();
-    }
+    const deploymentRun = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [{ ...AGENT, accessibleSkillIds: [deploymentId] }],
+      deps: {
+        ...makeDeps([]),
+        getDeploymentSkillById: (id) => (id === deploymentId ? { name: 'house' } : null),
+      },
+    });
+    const deploymentOut = await deploymentRun!.hook(true)(
+      editInput({ path: 'skills/house/SKILL.md' }),
+      signal,
+    );
+    expect(deploymentOut.decision).toBe('deny');
+    expect(deploymentOut.reason).toContain('read-only');
 
     const githubFileRun = resolveSkillLearningRun({
       req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),

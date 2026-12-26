@@ -35,7 +35,6 @@ import {
 import { branches, release, states, noteSkillUsed, getSkillLearningState } from './state';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { applyHostTextEdits } from '~/agents/files/processing';
-import { getDeploymentSkillById } from '~/skills/deployment';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { collectPolicyAgents } from '~/agents/hitl/byom';
 import { holdReason, isTrustedTool } from './provenance';
@@ -318,11 +317,11 @@ function createDecision({
     return scope != null && scope.has(row._id.toString());
   };
   const hasDeploymentSkill = (scope: ReadonlySet<string> | undefined, name: string): boolean => {
-    if (!scope) {
+    if (!scope || !deps.getDeploymentSkillById) {
       return false;
     }
     for (const skillId of scope) {
-      if (getDeploymentSkillById(skillId)?.name === name) {
+      if (deps.getDeploymentSkillById(skillId)?.name === name) {
         return true;
       }
     }
