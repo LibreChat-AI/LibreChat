@@ -1,4 +1,10 @@
-import { Constants, mcpToolItem, Permissions, PermissionTypes } from 'librechat-data-provider';
+import {
+  Constants,
+  mcpToolItem,
+  Permissions,
+  PermissionTypes,
+  confirmRunGrantSchema,
+} from 'librechat-data-provider';
 import type { AgentGraphNode, IUser } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
 import { createServerToolLister, createSkillLister, expandGroups } from './groups';
@@ -275,5 +281,36 @@ describe('expandGroups', () => {
     const { selections, groups } = await expand(tools, listed as Record<string, string[]>);
     expect(selections).toEqual([]);
     expect(groups).toMatchObject({ unclear: [key], unread: [] });
+  });
+
+  it('offers only the tools whose key fits in a grant, picked with their server or one by one', async () => {
+    const server = 's'.repeat(200);
+    const [fits, long] = ['read', 't'.repeat(64)].map((tool) => `${tool}_mcp_${server}`);
+    for (const tools of [[whole(server)], [fits, long]]) {
+      const { selections, groups } = await expandGroups(
+        {
+          user,
+          agents: new Map(),
+          selections: [{ agentId: 'root', tools }],
+          serverNames: [server],
+          inspect: async () => ({}),
+          loadServers: async () => ({ [server]: config }),
+        },
+        {
+          listTools: async () => [fits, long],
+          listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
+        },
+      );
+      expect(selections).toEqual([{ agentId: 'root', tools: [fits] }]);
+      expect(groups).toMatchObject({ unclear: [long], unread: [] });
+      const choice = {
+        offerDigest: '0'.repeat(64),
+        expectedRevision: null,
+        lifetimeHours: 168,
+        allow: {},
+        tools: selections[0].tools,
+      };
+      expect(confirmRunGrantSchema.safeParse(choice).success).toBe(true);
+    }
   });
 });

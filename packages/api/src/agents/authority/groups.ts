@@ -13,6 +13,7 @@ import {
   MAX_RUN_GRANT_ITEMS,
   isUnclearGrantItem,
   createGrantItemReader,
+  MAX_RUN_GRANT_ITEM_LENGTH,
 } from 'librechat-data-provider';
 import type { AgentGraphNode, IUser } from '@librechat/data-schemas';
 import type { RunGrantToolSelection } from 'librechat-data-provider';
@@ -271,11 +272,17 @@ export async function expandGroups(
     return whole.kind === 'server' && single.kind === 'mcp' && single.server === whole.server;
   };
   const reached = new Set(serverNames);
-  /** The item for a tool of `server`, or none where its key means another server's or nobody's. */
+  /** A clear key as the item itself, or none where it is longer than a grant can store. */
+  const holdKey = (key: string): string | undefined =>
+    key.length > MAX_RUN_GRANT_ITEM_LENGTH ? undefined : key;
+  /**
+   * The item for a tool of `server`, or none where its key is too long, or means another
+   * server's or nobody's.
+   */
   const nameTool = (key: string, server?: string): string | undefined => {
     const item = read(key);
     if (item.kind !== 'mcp' || (server != null && item.server !== server)) return undefined;
-    if (!isUnclearGrantItem(key)) return key;
+    if (!isUnclearGrantItem(key)) return holdKey(key);
     return reached.has(item.server) ? mcpToolItem(item.server, item.tool) : undefined;
   };
   const servers = new Map<string, string>();
@@ -354,7 +361,7 @@ export async function expandGroups(
         unclear.add(tool);
         continue;
       }
-      const item = isUnclearGrantItem(tool) ? nameTool(tool) : tool;
+      const item = isUnclearGrantItem(tool) ? nameTool(tool) : holdKey(tool);
       if (item) singles.add(item);
       else left.add(tool);
     }
