@@ -530,6 +530,61 @@ describe('a run whose process is gone', () => {
     expect((await servers[0].store.getJob(stream))?.status).toBe('error');
   });
 
+  describe('and whose process lives, but could not reach Redis as its turn ended', () => {
+    /** Its last step fails, so its job still says that it runs. */
+    async function endUnreachable() {
+      const run = await start('api');
+      const { dead, servers, stream, job, provider } = run;
+      const end = jest.fn(async () => {
+        await servers[0].manager.completeJob(stream, LOST_JOB_ERROR, job.createdAt, {
+          expectedProviderExecutionId: provider,
+        });
+      });
+      servers[0].manager.setLostRunHandler(end);
+      redis.block();
+      await waitUntil(() => dead.client.status !== 'ready');
+      await expect(
+        dead.manager.markProviderExecutionDrained(stream, job.createdAt, provider),
+      ).rejects.toThrow();
+      const comeBack = async () => {
+        redis.restore();
+        await waitUntil(() => dead.client.status === 'ready');
+        await dead.manager['retryFixedDrains']();
+      };
+      return { ...run, end, comeBack };
+    }
+
+    test('is ended by the server that took it over', async () => {
+      const { servers, stream, end, comeBack } = await endUnreachable();
+      const finish = end.getMockImplementation()!;
+      end.mockImplementation(async () => {
+        await comeBack();
+        expect((await servers[1].store.getJob(stream))?.status).toBe('running');
+        await finish();
+      });
+      await gone(stream);
+      await look(servers[0]);
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(await servers[1].store.getJob(stream)).toMatchObject({
+        status: 'error',
+        error: LOST_JOB_ERROR,
+      });
+    });
+
+    test('is ended by its own process when that comes back first', async () => {
+      const { servers, stream, end, comeBack } = await endUnreachable();
+      await comeBack();
+      await gone(stream);
+      await look(servers[0]);
+      expect(end).not.toHaveBeenCalled();
+      expect(await servers[1].store.getJob(stream)).toMatchObject({
+        status: 'error',
+        error: 'Generation interrupted',
+        providerDrained: true,
+      });
+    });
+  });
+
   test('is taken over again when the server that was ending it dies too', async () => {
     const { servers, stream } = await start('api');
     redis.block();

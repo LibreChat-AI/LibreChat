@@ -9568,9 +9568,11 @@ class GenerationJobManagerClass {
             owner.retryDrain ??= async () => {
               try {
                 const current = await this.jobStore.getJob(streamId);
+                /* A run that another server took over meanwhile is ended there, with its answer. */
                 if (
                   current?.createdAt === expectedCreatedAt &&
                   current.providerExecutionId === providerExecutionId &&
+                  current.providerLeaseRevoked !== providerExecutionId &&
                   current.status === 'running'
                 ) {
                   if (
