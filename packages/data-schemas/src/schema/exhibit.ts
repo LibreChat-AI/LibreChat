@@ -8,6 +8,7 @@ import type {
   IArtifactReport,
   IArtifactConsent,
   IArtifactMarkup,
+  IArtifactNote,
   ArtifactMarkupElement,
   ArtifactMarkupMark,
   ArtifactReport,
@@ -42,6 +43,9 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     kind: { type: String, enum: ['html', 'react', 'document', 'diagram'], required: true },
     currentVersion: { type: Number, required: true, default: 0 },
     isLive: { type: Boolean },
+    notedAt: { type: Date },
+    hidesNames: { type: Boolean },
+    readerCount: { type: Number },
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
     archivedAt: { type: Date },
@@ -323,6 +327,32 @@ artifactMarkupSchema.index({ user: 1, chats: 1 });
 artifactMarkupSchema.index({ checkAt: 1 }, { sparse: true });
 artifactMarkupSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 artifactMarkupSchema.index({ endsAt: 1 }, { expireAfterSeconds: 0 });
+
+export const artifactNoteSchema: Schema<IArtifactNote> = new Schema<IArtifactNote>(
+  {
+    noteId: { type: String, required: true },
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+    user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    size: { type: [Number], required: true },
+    type: { type: String, enum: ['pen', 'box', 'arrow', 'pin'], required: true },
+    points: { type: [[Number]], required: true },
+    scroll: { type: Number, required: true },
+    isInPart: { type: Boolean },
+    isFixed: { type: Boolean },
+    note: { type: String },
+    isNamed: { type: Boolean },
+    reader: { type: Number },
+    tenantId: { type: String },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } },
+);
+
+artifactNoteSchema.index({ noteId: 1 }, { unique: true });
+/** The list, and deleting the artifact. */
+artifactNoteSchema.index({ artifactId: 1, _id: 1 });
+/** How many one person has, and deleting the account. */
+artifactNoteSchema.index({ user: 1, artifactId: 1 });
 
 export const artifactLinkSchema: Schema<IArtifactLink> = new Schema<IArtifactLink>(
   {

@@ -12,6 +12,8 @@ export interface Slip {
   id: string;
   type: MarkType;
   text: string;
+  /** Left out for one's own. */
+  author?: string;
   from: Px;
   to: Px;
   box: Box;
@@ -21,18 +23,22 @@ export interface Slip {
 export interface Placed {
   id: string;
   text: string;
+  author?: string;
   box: Box;
   /** It ends at its mark, instead of beginning there. */
   isBefore: boolean;
 }
 
+const lettersOf = (text: string): number =>
+  [...text].reduce((sum, letter) => sum + (letter > '\u2e80' ? 2 : 1), 0);
+
 /** About as large as the text will be. Nothing has to be measured on the page for that. */
-function sizeOf(text: string, room: Size): readonly [number, number] {
-  const letters = [...text].reduce((sum, letter) => sum + (letter > '\u2e80' ? 2 : 1), 0);
+function sizeOf({ text, author = '' }: Slip, room: Size): readonly [number, number] {
+  const letters = lettersOf(text);
   const most = Math.min(WIDEST, room.width - 2 * EDGE);
-  const width = Math.min(most, letters * 6.6 + 28);
+  const width = Math.min(most, Math.max(letters, lettersOf(author)) * 6.6 + 28);
   const lines = Math.min(3, Math.ceil((letters * 6.6) / (most - 28)));
-  return [width, 14 + lines * 16];
+  return [width, 14 + (author ? lines + 1 : lines) * 16];
 }
 
 /** Where a slip could be, the best place first. */
@@ -71,11 +77,11 @@ export function arrange(slips: readonly Slip[], room: Size): Placed[] {
   const chosen = slips.filter(({ isChosen }) => isChosen);
   const points = slips.filter(({ isChosen, type }) => !isChosen && type === 'pin');
   return [...chosen, ...points].flatMap((slip) => {
-    const { id, text, from, isChosen } = slip;
+    const { id, text, author, from, isChosen } = slip;
     if (!text || from[1] < 0 || from[1] > room.height) {
       return [];
     }
-    const [width, height] = sizeOf(text, room);
+    const [width, height] = sizeOf(slip, room);
     const [right, bottom] = [room.width - width - EDGE, room.height - height - EDGE];
     const ways = waysOf(slip, width, height);
     const isFree = ([x, y]: Px) =>
@@ -94,6 +100,6 @@ export function arrange(slips: readonly Slip[], room: Size): Placed[] {
     ];
     const box: Box = [x, y, width, height];
     taken.push(box);
-    return [{ id, text, box, isBefore: x + width <= from[0] }];
+    return [{ id, text, author, box, isBefore: x + width <= from[0] }];
   });
 }

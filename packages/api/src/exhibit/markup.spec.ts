@@ -65,6 +65,18 @@ it('keeps only the names of HTML tags of a live page', () => {
   ]);
 });
 
+it('says that the place in a text or a picture is not known, where no mark has an element', () => {
+  const pin: TArtifactMark = { type: 'pin', box: [500, 500, 0, 0] };
+  const about = { markupId: 'mk_1', number: 1 };
+  expect(describeMarkup({ ...about, size: [800, 600], marks: [pin, pin] })).toHaveProperty(
+    'scroll',
+    expect.stringContaining('not known how far'),
+  );
+  expect(describeMarkup({ ...about, size: [800, 600], marks: [pin, mark] })).not.toHaveProperty(
+    'scroll',
+  );
+});
+
 it('says in words where each mark is and what is there', () => {
   const pin: TArtifactMark = { type: 'pin', box: [990, 990, 0, 0] };
   const all: TArtifactMark = { type: 'box', box: [0, 0, 1000, 1000] };

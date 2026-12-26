@@ -48,6 +48,7 @@ export default function Dialogs({
           artifactId={artifact.artifactId}
           kind={artifact.kind}
           isLive={artifact.isLive}
+          hidesNames={artifact.hidesNames}
           shown={shown ?? artifact.currentVersion}
         />
       }

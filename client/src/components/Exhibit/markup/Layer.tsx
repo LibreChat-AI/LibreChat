@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, IconButton, TooltipAnchor } from '@librechat/client';
 import {
@@ -14,20 +14,21 @@ import {
 import type { KeyboardEvent, RefObject } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import type { MarkType, Size } from './model';
 import type { MarkLink } from '../bridge';
+import type { MarkType } from './model';
 import {
   useUnloadGuard,
   LeaveHistoryGuard,
   useRegisterLeaveGuard,
 } from '~/components/Workspace/Page/guard';
-import { useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
+import { artifactError, useSaveArtifactMarkupMutation } from '~/data-provider/Exhibits';
+import { MAX_MARKS, isTooDeep, toKept, toSent } from './model';
+import { useKeepArtifactNotesMutation } from './useNotes';
 import Leave from '~/components/Workspace/Page/Leave';
 import useLocalize from '~/hooks/useLocalize';
-import { useAccount } from '../edit/drafts';
-import { MAX_MARKS, toSent } from './model';
+import useBook, { useKey } from './useBook';
+import { useFit, useRoom } from './useFit';
 import { redo, undo } from './book';
-import useBook from './useBook';
 import { NAMES } from './names';
 import Places from './Places';
 import Sketch from './Sketch';
@@ -78,27 +79,6 @@ function ToolButton({
   );
 }
 
-const measure = ({ clientWidth, clientHeight }: HTMLElement): Size => ({
-  width: Math.max(1, clientWidth),
-  height: Math.max(1, clientHeight),
-});
-
-function useRoom(stage: HTMLElement): Size {
-  const [room, setRoom] = useState(() => measure(stage));
-  useLayoutEffect(() => {
-    const update = () =>
-      setRoom((current) => {
-        const next = measure(stage);
-        return next.width === current.width && next.height === current.height ? current : next;
-      });
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(stage);
-    return () => observer.disconnect();
-  }, [stage]);
-  return room;
-}
-
 /**
  * Whether the person works in the dock or on the stage, until they go elsewhere by themselves. `focus.ts`
  * takes the focus back from an artifact for a dialog, so this one is a dialog only that long:
@@ -128,10 +108,14 @@ export interface LayerProps {
   artifactId: string;
   version: number;
   title: string;
+  /** Notes on the artifact are shown without names. */
+  hidesNames?: boolean;
   /** Whether the person may ask for a change, and not only show something. */
   canEdit: boolean;
   /** Puts the notes into a message, which the person reads and sends, or not. */
-  onAsk: (request: string) => void;
+  onAsk?: (request: string) => void;
+  /** Called when the notes were kept on the artifact, for everybody. Without it they cannot be. */
+  onKept?: () => void;
   onClose: () => void;
 }
 
@@ -142,29 +126,32 @@ export default function Layer({
   artifactId,
   version,
   title,
+  hidesNames = false,
   canEdit,
   onAsk,
+  onKept,
   onClose,
 }: LayerProps) {
   const localize = useLocalize();
-  const { stage, fit } = link;
+  const { stage } = link;
   const room = useRoom(stage);
   const save = useSaveArtifactMarkupMutation(artifactId);
-  const account = useAccount();
-  /** What is on its way is what the message will say, so nothing changes until the answer. */
-  const isLocked = save.isLoading;
-  const drawing = useBook(link, `${account}/${artifactId}:${version}`, room, isLocked);
+  const keep = useKeepArtifactNotesMutation(artifactId);
+  /** What is on its way is what others will read, so nothing changes until the answer. */
+  const isLocked = save.isLoading || keep.isLoading;
+  const drawing = useBook(link, {
+    key: useKey(artifactId, version),
+    room,
+    isLocked,
+    isNamed: !hidesNames,
+  });
   const { book, edit, isFull, isPlain, drop } = drawing;
   const { marks, notes } = book;
   const { width, height } = book.size;
-  const scale = Math.min(1, room.width / width, room.height / height);
   const [picked, setTool] = useState<MarkType | null>('pen');
   const tool = isFull || isLocked || !drawing.isReady ? null : picked;
   const isTouchable = picked === null;
-  useLayoutEffect(() => {
-    fit({ width, height, scale, isInert: !isTouchable });
-  }, [fit, width, height, scale, isTouchable]);
-  useLayoutEffect(() => () => fit(null), [fit]);
+  const scale = useFit(link, room, book.size, !isTouchable);
 
   const dock = useRef<HTMLDivElement>(null);
   const isFirst = !drawing.isBack;
@@ -190,8 +177,9 @@ export default function Layer({
   };
   const close = () => (isUnsent ? ask(onClose) : end());
 
-  const send = () => {
-    const size: [number, number] = [Math.round(width), Math.round(height)];
+  const size: [number, number] = [Math.round(width), Math.round(height)];
+  const send = (ask: (request: string) => void) => {
+    keep.reset();
     save.mutate(
       { version, markup: { size, marks: marks.map(toSent) } },
       {
@@ -206,7 +194,27 @@ export default function Layer({
           );
           end();
           /** After an empty line, as it would be shown as a part of the last note otherwise. */
-          onAsk([intro, ...lines, '', `(markup ${markupId})`].join('\n'));
+          ask([intro, ...lines, '', `(markup ${markupId})`].join('\n'));
+        },
+      },
+    );
+  };
+
+  const share = (done: () => void) => {
+    save.reset();
+    const kept = marks.map((mark) => toKept(mark, notes[mark.id]));
+    keep.mutate(
+      { version, notes: { size, marks: kept, isNamed: book.isNamed } },
+      {
+        /** Refused only when it is the other way round by now. The person sees that and decides. */
+        onError: (error) => {
+          if (artifactError(error)?.code === 'names_changed') {
+            drawing.tell(!book.isNamed);
+          }
+        },
+        onSuccess: () => {
+          drop();
+          done();
         },
       },
     );
@@ -225,9 +233,28 @@ export default function Layer({
     }
   };
 
-  const status = save.isError
-    ? localize('com_ui_exhibit_mark_failed')
-    : isFull && localize('com_ui_exhibit_mark_full', { 0: String(MAX_MARKS) });
+  /** Said while drawing, as the server takes all of the notes or none. */
+  const deep = onKept ? marks.findIndex(isTooDeep) : -1;
+  const told = localize(
+    book.isNamed ? 'com_ui_exhibit_notes_named' : 'com_ui_exhibit_notes_unnamed',
+  );
+  const statusOf = () => {
+    if (save.isError || keep.isError) {
+      const code = artifactError(keep.error)?.code;
+      if (code === 'names_changed') {
+        return `${localize('com_ui_exhibit_names_changed')} ${told}`;
+      }
+      const isCrowded = code === 'notes_full';
+      return localize(isCrowded ? 'com_ui_exhibit_notes_full' : 'com_ui_exhibit_mark_failed');
+    }
+    if (deep !== -1) {
+      return localize('com_ui_exhibit_notes_deep', { 0: String(deep + 1) });
+    }
+    if (isFull) {
+      return localize('com_ui_exhibit_mark_full', { 0: String(MAX_MARKS) });
+    }
+    return onKept && told;
+  };
   return (
     <>
       <LeaveHistoryGuard guardId={guardId} />
@@ -235,7 +262,8 @@ export default function Layer({
         open={target !== null}
         canSave={false}
         description={localize('com_ui_exhibit_mark_leave')}
-        onSave={send}
+        /** Never offered: there are two ways to keep a drawing. */
+        onSave={() => undefined}
         onOpenChange={(open) => {
           if (!open) {
             target?.cancel?.();
@@ -274,7 +302,11 @@ export default function Layer({
         tabIndex={-1}
         onKeyDown={onKeyDown}
         aria-label={localize('com_ui_exhibit_mark')}
-        className="border-border-light bg-surface-primary flex h-48 shrink-0 flex-col border-t focus-visible:outline-hidden"
+        className={cn(
+          'border-border-light bg-surface-primary flex h-48 shrink-0 flex-col border-t focus-visible:outline-hidden',
+          /** Its text and buttons take three lines there. */
+          onKept && '@max-lg/exhibit:h-64',
+        )}
       >
         <div className="flex shrink-0 items-center gap-1 px-2 pt-1">
           <div
@@ -338,24 +370,40 @@ export default function Layer({
             edit((current) => ({ ...current, notes: { ...current.notes, [id]: note } }))
           }
         />
-        <div className="flex shrink-0 items-center gap-2 px-2 pb-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 px-2 pb-2">
           <Places
             find={drawing.findPlaces}
             onAll={drawing.addAll}
             onPlace={(index) => void drawing.addAt(index)}
           />
-          <p role="status" className="text-text-secondary min-w-0 flex-1 text-xs">
-            {status}
-          </p>
-          <Button
-            size="sm"
-            type="button"
-            variant="submit"
-            onClick={send}
-            disabled={!isUnsent || isLocked}
+          <p
+            role="status"
+            className="text-text-secondary min-w-0 flex-1 text-xs @max-lg/exhibit:order-first @max-lg/exhibit:basis-full"
           >
-            {localize('com_ui_exhibit_mark_send')}
-          </Button>
+            {statusOf()}
+          </p>
+          {onKept && (
+            <Button
+              size="sm"
+              type="button"
+              variant={onAsk ? 'outline' : 'submit'}
+              onClick={() => share(onKept)}
+              disabled={!isUnsent || isLocked || deep !== -1}
+            >
+              {localize('com_ui_exhibit_notes_keep')}
+            </Button>
+          )}
+          {onAsk && (
+            <Button
+              size="sm"
+              type="button"
+              variant="submit"
+              onClick={() => send(onAsk)}
+              disabled={!isUnsent || isLocked}
+            >
+              {localize('com_ui_exhibit_mark_send')}
+            </Button>
+          )}
         </div>
       </div>
     </>

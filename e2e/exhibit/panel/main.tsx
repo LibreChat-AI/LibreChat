@@ -116,6 +116,7 @@ function Versioned({ name, onClose }: { name: string; onClose: () => void }) {
         onShow={setVersion}
         onClose={onClose}
         canMark={query.has('mark')}
+        canNote={query.has('notes')}
         onAsk={query.has('mark') ? (text) => setAsked(text) : undefined}
       />
       {asked && (

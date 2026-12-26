@@ -9,6 +9,18 @@ import { ink } from './ink';
 const inside = (value: number, end: number): number =>
   Math.min(end - BADGE - 3, Math.max(BADGE + 3, value));
 
+/** Somebody else's marks. The number in a ring says so too, for who cannot tell the colors apart. */
+const TONES = ['text-series-1', 'text-series-6', 'text-series-7'] as const;
+
+/** The same one for all that a person has kept. */
+function toneOf(author?: string): string {
+  if (author === undefined) {
+    return 'text-text-destructive';
+  }
+  const sum = [...author].reduce((total, letter) => total + letter.charCodeAt(0), 0);
+  return TONES[sum % TONES.length];
+}
+
 export interface FigureProps {
   type: MarkType;
   points: readonly Point[];
@@ -16,6 +28,8 @@ export interface FigureProps {
   down: number;
   number: number;
   size: Size;
+  /** Left out for one's own. */
+  author?: string;
   isChosen: boolean;
   /** It is still being drawn. */
   isDown?: boolean;
@@ -30,6 +44,7 @@ function Figure({
   down,
   number,
   size: { width, height },
+  author,
   isChosen,
   isDown = false,
   isNew = false,
@@ -42,8 +57,9 @@ function Figure({
   }, [type, points, width, height, isDown]);
   const [x, y] = [points[0][0] * width, points[0][1] * height + down];
   const r = isChosen ? BADGE + 2 : BADGE;
+  const isOthers = author !== undefined;
   return (
-    <g className="text-text-destructive" fill="currentColor">
+    <g className={toneOf(author)} fill="currentColor">
       {path && (
         <g transform={`translate(${x} ${y})`} stroke="currentColor" strokeLinejoin="round">
           {isChosen && area && <path d={area} stroke="none" opacity={0.1} />}
@@ -64,14 +80,14 @@ function Figure({
           className="cursor-move"
         >
           <g className={cn(isNew && 'motion-safe:animate-in motion-safe:zoom-in-50')}>
-            <circle r={r + 2} className="text-text-inverted" />
-            <circle r={r} />
+            <circle r={r + 2} className={cn(!isOthers && 'text-text-inverted')} />
+            <circle r={r} className={cn(isOthers && 'text-text-inverted')} />
             <text
               dy=".35em"
               fontSize={12}
               fontWeight={700}
               textAnchor="middle"
-              className="text-text-inverted"
+              className={cn(!isOthers && 'text-text-inverted')}
             >
               {number}
             </text>

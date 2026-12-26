@@ -81,8 +81,8 @@ function grantEntryId(
  * which is the right behavior for a request asking for bits the system does
  * not recognize.
  *
- * For the current 5-bit `PermissionBits` enum the worst case is `required = 0`
- * which expands to 32 values; the best case (all bits required) expands to 1.
+ * For the current 6-bit `PermissionBits` enum the worst case is `required = 0`
+ * which expands to 64 values; the best case (all bits required) expands to 1.
  * Results are memoized per `requiredBits` so the expansion runs at most once
  * per distinct mask over the process lifetime.
  */

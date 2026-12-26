@@ -183,6 +183,13 @@ const DEFAULT_ACCESS_ROLES = [
     permBits: RoleBits.VIEWER,
   },
   {
+    accessRoleId: AccessRoleIds.ARTIFACT_COMMENTER,
+    name: 'com_ui_role_commenter',
+    description: 'com_ui_artifact_role_commenter_desc',
+    resourceType: ResourceType.ARTIFACT,
+    permBits: RoleBits.COMMENTER,
+  },
+  {
     accessRoleId: AccessRoleIds.ARTIFACT_EDITOR,
     name: 'com_ui_role_editor',
     description: 'com_ui_role_editor_desc',

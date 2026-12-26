@@ -15,6 +15,10 @@ export type TArtifact = {
   currentVersion: number;
   /** The page of the current version reads live data. */
   isLive?: true;
+  /** Somebody has kept notes on it. */
+  isNoted?: true;
+  /** Notes on it are shown without names. */
+  hidesNames?: true;
   /** Send as `expectedRevision` when changing the title or description. */
   revision: number;
   /** Permission bits the caller holds. `0` for someone who only manages artifacts. */
@@ -370,6 +374,47 @@ export type TArtifactMarkup = {
 
 export type TSavedArtifactMarkup = { markupId: string };
 
+/** A mark with its note, as it is kept on an artifact. Nothing in it was written by the page. */
+export type TArtifactNoteMark = {
+  type: TArtifactMark['type'];
+  /** Across and down, in thousandths of what was visible. */
+  points: [number, number][];
+  /**
+   * How far the page was scrolled there, in pixels. With `isInPart`, the part of it as well. With
+   * `isFixed`, the part alone, if anything.
+   */
+  scroll: number;
+  /** It moves with the part of the page that scrolls most, and not only with the page. */
+  isInPart?: boolean;
+  /** It stays where it is while the page scrolls. */
+  isFixed?: boolean;
+  note?: string;
+};
+
+export type TKeepArtifactNotes = {
+  size: [number, number];
+  marks: TArtifactNoteMark[];
+  /** What the person was told: whether others see their name with these notes. */
+  isNamed: boolean;
+};
+
+export type TArtifactNote = TArtifactNoteMark & {
+  noteId: string;
+  /** The version it is on. */
+  version: number;
+  size: [number, number];
+  /** Absent if the name is not known, or not shown. */
+  author?: string;
+  /** Shown without a name. `createdAt` is then only the day. */
+  isUnnamed?: true;
+  /** Tells apart those who kept notes without a name, on this artifact alone. */
+  reader?: number;
+  isOwn: boolean;
+  createdAt: string;
+};
+
+export type TArtifactNoteList = { notes: TArtifactNote[] };
+
 /** Answers a run that waits for a report: this client does not display the version. */
 export type TArtifactDecline = {
   /** The `ask` of the event that is answered. */
@@ -433,6 +478,12 @@ export type TArtifactErrorCode =
   | 'markup_disabled'
   | 'markup_too_large'
   | 'too_many_markups'
+  /** This person, or everybody together, has kept as many notes on the artifact as it can have. */
+  | 'notes_full'
+  /** Names are shown and the person was told that they are not, or the other way round. */
+  | 'names_changed'
+  /** Deleted already, or never one that this person may delete. */
+  | 'note_not_found'
   | 'links_disabled'
   | 'link_conflict'
   | 'invalid_end'
