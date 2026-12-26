@@ -11,6 +11,7 @@ import useMissingServers from '../useMissingServers';
 import { mcpConnectResultsAtom } from '~/store/mcp';
 
 let mockStatus: Record<string, MCPServerStatus> | undefined;
+let mockPending = false;
 let mockServers: Record<string, { title: string; requestScoped?: boolean }> = {};
 const mockAsked = jest.fn();
 
@@ -18,7 +19,7 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: { id: 'u1' } }),
   useMCPConnectionStatus: ({ enabled }: { enabled: boolean }) => {
     mockAsked(enabled);
-    return { connectionStatus: mockStatus };
+    return { connectionStatus: mockStatus, pending: mockPending };
   },
 }));
 jest.mock('~/data-provider', () => ({
@@ -48,6 +49,7 @@ const connected = { requiresOAuth: false, connectionState: 'connected' } as MCPS
 beforeEach(() => {
   mockAsked.mockClear();
   mockStatus = undefined;
+  mockPending = false;
   getDefaultStore().set(mcpConnectResultsAtom, {});
   mockServers = { clickstack: { title: 'ClickStack' }, notion: { title: 'Notion' } };
 });
@@ -59,6 +61,14 @@ it('names a server a run missed until it is connected again', () => {
     clickstack: connected,
   };
   expect(read(schedules).size).toBe(0);
+});
+
+it('asks for nothing until it knows whether the server is still missing', () => {
+  mockPending = true;
+  expect(read([schedule()]).get('s1')).toMatchObject({ name: 'ClickStack' });
+  expect(read([schedule()]).get('s1')?.step).toBeUndefined();
+  mockPending = false;
+  expect(read([schedule()]).get('s1')?.step?.kind).toBe('connect');
 });
 
 it('reads no connections while no run missed a server', () => {

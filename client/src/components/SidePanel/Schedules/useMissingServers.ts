@@ -68,7 +68,9 @@ export default function useMissingServers(
   }, [schedules]);
   const waiting = schedules?.some((schedule) => schedule.mcpWait != null) === true;
   const { data: servers } = useMCPServersQuery({ enabled: waiting || missed.size > 0 });
-  const { connectionStatus, readStartedAt } = useMCPConnectionStatus({ enabled: missed.size > 0 });
+  const { connectionStatus, readStartedAt, pending } = useMCPConnectionStatus({
+    enabled: missed.size > 0,
+  });
   const { user } = useAuthContext();
   const results = useAtomValue(mcpConnectResultsAtom);
   const owner = getMCPOwner(user);
@@ -105,7 +107,8 @@ export default function useMissingServers(
         if (isServerBack(outcome, view)) return [];
         const missing = { server, status: outcome.status, name: nameOf(server) };
         // One this user cannot see is fixed on the agent, which the schedule itself points to.
-        if (servers?.[server] == null) return [missing];
+        // Until the first status answer, a server may well be back, so nothing is asked for yet.
+        if (pending || servers?.[server] == null) return [missing];
         return [{ ...missing, step: needsRunToTell(outcome, view) ? run : recoveryOf(outcome) }];
       });
       if (still.length > 0) {
@@ -125,5 +128,5 @@ export default function useMissingServers(
       }
     }
     return named;
-  }, [schedules, missed, servers, connectionStatus, readStartedAt, results, owner, acted]);
+  }, [schedules, missed, servers, connectionStatus, readStartedAt, pending, results, owner, acted]);
 }
