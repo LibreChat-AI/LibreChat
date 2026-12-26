@@ -1414,6 +1414,7 @@ describe('Prompt revision ordering with equal createdAt', () => {
     const prompts = await methods.getPrompts({ groupId: new ObjectId(groupId) });
 
     expect(prompts.map((prompt) => String(prompt._id))).toEqual([highId, midId, lowId]);
+    expect(await methods.getPromptIds(groupId)).toEqual([highId, midId, lowId]);
   });
 
   it('deletePrompt promotes the newest remaining revision, breaking createdAt ties by _id', async () => {

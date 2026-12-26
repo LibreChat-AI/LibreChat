@@ -148,6 +148,7 @@ export interface PromptMethods {
     prompt: Record<string, unknown>;
     author: string | Types.ObjectId;
   }): Promise<{ prompt: IPromptRecord }>;
+  getPromptIds(groupId: string): Promise<string[]>;
   getPrompts(filter: Record<string, unknown>): Promise<IPromptRecord[]>;
   getPrompt(filter: Record<string, unknown>): Promise<IPromptRecord | null>;
   getPromptGroup(
@@ -712,6 +713,15 @@ export function createPromptMethods(
     return { prompt: newPrompt.toObject<IPromptRecord>() };
   }
 
+  /** Revision IDs in the same newest-first order as getPrompts, without prompt content. */
+  async function getPromptIds(groupId: string): Promise<string[]> {
+    const Prompt = mongoose.models.Prompt as Model<IPrompt>;
+    const revisions = await Prompt.find({ groupId }, { _id: 1 })
+      .sort({ createdAt: -1, _id: -1 })
+      .lean();
+    return revisions.map((revision) => revision._id.toString());
+  }
+
   /**
    * Get prompts by filter.
    */
@@ -1214,6 +1224,7 @@ export function createPromptMethods(
     findLangfusePromptGroup,
     createLangfusePromptGroup,
     savePrompt,
+    getPromptIds,
     getPrompts,
     getPrompt,
     getPromptGroup,

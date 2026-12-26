@@ -1875,7 +1875,7 @@ describe('marketplace install takedown and repair', () => {
     const disabled = await mongoose.models.Skill.findById(skill.body.targetId).lean<{
       marketplace: { disabled: boolean };
     }>();
-    const store = { getPrompt: jest.fn(), getPrompts: jest.fn() };
+    const store = { getPrompt: jest.fn(), getPromptIds: jest.fn() };
     const resolved = await createNativePromptAdapter(store).resolvePrompt({
       group: {
         _id: 'g',
