@@ -125,11 +125,28 @@ describe('Insights side panel', () => {
   });
 
   it('offers a retry when the access lookup fails, rather than calling it a refusal', () => {
-    mockAccess.mockImplementation(() => ({ ...granted, data: undefined, isError: true }));
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      data: undefined,
+      isError: true,
+      error: new Error('Network Error'),
+    }));
     renderPanel();
 
     expect(screen.getByText('com_insights_load_error')).toBeInTheDocument();
     expect(screen.queryByText('com_insights_no_access')).not.toBeInTheDocument();
+  });
+
+  it('keeps the figures when a refresh of the access lookup fails', () => {
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      isError: true,
+      error: new Error('Network Error'),
+    }));
+    renderPanel();
+
+    expect(screen.queryByText('com_insights_no_access')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_insights_load_error')).not.toBeInTheDocument();
   });
 
   it('says a refresh failed even when the last figures held no activity', () => {

@@ -15,6 +15,7 @@ import Detail from '../Detail';
 
 let mockModerator = false;
 let mockCanShare = false;
+let mockDelays: number[] | undefined;
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -67,7 +68,12 @@ jest.mock('~/components/Sharing', () => ({
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider'),
   useMCPServersQuery: () => ({}),
-  useGetStartupConfig: () => ({ data: { marketplaceModerator: mockModerator } }),
+  useGetStartupConfig: () => ({
+    data: {
+      marketplaceModerator: mockModerator,
+      interface: { marketplace: { retryDelaysMs: mockDelays } },
+    },
+  }),
 }));
 jest.mock('~/components/Agents/MarketplaceAdminSettings', () => ({
   __esModule: true,
@@ -275,6 +281,38 @@ describe('Marketplace browse', () => {
   });
 });
 
+describe('Marketplace failed loads', () => {
+  afterEach(() => {
+    mockDelays = undefined;
+  });
+
+  it.each([
+    ['list', '/', en.com_marketplace_error_load],
+    ['listing', '/l/live', en.com_marketplace_listing_load_error],
+  ])('leaves the retry of a failed %s to the person where set so', async (_, path, title) => {
+    mockDelays = [];
+    mockService.getPromotedListings.mockResolvedValue({ items: [] });
+    mockService.listListings.mockRejectedValue({ response: { status: 500 } });
+    mockService.getListing.mockRejectedValue({ response: { status: 500 } });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/" element={<Marketplace />} />
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(title);
+    expect(screen.getByRole('button', { name: en.com_ui_retry })).toBeInTheDocument();
+    expect(screen.queryByText(/Retrying automatically/)).not.toBeInTheDocument();
+  });
+});
+
 describe('Marketplace promoted rail', () => {
   it('offers the legacy agent categories by label and never the synthetic ones', async () => {
     mockService.getAgentCategories.mockResolvedValue([
@@ -327,6 +365,23 @@ describe('Marketplace promoted rail', () => {
 });
 
 describe('Listing detail', () => {
+  it('says the listing, not the marketplace, could not be loaded', async () => {
+    mockService.getListing.mockRejectedValue(new Error('boom'));
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/live']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load this listing");
+  });
+
   it.each(['mcpServer', 'agent'] as const)(
     'offers live setup for an installed %s after the latest version drops its key',
     async (kind) => {

@@ -34,14 +34,16 @@ import {
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
-import { ErrorCard, Refresh, useRefresh } from '~/components/ui';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ProjectSettingsDialog from './ProjectSettingsDialog';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import Back from '~/components/Workspace/Page/Back';
 import { useLocalize, useNewConvo } from '~/hooks';
+import LoadError from '~/components/ui/LoadError';
 import ProjectResources from './ProjectResources';
 import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
+import { useRefresh } from '~/components/ui';
 import { FilesSkeleton } from './Skeletons';
 import SharedChats from './SharedChats';
 import { PROJECTS_PATH } from './links';
@@ -163,6 +165,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     },
     projectId,
   );
+  const projectFailure = useKeptFailure(projectError, projectRetry);
   useProjectRecheck(projectId);
   const followLost = useLostProject();
   /** A project that was here and now answers not found: deleted, or no longer shared. */
@@ -217,6 +220,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     isFetchingNextPage,
     isLoading: isConversationsLoading,
     isError: isConversationsError,
+    error: conversationsError,
     refetch: refetchConversations,
   } = useConversationsInfiniteQuery(
     {
@@ -374,31 +378,21 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
 
   const isHeld = editorOf.current === projectId && (isSettingsOpen || isInstructionsOpen);
   if (!project || (isLost && !isHeld)) {
-    const projectErrorStatus = projectRetry.failed
-      ? getProjectErrorStatus(projectError)
+    const projectErrorStatus = projectFailure
+      ? getProjectErrorStatus(projectFailure.error)
       : undefined;
-    if (projectRetry.failed && projectErrorStatus !== 404) {
+    if (projectFailure && projectErrorStatus !== 404) {
       return (
         <>
           {back(localize('com_ui_project'))}
-          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
-            <ErrorCard
-              message={
+          <div className="flex flex-1 flex-col">
+            <LoadError
+              title={localize(
                 projectErrorStatus === 403
-                  ? localize('com_ui_projects_permission_error')
-                  : localize('com_ui_project_load_error')
-              }
-              action={{
-                label: (
-                  <>
-                    <Refresh spinning={projectRetry.busy} />
-                    {localize('com_ui_retry')}
-                  </>
-                ),
-                onClick: projectRetry.run,
-                disabled: projectRetry.busy,
-                'aria-busy': projectRetry.busy,
-              }}
+                  ? 'com_ui_projects_permission_error'
+                  : 'com_ui_project_load_error',
+              )}
+              failure={projectFailure}
             />
           </div>
         </>
@@ -615,12 +609,14 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
             )}
           </div>
           <ProjectChatList
+            key={projectId}
             openChat={panel?.openChat}
             conversations={conversations}
             isLoading={isConversationsLoading}
             isFetchingNextPage={isFetchingNextPage}
             hasNextPage={hasNextPage}
             isError={isConversationsError}
+            error={conversationsError}
             isRetrying={isConversationsFetching}
             sortBy={sortBy}
             emptyLabel={localize('com_ui_no_project_chats')}

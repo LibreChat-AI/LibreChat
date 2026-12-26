@@ -2,6 +2,7 @@ import { useContext, useRef } from 'react';
 import { defaultContext } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { useRefresh } from '~/components/ui/Refresh';
+import { isTransientError } from '~/utils/errors';
 
 /** A failed load as handed from the owner of the queries to whoever shows it. */
 export interface LoadFailure {
@@ -82,4 +83,41 @@ export function useStaleFailure(query: LoadQuery): LoadFailure | null {
     query.isError === true && query.data !== undefined && query.isPreviousData !== true;
   const retry = useRetry(query, failed);
   return failed ? { error: query.error, stale: true, ...retry } : null;
+}
+
+/**
+ * The error that speaks for several failed queries, or `null`. A retry asks all of them again, so
+ * one refusal among them is enough to stop the automatic attempts.
+ */
+export function leadingError(...errors: unknown[]): unknown {
+  const failed = errors.filter((error) => error != null);
+  return failed.find((error) => !isTransientError(error)) ?? failed[0] ?? null;
+}
+
+/** One failure for a page that needs several queries: its Retry asks each failed one again. */
+export function joinFailures(...failures: (LoadFailure | null)[]): LoadFailure | null {
+  const failed = failures.filter((failure): failure is LoadFailure => failure != null);
+  if (failed.length === 0) {
+    return null;
+  }
+  return {
+    error: leadingError(...failed.map((failure) => failure.error)),
+    isRetrying: failed.some((failure) => failure.isRetrying),
+    retry: () => failed.forEach((failure) => failure.retry()),
+  };
+}
+
+/**
+ * The failure of a page that already holds its own `useRefresh`, or `null`. The error is kept
+ * while the page asks again, so the automatic retries are not started over by their own request.
+ */
+export function useKeptFailure(
+  error: unknown,
+  retry: { failed: boolean; busy: boolean; run: () => void },
+): LoadFailure | null {
+  const seen = useRef<unknown>(null);
+  if (error != null) {
+    seen.current = error;
+  }
+  return retry.failed ? { error: seen.current, isRetrying: retry.busy, retry: retry.run } : null;
 }

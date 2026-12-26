@@ -3,14 +3,7 @@ import { useSetAtom } from 'jotai';
 import { LockKeyhole } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Skeleton,
-  EmptyState,
-  SectionIcons,
-  RetryableError,
-} from '@librechat/client';
+import { Alert, Button, Skeleton, EmptyState, SectionIcons } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
@@ -20,6 +13,8 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { Agents, Endpoints, Models } from './Usage';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { Period, ScopePicker } from './Filters';
 import Conversations from './Conversations';
 import Sections from './Items/Sections';
@@ -167,7 +162,11 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
-  const loading = access.isLoading || (scopes.length > 0 && insights.isLoading);
+  const accessError = useLoadFailure(access);
+  const insightsError = useLoadFailure(insights);
+  const loading =
+    (access.isLoading && !accessError) ||
+    (scopes.length > 0 && insights.isLoading && !insightsError);
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
   /** Its place in the bar is held while the names load; on a phone it has a row of its own. */
   const scopeSlot =
@@ -182,7 +181,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   /** A failed refresh keeps the last figures, and says so above whatever they show. */
   const refreshError =
     insights.isError && !insights.isFetching ? (
-      <Alert variant="error" className={cn('mb-3 items-center', panel && 'mx-3')}>
+      <Alert variant="error" className={cn('mb-3', panel && 'mx-3')}>
         <span className="flex flex-wrap items-center justify-between gap-2">
           {localize('com_insights_refresh_error')}
           <Button variant="outline" size="sm" onClick={() => void insights.refetch()}>
@@ -193,23 +192,14 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     ) : null;
 
   const renderContent = () => {
-    const accessStatus = responseStatus(access.error);
+    const accessStatus = responseStatus(accessError?.error ?? access.error);
     /** A lookup that failed is not a refusal: it says so and can be retried. A 403 or 404 is. */
-    if (access.isError && accessStatus !== 403 && accessStatus !== 404) {
-      return (
-        <RetryableError
-          title={localize('com_insights_load_error')}
-          onRetry={() => void access.refetch()}
-          isRetrying={access.isFetching}
-          labels={{
-            retry: localize('com_agents_error_retry'),
-            retrying: localize('com_agents_error_retrying'),
-            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
-          }}
-        />
-      );
+    const barred = accessStatus === 403 || accessStatus === 404;
+    if (accessError && !barred) {
+      return <LoadError title={localize('com_insights_load_error')} failure={accessError} />;
     }
-    if (access.isError || (access.data && scopes.length === 0)) {
+    /* A refresh that failed for any other reason keeps what the last answer allowed. */
+    if ((access.isError && barred) || (access.data && scopes.length === 0)) {
       return (
         <EmptyState
           icon={LockKeyhole}
@@ -218,18 +208,12 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         />
       );
     }
-    if (insights.isError && !data) {
+    if (insightsError && !data) {
+      const refused = responseStatus(insightsError.error) === 403;
       return (
-        <RetryableError
-          title={localize(forbidden ? 'com_insights_forbidden' : 'com_insights_load_error')}
-          onRetry={() => void insights.refetch()}
-          isRetrying={insights.isFetching}
-          autoRetry={!forbidden}
-          labels={{
-            retry: localize('com_agents_error_retry'),
-            retrying: localize('com_agents_error_retrying'),
-            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
-          }}
+        <LoadError
+          title={localize(refused ? 'com_insights_forbidden' : 'com_insights_load_error')}
+          failure={insightsError}
         />
       );
     }

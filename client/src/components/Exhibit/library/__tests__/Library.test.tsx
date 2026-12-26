@@ -234,7 +234,7 @@ it('explains an empty library', async () => {
 it('can try again when the list does not load', async () => {
   listed.mockRejectedValueOnce(refusal(500));
   open();
-  expect(await screen.findByText('The artifacts could not be loaded')).toBeInTheDocument();
+  expect(await screen.findByText("Couldn't load your artifacts")).toBeInTheDocument();
   expect(screen.queryByText('No artifacts yet')).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(await screen.findByRole('link', { name: 'Garden' })).toBeInTheDocument();
@@ -249,7 +249,7 @@ it('repeats only the page that did not load, and shows an artifact that moved on
   listed.mockResolvedValueOnce({ data: [entry('Garden'), entry('Plan')], nextCursor: 'next' });
   listed.mockRejectedValueOnce(refusal(500));
   open();
-  expect(await screen.findByText('The artifacts could not be loaded')).toBeInTheDocument();
+  expect(await screen.findByText("Couldn't load your artifacts")).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Plan' })).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(await screen.findByRole('link', { name: 'Roof' })).toBeInTheDocument();
