@@ -1,0 +1,98 @@
+import { useEffect, useRef } from 'react';
+import { useAtomValue, useStore } from 'jotai';
+import { APPROVAL_EXPIRED_ERROR, Constants, ContentTypes } from 'librechat-data-provider';
+import {
+  useAskAnswerHost,
+  takePauseCardText,
+  askAnswerTextAtom,
+  expandedAskActionsAtom,
+  pendingApprovalActionFamily,
+} from '@librechat/chat/react';
+import type { TMessage } from 'librechat-data-provider';
+import type { RefObject } from 'react';
+import { getAskAnswerDraftId, getPauseDraftId, forceResize, getDraft, setDraft } from '~/utils';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { useOptionalChatFormContext } from '~/Providers';
+import { useCachedMessages } from '~/data-provider';
+
+/** Whether the chat's last reply says that the question or approval it waited on expired. */
+const endedByExpiry = (messages: TMessage[] | null | undefined): boolean =>
+  messages?.[messages.length - 1]?.content?.some(
+    (part) =>
+      part?.type === ContentTypes.ERROR && part[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR,
+  ) === true;
+
+/**
+ * Puts text typed for a question or approval into the composer when the request expires before it
+ * was sent: the card closes, so the message box is where the text stays readable. It works from
+ * the saved answer draft too, so a tab that was closed finds it on the next visit.
+ *
+ * Call it after `useAutoSave`, which restores the conversation's own draft as the answer phase
+ * ends; the kept text is added to that draft rather than replaced by it.
+ */
+export default function useKeptPauseText(
+  conversationId?: string | null,
+  textAreaRef?: RefObject<HTMLTextAreaElement>,
+): void {
+  const enabled = conversationId != null && conversationId !== Constants.NEW_CONVO;
+  const scope = enabled ? conversationId : '';
+  const pending = useAtomValue(pendingApprovalActionFamily(scope));
+  const { data: expired } = useCachedMessages(scope, endedByExpiry);
+  const formContext = useOptionalChatFormContext();
+  const saveDrafts = useAskAnswerHost();
+  const { isTemporary } = useChatSettings();
+  const store = useStore();
+  /** The saved record is shared by every tab on this chat; each tab keeps its own as well, so
+   *  the first one to take the text does not leave the others holding theirs. */
+  const seen = useRef<{ scope: string; actionId: string } | null>(null);
+
+  useEffect(() => {
+    if (!scope) {
+      return;
+    }
+    const pauseId = getPauseDraftId(scope);
+    if (expired !== true) {
+      if (pending != null) {
+        seen.current = { scope, actionId: pending.actionId };
+        setDraft({ id: pauseId, value: pending.actionId });
+      }
+      return;
+    }
+    const actionId = seen.current?.scope === scope ? seen.current.actionId : getDraft(pauseId);
+    if (!actionId) {
+      return;
+    }
+    seen.current = null;
+    setDraft({ id: pauseId, value: '' });
+
+    const answerId = getAskAnswerDraftId(actionId);
+    const answers = store.get(askAnswerTextAtom);
+    /** With drafts off, a question moved to the composer left its answer there already. */
+    const inComposer = !saveDrafts && store.get(expandedAskActionsAtom).includes(actionId);
+    const typed = (saveDrafts ? getDraft(answerId) : '') || answers[actionId];
+    const answer = inComposer ? '' : (typed ?? '');
+    setDraft({ id: answerId, value: '' });
+    if (answers[actionId] != null) {
+      const { [actionId]: _taken, ...others } = answers;
+      store.set(askAnswerTextAtom, others);
+    }
+
+    const kept = [answer, takePauseCardText(store, actionId)]
+      .filter((text) => text.trim().length > 0)
+      .join('\n\n');
+    const current = formContext?.getValues('text') ?? '';
+    if (!kept || current.includes(kept)) {
+      return;
+    }
+    const text = [current, kept].filter(Boolean).join('\n\n');
+    formContext?.setValue('text', text);
+    /* Written to the chat's own draft rather than left to autosave: the run is still ending here,
+     * so autosave listens under its temporary key and a reload would find nothing. */
+    if (saveDrafts && !isTemporary) {
+      setDraft({ id: scope, value: text });
+    }
+    if (textAreaRef?.current) {
+      forceResize(textAreaRef.current);
+    }
+  }, [scope, expired, pending, saveDrafts, isTemporary, formContext, store, textAreaRef]);
+}

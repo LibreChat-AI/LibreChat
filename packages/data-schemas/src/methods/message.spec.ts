@@ -121,6 +121,55 @@ afterAll(async () => {
 
 const NO_PARENT: string = Constants.NO_PARENT;
 
+describe('appendPausedMessageError', () => {
+  const reason = 'Approval expired before a decision was made';
+  const user = 'paused-user';
+
+  const paused = async (extra: Record<string, unknown> = {}) => {
+    const messageId = uuidv4();
+    const conversationId = uuidv4();
+    await saveMessage(
+      { userId: user },
+      {
+        messageId,
+        conversationId,
+        isCreatedByUser: false,
+        unfinished: true,
+        content: [{ type: 'tool_call', tool_call: { id: 'ask-1', name: 'ask_user_question' } }],
+        ...extra,
+      },
+    );
+    return { user, conversationId, messageId, error: reason, endedAt: new Date(Date.now() + 1000) };
+  };
+  const types = async (messageId: string) => {
+    const stored = await Message.findOne({ messageId }).lean<IMessage>();
+    return (stored?.content as Array<{ type: string }>).map((part) => part.type);
+  };
+
+  it('adds the reason once however many servers save it at the same moment', async () => {
+    const append = createMessageMethods(mongoose).appendPausedMessageError;
+    const input = await paused();
+
+    const added = await Promise.all([append(input), append(input), append(input)]);
+
+    expect(added.filter(Boolean)).toHaveLength(1);
+    expect(await types(input.messageId)).toEqual(['tool_call', 'error']);
+    await expect(append(input)).resolves.toBe(false);
+  });
+
+  it('leaves a finished reply, a rewritten one and another user reply as they are', async () => {
+    const append = createMessageMethods(mongoose).appendPausedMessageError;
+    const finished = await paused({ unfinished: false });
+    const rewritten = { ...(await paused()), endedAt: new Date(Date.now() - 60_000) };
+    const foreign = { ...(await paused()), user: 'someone-else' };
+
+    for (const input of [finished, rewritten, foreign]) {
+      await expect(append(input)).resolves.toBe(false);
+      expect(await types(input.messageId)).toEqual(['tool_call']);
+    }
+  });
+});
+
 describe('Message Operations', () => {
   it('admits only one concurrent artifact edit and returns its revision @scenario:atomic', async () => {
     const ctx = { userId: 'writer' };

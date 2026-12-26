@@ -365,6 +365,7 @@ export {
   expandedAskActionsAtom,
   releasedComposerTextAtom,
 } from './react/parts/ask';
+export { approvalTextAtom, takePauseCardText } from './react/parts/unsent';
 export type {
   LiveAskPauses,
   AskAnswerStatus,

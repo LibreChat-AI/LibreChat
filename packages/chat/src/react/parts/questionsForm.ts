@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { atomFamily } from 'jotai/utils';
 import { atom, useAtom, useAtomValue } from 'jotai';
 import type { Agents } from 'librechat-data-provider';
+import type { useStore } from 'jotai';
 import type { AskAnswerStatus, AskAnswerSubmit } from './ask';
 import { ASK_USER_DECLINED_ANSWER } from '../../core/parts/questions';
 import { askSubmitStatusAtom } from './ask';
@@ -29,6 +30,14 @@ const EMPTY_FORM: AskQuestionsFormState = {
 const askQuestionsFormFamily = atomFamily((_actionId: string) =>
   atom<AskQuestionsFormState>(EMPTY_FORM),
 );
+
+/** The free text typed into a batch, in question order as typed. */
+export function readAskQuestionsText(
+  store: ReturnType<typeof useStore>,
+  actionId: string,
+): string[] {
+  return Object.values(store.get(askQuestionsFormFamily(actionId)).text);
+}
 
 function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;

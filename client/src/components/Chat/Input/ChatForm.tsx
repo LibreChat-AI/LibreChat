@@ -71,6 +71,7 @@ import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
+import useKeptPauseText from '~/hooks/Input/useKeptPauseText';
 import useProjectNotice from '~/hooks/Input/useProjectNotice';
 import { useTargetContext } from '~/Providers/TargetContext';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
@@ -347,6 +348,7 @@ const ChatForm = memo(function ChatForm({
     draftId: answerMode.draftId,
     hasField: !!endpoint,
   });
+  useKeptPauseText(conversationId, textAreaRef);
 
   const {
     isPreparing: isPreparingFromUrl,

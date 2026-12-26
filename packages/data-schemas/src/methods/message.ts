@@ -1056,6 +1056,18 @@ export interface MessageMethods {
     messageId: string;
     anchor: IContextEntry[];
   }): Promise<boolean>;
+  /**
+   * Appends one error part to a paused reply whose run ended with no one left to record why.
+   * A no-op for a reply finished or rewritten after `endedAt`, or already stating the reason.
+   * @returns whether this call added it
+   */
+  appendPausedMessageError(input: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    error: string;
+    endedAt: Date;
+  }): Promise<boolean>;
   updateToolCallResult(params: {
     userId: string;
     messageId: string;
@@ -3301,6 +3313,40 @@ export function createMessageMethods(
       return true;
     }
     return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+  }
+
+  /**
+   * Saves why a paused reply ended when no run is left to record it, as one more error part.
+   * One conditional write: it leaves a reply that finished or was written again after `endedAt`,
+   * and one that already states this reason, so any number of servers may try.
+   */
+  async function appendPausedMessageError({
+    user,
+    conversationId,
+    messageId,
+    error,
+    endedAt,
+  }: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    error: string;
+    endedAt: Date;
+  }): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const part = { type: ContentTypes.ERROR, [ContentTypes.ERROR]: error };
+    const result = await Message.updateOne(
+      {
+        messageId,
+        conversationId,
+        user,
+        unfinished: true,
+        updatedAt: { $lte: endedAt },
+        content: { $not: { $elemMatch: part } },
+      },
+      { $push: { content: part } },
+    );
+    return result.modifiedCount === 1;
   }
 
   /**
@@ -5766,6 +5812,7 @@ export function createMessageMethods(
     settleCompactionSnapshot,
     bulkSaveMessages,
     setMessageContextAnchor,
+    appendPausedMessageError,
     updateToolCallResult,
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,

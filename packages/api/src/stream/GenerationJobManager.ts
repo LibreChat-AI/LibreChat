@@ -1494,6 +1494,7 @@ class GenerationJobManagerClass {
         void this.registerPreemptSubscription(streamId, runtime);
       },
       onExpired: (streamId, createdAt) => this.releaseJobOwnership(streamId, createdAt),
+      lapse: (streamId, actionId, createdAt) => this.expireApproval(streamId, actionId, createdAt),
       onPausePersistenceFailed: (streamId, createdAt, error, drainedSteers) =>
         this.finishTimedOutPausePersistence(streamId, createdAt, error, drainedSteers, true),
     });
