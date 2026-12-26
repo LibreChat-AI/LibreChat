@@ -48,6 +48,7 @@ const {
   instructionsContentForScan,
   authorizeAgentRestore,
   getAgentRestoreErrorStatus,
+  loadAttachedAgentActions,
   applySdkAgentBindingWrite,
   authorizeAgentTools,
   prepareDuplicateMCP,
@@ -90,6 +91,7 @@ const {
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { attachOwnerContacts } = require('~/server/services/Agents/ownerContact');
 const { instructionsPromptAccess } = require('~/server/services/Agents/instructionsPrompt');
+const { domainParser } = require('~/server/services/ActionService');
 const { getMCPServersRegistry } = require('~/config');
 const { getLogStores } = require('~/cache');
 const db = require('~/models');
@@ -634,7 +636,7 @@ const duplicateAgentHandler = async (req, res) => {
       return res.status(subagentReferenceError.status).json(subagentReferenceError.body);
     }
 
-    const originalActions = (await db.getActions({ agentId: id }, true)) ?? [];
+    const originalActions = await loadAttachedAgentActions(id, agent.actions, db.getActions);
     const sanitizedActions = originalActions.map((action) => {
       const metadata = { ...(action.metadata || {}) };
       for (const field of sensitiveFields) {
@@ -1132,7 +1134,7 @@ const revertAgentVersionHandler = async (req, res) => {
       return res.status(400).json({ error: 'version_index is required' });
     }
 
-    const existingAgent = await db.getAgent({ id }, {});
+    const existingAgent = await db.getAgent({ id }, {}, { primary: true });
 
     if (!existingAgent) {
       return res.status(404).json({ error: 'Agent not found' });
@@ -1208,13 +1210,7 @@ const revertAgentVersionHandler = async (req, res) => {
 
     // Permissions are enforced via route middleware (ACL EDIT)
 
-    const actionIds = (revertVersion.actions ?? [])
-      .map((action) => (typeof action === 'string' ? action.split(actionDelimiter)[1] : undefined))
-      .filter(Boolean);
-    const actions =
-      actionIds.length > 0
-        ? ((await db.getActions({ agentId: id, actionId: actionIds }, true)) ?? [])
-        : [];
+    const actions = await loadAttachedAgentActions(id, revertVersion.actions, db.getActions);
 
     if (
       sendAgentRefusal(
@@ -1234,6 +1230,10 @@ const revertAgentVersionHandler = async (req, res) => {
       versionTools: revertVersion.tools,
       versionActions: revertVersion.actions,
       versionToolResources: revertVersion.tool_resources,
+      versionToolOptions: revertVersion.tool_options,
+      storedActions: actions,
+      config: req.config,
+      encodeActionDomain: (domain) => domainParser(domain, true),
       userId: req.user.id,
       pruneFiles: pruneToolResourceFileIdsForAgent,
       authorizeTools: async (request) => {
@@ -1265,10 +1265,7 @@ const revertAgentVersionHandler = async (req, res) => {
       updatingUserId: req.user.id,
     });
     const revertUpdates = {};
-    if (
-      hasLegacyEdgeSource ||
-      (!Array.isArray(revertVersion.edges) && updatedAgent.edges?.length)
-    ) {
+    if (hasLegacyEdgeSource) {
       revertUpdates.edges = revertEdges;
     }
 

@@ -1,14 +1,18 @@
-import { Constants, ResourceType, PermissionBits } from 'librechat-data-provider';
+import { Constants, ResourceType, PermissionBits, actionDelimiter } from 'librechat-data-provider';
 import type {
   RestoredToolsAuthorization,
   RestoredServerConfig,
+  RestoredActionRecord,
   PruneRestoredFiles,
 } from './restore';
 import {
   authorizeAgentRestore,
+  createActionOriginChecker,
+  isActionsCapabilityEnabled,
   getAgentRestoreErrorStatus,
   resolveRestoredMCPServerNames,
 } from './restore';
+import { filterAttachedActions, legacyActionDomainEncode } from '~/actions/update';
 
 const mcpTool = (serverName: string): string => `search${Constants.mcp_delimiter}${serverName}`;
 
@@ -393,6 +397,344 @@ describe('authorizeAgentRestore', () => {
       getPermissions: jest.fn(),
     });
     expect(plan.tool_resources).toBeUndefined();
+  });
+
+  describe('action restoration and authorization', () => {
+    const makeSpec = (opName: string, domain = 'api.example.com'): string =>
+      JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'Test', version: '1.0.0' },
+        servers: [{ url: `https://${domain}` }],
+        paths: {
+          '/run': {
+            get: { operationId: opName, responses: { '200': { description: 'ok' } } },
+          },
+        },
+      });
+
+    const passthroughTools = async ({ tools }: RestoredToolsAuthorization): Promise<string[]> =>
+      tools;
+
+    it('prunes a deleted action and its tools while keeping a surviving sibling on the same domain', async () => {
+      const encoded = legacyActionDomainEncode('api.example.com');
+      const kept: RestoredActionRecord = {
+        action_id: 'kept-id',
+        agent_id: 'agent-1',
+        user: 'owner-1',
+        metadata: { domain: 'api.example.com', raw_spec: makeSpec('listItems') },
+      };
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-1', tools: [], actions: [], updatedAt },
+        versionActions: [
+          `${encoded}${actionDelimiter}deleted-id`,
+          `${encoded}${actionDelimiter}kept-id`,
+        ],
+        versionTools: [
+          'web_search',
+          `deleteMe${actionDelimiter}${encoded}`,
+          `listItems${actionDelimiter}${encoded}`,
+        ],
+        storedActions: [kept],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([`${encoded}${actionDelimiter}kept-id`]);
+      expect(plan.tools).toEqual(['web_search', `listItems${actionDelimiter}${encoded}`]);
+    });
+
+    it('conservatively drops ambiguous domain tools when a surviving action without raw_spec shares a domain with a deleted sibling', async () => {
+      const encoded = legacyActionDomainEncode('api.example.com');
+      const legacyWithoutSpec: RestoredActionRecord = {
+        action_id: 'legacy-id',
+        agent_id: 'agent-1',
+        user: 'owner-1',
+        metadata: { domain: 'api.example.com' },
+      };
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-1', tools: [], actions: [], updatedAt },
+        versionActions: [
+          `${encoded}${actionDelimiter}deleted-id`,
+          `${encoded}${actionDelimiter}legacy-id`,
+        ],
+        versionTools: [
+          `deletedOp${actionDelimiter}${encoded}`,
+          `legacyOp${actionDelimiter}${encoded}`,
+        ],
+        storedActions: [legacyWithoutSpec],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([`${encoded}${actionDelimiter}legacy-id`]);
+      expect(plan.tools).toEqual([]);
+    });
+
+    it('reconciles a domain change without enabling operations absent from the snapshot and remaps tool_options', async () => {
+      const v1Encoded = legacyActionDomainEncode('v1.test');
+      const v2Encoded = legacyActionDomainEncode('v2.test');
+      const multiOpSpec = JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'Test', version: '1.0.0' },
+        servers: [{ url: 'https://v2.test' }],
+        paths: {
+          '/get': { get: { operationId: 'getItem', responses: { '200': { description: 'ok' } } } },
+          '/del': {
+            delete: { operationId: 'deleteItem', responses: { '200': { description: 'ok' } } },
+          },
+        },
+      });
+      const edited: RestoredActionRecord = {
+        action_id: 'act-1',
+        agent_id: 'agent-1',
+        user: 'owner-1',
+        metadata: {
+          domain: 'v2.test',
+          raw_spec: multiOpSpec,
+        },
+      };
+      const oldTool = `getItem${actionDelimiter}${v1Encoded}`;
+      const newTool = `getItem${actionDelimiter}${v2Encoded}`;
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-1', tools: [], actions: [], updatedAt },
+        versionActions: [`${v1Encoded}${actionDelimiter}act-1`],
+        versionTools: [oldTool, `removedOp${actionDelimiter}${v1Encoded}`, 'web_search'],
+        versionToolOptions: {
+          [oldTool]: { allowed_callers: ['code_execution'], defer_loading: true },
+        },
+        storedActions: [edited],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([`${v2Encoded}${actionDelimiter}act-1`]);
+      expect(plan.tools).toEqual(['web_search', newTool]);
+      expect(plan.tool_options).toEqual({
+        [newTool]: { allowed_callers: ['code_execution'], defer_loading: true },
+      });
+    });
+
+    it('preserves raw-domain action refs created by duplicateAgent without rewriting them', async () => {
+      const encoded = legacyActionDomainEncode('api.example.com');
+      const duplicated: RestoredActionRecord = {
+        action_id: 'dup-1',
+        agent_id: 'agent-dup',
+        user: 'owner-1',
+        metadata: { domain: 'api.example.com', raw_spec: makeSpec('ping') },
+      };
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-dup', tools: [], actions: [], updatedAt },
+        versionActions: [`api.example.com${actionDelimiter}dup-1`],
+        versionTools: [`ping${actionDelimiter}${encoded}`],
+        storedActions: [duplicated],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([`api.example.com${actionDelimiter}dup-1`]);
+      expect(plan.tools).toEqual([`ping${actionDelimiter}${encoded}`]);
+    });
+
+    it('prunes actions belonging to another agent and detached actions not owned by the restoring editor', async () => {
+      const apiEncoded = legacyActionDomainEncode('api.test');
+      const secretEncoded = legacyActionDomainEncode('sec.test');
+      const sharedEncoded = legacyActionDomainEncode('shr.test');
+      const foreignAgentAction: RestoredActionRecord = {
+        action_id: 'foreign-id',
+        agent_id: 'agent-other',
+        user: 'editor-1',
+        metadata: { domain: 'api.test', raw_spec: makeSpec('foreignOp', 'api.test') },
+      };
+      const detachedOwnerAction: RestoredActionRecord = {
+        action_id: 'owner-detached',
+        agent_id: 'agent-1',
+        user: { toString: () => 'owner-1' },
+        metadata: {
+          domain: 'sec.test',
+          raw_spec: makeSpec('secretOp', 'sec.test'),
+        },
+      };
+      const attachedOwnerAction: RestoredActionRecord = {
+        action_id: 'owner-attached',
+        agent_id: 'agent-1',
+        user: { toString: () => 'owner-1' },
+        metadata: {
+          domain: 'shr.test',
+          raw_spec: makeSpec('sharedOp', 'shr.test'),
+        },
+      };
+
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'editor-1',
+        agent: {
+          _id: agentId,
+          id: 'agent-1',
+          tools: [`sharedOp${actionDelimiter}${sharedEncoded}`],
+          actions: [`${sharedEncoded}${actionDelimiter}owner-attached`],
+          updatedAt,
+        },
+        versionActions: [
+          `${apiEncoded}${actionDelimiter}foreign-id`,
+          `${secretEncoded}${actionDelimiter}owner-detached`,
+          `${sharedEncoded}${actionDelimiter}owner-attached`,
+        ],
+        versionTools: [
+          `foreignOp${actionDelimiter}${apiEncoded}`,
+          `secretOp${actionDelimiter}${secretEncoded}`,
+          `sharedOp${actionDelimiter}${sharedEncoded}`,
+        ],
+        storedActions: [foreignAgentAction, detachedOwnerAction, attachedOwnerAction],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([`${sharedEncoded}${actionDelimiter}owner-attached`]);
+      expect(plan.tools).toEqual([`sharedOp${actionDelimiter}${sharedEncoded}`]);
+    });
+
+    it('enforces actions capability and origin allowlist policies when reattaching detached actions while keeping already-attached actions', async () => {
+      const encoded = legacyActionDomainEncode('blocked.example.com');
+      const action: RestoredActionRecord = {
+        action_id: 'act-1',
+        agent_id: 'agent-1',
+        user: 'owner-1',
+        metadata: {
+          domain: 'blocked.example.com',
+          raw_spec: makeSpec('ping', 'blocked.example.com'),
+        },
+      };
+
+      expect(isActionsCapabilityEnabled(undefined)).toBe(true);
+      expect(isActionsCapabilityEnabled({ endpoints: { agents: { capabilities: [] } } })).toBe(
+        false,
+      );
+
+      const disabledPlan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-1', tools: [], actions: [], updatedAt },
+        versionActions: [`${encoded}${actionDelimiter}act-1`],
+        versionTools: [`ping${actionDelimiter}${encoded}`],
+        storedActions: [action],
+        actionsEnabled: false,
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+      expect(disabledPlan.actions).toEqual([]);
+      expect(disabledPlan.tools).toEqual([]);
+
+      const checker = createActionOriginChecker({
+        actions: { allowedDomains: ['allowed.example.com'] },
+      });
+      const blockedPlan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-1', tools: [], actions: [], updatedAt },
+        versionActions: [`${encoded}${actionDelimiter}act-1`],
+        versionTools: [`ping${actionDelimiter}${encoded}`],
+        storedActions: [action],
+        isActionOriginAllowed: checker,
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+      expect(blockedPlan.actions).toEqual([]);
+      expect(blockedPlan.tools).toEqual([]);
+
+      const keptAttachedPlan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: {
+          _id: agentId,
+          id: 'agent-1',
+          tools: [`ping${actionDelimiter}${encoded}`],
+          actions: [`${encoded}${actionDelimiter}act-1`],
+          updatedAt,
+        },
+        versionActions: [`${encoded}${actionDelimiter}act-1`],
+        versionTools: [`ping${actionDelimiter}${encoded}`],
+        storedActions: [action],
+        actionsEnabled: false,
+        isActionOriginAllowed: checker,
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+      expect(keptAttachedPlan.actions).toEqual([`${encoded}${actionDelimiter}act-1`]);
+      expect(keptAttachedPlan.tools).toEqual([`ping${actionDelimiter}${encoded}`]);
+    });
+
+    it('strips stray action tools when restoring a snapshot with no actions field', async () => {
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: {
+          _id: agentId,
+          id: 'agent-1',
+          tools: [`stale${actionDelimiter}api---example---com`, 'web_search'],
+          actions: [`api---example---com${actionDelimiter}act-1`],
+          updatedAt,
+        },
+        versionTools: undefined,
+        versionActions: undefined,
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toBeUndefined();
+      expect(plan.tools).toEqual(['web_search']);
+    });
+
+    it('preserves action tools whose operationId contains the action delimiter', async () => {
+      const encoded = legacyActionDomainEncode('ops.example.com');
+      const opWithDelimiter = `get${actionDelimiter}status`;
+      const toolName = `${opWithDelimiter}${actionDelimiter}${encoded}`;
+      const action: RestoredActionRecord = {
+        action_id: 'act-delim',
+        agent_id: 'agent-1',
+        user: 'owner-1',
+        metadata: {
+          domain: 'ops.example.com',
+          raw_spec: makeSpec(opWithDelimiter, 'ops.example.com'),
+        },
+      };
+
+      const plan = await authorizeAgentRestore({
+        ...noFiles,
+        userId: 'owner-1',
+        agent: { _id: agentId, id: 'agent-1', tools: [], actions: [], updatedAt },
+        versionActions: [`${encoded}${actionDelimiter}act-delim`],
+        versionTools: [toolName],
+        storedActions: [action],
+        authorizeTools: passthroughTools,
+        getPermissions: noPermissions,
+      });
+
+      expect(plan.actions).toEqual([`${encoded}${actionDelimiter}act-delim`]);
+      expect(plan.tools).toEqual([toolName]);
+    });
+
+    it('filterAttachedActions returns only actions currently referenced by their agent', () => {
+      const filtered = filterAttachedActions(
+        [
+          { id: 'agent-a', actions: [`api---example---com${actionDelimiter}act-1`] },
+          { id: 'agent-b' },
+        ],
+        [
+          { agent_id: 'agent-a', action_id: 'act-1' },
+          { agent_id: 'agent-a', action_id: 'act-detached' },
+          { agent_id: 'agent-b', action_id: 'act-b-detached' },
+        ],
+      );
+      expect(filtered).toEqual([{ agent_id: 'agent-a', action_id: 'act-1' }]);
+    });
   });
 });
 

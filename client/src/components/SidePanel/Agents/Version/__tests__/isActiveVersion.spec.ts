@@ -663,5 +663,57 @@ describe('isActiveVersion', () => {
       });
       expect(findActiveVersion([localOne], localTwo)).toBeNull();
     });
+
+    test('does not mark v0 without actions as current while currentAgent still has actions', () => {
+      const v0 = createVersion({ tools: [] });
+      const v1 = createVersion({
+        tools: ['ping_action_api---example---com'],
+        actions: ['api---example---com_action_act1'],
+      });
+
+      expect(
+        findActiveVersion(
+          [v1, v0],
+          createAgentState({
+            tools: [],
+            actions: ['api---example---com_action_act1'],
+          }),
+        ),
+      ).toBeNull();
+      expect(
+        findActiveVersion(
+          [v1, v0],
+          createAgentState({
+            tools: [],
+          }),
+        ),
+      ).toBe(v0);
+    });
+
+    test.each([
+      ['recursion_limit', 40],
+      ['skills', ['skill-1']],
+      ['skills_enabled', true],
+      ['tool_kwargs', [{ name: 'k' }]],
+      ['hide_sequential_outputs', true],
+      ['end_after_tools', true],
+      ['stateful_code_sessions', true],
+      ['stateful_code_environment', 'agent-user'],
+      ['agent_ids', ['agent-child']],
+      ['conversation_starters', ['Hi']],
+      ['category', 'finance'],
+      ['support_contact', { name: 'Help', email: 'help@example.com' }],
+      ['tool_options', { web_search: { defer_loading: true } }],
+      ['subagents', { enabled: true, agent_ids: ['sub-1'] }],
+      ['memory_scope', 'agent'],
+      ['avatar', { source: 'local', filepath: '/images/avatar.png' }],
+    ])(
+      'does not mark a minimal v0 without %s as current while currentAgent sets it',
+      (field, value) => {
+        const v0 = createVersion();
+        expect(findActiveVersion([v0], createAgentState({ [field]: value }))).toBeNull();
+        expect(findActiveVersion([v0], createAgentState())).toBe(v0);
+      },
+    );
   });
 });

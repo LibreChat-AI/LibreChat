@@ -481,6 +481,16 @@ async function runUpdateAgent(
     return content;
   }
 
+  if (Array.isArray(updateData.tools)) {
+    /** Adding or re-enabling action operations must go through `/agents/actions/:id` (or
+     *  authorized restore) so OpenAPI validation and content filters run; raw `PATCH` only
+     *  retains action tools already present on the agent. */
+    const existingToolSet = new Set(existingAgent.tools ?? []);
+    updateData.tools = updateData.tools.filter(
+      (tool) => !isActionTool(tool) || existingToolSet.has(tool),
+    );
+  }
+
   await applyMCPToolAccess(updateData, existingAgent, ctx);
 
   if (updateData.code_environment_id === null) {

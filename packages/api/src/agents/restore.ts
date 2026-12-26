@@ -1,16 +1,23 @@
+import { logger } from '@librechat/data-schemas';
 import {
   Constants,
+  AuthTypeEnum,
   actionDelimiter,
   isActionTool,
   ResourceType,
   PermissionBits,
+  AgentCapabilities,
   splitMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { AgentToolResources } from 'librechat-data-provider';
-import type { AgentMCPGrant } from '@librechat/data-schemas';
+import type { AgentToolOptions, AgentToolResources } from 'librechat-data-provider';
+import type { AgentMCPGrant, AppConfig } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { extractActionIds, getSpecOperationNames, parseActionRef } from '~/actions/tools';
+import { resolveActionDestination } from '~/actions/domains';
+import { legacyActionDomainEncode } from '~/actions/update';
 import { normalizeToolResourceFiles } from './orphans';
+import { isActionDomainAllowed } from '~/auth/domain';
 import { getSdkAgentWriteErrorStatus } from './sdk';
 import { retainAgentMCPGrants } from './grants';
 import { isUserSourced } from '~/mcp/utils';
@@ -20,9 +27,26 @@ type ResourceId = { toString(): string };
 /** The registry fields the restore gate reads for an approved MCP tool. */
 export type RestoredServerConfig = Pick<ParsedServerConfig, 'consumeOnly' | 'source' | 'dbId'>;
 
+/** Stored Action document fields read when authorizing and reconciling a version restore. */
+export interface RestoredActionRecord {
+  action_id: string;
+  agent_id?: string;
+  user?: ResourceId | string | null;
+  metadata?: {
+    domain?: string;
+    raw_spec?: string;
+    auth?: {
+      type?: string;
+      authorization_url?: string;
+      client_url?: string;
+    };
+  } | null;
+}
+
 /** The agent a version is restored onto, as read before the restore. */
 export interface AgentRestoreTarget {
   _id: { toString(): string };
+  id?: string;
   tools?: string[] | null;
   actions?: string[] | null;
   mcpServerNames?: string[] | null;
@@ -62,10 +86,22 @@ export interface AuthorizeAgentRestoreParams {
   agent: AgentRestoreTarget;
   /** The snapshot's `tools`, unvalidated. */
   versionTools: unknown;
-  /** The snapshot's action references, used to recognize historical Action tool keys. */
+  /** The snapshot's action references, used to validate and reconcile restored Action tools. */
   versionActions?: unknown;
   /** The snapshot's `tool_resources`, unvalidated. */
   versionToolResources?: AgentToolResources;
+  /** The snapshot's `tool_options`, remapped when a surviving action's domain changed. */
+  versionToolOptions?: AgentToolOptions;
+  /** Live Action documents fetched for this agent matching `versionActions`. */
+  storedActions?: readonly RestoredActionRecord[];
+  /** Deployment config used to derive default action capability and origin policy when not overridden. */
+  config?: Pick<AppConfig, 'actions' | 'endpoints'>;
+  /** Whether the deployment allows Agent Actions (`true` when capabilities are omitted). */
+  actionsEnabled?: boolean;
+  /** Encodes an action's domain the same way `POST /agents/actions/:agent_id` does. */
+  encodeActionDomain?: (domain: string) => Promise<string>;
+  /** Validates an action's destination and OAuth URLs against current deployment policy. */
+  isActionOriginAllowed?: (action: RestoredActionRecord) => Promise<boolean>;
   userId: string;
   pruneFiles: PruneRestoredFiles;
   authorizeTools: (request: RestoredToolsAuthorization) => Promise<string[]>;
@@ -79,6 +115,8 @@ export interface AuthorizeAgentRestoreParams {
 /** Options for `revertAgentVersion` that pin the restore to what was authorized. */
 export interface AgentRestorePlan {
   tools?: string[];
+  actions?: string[];
+  tool_options?: AgentToolOptions;
   mcpServerNames?: string[];
   mcpServerGrants?: AgentMCPGrant[];
   /** Set only when the file lists the restore would write have to change first. */
@@ -215,6 +253,308 @@ async function resolveRestoredFiles({
   return hydrated || removed > 0 ? files : undefined;
 }
 
+/** Whether Agent Actions are enabled in `endpoints.agents.capabilities` (default true). */
+export function isActionsCapabilityEnabled(
+  config: Pick<AppConfig, 'endpoints'> | undefined,
+): boolean {
+  const capabilities = config?.endpoints?.agents?.capabilities;
+  if (!Array.isArray(capabilities)) {
+    return true;
+  }
+  return capabilities.includes(AgentCapabilities.actions);
+}
+
+/** Builds a policy checker for restored Actions matching domain, SSRF, and OAuth URL rules. */
+export function createActionOriginChecker(
+  config: Pick<AppConfig, 'actions'> | undefined,
+): (action: RestoredActionRecord) => Promise<boolean> {
+  const { allowedDomains, allowedAddresses } = config?.actions ?? {};
+  return async (action: RestoredActionRecord): Promise<boolean> => {
+    const domain = action.metadata?.domain;
+    if (!domain) {
+      return false;
+    }
+    const rawSpec = action.metadata?.raw_spec;
+    const target = rawSpec ? resolveActionDestination(domain, rawSpec) : null;
+    if (rawSpec && !target) {
+      return false;
+    }
+    const urlsToCheck = [target?.origin ?? domain];
+    const auth = action.metadata?.auth;
+    if (auth?.type === AuthTypeEnum.OAuth) {
+      if (auth.authorization_url) {
+        urlsToCheck.push(auth.authorization_url);
+      }
+      if (auth.client_url) {
+        urlsToCheck.push(auth.client_url);
+      }
+    }
+    const verdicts = await Promise.all(
+      urlsToCheck.map((url) => isActionDomainAllowed(url, allowedDomains, allowedAddresses)),
+    );
+    return verdicts.every(Boolean);
+  };
+}
+
+/**
+ * Authorizes and reconciles a snapshot's `actions` and action tool names against live Action
+ * documents. Deleted, cross-agent, policy-disallowed, and unowned detached actions are pruned;
+ * surviving actions whose domain or OpenAPI operations changed are reconciled to the live record.
+ */
+async function resolveRestoredActions({
+  agent,
+  versionActions,
+  snapshotTools,
+  storedActions = [],
+  actionsEnabled = true,
+  encodeActionDomain,
+  isActionOriginAllowed,
+  userId,
+}: {
+  agent: AgentRestoreTarget;
+  versionActions: unknown;
+  snapshotTools: string[];
+  storedActions?: readonly RestoredActionRecord[];
+  actionsEnabled?: boolean;
+  encodeActionDomain?: (domain: string) => Promise<string>;
+  isActionOriginAllowed?: (action: RestoredActionRecord) => Promise<boolean>;
+  userId: string;
+}): Promise<{
+  actions?: string[];
+  actionTools: string[];
+  renamedTools: Map<string, string>;
+  prunedCount: number;
+}> {
+  if (!Array.isArray(versionActions)) {
+    return { actions: undefined, actionTools: [], renamedTools: new Map(), prunedCount: 0 };
+  }
+  if (versionActions.length === 0) {
+    return { actions: [], actionTools: [], renamedTools: new Map(), prunedCount: 0 };
+  }
+
+  const storedById = new Map<string, RestoredActionRecord>();
+  for (const record of storedActions) {
+    if (!record?.action_id) {
+      continue;
+    }
+    if (agent.id != null && record.agent_id != null && record.agent_id !== agent.id) {
+      continue;
+    }
+    storedById.set(record.action_id, record);
+  }
+
+  const currentActionIds = new Set(extractActionIds(agent.actions));
+  const seenIds = new Set<string>();
+  const candidates: Array<{
+    refDomain: string;
+    actionId: string;
+    stored: RestoredActionRecord;
+    alreadyAttached: boolean;
+  }> = [];
+  const prunedDomains = new Set<string>();
+  let prunedCount = 0;
+
+  for (const entry of versionActions) {
+    const parsed = parseActionRef(entry);
+    if (!parsed) {
+      prunedCount += 1;
+      continue;
+    }
+    if (seenIds.has(parsed.actionId)) {
+      continue;
+    }
+    seenIds.add(parsed.actionId);
+
+    const stored = storedById.get(parsed.actionId);
+    if (!stored) {
+      prunedCount += 1;
+      prunedDomains.add(parsed.domain);
+      continue;
+    }
+
+    const alreadyAttached = currentActionIds.has(parsed.actionId);
+    const ownsAction = stored.user != null && String(stored.user) === String(userId);
+    if (!alreadyAttached && (!ownsAction || actionsEnabled === false)) {
+      prunedCount += 1;
+      prunedDomains.add(parsed.domain);
+      continue;
+    }
+
+    candidates.push({
+      refDomain: parsed.domain,
+      actionId: parsed.actionId,
+      stored,
+      alreadyAttached,
+    });
+  }
+
+  const originVerdicts = isActionOriginAllowed
+    ? await Promise.all(
+        candidates.map((candidate) =>
+          candidate.alreadyAttached
+            ? Promise.resolve(true)
+            : isActionOriginAllowed(candidate.stored),
+        ),
+      )
+    : candidates.map(() => true);
+
+  const admitted: Array<{ refDomain: string; actionId: string; stored: RestoredActionRecord }> = [];
+  candidates.forEach((candidate, index) => {
+    if (originVerdicts[index]) {
+      admitted.push({
+        refDomain: candidate.refDomain,
+        actionId: candidate.actionId,
+        stored: candidate.stored,
+      });
+    } else {
+      prunedCount += 1;
+      prunedDomains.add(candidate.refDomain);
+    }
+  });
+
+  if (prunedCount > 0) {
+    logger.warn(`[/Agents/:id/revert] Pruning ${prunedCount} unavailable action reference(s)`);
+  }
+
+  const encodedDomains = await Promise.all(
+    admitted.map(({ refDomain, stored }) => {
+      const liveDomain = stored.metadata?.domain;
+      if (!liveDomain) {
+        return Promise.resolve(refDomain);
+      }
+      return encodeActionDomain
+        ? encodeActionDomain(liveDomain)
+        : Promise.resolve(legacyActionDomainEncode(liveDomain));
+    }),
+  );
+
+  const snapshotToolSet = new Set(snapshotTools);
+  const actionRefs: string[] = [];
+  const actionTools: string[] = [];
+  const renamedTools = new Map<string, string>();
+  const seenTools = new Set<string>();
+  const addTool = (tool: string): void => {
+    if (!seenTools.has(tool)) {
+      seenTools.add(tool);
+      actionTools.push(tool);
+    }
+  };
+
+  for (let index = 0; index < admitted.length; index++) {
+    const { refDomain, actionId, stored } = admitted[index];
+    const liveDomain = stored.metadata?.domain;
+    const encodedDomain = encodedDomains[index];
+    const legacyDomain = liveDomain ? legacyActionDomainEncode(liveDomain) : '';
+    const domainUnchanged =
+      encodedDomain === refDomain || legacyDomain === refDomain || liveDomain === refDomain;
+    const effectiveDomain = domainUnchanged ? refDomain : encodedDomain;
+    actionRefs.push(`${effectiveDomain}${actionDelimiter}${actionId}`);
+
+    const specOps = getSpecOperationNames(stored.metadata?.raw_spec);
+    if (specOps.length > 0) {
+      const candidateDomains = new Set(
+        [refDomain, encodedDomain, legacyDomain, liveDomain ?? ''].filter(Boolean),
+      );
+      const snapshotOpsForAction = new Map<string, string>();
+      for (const tool of snapshotTools) {
+        if (!isActionTool(tool)) {
+          continue;
+        }
+        const match = matchActionToolDomain(tool, candidateDomains);
+        if (match && !snapshotOpsForAction.has(match.op)) {
+          snapshotOpsForAction.set(match.op, tool);
+        }
+      }
+
+      for (const opName of specOps) {
+        const priorTool = snapshotOpsForAction.get(opName);
+        if (!priorTool) {
+          continue;
+        }
+        const currentKey = `${opName}${actionDelimiter}${encodedDomain}`;
+        const snapshotRefKey = `${opName}${actionDelimiter}${refDomain}`;
+        const legacyKey = legacyDomain ? `${opName}${actionDelimiter}${legacyDomain}` : '';
+        if (domainUnchanged && snapshotToolSet.has(snapshotRefKey)) {
+          addTool(snapshotRefKey);
+        } else if (domainUnchanged && legacyKey && snapshotToolSet.has(legacyKey)) {
+          addTool(legacyKey);
+        } else if (domainUnchanged && snapshotToolSet.has(priorTool)) {
+          addTool(priorTool);
+        } else {
+          addTool(currentKey);
+          if (priorTool !== currentKey) {
+            renamedTools.set(priorTool, currentKey);
+          }
+        }
+      }
+      continue;
+    }
+
+    /** Legacy Action without `raw_spec`: keep domain-matched snapshot tools only when no
+     *  pruned sibling shared the same encoded domain (otherwise tools cannot be attributed). */
+    if (!prunedDomains.has(refDomain) && !prunedDomains.has(encodedDomain)) {
+      const allowedDomains = new Set(
+        [effectiveDomain, encodedDomain, domainUnchanged ? legacyDomain : ''].filter(Boolean),
+      );
+      for (const tool of snapshotTools) {
+        if (!isActionTool(tool)) {
+          continue;
+        }
+        if (matchActionToolDomain(tool, allowedDomains)) {
+          addTool(tool);
+        }
+      }
+    }
+  }
+
+  return { actions: actionRefs, actionTools, renamedTools, prunedCount };
+}
+
+function matchActionToolDomain(
+  tool: string,
+  domains: ReadonlySet<string>,
+): { op: string; domain: string } | null {
+  let matchedDomain = '';
+  for (const domain of domains) {
+    const suffix = `${actionDelimiter}${domain}`;
+    if (
+      tool.length > suffix.length &&
+      tool.endsWith(suffix) &&
+      domain.length > matchedDomain.length
+    ) {
+      matchedDomain = domain;
+    }
+  }
+  if (!matchedDomain) {
+    return null;
+  }
+  return {
+    op: tool.slice(0, tool.length - actionDelimiter.length - matchedDomain.length),
+    domain: matchedDomain,
+  };
+}
+
+function remapRenamedToolOptions(
+  versionToolOptions: AgentToolOptions | undefined,
+  renamedTools: Map<string, string>,
+): AgentToolOptions | undefined {
+  if (!versionToolOptions || renamedTools.size === 0) {
+    return undefined;
+  }
+  let changed = false;
+  const remapped: AgentToolOptions = {};
+  for (const [key, value] of Object.entries(versionToolOptions)) {
+    const nextKey = renamedTools.get(key) ?? key;
+    if (nextKey !== key) {
+      changed = true;
+    }
+    if (!Object.prototype.hasOwnProperty.call(remapped, nextKey)) {
+      remapped[nextKey] = value;
+    }
+  }
+  return changed ? remapped : undefined;
+}
+
 /**
  * Authorizes a version restore against the agent as it stands, before anything is written.
  *
@@ -229,24 +569,60 @@ export async function authorizeAgentRestore({
   versionTools,
   versionActions,
   versionToolResources,
+  versionToolOptions,
+  storedActions,
+  config,
+  actionsEnabled,
+  encodeActionDomain,
+  isActionOriginAllowed,
   userId,
   pruneFiles,
   authorizeTools,
   getPermissions,
 }: AuthorizeAgentRestoreParams): Promise<AgentRestorePlan> {
+  const effectiveActionsEnabled = actionsEnabled ?? isActionsCapabilityEnabled(config);
+  const effectiveOriginChecker =
+    isActionOriginAllowed ?? (config ? createActionOriginChecker(config) : undefined);
   const plan: AgentRestorePlan = { expectedUpdatedAt: agent.updatedAt };
   const files = await resolveRestoredFiles({ agent, versionToolResources, userId, pruneFiles });
   if (files) plan.tool_resources = files;
   const existingTools = agent.tools ?? [];
   const snapshotHasTools = Array.isArray(versionTools);
-  const restoredTools = excludeAmbiguousActionTools(
-    snapshotHasTools
-      ? versionTools.filter((tool): tool is string => typeof tool === 'string')
-      : existingTools,
+  const rawTools = snapshotHasTools
+    ? versionTools.filter((tool): tool is string => typeof tool === 'string')
+    : existingTools;
+  const resolvedActions = await resolveRestoredActions({
+    agent,
+    versionActions,
+    snapshotTools: rawTools,
+    storedActions,
+    actionsEnabled: effectiveActionsEnabled,
+    encodeActionDomain,
+    isActionOriginAllowed: effectiveOriginChecker,
+    userId,
+  });
+  if (resolvedActions.actions !== undefined) {
+    plan.actions = resolvedActions.actions;
+  }
+  const remappedToolOptions = remapRenamedToolOptions(
+    versionToolOptions,
+    resolvedActions.renamedTools,
+  );
+  if (remappedToolOptions !== undefined) {
+    plan.tool_options = remappedToolOptions;
+  }
+
+  const nonActionTools = excludeAmbiguousActionTools(
+    rawTools.filter((tool) => !isActionTool(tool)),
     Array.isArray(versionActions) ? versionActions : agent.actions,
   );
+  const restoredTools = [...nonActionTools, ...resolvedActions.actionTools];
+  const toolsChanged =
+    restoredTools.length !== existingTools.length ||
+    restoredTools.some((tool, index) => tool !== existingTools[index]);
+
   if (restoredTools.length === 0) {
-    return snapshotHasTools || restoredTools !== existingTools
+    return snapshotHasTools || toolsChanged
       ? { ...plan, tools: [], mcpServerNames: [], mcpServerGrants: [] }
       : plan;
   }

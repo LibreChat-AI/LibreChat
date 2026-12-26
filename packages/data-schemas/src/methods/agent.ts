@@ -316,10 +316,116 @@ export class AgentSortCursorError extends Error {
   }
 }
 
+/**
+ * Every top-level path in `agentSchema` falls into one of four restore groups so a new
+ * schema field cannot silently slip past version restore or leak into `$set`.
+ */
+export const RESTORE_PROTECTED_FIELDS = [
+  '_id',
+  '__v',
+  'id',
+  'versions',
+  'author',
+  'authorName',
+  'updatedBy',
+  'createdAt',
+  'updatedAt',
+  'marketplace',
+  'is_promoted',
+  'access_level',
+  'tenantId',
+  'favoriteCount',
+  'favoriteRaisedAt',
+] as const;
+
+export const RESTORE_UNSET_FIELDS = [
+  'actions',
+  'name',
+  'description',
+  'avatar',
+  'artifacts',
+  'sdk_runtime',
+  'model_parameters',
+  'recursion_limit',
+  'skills',
+  'skills_enabled',
+  'skill_authoring_enabled',
+  'skills_scope',
+  'tool_kwargs',
+  'hide_sequential_outputs',
+  'end_after_tools',
+  'text_only',
+  'allow_parameter_overrides',
+  'allow_caller_instructions',
+  'stateful_code_sessions',
+  'stateful_code_environment',
+  'code_environment_id',
+  'code_workspace_id',
+  'code_additional_workspace_ids',
+  'code_environment_ids',
+  'repositoryInstructions',
+  'git_identity',
+  'instructionsPrompt',
+  'agent_ids',
+  'support_contact',
+  'tool_options',
+  'subagents',
+  'memory_scope',
+  'memory_access',
+] as const;
+
+export const RESTORE_DEFAULT_FIELDS = {
+  edges: [],
+  conversation_starters: [],
+  category: 'general',
+} as const;
+
+export const RESTORE_COMPUTED_FIELDS = [
+  'provider',
+  'model',
+  /** Preserved when omitted from a snapshot so unlinking `instructionsPrompt` keeps stored text. */
+  'instructions',
+  'tools',
+  'mcpServerNames',
+  'mcpServerGrants',
+  'tool_resources',
+] as const;
+
+function parseActionRef(entry: unknown): { domain: string; actionId: string } | null {
+  if (typeof entry !== 'string') {
+    return null;
+  }
+  const separator = entry.lastIndexOf(actionDelimiter);
+  if (separator <= 0 || separator + actionDelimiter.length >= entry.length) {
+    return null;
+  }
+  return {
+    domain: entry.slice(0, separator),
+    actionId: entry.slice(separator + actionDelimiter.length),
+  };
+}
+
+function isUnsetEquivalent(value: unknown): boolean {
+  if (value === undefined) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0;
+  }
+  if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
+    return Object.keys(value as Record<string, unknown>).length === 0;
+  }
+  return false;
+}
+
 /** Options a caller passes after authorizing a restore against the agent it read. */
 export interface RevertAgentVersionOptions {
   /** Authorized tools; replace the snapshot's, which were never checked for this user. */
   tools?: string[];
+  /** Authorized action refs; HTTP callers pass live, authorized actions from `authorizeAgentRestore`. */
+  actions?: string[];
+  /** Tool options remapped when a live action's domain changed since the snapshot. */
+  tool_options?: IAgent['tool_options'];
   /** Index resolved for `tools`. Derived from the restored tools when omitted. */
   mcpServerNames?: string[];
   mcpServerGrants?: IAgent['mcpServerGrants'];
@@ -1417,6 +1523,8 @@ export function createAgentMethods(
     includeExecutionConfig?: boolean;
     /** Adds the id of the runtime an agent is bound to. It is for the server, never for a viewer. */
     includeRuntime?: boolean;
+    /** Adds attached `actions` refs for internal edit-scoped callers such as `GET /agents/actions`. */
+    includeActions?: boolean;
     sort?: AgentListSortOption;
   }) => Promise<{
     object: string;
@@ -2555,6 +2663,7 @@ export function createAgentMethods(
     includeSkillConfig = false,
     includeExecutionConfig = false,
     includeRuntime = false,
+    includeActions = false,
     sort: sortInput = 'recent',
   }: {
     accessibleIds?: Array<Types.ObjectId | string> | null;
@@ -2566,6 +2675,8 @@ export function createAgentMethods(
     includeExecutionConfig?: boolean;
     /** Adds the id of the runtime an agent is bound to. It is for the server, never for a viewer. */
     includeRuntime?: boolean;
+    /** Adds attached `actions` refs for internal edit-scoped callers such as `GET /agents/actions`. */
+    includeActions?: boolean;
     sort?: AgentListSortOption;
   }): Promise<{
     object: string;
@@ -2615,6 +2726,10 @@ export function createAgentMethods(
 
     if (includeRuntime) {
       projection['sdk_runtime.id'] = 1;
+    }
+
+    if (includeActions) {
+      projection.actions = 1;
     }
 
     if (includeSkillConfig) {
@@ -3449,13 +3564,20 @@ export function createAgentMethods(
     ) {
       throw new AgentRevisionConflictError();
     }
-    delete revertToVersion._id;
-    delete revertToVersion.id;
-    delete revertToVersion.versions;
-    delete revertToVersion.author;
-    delete revertToVersion.updatedBy;
-    /** A takedown flag is not part of an agent's history; a revert never clears it. */
-    delete revertToVersion.marketplace;
+    for (const field of RESTORE_PROTECTED_FIELDS) {
+      delete revertToVersion[field];
+    }
+    delete revertToVersion.actionsHash;
+
+    if (!Object.prototype.hasOwnProperty.call(revertToVersion, 'edges')) {
+      revertToVersion.edges = [...RESTORE_DEFAULT_FIELDS.edges];
+    }
+    if (!Object.prototype.hasOwnProperty.call(revertToVersion, 'conversation_starters')) {
+      revertToVersion.conversation_starters = [...RESTORE_DEFAULT_FIELDS.conversation_starters];
+    }
+    if (!Object.prototype.hasOwnProperty.call(revertToVersion, 'category')) {
+      revertToVersion.category = RESTORE_DEFAULT_FIELDS.category;
+    }
 
     /** Version snapshots can predate skill deletions; restoring one verbatim
      *  would resurrect dangling allowlist ids that scope the catalog to
@@ -3479,9 +3601,110 @@ export function createAgentMethods(
     if (options.tools) {
       revertToVersion.tools = options.tools;
     }
+    if (options.tool_options !== undefined) {
+      revertToVersion.tool_options = options.tool_options;
+    }
     if (options.tool_resources) {
       revertToVersion.tool_resources = options.tool_resources;
     }
+
+    const fetchExistingActionIds = async (ids: string[]): Promise<Set<string>> => {
+      if (ids.length === 0) {
+        return new Set();
+      }
+      const found = (await getActions({ agentId: agent.id, actionId: ids }, false)) as Array<{
+        action_id?: string;
+        agent_id?: string;
+      }>;
+      const existing = new Set<string>();
+      for (const action of found ?? []) {
+        if (
+          typeof action?.action_id === 'string' &&
+          (!action.agent_id || action.agent_id === agent.id)
+        ) {
+          existing.add(action.action_id);
+        }
+      }
+      return existing;
+    };
+
+    let restoredActionEntries: Array<{ ref: string; domain: string; actionId: string }> = [];
+    if (options.actions !== undefined) {
+      revertToVersion.actions = options.actions;
+      const parsed = options.actions
+        .map((ref) => {
+          const parts = parseActionRef(ref);
+          return parts ? { ref, ...parts } : null;
+        })
+        .filter(
+          (entry): entry is { ref: string; domain: string; actionId: string } => entry != null,
+        );
+      if (parsed.length > 0) {
+        const existingIds = await fetchExistingActionIds(parsed.map((entry) => entry.actionId));
+        if (parsed.some((entry) => !existingIds.has(entry.actionId))) {
+          throw new AgentRevisionConflictError();
+        }
+        restoredActionEntries = parsed;
+      }
+    } else if (Array.isArray(revertToVersion.actions) && revertToVersion.actions.length > 0) {
+      const parsed = (revertToVersion.actions as unknown[]).map((ref) => ({
+        ref,
+        parts: parseActionRef(ref),
+      }));
+      const ids = Array.from(
+        new Set(
+          parsed.map((entry) => entry.parts?.actionId).filter((id): id is string => Boolean(id)),
+        ),
+      );
+      const existingIds = await fetchExistingActionIds(ids);
+      const surviving: Array<{ ref: string; domain: string; actionId: string }> = [];
+      const survivingDomains = new Set<string>();
+      const removedDomains = new Set<string>();
+      for (const entry of parsed) {
+        if (entry.parts && existingIds.has(entry.parts.actionId)) {
+          surviving.push({ ref: entry.ref as string, ...entry.parts });
+          survivingDomains.add(entry.parts.domain);
+        } else if (entry.parts) {
+          removedDomains.add(entry.parts.domain);
+        }
+      }
+      revertToVersion.actions = surviving.map((entry) => entry.ref);
+      restoredActionEntries = surviving;
+      if (options.tools === undefined && Array.isArray(revertToVersion.tools)) {
+        if (surviving.length === 0) {
+          revertToVersion.tools = (revertToVersion.tools as string[]).filter(
+            (tool) => !isActionTool(tool),
+          );
+        } else if (removedDomains.size > 0) {
+          const matchesDomainSet = (tool: string, domains: ReadonlySet<string>): boolean => {
+            for (const domain of domains) {
+              const suffix = `${actionDelimiter}${domain}`;
+              if (tool.length > suffix.length && tool.endsWith(suffix)) {
+                return true;
+              }
+            }
+            return false;
+          };
+          revertToVersion.tools = (revertToVersion.tools as string[]).filter((tool) => {
+            if (!isActionTool(tool)) {
+              return true;
+            }
+            return (
+              matchesDomainSet(tool, survivingDomains) && !matchesDomainSet(tool, removedDomains)
+            );
+          });
+        }
+      }
+    } else if (options.tools === undefined) {
+      if (Array.isArray(revertToVersion.tools)) {
+        revertToVersion.tools = (revertToVersion.tools as string[]).filter(
+          (tool) => !isActionTool(tool),
+        );
+      } else if (Array.isArray(agent.tools) && agent.tools.some((tool) => isActionTool(tool))) {
+        revertToVersion.tools = agent.tools.filter((tool) => !isActionTool(tool));
+      }
+    }
+
     const restoredTools = Array.isArray(revertToVersion.tools)
       ? (revertToVersion.tools as string[])
       : (agent.tools ?? []);
@@ -3505,23 +3728,7 @@ export function createAgentMethods(
     }
 
     const unsetOnRestore: Record<string, 1> = {};
-    for (const field of [
-      'sdk_runtime',
-      'model_parameters',
-      'code_environment_id',
-      'code_workspace_id',
-      'code_additional_workspace_ids',
-      'code_environment_ids',
-      'repositoryInstructions',
-      'git_identity',
-      'instructionsPrompt',
-      'skills_scope',
-      'skill_authoring_enabled',
-      'text_only',
-      'allow_parameter_overrides',
-      'allow_caller_instructions',
-      'memory_access',
-    ]) {
+    for (const field of RESTORE_UNSET_FIELDS) {
       if (!Object.prototype.hasOwnProperty.call(revertToVersion, field)) {
         unsetOnRestore[field] = 1;
       }
@@ -3542,14 +3749,7 @@ export function createAgentMethods(
       holdsState(compared, newest);
     const written = Object.keys(revertToVersion);
     const changesNothing =
-      Object.keys(unsetOnRestore).every(
-        (field) =>
-          compared[field] === undefined ||
-          (field === 'model_parameters' &&
-            typeof compared[field] === 'object' &&
-            compared[field] !== null &&
-            Object.keys(compared[field] as Record<string, unknown>).length === 0),
-      ) &&
+      Object.keys(unsetOnRestore).every((field) => isUnsetEquivalent(compared[field])) &&
       holdsState(Object.fromEntries(written.map((key) => [key, compared[key]])), revertToVersion);
 
     const revertUpdate: Record<string, unknown> = { $set: revertToVersion };
@@ -3611,6 +3811,100 @@ export function createAgentMethods(
     if (!revertedAgent) {
       /** The agent was read above, so a miss is the revision filter refusing a newer write. */
       throw new AgentRevisionConflictError();
+    }
+    if (restoredActionEntries.length > 0) {
+      const rollbackWrite = async (): Promise<boolean> => {
+        const { updatedAt } = revertedAgent as IAgent & { updatedAt: Date };
+        const counter = await Agent.findOne(
+          { _id: revertedAgent._id },
+          { favoriteCount: 1, favoriteRaisedAt: 1 },
+        ).lean();
+        const originalAgent = agent.toObject() as IAgent;
+        const rolledBack = await Agent.replaceOne(
+          {
+            _id: revertedAgent._id,
+            updatedAt,
+            favoriteCount: counter?.favoriteCount ?? { $exists: false },
+            favoriteRaisedAt: counter?.favoriteRaisedAt ?? { $exists: false },
+          },
+          {
+            ...originalAgent,
+            ...(counter?.favoriteCount == null ? {} : { favoriteCount: counter.favoriteCount }),
+            ...(counter?.favoriteRaisedAt == null
+              ? {}
+              : { favoriteRaisedAt: counter.favoriteRaisedAt }),
+          },
+          { timestamps: false },
+        );
+        return rolledBack.matchedCount > 0;
+      };
+
+      const pullUnverifiedActions = async (
+        entries: ReadonlyArray<{ ref: string; domain: string; actionId: string }>,
+        survivingIds: ReadonlySet<string>,
+      ): Promise<void> => {
+        const survivingDomains = new Set(
+          restoredActionEntries
+            .filter((entry) => survivingIds.has(entry.actionId))
+            .map((entry) => entry.domain),
+        );
+        const exclusiveLostDomains = new Set(
+          entries.map((entry) => entry.domain).filter((domain) => !survivingDomains.has(domain)),
+        );
+        const lostTools = (revertedAgent.tools ?? []).filter((tool) => {
+          if (!isActionTool(tool)) {
+            return false;
+          }
+          for (const domain of exclusiveLostDomains) {
+            const suffix = `${actionDelimiter}${domain}`;
+            if (tool.length > suffix.length && tool.endsWith(suffix)) {
+              return true;
+            }
+          }
+          return false;
+        });
+        await Agent.updateOne(
+          { _id: revertedAgent._id },
+          {
+            $pull: {
+              actions: { $in: entries.map((entry) => entry.ref) },
+              ...(lostTools.length > 0 ? { tools: { $in: lostTools } } : {}),
+            },
+          },
+        );
+      };
+
+      let stillExisting: Set<string>;
+      try {
+        stillExisting = await fetchExistingActionIds(
+          restoredActionEntries.map((entry) => entry.actionId),
+        );
+      } catch (lookupError) {
+        try {
+          const restoredOriginal = await rollbackWrite();
+          if (!restoredOriginal) {
+            await pullUnverifiedActions(restoredActionEntries, new Set());
+          }
+        } catch (rollbackError) {
+          logger.error(
+            '[revertAgentVersion] Rollback failed after action lookup error',
+            rollbackError,
+          );
+        }
+        throw lookupError;
+      }
+
+      const lostEntries = restoredActionEntries.filter(
+        (entry) => !stillExisting.has(entry.actionId),
+      );
+      if (lostEntries.length > 0) {
+        const restoredOriginal = await rollbackWrite();
+        if (!restoredOriginal) {
+          /** A concurrent writer moved the document; remove only the vanished action refs and their exclusive tools. */
+          await pullUnverifiedActions(lostEntries, stillExisting);
+        }
+        throw new AgentRevisionConflictError();
+      }
     }
     return revertedAgent;
   }

@@ -8,9 +8,9 @@ import type { ActionMetadata } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ActionPolicyConfig } from './save';
 import type { ActionToolLike } from './tools';
+import { extractActionIds, mergeAgentActionTools } from './tools';
 import { mergeActionMetadataForUpdate } from './credentials';
 import { resolveActionDestination } from './domains';
-import { mergeAgentActionTools } from './tools';
 import { refuseSavedOrigin } from './save';
 
 export const ACTION_CREDENTIAL_REFRESH_MESSAGE =
@@ -341,4 +341,90 @@ export function removeAgentActionRef(
     }
   }
   return { actions, domain };
+}
+
+export async function loadAttachedAgentActions<T>(
+  agentId: string,
+  agentActions: unknown,
+  getActions: (
+    query: { agentId: string; actionId: string[] },
+    includeSensitive?: boolean,
+  ) => Promise<T[] | null | undefined>,
+): Promise<T[]> {
+  const actionIds = extractActionIds(agentActions);
+  if (actionIds.length === 0) {
+    return [];
+  }
+  return (await getActions({ agentId, actionId: actionIds }, true)) ?? [];
+}
+
+/**
+ * Loads Action documents for runtime tool execution, scoping to `agent.actions` for persisted
+ * agents while keeping legacy `agentId`-only lookup for non-persisted test stubs.
+ */
+export async function loadAgentActionSets<T>(
+  agent: { id: string; _id?: unknown; actions?: unknown } | null | undefined,
+  loadActionSets: (query: {
+    agentId: string;
+    actionId?: string[];
+  }) => Promise<T[] | null | undefined>,
+): Promise<T[]> {
+  if (!agent?.id) {
+    return [];
+  }
+  if (Array.isArray(agent.actions)) {
+    const actionIds = extractActionIds(agent.actions);
+    if (actionIds.length === 0) {
+      return [];
+    }
+    return (await loadActionSets({ agentId: agent.id, actionId: actionIds })) ?? [];
+  }
+  if (agent._id != null) {
+    return [];
+  }
+  return (await loadActionSets({ agentId: agent.id })) ?? [];
+}
+
+/** Keeps only Action documents currently referenced by their agent's `actions` list. */
+export function filterAttachedActions<T extends { agent_id?: string; action_id?: string }>(
+  agents: ReadonlyArray<{ id: string; actions?: unknown }>,
+  actions: readonly T[],
+): T[] {
+  const attachedByAgent = new Map<string, Set<string>>();
+  for (const agent of agents) {
+    attachedByAgent.set(agent.id, new Set(extractActionIds(agent.actions)));
+  }
+  return actions.filter((action) => {
+    if (!action.agent_id || !action.action_id) {
+      return false;
+    }
+    return attachedByAgent.get(action.agent_id)?.has(action.action_id) === true;
+  });
+}
+
+/** Loads all currently attached Action documents across agents editable by the caller. */
+export async function listEditableAttachedActions<
+  T extends { agent_id?: string; action_id?: string },
+>(
+  editableAgentObjectIds: unknown[],
+  deps: {
+    getListAgentsByAccess: (params: {
+      accessibleIds: unknown[];
+      limit: null;
+      includeActions: true;
+    }) => Promise<{ data: Array<{ id: string; actions?: unknown }> }>;
+    getActions: (query: { agentId: string[] }) => Promise<T[]>;
+  },
+): Promise<T[]> {
+  const agentsResponse = await deps.getListAgentsByAccess({
+    accessibleIds: editableAgentObjectIds,
+    limit: null,
+    includeActions: true,
+  });
+  const editableAgentIds = agentsResponse.data.map((agent) => agent.id);
+  if (editableAgentIds.length === 0) {
+    return [];
+  }
+  const storedActions = await deps.getActions({ agentId: editableAgentIds });
+  return filterAttachedActions(agentsResponse.data, storedActions);
 }
