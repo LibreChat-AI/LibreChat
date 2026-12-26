@@ -9559,6 +9559,39 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
 
     const validObjectId = () => new mongoose.Types.ObjectId().toString();
 
+    test('still validates a cursor after access is revoked', async () => {
+      const { accessibleIds } = await seedTwoAgents();
+      const { after } = await getListAgentsByAccess({ accessibleIds, limit: 1, sort: 'author' });
+      const page = { accessibleIds: [], after };
+
+      await expect(getListAgentsByAccess({ ...page, sort: 'author' })).resolves.toEqual({
+        object: 'list',
+        data: [],
+        first_id: null,
+        last_id: null,
+        has_more: false,
+        after: null,
+      });
+      await expect(getListAgentsByAccess({ ...page, sort: 'popular' })).rejects.toMatchObject({
+        failure: 'ordering-mismatch',
+      });
+      await expect(getListAgentsByAccess({ ...page, after: 'bad' })).rejects.toMatchObject({
+        failure: 'unreadable',
+      });
+    });
+
+    test('rejects an out-of-range popular catch-up date even with empty access', async () => {
+      const after = encode({
+        sort: 'popular',
+        primary: '1',
+        secondary: validObjectId(),
+        readAt: Number.MAX_SAFE_INTEGER,
+      });
+      await expect(
+        getListAgentsByAccess({ accessibleIds: [], sort: 'popular', after }),
+      ).rejects.toMatchObject({ name: 'CastError', path: 'favoriteRaisedAt' });
+    });
+
     test.each([
       [
         'a null primary',
