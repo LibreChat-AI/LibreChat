@@ -111,6 +111,21 @@ jobs:
           docker run --rm librechat-api-smoke:ci \
             node -e "const api = require('@librechat/api'); require('@librechat/api/telemetry'); for (const name of ['withSkillUploadIntent', 'reserveSkillBlob', 'createSkillBlobReserver', 'createSkillStorageResolver', 'createSkillBufferWriter']) { if (typeof api[name] !== 'function') throw new Error('Missing Skill upload helper: ' + name); } console.log('module resolution and Skill exports OK')"
 
+      # The chart starts agent runs from a copy of `node` that can be started but not read, as user
+      # 1000. Without a database address the process loads, says so and ends.
+      - name: Verify the production image starts the agent host without root
+        run: |
+          set -euo pipefail
+          run() { docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges "$@"; }
+          copy=/usr/local/libexec/librechat/node
+          test "$(run librechat-api-smoke:ci stat -c '%a %U' "$copy")" = '111 root'
+          if output=$(run -e NODE_ENV=production librechat-api-smoke:ci "$copy" /app/api/server/agent-host.js 2>&1); then
+            echo '::error::The agent host started without its settings'
+            exit 1
+          fi
+          echo "$output"
+          test "$(grep -c 'Please define the MONGO_URI' <<<"$output")" != 0
+
       # Boot the real entrypoint against a real MongoDB so the *entire* server
       # require graph loads (api/db throws at module scope without MONGO_URI, and
       # is imported before models/services/routes), then gate on /readyz AND the
@@ -166,9 +181,7 @@ jobs:
       - name: Start the agent host overlay and send a message
         run: |
           set -euo pipefail
-          # With the copy of `node` that `Dockerfile` makes for the run process.
-          { echo 'FROM librechat-api-smoke:ci'; grep '^RUN install .*-m 0111' Dockerfile; } |
-            docker buildx build --builder default --load -t ghcr.io/librechat-ai/librechat:smoke -
+          docker tag librechat-api-smoke:ci ghcr.io/librechat-ai/librechat:smoke
           cp .env.example .env
           mkdir -p data-node images uploads logs
           secret() { openssl rand -hex "$1"; }

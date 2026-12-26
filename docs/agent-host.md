@@ -47,7 +47,7 @@ without that.
 
 The overlay is for `docker-compose.yml` and starts both processes from the image
 `ghcr.io/librechat-ai/librechat`. The image `librechat-api` of `deploy-compose.yml` has another
-folder layout and does not work with it. The release has to contain
+folder layout and does not work with it; the Helm chart can use either. The release has to contain
 `api/server/agent-host.js`.
 
 1. Add to `.env`. The passwords are 16 or more letters, digits, `_` or `-`, and each is different.
