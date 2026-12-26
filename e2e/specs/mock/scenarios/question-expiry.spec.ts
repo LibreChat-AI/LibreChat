@@ -24,7 +24,7 @@ test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: fa
 const ASK_TOOL_ID = 'ask_user_question';
 const MOVE_TO_COMPOSER = 'Answer from the message box';
 const CARD_FIELD = 'Type your answer';
-const EXPIRED = 'Approval expired before a decision was made';
+const EXPIRED = 'This request expired before it was answered.';
 const TYPED = 'the staging one, please';
 /** Seconds. Long enough to type into the card before it closes. */
 const APPROVAL_WINDOW = 10;

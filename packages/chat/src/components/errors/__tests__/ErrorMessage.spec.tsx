@@ -2,7 +2,12 @@
  * @jest-environment jsdom
  */
 import { fireEvent, render, screen } from '@testing-library/react';
-import { EModelEndpoint, ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import {
+  APPROVAL_EXPIRED_ERROR,
+  EModelEndpoint,
+  ErrorTypes,
+  ViolationTypes,
+} from 'librechat-data-provider';
 import type { Agent, TEndpointsConfig, TMessage } from 'librechat-data-provider';
 import type { MessagePartsHost, SetKeyDialogProps } from '../../../react/host';
 import type { ErrorEnvironment } from '../../../core/errors';
@@ -34,6 +39,13 @@ function draw(node: React.ReactNode, host: Partial<MessagePartsHost> = {}) {
 const text = (payload: Record<string, unknown>) => JSON.stringify(payload);
 
 describe('an error with no host members', () => {
+  it('says in its own words that a request expired, naming no provider', () => {
+    draw(<ErrorText text={APPROVAL_EXPIRED_ERROR} message={row} />);
+
+    expect(screen.getByText('This request expired before it was answered.')).toBeInTheDocument();
+    expect(screen.queryByText(/could not complete|provider/i)).not.toBeInTheDocument();
+  });
+
   it('states a key failure in the generic sentence and offers no fix', () => {
     draw(<ErrorText text={text({ type: ErrorTypes.NO_USER_KEY })} message={row} />);
 
@@ -373,9 +385,9 @@ describe('error text', () => {
       renderSetKeyDialog: () => <div role="dialog">key dialog</div>,
     };
 
-    const expiry = 'Approval expired before a decision was made';
+    const reason = 'The run stopped before it finished';
     const { rerender } = draw(
-      <ErrorText text={expiry} message={{ endpoint: EModelEndpoint.agents, model: 'agent_a2a' }} />,
+      <ErrorText text={reason} message={{ endpoint: EModelEndpoint.agents, model: 'agent_a2a' }} />,
       host,
     );
     expect(screen.getByText('Atlas Live A2A could not complete this request.')).toBeInTheDocument();
@@ -384,7 +396,7 @@ describe('error text', () => {
     rerender(
       <MessagePartsHostProvider host={createMessagePartsHost(host)}>
         <ErrorText
-          text={expiry}
+          text={reason}
           message={{ endpoint: EModelEndpoint.agents, model: 'agent_coding' }}
         />
       </MessagePartsHostProvider>,
@@ -395,7 +407,7 @@ describe('error text', () => {
     rerender(
       <MessagePartsHostProvider host={createMessagePartsHost(host)}>
         <ErrorText
-          text={expiry}
+          text={reason}
           message={{ endpoint: EModelEndpoint.agents, model: 'agent_a2a_unnamed' }}
         />
       </MessagePartsHostProvider>,
@@ -417,7 +429,7 @@ describe('error text', () => {
     rerender(
       <MessagePartsHostProvider host={createMessagePartsHost(host)}>
         <ErrorText
-          text={expiry}
+          text={reason}
           message={{ endpoint: EModelEndpoint.agents, model: 'agent_normal' }}
         />
       </MessagePartsHostProvider>,

@@ -15,12 +15,19 @@ import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useOptionalChatFormContext } from '~/Providers';
 import { useCachedMessages } from '~/data-provider';
 
-/** Whether the chat's last reply says that the question or approval it waited on expired. */
-const endedByExpiry = (messages: TMessage[] | null | undefined): boolean =>
-  messages?.[messages.length - 1]?.content?.some(
-    (part) =>
-      part?.type === ContentTypes.ERROR && part[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR,
-  ) === true;
+/**
+ * Whether the chat's last reply ends by saying that what it waited on expired. Only the last part
+ * counts: an edited rerun carries the notice of an older pause along, ahead of its own parts.
+ */
+const endedByExpiry = (messages: TMessage[] | null | undefined): boolean => {
+  const content = messages?.[messages.length - 1]?.content;
+  const last = content?.[content.length - 1];
+  return last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === APPROVAL_EXPIRED_ERROR;
+};
+
+/** Whether the composer already holds this block, as opposed to words that happen to occur in it. */
+const holds = (draft: string, block: string): boolean =>
+  draft === block || draft.endsWith(`\n\n${block}`);
 
 /**
  * Puts text typed for a question or approval into the composer when the request expires before it
@@ -58,7 +65,9 @@ export default function useKeptPauseText(
       }
       return;
     }
-    const actionId = seen.current?.scope === scope ? seen.current.actionId : getDraft(pauseId);
+    /** The saved record is the newest pause; this tab's own is for when another tab took it. */
+    const actionId =
+      getDraft(pauseId) || (seen.current?.scope === scope ? seen.current.actionId : '');
     if (!actionId) {
       return;
     }
@@ -81,7 +90,7 @@ export default function useKeptPauseText(
       .filter((text) => text.trim().length > 0)
       .join('\n\n');
     const current = formContext?.getValues('text') ?? '';
-    if (!kept || current.includes(kept)) {
+    if (!kept || holds(current, kept)) {
       return;
     }
     const text = [current, kept].filter(Boolean).join('\n\n');

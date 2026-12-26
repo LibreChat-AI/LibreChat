@@ -1,5 +1,10 @@
 // file deepcode ignore HardcodedNonCryptoSecret: No hardcoded secrets
-import { ErrorTypes, ViolationTypes, parseLangChainErrorCode } from 'librechat-data-provider';
+import {
+  ErrorTypes,
+  ViolationTypes,
+  APPROVAL_EXPIRED_ERROR,
+  parseLangChainErrorCode,
+} from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { ErrorPayload } from './payload';
 import { readObject, readString } from './payload';
@@ -113,6 +118,8 @@ export const codeWorkspaceErrorKeys: Record<CodeWorkspaceSelectionErrorReason, s
 export type ErrorTextClass =
   /** A LangChain failure an older server persisted as prose; `key` localizes it. */
   | { kind: 'langchain'; key: string }
+  /** A sentence of this app's own that is stored as prose; `key` localizes it. */
+  | { kind: 'sentence'; key: string }
   /** Prose with no JSON payload in it. */
   | { kind: 'prose' }
   /**
@@ -126,6 +133,10 @@ export type ErrorTextClass =
  * provider's own error body, and unclassified prose.
  */
 export function classifyErrorText(text: string): ErrorTextClass {
+  if (text === APPROVAL_EXPIRED_ERROR) {
+    return { kind: 'sentence', key: 'com_error_approval_expired' };
+  }
+
   const langChainKey = getLangChainErrorKey(text);
   if (langChainKey != null) {
     return { kind: 'langchain', key: langChainKey };

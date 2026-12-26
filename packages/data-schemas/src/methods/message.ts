@@ -1058,7 +1058,7 @@ export interface MessageMethods {
   }): Promise<boolean>;
   /**
    * Appends one error part to a paused reply whose run ended with no one left to record why.
-   * A no-op for a reply finished or rewritten after `endedAt`, or already stating the reason.
+   * A no-op for a reply finished or rewritten after `endedAt`, or already ending with the reason.
    * @returns whether this call added it
    */
   appendPausedMessageError(input: {
@@ -3317,8 +3317,10 @@ export function createMessageMethods(
 
   /**
    * Saves why a paused reply ended when no run is left to record it, as one more error part.
-   * One conditional write: it leaves a reply that finished or was written again after `endedAt`,
-   * and one that already states this reason, so any number of servers may try.
+   * It leaves a reply that finished or was written again after `endedAt`, and one that already
+   * ends with this reason: an edited rerun carries an older one along, ahead of its own parts.
+   * The write holds only while nothing was appended since the read, so any number of servers
+   * may try.
    */
   async function appendPausedMessageError({
     user,
@@ -3334,17 +3336,25 @@ export function createMessageMethods(
     endedAt: Date;
   }): Promise<boolean> {
     const Message = mongoose.models.Message as Model<IMessage>;
-    const part = { type: ContentTypes.ERROR, [ContentTypes.ERROR]: error };
+    const paused = {
+      messageId,
+      conversationId,
+      user,
+      unfinished: true,
+      updatedAt: { $lte: endedAt },
+    };
+    const reply = await Message.findOne(paused).select('content').lean();
+    if (!reply) {
+      return false;
+    }
+    const content = (reply.content ?? []) as Array<Record<string, unknown> | null>;
+    const last = content[content.length - 1];
+    if (last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === error) {
+      return false;
+    }
     const result = await Message.updateOne(
-      {
-        messageId,
-        conversationId,
-        user,
-        unfinished: true,
-        updatedAt: { $lte: endedAt },
-        content: { $not: { $elemMatch: part } },
-      },
-      { $push: { content: part } },
+      { ...paused, [`content.${content.length}`]: { $exists: false } },
+      { $push: { content: { type: ContentTypes.ERROR, [ContentTypes.ERROR]: error } } },
     );
     return result.modifiedCount === 1;
   }

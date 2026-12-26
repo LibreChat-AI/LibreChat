@@ -9,7 +9,7 @@ import {
   pendingApprovalActionFamily,
 } from '@librechat/chat/react';
 import type { Agents, TMessage } from 'librechat-data-provider';
-import { getAskAnswerDraftId, getDraft, setDraft } from '~/utils';
+import { getAskAnswerDraftId, getPauseDraftId, getDraft, setDraft } from '~/utils';
 import useKeptPauseText from './useKeptPauseText';
 
 let mockMessages: TMessage[] = [];
@@ -144,6 +144,42 @@ describe('useKeptPauseText', () => {
     expire(rerender);
 
     expect(mockComposer).toBe('an older message\n\na ripe mango');
+  });
+
+  it('keeps the text of a new pause on a reply that carries an older expiry', () => {
+    const older = { type: ContentTypes.ERROR, error: APPROVAL_EXPIRED_ERROR };
+    const next = { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask-2' } };
+    mockMessages = reply([older, next]);
+    store.set(pendingApprovalActionFamily('chat-1'), { actionId: 'a2' } as Agents.PendingAction);
+    store.set(askAnswerTextAtom, { a2: 'a ripe mango' });
+    const { rerender } = mount();
+    expect(mockComposer).toBe('');
+
+    store.set(pendingApprovalActionFamily('chat-1'), null);
+    mockMessages = reply([older, next, older]);
+    rerender();
+
+    expect(mockComposer).toBe('a ripe mango');
+  });
+
+  it('keeps an answer whose words the draft already contains', () => {
+    store.set(askAnswerTextAtom, { a1: 'staging' });
+    const { rerender } = mount();
+    mockComposer = 'compare staging and prod';
+
+    expire(rerender);
+
+    expect(mockComposer).toBe('compare staging and prod\n\nstaging');
+  });
+
+  it('takes the answer of the pause last recorded, not of one this tab saw earlier', () => {
+    const { rerender } = mount();
+    setDraft({ id: getPauseDraftId('chat-1'), value: 'a2' });
+    setDraft({ id: getAskAnswerDraftId('a2'), value: 'a ripe mango' });
+
+    expire(rerender);
+
+    expect(mockComposer).toBe('a ripe mango');
   });
 
   it('leaves the composer alone when the run ends any other way', () => {

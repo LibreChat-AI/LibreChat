@@ -157,6 +157,21 @@ describe('appendPausedMessageError', () => {
     await expect(append(input)).resolves.toBe(false);
   });
 
+  it('saves it again for a later pause on a reply an edited rerun carried the first into', async () => {
+    const append = createMessageMethods(mongoose).appendPausedMessageError;
+    const input = await paused({
+      content: [
+        { type: 'error', error: reason },
+        { type: 'tool_call', tool_call: { id: 'ask-2', name: 'ask_user_question' } },
+      ],
+    });
+
+    const added = await Promise.all([append(input), append(input)]);
+
+    expect(added.filter(Boolean)).toHaveLength(1);
+    expect(await types(input.messageId)).toEqual(['error', 'tool_call', 'error']);
+  });
+
   it('leaves a finished reply, a rewritten one and another user reply as they are', async () => {
     const append = createMessageMethods(mongoose).appendPausedMessageError;
     const finished = await paused({ unfinished: false });
