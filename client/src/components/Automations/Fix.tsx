@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Button, Spinner } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
@@ -5,6 +6,7 @@ import type {
   MissingServer,
   MissingStep,
 } from '~/components/SidePanel/Schedules/useMissingServers';
+import { scheduleLastRunKey } from '~/components/SidePanel/Schedules/errors';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useLocalize, useMCPServerManager } from '~/hooks';
@@ -32,12 +34,16 @@ export default function Fix({
   const { initializeServer, isInitializing, getServerStatusIconProps, getConfigDialogProps } =
     useMCPServerManager();
   useMCPRefresh({ enabled: true });
+  /** The last run a new one was started after. The list hears of the new run a little later,
+   *  and until then it must not offer the same run twice. */
+  const [started, setStarted] = useState<string | null>(null);
+  const lastRunKey = scheduleLastRunKey(schedule);
   const dialog = getConfigDialogProps();
   const own = step.kind === 'connect' || step.kind === 'configure';
   const busy = own ? isInitializing(missing.server) : actions.running || actions.toggling;
 
   const act = (event: MouseEvent<HTMLButtonElement>) => {
-    if (step.kind === 'run') return actions.runNow();
+    if (step.kind === 'run') return actions.runNow(() => setStarted(lastRunKey));
     if (step.kind === 'enable') return actions.toggle(true);
     onActed(missing.server);
     if (step.kind === 'configure') {
@@ -45,6 +51,8 @@ export default function Fix({
     }
     void initializeServer(missing.server);
   };
+
+  if (step.kind === 'run' && started === lastRunKey) return null;
 
   return (
     <>

@@ -1,5 +1,5 @@
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { TSchedule } from 'librechat-data-provider';
 import type { MissingStep } from '~/components/SidePanel/Schedules/useMissingServers';
 import Fix from '../Fix';
@@ -42,7 +42,7 @@ function show(step: MissingStep) {
 }
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  jest.resetAllMocks();
   mockBusy = false;
 });
 
@@ -80,4 +80,25 @@ it('cannot be pressed twice while it connects', () => {
   show({ kind: 'connect', label: 'com_ui_mcp_sign_in' });
   expect(screen.getByRole('button')).toBeDisabled();
   expect(screen.getByRole('button')).toHaveAttribute('aria-busy', 'true');
+});
+
+it('does not offer a run again once it started, until the last run changes', () => {
+  mockRunNow.mockImplementation((onStarted: () => void) => onStarted());
+  const step: MissingStep = { kind: 'run', label: 'com_ui_schedule_mcp_run_again' };
+  const at = (firedAt: string) => (
+    <Fix
+      schedule={
+        { id: 's1', name: 'Daily check', lastRun: { status: 'success', firedAt } } as TSchedule
+      }
+      missing={{ server: 'clickstack', name: 'ClickStack', step }}
+      step={step}
+      onActed={jest.fn()}
+    />
+  );
+  const { rerender } = render(at('2026-12-26T09:00:00Z'));
+  fireEvent.click(screen.getByRole('button'));
+  expect(mockRunNow).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  rerender(at('2026-12-26T10:00:00Z'));
+  expect(screen.getByRole('button')).toBeInTheDocument();
 });
