@@ -9,6 +9,7 @@ import type {
   TPreset,
   TModelSpec,
   TSpecsConfig,
+  TCustomConfig,
   TConversation,
   EModelEndpoint,
   SpecialVarsUser,
@@ -266,7 +267,7 @@ export function inspectModelSpecPromptPrefixUserVariables(
  * server-side by name, so a caller that sets `spec: "<name>"` can still use them.
  * Returns the config unchanged when there is no list. Apply before `sanitizeModelSpecs`.
  */
-export function excludeHiddenModelSpecs<T extends Partial<TSpecsConfig> | null | undefined>(
+export function excludeHiddenModelSpecs<T extends TCustomConfig['modelSpecs'] | null>(
   modelSpecs: T,
 ): T {
   if (!modelSpecs?.list || !Array.isArray(modelSpecs.list)) {
@@ -279,9 +280,7 @@ export function excludeHiddenModelSpecs<T extends Partial<TSpecsConfig> | null |
   } as T;
 }
 
-export function sanitizeModelSpecs<T extends Partial<TSpecsConfig> | null | undefined>(
-  modelSpecs: T,
-): T {
+export function sanitizeModelSpecs<T extends TCustomConfig['modelSpecs'] | null>(modelSpecs: T): T {
   if (!modelSpecs?.list || !Array.isArray(modelSpecs.list)) {
     return modelSpecs;
   }

@@ -1036,17 +1036,25 @@ export const getStartupConfig = (
     });
 };
 
-/** Reads the startup config the server has now, to compare: nothing in the app starts using it. */
-export const peekStartupConfig = async (): Promise<{
-  config: config.TStartupConfig;
+/** What the server would send now and the settings it was made from. */
+export interface SettingsPeek<T> {
+  data: T;
   settings?: string;
-}> => {
-  const { data, headers } = await request.getResponse<config.TStartupConfig>(endpoints.config());
-  return {
-    config: data,
-    settings: parseAppRevision(headers?.[APP_REVISION_HEADER])?.settings,
-  };
+}
+
+/** Reads a settings route to compare: nothing in the app starts using the reply. */
+const peek = async <T>(url: string): Promise<SettingsPeek<T>> => {
+  const { data, headers } = await request.getResponse<T>(url);
+  return { data, settings: parseAppRevision(headers?.[APP_REVISION_HEADER])?.settings };
 };
+
+export const peekStartupConfig = (): Promise<SettingsPeek<config.TStartupConfig>> =>
+  peek(endpoints.config());
+
+export const peekEndpoints = (): Promise<SettingsPeek<t.TEndpointsConfig>> =>
+  peek(endpoints.aiEndpoints());
+
+export const peekModels = (): Promise<SettingsPeek<t.TModelsConfig>> => peek(endpoints.models());
 
 export const getAIEndpoints = (): Promise<t.TEndpointsConfig> => {
   return request.get(endpoints.aiEndpoints());

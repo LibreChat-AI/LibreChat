@@ -6,48 +6,23 @@ const {
   checkEmailConfig,
   isLangfuseSettingsAvailable,
   getLangfuseSettingsAccess,
-  isLangfuseFanoutEnabled,
-  getBalanceConfig,
   getCloudFrontConfig,
   getArchiveFileKeys,
   getAppConfigOptionsFromUser,
   resolveBuildInfo,
-  resolveTitleTiming,
-  getConversationTitleCapabilities,
-  getUrlPromptCapabilities,
-  sanitizeModelSpecs,
-  excludeHiddenModelSpecs,
-  isFileSnapshotEnabled,
-  getEndpointsDropParamsMap,
-  resolveCodeEnvironmentDecisionVersion,
   isPasskeyEnabled,
   buildPreLoginInterface,
   resolveMaxPasskeysPerUser,
-  resolveCodeEnvironmentMoveCapabilities,
-  resolveCodeWorkspaceInheritanceCapability,
-  resolveCodeEnvironmentTransitionVersion,
   loadConversationListLimits,
   getClientLimits,
-  resolvePullRequestCapabilities,
-  eventsCapabilities,
-  exhibitCapabilities,
-  publicLinkCapabilities,
   resolveMarketplaceStartup,
   resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
-  withSafePolicyLinks,
-  resolveCompactionCapabilities,
-  resolveHandoffCapability,
   resolveBackgroundSignInOffer,
+  buildStartupSettings,
   stampSettingsRevision,
 } = require('@librechat/api');
-const {
-  DEFAULT_MCP_APP_CSP_LIMITS,
-  EModelEndpoint,
-  defaultSocialLogins,
-  nameChangeEnabled,
-  resolveMCPAppsPolicy,
-} = require('librechat-data-provider');
+const { defaultSocialLogins, nameChangeEnabled } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
 const { hasCapability, getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
 const { getLdapConfig } = require('~/server/services/Config/ldap');
@@ -193,76 +168,18 @@ function buildPostLoginPayload(appConfig) {
   return payload;
 }
 
-/**
- * Every field the signed-in reply takes from the environment and the config alone, without the
- * request. The settings code tabs compare is made from this function too, so a switch added here
- * reaches the tabs that are already open.
- */
-function buildStartupPayload(appConfig) {
-  const codeEnvironmentDecisionVersion = resolveCodeEnvironmentDecisionVersion(
-    process.env.CODE_ENVIRONMENT_DECISION_VERSION,
-  );
-  const codeEnvironmentTransitionVersion = resolveCodeEnvironmentTransitionVersion(appConfig);
-  const cloudFront = buildCloudFrontStartupConfig();
-  const webSearch = buildWebSearchConfig(appConfig);
-
-  /** @type {Partial<TStartupConfig>} */
-  return {
-    ...buildPreLoginPayload(),
-    ...buildPublicSharePayload(),
-    ...buildPostLoginPayload(appConfig),
-    ...resolveHandoffCapability(appConfig),
-    ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
-    sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
-    socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
-    projects: appConfig?.projects,
-    interface: withSafePolicyLinks(appConfig?.interfaceConfig),
-    ...getUrlPromptCapabilities(appConfig?.interfaceConfig),
-    titleGenerationTiming: resolveTitleTiming({
-      appConfig,
-      endpoint: EModelEndpoint.agents,
-    }),
-    turnstile: appConfig?.turnstileConfig,
-    modelSpecs: sanitizeModelSpecs(excludeHiddenModelSpecs(appConfig?.modelSpecs)),
-    balance: getBalanceConfig(appConfig),
-    bundlerURL: process.env.SANDPACK_BUNDLER_URL,
-    staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
+/** What the signed-in reply takes from the environment and the config, without the request. */
+const buildStartupPayload = (appConfig) => ({
+  ...buildPreLoginPayload(),
+  ...buildPublicSharePayload(),
+  ...buildPostLoginPayload(appConfig),
+  ...buildStartupSettings(appConfig, {
+    env: process.env,
+    cloudFront: getCloudFrontConfig(),
+    sharedLinksEnabled,
     sharePointFilePickerEnabled,
-    sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
-    sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
-    conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
-      ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
-      : 0,
-    langfuseFanoutEnabled: isLangfuseFanoutEnabled(),
-    insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
-    /** Lets the client skip the pull request lookup entirely when the feature is off. */
-    ...resolvePullRequestCapabilities(appConfig, process.env),
-    /** Lets the client skip asking who may set agent events up when they are off. */
-    ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
-    ...exhibitCapabilities(appConfig),
-    ...publicLinkCapabilities(appConfig, process.env),
-    ...resolveCompactionCapabilities(appConfig),
-    ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
-    mcpApps: resolveMCPAppsPolicy(
-      appConfig?.mcpSettings?.apps,
-      appConfig?.mcpAppSandbox ?? DEFAULT_MCP_APP_CSP_LIMITS,
-      appConfig?.mcpAppSandbox?.maxPersistedAppBytes,
-      appConfig?.mcpAppSandbox?.maxAdmissionRequestsPerMinute,
-      appConfig?.mcpAppSandbox?.url,
-      appConfig?.mcpAppSandbox?.maxActiveViews,
-      appConfig?.mcpAppSandbox?.maxActionPreviewChars,
-      appConfig?.mcpAppSandbox?.operationLimits,
-    ),
-    ...resolveCodeEnvironmentMoveCapabilities(appConfig),
-    ...resolveCodeWorkspaceInheritanceCapability(process.env.CODE_ENVIRONMENT_DECISION_VERSION),
-    ...(codeEnvironmentTransitionVersion != null ? { codeEnvironmentTransitionVersion } : {}),
-    ...(cloudFront ? { cloudFront } : {}),
-    clientLimits: getClientLimits(appConfig?.config?.clientLimits),
-    fileUploadSseEnabled: isEnabled(process.env.FILE_UPLOAD_SSE_ENABLED),
-    endpointsDropParamsMap: getEndpointsDropParamsMap(appConfig?.endpoints),
-    ...(webSearch ? { webSearch } : {}),
-  };
-}
+  }),
+});
 
 function buildBuildInfoPayload(interfaceConfig) {
   if (interfaceConfig?.buildInfo === false) {
@@ -277,42 +194,6 @@ function buildBuildInfoPayload(interfaceConfig) {
     commitShort: info.commitShort,
     branch: info.branch,
     buildDate: info.buildDate,
-  };
-}
-
-function buildWebSearchConfig(appConfig) {
-  const ws = appConfig?.webSearch;
-  if (!ws) {
-    return undefined;
-  }
-  const { searchProvider, scraperProvider, rerankerType } = ws;
-  if (!searchProvider && !scraperProvider && !rerankerType) {
-    return undefined;
-  }
-  return {
-    ...(searchProvider && { searchProvider }),
-    ...(scraperProvider && { scraperProvider }),
-    ...(rerankerType && { rerankerType }),
-  };
-}
-
-function buildCloudFrontStartupConfig() {
-  const config = getCloudFrontConfig();
-  if (
-    config?.imageSigning !== 'cookies' ||
-    !config.domain ||
-    !config.cookieDomain ||
-    !config.privateKey ||
-    !config.keyPairId
-  ) {
-    return undefined;
-  }
-
-  return {
-    cookieRefresh: {
-      endpoint: '/api/auth/cloudfront/refresh',
-      domain: config.domain,
-    },
   };
 }
 

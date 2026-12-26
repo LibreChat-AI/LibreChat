@@ -24,13 +24,15 @@ const isSame = (loaded: unknown, current: unknown): boolean =>
 /**
  * Compares the settings this tab loaded with the ones the server would send now, stopping at the
  * first difference. The loaded ones stay in use: nothing on the page moves before the reload.
+ * Null when no answer is possible, also when the replies were made from different settings: servers
+ * that are being updated in turns can each answer one of the requests.
  */
 export async function compareSettings(client: QueryClient): Promise<SettingsCheck | null> {
   const loaded = client.getQueryData<TStartupConfig>(startupConfigKey(true));
   if (!loaded) {
     return null;
   }
-  const { config, settings } = await dataService.peekStartupConfig();
+  const { data: config, settings } = await dataService.peekStartupConfig();
   if (!settings) {
     return null;
   }
@@ -39,8 +41,14 @@ export async function compareSettings(client: QueryClient): Promise<SettingsChec
   }
 
   const endpoints = client.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-  if (endpoints && !isSame(endpoints, await dataService.getAIEndpoints())) {
-    return { settings, differs: true };
+  if (endpoints) {
+    const current = await dataService.peekEndpoints();
+    if (current.settings !== settings) {
+      return null;
+    }
+    if (!isSame(endpoints, current.data)) {
+      return { settings, differs: true };
+    }
   }
 
   const models: TModelsConfig = Object.assign(
@@ -51,6 +59,9 @@ export async function compareSettings(client: QueryClient): Promise<SettingsChec
   if (names.length === 0) {
     return { settings, differs: false };
   }
-  const current = await dataService.getModels();
+  const { data: current, settings: source } = await dataService.peekModels();
+  if (source !== settings) {
+    return null;
+  }
   return { settings, differs: names.some((name) => !isSame(models[name], current[name] ?? [])) };
 }

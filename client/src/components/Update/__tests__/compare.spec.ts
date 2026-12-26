@@ -11,8 +11,8 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       peekStartupConfig: jest.fn(),
-      getAIEndpoints: jest.fn(),
-      getModels: jest.fn(),
+      peekEndpoints: jest.fn(),
+      peekModels: jest.fn(),
     },
   };
 });
@@ -23,8 +23,8 @@ const endpoints = { openAI: { order: 0, type: undefined } };
 describe('compareSettings', () => {
   const client = new QueryClient();
   const readConfig = jest.mocked(dataService.peekStartupConfig);
-  const readEndpoints = jest.mocked(dataService.getAIEndpoints);
-  const readModels = jest.mocked(dataService.getModels);
+  const readEndpoints = jest.mocked(dataService.peekEndpoints);
+  const readModels = jest.mocked(dataService.peekModels);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -32,9 +32,12 @@ describe('compareSettings', () => {
     client.setQueryData(startupConfigKey(true), config);
     client.setQueryData([QueryKeys.endpoints], endpoints);
     client.setQueryData([QueryKeys.models, 'openAI'], { openAI: ['a', 'b'] });
-    readConfig.mockResolvedValue({ config: { ...config }, settings: 'new' });
-    readEndpoints.mockResolvedValue({ ...endpoints });
-    readModels.mockResolvedValue({ openAI: ['a', 'b'], google: ['c'] });
+    readConfig.mockResolvedValue({ data: { ...config }, settings: 'new' });
+    readEndpoints.mockResolvedValue({ data: { ...endpoints }, settings: 'new' });
+    readModels.mockResolvedValue({
+      data: { openAI: ['a', 'b'], google: ['c'] },
+      settings: 'new',
+    });
   });
 
   it('finds no difference in equal settings', async () => {
@@ -43,7 +46,7 @@ describe('compareSettings', () => {
 
   it('ignores what a server-only update changes', async () => {
     readConfig.mockResolvedValue({
-      config: { ...config, buildInfo: { commit: 'abc' }, showBirthdayIcon: true },
+      data: { ...config, buildInfo: { commit: 'abc' }, showBirthdayIcon: true },
       settings: 'new',
     });
     expect(await compareSettings(client)).toEqual({ settings: 'new', differs: false });
@@ -51,7 +54,7 @@ describe('compareSettings', () => {
 
   it('stops at the first difference', async () => {
     readConfig.mockResolvedValue({
-      config: { ...config, sharedLinksEnabled: true },
+      data: { ...config, sharedLinksEnabled: true },
       settings: 'new',
     });
     expect(await compareSettings(client)).toEqual({ settings: 'new', differs: true });
@@ -60,11 +63,27 @@ describe('compareSettings', () => {
   });
 
   it('finds a new endpoint and a new model', async () => {
-    readEndpoints.mockResolvedValue({ ...endpoints, google: { order: 1 } });
+    readEndpoints.mockResolvedValue({
+      data: { ...endpoints, google: { order: 1 } },
+      settings: 'new',
+    });
     expect(await compareSettings(client)).toEqual({ settings: 'new', differs: true });
-    readEndpoints.mockResolvedValue({ ...endpoints });
-    readModels.mockResolvedValue({ openAI: ['a', 'b', 'new'] });
+    readEndpoints.mockResolvedValue({ data: { ...endpoints }, settings: 'new' });
+    readModels.mockResolvedValue({ data: { openAI: ['a', 'b', 'new'] }, settings: 'new' });
     expect(await compareSettings(client)).toEqual({ settings: 'new', differs: true });
+  });
+
+  it('draws no conclusion from replies made from different settings', async () => {
+    readEndpoints.mockResolvedValue({
+      data: { ...endpoints, google: { order: 1 } },
+      settings: 'newer',
+    });
+    expect(await compareSettings(client)).toBeNull();
+    readEndpoints.mockResolvedValue({ data: { ...endpoints }, settings: 'new' });
+    readModels.mockResolvedValue({ data: { openAI: ['a', 'b'] }, settings: 'old' });
+    expect(await compareSettings(client)).toBeNull();
+    readModels.mockResolvedValue({ data: { openAI: ['a', 'b'] } });
+    expect(await compareSettings(client)).toBeNull();
   });
 
   it('asks nothing it did not load', async () => {
@@ -77,7 +96,7 @@ describe('compareSettings', () => {
   });
 
   it('leaves the loaded settings in use', async () => {
-    readConfig.mockResolvedValue({ config: { ...config, appTitle: 'New' }, settings: 'new' });
+    readConfig.mockResolvedValue({ data: { ...config, appTitle: 'New' }, settings: 'new' });
     await compareSettings(client);
     expect(client.getQueryData(startupConfigKey(true))).toBe(config);
   });

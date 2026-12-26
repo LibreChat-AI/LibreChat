@@ -14,6 +14,7 @@ import type { CatalogCredentials } from './defaults';
 import type { ServerRequest } from '~/types';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { createEndpointsConfigService } from './endpoints';
+import { stampSettingsRevision } from '~/app/revision';
 import { loadDefaultEndpointModels } from './defaults';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -140,10 +141,11 @@ export function createModelsService(deps: ModelsServiceDeps): {
     if (endpoint != null && (typeof endpoint !== 'string' || endpoint.length === 0)) {
       return { ok: false, status: 400, error: 'Invalid endpoint' };
     }
+    /** Both loaders of the full catalog read the config from the request. */
+    const config = await resolveConfig(req);
     if (endpoint == null) {
       return { ok: true, modelsConfig: await loadModels(req) };
     }
-    const config = await resolveConfig(req);
     const { getEndpointsConfig } = createEndpointsConfigService({
       getAppConfig: deps.getAppConfig,
       loadDefaultEndpointsConfig: async () => {
@@ -202,6 +204,7 @@ export function createModelsService(deps: ModelsServiceDeps): {
       if (!result.ok) {
         return res.status(result.status).send({ error: result.error });
       }
+      stampSettingsRevision(req, res);
       return res.send(result.modelsConfig);
     } catch (error) {
       logger.error('Error fetching models:', getSafeErrorMetadata(error));

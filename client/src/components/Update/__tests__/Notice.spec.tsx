@@ -139,14 +139,14 @@ describe('the update notice', () => {
 
   it('shows for settings that differ, and not for ones that only have another code', async () => {
     const peek = jest.spyOn(dataService, 'peekStartupConfig');
-    peek.mockResolvedValueOnce({ config, settings: 'two' });
+    peek.mockResolvedValueOnce({ data: config, settings: 'two' });
     setup();
     answer('own.one', true);
     answer('own.two');
     await wait(Time.ONE_MINUTE * 3);
     expect(peek).toHaveBeenCalledTimes(1);
     expect(line()).toBeNull();
-    peek.mockResolvedValueOnce({ config: { ...config, appTitle: 'New' }, settings: 'three' });
+    peek.mockResolvedValueOnce({ data: { ...config, appTitle: 'New' }, settings: 'three' });
     answer('own.three');
     await wait(Time.ONE_MINUTE * 7);
     expect(line()).not.toBeNull();
@@ -154,7 +154,7 @@ describe('the update notice', () => {
 
   it('compares with the settings that arrived before the user was known, until sign-out', async () => {
     const peek = jest.spyOn(dataService, 'peekStartupConfig');
-    peek.mockResolvedValue({ config: { ...config, appTitle: 'New' }, settings: 'two' });
+    peek.mockResolvedValue({ data: { ...config, appTitle: 'New' }, settings: 'two' });
     setup({ signedIn: false });
     answer('own.one', true);
     act(() => session.set(user));
