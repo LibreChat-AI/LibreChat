@@ -4,7 +4,11 @@ export { createAdminConfigCatalogHandlers, BUILT_IN_ENDPOINT_ENV } from './catal
 export { createAdminLangfuseHandlers } from './langfuse';
 export { createAdminGrantsHandlers } from './grants';
 export { createAdminGroupsHandlers } from './groups';
-export { createAdminRolesHandlers, createRolePermissionsUpdateHandler } from './roles';
+export {
+  createAdminRolesHandlers,
+  createRolePermissionsUpdateHandler,
+  toRoleResponse,
+} from './roles';
 export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './skills';
 export { createAdminUsersHandlers } from './users';
 export { createAdminAuditLogHandlers } from './auditLog';
