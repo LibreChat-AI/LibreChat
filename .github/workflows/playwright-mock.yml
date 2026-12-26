@@ -63,7 +63,7 @@ concurrency:
   # progress always finishes; GitHub holds one pending run per group and a newer one replaces
   # it, so merges that land meanwhile collapse into a single run of the newest commit. The
   # `window` job keeps a dev run in progress for an hour, which makes that at most one run an
-  # hour: a run costs about 360 runner-minutes on 60 runners. A cancelling group would rarely
+  # hour: a run costs about 290 runner-minutes on 46 runners. A cancelling group would rarely
   # finish on a busy day (nine merges landed within 89 seconds on 2026-11-09). A red run
   # therefore covers a range of merges, which its summary lists, and the dev tip always gets a
   # run. Cancelling a dev run whose lanes are done starts the pending one at once.
@@ -132,60 +132,46 @@ jobs:
     # What each lane planned from, under its own name: a matrix job's outputs are merged across
     # its lanes, so only distinct names reach the gate side by side. One per lane of every matrix.
     outputs:
-      memory_1_of_48: ${{ steps.timings.outputs.memory_1_of_48 }}
-      memory_2_of_48: ${{ steps.timings.outputs.memory_2_of_48 }}
-      memory_3_of_48: ${{ steps.timings.outputs.memory_3_of_48 }}
-      memory_4_of_48: ${{ steps.timings.outputs.memory_4_of_48 }}
-      memory_5_of_48: ${{ steps.timings.outputs.memory_5_of_48 }}
-      memory_6_of_48: ${{ steps.timings.outputs.memory_6_of_48 }}
-      memory_7_of_48: ${{ steps.timings.outputs.memory_7_of_48 }}
-      memory_8_of_48: ${{ steps.timings.outputs.memory_8_of_48 }}
-      memory_9_of_48: ${{ steps.timings.outputs.memory_9_of_48 }}
-      memory_10_of_48: ${{ steps.timings.outputs.memory_10_of_48 }}
-      memory_11_of_48: ${{ steps.timings.outputs.memory_11_of_48 }}
-      memory_12_of_48: ${{ steps.timings.outputs.memory_12_of_48 }}
-      memory_13_of_48: ${{ steps.timings.outputs.memory_13_of_48 }}
-      memory_14_of_48: ${{ steps.timings.outputs.memory_14_of_48 }}
-      memory_15_of_48: ${{ steps.timings.outputs.memory_15_of_48 }}
-      memory_16_of_48: ${{ steps.timings.outputs.memory_16_of_48 }}
-      memory_17_of_48: ${{ steps.timings.outputs.memory_17_of_48 }}
-      memory_18_of_48: ${{ steps.timings.outputs.memory_18_of_48 }}
-      memory_19_of_48: ${{ steps.timings.outputs.memory_19_of_48 }}
-      memory_20_of_48: ${{ steps.timings.outputs.memory_20_of_48 }}
-      memory_21_of_48: ${{ steps.timings.outputs.memory_21_of_48 }}
-      memory_22_of_48: ${{ steps.timings.outputs.memory_22_of_48 }}
-      memory_23_of_48: ${{ steps.timings.outputs.memory_23_of_48 }}
-      memory_24_of_48: ${{ steps.timings.outputs.memory_24_of_48 }}
-      memory_25_of_48: ${{ steps.timings.outputs.memory_25_of_48 }}
-      memory_26_of_48: ${{ steps.timings.outputs.memory_26_of_48 }}
-      memory_27_of_48: ${{ steps.timings.outputs.memory_27_of_48 }}
-      memory_28_of_48: ${{ steps.timings.outputs.memory_28_of_48 }}
-      memory_29_of_48: ${{ steps.timings.outputs.memory_29_of_48 }}
-      memory_30_of_48: ${{ steps.timings.outputs.memory_30_of_48 }}
-      memory_31_of_48: ${{ steps.timings.outputs.memory_31_of_48 }}
-      memory_32_of_48: ${{ steps.timings.outputs.memory_32_of_48 }}
-      memory_33_of_48: ${{ steps.timings.outputs.memory_33_of_48 }}
-      memory_34_of_48: ${{ steps.timings.outputs.memory_34_of_48 }}
-      memory_35_of_48: ${{ steps.timings.outputs.memory_35_of_48 }}
-      memory_36_of_48: ${{ steps.timings.outputs.memory_36_of_48 }}
-      memory_37_of_48: ${{ steps.timings.outputs.memory_37_of_48 }}
-      memory_38_of_48: ${{ steps.timings.outputs.memory_38_of_48 }}
-      memory_39_of_48: ${{ steps.timings.outputs.memory_39_of_48 }}
-      memory_40_of_48: ${{ steps.timings.outputs.memory_40_of_48 }}
-      memory_41_of_48: ${{ steps.timings.outputs.memory_41_of_48 }}
-      memory_42_of_48: ${{ steps.timings.outputs.memory_42_of_48 }}
-      memory_43_of_48: ${{ steps.timings.outputs.memory_43_of_48 }}
-      memory_44_of_48: ${{ steps.timings.outputs.memory_44_of_48 }}
-      memory_45_of_48: ${{ steps.timings.outputs.memory_45_of_48 }}
-      memory_46_of_48: ${{ steps.timings.outputs.memory_46_of_48 }}
-      memory_47_of_48: ${{ steps.timings.outputs.memory_47_of_48 }}
-      memory_48_of_48: ${{ steps.timings.outputs.memory_48_of_48 }}
-      redis_transport_1_of_6: ${{ steps.timings.outputs.redis_transport_1_of_6 }}
-      redis_transport_2_of_6: ${{ steps.timings.outputs.redis_transport_2_of_6 }}
-      redis_transport_3_of_6: ${{ steps.timings.outputs.redis_transport_3_of_6 }}
-      redis_transport_4_of_6: ${{ steps.timings.outputs.redis_transport_4_of_6 }}
-      redis_transport_5_of_6: ${{ steps.timings.outputs.redis_transport_5_of_6 }}
-      redis_transport_6_of_6: ${{ steps.timings.outputs.redis_transport_6_of_6 }}
+      memory_1_of_36: ${{ steps.timings.outputs.memory_1_of_36 }}
+      memory_2_of_36: ${{ steps.timings.outputs.memory_2_of_36 }}
+      memory_3_of_36: ${{ steps.timings.outputs.memory_3_of_36 }}
+      memory_4_of_36: ${{ steps.timings.outputs.memory_4_of_36 }}
+      memory_5_of_36: ${{ steps.timings.outputs.memory_5_of_36 }}
+      memory_6_of_36: ${{ steps.timings.outputs.memory_6_of_36 }}
+      memory_7_of_36: ${{ steps.timings.outputs.memory_7_of_36 }}
+      memory_8_of_36: ${{ steps.timings.outputs.memory_8_of_36 }}
+      memory_9_of_36: ${{ steps.timings.outputs.memory_9_of_36 }}
+      memory_10_of_36: ${{ steps.timings.outputs.memory_10_of_36 }}
+      memory_11_of_36: ${{ steps.timings.outputs.memory_11_of_36 }}
+      memory_12_of_36: ${{ steps.timings.outputs.memory_12_of_36 }}
+      memory_13_of_36: ${{ steps.timings.outputs.memory_13_of_36 }}
+      memory_14_of_36: ${{ steps.timings.outputs.memory_14_of_36 }}
+      memory_15_of_36: ${{ steps.timings.outputs.memory_15_of_36 }}
+      memory_16_of_36: ${{ steps.timings.outputs.memory_16_of_36 }}
+      memory_17_of_36: ${{ steps.timings.outputs.memory_17_of_36 }}
+      memory_18_of_36: ${{ steps.timings.outputs.memory_18_of_36 }}
+      memory_19_of_36: ${{ steps.timings.outputs.memory_19_of_36 }}
+      memory_20_of_36: ${{ steps.timings.outputs.memory_20_of_36 }}
+      memory_21_of_36: ${{ steps.timings.outputs.memory_21_of_36 }}
+      memory_22_of_36: ${{ steps.timings.outputs.memory_22_of_36 }}
+      memory_23_of_36: ${{ steps.timings.outputs.memory_23_of_36 }}
+      memory_24_of_36: ${{ steps.timings.outputs.memory_24_of_36 }}
+      memory_25_of_36: ${{ steps.timings.outputs.memory_25_of_36 }}
+      memory_26_of_36: ${{ steps.timings.outputs.memory_26_of_36 }}
+      memory_27_of_36: ${{ steps.timings.outputs.memory_27_of_36 }}
+      memory_28_of_36: ${{ steps.timings.outputs.memory_28_of_36 }}
+      memory_29_of_36: ${{ steps.timings.outputs.memory_29_of_36 }}
+      memory_30_of_36: ${{ steps.timings.outputs.memory_30_of_36 }}
+      memory_31_of_36: ${{ steps.timings.outputs.memory_31_of_36 }}
+      memory_32_of_36: ${{ steps.timings.outputs.memory_32_of_36 }}
+      memory_33_of_36: ${{ steps.timings.outputs.memory_33_of_36 }}
+      memory_34_of_36: ${{ steps.timings.outputs.memory_34_of_36 }}
+      memory_35_of_36: ${{ steps.timings.outputs.memory_35_of_36 }}
+      memory_36_of_36: ${{ steps.timings.outputs.memory_36_of_36 }}
+      redis_transport_1_of_4: ${{ steps.timings.outputs.redis_transport_1_of_4 }}
+      redis_transport_2_of_4: ${{ steps.timings.outputs.redis_transport_2_of_4 }}
+      redis_transport_3_of_4: ${{ steps.timings.outputs.redis_transport_3_of_4 }}
+      redis_transport_4_of_4: ${{ steps.timings.outputs.redis_transport_4_of_4 }}
       redis_1_of_10: ${{ steps.timings.outputs.redis_1_of_10 }}
       redis_2_of_10: ${{ steps.timings.outputs.redis_2_of_10 }}
       redis_3_of_10: ${{ steps.timings.outputs.redis_3_of_10 }}
@@ -198,16 +184,17 @@ jobs:
       redis_10_of_10: ${{ steps.timings.outputs.redis_10_of_10 }}
     # Separate runners isolate each shard's MongoDB, Redis and fixture state. Each shard runs
     # with workers=1 on stock 4-vCPU runners so dual-browser CPU contention never triggers 30s
-    # timeouts, while 48 memory shards + 6 redis transport shards keep wall clock under ~6m.
+    # timeouts, while 36 memory shards + 4 redis transport shards balance fast wall clock with
+    # stock-GHA queue capacity.
     strategy:
       fail-fast: false
       matrix: >-
         ${{
           ((github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' || inputs.coverage == 'pr') &&
-          fromJSON('{"include":[{"name":"memory, shard 1/48","stream_store":"memory","redis_image":"","suite":"full","shard":"1/48","artifact":"memory-1-of-48","email_change":"true"},{"name":"memory, shard 2/48","stream_store":"memory","redis_image":"","suite":"full","shard":"2/48","artifact":"memory-2-of-48"},{"name":"memory, shard 3/48","stream_store":"memory","redis_image":"","suite":"full","shard":"3/48","artifact":"memory-3-of-48"},{"name":"memory, shard 4/48","stream_store":"memory","redis_image":"","suite":"full","shard":"4/48","artifact":"memory-4-of-48"},{"name":"memory, shard 5/48","stream_store":"memory","redis_image":"","suite":"full","shard":"5/48","artifact":"memory-5-of-48"},{"name":"memory, shard 6/48","stream_store":"memory","redis_image":"","suite":"full","shard":"6/48","artifact":"memory-6-of-48"},{"name":"memory, shard 7/48","stream_store":"memory","redis_image":"","suite":"full","shard":"7/48","artifact":"memory-7-of-48"},{"name":"memory, shard 8/48","stream_store":"memory","redis_image":"","suite":"full","shard":"8/48","artifact":"memory-8-of-48"},{"name":"memory, shard 9/48","stream_store":"memory","redis_image":"","suite":"full","shard":"9/48","artifact":"memory-9-of-48"},{"name":"memory, shard 10/48","stream_store":"memory","redis_image":"","suite":"full","shard":"10/48","artifact":"memory-10-of-48"},{"name":"memory, shard 11/48","stream_store":"memory","redis_image":"","suite":"full","shard":"11/48","artifact":"memory-11-of-48"},{"name":"memory, shard 12/48","stream_store":"memory","redis_image":"","suite":"full","shard":"12/48","artifact":"memory-12-of-48"},{"name":"memory, shard 13/48","stream_store":"memory","redis_image":"","suite":"full","shard":"13/48","artifact":"memory-13-of-48"},{"name":"memory, shard 14/48","stream_store":"memory","redis_image":"","suite":"full","shard":"14/48","artifact":"memory-14-of-48"},{"name":"memory, shard 15/48","stream_store":"memory","redis_image":"","suite":"full","shard":"15/48","artifact":"memory-15-of-48"},{"name":"memory, shard 16/48","stream_store":"memory","redis_image":"","suite":"full","shard":"16/48","artifact":"memory-16-of-48"},{"name":"memory, shard 17/48","stream_store":"memory","redis_image":"","suite":"full","shard":"17/48","artifact":"memory-17-of-48"},{"name":"memory, shard 18/48","stream_store":"memory","redis_image":"","suite":"full","shard":"18/48","artifact":"memory-18-of-48"},{"name":"memory, shard 19/48","stream_store":"memory","redis_image":"","suite":"full","shard":"19/48","artifact":"memory-19-of-48"},{"name":"memory, shard 20/48","stream_store":"memory","redis_image":"","suite":"full","shard":"20/48","artifact":"memory-20-of-48"},{"name":"memory, shard 21/48","stream_store":"memory","redis_image":"","suite":"full","shard":"21/48","artifact":"memory-21-of-48"},{"name":"memory, shard 22/48","stream_store":"memory","redis_image":"","suite":"full","shard":"22/48","artifact":"memory-22-of-48"},{"name":"memory, shard 23/48","stream_store":"memory","redis_image":"","suite":"full","shard":"23/48","artifact":"memory-23-of-48"},{"name":"memory, shard 24/48","stream_store":"memory","redis_image":"","suite":"full","shard":"24/48","artifact":"memory-24-of-48"},{"name":"memory, shard 25/48","stream_store":"memory","redis_image":"","suite":"full","shard":"25/48","artifact":"memory-25-of-48"},{"name":"memory, shard 26/48","stream_store":"memory","redis_image":"","suite":"full","shard":"26/48","artifact":"memory-26-of-48"},{"name":"memory, shard 27/48","stream_store":"memory","redis_image":"","suite":"full","shard":"27/48","artifact":"memory-27-of-48"},{"name":"memory, shard 28/48","stream_store":"memory","redis_image":"","suite":"full","shard":"28/48","artifact":"memory-28-of-48"},{"name":"memory, shard 29/48","stream_store":"memory","redis_image":"","suite":"full","shard":"29/48","artifact":"memory-29-of-48"},{"name":"memory, shard 30/48","stream_store":"memory","redis_image":"","suite":"full","shard":"30/48","artifact":"memory-30-of-48"},{"name":"memory, shard 31/48","stream_store":"memory","redis_image":"","suite":"full","shard":"31/48","artifact":"memory-31-of-48"},{"name":"memory, shard 32/48","stream_store":"memory","redis_image":"","suite":"full","shard":"32/48","artifact":"memory-32-of-48"},{"name":"memory, shard 33/48","stream_store":"memory","redis_image":"","suite":"full","shard":"33/48","artifact":"memory-33-of-48"},{"name":"memory, shard 34/48","stream_store":"memory","redis_image":"","suite":"full","shard":"34/48","artifact":"memory-34-of-48"},{"name":"memory, shard 35/48","stream_store":"memory","redis_image":"","suite":"full","shard":"35/48","artifact":"memory-35-of-48"},{"name":"memory, shard 36/48","stream_store":"memory","redis_image":"","suite":"full","shard":"36/48","artifact":"memory-36-of-48"},{"name":"memory, shard 37/48","stream_store":"memory","redis_image":"","suite":"full","shard":"37/48","artifact":"memory-37-of-48"},{"name":"memory, shard 38/48","stream_store":"memory","redis_image":"","suite":"full","shard":"38/48","artifact":"memory-38-of-48"},{"name":"memory, shard 39/48","stream_store":"memory","redis_image":"","suite":"full","shard":"39/48","artifact":"memory-39-of-48"},{"name":"memory, shard 40/48","stream_store":"memory","redis_image":"","suite":"full","shard":"40/48","artifact":"memory-40-of-48"},{"name":"memory, shard 41/48","stream_store":"memory","redis_image":"","suite":"full","shard":"41/48","artifact":"memory-41-of-48"},{"name":"memory, shard 42/48","stream_store":"memory","redis_image":"","suite":"full","shard":"42/48","artifact":"memory-42-of-48"},{"name":"memory, shard 43/48","stream_store":"memory","redis_image":"","suite":"full","shard":"43/48","artifact":"memory-43-of-48"},{"name":"memory, shard 44/48","stream_store":"memory","redis_image":"","suite":"full","shard":"44/48","artifact":"memory-44-of-48"},{"name":"memory, shard 45/48","stream_store":"memory","redis_image":"","suite":"full","shard":"45/48","artifact":"memory-45-of-48"},{"name":"memory, shard 46/48","stream_store":"memory","redis_image":"","suite":"full","shard":"46/48","artifact":"memory-46-of-48"},{"name":"memory, shard 47/48","stream_store":"memory","redis_image":"","suite":"full","shard":"47/48","artifact":"memory-47-of-48"},{"name":"memory, shard 48/48","stream_store":"memory","redis_image":"","suite":"full","shard":"48/48","artifact":"memory-48-of-48"},{"name":"redis transport, shard 1/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"1/6","artifact":"redis-transport-1-of-6"},{"name":"redis transport, shard 2/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"2/6","artifact":"redis-transport-2-of-6"},{"name":"redis transport, shard 3/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"3/6","artifact":"redis-transport-3-of-6"},{"name":"redis transport, shard 4/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"4/6","artifact":"redis-transport-4-of-6"},{"name":"redis transport, shard 5/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"5/6","artifact":"redis-transport-5-of-6"},{"name":"redis transport, shard 6/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"6/6","artifact":"redis-transport-6-of-6"}]}')) ||
+          fromJSON('{"include":[{"name":"memory, shard 1/36","stream_store":"memory","redis_image":"","suite":"full","shard":"1/36","artifact":"memory-1-of-36","email_change":"true"},{"name":"memory, shard 2/36","stream_store":"memory","redis_image":"","suite":"full","shard":"2/36","artifact":"memory-2-of-36"},{"name":"memory, shard 3/36","stream_store":"memory","redis_image":"","suite":"full","shard":"3/36","artifact":"memory-3-of-36"},{"name":"memory, shard 4/36","stream_store":"memory","redis_image":"","suite":"full","shard":"4/36","artifact":"memory-4-of-36"},{"name":"memory, shard 5/36","stream_store":"memory","redis_image":"","suite":"full","shard":"5/36","artifact":"memory-5-of-36"},{"name":"memory, shard 6/36","stream_store":"memory","redis_image":"","suite":"full","shard":"6/36","artifact":"memory-6-of-36"},{"name":"memory, shard 7/36","stream_store":"memory","redis_image":"","suite":"full","shard":"7/36","artifact":"memory-7-of-36"},{"name":"memory, shard 8/36","stream_store":"memory","redis_image":"","suite":"full","shard":"8/36","artifact":"memory-8-of-36"},{"name":"memory, shard 9/36","stream_store":"memory","redis_image":"","suite":"full","shard":"9/36","artifact":"memory-9-of-36"},{"name":"memory, shard 10/36","stream_store":"memory","redis_image":"","suite":"full","shard":"10/36","artifact":"memory-10-of-36"},{"name":"memory, shard 11/36","stream_store":"memory","redis_image":"","suite":"full","shard":"11/36","artifact":"memory-11-of-36"},{"name":"memory, shard 12/36","stream_store":"memory","redis_image":"","suite":"full","shard":"12/36","artifact":"memory-12-of-36"},{"name":"memory, shard 13/36","stream_store":"memory","redis_image":"","suite":"full","shard":"13/36","artifact":"memory-13-of-36"},{"name":"memory, shard 14/36","stream_store":"memory","redis_image":"","suite":"full","shard":"14/36","artifact":"memory-14-of-36"},{"name":"memory, shard 15/36","stream_store":"memory","redis_image":"","suite":"full","shard":"15/36","artifact":"memory-15-of-36"},{"name":"memory, shard 16/36","stream_store":"memory","redis_image":"","suite":"full","shard":"16/36","artifact":"memory-16-of-36"},{"name":"memory, shard 17/36","stream_store":"memory","redis_image":"","suite":"full","shard":"17/36","artifact":"memory-17-of-36"},{"name":"memory, shard 18/36","stream_store":"memory","redis_image":"","suite":"full","shard":"18/36","artifact":"memory-18-of-36"},{"name":"memory, shard 19/36","stream_store":"memory","redis_image":"","suite":"full","shard":"19/36","artifact":"memory-19-of-36"},{"name":"memory, shard 20/36","stream_store":"memory","redis_image":"","suite":"full","shard":"20/36","artifact":"memory-20-of-36"},{"name":"memory, shard 21/36","stream_store":"memory","redis_image":"","suite":"full","shard":"21/36","artifact":"memory-21-of-36"},{"name":"memory, shard 22/36","stream_store":"memory","redis_image":"","suite":"full","shard":"22/36","artifact":"memory-22-of-36"},{"name":"memory, shard 23/36","stream_store":"memory","redis_image":"","suite":"full","shard":"23/36","artifact":"memory-23-of-36"},{"name":"memory, shard 24/36","stream_store":"memory","redis_image":"","suite":"full","shard":"24/36","artifact":"memory-24-of-36"},{"name":"memory, shard 25/36","stream_store":"memory","redis_image":"","suite":"full","shard":"25/36","artifact":"memory-25-of-36"},{"name":"memory, shard 26/36","stream_store":"memory","redis_image":"","suite":"full","shard":"26/36","artifact":"memory-26-of-36"},{"name":"memory, shard 27/36","stream_store":"memory","redis_image":"","suite":"full","shard":"27/36","artifact":"memory-27-of-36"},{"name":"memory, shard 28/36","stream_store":"memory","redis_image":"","suite":"full","shard":"28/36","artifact":"memory-28-of-36"},{"name":"memory, shard 29/36","stream_store":"memory","redis_image":"","suite":"full","shard":"29/36","artifact":"memory-29-of-36"},{"name":"memory, shard 30/36","stream_store":"memory","redis_image":"","suite":"full","shard":"30/36","artifact":"memory-30-of-36"},{"name":"memory, shard 31/36","stream_store":"memory","redis_image":"","suite":"full","shard":"31/36","artifact":"memory-31-of-36"},{"name":"memory, shard 32/36","stream_store":"memory","redis_image":"","suite":"full","shard":"32/36","artifact":"memory-32-of-36"},{"name":"memory, shard 33/36","stream_store":"memory","redis_image":"","suite":"full","shard":"33/36","artifact":"memory-33-of-36"},{"name":"memory, shard 34/36","stream_store":"memory","redis_image":"","suite":"full","shard":"34/36","artifact":"memory-34-of-36"},{"name":"memory, shard 35/36","stream_store":"memory","redis_image":"","suite":"full","shard":"35/36","artifact":"memory-35-of-36"},{"name":"memory, shard 36/36","stream_store":"memory","redis_image":"","suite":"full","shard":"36/36","artifact":"memory-36-of-36"},{"name":"redis transport, shard 1/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"1/4","artifact":"redis-transport-1-of-4"},{"name":"redis transport, shard 2/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"2/4","artifact":"redis-transport-2-of-4"},{"name":"redis transport, shard 3/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"3/4","artifact":"redis-transport-3-of-4"},{"name":"redis transport, shard 4/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"4/4","artifact":"redis-transport-4-of-4"}]}')) ||
           (github.event_name == 'schedule' && needs.coverage.outputs.memory_covered == 'true' &&
           fromJSON('{"include":[{"name":"redis, shard 1/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"1/10","artifact":"redis-1-of-10"},{"name":"redis, shard 2/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"2/10","artifact":"redis-2-of-10"},{"name":"redis, shard 3/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"3/10","artifact":"redis-3-of-10"},{"name":"redis, shard 4/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"4/10","artifact":"redis-4-of-10"},{"name":"redis, shard 5/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"5/10","artifact":"redis-5-of-10"},{"name":"redis, shard 6/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"6/10","artifact":"redis-6-of-10"},{"name":"redis, shard 7/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"7/10","artifact":"redis-7-of-10"},{"name":"redis, shard 8/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"8/10","artifact":"redis-8-of-10"},{"name":"redis, shard 9/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"9/10","artifact":"redis-9-of-10"},{"name":"redis, shard 10/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"10/10","artifact":"redis-10-of-10"}]}')) ||
-          fromJSON('{"include":[{"name":"memory, shard 1/48","stream_store":"memory","redis_image":"","suite":"full","shard":"1/48","artifact":"memory-1-of-48","email_change":"true"},{"name":"memory, shard 2/48","stream_store":"memory","redis_image":"","suite":"full","shard":"2/48","artifact":"memory-2-of-48"},{"name":"memory, shard 3/48","stream_store":"memory","redis_image":"","suite":"full","shard":"3/48","artifact":"memory-3-of-48"},{"name":"memory, shard 4/48","stream_store":"memory","redis_image":"","suite":"full","shard":"4/48","artifact":"memory-4-of-48"},{"name":"memory, shard 5/48","stream_store":"memory","redis_image":"","suite":"full","shard":"5/48","artifact":"memory-5-of-48"},{"name":"memory, shard 6/48","stream_store":"memory","redis_image":"","suite":"full","shard":"6/48","artifact":"memory-6-of-48"},{"name":"memory, shard 7/48","stream_store":"memory","redis_image":"","suite":"full","shard":"7/48","artifact":"memory-7-of-48"},{"name":"memory, shard 8/48","stream_store":"memory","redis_image":"","suite":"full","shard":"8/48","artifact":"memory-8-of-48"},{"name":"memory, shard 9/48","stream_store":"memory","redis_image":"","suite":"full","shard":"9/48","artifact":"memory-9-of-48"},{"name":"memory, shard 10/48","stream_store":"memory","redis_image":"","suite":"full","shard":"10/48","artifact":"memory-10-of-48"},{"name":"memory, shard 11/48","stream_store":"memory","redis_image":"","suite":"full","shard":"11/48","artifact":"memory-11-of-48"},{"name":"memory, shard 12/48","stream_store":"memory","redis_image":"","suite":"full","shard":"12/48","artifact":"memory-12-of-48"},{"name":"memory, shard 13/48","stream_store":"memory","redis_image":"","suite":"full","shard":"13/48","artifact":"memory-13-of-48"},{"name":"memory, shard 14/48","stream_store":"memory","redis_image":"","suite":"full","shard":"14/48","artifact":"memory-14-of-48"},{"name":"memory, shard 15/48","stream_store":"memory","redis_image":"","suite":"full","shard":"15/48","artifact":"memory-15-of-48"},{"name":"memory, shard 16/48","stream_store":"memory","redis_image":"","suite":"full","shard":"16/48","artifact":"memory-16-of-48"},{"name":"memory, shard 17/48","stream_store":"memory","redis_image":"","suite":"full","shard":"17/48","artifact":"memory-17-of-48"},{"name":"memory, shard 18/48","stream_store":"memory","redis_image":"","suite":"full","shard":"18/48","artifact":"memory-18-of-48"},{"name":"memory, shard 19/48","stream_store":"memory","redis_image":"","suite":"full","shard":"19/48","artifact":"memory-19-of-48"},{"name":"memory, shard 20/48","stream_store":"memory","redis_image":"","suite":"full","shard":"20/48","artifact":"memory-20-of-48"},{"name":"memory, shard 21/48","stream_store":"memory","redis_image":"","suite":"full","shard":"21/48","artifact":"memory-21-of-48"},{"name":"memory, shard 22/48","stream_store":"memory","redis_image":"","suite":"full","shard":"22/48","artifact":"memory-22-of-48"},{"name":"memory, shard 23/48","stream_store":"memory","redis_image":"","suite":"full","shard":"23/48","artifact":"memory-23-of-48"},{"name":"memory, shard 24/48","stream_store":"memory","redis_image":"","suite":"full","shard":"24/48","artifact":"memory-24-of-48"},{"name":"memory, shard 25/48","stream_store":"memory","redis_image":"","suite":"full","shard":"25/48","artifact":"memory-25-of-48"},{"name":"memory, shard 26/48","stream_store":"memory","redis_image":"","suite":"full","shard":"26/48","artifact":"memory-26-of-48"},{"name":"memory, shard 27/48","stream_store":"memory","redis_image":"","suite":"full","shard":"27/48","artifact":"memory-27-of-48"},{"name":"memory, shard 28/48","stream_store":"memory","redis_image":"","suite":"full","shard":"28/48","artifact":"memory-28-of-48"},{"name":"memory, shard 29/48","stream_store":"memory","redis_image":"","suite":"full","shard":"29/48","artifact":"memory-29-of-48"},{"name":"memory, shard 30/48","stream_store":"memory","redis_image":"","suite":"full","shard":"30/48","artifact":"memory-30-of-48"},{"name":"memory, shard 31/48","stream_store":"memory","redis_image":"","suite":"full","shard":"31/48","artifact":"memory-31-of-48"},{"name":"memory, shard 32/48","stream_store":"memory","redis_image":"","suite":"full","shard":"32/48","artifact":"memory-32-of-48"},{"name":"memory, shard 33/48","stream_store":"memory","redis_image":"","suite":"full","shard":"33/48","artifact":"memory-33-of-48"},{"name":"memory, shard 34/48","stream_store":"memory","redis_image":"","suite":"full","shard":"34/48","artifact":"memory-34-of-48"},{"name":"memory, shard 35/48","stream_store":"memory","redis_image":"","suite":"full","shard":"35/48","artifact":"memory-35-of-48"},{"name":"memory, shard 36/48","stream_store":"memory","redis_image":"","suite":"full","shard":"36/48","artifact":"memory-36-of-48"},{"name":"memory, shard 37/48","stream_store":"memory","redis_image":"","suite":"full","shard":"37/48","artifact":"memory-37-of-48"},{"name":"memory, shard 38/48","stream_store":"memory","redis_image":"","suite":"full","shard":"38/48","artifact":"memory-38-of-48"},{"name":"memory, shard 39/48","stream_store":"memory","redis_image":"","suite":"full","shard":"39/48","artifact":"memory-39-of-48"},{"name":"memory, shard 40/48","stream_store":"memory","redis_image":"","suite":"full","shard":"40/48","artifact":"memory-40-of-48"},{"name":"memory, shard 41/48","stream_store":"memory","redis_image":"","suite":"full","shard":"41/48","artifact":"memory-41-of-48"},{"name":"memory, shard 42/48","stream_store":"memory","redis_image":"","suite":"full","shard":"42/48","artifact":"memory-42-of-48"},{"name":"memory, shard 43/48","stream_store":"memory","redis_image":"","suite":"full","shard":"43/48","artifact":"memory-43-of-48"},{"name":"memory, shard 44/48","stream_store":"memory","redis_image":"","suite":"full","shard":"44/48","artifact":"memory-44-of-48"},{"name":"memory, shard 45/48","stream_store":"memory","redis_image":"","suite":"full","shard":"45/48","artifact":"memory-45-of-48"},{"name":"memory, shard 46/48","stream_store":"memory","redis_image":"","suite":"full","shard":"46/48","artifact":"memory-46-of-48"},{"name":"memory, shard 47/48","stream_store":"memory","redis_image":"","suite":"full","shard":"47/48","artifact":"memory-47-of-48"},{"name":"memory, shard 48/48","stream_store":"memory","redis_image":"","suite":"full","shard":"48/48","artifact":"memory-48-of-48"},{"name":"redis, shard 1/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"1/10","artifact":"redis-1-of-10"},{"name":"redis, shard 2/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"2/10","artifact":"redis-2-of-10"},{"name":"redis, shard 3/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"3/10","artifact":"redis-3-of-10"},{"name":"redis, shard 4/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"4/10","artifact":"redis-4-of-10"},{"name":"redis, shard 5/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"5/10","artifact":"redis-5-of-10"},{"name":"redis, shard 6/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"6/10","artifact":"redis-6-of-10"},{"name":"redis, shard 7/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"7/10","artifact":"redis-7-of-10"},{"name":"redis, shard 8/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"8/10","artifact":"redis-8-of-10"},{"name":"redis, shard 9/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"9/10","artifact":"redis-9-of-10"},{"name":"redis, shard 10/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"10/10","artifact":"redis-10-of-10"}]}')
+          fromJSON('{"include":[{"name":"memory, shard 1/36","stream_store":"memory","redis_image":"","suite":"full","shard":"1/36","artifact":"memory-1-of-36","email_change":"true"},{"name":"memory, shard 2/36","stream_store":"memory","redis_image":"","suite":"full","shard":"2/36","artifact":"memory-2-of-36"},{"name":"memory, shard 3/36","stream_store":"memory","redis_image":"","suite":"full","shard":"3/36","artifact":"memory-3-of-36"},{"name":"memory, shard 4/36","stream_store":"memory","redis_image":"","suite":"full","shard":"4/36","artifact":"memory-4-of-36"},{"name":"memory, shard 5/36","stream_store":"memory","redis_image":"","suite":"full","shard":"5/36","artifact":"memory-5-of-36"},{"name":"memory, shard 6/36","stream_store":"memory","redis_image":"","suite":"full","shard":"6/36","artifact":"memory-6-of-36"},{"name":"memory, shard 7/36","stream_store":"memory","redis_image":"","suite":"full","shard":"7/36","artifact":"memory-7-of-36"},{"name":"memory, shard 8/36","stream_store":"memory","redis_image":"","suite":"full","shard":"8/36","artifact":"memory-8-of-36"},{"name":"memory, shard 9/36","stream_store":"memory","redis_image":"","suite":"full","shard":"9/36","artifact":"memory-9-of-36"},{"name":"memory, shard 10/36","stream_store":"memory","redis_image":"","suite":"full","shard":"10/36","artifact":"memory-10-of-36"},{"name":"memory, shard 11/36","stream_store":"memory","redis_image":"","suite":"full","shard":"11/36","artifact":"memory-11-of-36"},{"name":"memory, shard 12/36","stream_store":"memory","redis_image":"","suite":"full","shard":"12/36","artifact":"memory-12-of-36"},{"name":"memory, shard 13/36","stream_store":"memory","redis_image":"","suite":"full","shard":"13/36","artifact":"memory-13-of-36"},{"name":"memory, shard 14/36","stream_store":"memory","redis_image":"","suite":"full","shard":"14/36","artifact":"memory-14-of-36"},{"name":"memory, shard 15/36","stream_store":"memory","redis_image":"","suite":"full","shard":"15/36","artifact":"memory-15-of-36"},{"name":"memory, shard 16/36","stream_store":"memory","redis_image":"","suite":"full","shard":"16/36","artifact":"memory-16-of-36"},{"name":"memory, shard 17/36","stream_store":"memory","redis_image":"","suite":"full","shard":"17/36","artifact":"memory-17-of-36"},{"name":"memory, shard 18/36","stream_store":"memory","redis_image":"","suite":"full","shard":"18/36","artifact":"memory-18-of-36"},{"name":"memory, shard 19/36","stream_store":"memory","redis_image":"","suite":"full","shard":"19/36","artifact":"memory-19-of-36"},{"name":"memory, shard 20/36","stream_store":"memory","redis_image":"","suite":"full","shard":"20/36","artifact":"memory-20-of-36"},{"name":"memory, shard 21/36","stream_store":"memory","redis_image":"","suite":"full","shard":"21/36","artifact":"memory-21-of-36"},{"name":"memory, shard 22/36","stream_store":"memory","redis_image":"","suite":"full","shard":"22/36","artifact":"memory-22-of-36"},{"name":"memory, shard 23/36","stream_store":"memory","redis_image":"","suite":"full","shard":"23/36","artifact":"memory-23-of-36"},{"name":"memory, shard 24/36","stream_store":"memory","redis_image":"","suite":"full","shard":"24/36","artifact":"memory-24-of-36"},{"name":"memory, shard 25/36","stream_store":"memory","redis_image":"","suite":"full","shard":"25/36","artifact":"memory-25-of-36"},{"name":"memory, shard 26/36","stream_store":"memory","redis_image":"","suite":"full","shard":"26/36","artifact":"memory-26-of-36"},{"name":"memory, shard 27/36","stream_store":"memory","redis_image":"","suite":"full","shard":"27/36","artifact":"memory-27-of-36"},{"name":"memory, shard 28/36","stream_store":"memory","redis_image":"","suite":"full","shard":"28/36","artifact":"memory-28-of-36"},{"name":"memory, shard 29/36","stream_store":"memory","redis_image":"","suite":"full","shard":"29/36","artifact":"memory-29-of-36"},{"name":"memory, shard 30/36","stream_store":"memory","redis_image":"","suite":"full","shard":"30/36","artifact":"memory-30-of-36"},{"name":"memory, shard 31/36","stream_store":"memory","redis_image":"","suite":"full","shard":"31/36","artifact":"memory-31-of-36"},{"name":"memory, shard 32/36","stream_store":"memory","redis_image":"","suite":"full","shard":"32/36","artifact":"memory-32-of-36"},{"name":"memory, shard 33/36","stream_store":"memory","redis_image":"","suite":"full","shard":"33/36","artifact":"memory-33-of-36"},{"name":"memory, shard 34/36","stream_store":"memory","redis_image":"","suite":"full","shard":"34/36","artifact":"memory-34-of-36"},{"name":"memory, shard 35/36","stream_store":"memory","redis_image":"","suite":"full","shard":"35/36","artifact":"memory-35-of-36"},{"name":"memory, shard 36/36","stream_store":"memory","redis_image":"","suite":"full","shard":"36/36","artifact":"memory-36-of-36"},{"name":"redis, shard 1/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"1/10","artifact":"redis-1-of-10"},{"name":"redis, shard 2/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"2/10","artifact":"redis-2-of-10"},{"name":"redis, shard 3/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"3/10","artifact":"redis-3-of-10"},{"name":"redis, shard 4/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"4/10","artifact":"redis-4-of-10"},{"name":"redis, shard 5/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"5/10","artifact":"redis-5-of-10"},{"name":"redis, shard 6/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"6/10","artifact":"redis-6-of-10"},{"name":"redis, shard 7/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"7/10","artifact":"redis-7-of-10"},{"name":"redis, shard 8/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"8/10","artifact":"redis-8-of-10"},{"name":"redis, shard 9/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"9/10","artifact":"redis-9-of-10"},{"name":"redis, shard 10/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"10/10","artifact":"redis-10-of-10"}]}')
         }}
     services:
       redis:
@@ -307,7 +294,7 @@ jobs:
         with:
           node-version: '24.24.0'
 
-      # Pull requests restore caches read-only to avoid 54-way save lock contention and PR
+      # Pull requests restore caches read-only to avoid 40-way save lock contention and PR
       # eviction of dev baseline entries. Only shard 1 on a push to dev/main saves updated caches.
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -331,7 +318,7 @@ jobs:
         run: npm ci
 
       - name: Save node_modules cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.install-node-modules.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.install-node-modules.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: |
@@ -359,7 +346,7 @@ jobs:
         run: npm run build:data-provider
 
       - name: Save data-provider build cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-data-provider.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.build-data-provider.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: packages/data-provider/dist
@@ -378,7 +365,7 @@ jobs:
         run: npm run build:data-schemas
 
       - name: Save data-schemas build cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-data-schemas.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.build-data-schemas.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: packages/data-schemas/dist
@@ -397,7 +384,7 @@ jobs:
         run: npm run build:api
 
       - name: Save api build cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-api.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.build-api.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: packages/api/dist
@@ -416,7 +403,7 @@ jobs:
         run: npm run build:client-package
 
       - name: Save client-package build cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-client-package.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.build-client-package.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: packages/client/dist
@@ -438,7 +425,7 @@ jobs:
         run: npm run build:chat
 
       - name: Save chat package build cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-chat.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.build-chat.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: packages/chat/dist
@@ -457,7 +444,7 @@ jobs:
         run: npm run build:client
 
       - name: Save client app build cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-client-app.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.build-client-app.outcome == 'success'
         uses: actions/cache/save@v5
         with:
           path: client/dist
@@ -507,7 +494,7 @@ jobs:
           .github/scripts/verify-playwright-ffmpeg.sh
 
       - name: Save Playwright ffmpeg cache
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.install-ffmpeg.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-36' && steps.install-ffmpeg.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v5
         with:

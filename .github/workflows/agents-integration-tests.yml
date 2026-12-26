@@ -61,10 +61,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Pull request pushes supersede each other; every other event, dev pushes among them, gets a
-  # group per commit, so closely spaced merges do not cancel each other's runs.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  # Pull request pushes supersede each other; pushes to dev share a canceling group so rapid
+  # squash-merge bursts do not pile superseded runs into the runner queue while the latest dev
+  # commit always runs in full. Main and merge_group stay per-commit and non-canceling.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev-push' || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
 
 jobs:
   agents_integration_tests:
