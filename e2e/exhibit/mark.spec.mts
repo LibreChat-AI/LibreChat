@@ -213,8 +213,8 @@ test('can be scrolled to a line of a plain text before it is marked', async ({ p
   await tab.goto(`${server.url}/panel/?state=shelved-plain&mark`);
   await expect(artifact(tab).getByText('Line 0')).toBeVisible();
   await button(tab, 'Mark for the agent').click();
-  const hand = button(tab, 'Use the page');
-  await hand.click();
+  const use = button(tab, 'Click and scroll the page');
+  await use.click();
   /**
    * The Chromium that Playwright runs without a window sends the wheel nowhere after `inert` has
    * ended, until the frame has another size. Browsers that people use do not need this.
@@ -236,7 +236,7 @@ test('can be scrolled to a line of a plain text before it is marked', async ({ p
   await button(tab, 'Point').click();
   await drag(tab, sketch, [60, 100], [60, 100]);
   await notes(tab).fill('This line');
-  await expect(hand).toHaveAttribute('aria-disabled', 'true');
+  await expect(use).toHaveAttribute('aria-disabled', 'true');
   expect((await send(tab)).message).toContain('1. This line');
 });
 
@@ -281,9 +281,21 @@ test('closes a page that wants the keyboard, and keeps the notes', async ({ page
   expect((await send(tab)).message).toContain('1. Not for the page');
 });
 
-test('gives the page back for the hand', async ({ page: tab }) => {
-  await open(tab, 'prices');
-  await button(tab, 'Use the page').click();
+test('gives the page back for clicks, with its own cursor', async ({ page: tab }) => {
+  const sketch = await open(tab, 'prices');
+  /** What is on top there, and the cursor over it. */
+  const over = () =>
+    sketch.evaluate((drawing) => {
+      const { left, top } = drawing.getBoundingClientRect();
+      const element = document.elementFromPoint(left + 150, top + 300);
+      return [element?.localName, element && getComputedStyle(element).cursor];
+    });
+  for (const tool of ['Pen', 'Box', 'Arrow', 'Point']) {
+    await tab.getByRole('button', { name: tool, exact: true }).click();
+    expect(await over()).toEqual(['svg', 'crosshair']);
+  }
+  await button(tab, 'Click and scroll the page').click();
+  expect(await over()).toEqual(['iframe', 'auto']);
   await artifact(tab).locator('#pro button').click();
   await expect(artifact(tab).locator('#pro button')).toHaveText('Sold');
 });

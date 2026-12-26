@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, IconButton, TooltipAnchor } from '@librechat/client';
-import { ArrowUpRight, Hand, MapPin, Pencil, Redo2, Square, Undo2, X } from 'lucide-react';
+import {
+  X,
+  Redo2,
+  Undo2,
+  MapPin,
+  Pencil,
+  Square,
+  ArrowUpRight,
+  MousePointerClick,
+} from 'lucide-react';
 import type { KeyboardEvent, RefObject } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -273,9 +282,10 @@ export default function Layer({
             className="flex min-w-0 items-center gap-1 overflow-x-auto"
           >
             <ToolButton
-              icon={Hand}
+              /** Not a plain pointer, which looks like the arrow next to it. */
+              icon={MousePointerClick}
               isOn={picked === null}
-              name="com_ui_exhibit_mark_hand"
+              name="com_ui_exhibit_mark_use"
               /** A page that cannot say how far it is scrolled would leave its marks behind. */
               isOff={isPlain && drawing.isBegun}
               onClick={() => setTool(null)}

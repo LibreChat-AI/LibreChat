@@ -278,10 +278,10 @@ it('can be changed again when sending has failed', async () => {
   expect(note(1)).toHaveValue('Bigger');
 });
 
-it('takes the page out of reach while drawing, and gives it back for the hand', async () => {
+it('takes the page out of reach while drawing, and gives it back for clicks', async () => {
   const { unmount } = await open();
   expect(fit).toHaveBeenLastCalledWith({ width: 800, height: 600, scale: 1, isInert: true });
-  await press('Use the page');
+  await press('Click and scroll the page');
   expect(fit).toHaveBeenLastCalledWith({ width: 800, height: 600, scale: 1, isInert: false });
   expect(screen.getByTestId('exhibit-sketch')).toHaveClass('pointer-events-none');
   unmount();
@@ -304,13 +304,13 @@ it('moves the marks with the page, and hides them until it stands still', async 
 it('works on a text or a picture, which is scrolled before the first mark', async () => {
   answers = { start: { isPlain: true }, look: { isPlain: true } };
   await open();
-  const hand = screen.getByRole('button', { name: 'Use the page' });
-  await userEvent.click(hand);
+  const use = screen.getByRole('button', { name: 'Click and scroll the page' });
+  await userEvent.click(use);
   expect(fit).toHaveBeenLastCalledWith(expect.objectContaining({ isInert: false }));
   await press('Point');
   draw([400, 300]);
-  expect(hand).toHaveAttribute('aria-disabled', 'true');
-  await userEvent.click(hand);
+  expect(use).toHaveAttribute('aria-disabled', 'true');
+  await userEvent.click(use);
   expect(fit).toHaveBeenLastCalledWith(expect.objectContaining({ isInert: true }));
   await press('Add to message');
   await waitFor(() => expect(save).toHaveBeenCalled());
