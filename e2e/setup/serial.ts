@@ -38,6 +38,23 @@ const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
   },
 ];
 
+/**
+ * Specs that are unsafe or timing-sensitive alongside another Chromium worker even though they
+ * do not match a source-level rule above. Paths are relative to `testDir` with POSIX separators.
+ */
+const SERIAL_SPECS: Readonly<Record<string, string>> = {
+  'scenarios/projects-permissions.spec.ts':
+    'mutates role permissions via the shared admin account in MongoDB',
+  'scenarios/credential-encryption.spec.ts':
+    'toggles credential writeFormat config and queries MongoDB directly alongside MCP startup',
+  'scenarios/icon-motion.spec.ts':
+    'asserts frame-level SVG/CSS animation playback and MutationObserver timing sensitive to dual-Chromium CPU load',
+  'scenarios/pinned-drag-rules.spec.ts':
+    'exercises pointer drag-and-drop timing sensitive to dual-Chromium CPU load',
+  'scenarios/principal-type-labels.spec.ts':
+    'searches shared user names ("Test User B") that collide with worker 1 account ("Test User B W1") under multiple workers',
+};
+
 function walk(dir: string, files: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -50,9 +67,13 @@ function walk(dir: string, files: string[] = []): string[] {
   return files;
 }
 
-/** The spec files under `testDir` that a rule above marks serial, as absolute paths. */
+/** The spec files under `testDir` that a rule or explicit entry above marks serial, as absolute paths. */
 export function serialSpecs(testDir: string): string[] {
   return walk(testDir).filter((file) => {
+    const rel = path.relative(testDir, file).split(path.sep).join('/');
+    if (Object.hasOwn(SERIAL_SPECS, rel)) {
+      return true;
+    }
     const source = fs.readFileSync(file, 'utf8');
     return RULES.some(({ pattern }) => pattern.test(source));
   });

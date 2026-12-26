@@ -245,13 +245,14 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   );
   const queued = simulate(workflow, mergeGroup());
   assert.deepEqual(queued.e2e_shards.matrix, profile);
-  assert.equal(profile.include.length, 40);
+  assert.equal(profile.include.length, 54);
   assert.deepEqual(ran(queued).sort(), [
     'e2e',
     'e2e_shards',
     'e2e_tooling',
     'mcp_apps',
     'mcp_tool_list_changed',
+    'replica_recovery',
   ]);
   /** Without a selector, a push to a pull request runs what opening it runs. */
   for (const action of ['opened', 'synchronize']) {
@@ -261,7 +262,7 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   }
   const opened = simulate(workflow, pullRequest('opened'));
   const nightly = simulate(workflow, { event_name: 'schedule', event: {} });
-  assert.equal(nightly.e2e_shards.matrix.include.length, 46);
+  assert.equal(nightly.e2e_shards.matrix.include.length, 58);
   /** A night whose head a push run already passed runs the Redis shards alone. */
   const covered = simulate(
     workflow,
