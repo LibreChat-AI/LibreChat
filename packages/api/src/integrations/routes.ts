@@ -174,7 +174,7 @@ export function createIntegrationHandlers(deps: {
       const bound =
         validateOAuthCsrf(req, res, claims.flowId, INTEGRATION_OAUTH_CALLBACK_PATH) ||
         validateOAuthSession(req, claims.userId);
-      if (!bound) return fail(res, 'invalid_state');
+      if (!bound) return fail(res, 'session_required');
       if (typeof error === 'string' && error !== '') {
         return fail(res, 'callback_failed', claims.flowId);
       }

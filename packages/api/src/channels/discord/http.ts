@@ -7,7 +7,7 @@ import {
   configureDiscordApplicationSchema,
   tenantIdSchema,
 } from 'librechat-data-provider';
-import type { DiscordBrowserSession, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
+import type { DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { DiscordManagementService, DiscordManagementPrincipal } from './service';
 import type { SafeErrorMetadata } from '~/utils/errors';
@@ -19,11 +19,14 @@ import {
   REFRESH_TOKEN_COOKIE,
   OAUTH_CSRF_COOKIE,
 } from '~/oauth/csrf';
+import { isBrowserSessionLive, readOpenID } from '~/oauth/browser';
+import { getRefreshGraceMs } from '~/auth/localRefresh';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { slackPublicURL } from '../workspaces';
 import { diagnose } from './diagnostics';
 import { digest } from './service';
 
+export { readOpenID };
 export const DISCORD_MANAGEMENT_PATH = '/api/channels/discord';
 export const DISCORD_CALLBACK_PATH: string = `${DISCORD_MANAGEMENT_PATH}/oauth/callback`;
 export const DISCORD_FLOW_COOKIE = 'discord_oauth';
@@ -43,35 +46,6 @@ const claimsSchema = z.object({
   nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   flowId,
 });
-const openidSession = z.object({
-  sessionID: z.string().min(1),
-  session: z.object({
-    openidTokens: z.object({
-      appUserId: z.string().min(1),
-      tenantId: tenantIdSchema.nullish(),
-      openidSubject: z.string().min(1),
-      openidIssuer: z.string().min(1),
-      expiresAt: z.number(),
-    }),
-  }),
-});
-export function readOpenID(req: Request): DiscordBrowserSession | null {
-  const parsed = openidSession.safeParse(req);
-  if (!parsed.success) return null;
-  const {
-    sessionID,
-    session: { openidTokens: identity },
-  } = parsed.data;
-  if (identity.expiresAt <= Date.now()) return null;
-  return {
-    userId: identity.appUserId,
-    tenantId: identity.tenantId || undefined,
-    sessionId:
-      'openid:' +
-      digest(JSON.stringify([sessionID, identity.openidIssuer, identity.openidSubject])),
-    expiresAtMs: identity.expiresAt,
-  };
-}
 const callbackSchema = z.object({
   state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   code: z.string().max(2048).optional(),
@@ -331,21 +305,14 @@ export function createDiscordManagementHandlers(deps: {
       }
       const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE];
       const session = openid
-        ? readOpenID(req)
+        ? readOpenID(req, principal)
         : await deps.browserSessions.read({
             userId: principal.id,
             refreshToken: typeof refreshToken === 'string' ? refreshToken : undefined,
+            graceMs: getRefreshGraceMs(),
           });
       if (!session) {
-        if (openid) {
-          res.status(409).json({
-            ok: false,
-            error: {
-              code: 'reauthenticate',
-              lifetimeMs: deps.flowLifetimeMs,
-            },
-          });
-        } else res.sendStatus(401);
+        res.sendStatus(401);
         return;
       }
       if (session.userId !== principal.id || session.tenantId !== principal.tenantId) {
@@ -479,18 +446,7 @@ export function createDiscordManagementHandlers(deps: {
         };
         clearDiscordOAuthCookies(res, deps.publicBaseUrl, current.flowId);
         const result = await tenantStorage.run({ tenantId: current.tenantId }, async () => {
-          const session = current.sessionId.startsWith('openid:')
-            ? readOpenID(req)
-            : await deps.browserSessions.read({
-                userId: current.userId,
-                sessionId: current.sessionId,
-              });
-          if (
-            !session ||
-            session.userId !== current.userId ||
-            session.tenantId !== current.tenantId ||
-            session.sessionId !== current.sessionId
-          )
+          if (!(await isBrowserSessionLive(deps.browserSessions, req, current)))
             return { ok: false, error: { code: 'invalid_state' } } as const;
           return deps.service.finish(
             { id: current.userId, tenantId: current.tenantId },
