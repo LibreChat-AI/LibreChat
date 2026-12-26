@@ -43,7 +43,7 @@ concurrency:
 jobs:
   record:
     name: Record shard timings
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
