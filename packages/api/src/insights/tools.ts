@@ -13,7 +13,7 @@ import type { EventHandler, ToolExecuteResult, ToolExecuteBatchRequest } from '@
 import type { ToolCause, ToolRatingEvent } from 'librechat-data-provider';
 import type { RatedCall } from '~/agents/rating/evidence';
 import type { ToolRater } from '~/agents/rating/rater';
-import type { TurnUsage } from './record';
+import type { EndedCall, TurnUsage } from './record';
 import { isInterruptedToolResult } from '~/agents/steering/tools';
 import { SEARCH_WORKSPACE_TOOL_NAME } from '~/agents/tools';
 import { workspaceCause } from '~/code/workspace';
@@ -105,7 +105,7 @@ function successCause(
 /** How a call ended. `call` is absent for one whose agent is not known, such as a subagent's. */
 interface Ending {
   cause?: ToolCause;
-  call?: { name: string; agentId?: string };
+  call?: EndedCall;
 }
 
 /** How the calls of a run ended, by the step of each call, until that step closes. */
@@ -178,7 +178,7 @@ export function trackCalls(
     call.reported = true;
     const found = cause(call, result);
     const name = call.known ? call.name : UNKNOWN_TOOL;
-    keep(endings, call.stepId, { cause: found, call: { name, agentId } });
+    keep(endings, call.stepId, { cause: found, call: { name, agentId, at: new Date() } });
     usage?.tool(name, found, {
       agentId,
       fault: readFault(found, result.errorMessage ?? result.content),
@@ -328,7 +328,7 @@ export function reportCauses(
   /** Follows the close of the step, so neither the run nor the model's next turn waits for it. */
   const rate = (result: RatedCall, call: Ending['call'], ...rest: Rest): void => {
     void rater?.rate(result, (found) => {
-      if (call) usage?.rating(call.name, call.agentId, found);
+      if (call) usage?.rating(call, found);
       return rating?.handle(
         StepEvents.ON_TOOL_RATING,
         { id: result.stepId, rating: found },

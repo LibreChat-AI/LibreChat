@@ -20,6 +20,13 @@ export interface CallFacts {
   fault?: ToolFault;
 }
 
+/** A call that ended, as its rating needs it. */
+export interface EndedCall {
+  name: string;
+  agentId?: string;
+  at: Date;
+}
+
 export type TurnUsage = {
   /** Absent on a resumed turn, whose first part already counted its agents. */
   agents?: ReturnType<typeof createAgentUsage>;
@@ -30,8 +37,9 @@ export type TurnUsage = {
   tool(name: string, cause?: ToolCause, call?: CallFacts): void;
   /** The cause a background call ended with. The call itself was counted when it was sent. */
   settle(name: string, cause: ToolCause | undefined, sent: Date, call?: CallFacts): void;
-  /** Counts a rating. It waits for the next write of the turn, so it seldom needs one of its own. */
-  rating(name: string, agentId: string | undefined, rating: ToolRating): void;
+  /** Counts a rating on the day of its call. It waits for the next write of the turn, so it seldom
+   *  needs one of its own. */
+  rating(call: EndedCall, rating: ToolRating): void;
 };
 
 type Options = {
@@ -121,13 +129,14 @@ export function createTurnUsage({
       record({ kind: 'tool', itemId: name, cause, at: sent, uses: 0 });
       if (call) recordCall(call, { itemId: name, cause, at: sent, uses: 0 });
     },
-    rating(name: string, runtimeId: string | undefined, found: ToolRating) {
-      const agentId = savedAgent(runtimeId);
-      const key = JSON.stringify([agentId, name]);
+    rating({ name, at, ...call }: EndedCall, found: ToolRating) {
+      const agentId = savedAgent(call.agentId);
+      const key = JSON.stringify([agentId, name, at.toISOString().slice(0, 10)]);
       const sum = ratings.get(key)?.ratings ?? {};
       const doubt = readDoubt(found, minDoubt);
       ratings.set(key, {
         ...actor,
+        at,
         agentId,
         uses: 0,
         kind: 'call',

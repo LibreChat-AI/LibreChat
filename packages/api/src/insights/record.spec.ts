@@ -82,6 +82,9 @@ describe('the ratings of a turn', () => {
   });
   const later = () => new Promise((resolve) => setImmediate(resolve));
 
+  const at = new Date('2026-01-05T23:59:58Z');
+  const call = (agentId?: string, time = at) => ({ name: 'find', agentId, at: time });
+
   function setup(insights?: Parameters<typeof getFixes>[0]) {
     const write = jest.fn().mockResolvedValue(undefined);
     const usage = createConfiguredTurnUsage(
@@ -101,9 +104,9 @@ describe('the ratings of a turn', () => {
 
   it('waits for the next write, and needs only one of its own without any', async () => {
     const { usage, write } = setup();
-    usage.rating('find', 'agent_a', doubt(0.1, 'cut_off'));
-    usage.rating('find', 'agent_a', doubt(0.9, undefined));
-    usage.rating('find', 'agent_b', doubt(0.2, 'cut_off'));
+    usage.rating(call('agent_a'), doubt(0.1, 'cut_off'));
+    usage.rating(call('agent_a'), doubt(0.9, undefined));
+    usage.rating(call('agent_b'), doubt(0.2, 'cut_off'));
     await later();
     expect(write).not.toHaveBeenCalled();
 
@@ -122,11 +125,26 @@ describe('the ratings of a turn', () => {
     await later();
     expect(write).toHaveBeenCalledTimes(1);
 
-    for (let i = 0; i < 9; i++) usage.rating('find', 'agent_a', doubt(0.9, undefined));
+    for (let i = 0; i < 9; i++) usage.rating(call('agent_a'), doubt(0.9, undefined));
     jest.runOnlyPendingTimers();
     await later();
     expect(write).toHaveBeenCalledTimes(2);
     expect(write).toHaveBeenLastCalledWith(counted('agent_a', { rated: 9 }));
+  });
+
+  it('counts a rating on the day of its call, also after midnight', async () => {
+    jest.setSystemTime(new Date('2026-01-06T00:00:01Z'));
+    const { usage, write } = setup();
+    const next = new Date();
+    usage.rating(call('agent_a'), doubt(0.1, 'cut_off'));
+    usage.rating(call('agent_a', next), doubt(0.9, undefined));
+    jest.runOnlyPendingTimers();
+    await later();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({ at, ratings: { rated: 1, cut_off: 1 } }),
+      expect.objectContaining({ at: next, ratings: { rated: 1 } }),
+    );
   });
 
   it.each<[string, ToolRating, number | undefined, object]>([
@@ -138,7 +156,7 @@ describe('the ratings of a turn', () => {
     ['a "partly" without a chance', { verdict: 'partly', reason: 'cut_off' }, 0.5, { rated: 1 }],
   ])('counts %s', async (_name, rating, minDoubt, ratings) => {
     const { usage, write } = setup(minDoubt == null ? undefined : { fixes: { minDoubt } });
-    usage.rating('find', undefined, rating);
+    usage.rating(call(), rating);
     jest.runOnlyPendingTimers();
     await later();
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ ratings, agentId: undefined }));
