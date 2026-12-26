@@ -691,6 +691,18 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(false);
     });
 
+    it('should reject the revocation opt-out from user-managed OAuth configuration', () => {
+      const result = MCPServerUserInputSchema.safeParse({
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: {
+          revoke_on_disconnect: false,
+        },
+      });
+
+      expect(result.success).toBe(false);
+    });
+
     it('should continue accepting non-audience OAuth fields from user-managed configuration', () => {
       const result = MCPServerUserInputSchema.safeParse({
         type: 'streamable-http',
@@ -924,6 +936,20 @@ describe('MCP schemas', () => {
         expect(result.data.oauth.skip_offline_access_consent_prompt).toBeUndefined();
       }
     });
+
+    it.each([[false], [true], [undefined]])(
+      'should keep revoke_on_disconnect = %s from admin config',
+      (value) => {
+        const result = MCPOptionsSchema.safeParse({
+          type: 'streamable-http',
+          url: 'https://mcp-server.com/http',
+          oauth: { client_id: 'app-id', revoke_on_disconnect: value },
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.data?.oauth?.revoke_on_disconnect).toBe(value);
+      },
+    );
 
     it('should accept forward_audience_on_refresh = false (Cognito opt-out)', () => {
       const result = MCPOptionsSchema.safeParse({
