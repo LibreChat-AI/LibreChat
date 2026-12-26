@@ -1,6 +1,7 @@
 import type { Model } from 'mongoose';
 import type { AgentCategory, IAgentCategory } from '~/types';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { createSeedIndexGate, isDuplicateKeyError } from '~/utils/seed';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { currentTenantScope } from '~/tenant/policy';
 
@@ -78,6 +79,27 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
   getAllCategories: () => Promise<IAgentCategory[]>;
   ensureDefaultCategories: () => Promise<boolean>;
 } {
+  const { ensureSeedIndexes: ensureCategorySeedIndexes, ensureIndexes: ensureCategoryIndexes } =
+    createSeedIndexGate({
+      model: () => mongoose.models.AgentCategory,
+      uniqueKeys: { value: 1, tenantId: 1 },
+      duplicateKey: (doc) => [doc.value ?? null, doc.tenantId ?? null],
+      describeGroup: (doc) => `agent category "${String(doc.value ?? '')}"`,
+      hasExistingDefaults: async () => {
+        const AgentCategory = mongoose.models.AgentCategory as Model<IAgentCategory>;
+        const partition = tenantPartitionFilter('ensureDefaultCategories');
+        const values = defaultAgentCategories.map((cat) => cat.value);
+        const found = await AgentCategory.find(
+          { value: { $in: values }, ...partition },
+          { value: 1 },
+        )
+          .read('primary')
+          .lean<{ value: string }[]>();
+        const present = new Set(found.map((doc) => doc.value));
+        return values.every((value) => present.has(value));
+      },
+    });
+
   /**
    * Get all active categories sorted by order
    * @returns Array of active categories
@@ -131,15 +153,20 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
     return counts.map(({ _id, count }) => ({ value: _id, count }));
   }
 
+  async function insertCategory(categoryData: Partial<IAgentCategory>): Promise<IAgentCategory> {
+    const AgentCategory = mongoose.models.AgentCategory as Model<IAgentCategory>;
+    const category = await AgentCategory.create(categoryData);
+    return category.toObject() as IAgentCategory;
+  }
+
   /**
    * Create a new category
    * @param categoryData - The category data to create
    * @returns The created category
    */
   async function createCategory(categoryData: Partial<IAgentCategory>): Promise<IAgentCategory> {
-    const AgentCategory = mongoose.models.AgentCategory as Model<IAgentCategory>;
-    const category = await AgentCategory.create(categoryData);
-    return category.toObject() as IAgentCategory;
+    await ensureCategoryIndexes();
+    return insertCategory(categoryData);
   }
 
   /**
@@ -158,14 +185,17 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
    * @returns Promise<boolean> - true if categories were created/updated, false if no changes
    */
   async function ensureDefaultCategories(): Promise<boolean> {
+    await ensureCategorySeedIndexes();
     const AgentCategory = mongoose.models.AgentCategory as Model<IAgentCategory>;
 
     const partition = tenantPartitionFilter('ensureDefaultCategories');
-    const existingCategories = await AgentCategory.find(partition).lean<IAgentCategory[]>();
+    const existingCategories = await AgentCategory.find(partition)
+      .read('primary')
+      .lean<IAgentCategory[]>();
     const existingCategoryMap = new Map(existingCategories.map((cat) => [cat.value, cat]));
 
     const updates = [];
-    let created = 0;
+    const missing: DefaultAgentCategory[] = [];
 
     for (const defaultCategory of defaultAgentCategories) {
       const existingCategory = existingCategoryMap.get(defaultCategory.value);
@@ -182,14 +212,28 @@ export function createAgentCategoryMethods(mongoose: typeof import('mongoose')):
           });
         }
       } else {
-        await createCategory({
-          ...defaultCategory,
-          isActive: true,
-          custom: false,
-        });
-        created++;
+        missing.push(defaultCategory);
       }
     }
+
+    const createdFlags = await Promise.all(
+      missing.map(async (defaultCategory) => {
+        try {
+          await insertCategory({
+            ...defaultCategory,
+            isActive: true,
+            custom: false,
+          });
+          return true;
+        } catch (error) {
+          if (!isDuplicateKeyError(error)) {
+            throw error;
+          }
+          return false;
+        }
+      }),
+    );
+    const created = createdFlags.filter(Boolean).length;
 
     if (updates.length > 0) {
       const bulkOps = updates.map((update) => ({

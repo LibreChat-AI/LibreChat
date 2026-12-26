@@ -7,6 +7,7 @@ import {
   CapabilityImplications,
   isValidCapability,
 } from '~/admin/capabilities';
+import { createSeedIndexGate, indexKeyValue, isDuplicateKeyBulkError } from '~/utils/seed';
 import { normalizePrincipalId, principalClauses } from '~/utils/principal';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { getSafeErrorFields } from '~/utils/errors';
@@ -167,6 +168,38 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     move: SystemGrantMove,
   ) => Promise<void>;
 } {
+  const { ensureSeedIndexes: ensureGrantSeedIndexes, ensureIndexes: ensureGrantIndexes } =
+    createSeedIndexGate({
+      model: () => mongoose.models.SystemGrant,
+      uniqueKeys: { principalType: 1, principalId: 1, capability: 1, tenantId: 1 },
+      duplicateKey: (doc) => [
+        doc.principalType ?? null,
+        indexKeyValue(doc.principalId),
+        doc.capability ?? null,
+        doc.tenantId ?? null,
+      ],
+      describeGroup: (doc) =>
+        `system grant "${String(doc.principalType ?? '')}:${String(doc.principalId ?? '')}:${String(doc.capability ?? '')}"`,
+      extraIgnoredFields: ['grantedAt', 'grantedBy'],
+      hasExistingDefaults: async () => {
+        const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
+        const capabilities = Object.values(SystemCapabilities);
+        const found = await SystemGrant.find(
+          {
+            principalType: PrincipalType.ROLE,
+            principalId: SystemRoles.ADMIN,
+            capability: { $in: capabilities },
+            tenantId: { $exists: false },
+          },
+          { capability: 1 },
+        )
+          .read('primary')
+          .lean<{ capability: string }[]>();
+        const present = new Set(found.map((doc) => doc.capability));
+        return capabilities.every((cap) => present.has(cap));
+      },
+    });
+
   /** The grants of exactly one scope: `tenantId`'s, or the platform-level ones without it. */
   function grantScope(tenantId?: string): QueryFilter<ISystemGrant> {
     return tenantId != null ? { tenantId } : { tenantId: { $exists: false } };
@@ -387,6 +420,8 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       },
     };
 
+    await ensureGrantIndexes();
+
     try {
       /** `includeResultMetadata` surfaces `lastErrorObject.upserted` so callers
        * (audit emission) can tell a brand-new grant from an idempotent re-assert
@@ -547,6 +582,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
    * Retries up to 3 times with exponential backoff on transient failures.
    */
   async function seedSystemGrants(): Promise<void> {
+    await ensureGrantSeedIndexes();
     const maxRetries = 3;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
@@ -574,6 +610,9 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
         await tenantSafeBulkWrite(SystemGrant, ops, { ordered: false });
         return;
       } catch (err) {
+        if (isDuplicateKeyBulkError(err)) {
+          return;
+        }
         if (attempt < maxRetries) {
           const delay = 1000 * Math.pow(2, attempt - 1);
           logger.warn(
