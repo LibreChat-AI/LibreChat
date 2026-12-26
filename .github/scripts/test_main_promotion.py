@@ -66,8 +66,11 @@ def fixtures():
         }
     suite_jobs = {
         'backend-review.yml': [
-            'Golden agent runs',
-            'backend',
+            'Checks: build, typecheck, circular-deps, data-provider',
+            'Tests: api (shard 1/5)',
+            'Tests: data-schemas (shard 1/4)',
+            'Tests: @librechat/api (shard 1/6)',
+            'Golden agent runs (shard 1/3)',
         ],
         'frontend-review.yml': [
             'Checks: build, typecheck, client package tests, Vite build',
@@ -485,16 +488,29 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn('skip-token-revoke: true', TEXT)
 
     def test_ci_workflows_run_the_same_jobs_for_every_event(self):
-        for filename in POLICY.CI:
+        for filename, (_, required) in POLICY.CI.items():
             text = (ROOT / '.github/workflows' / filename).read_text()
             self.assertIn('  workflow_dispatch:', text)
-            self.assertNotIn('github.event_name', text)
-        frontend_text = (ROOT / '.github/workflows/frontend-review.yml').read_text()
-        for gate_name in POLICY.CI['frontend-review.yml'][1]:
-            self.assertRegex(
-                frontend_text,
-                re.compile(rf'^    name:\s+{re.escape(gate_name)}\s*$', re.M),
-            )
+            for gate_name in required:
+                self.assertRegex(
+                    text,
+                    re.compile(rf'^    name:\s+{re.escape(gate_name)}\s*$', re.M),
+                )
+            lines = text.splitlines()
+            for idx, line in enumerate(lines):
+                if 'github.event_name' not in line:
+                    continue
+                next_line = lines[idx + 1] if idx + 1 < len(lines) else ''
+                self.assertRegex(
+                    line,
+                    r'^        if:\s',
+                    f'{filename}:{idx + 1} uses github.event_name outside a step condition',
+                )
+                self.assertRegex(
+                    next_line,
+                    r'^        uses: actions/cache/save@',
+                    f'{filename}:{idx + 1} uses github.event_name on a non-cache-save step',
+                )
 
     def test_control_plane_is_code_owned(self):
         owners = (ROOT / '.github/CODEOWNERS').read_text()

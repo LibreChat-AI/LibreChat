@@ -82,12 +82,12 @@ env:
   NODE_OPTIONS: '--max-old-space-size=${{ secrets.NODE_MAX_OLD_SPACE_SIZE || 6144 }}'
 
 jobs:
-  # No job waits for this one. Each job below restores or builds the packages it reads
-  # (.github/actions/package-builds), so it takes a runner as soon as the run starts instead of
-  # queueing a second time behind a build job. The name stays because main promotion requires a
-  # green "Build packages" job at the dev commit.
-  build:
-    name: Build packages
+  # Consolidates package builds, typechecks, OpenAPI checks, circular-dep checks, guard-spec
+  # trigger checks, managed-sink verification, and data-provider tests onto a single runner.
+  # No other job waits for this one; each test shard restores or builds the packages it reads
+  # (.github/actions/package-builds) so it starts immediately without a second queue hop.
+  checks:
+    name: 'Checks: build, typecheck, circular-deps, data-provider'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -97,6 +97,11 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
+
+      - name: Use pinned Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -114,9 +119,10 @@ jobs:
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      # Only this job saves node_modules; the other jobs never wait for it.
+      # Only this job saves node_modules, and only on pushes to dev/main so PR branches do not
+      # evict the shared baseline cache.
       - name: Save node_modules cache
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        if: steps.cache-node-modules.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
         uses: actions/cache/save@v5
         with:
           path: |
@@ -130,117 +136,82 @@ jobs:
       - name: Restore or build workspace packages
         uses: ./.github/actions/package-builds
         with:
-          packages: data-provider data-schemas
-
-      - name: Verify managed-sink inventory and loopback egress
-        run: |
-          node --test scripts/protection/sinks.test.mts
-          node scripts/protection/sinks.mts scripts/protection/sinks.fixture.json
-          cd packages/api
-          npm run test:ci -- --coverage=false --runInBand --runTestsByPath \
-            src/telemetry/grpc.spec.ts src/telemetry/stream.spec.ts src/agents/startup.spec.ts \
-            src/langfuse/sdk.http.spec.ts src/langfuse/feedback.http.spec.ts
-
-  typecheck:
-    name: TypeScript type checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            node_modules
-            api/node_modules
-            packages/api/node_modules
-            packages/data-provider/node_modules
-            packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
           packages: data-provider data-schemas api
 
-      - name: Use pinned Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
+      - name: Run typecheck, OpenAPI, circular-deps, guard-specs, sinks and data-provider tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG_DIR="$(mktemp -d)"
+          trap 'rm -rf "$LOG_DIR"' EXIT
 
-      - name: Type check data-provider
-        run: bun check -p packages/data-provider/tsconfig.json
+          NAMES=()
+          PIDS=()
+          LOGS=()
 
-      - name: Type check data-schemas
-        run: bun check -p packages/data-schemas/tsconfig.json
+          start() {
+            local name="$1"
+            shift
+            local log="$LOG_DIR/${#NAMES[@]}.log"
+            NAMES+=("$name")
+            LOGS+=("$log")
+            (
+              "$@"
+            ) >"$log" 2>&1 &
+            PIDS+=("$!")
+          }
 
-      - name: Type check @librechat/api
-        run: bun check -p packages/api/tsconfig.json
+          start "Type check data-provider" bun check -p packages/data-provider/tsconfig.json
+          start "Type check data-schemas" bun check -p packages/data-schemas/tsconfig.json
+          start "Type check @librechat/api" bun check -p packages/api/tsconfig.json
+          start "Type check @librechat/client" bun check -p packages/client/tsconfig.json
+          start "Type check e2e/golden" npx tsc -p e2e/golden --noEmit
+          start "OpenAPI spec check and smoke test" bash -euo pipefail -c '
+            npm run -w @librechat/api openapi:check
+            npm run -w @librechat/api openapi:test
+          '
+          start "Circular dependency checks" node config/circular-deps.mjs
+          start "Guard spec triggers" node --test .github/scripts/guard-specs.test.mjs
+          start "Managed-sink inventory and loopback egress" bash -euo pipefail -c '
+            node --test scripts/protection/sinks.test.mts
+            node scripts/protection/sinks.mts scripts/protection/sinks.fixture.json
+            cd packages/api
+            npm run test:ci -- --coverage=false --runInBand --runTestsByPath \
+              src/telemetry/grpc.spec.ts src/telemetry/stream.spec.ts src/agents/startup.spec.ts \
+              src/langfuse/sdk.http.spec.ts src/langfuse/feedback.http.spec.ts
+          '
+          start "Tests: data-provider" bash -euo pipefail -c '
+            cd packages/data-provider
+            npm run test:ci -- --coverage=false --maxWorkers=2
+          '
 
-      - name: OpenAPI spec drift check
-        run: npm run -w @librechat/api openapi:check
+          failed=0
+          for i in "${!PIDS[@]}"; do
+            status=0
+            wait "${PIDS[$i]}" || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "::group::[PASS] ${NAMES[$i]}"
+            else
+              echo "::group::[FAIL] ${NAMES[$i]} (exit $status)"
+              failed=1
+            fi
+            cat "${LOGS[$i]}"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${NAMES[$i]} failed with exit code $status"
+            fi
+          done
 
-      - name: OpenAPI built documentation smoke test
-        run: npm run -w @librechat/api openapi:test
-
-      - name: Type check @librechat/client
-        run: bun check -p packages/client/tsconfig.json
-
-  circular-deps:
-    name: Circular dependency checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            node_modules
-            api/node_modules
-            packages/api/node_modules
-            packages/data-provider/node_modules
-            packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Detect circular dependencies
-        run: node config/circular-deps.mjs
-
-      # Here because this job has node_modules, always runs and gates no other job.
-      - name: Test guard spec triggers
-        if: ${{ !cancelled() }}
-        run: node --test .github/scripts/guard-specs.test.mjs
+          exit "$failed"
 
   test-api:
-    name: 'Tests: api (shard ${{ matrix.shard }}/3)'
+    name: 'Tests: api (shard ${{ matrix.shard }}/5)'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     env:
       MONGO_URI: ${{ secrets.MONGO_URI }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -288,107 +259,20 @@ jobs:
         run: cp api/test/.env.test.example api/test/.env.test
 
       # mongodb-memory-server cold-downloads a ~122MB MongoDB binary into
-      # ~/.cache/mongodb-binaries on first use — inside a 15s beforeAll hook, which is a
+      # ~/.cache/mongodb-binaries on first use, inside a 15s beforeAll hook, which is a
       # timeout on a slow mirror day. Several chronically flaky suites traced to
       # exactly this download. The action restores the cached binary and, when it is missing,
       # downloads it here, once, before Jest forks its workers.
       - name: Provision MongoDB memory-server binary
         uses: ./.github/actions/mongodb-binary
-      - name: Run unit tests (shard ${{ matrix.shard }}/3)
+      - name: Run unit tests (shard ${{ matrix.shard }}/5)
         run: |
           cd api
-          npm run test:ci -- --shard=${{ matrix.shard }}/3
-
-  test-data-provider:
-    name: 'Tests: data-provider'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            node_modules
-            api/node_modules
-            packages/api/node_modules
-            packages/data-provider/node_modules
-            packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
-          packages: data-provider
-
-      - name: Run unit tests
-        run: |
-          cd packages/data-provider
-          npm run test:ci -- --coverage=false
+          npm run test:ci -- --shard=${{ matrix.shard }}/5
 
   test-data-schemas:
-    name: 'Tests: data-schemas'
+    name: 'Tests: data-schemas (shard ${{ matrix.shard }}/4)'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24.24.0'
-
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            node_modules
-            api/node_modules
-            packages/api/node_modules
-            packages/data-provider/node_modules
-            packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci
-
-      - name: Restore or build workspace packages
-        uses: ./.github/actions/package-builds
-        with:
-          packages: data-provider data-schemas
-
-      # mongodb-memory-server cold-downloads a ~122MB MongoDB binary into
-      # ~/.cache/mongodb-binaries on first use — inside a 15s beforeAll hook, which is a
-      # timeout on a slow mirror day. Several chronically flaky suites traced to
-      # exactly this download. The action restores the cached binary and, when it is missing,
-      # downloads it here, once, before Jest forks its workers.
-      - name: Provision MongoDB memory-server binary
-        uses: ./.github/actions/mongodb-binary
-      - name: Run unit tests
-        run: |
-          cd packages/data-schemas
-          npm run test:ci -- --coverage=false
-
-  test-packages-api:
-    name: 'Tests: @librechat/api (shard ${{ matrix.shard }}/4)'
-    runs-on: ubuntu-latest
-    # Suite typically completes in ~5 min on a warm runner, but tail-latency
-    # cancellations have started showing up: tests are actively passing right
-    # up to the timeout, then the job is killed mid-suite. Sharding splits the
-    # suite across runners; per-shard headroom still absorbs runner variance.
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -421,10 +305,10 @@ jobs:
       - name: Restore or build workspace packages
         uses: ./.github/actions/package-builds
         with:
-          packages: data-provider data-schemas api
+          packages: data-provider data-schemas
 
       # mongodb-memory-server cold-downloads a ~122MB MongoDB binary into
-      # ~/.cache/mongodb-binaries on first use — inside a 15s beforeAll hook, which is a
+      # ~/.cache/mongodb-binaries on first use, inside a 15s beforeAll hook, which is a
       # timeout on a slow mirror day. Several chronically flaky suites traced to
       # exactly this download. The action restores the cached binary and, when it is missing,
       # downloads it here, once, before Jest forks its workers.
@@ -432,15 +316,73 @@ jobs:
         uses: ./.github/actions/mongodb-binary
       - name: Run unit tests (shard ${{ matrix.shard }}/4)
         run: |
-          cd packages/api
+          cd packages/data-schemas
           npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/4
+
+  test-packages-api:
+    name: 'Tests: @librechat/api (shard ${{ matrix.shard }}/6)'
+    runs-on: ubuntu-latest
+    # Suite typically completes in ~5 min on a warm runner, but tail-latency
+    # cancellations have started showing up: tests are actively passing right
+    # up to the timeout, then the job is killed mid-suite. Sharding splits the
+    # suite across runners; per-shard headroom still absorbs runner variance.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Use Node.js 24.24.0
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api
+
+      # mongodb-memory-server cold-downloads a ~122MB MongoDB binary into
+      # ~/.cache/mongodb-binaries on first use, inside a 15s beforeAll hook, which is a
+      # timeout on a slow mirror day. Several chronically flaky suites traced to
+      # exactly this download. The action restores the cached binary and, when it is missing,
+      # downloads it here, once, before Jest forks its workers.
+      - name: Provision MongoDB memory-server binary
+        uses: ./.github/actions/mongodb-binary
+      - name: Run unit tests (shard ${{ matrix.shard }}/6)
+        run: |
+          cd packages/api
+          npm run test:ci -- --coverage=false --shard=${{ matrix.shard }}/6
 
   # Runs each way of starting an agent against the real server and compares what happened with
   # the recordings in e2e/golden/recordings. See "Golden agent runs" in e2e/README.md.
+  # Type checking e2e/golden runs once in the consolidated checks job above.
   golden:
-    name: Golden agent runs
+    name: 'Golden agent runs (shard ${{ matrix.shard }}/3)'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
 
@@ -481,8 +423,8 @@ jobs:
           redis-server --daemonize yes --port 6379 --save '' --appendonly no
           timeout 30 bash -c 'until redis-cli -p 6379 ping; do sleep 0.5; done'
 
-      - name: Compare agent runs with their recordings
-        run: npm run e2e:golden
+      - name: Compare agent runs with their recordings (shard ${{ matrix.shard }}/3)
+        run: node e2e/golden/run.mts --shard=${{ matrix.shard }}/3
 
   # dev's merge queue requires this job by name (see merge-gate.yml). It depends on every
   # other job here, so a new job has to be added to `needs`; merge-gate.test.mjs fails
@@ -490,11 +432,8 @@ jobs:
   gate:
     name: backend
     needs:
-      - build
-      - typecheck
-      - circular-deps
+      - checks
       - test-api
-      - test-data-provider
       - test-data-schemas
       - test-packages-api
       - golden

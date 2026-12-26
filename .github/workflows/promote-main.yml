@@ -61,12 +61,7 @@ jobs:
           SHA = re.compile(r'[0-9a-f]{40}')
           LOGIN = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}')
           CI = {
-              'backend-review.yml': (59857785, {
-                  'Build packages', 'Circular dependency checks', 'TypeScript type checks',
-                  'Tests: data-provider', 'Tests: data-schemas',
-                  *[f'Tests: api (shard {n}/3)' for n in range(1, 4)],
-                  *[f'Tests: @librechat/api (shard {n}/4)' for n in range(1, 5)],
-              }),
+              'backend-review.yml': (59857785, {'backend'}),
               'frontend-review.yml': (59789527, {'frontend'}),
           }
 
