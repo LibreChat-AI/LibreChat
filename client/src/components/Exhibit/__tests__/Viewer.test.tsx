@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { act, fireEvent, render as mount, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render as mount, screen } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import type { ArtifactAddress } from '../Viewer';
 import type { AnswerCall } from '../live/desk';

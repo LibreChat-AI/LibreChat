@@ -26,15 +26,15 @@ import type { LiveSession } from '../live/servers';
 import type { SlotHandlers } from './handlers';
 import type { CheckHandlers } from '../check';
 import type { ViewGrant } from '../origin';
+import { createAddressReader, createSlotLinks, createViewLinks } from '../origin';
 import { createArtifactAccess, createArtifactFilter } from '../access';
 import { createSlotHandlers, createSlotLimiter } from './handlers';
+import { createCheckHandlers, createCheckLimiter } from '../check';
 import { createPublicAccess, createPublicLinks } from '../public';
 import { createSharedLinkRules } from '~/shared-links/access';
-import { createAddressReader, createSlotLinks, createViewLinks } from '../origin';
 import { createServedVersions } from '../origin/versions';
 import { createArtifactMount } from '../origin/mount';
 import { createChatArtifacts } from '../chat';
-import { createCheckHandlers, createCheckLimiter } from '../check';
 import { createHiddenPlaces } from './hidden';
 
 jest.setTimeout(30_000);

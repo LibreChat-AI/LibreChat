@@ -3,8 +3,8 @@ import { v4 } from 'uuid';
 import { readArtifactFindings } from 'librechat-data-provider';
 import type { TArtifactLive, TArtifactSlot } from 'librechat-data-provider';
 import type { HostContext, Message, PageEvents, PlaceWords } from '../bridge';
-import type { Places } from '../follow';
 import type { AnswerCall } from '../live/desk';
+import type { Places } from '../follow';
 import { answerPage } from '../bridge';
 import { artifactUrl } from '../links';
 

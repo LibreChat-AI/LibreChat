@@ -39,9 +39,9 @@ import { createLinkHandlers, createLinkLimiters, createBaseConfigMiddleware } fr
 import { createPublicAccess, createPublicLinks, publicLinkCapabilities } from './public';
 import { createViewLinks, createViewTokens, createAddressReader } from './origin';
 import { createServedVersions } from './origin/versions';
-import { createCheckHandlers } from './check';
 import { createArtifactMount } from './origin/mount';
 import { createArtifactAccess } from './access';
+import { createCheckHandlers } from './check';
 
 const DAY_MS = 86_400_000;
 const ROLE = 'PUBLISHER';

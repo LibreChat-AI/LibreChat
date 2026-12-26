@@ -19,9 +19,9 @@ import type { OpenPublicLink, PublicArtifact } from '../public';
 import type { OpenChatArtifact } from '../chat';
 import type { ViewerDeps } from './viewer';
 import { createRecent, createViewerAccess } from './viewer';
+import { ANSWER_MS, createFindPublisher } from '../public';
 import { resolveStrictAppConfig } from '~/app/service';
 import { embedSettingsOf } from '../embed/settings';
-import { ANSWER_MS, createFindPublisher } from '../public';
 import { isRead } from './content';
 
 /**
