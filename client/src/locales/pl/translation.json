@@ -952,7 +952,7 @@
   "com_ui_delete_agent_confirm": "Czy na pewno chcesz usunąć tego agenta?",
   "com_ui_delete_api_key": "Usuń klucz API",
   "com_ui_delete_confirm": "Spowoduje to usunięcie",
-  "com_ui_delete_confirm_prompt_version_var": "Spowoduje to usunięcie wybranej wersji dla \"{{0}}.\" Jeśli nie istnieją inne wersje, prompt zostanie usunięty.",
+  "com_ui_delete_confirm_prompt_version_var": "Spowoduje to usunięcie wybranej wersji {{0}} dla \"{{1}}\". Jeśli nie istnieją inne wersje, prompt zostanie usunięty.",
   "com_ui_delete_confirm_strong": "To spowoduje usunięcie <strong>{{title}}</strong>",
   "com_ui_delete_conversation": "Usunąć czat?",
   "com_ui_delete_conversation_tooltip": "Usuń rozmowę",

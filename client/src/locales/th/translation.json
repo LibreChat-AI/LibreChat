@@ -485,7 +485,7 @@
   "com_ui_delete_action_confirm": "คุณแน่ใจหรือว่าต้องการลบการกระทำนี้?",
   "com_ui_delete_agent_confirm": "คุณแน่ใจหรือว่าต้องการลบเอเจนต์นี้?",
   "com_ui_delete_confirm": "นี่จะลบ",
-  "com_ui_delete_confirm_prompt_version_var": "นี่จะลบเวอร์ชันที่เลือกสำหรับ \"{{0}}\" หากไม่มีเวอร์ชันอื่นอยู่ พรอมต์จะถูกลบ",
+  "com_ui_delete_confirm_prompt_version_var": "นี่จะลบเวอร์ชันที่เลือก {{0}} ของ \"{{1}}\" หากไม่มีเวอร์ชันอื่นอยู่ พรอมต์จะถูกลบ",
   "com_ui_delete_conversation": "ลบแชท?",
   "com_ui_delete_prompt": "ลบพรอมต์?",
   "com_ui_delete_shared_link": "ลบลิงก์ที่แชร์?",
