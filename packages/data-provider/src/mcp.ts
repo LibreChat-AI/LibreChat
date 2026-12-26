@@ -161,9 +161,10 @@ const OAuthOptionsBaseSchema = z.object({
    * after its tokens were issued.
    *
    * Default: `true`. Set to `false` for providers whose revocation reaches past the one token:
-   * Google's removes everything the user granted to the Cloud project, which also signs them
-   * out of every other server that uses it. LibreChat's stored tokens are deleted either way;
-   * the provider's stay valid until they expire or the user removes the app's access there.
+   * Google's revocation removes everything the user granted to the Cloud project, which also
+   * signs them out of every other server that uses it. LibreChat's stored tokens are deleted
+   * either way. With `false`, the tokens the provider issued stay valid until they expire or the
+   * user removes the app's access there.
    *
    * This field is only accepted from trusted/admin MCP configuration and is rejected from
    * user-managed servers.
