@@ -1,7 +1,6 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { RetentionMode } from 'librechat-data-provider';
-import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ClientSession } from 'mongoose';
 import type { ResponseStorage, ResponseTerminalReceipt } from './response';
 import type { StoredResponseRecord } from '~/models/response';
@@ -13,6 +12,7 @@ import {
   eraseResponseRecords,
   createResponseRetention,
 } from './responseScope';
+import { interceptWrites, snapshotCollections, topologies } from './test-helpers';
 import { createFixedScheduleHold, FixedScheduleConflict } from './fixedSchedule';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatPublicationMethods } from './chatPublication';
@@ -22,9 +22,10 @@ import { deletionJournal } from './deletionJournal';
 import { createResponseStorage } from './response';
 import { durableWrite } from '~/utils/durability';
 import { createMessageMethods } from './message';
-import { interceptWrites } from './test-helpers';
 import { createUserMethods } from './user';
 import { createModels } from '~/models';
+
+jest.setTimeout(120_000);
 
 const DAY = 24 * 60 * 60 * 1000;
 const owner = { userId: new mongoose.Types.ObjectId().toHexString(), tenantId: 'tenant-a' };
@@ -46,6 +47,7 @@ const tickets = () => mongoose.connection.collection<ResponseTicket>('chatpublic
 
 let conversationId: string;
 let storage: ResponseStorage;
+let publications: ReturnType<typeof createChatPublicationMethods>;
 
 type Shape = 'new chat' | 'stored chat' | 'resumed pause';
 const shapes: Shape[] = ['new chat', 'stored chat', 'resumed pause'];
@@ -127,7 +129,7 @@ const finish = (shape: Shape, using = storage) =>
   using.finishTerminal(owner, replyId, 3, receipt, turn(shape));
 const repair = async () => {
   await tickets().updateMany({}, { $set: { recheckAt: new Date(0) } });
-  await runAsSystem(() => createChatPublicationMethods(mongoose).repairChatPublications(10));
+  await runAsSystem(() => publications.repairChatPublications(10));
 };
 
 /** Exactly one finished turn, listed once, and nothing that only helps to write it. */
@@ -254,18 +256,17 @@ const isCommit = ({ name, collection, args }: DatabaseWrite) =>
   collection === 'conversations' &&
   JSON.stringify(args[1]).includes('$addToSet');
 
-const topologies = {
-  standalone: async () => {
-    const server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    return { uri: server.getUri(), stop: () => server.stop() };
-  },
-  'replica set': async () => {
-    const server = await MongoMemoryReplSet.create({
-      replSet: { count: 1 },
-      instanceOpts: [{ args: ['--nounixsocket'] }],
-    });
-    return { uri: server.getUri(), stop: () => server.stop() };
-  },
+const modelCollections = ['Message', 'Conversation', 'StoredResponse', 'ResponseScope'] as const;
+const rawCollections = ['chatpublicationrepairs', 'messageDeletionJournal'] as const;
+
+const capture = async () => {
+  const restore = await snapshotCollections(mongoose, modelCollections);
+  return async () => {
+    await Promise.all([
+      restore(),
+      ...rawCollections.map((name) => mongoose.connection.collection(name).deleteMany({})),
+    ]);
+  };
 };
 
 describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
@@ -282,6 +283,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     ]);
     const { claim } = createFixedScheduleHold(mongoose);
     storage = createResponseStorage(mongoose, { claimFixedScheduleWrite: claim });
+    publications = createChatPublicationMethods(mongoose);
   });
   afterAll(async () => {
     await mongoose.disconnect();
@@ -289,15 +291,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   });
   beforeEach(async () => {
     conversationId = randomUUID();
-    for (const name of [
-      'messages',
-      'conversations',
-      'chatpublicationrepairs',
-      'messageDeletionJournal',
-      createStoredResponseModel(mongoose).collection.name,
-      'responsescopes',
-    ])
-      await mongoose.connection.collection(name).deleteMany({});
+    await Promise.all([
+      ...modelCollections.map((name) => mongoose.models[name].collection.deleteMany({})),
+      ...rawCollections.map((name) => mongoose.connection.collection(name).deleteMany({})),
+    ]);
   });
 
   it('really is the topology the suite names', async () => {
@@ -317,28 +314,30 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('publishes once under parallel finishers', () =>
       scoped(async () => {
+        await seed(shape);
+        const restore = await capture();
         for (let round = 0; round < 5; round++) {
-          await seed(shape);
+          if (round > 0) await restore();
           const results = await Promise.all(Array.from({ length: 6 }, () => finish(shape)));
           expect(results.filter((result) => result.ok)).toHaveLength(1);
           await repair();
           await expectPublished(shape);
-          for (const rows of [messages(), chats(), responses()]) await rows.deleteMany({});
         }
       }));
 
     it('completes after a stop behind any single write', () =>
       scoped(async () => {
+        await seed(shape);
+        const restore = await capture();
         let last = 1;
         for (; ; last++) {
-          await seed(shape);
+          if (last > 1) await restore();
           const stopped = await stopAfter(last, () => finish(shape));
           const before = await responses().findOne({ responseId: replyId });
           const retried = await finish(shape);
           expect(retried.ok).toBe(before?.status === 'materializing');
           await repair();
           await expectPublished(shape);
-          for (const rows of [messages(), chats(), responses()]) await rows.deleteMany({});
           if (!stopped) break;
         }
         expect(last).toBeGreaterThan(5);
@@ -349,8 +348,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       (scope) =>
         scoped(async () => {
           const ids = scope === 'conversation' ? [conversationId] : undefined;
+          await seed(shape);
+          const restore = await capture();
           for (let last = 1; ; last++) {
-            await seed(shape);
+            if (last > 1) await restore();
             const stopped = await stopAfter(last, () => finish(shape));
             await closeResponseScopes(mongoose, owner, ids);
             await eraseResponseRecords(mongoose, owner, ids);
@@ -358,7 +359,6 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             await expectErased();
             expect(await finish(shape)).toEqual({ ok: false, code: 'response_conflict' });
             await expectErased();
-            await mongoose.models.ResponseScope.deleteMany({});
             if (!stopped) break;
           }
         }),
@@ -369,12 +369,14 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       (scope) =>
         scoped(async () => {
           const ids = scope === 'conversation' ? [conversationId] : undefined;
+          await seed(shape);
+          const restore = await capture();
           for (let index = 1; ; index++) {
-            await seed(shape);
+            if (index > 1) await restore();
             let count = 0;
             let erasing = false;
             let erased = false;
-            const restore = interceptWrites(mongoose, {
+            const restoreWrites = interceptWrites(mongoose, {
               before: async () => {
                 if (erasing || ++count !== index) return;
                 erasing = true;
@@ -388,13 +390,12 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             try {
               await finish(shape).catch(() => undefined);
             } finally {
-              restore();
+              restoreWrites();
             }
             if (!erased) break;
             await repair();
             await expectErased();
             expect(await chats().countDocuments({ conversationId })).toBe(0);
-            await mongoose.models.ResponseScope.deleteMany({});
           }
         }),
     );
@@ -824,8 +825,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('leaves the same chat when a second finisher joins before any single write', () =>
     scoped(async () => {
+      await seed('new chat');
+      const restoreSeed = await capture();
       for (let count = 0, last = 1, joined = true; joined; last++) {
-        await seed('new chat');
+        if (last > 1) await restoreSeed();
         count = 0;
         joined = false;
         const restore = interceptWrites(mongoose, {
@@ -840,7 +843,6 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         await expectPublished('new chat');
         expect(await chats().findOne({})).not.toHaveProperty('fixedScheduleClaim');
         expect(await tickets().countDocuments({})).toBe(0);
-        for (const rows of [messages(), chats(), responses(), tickets()]) await rows.deleteMany({});
       }
     }));
 
@@ -871,8 +873,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
   it('lets a finisher complete when a hold refuses another one before any single write', () =>
     scoped(async () => {
+      await seed('stored chat');
+      const restoreSeed = await capture();
       for (let count = 0, last = 1, joined = true; joined; last++) {
-        await seed('stored chat');
+        if (last > 1) await restoreSeed();
         count = 0;
         joined = false;
         const restore = interceptWrites(mongoose, {
@@ -891,7 +895,6 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         // Whoever lost its ticket to the refused one starts over, as the recovery scan does.
         await finish('stored chat');
         await expectPublished('stored chat');
-        for (const rows of [messages(), chats(), responses(), tickets()]) await rows.deleteMany({});
       }
     }));
 
@@ -990,9 +993,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
 
     it('publishes once when that server finishes before any single write of this one', () =>
       scoped(async () => {
+        await seed(shape);
+        const restoreSeed = await capture();
         let index = 1;
         for (; ; index++) {
-          await seed(shape);
+          if (index > 1) await restoreSeed();
           let count = 0;
           let other: boolean | undefined;
           const restore = interceptWrites(mongoose, {
@@ -1006,7 +1011,6 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           expect(result.ok).toBe(other !== true);
           await repair();
           await expectPublished(shape);
-          for (const rows of [messages(), chats(), responses()]) await rows.deleteMany({});
           if (other === undefined) break;
         }
         expect(index).toBeGreaterThan(5);
