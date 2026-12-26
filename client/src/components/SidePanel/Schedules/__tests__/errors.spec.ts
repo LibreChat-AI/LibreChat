@@ -286,6 +286,21 @@ it('counts a server that was down as back only once it answers', () => {
   expect(isServerBack(down, { state: 'connected', canUse: true })).toBe(true);
   expect(isServerBack(signIn, { state: 'needs_authorization', canUse: false })).toBe(false);
   expect(isServerBack(signIn, { state: 'authorized', canUse: true })).toBe(true);
+  const setUp = { server: 'notes', status: 'mcp_configuration_missing' as const };
+  const idle = (authorizationState?: 'not_required') => ({
+    state: 'unknown' as const,
+    canUse: false,
+    observation: {
+      requiresOAuth: false,
+      connectionState: 'disconnected' as const,
+      configurationState: 'configured' as const,
+      authorizationState,
+    },
+  });
+  expect(isServerBack(setUp, { state: 'unknown', canUse: false })).toBe(false);
+  expect(isServerBack(setUp, idle())).toBe(false);
+  expect(isServerBack(setUp, idle('not_required'))).toBe(true);
+  expect(isServerBack(signIn, idle('not_required'))).toBe(false);
   // The schedule itself lacks the authorization, whatever the server's connection says.
   expect(
     isServerBack({ ...signIn, reason: 'consent_expired' }, { state: 'connected', canUse: true }),

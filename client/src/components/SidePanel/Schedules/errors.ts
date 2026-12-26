@@ -185,16 +185,24 @@ export function recoveryOf(
 
 /**
  * Whether a server a run went without works now, so nothing is left to fix. One that could not
- * be reached is back only once it answers: a stored sign-in says nothing about that.
+ * be reached is back only once it answers: a stored sign-in says nothing about that. One that
+ * was not set up is back once its settings are saved, connected right now or not.
  */
 export function isServerBack(
   outcome: ScheduleMCPOutcome,
-  view: Pick<MCPConnectionView, 'state' | 'canUse'> | undefined,
+  view: Pick<MCPConnectionView, 'state' | 'canUse' | 'observation'> | undefined,
 ): boolean {
   if (view == null || needsOtherRecovery(outcome)) return false;
-  return outcome.status === 'mcp_unavailable'
-    ? view.state === 'connected' || view.state === 'succeeded'
-    : view.canUse;
+  if (outcome.status === 'mcp_unavailable') {
+    return view.state === 'connected' || view.state === 'succeeded';
+  }
+  if (view.canUse) return true;
+  if (outcome.status !== 'mcp_configuration_missing' || view.state !== 'unknown') return false;
+  const { configurationState, authorizationState } = view.observation ?? {};
+  return (
+    configurationState === 'configured' &&
+    (authorizationState === 'authorized' || authorizationState === 'not_required')
+  );
 }
 
 /**
