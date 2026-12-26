@@ -32,12 +32,12 @@ class ChatProjectStatsContentionError extends Error {
 
 export function visibleProjectConversationFilter(
   user: string,
-  projectId: string,
+  projectId: string | string[],
   now: Date = new Date(),
 ): QueryFilter<IConversation> {
   return {
     $and: [
-      { user, chatProjectId: projectId },
+      { user, chatProjectId: Array.isArray(projectId) ? { $in: projectId } : projectId },
       { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
       buildRetentionVisibilityFilter<IConversation>(now),
       { subagentThread: { $exists: false } },
@@ -45,18 +45,31 @@ export function visibleProjectConversationFilter(
   };
 }
 
-function expiringProjectConversationFilter(
+function aggregateProjectStats(
+  Conversation: Model<IConversation>,
   user: string,
-  projectId: string,
-  now: Date = new Date(),
-): QueryFilter<IConversation> {
-  return {
-    $and: [
-      { user, chatProjectId: projectId, isTemporary: false, expiredAt: { $gt: now } },
-      { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
-      { subagentThread: { $exists: false } },
-    ],
-  };
+  projectId: string | string[],
+  now: Date,
+) {
+  return Conversation.aggregate<{
+    _id: string;
+    conversationCount: number;
+    lastConversationAt: Date | null;
+    lastConversationId: string | null;
+    nextConversationExpiryAt: Date | null;
+  }>([
+    { $match: visibleProjectConversationFilter(user, projectId, now) },
+    { $sort: { updatedAt: -1, _id: -1 } },
+    {
+      $group: {
+        _id: '$chatProjectId',
+        conversationCount: { $sum: 1 },
+        lastConversationAt: { $first: { $ifNull: ['$updatedAt', '$createdAt'] } },
+        lastConversationId: { $first: '$conversationId' },
+        nextConversationExpiryAt: { $min: '$expiredAt' },
+      },
+    },
+  ]);
 }
 
 function nextExpirySnapshotFilter(
@@ -165,26 +178,11 @@ export async function refreshChatProjectStatsForUser(
       return null;
     }
 
-    const now = new Date();
-    const conversationFilter = visibleProjectConversationFilter(user, projectId, now);
-    const expiringFilter = expiringProjectConversationFilter(user, projectId, now);
-
-    const [conversationCount, latestConversation, earliestExpiring] = await Promise.all([
-      Conversation.countDocuments(conversationFilter),
-      Conversation.findOne(conversationFilter)
-        .select('conversationId updatedAt createdAt')
-        .sort({ updatedAt: -1, _id: -1 })
-        .lean<IConversation>(),
-      Conversation.findOne(expiringFilter)
-        .select('expiredAt')
-        .sort({ expiredAt: 1 })
-        .lean<Pick<IConversation, 'expiredAt'>>(),
-    ]);
-
+    const [stats] = await aggregateProjectStats(Conversation, user, projectId, new Date());
     lastComputed = {
-      conversationCount,
-      lastConversationAt: latestConversation?.updatedAt ?? latestConversation?.createdAt ?? null,
-      lastConversationId: latestConversation?.conversationId ?? null,
+      conversationCount: stats?.conversationCount ?? 0,
+      lastConversationAt: stats?.lastConversationAt ?? null,
+      lastConversationId: stats?.lastConversationId ?? null,
     };
 
     const updatedProject = await ChatProject.findOneAndUpdate(
@@ -192,7 +190,7 @@ export async function refreshChatProjectStatsForUser(
       {
         $set: {
           ...lastComputed,
-          nextConversationExpiryAt: earliestExpiring?.expiredAt ?? null,
+          nextConversationExpiryAt: stats?.nextConversationExpiryAt ?? null,
         },
       },
       {
@@ -261,7 +259,7 @@ export async function reconcileChatProjectStats(
 /**
  * Reconciles a batch of projects in bounded bulk operations (one `Conversation` aggregation
  * and one CAS-guarded `bulkWrite` per chunk) so listing many legacy or expired projects never
- * performs N*5 sequential queries. Any individual row that loses a concurrent write race falls
+ * refreshes each project separately. Any individual row that loses a concurrent write race falls
  * back to `reconcileChatProjectStats`.
  */
 export async function reconcileChatProjectStatsBatch(
@@ -295,34 +293,7 @@ export async function reconcileChatProjectStatsBatch(
   for (let i = 0; i < stale.length; i += PROJECT_STATS_BATCH_SIZE) {
     const chunk = stale.slice(i, i + PROJECT_STATS_BATCH_SIZE);
     const ids = chunk.map(({ id }) => id);
-    const aggregated = await Conversation.aggregate<{
-      _id: string;
-      conversationCount: number;
-      lastConversationAt: Date | null;
-      lastConversationId: string | null;
-      nextConversationExpiryAt: Date | null;
-    }>([
-      {
-        $match: {
-          $and: [
-            { user, chatProjectId: { $in: ids } },
-            { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
-            buildRetentionVisibilityFilter<IConversation>(now),
-            { subagentThread: { $exists: false } },
-          ],
-        },
-      },
-      { $sort: { updatedAt: -1, _id: -1 } },
-      {
-        $group: {
-          _id: '$chatProjectId',
-          conversationCount: { $sum: 1 },
-          lastConversationAt: { $first: { $ifNull: ['$updatedAt', '$createdAt'] } },
-          lastConversationId: { $first: '$conversationId' },
-          nextConversationExpiryAt: { $min: '$expiredAt' },
-        },
-      },
-    ]);
+    const aggregated = await aggregateProjectStats(Conversation, user, ids, now);
 
     const statsById = new Map(aggregated.map((row) => [row._id, row]));
     const bulkOps: AnyBulkWriteOperation[] = chunk.map(({ id, project }) => {
