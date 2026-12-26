@@ -365,17 +365,22 @@ describe('listing tools of servers that offer a sign-in', () => {
     ]);
   });
 
-  it('asks again sooner where the configured retry time is shorter', async () => {
+  it.each([
+    ['30 minutes by default', 30, undefined],
+    ['the configured retry time', 5, { reauthRetryMs: 5 * 60_000 }],
+  ])('asks again after %s', async (_label, minutes, policy) => {
     const entry = server('retry', 'challenge');
-    await list(person(), [entry]);
-    anonymous[entry.serverName] = 'lists';
-    const now = Date.now();
-    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now + 5 * 60_000);
+    const start = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const listAt = (name: string, minute: number) => {
+      clock.mockReturnValue(start + minute * 60_000);
+      return list(person(name), [entry], undefined, undefined, policy);
+    };
     try {
-      expect((await list(person('bob'), [entry])).tools).toEqual([]);
-      const sooner = { reauthRetryMs: 10_000 };
-      const listed = await list(person('eve'), [entry], undefined, undefined, sooner);
-      expect(listed.tools).toEqual([entry.serverName]);
+      await listAt('ada', 0);
+      anonymous[entry.serverName] = 'lists';
+      expect((await listAt('bob', minutes - 1)).tools).toEqual([]);
+      expect((await listAt('eve', minutes + 1)).tools).toEqual([entry.serverName]);
     } finally {
       clock.mockRestore();
     }

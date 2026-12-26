@@ -10,12 +10,6 @@ import { usesDirectOpenIDBearerRecovery } from '../openid';
 import { getServerCustomUserVars } from '../auth';
 import { mcpConfig } from '../mcpConfig';
 
-/**
- * `reauthRetryMs` holds one person's result. That a server refuses to list without a sign-in holds
- * for everybody and rarely changes, so it is kept longer: 6 hours by default.
- */
-const REFUSAL_AGE_FACTOR = 12;
-
 /** Bounds all outbound catalog reads across this runtime. */
 const CATALOG_FANOUT_CONCURRENCY = 3;
 const activeCatalogLanes = new Set<CatalogWorkLane>();
@@ -720,7 +714,7 @@ async function discoverCandidate(
       configServers: { [serverName]: serverConfig },
       customUserVars,
       deadlineMs,
-      refusalMaxAgeMs: policy.reauthRetryMs * REFUSAL_AGE_FACTOR,
+      refusalMaxAgeMs: policy.reauthRetryMs,
       signal,
       onOAuthCredentialsChanging: trackPublications(
         deps.onOAuthCredentialsChanging,
