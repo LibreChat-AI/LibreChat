@@ -21,6 +21,7 @@
     "rebuild:package-lock": "node config/packages",
     "reinstall": "node config/update.js -l -g",
     "smart-reinstall": "node config/smart-reinstall.js",
+    "b:lock": "bun pm migrate --force && bun install --lockfile-only",
     "b:reinstall": "bun config/update.js -b -l -g",
     "reinstall:docker": "node config/update.js -d -g",
     "update:local": "node config/update.js -l",

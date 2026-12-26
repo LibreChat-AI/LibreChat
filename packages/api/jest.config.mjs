@@ -46,7 +46,7 @@ export default {
   transform: {
     '\\.[cm]?[jt]sx?$': swcTransformer,
   },
-  transformIgnorePatterns: [`/node_modules/(?!(${esModules})/).*/`],
+  transformIgnorePatterns: [`/node_modules/(?!.*/node_modules/)(?!(${esModules})/).*/`],
   moduleNameMapper: {
     '^@src/(.*)$': '<rootDir>/src/$1',
     '^~/api/(.*)$': '<rootDir>/../../api/$1',
