@@ -55,6 +55,12 @@ export type EventSubscriptionSlotProps = {
   agentId?: string | null;
 };
 
+/** What the notice under an event turn renders from. */
+export type EventNoticeSlotProps = EventSubscriptionSlotProps & {
+  /** The event turn itself, so a host can tell whether it is still the latest. */
+  messageId: string;
+};
+
 /** The message a row hands a slot that draws one piece of it. */
 export type MessageSlotProps = {
   message: TMessage;
@@ -319,6 +325,8 @@ export interface MessagesHost {
    * it. A host without one shows the event alone.
    */
   renderEventSubscription?: (props: EventSubscriptionSlotProps) => ReactNode;
+  /** Renders what an event turn calls for, such as allowing the tools it ran without. */
+  renderEventNotice?: (props: EventNoticeSlotProps) => ReactNode;
   /** Renders the background activity (subagent runs) launched from a row. */
   renderActivity: (props: ActivitySlotProps) => ReactNode;
   /** The conversation's files by id, which hydrate the files of a thread row. */

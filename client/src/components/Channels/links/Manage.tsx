@@ -3,7 +3,6 @@ import { Search, Link2 } from 'lucide-react';
 import { useQueries } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
-  Alert,
   Button,
   FilterInput,
   EmptyState,
@@ -28,9 +27,11 @@ import {
   useProviderLinks,
 } from './queries';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
+import { failedRead } from '~/utils/reload';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 import Loading from '../Loading';
 import Row from './Row';
 
@@ -76,6 +77,7 @@ export default function Manage({
   triggerRef,
 }: ManageProps) {
   const localize = useLocalize();
+  const notify = useNotify();
   const id = useId();
   const { provider } = summary;
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -109,17 +111,26 @@ export default function Manage({
   // links already revoked, so the bulk action waits until it is read again.
   const counts = useLinksSummary(principalKey);
   const stale = locked || counts.isError;
-  const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
+  const listed = failedRead(links) ? undefined : links.data;
+  const items = useMemo(() => listed?.pages.flatMap((page) => page.items) ?? [], [listed]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
   const signIn = useBackgroundSignInQuery(open);
   const consequence = signIn.data?.connected
     ? localize('com_ui_channel_links_background_sign_in')
     : undefined;
+  /* A next page fetched during a reread would cancel it and append to stale rows, so it waits,
+   * and asks for nothing when the reread fails. Read during render, so React Query re-renders
+   * for it and the click sees a reread that is running. */
+  const { isFetching } = links;
   const more = () =>
-    void links
-      .fetchNextPage()
-      .then((result) => setNextError(result.isError ? result.errorUpdateCount : null));
+    void Promise.resolve(isFetching && links.refetch({ cancelRefetch: false })).then(
+      async (reread) => {
+        if (reread && reread.isError) return;
+        const next = await links.fetchNextPage();
+        setNextError(next.isError ? next.errorUpdateCount : null);
+      },
+    );
   const title = localize(
     slack ? 'com_ui_channel_links_slack_title' : 'com_ui_channel_links_discord_title',
   );
@@ -188,7 +199,6 @@ export default function Manage({
     bulkDone.current = false;
   }, [bulk]);
 
-  const error = revoke.error ?? revokeAll.error;
   const dismiss = () => {
     closing.current = false;
     setConfirm(null);
@@ -202,7 +212,7 @@ export default function Manage({
   const close = (next: boolean) => {
     if (next) return onOpenChange(true);
     // A request in flight keeps the dialog: resetting it here would re-enable stale controls.
-    // The close waits for the request instead, and a failure keeps the dialog to say why.
+    // The close waits for the request instead, and a failure keeps the dialog for another try.
     if (busy) {
       closing.current = true;
       return;
@@ -279,7 +289,7 @@ export default function Manage({
                 setConfirm(null);
                 setFilter(event.target.value);
               }}
-              resultCount={links.isLoading || links.isError ? undefined : visible.length}
+              resultCount={listed ? visible.length : undefined}
               hasMoreResults={links.hasNextPage === true}
             />
           )}
@@ -307,7 +317,7 @@ export default function Manage({
               action={{ label: localize('com_ui_retry'), onClick: () => void counts.refetch() }}
             />
           )}
-          {links.isSuccess && items.length === 0 && (
+          {listed && items.length === 0 && (
             <EmptyState
               icon={Link2}
               title={localize(slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty')}
@@ -343,10 +353,12 @@ export default function Manage({
                       onSuccess: () => {
                         setConfirm(null);
                         setAfter(link.linkId);
+                        notify.success('com_ui_channel_links_disconnected');
                         settle(true);
                       },
-                      onError: () => {
+                      onError: (error) => {
                         setConfirm(null);
+                        notify.error(failureLabel(error));
                         settle(false);
                       },
                     })
@@ -369,8 +381,7 @@ export default function Manage({
             <Button
               variant="outline"
               className="self-center"
-              // A next page fetched during a reread would cancel it and append to stale rows.
-              disabled={links.isFetching || busy}
+              disabled={links.isFetchingNextPage || busy}
               onClick={more}
             >
               {localize('com_ui_load_more')}
@@ -378,7 +389,6 @@ export default function Manage({
           )}
           {children}
         </div>
-        {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
         <OGDialogFooter className="items-center pt-2 empty:hidden">
           {bulk ? (
             <div
@@ -410,9 +420,13 @@ export default function Manage({
                   revokeAll.mutate(summary.activeCount, {
                     onSuccess: () => {
                       bulkDone.current = true;
+                      notify.success('com_ui_channel_links_disconnected_all');
                       settle(true);
                     },
-                    onError: () => settle(false),
+                    onError: (error) => {
+                      notify.error(failureLabel(error));
+                      settle(false);
+                    },
                     onSettled: () => setBulk(false),
                   })
                 }
@@ -423,7 +437,7 @@ export default function Manage({
           ) : (
             !query &&
             !confirm &&
-            links.isSuccess &&
+            listed &&
             items.length > 0 &&
             summary.activeCount > 0 &&
             (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (

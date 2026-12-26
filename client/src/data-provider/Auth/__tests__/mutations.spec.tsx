@@ -11,6 +11,7 @@ import {
   dataService,
   request,
 } from 'librechat-data-provider';
+import { readPendingApproval, recordSavedApproval } from '~/utils/draftApproval';
 import { useLogoutUserMutation } from '../mutations';
 
 jest.mock('librechat-data-provider', () => {
@@ -52,6 +53,7 @@ describe('useLogoutUserMutation', () => {
       { id: 'q-1', text: 'queued', createdAt: 1 },
     ]);
     localStorage.setItem(`${LocalStorageKeys.TEXT_DRAFT}new`, JSON.stringify('draft text'));
+    recordSavedApproval(queryClient, 'convo-1', 'fullAccess');
 
     const wrapper = ({ children }: { children: React.ReactNode }) => (
       <QueryClientProvider client={queryClient}>
@@ -72,6 +74,7 @@ describe('useLogoutUserMutation', () => {
     expect(queryClient.getQueryData([QueryKeys.messages, Constants.NEW_CONVO])).toBeUndefined();
     expect(jotaiStore.get(queuedMessagesByConvoId(Constants.NEW_CONVO))).toEqual([]);
     expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}new`)).toBeNull();
+    expect(readPendingApproval(queryClient, 'convo-1')).toBeUndefined();
   });
 
   it('preserves another account storage when signing out from a departing tab', async () => {

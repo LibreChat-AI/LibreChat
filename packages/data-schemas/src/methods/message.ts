@@ -59,6 +59,7 @@ import { sharedFileIds, getMessagesUpToTarget } from './share';
 import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
+import { shortenStoredErrors } from '~/utils/requestErrors';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -1055,6 +1056,18 @@ export interface MessageMethods {
     user: string;
     messageId: string;
     anchor: IContextEntry[];
+  }): Promise<boolean>;
+  /**
+   * Appends one error part to a paused reply whose run ended with no one left to record why.
+   * A no-op for a reply finished or rewritten after `endedAt`, or already ending with the reason.
+   * @returns whether this call added it
+   */
+  appendPausedMessageError(input: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    error: string;
+    endedAt: Date;
   }): Promise<boolean>;
   updateToolCallResult(params: {
     userId: string;
@@ -3317,6 +3330,50 @@ export function createMessageMethods(
   }
 
   /**
+   * Saves why a paused reply ended when no run is left to record it, as one more error part.
+   * It leaves a reply that finished or was written again after `endedAt`, and one that already
+   * ends with this reason: an edited rerun carries an older one along, ahead of its own parts.
+   * The write holds only while nothing was appended since the read, so any number of servers
+   * may try.
+   */
+  async function appendPausedMessageError({
+    user,
+    conversationId,
+    messageId,
+    error,
+    endedAt,
+  }: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    error: string;
+    endedAt: Date;
+  }): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const paused = {
+      messageId,
+      conversationId,
+      user,
+      unfinished: true,
+      updatedAt: { $lte: endedAt },
+    };
+    const reply = await Message.findOne(paused).select('content').lean();
+    if (!reply) {
+      return false;
+    }
+    const content = (reply.content ?? []) as Array<Record<string, unknown> | null>;
+    const last = content[content.length - 1];
+    if (last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === error) {
+      return false;
+    }
+    const result = await Message.updateOne(
+      { ...paused, [`content.${content.length}`]: { $exists: false } },
+      { $push: { content: { type: ContentTypes.ERROR, [ContentTypes.ERROR]: error } } },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  /**
    * Updates a message and returns sanitized fields.
    */
   async function updateMessage(
@@ -4735,7 +4792,7 @@ export function createMessageMethods(
       for (const message of selectedByMessageId.values()) {
         messages.push(message);
       }
-      return messages.map((row) => {
+      const view = messages.map((row) => {
         const message = pruneProjectedThreadViewMessage(row);
         const source = sourcesByMessageId.get(message.messageId);
         if (source == null) return message;
@@ -4757,6 +4814,9 @@ export function createMessageMethods(
         delete projected.subagentTranscriptProjectionTruncated;
         return { ...projected, subagentTranscript: source.subagentTranscript };
       });
+      /** An aggregation runs no query hooks. */
+      shortenStoredErrors(view);
+      return view;
     } catch (err) {
       logger.error('Error getting bounded subagent thread messages:', err);
       throw err;
@@ -5626,6 +5686,8 @@ export function createMessageMethods(
         for await (const row of rows) {
           if (witness) observe(row, witness);
           if (history) redactCheckpoint(row as IMessage);
+          /** A cursor runs no query hooks. */
+          shortenStoredErrors(row);
           const size = mongoose.mongo.BSON.calculateObjectSize(row);
           if (messages.length >= limit || (messages.length > 0 && bytes + size > maxBytes)) {
             more = true;
@@ -5774,6 +5836,7 @@ export function createMessageMethods(
     settleCompactionSnapshot,
     bulkSaveMessages,
     setMessageContextAnchor,
+    appendPausedMessageError,
     updateToolCallResult,
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,

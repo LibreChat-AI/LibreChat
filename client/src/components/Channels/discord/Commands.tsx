@@ -1,11 +1,13 @@
 import axios from 'axios';
-import { Alert, Button } from '@librechat/client';
+import { Alert, Button, labelVariants } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import Refresh, { useRefresh } from './Refresh';
+import { failedRead } from '~/utils/reload';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
 import Reveal from './Reveal';
 
 export default function Commands({
@@ -17,6 +19,7 @@ export default function Commands({
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
+  const notify = useNotify();
   const key = [QueryKeys.discordCommands, principal, app.applicationId, app.revision];
   /** Discord answers nothing for a rejected token, so the check waits for new credentials. */
   const rejected = app.healthStatus === 'token_invalid';
@@ -25,23 +28,25 @@ export default function Commands({
     () => dataService.getDiscordCommands(app.applicationId, app.revision),
     { retry: false, cacheTime: 0, enabled: !rejected },
   );
-  const check = useRefresh(status, app.applicationId + app.revision);
+  const check = useRefresh(status, app.applicationId + app.revision, { quiet: true });
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
     mutationFn: () => dataService.registerDiscordCommands(app.applicationId, app.revision),
     onError: async (error) => {
+      notify.error('com_ui_discord_register_error');
       if (axios.isAxiosError(error) && error.response?.status === 409)
         await client.invalidateQueries([QueryKeys.discordApplications, principal]);
     },
     onSuccess: async () => {
       await client.invalidateQueries(key);
+      notify.success('com_ui_discord_commands_registered');
     },
   });
   const result = status.data;
   let line = localize('com_ui_discord_app_unchecked');
   if (rejected) line = localize('com_ui_discord_commands_after_token');
   else if (status.isLoading) line = localize('com_ui_loading');
-  else if (!status.isError && result) {
+  else if (!failedRead(status) && result) {
     line =
       result.state === 'conflict'
         ? localize(
@@ -60,20 +65,17 @@ export default function Commands({
             )[result.state],
           );
   }
-  const failed = check.failed || register.isError;
   const needed =
-    status.isSuccess &&
-    !register.isError &&
-    (result?.state === 'pending' || result?.state === 'missing');
+    !failedRead(status) && (result?.state === 'pending' || result?.state === 'missing');
   let action: ReactNode = null;
   if (needed)
     action = (
       <Button
         type="button"
         size="sm"
-        variant="submit"
+        variant={result.state === 'missing' ? 'outline' : 'submit'}
         className="shrink-0"
-        disabled={register.isLoading || status.isFetching}
+        disabled={register.isLoading}
         onClick={() => register.mutate()}
       >
         {localize(
@@ -92,13 +94,10 @@ export default function Commands({
         className="shrink-0"
         disabled={check.busy || register.isLoading}
         aria-busy={check.busy}
-        onClick={() => {
-          register.reset();
-          check.run();
-        }}
+        onClick={check.run}
       >
         <Refresh spinning={check.busy} />
-        {localize(failed ? 'com_ui_retry' : 'com_ui_refresh')}
+        {localize(check.failed ? 'com_ui_retry' : 'com_ui_refresh')}
       </Button>
     );
   return (
@@ -112,7 +111,7 @@ export default function Commands({
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h3
             id={'discord-commands-heading-' + app.applicationId}
-            className="text-text-primary text-sm font-medium"
+            className={labelVariants({ variant: 'section' })}
           >
             {localize('com_ui_discord_commands')}
           </h3>
@@ -122,7 +121,7 @@ export default function Commands({
         </div>
         {action}
       </div>
-      <Reveal open={failed} gap={2}>
+      <Reveal open={check.failed} gap={2}>
         <Alert variant="error">{localize('com_ui_discord_commands_error')}</Alert>
       </Reveal>
     </section>

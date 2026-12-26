@@ -15,6 +15,7 @@ import type { SearchResponse, SearchParams, Index, MeiliSearchErrorInfo } from '
 import type { IConversation, IMessage } from '~/types';
 import { buildRetentionVisibilityFilter, legacyPermanentExpirationFilter } from '~/utils/retention';
 import { allowsLegacyProjection, legacySearchWithheldFilter } from '~/common/legacySearch';
+import { shortenStoredErrors } from '~/utils/requestErrors';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/meiliLogger';
@@ -1340,10 +1341,12 @@ const createMeiliMongooseModel = ({
             return typedItem[primaryKey] === hit[primaryKey];
           });
 
-          return {
+          const merged = {
             ...(originalHit && typeof originalHit === 'object' ? originalHit : {}),
             ...hit,
           };
+          shortenStoredErrors(merged);
+          return merged;
         });
         data.hits = populatedHits;
       }

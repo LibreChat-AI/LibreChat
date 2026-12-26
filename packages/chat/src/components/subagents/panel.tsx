@@ -1838,7 +1838,7 @@ export default function SubagentThreadPanel({
            two end on one line when the panel is open beside the thread. */
         <div className={cn('shrink-0 px-3 pt-2', clearsFooter ? 'pb-10' : 'pb-4')}>
           {transientControl?.status === 'failed' && (
-            <Alert variant="error" className="mb-2 flex items-center">
+            <Alert variant="error" className="mb-2">
               <span className="me-2 min-w-0 flex-1">
                 {localize(failedControlLocaleKey(transientControl.reason))}
               </span>

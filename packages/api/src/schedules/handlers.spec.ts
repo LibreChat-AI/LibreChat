@@ -2267,6 +2267,49 @@ describe('updateSchedule on a schedule its owner never authorized', () => {
   });
 });
 
+describe('a run that waits for a server', () => {
+  const due = new Date(Date.now() - 60_000);
+  const mcpWait = { scheduledFor: due, until: new Date(due.getTime() + 300_000), servers: ['CS'] };
+  const waiting = () => ({ ...fullScheduleDoc(), enabled: true, nextRunAt: due, mcpWait });
+
+  it('is told about only while it is the one that waits', () => {
+    const until = mcpWait.until.toISOString();
+    expect(toWireSchedule(waiting()).mcpWait).toEqual({ servers: ['CS'], until });
+    const later = new Date(Date.now() + 60_000);
+    expect(toWireSchedule({ ...waiting(), nextRunAt: later }).mcpWait).toBeUndefined();
+  });
+
+  const decide = async (body: object, decided: ReturnType<typeof waiting> | null) => {
+    const wake = jest.fn();
+    const deps = makeCreateDeps({ isUserDeleting: async () => false, wake });
+    const save = jest.fn(async () => decided);
+    deps.methods.decideScheduleWait = save;
+    const req = makeCreateReq();
+    req.params = { id: 'sched-1' };
+    req.body = body;
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).decideWait(req, res);
+    return { wake, save, captured };
+  };
+
+  it('stores the decision and has the scheduler look at once', async () => {
+    const body = { action: 'run', scheduledFor: due.toISOString() };
+    const { wake, save, captured } = await decide(body, waiting());
+    expect(save).toHaveBeenCalledWith('sched-1', expect.any(String), due, 'run');
+    expect(wake).toHaveBeenCalled();
+    expect(captured.body).toMatchObject({ mcpWait: { servers: ['CS'] } });
+  });
+
+  it('refuses when the wait is over, and a request it cannot read', async () => {
+    const over = await decide({ action: 'skip', scheduledFor: due.toISOString() }, null);
+    expect(over.captured.status).toBe(409);
+    expect(over.wake).not.toHaveBeenCalled();
+    const bad = await decide({ action: 'later', scheduledFor: due.toISOString() }, null);
+    expect(bad.captured.status).toBe(400);
+    expect(bad.save).not.toHaveBeenCalled();
+  });
+});
+
 describe('updateSchedule on when a schedule ends', () => {
   const day = (days: number) => new Date(Date.now() + days * 86_400_000);
   const row = {

@@ -1,4 +1,5 @@
 import type {
+  Agent,
   GraphEdge,
   AgentToolResources,
   AgentInstructionsPrompt,
@@ -7,20 +8,35 @@ import type {
 
 export type VersionRecord = Record<string, any>;
 
-export type AgentState = {
-  name: string | null;
-  description: string | null;
-  instructions: string | null;
-  /** Linked prompt group revision, or the restricted stub, backing `instructions`.
-   * Two versions that differ only by this field must not compare as the same
-   * state — see `isActiveVersion`. */
-  instructionsPrompt?: AgentInstructionsPrompt | RestrictedAgentInstructionsPrompt | null;
-  artifacts?: string | null;
-  capabilities?: string[];
-  tools?: string[];
-  edges?: GraphEdge[];
-  tool_resources?: AgentToolResources;
-} | null;
+type RestorableAgentFields = Omit<
+  Partial<Agent>,
+  | 'name'
+  | 'description'
+  | 'instructions'
+  | 'instructionsPrompt'
+  | 'artifacts'
+  | 'tools'
+  | 'edges'
+  | 'tool_resources'
+>;
+
+export type AgentState =
+  | (RestorableAgentFields & {
+      name: string | null;
+      description?: string | null;
+      instructions?: string | null;
+      /** Linked prompt group revision, or the restricted stub, backing `instructions`.
+       * Two versions that differ only by this field must not compare as the same
+       * state (see `isActiveVersion`). */
+      instructionsPrompt?: AgentInstructionsPrompt | RestrictedAgentInstructionsPrompt | null;
+      artifacts?: string | null;
+      capabilities?: string[];
+      tools?: string[];
+      edges?: GraphEdge[];
+      tool_resources?: AgentToolResources;
+      [key: string]: unknown;
+    })
+  | null;
 
 export type VersionWithId = {
   id: number;
@@ -37,10 +53,10 @@ export type VersionContext = {
   activeVersion: VersionRecord | null;
 };
 
-export interface AgentWithVersions {
-  name: string;
-  description: string | null;
-  instructions: string | null;
+export interface AgentWithVersions extends RestorableAgentFields {
+  name: string | null;
+  description?: string | null;
+  instructions?: string | null;
   instructionsPrompt?: AgentInstructionsPrompt | RestrictedAgentInstructionsPrompt | null;
   artifacts?: string | null;
   capabilities?: string[];
@@ -48,4 +64,5 @@ export interface AgentWithVersions {
   edges?: GraphEdge[];
   tool_resources?: AgentToolResources;
   versions?: Array<VersionRecord>;
+  [key: string]: unknown;
 }

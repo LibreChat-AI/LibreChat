@@ -120,7 +120,7 @@ describe('text', () => {
 
   describe('parseText', () => {
     beforeEach(() => {
-      mockedGenerateRagToken.mockReturnValue('mock-jwt-token');
+      mockedGenerateRagToken.mockResolvedValue('mock-jwt-token');
 
       const mockFormDataInstance = {
         append: jest.fn(),

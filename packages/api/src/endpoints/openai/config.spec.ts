@@ -1007,6 +1007,20 @@ describe('getOpenAIConfig', () => {
       expect(result.configOptions?.baseURL).not.toContain('deployments');
     });
 
+    it('sends an organization written with a line break without it', () => {
+      const originalOrg = process.env.OPENAI_ORGANIZATION;
+      process.env.OPENAI_ORGANIZATION = 'made-up-\norg';
+
+      const result = getOpenAIConfig(mockApiKey);
+      if (originalOrg !== undefined) {
+        process.env.OPENAI_ORGANIZATION = originalOrg;
+      } else {
+        delete process.env.OPENAI_ORGANIZATION;
+      }
+
+      expect(result.configOptions?.organization).toBe('made-up-org');
+    });
+
     it('should handle Azure with organization from environment', () => {
       const originalOrg = process.env.OPENAI_ORGANIZATION;
       process.env.OPENAI_ORGANIZATION = 'test-org-123';

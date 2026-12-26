@@ -32,6 +32,16 @@ jest.mock('@librechat/api', () => ({
   createInteractiveResponsesHost: jest.requireActual(
     '../../../packages/api/src/agents/responses/interactive',
   ).createInteractiveResponsesHost,
+  createRunIngress: mockActualApi.createRunIngress,
+  createTurnSignInReader: () => jest.fn(),
+  createQueuedSessionReader: () => jest.fn(),
+  createRunGrantReader: () => jest.fn(),
+  createEventRowReader: () => jest.fn(),
+  createRunSignInSwitch: () => ({
+    use: jest.fn(),
+    client: jest.fn(),
+    exchangeVia: (local) => local,
+  }),
   createAgentTriggerProducerBinding: mockActualApi.createAgentTriggerProducerBinding,
   getRemoteAgentPermissions: jest.requireActual('../../../packages/api/src/apiKeys/service')
     .getRemoteAgentPermissions,
@@ -50,7 +60,6 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('./PermissionService', () => ({
   getEffectivePermissions: (...args) => mockGetEffectivePermissions(...args),
 }));
-jest.mock('./ActionService', () => ({ decryptMetadata: jest.fn() }));
 jest.mock('./Agents/balance', () => ({}));
 jest.mock('./Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/models', () => ({}));

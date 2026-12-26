@@ -27,6 +27,8 @@ export class OboNotTrustedError extends Error {
 
 export interface ServerTokenRequest {
   user: IUser;
+  /** The server the token is for. Undefined for Microsoft Graph. */
+  serverName?: string;
   server: { source?: string; author?: string; dbId?: string };
   scopes: string;
   resolver: OboTokenResolver;
@@ -49,6 +51,7 @@ export async function getServerToken({
   scopes,
   signal,
   resolver,
+  serverName,
   trustChecker,
   forceRefresh,
   identityContext,
@@ -67,7 +70,7 @@ export async function getServerToken({
   return awaitOboOperation(
     resolveOboToken(
       user,
-      { scopes },
+      { scopes, mcpServer: serverName },
       resolver,
       upstreamTokenProvider,
       identityContext,
@@ -121,7 +124,7 @@ export async function exchangeAll(
 ): Promise<ExchangedTokens> {
   const [forServer, forGraph] = await Promise.all([
     obo ? getServerToken({ ...request, scopes: obo }) : undefined,
-    graph ? getServerToken({ ...request, scopes: graph }) : undefined,
+    graph ? getServerToken({ ...request, serverName: undefined, scopes: graph }) : undefined,
   ]);
   const held = forGraph?.access_token;
   return {
@@ -187,15 +190,16 @@ function isRefusal(error: unknown): boolean {
 const failed = (message: string, retryable: boolean): Error =>
   Object.assign(new Error(message), { retryable });
 
+/** Exchanges for callers that ask again by themselves, which leave a refusal alone for a time. */
+export type LimitedExchange = (retrySeconds: number) => OboTokenResolver;
+
 /**
  * For callers that ask again by themselves. For some time after the identity provider has refused
  * an exchange it is not asked for the same one, and a token that a server does not accept is
  * replaced once. A new sign-in is another exchange, and a provider that could not be reached has
  * not refused. The time is a setting, which can be another one for each caller.
  */
-export function limitExchanges(
-  resolve: OboTokenResolver,
-): (retrySeconds: number) => OboTokenResolver {
+export function limitExchanges(resolve: OboTokenResolver): LimitedExchange {
   const recent = new Map<string, Exchange>();
   const remember = (key: string, until: number, exchange: Omit<Exchange, 'until'>): Exchange => {
     recent.delete(key);
@@ -212,11 +216,11 @@ export function limitExchanges(
   };
 
   return (retrySeconds) =>
-    async (user, accessToken, scopes, fromCache = true, identityContext) => {
+    async (user, accessToken, scopes, fromCache = true, identityContext, mcpServer) => {
       const pause = () => Date.now() + retrySeconds * 1_000;
       const identity = createOpenIDOboIdentityTuple({ user, identityContext });
       if (!identity) {
-        return resolve(user, accessToken, scopes, fromCache, identityContext);
+        return resolve(user, accessToken, scopes, fromCache, identityContext, mcpServer);
       }
       const signIn = createHash('sha256').update(accessToken).digest('hex');
       const key = JSON.stringify([serializeAuthIdentityTuple(identity), scopes, signIn]);
@@ -229,11 +233,13 @@ export function limitExchanges(
         return known.work;
       }
       const isNew = !fromCache && !known;
-      const work = resolve(user, accessToken, scopes, !isNew, identityContext).catch((error) => {
-        throw isAbortError(error) || isRefusal(error)
-          ? error
-          : failed('The identity provider could not be asked.', true);
-      });
+      const work = resolve(user, accessToken, scopes, !isNew, identityContext, mcpServer).catch(
+        (error) => {
+          throw isAbortError(error) || isRefusal(error)
+            ? error
+            : failed('The identity provider could not be asked.', true);
+        },
+      );
       const entry = isNew ? remember(key, pause(), { work }) : last;
       /** What another call has found out meanwhile is newer. */
       const isLatest = () => recent.get(key) === entry;

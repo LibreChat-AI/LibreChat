@@ -8,14 +8,8 @@ import {
   SUBSCRIPTION_SHAPES,
   SUBSCRIBE_INSTRUCTIONS_MAX,
 } from 'librechat-data-provider';
-import type {
-  Subscriptions,
-  Connections,
-  AppConfig,
-  Watches,
-  IUser,
-} from '@librechat/data-schemas';
-import type { AgentEventProvider, Connection, Watch } from 'librechat-data-provider';
+import type { AgentEventProvider, Subscription, Connection, Watch } from 'librechat-data-provider';
+import type { Subscriptions, Connections, AppConfig, Watches } from '@librechat/data-schemas';
 import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
 import type { SubscribeLimits } from '~/agents/automations/settings';
 import type { Described, Providers, Referred } from './providers';
@@ -24,7 +18,6 @@ import type { People, Person, Unseen } from './person';
 import type { Followed, Follows } from './provider';
 import type { EventSettings } from './settings';
 import type { TokenUpkeep } from './handlers';
-import type { ServerRequest } from '~/types';
 import {
   READ,
   WRITE,
@@ -37,7 +30,6 @@ import { resolveSubscribeToolLimits } from '~/agents/automations/settings';
 import { SUBSCRIBE_FAMILY } from '~/agents/automations/approval';
 import { hasChannelName } from '~/agents/responses/person';
 import { isChannelMessage } from '~/agents/chat/origin';
-import { hasOtherReaders } from '~/agents/chat/state';
 import { ProviderError } from './provider';
 import { pauseOf } from './controls';
 
@@ -104,8 +96,7 @@ const linkTo = ({ clientUrl }: SubscribeToolDeps, query: string): string =>
 const subscriptionLink = (deps: SubscribeToolDeps, id: string): string =>
   linkTo(deps, `subscription=${encodeURIComponent(id)}`);
 
-function personOf({ user }: ServerRequest): Person & Pick<IUser, 'id'> {
-  if (!user?.id) throw new Error('A run without a user follows nothing');
+function personOf({ user }: SubscribeRun): Person {
   const { id, role, tenantId, idOnTheSource } = user;
   return { id, role, tenantId, idOnTheSource };
 }
@@ -163,15 +154,11 @@ const UNSEEN: Record<Unseen, string> = {
  * Whether events can come back to this chat. A temporary chat ends, and an API request that
  * stores nothing leaves no chat to continue.
  */
-async function isKept(
-  deps: SubscribeToolDeps,
-  { req, userId, conversationId }: SubscribeRun,
-): Promise<boolean> {
-  const body = req.body ?? {};
-  if (!conversationId || body.isTemporary === true) return false;
-  /** An API request that asks for its chat to be stored saves it only as it ends. */
-  if ('store' in body && body.store === true) return true;
-  const chat = await deps.getConvo(userId, conversationId);
+async function isKept(deps: SubscribeToolDeps, run: SubscribeRun): Promise<boolean> {
+  const { user, conversationId } = run;
+  if (!conversationId || run.isKept === false) return false;
+  if (run.isKept) return true;
+  const chat = await deps.getConvo(user.id, conversationId);
   return chat != null && !('isTemporary' in chat && chat.isTemporary === true);
 }
 
@@ -234,6 +221,16 @@ function shown(watch: Watch): Record<string, unknown> {
   };
 }
 
+/** Which events a subscription, as its owner has set it by now, keeps from the chats under it. */
+function undelivered({ bots, actors, when }: Subscription): string | undefined {
+  const left = [
+    ...(bots ? [] : ['by bots']),
+    ...(actors === 'write' ? ['by people who may not write to the repository'] : []),
+    ...(when == null ? [] : ['that do not meet the conditions the person set at the link']),
+  ];
+  return left.length === 0 ? undefined : `Events ${left.join(', and ')}.`;
+}
+
 const sameItem = (watch: Watch, reference: string): boolean =>
   watch.label.toLowerCase() === reference.toLowerCase();
 
@@ -242,7 +239,9 @@ async function subscribe(
   run: SubscribeRun,
   args: SubscribeArgs,
 ): Promise<Reply> {
-  const { userId, agentId, conversationId, limits } = run;
+  const { agentId, conversationId, limits } = run;
+  const user = personOf(run);
+  const { id: userId } = user;
   if (!conversationId || !(await isKept(deps, run))) return NO_CHAT;
   const setup = await readSetup(deps, run);
   if (setup == null) return OFF;
@@ -257,7 +256,6 @@ async function subscribe(
     return UNFILLED;
   }
 
-  const user = personOf(run.req);
   const seen = await deps.people.see(user, named.provider, { reference: named.reference });
   if (!seen.ok) return refuse(seen.error.code, UNSEEN[seen.error.code]);
   const { kind, reference } = seen.value;
@@ -333,29 +331,31 @@ async function subscribe(
   if (!added.ok) return LIMIT;
   // The webhook that covers the item may have been made for a trigger that needs fewer events.
   if (connection.kind === 'github_token') await deps.changed(connection.id);
+  const missing = undelivered(subscription);
   return {
     subscribed: shown(added.value),
     ...(!added.created && { renewed: true }),
     in_those_turns:
       'You can read the event and answer in this chat. You can use no tools unless the person has allowed them for this at the link. Tell them so if the task needs tools.',
-    not_delivered: 'Events by bots, and by people who may not write to the repository.',
+    ...(missing != null && { not_delivered: missing }),
     link,
   };
 }
 
 async function unsubscribe(
   deps: SubscribeToolDeps,
-  { userId, conversationId, ...run }: SubscribeRun,
+  run: SubscribeRun,
   args: z.output<typeof unsubscribeSchema>,
 ): Promise<Reply> {
+  const { conversationId, user } = run;
   if (!conversationId) return NO_CHAT;
-  const setup = await readSetup(deps, { userId, conversationId, ...run });
+  const setup = await readSetup(deps, run);
   if (setup == null) return OFF;
   const named = deps.providers.refer(args.item, setup.settings, 'followable');
   if (named == null) return INVALID;
-  const held = await deps.watches.list(userId, conversationId);
+  const held = await deps.watches.list(user.id, conversationId);
   const watch = held.find((entry) => sameItem(entry, named.reference));
-  if (watch == null || !(await deps.watches.remove(watch.id, userId))) return NOTHING;
+  if (watch == null || !(await deps.watches.remove(watch.id, user.id))) return NOTHING;
   return { unsubscribed: watch.label };
 }
 
@@ -375,14 +375,14 @@ const ACCOUNTS: Record<Awaited<ReturnType<People['linked']>>, string> = {
 };
 
 async function find(deps: SubscribeToolDeps, run: SubscribeRun): Promise<Reply> {
-  const { req, userId, conversationId, noCreate } = run;
+  const { conversationId, noCreate } = run;
   const setup = await readSetup(deps, run);
   if (setup == null) return OFF;
-  const user = personOf(req);
+  const user = personOf(run);
   const { id, role, tenantId } = user;
   const [all, held] = await Promise.all([
     deps.connections.list(),
-    conversationId ? deps.watches.list(userId, conversationId) : [],
+    conversationId ? deps.watches.list(id, conversationId) : [],
   ]);
   const usable = await Promise.all(
     all.map((entry) =>
@@ -393,7 +393,7 @@ async function find(deps: SubscribeToolDeps, run: SubscribeRun): Promise<Reply> 
   );
   const connections = all.filter((_, index) => usable[index]);
   /** Where others read the answer, what the person has connected is their own business. */
-  const isPrivate = !hasOtherReaders(req);
+  const isPrivate = !run.isShared;
   const services = await Promise.all(
     deps.providers.list(setup.settings).flatMap(({ provider }) => {
       const { follows, name, title } = provider;
@@ -423,7 +423,7 @@ async function find(deps: SubscribeToolDeps, run: SubscribeRun): Promise<Reply> 
   const governing = new Map(
     await Promise.all(
       [...new Set(held.map((watch) => watch.subscription))].map(
-        async (key) => [key, await deps.subscriptions.get(key, userId)] as const,
+        async (key) => [key, await deps.subscriptions.get(key, id)] as const,
       ),
     ),
   );
@@ -485,5 +485,7 @@ const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
 
 export const registerSubscribeTools: AutomationTools<SubscribeToolDeps>['register'] =
   tools.register;
+export const createSubscribeCaller: AutomationTools<SubscribeToolDeps>['createCaller'] =
+  tools.createCaller;
 export const createSubscribeToolResolver: AutomationTools<SubscribeToolDeps>['createResolver'] =
   tools.createResolver;

@@ -164,3 +164,11 @@ describe('the parameters of a caller', () => {
     expect(validateRequest({ ...base, ...unset }).valid).toBe(true);
   });
 });
+
+it.each(['id\nrest', 'id\r', 'id\u0000'])('refuses a parent_message_id of %j', (id) => {
+  const messages = [{ role: 'user', content: 'hi' }];
+  expect(validateRequest({ model: 'agent_test', messages, parent_message_id: id })).toEqual({
+    valid: false,
+    error: expect.stringContaining('parent_message_id'),
+  });
+});

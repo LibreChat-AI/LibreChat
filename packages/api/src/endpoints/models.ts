@@ -410,12 +410,13 @@ export async function fetchModels({
       }
     }
 
+    /** A gateway of the OpenAI endpoint gets the organization too, another endpoint's does not. */
+    const isForeign = baseURLIsStored || name !== EModelEndpoint.openAI;
     const url = new URL(`${(baseURL ?? '').replace(/\/+$/, '')}${azure ? '' : '/models'}`);
     if (
       !baseURLIsUserProvided &&
       process.env.OPENAI_ORGANIZATION &&
-      url.hostname.toLowerCase().includes('openai') &&
-      (!baseURLIsStored || isOpenAIHost(baseURL))
+      (isForeign ? isOpenAIHost(baseURL) : url.hostname.toLowerCase().includes('openai'))
     ) {
       options.headers['OpenAI-Organization'] = process.env.OPENAI_ORGANIZATION;
     }

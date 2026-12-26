@@ -1,5 +1,5 @@
-import { redactMessage } from '@librechat/data-schemas';
 import { ToolResultProtectionError } from '@librechat/agents';
+import { redactMessage, shortenErrorText } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   ViolationTypes,
@@ -212,7 +212,7 @@ export function createTerminalRunErrorObserver({
           ? (resolveModelStreamError(upstreamModelError) ?? resolveModelStreamError(error))
           : undefined);
       if (classifiedError != null) {
-        return classifiedError;
+        return shortenErrorText(classifiedError);
       }
 
       /** Unclassified: the provider's own explanation is the only account of what happened, and a
@@ -225,12 +225,14 @@ export function createTerminalRunErrorObserver({
             getProviderErrorMessage(error, maxProviderErrorChars));
       /** `internal` lets the client tell our own fault from a refusal it cannot explain, so it
        *  does not suggest leaving the conversation's files out of a failure they did not cause. */
-      return `${UPSTREAM_MODEL_ERROR_FALLBACK}\n${JSON.stringify({
-        type: ErrorTypes.UPSTREAM_MODEL_ERROR,
-        ...(status != null ? { status } : {}),
-        ...(isInternalModelFault(upstreamModelError, status) ? { internal: true } : {}),
-        ...(providerMessage != null ? { message: providerMessage } : {}),
-      })}`;
+      return shortenErrorText(
+        `${UPSTREAM_MODEL_ERROR_FALLBACK}\n${JSON.stringify({
+          type: ErrorTypes.UPSTREAM_MODEL_ERROR,
+          ...(status != null ? { status } : {}),
+          ...(isInternalModelFault(upstreamModelError, status) ? { internal: true } : {}),
+          ...(providerMessage != null ? { message: providerMessage } : {}),
+        })}`,
+      );
     },
     log(error: unknown, signal?: AbortSignal, details?: TerminalRunErrorDetails) {
       if (isAgentRunCancellation(error, signal)) {
@@ -344,9 +346,9 @@ export function getUserFacingRequestError(
   }
   if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
   const classified = resolveClassifiedProviderError(error, appConfig);
-  if (classified != null) return classified;
+  if (classified != null) return shortenErrorText(classified);
   const message = stripLangChainTroubleshootingUrl(error.message);
-  return message ? `${baseMessage}: ${message}` : baseMessage;
+  return message ? shortenErrorText(`${baseMessage}: ${message}`) : baseMessage;
 }
 
 /**
@@ -402,11 +404,11 @@ export function getUserFacingGenerationError(
     redactMessage(getSafeErrorText(text)),
   );
   if (classified != null) {
-    return classified;
+    return shortenErrorText(classified);
   }
   if (message == null || protectionEnabled) {
     return fallback;
   }
   const trimmed = message.trim();
-  return trimmed === '' ? fallback : redactMessage(getSafeErrorText(trimmed));
+  return trimmed === '' ? fallback : shortenErrorText(redactMessage(getSafeErrorText(trimmed)));
 }

@@ -13,6 +13,7 @@ import {
   OPENID_USER_ID_COOKIE,
   setOAuthCsrfCookie,
   setOAuthSessionCookie,
+  setOAuthSession,
   validateOAuthCsrf,
   generateOAuthCsrfToken,
 } from './csrf';
@@ -321,6 +322,69 @@ describe('setLocalSessionCookies', () => {
       `${expires.getTime()}~acme:user-1`,
       expect.objectContaining({ expires, sameSite: 'strict' }),
     );
+  });
+});
+
+describe('signing in while OAuth sign-ins are pending', () => {
+  const previous = process.env.JWT_SECRET;
+  beforeAll(() => {
+    process.env.JWT_SECRET = 'csrf-test-secret';
+  });
+  afterAll(() => {
+    process.env.JWT_SECRET = previous;
+  });
+
+  /** A browser that brings `oauth_session` of `holder`, or none. */
+  const browser = (holder?: string) => {
+    const cookies = holder ? { oauth_session: generateOAuthCsrfToken(holder) } : {};
+    const req = { cookies };
+    const res = { req, cookie: jest.fn(), clearCookie: jest.fn() } as unknown as Response;
+    return { req: req as unknown as Request, res };
+  };
+  const set = (res: Response) => (res.cookie as jest.Mock).mock.calls.map(([name]) => name);
+  const cleared = (res: Response) =>
+    (res.clearCookie as jest.Mock).mock.calls.map(([name]) => name);
+  const signIn = (res: Response, userId: string) =>
+    setLocalSessionCookies(res, {
+      userId,
+      refreshToken: 'refresh',
+      expires: new Date(Date.now() + 3600000),
+    });
+
+  it('ends them when another person signs in', () => {
+    const { res } = browser('first');
+
+    signIn(res, 'second');
+
+    expect(set(res)).not.toContain('oauth_session');
+    expect(cleared(res)).toEqual([
+      'oauth_session',
+      'oauth_csrf',
+      'oauth_csrf',
+      'oauth_csrf',
+      'oauth_csrf',
+    ]);
+  });
+
+  it.each([
+    ['the same person signs in again', 'first'],
+    ['the browser brings none', undefined],
+  ])('sets and clears nothing when %s', (_case, holder) => {
+    const { res } = browser(holder);
+
+    signIn(res, 'first');
+
+    expect(set(res)).not.toContain('oauth_session');
+    expect(cleared(res)).toEqual([]);
+  });
+
+  it('keeps the owner for another day with every new start', () => {
+    const { req, res } = browser('first');
+    req.user = { id: 'first' } as Request['user'];
+
+    setOAuthSession(req, res, jest.fn());
+
+    expect(set(res)).toContain('oauth_session');
   });
 });
 

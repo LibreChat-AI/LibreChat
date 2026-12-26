@@ -12,9 +12,9 @@ import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
 import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
+import { getSafeOAuthError, isExpiredGrantMessage } from './errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
-import { getSafeOAuthError } from './errors';
 import { isSystemUserId } from '~/mcp/enum';
 
 export class ReauthenticationRequiredError extends Error {
@@ -103,6 +103,12 @@ interface GetTokensParams {
   deleteTokens?: TokenMethods['deleteTokens'];
   /** Waiter-specific: aborting resolves this caller's wait with `null` without cancelling the shared redemption. */
   signal?: AbortSignal;
+  /**
+   * Waiter-specific: the provider has issued new tokens, and only storing them is left. Also called
+   * for a waiter that joins after that. Never called for a refusal, or for tokens another replica
+   * rotated.
+   */
+  onTokensIssued?: () => void;
   /**
    * Invoked inside the shared redemption after rotated tokens are persisted.
    * Runs even when the initiating waiter has already aborted its wait, so
@@ -258,6 +264,8 @@ export class MCPTokenStorage {
    */
   private static inflightRefreshes = new Map<string, Promise<MCPOAuthTokens | null>>();
   private static inflightRefreshControllers = new Map<string, AbortController>();
+  /** Resolves once the provider has issued the tokens of an in-flight redemption. */
+  private static inflightRefreshIssued = new Map<string, Promise<void>>();
   private static inflightRefreshOwners = new Map<string, string>();
   private static refreshTeardownCounts = new Map<string, number>();
 
@@ -1103,6 +1111,9 @@ export class MCPTokenStorage {
     const inflight = this.inflightRefreshes.get(refreshKey);
     if (inflight) {
       logger.debug(`${logPrefix} Joining in-flight token refresh`);
+      if (params.onTokensIssued) {
+        void this.inflightRefreshIssued.get(refreshKey)?.then(params.onTokensIssued);
+      }
       if (!params.rejectedCredentialSetId || !params.updateToken) {
         return this.raceWithAbort(inflight, signal);
       }
@@ -1137,6 +1148,13 @@ export class MCPTokenStorage {
      */
     const executionController = new AbortController();
     const staleTimerRef: { current?: NodeJS.Timeout } = {};
+    let markIssued = () => {};
+    const issued = new Promise<void>((resolve) => {
+      markIssued = resolve;
+    });
+    if (params.onTokensIssued) {
+      void issued.then(params.onTokensIssued);
+    }
     /** Reserve the local single-flight slot before the asynchronous distributed-fence read. */
     const refreshPromise = (async () => {
       const leaseGeneration = flowManager
@@ -1226,7 +1244,11 @@ export class MCPTokenStorage {
         }
         return await this.executeTokenRefresh({
           ...params,
-          refreshTokens,
+          refreshTokens: async (...args) => {
+            const tokens = await refreshTokens(...args);
+            markIssued();
+            return tokens;
+          },
           createToken,
           leasedRefreshToken: flight?.leasedRefreshToken,
           signal: executionController.signal,
@@ -1256,6 +1278,7 @@ export class MCPTokenStorage {
         if (this.inflightRefreshes.get(refreshKey) === refreshPromise) {
           this.inflightRefreshes.delete(refreshKey);
           this.inflightRefreshControllers.delete(refreshKey);
+          this.inflightRefreshIssued.delete(refreshKey);
           this.inflightRefreshOwners.delete(refreshKey);
         }
       });
@@ -1289,6 +1312,7 @@ export class MCPTokenStorage {
     staleTimerRef.current.unref?.();
     this.inflightRefreshes.set(refreshKey, refreshPromise);
     this.inflightRefreshControllers.set(refreshKey, executionController);
+    this.inflightRefreshIssued.set(refreshKey, issued);
     this.inflightRefreshOwners.set(refreshKey, ownerKey);
     return this.raceWithAbort(refreshPromise, signal);
   }
@@ -1866,17 +1890,22 @@ export class MCPTokenStorage {
       const errorMessage =
         refreshError instanceof Error ? refreshError.message : String(refreshError);
       const normalizedErrorMessage = errorMessage.toLowerCase();
-      /** An expired or revoked grant is routine: the user authorizes again, so it is not an error. */
-      const reauthorize =
+      const answered = !(refreshError instanceof MCPTokenRefreshUnavailableError);
+      let level: 'info' | 'warn' | 'error' = 'error';
+      if (
         refreshError instanceof ReauthenticationRequiredError ||
-        (!(refreshError instanceof MCPTokenRefreshUnavailableError) &&
-          (normalizedErrorMessage.includes('unauthorized_client') ||
-            normalizedErrorMessage.includes('invalid_grant') ||
-            isInvalidClientMessage(errorMessage)));
-      logger[reauthorize ? 'warn' : 'error'](
-        `${logPrefix} Failed to refresh tokens`,
-        getSafeErrorMetadata(refreshError),
-      );
+        (answered && isExpiredGrantMessage(errorMessage))
+      ) {
+        /** An expired or revoked grant is a normal state: the user signs in again. */
+        level = 'info';
+      } else if (
+        answered &&
+        (normalizedErrorMessage.includes('unauthorized_client') ||
+          isInvalidClientMessage(errorMessage))
+      ) {
+        level = 'warn';
+      }
+      logger[level](`${logPrefix} Failed to refresh tokens`, getSafeErrorMetadata(refreshError));
       if (
         refreshError instanceof ReauthenticationRequiredError ||
         refreshError instanceof MCPTokenRefreshUnavailableError

@@ -14,6 +14,7 @@ import type {
   EModelEndpoint,
   TConversation,
   TEndpointsConfig,
+  AgentRuntimeKind,
 } from 'librechat-data-provider';
 import type { NameLocalizer } from './payload';
 import type { ErrorSource } from './source';
@@ -54,6 +55,10 @@ export type ErrorEndpoint = {
   model?: string;
   /** The saved agent that produced the failure, when the agents map can resolve it. */
   agent?: Agent;
+  /** The resolved agent's display name, trimmed, when non-empty. */
+  agentName?: string;
+  /** Set when the agent runs on a remote A2A server or SDK runtime instead of `agent.provider`. */
+  runtime?: AgentRuntimeKind;
   /**
    * The reader, not the deployment, maintains the endpoint's credentials (key, URL or both).
    * Undefined where no endpoint configuration is available to this viewer, as on a shared link.
@@ -85,7 +90,23 @@ export type ErrorEnvironment = {
 };
 
 /** What an agent ran against: its provider (an endpoint id) and model, and the saved agent if any. */
-type AgentIdentity = { agent?: AgentDisplay; endpoint?: string; model?: string };
+type AgentIdentity = {
+  agent?: AgentDisplay;
+  endpoint?: string;
+  model?: string;
+  runtime?: AgentRuntimeKind;
+};
+
+/** Whether the agent runs on a remote server or SDK runtime instead of its stored `provider`. */
+function getAgentRuntime(agent: AgentDisplay | Agent | undefined): AgentRuntimeKind | undefined {
+  if (agent == null) {
+    return undefined;
+  }
+  if (agent.runtime != null) {
+    return agent.runtime;
+  }
+  return agent.sdk_runtime != null ? 'other' : undefined;
+}
 
 /**
  * Resolves an agent id the way the transcript's sibling headers do: a saved agent through the
@@ -98,6 +119,10 @@ function resolveAgentId(
 ): AgentIdentity {
   const agent = agentsMap?.[stripAgentIdSuffix(agentId)];
   if (agent != null) {
+    const runtime = getAgentRuntime(agent);
+    if (runtime != null) {
+      return { agent, runtime };
+    }
     return { agent, endpoint: agent.provider || undefined, model: agent.model ?? undefined };
   }
   if (stripAgentIdSuffix(agentId).startsWith(Constants.MODEL_SPEC_AGENT_PREFIX)) return {};
@@ -215,19 +240,26 @@ export function resolveErrorEndpoint(
   const agentIdentity = agentRow
     ? resolveAgentRow(agentsMap, { partAgentId, rowModel, conversationAgentId })
     : undefined;
-  const rowProvider = agentRow ? agentIdentity?.endpoint : rowEndpoint;
+  const savedAgent = agentIdentity?.agent
+    ? savedAgents?.[stripAgentIdSuffix(agentIdentity.agent.id)]
+    : undefined;
+  const runtime = agentIdentity?.runtime ?? getAgentRuntime(savedAgent);
+  const agentProvider = runtime == null ? agentIdentity?.endpoint : undefined;
+  const agentModel = runtime == null ? agentIdentity?.model : undefined;
+  const rowProvider = agentRow ? agentProvider : rowEndpoint;
   const endpoint = payloadEndpoint ?? rowProvider;
   const endpointType = endpoint
     ? (getEndpointField(endpointsConfig, endpoint, 'type') as EModelEndpoint | undefined)
     : undefined;
+  const agentName = agentIdentity?.agent?.name?.trim() || savedAgent?.name?.trim() || undefined;
   return {
     endpoint,
     endpointType,
     provider: endpoint ? getProviderName(endpoint, localize) : undefined,
-    model: agentRow ? agentIdentity?.model : rowModel,
-    agent: agentIdentity?.agent
-      ? savedAgents?.[stripAgentIdSuffix(agentIdentity.agent.id)]
-      : undefined,
+    model: agentRow ? agentModel : rowModel,
+    agent: savedAgent,
+    agentName,
+    runtime,
     userProvidesCredentials: resolveCredentialOwnership(endpointsConfig, endpoint),
     compactionAvailable: environment.compactionEnabled === true && supportsCompaction(rowEndpoint),
     endpointsConfig,

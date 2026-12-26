@@ -92,7 +92,7 @@ describe('Slack workspace administration', () => {
 
   beforeAll(async () => {
     mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    await db.connect(mongo.getUri());
+    await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(db);
     channels = createMethods(db);
     storage = createSlackWorkspaceStorage(db);

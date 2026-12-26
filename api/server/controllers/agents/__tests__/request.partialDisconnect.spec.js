@@ -45,6 +45,7 @@ jest.mock('@librechat/data-schemas', () => ({
   captureGenerationWrites: jest.requireActual('@librechat/data-schemas').captureGenerationWrites,
   logger: mockLogger,
   redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
+  shortenErrorText: jest.requireActual('@librechat/data-schemas').shortenErrorText,
   tenantStorage: {
     run: (...args) => mockTenantStorageRun(...args),
   },
@@ -59,6 +60,7 @@ jest.mock('@librechat/api', () => ({
   isManualFire: jest.requireActual('@librechat/api').isManualFire,
   readEventBinding: jest.requireActual('@librechat/api').readEventBinding,
   readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
+  announceTurn: jest.requireActual('@librechat/api').announceTurn,
   updateChatTurnState: jest.requireActual('@librechat/api').updateChatTurnState,
   isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,

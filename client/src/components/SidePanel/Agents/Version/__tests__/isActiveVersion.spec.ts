@@ -473,4 +473,195 @@ describe('isActiveVersion', () => {
     const unlisted = createVersion();
     expect(findActiveVersion([saved, unlisted], current)).toBe(unlisted);
   });
+
+  describe('runtime, model, parameters, and restorable fields', () => {
+    test('distinguishes versions that differ only in sdk_runtime', () => {
+      const remoteA = createVersion({
+        provider: 'openAI',
+        model: 'a2a-alpha',
+        sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+      });
+      const local = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+      });
+      const remoteB = createVersion({
+        provider: 'openAI',
+        model: 'a2a-beta',
+        sdk_runtime: { id: 'a2a-beta', protocolVersion: 1 },
+      });
+      const versions = [remoteB, local, remoteA];
+
+      expect(
+        findActiveVersion(versions, createAgentState({ provider: 'openAI', model: 'gpt-4o' })),
+      ).toBe(local);
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'openAI',
+            model: 'a2a-alpha',
+            sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+          }),
+        ),
+      ).toBe(remoteA);
+    });
+
+    test('distinguishes versions that differ only in model, provider, or model_parameters', () => {
+      const v1 = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        model_parameters: { temperature: 0.2 },
+      });
+      const v2 = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.2 },
+      });
+      const v3 = createVersion({
+        provider: 'anthropic',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.2 },
+      });
+      const v4 = createVersion({
+        provider: 'anthropic',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.8 },
+      });
+      const versions = [v4, v3, v2, v1];
+
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o-mini',
+            model_parameters: { temperature: 0.2 },
+          }),
+        ),
+      ).toBe(v1);
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o',
+            model_parameters: { temperature: 0.2 },
+          }),
+        ),
+      ).toBe(v2);
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'anthropic',
+            model: 'gpt-4o',
+            model_parameters: { temperature: 0.2 },
+          }),
+        ),
+      ).toBe(v3);
+    });
+
+    test('distinguishes empty model_parameters from non-empty ones while keeping old versions matching', () => {
+      const withoutParams = createVersion({ provider: 'openAI', model: 'gpt-4o' });
+      const withParams = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.7 },
+      });
+
+      expect(
+        findActiveVersion(
+          [withParams, withoutParams],
+          createAgentState({ provider: 'openAI', model: 'gpt-4o', model_parameters: {} }),
+        ),
+      ).toBe(withoutParams);
+      expect(
+        findActiveVersion(
+          [withParams, withoutParams],
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o',
+            model_parameters: { temperature: 0.7 },
+          }),
+        ),
+      ).toBe(withParams);
+    });
+
+    test('old versions without newer fields still match a current local agent', () => {
+      const legacy = createVersion();
+      const current = createAgentState({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        model_parameters: {},
+        sdk_runtime: null,
+        category: 'general',
+        text_only: false,
+        allow_parameter_overrides: null,
+        allow_caller_instructions: null,
+        memory_access: null,
+        code_environment_ids: [],
+        code_additional_workspace_ids: [],
+      });
+      expect(findActiveVersion([legacy], current)).toBe(legacy);
+    });
+
+    test('distinguishes other restorable fields such as text_only, recursion_limit, and subagents', () => {
+      const base = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        recursion_limit: 25,
+        text_only: false,
+      });
+      const tuned = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        recursion_limit: 40,
+        text_only: true,
+      });
+      expect(
+        findActiveVersion(
+          [tuned, base],
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o',
+            recursion_limit: 25,
+            text_only: false,
+          }),
+        ),
+      ).toBe(base);
+    });
+
+    test('matches S3 avatars whose presigned query string refreshed without a new version', () => {
+      const version = createVersion({
+        avatar: {
+          source: 's3',
+          filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=old',
+        },
+      });
+      const refreshed = createAgentState({
+        avatar: {
+          source: 's3',
+          filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=new',
+        },
+      });
+      const replaced = createAgentState({
+        avatar: {
+          source: 's3',
+          filepath: 'https://bucket.example.com/avatars/b.png?X-Amz-Signature=new',
+        },
+      });
+
+      expect(findActiveVersion([version], refreshed)).toBe(version);
+      expect(findActiveVersion([version], replaced)).toBeNull();
+
+      const localOne = createVersion({
+        avatar: { source: 'local', filepath: '/images/avatar?id=one' },
+      });
+      const localTwo = createAgentState({
+        avatar: { source: 'local', filepath: '/images/avatar?id=two' },
+      });
+      expect(findActiveVersion([localOne], localTwo)).toBeNull();
+    });
+  });
 });

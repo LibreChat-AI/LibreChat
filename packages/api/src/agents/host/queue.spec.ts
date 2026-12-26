@@ -1,0 +1,160 @@
+import express from 'express';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import type { RunHostSettings } from './settings';
+import type { RunHostTarget } from './client';
+import {
+  AgentTriggerServiceUnavailableError,
+  createAgentTriggerService,
+} from '../triggers/service';
+import { createRunQueueClient, createRunQueueRouter } from './queue';
+import { createAgentTriggerEnvelope } from '../triggers/envelope';
+import { withRunTicket } from './context';
+import { mintRunTicket } from './ticket';
+
+const token = 'service-token-'.repeat(4);
+const secret = 'web-only-secret';
+const user = '507f1f77bcf86cd799439011';
+const availableAt = new Date('2026-12-23T12:00:00.000Z');
+const producerLeaseUntil = new Date('2026-12-23T12:05:00.000Z');
+
+const envelope = createAgentTriggerEnvelope({
+  mode: 'fire',
+  requestId: 'request-1',
+  deliveryId: 'delivery-1',
+  receivedAt: 20,
+  principal: { id: user, tenantId: 'tenant-1' },
+  target: { agentId: 'agent-1' },
+  event: {
+    id: 'event-1',
+    type: 'resource.ready',
+    occurredAt: 10,
+    source: { id: 'source-1', type: 'internal' },
+    payload: { 'file.name': 'kept' },
+  },
+  input: 'Handle it.',
+});
+const receipt = {
+  id: 'row-1',
+  deliveryKey: 'key-1',
+  status: 'pending' as const,
+  availableAt,
+  replayed: false,
+};
+
+const enqueue = jest.fn();
+const expediteCompletionWakeups = jest.fn();
+let server: Server;
+let client: ReturnType<typeof createRunQueueClient>;
+let target: RunHostTarget;
+let configured: RunHostSettings | undefined;
+
+beforeAll(async () => {
+  const app = express();
+  app.use(
+    '/api/agents/host',
+    createRunQueueRouter({
+      settings: () => configured,
+      service: { enqueue, expediteCompletionWakeups },
+      signingSecret: () => secret,
+    }),
+  );
+  server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  target = { url: `http://127.0.0.1:${port}`, token };
+  client = createRunQueueClient({ web: target, queueTimeoutMs: 5000 });
+});
+
+afterAll(() => new Promise((resolve) => server.close(resolve)));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  enqueue.mockResolvedValue(receipt);
+});
+
+const ticket = (claims = { runId: 'run-1', userId: user, tenantId: 'tenant-1' }) =>
+  mintRunTicket(claims, secret).ticket;
+
+describe('work a run queues from another process', () => {
+  it('is not taken while runs execute in the web process', async () => {
+    await expect(client.wake({ deliveryKeys: ['key-1'] })).rejects.toThrow('404');
+    configured = {
+      tokens: [token],
+      host: target,
+      web: target,
+      queueTimeoutMs: 5000,
+      tokenTimeoutMs: 5000,
+      ticketGraceMs: 1000,
+    };
+    await client.wake({ deliveryKeys: ['key-1'] });
+    expect(expediteCompletionWakeups).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not taken from someone without the service token', async () => {
+    const stranger = createRunQueueClient({
+      web: { ...target, token: 'x'.repeat(token.length) },
+      queueTimeoutMs: 5000,
+    });
+    await expect(stranger.wake({ deliveryKeys: ['key-1'] })).rejects.toThrow('401');
+    await expect(withRunTicket(ticket(), () => stranger.enqueue(envelope))).rejects.toThrow('401');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('reaches the queue unchanged, dates included, and answers with its receipt', async () => {
+    const options = { orderingKey: 'lane', availableAt, producerLeaseUntil };
+    const answer = await withRunTicket(ticket(), () => client.enqueue(envelope, options));
+    expect(answer).toEqual(receipt);
+    expect(enqueue).toHaveBeenCalledWith(envelope, options);
+  });
+
+  it('is refused without a run', async () => {
+    await expect(client.enqueue(envelope)).rejects.toThrow('Only a run');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another user', () => ticket({ runId: 'run-1', userId: 'other', tenantId: 'tenant-1' })],
+    ['another tenant', () => ticket({ runId: 'run-1', userId: user, tenantId: 'tenant-2' })],
+    ['a forged ticket', () => mintRunTicket({ runId: 'run-1', userId: user }, 'guess').ticket],
+  ])('is refused for %s', async (_name, issue) => {
+    await expect(withRunTicket(issue(), () => client.enqueue(envelope))).rejects.toThrow('403');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('can be tried again later when the queue is not ready', async () => {
+    enqueue.mockRejectedValue(new AgentTriggerServiceUnavailableError('not ready'));
+    await expect(withRunTicket(ticket(), () => client.enqueue(envelope))).rejects.toBeInstanceOf(
+      AgentTriggerServiceUnavailableError,
+    );
+  });
+});
+
+describe('a trigger service in a process that only executes runs', () => {
+  it('is ready without a queue of its own and passes work and wake-ups on', async () => {
+    let settled: (event: { userId: string; conversationId: string }) => void = () => {};
+    const service = createAgentTriggerService({
+      subscribeGenerationSettled: (listener) => {
+        settled = listener;
+        return () => {};
+      },
+    });
+    expect(service.isReady()).toBe(false);
+    await service.initialize({ producer: client });
+    expect(service.isReady()).toBe(true);
+
+    await withRunTicket(ticket(), () => service.enqueue(envelope));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+
+    service.expediteCompletionWakeups({ deliveryKeys: ['key-1'] });
+    settled({ userId: user, conversationId: 'conversation-1' });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(expediteCompletionWakeups.mock.calls).toEqual(
+      expect.arrayContaining([
+        [{ deliveryKeys: ['key-1'] }],
+        [{ user, conversationId: 'conversation-1', settled: true }],
+      ]),
+    );
+  });
+});

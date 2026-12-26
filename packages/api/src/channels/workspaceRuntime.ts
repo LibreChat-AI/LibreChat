@@ -1,7 +1,11 @@
 import { SystemCapabilities } from '@librechat/data-schemas';
 import { channelConfigSchema } from 'librechat-data-provider';
+import type {
+  AppConfig,
+  SlackWorkspaceStorage,
+  DiscordBrowserSessionStorage,
+} from '@librechat/data-schemas';
 import type { ChannelConfig, SlackWorkspaceManifest } from 'librechat-data-provider';
-import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { SlackWorkspacePrincipal, SlackWorkspaceFetch } from './workspaces';
 import type { SlackWorkspaceHandlers } from './workspaceHttp';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -104,6 +108,8 @@ export function createSlackWorkspaceRuntime(
     clientBaseUrl: string;
     fetch: SlackWorkspaceFetch;
     gatewaySeen?: () => Promise<boolean>;
+    browserSessions: DiscordBrowserSessionStorage;
+    sessionSecret: string;
     logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
   },
 ): SlackWorkspaceHandlers {

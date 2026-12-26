@@ -2379,6 +2379,13 @@ export function deleteSchedule(id: string): Promise<{ id: string }> {
   return request.delete(endpoints.schedule(id));
 }
 
+export function decideScheduleWait(
+  id: string,
+  payload: sch.TDecideScheduleWait,
+): Promise<sch.TSchedule> {
+  return request.post(endpoints.scheduleWait(id), payload);
+}
+
 export function runScheduleNow(id: string): Promise<sch.TScheduleRunNowResponse> {
   return request.post(endpoints.runSchedule(id), {});
 }
@@ -2522,6 +2529,27 @@ export function openPublicEmbed(linkId: string, ticket: string): Promise<ex.TArt
 /** The same for a reader of the shared chat that shows it. */
 export function openSharedEmbed(shareId: string, ticket: string): Promise<ex.TArtifactSlot> {
   return request.post(endpoints.sharedArtifactEmbeds(shareId), { ticket });
+}
+
+/** A check that takes this long is given up, so that the next one can ask. */
+const CHECK_TIMEOUT_MS = 10_000;
+
+export function checkPublicArtifact(
+  linkId: string,
+  shown: ex.TArtifactCheckRequest,
+): Promise<ex.TArtifactCheck> {
+  return request.post(endpoints.publicArtifactCheck(linkId), shown, { timeout: CHECK_TIMEOUT_MS });
+}
+
+export function checkSharedArtifact(
+  shareId: string,
+  artifactId: string,
+  version: number,
+  shown: ex.TArtifactCheckRequest,
+): Promise<ex.TArtifactCheck> {
+  return request.post(endpoints.sharedArtifactCheck(shareId, artifactId, version), shown, {
+    timeout: CHECK_TIMEOUT_MS,
+  });
 }
 
 export function listArtifactVersions(

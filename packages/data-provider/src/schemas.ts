@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
 import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
+import type { A2ADroppedFileReason } from './a2a';
 import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
 import {
@@ -21,6 +22,7 @@ import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
 import { imageEditSchema } from './imageEdit';
+import { A2A_DROPPED_FILE_TYPE } from './a2a';
 import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
@@ -1342,13 +1344,15 @@ export type WorkspaceChange = {
 };
 
 export type TAttachmentMetadata = {
-  type?: Tools;
+  type?: Tools | typeof A2A_DROPPED_FILE_TYPE;
   messageId: string;
   toolCallId: string;
   /** Saved-agent owner when provider tool-call ids repeat across handoffs. */
   agentId?: string;
   /** Host run-step owner when one agent repeats a provider tool-call id. */
   stepId?: string;
+  /** Why a remote agent's returned file was not stored. */
+  droppedReason?: A2ADroppedFileReason;
   workspaceChange?: WorkspaceChange;
   [Tools.memory]?: MemoryArtifact;
   [Tools.ui_resources]?: UIResource[];

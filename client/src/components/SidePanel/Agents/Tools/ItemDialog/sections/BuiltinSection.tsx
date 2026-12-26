@@ -142,8 +142,6 @@ function MemoryUse({ value, onChange }: MemoryUseProps) {
       )}
       <ChoiceCards
         aria-labelledby={titleId}
-        /* Three descriptions side by side do not fit a phone. */
-        className="max-sm:grid-flow-row"
         value={value ?? ''}
         onChange={(next) => {
           if (isMemoryChoice(next)) onChange(next);

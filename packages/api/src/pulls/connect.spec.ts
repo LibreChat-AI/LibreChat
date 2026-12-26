@@ -208,12 +208,18 @@ describe('callback', () => {
     /** Before the flow is known to be this browser's, the page names no flow. */
     ['no state', { code: 'c' }, bound(), 'missing_state', ''],
     ['no code', { state: 's' }, bound(), 'missing_code', flowParam],
-    ['a browser that did not start the flow', { state: 's', code: 'c' }, {}, 'invalid_state', ''],
+    [
+      'a browser that did not start the flow',
+      { state: 's', code: 'c' },
+      {},
+      'session_required',
+      '',
+    ],
     [
       "another user's session",
       { state: 's', code: 'c' },
       { [OAUTH_SESSION_COOKIE]: generateOAuthCsrfToken('u2', env.JWT_SECRET) },
-      'invalid_state',
+      'session_required',
       '',
     ],
     [

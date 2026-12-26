@@ -1,13 +1,13 @@
 import { useId, useState } from 'react';
 import { Controller } from 'react-hook-form';
-import { Checkbox, InfoHoverCard, Label } from '@librechat/client';
+import { Checkbox, InfoHoverCard, Label, Radio } from '@librechat/client';
 import type { ScheduleForm } from './form';
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
 import { useLocalize } from '~/hooks';
 import Authorize from './Authorize';
 import { FORM_ID } from './values';
 
-/** What the schedule's runs may count on: whether every MCP server must be ready, and,
+/** What the schedule's runs may count on: what happens without an MCP server, and,
  *  where consent is on, what the agent may use while its owner is away. */
 export default function Tools({ f }: { f: ScheduleForm }) {
   const localize = useLocalize();
@@ -43,23 +43,24 @@ export function ToolFields({ f, formId = FORM_ID }: { f: ScheduleForm; formId?: 
         name="mcpStrict"
         control={control}
         render={({ field }) => (
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id={`${formId}-mcp-strict`}
-              checked={field.value}
-              aria-labelledby={`${formId}-mcp-strict-label`}
-              onCheckedChange={(checked) => field.onChange(checked === true)}
-            />
+          <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-1">
-              <Label
-                id={`${formId}-mcp-strict-label`}
-                htmlFor={`${formId}-mcp-strict`}
-                className="text-sm font-medium"
-              >
+              <span id={`${formId}-mcp-strict-label`} className="text-sm font-medium">
                 {localize('com_ui_schedule_mcp_strict')}
-              </Label>
+              </span>
               <InfoHoverCard icon="info" text={localize('com_ui_schedule_mcp_strict_note')} />
             </div>
+            <Radio
+              fullWidth={true}
+              wrap={true}
+              aria-labelledby={`${formId}-mcp-strict-label`}
+              options={[
+                { value: 'run', label: localize('com_ui_schedule_mcp_strict_run') },
+                { value: 'skip', label: localize('com_ui_schedule_mcp_strict_skip') },
+              ]}
+              value={field.value ? 'skip' : 'run'}
+              onChange={(value) => field.onChange(value === 'skip')}
+            />
           </div>
         )}
       />

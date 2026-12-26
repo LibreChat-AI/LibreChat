@@ -28,7 +28,7 @@ const callerAccess = [
   keyRunContext,
 ];
 
-const admitRun = createRunAdmission({
+const steps = {
   limiters: agentRunLimiters,
   protectOutput: admitResponsesOutputProtection,
   attachSignIn: backgroundSignIn.attach,
@@ -41,6 +41,9 @@ const admitRun = createRunAdmission({
     findKeyAnswer: db.findKeyAnswer,
     logger,
   }),
-});
+};
+const admitRun = createRunAdmission(steps);
+/** The same without the rate limits, which are counted before a run is handed over. */
+const executeRun = createRunAdmission({ ...steps, limiters: [] });
 
-module.exports = { admitRun, callerAccess };
+module.exports = { admitRun, executeRun, callerAccess };

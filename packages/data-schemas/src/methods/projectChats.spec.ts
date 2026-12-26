@@ -94,10 +94,10 @@ const texts = async (chat: ProjectChat) => (await read(chat))?.messages.map(({ t
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = createMethods(mongoose);
-  await Promise.all([links().init(), files().init()]);
+  await Promise.all([links().createIndexes(), files().createIndexes()]);
 });
 
 afterAll(async () => {

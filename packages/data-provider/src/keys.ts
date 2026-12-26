@@ -161,6 +161,7 @@ export enum QueryKeys {
   artifactLink = 'artifactLink',
   artifactLive = 'artifactLive',
   publicArtifact = 'publicArtifact',
+  artifactCheck = 'artifactCheck',
   sharedArtifact = 'sharedArtifact',
   chatArtifacts = 'chatArtifacts',
   /* Skill tree (phase 2 — filesystem-style node view) */
@@ -368,6 +369,7 @@ export enum MutationKeys {
   updateSchedule = 'updateSchedule',
   deleteSchedule = 'deleteSchedule',
   runSchedule = 'runSchedule',
+  decideScheduleWait = 'decideScheduleWait',
   confirmScheduleMCPConsent = 'confirmScheduleMCPConsent',
   revokeScheduleMCPConsent = 'revokeScheduleMCPConsent',
   pairCodeEnvironment = 'pairCodeEnvironment',

@@ -1,0 +1,372 @@
+import React, { useRef, useState } from 'react';
+import { RecoilRoot } from 'recoil';
+import { useForm } from 'react-hook-form';
+import { MemoryRouter } from 'react-router-dom';
+import { atom, createStore, Provider, useAtomValue } from 'jotai';
+import { render, act, fireEvent, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { APPROVAL_EXPIRED_ERROR, ContentTypes, QueryKeys } from 'librechat-data-provider';
+import {
+  AskAnswerHostProvider,
+  approvalTextAtom,
+  askAnswerTextAtom,
+  expandedAskActionsAtom,
+  pendingApprovalActionFamily,
+} from '@librechat/chat/react';
+import type { Agents, TMessage } from 'librechat-data-provider';
+import type { ExtendedFile, ChatFormValues } from '~/common';
+import {
+  getAskAnswerDraftId,
+  getPendingDraftId,
+  getPauseDraftId,
+  setFilesDraft,
+  getDraft,
+  setDraft,
+} from '~/utils';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { ChatFormProvider, useChatFormContext } from '~/Providers';
+import useKeptPauseText from './useKeptPauseText';
+import { useAutoSave } from './useAutoSave';
+
+const submittingAtom = atom(true);
+const action = { actionId: 'a1', responseMessageId: 'reply' } as Agents.PendingAction;
+const reply = (content: unknown[]) =>
+  [{ messageId: 'reply', isCreatedByUser: false, content }] as unknown as TMessage[];
+const asking = reply([
+  { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask' } },
+  { type: 'ask_user_question', ask_user_question: { actionId: 'a1', question: {} } },
+]);
+const ended = (error: string) =>
+  reply([
+    { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask' } },
+    { type: ContentTypes.ERROR, error },
+  ]);
+
+/** The composer as `ChatForm` wires it: autosave first, on the answer's key while the question is
+ *  moved here, then the hook under test. */
+function Composer({ index }: { index: number }) {
+  const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const { register } = useChatFormContext();
+  const [files, setFiles] = useState(new Map<string, ExtendedFile>());
+  const isSubmitting = useAtomValue(submittingAtom);
+  const pending = useAtomValue(pendingApprovalActionFamily('chat-1'));
+  const moved = useAtomValue(expandedAskActionsAtom);
+  useAutoSave({
+    index,
+    conversationId: 'chat-1',
+    isSubmitting,
+    draftId:
+      pending && moved.includes(pending.actionId) ? getAskAnswerDraftId(pending.actionId) : null,
+    textAreaRef,
+    files,
+    setFiles,
+  });
+  useKeptPauseText('chat-1', textAreaRef, index);
+  const { ref, ...field } = register('text');
+  return (
+    <textarea
+      {...field}
+      ref={(element) => {
+        ref(element);
+        textAreaRef.current = element;
+      }}
+    />
+  );
+}
+
+function Form({ children }: { children: React.ReactNode }) {
+  const methods = useForm<ChatFormValues>({ defaultValues: { text: '' } });
+  return <ChatFormProvider {...methods}>{children}</ChatFormProvider>;
+}
+
+describe('useKeptPauseText', () => {
+  let store: ReturnType<typeof createStore>;
+  let queryClient: QueryClient;
+
+  const show = (messages: TMessage[]) =>
+    queryClient.setQueryData([QueryKeys.messages, 'chat-1'], messages);
+  /** Lets the query cache tell its readers, which it does on the next task. */
+  const settle = (change: () => void = () => undefined) =>
+    act(async () => {
+      change();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+  beforeEach(() => {
+    localStorage.clear();
+    queryClient = new QueryClient();
+    queryClient.setQueryData([QueryKeys.files], []);
+    show(asking);
+    store = createStore();
+    store.set(pendingApprovalActionFamily('chat-1'), action);
+  });
+
+  const mount = ({ own = store, saveDrafts = true, temporary = false, index = 0 } = {}) => {
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <RecoilRoot>
+            <Provider store={own}>
+              <ChatSettingsContext.Provider
+                value={{ ...defaultChatSettings, saveDrafts, isTemporary: temporary }}
+              >
+                <AskAnswerHostProvider saveDrafts={saveDrafts}>
+                  <Form>
+                    <Composer index={index} />
+                  </Form>
+                </AskAnswerHostProvider>
+              </ChatSettingsContext.Provider>
+            </Provider>
+          </RecoilRoot>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const composer = within(view.container).getByRole<HTMLTextAreaElement>('textbox');
+    return { ...view, composer };
+  };
+
+  const type = (composer: HTMLTextAreaElement, value: string) =>
+    fireEvent.input(composer, { target: { value } });
+
+  const expire = (error = APPROVAL_EXPIRED_ERROR) =>
+    settle(() => {
+      store.set(pendingApprovalActionFamily('chat-1'), null);
+      show(ended(error));
+    });
+
+  it('adds the unsent answer after what the composer holds, and keeps it once the run ends', async () => {
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const { composer } = mount();
+    type(composer, 'my own draft');
+
+    await expire();
+
+    expect(composer).toHaveValue('my own draft\n\na ripe mango');
+    expect(getDraft(getAskAnswerDraftId('a1'))).toBeFalsy();
+    expect(getDraft('chat-1')).toBe('my own draft\n\na ripe mango');
+    await settle(() => store.set(submittingAtom, false));
+    expect(composer).toHaveValue('my own draft\n\na ripe mango');
+  });
+
+  it('reads the pause off the reply where none is kept beside the list, as in a side chat', async () => {
+    const question = { actionId: 'a1', question: { question: 'Which fruit?' } };
+    show(reply([{ type: 'ask_user_question', ask_user_question: question }]));
+    store = createStore();
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ index: 1 });
+    await settle();
+
+    await settle(() => show(ended(APPROVAL_EXPIRED_ERROR)));
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('takes no notice of a pending record main chat left behind, in a side chat', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ index: 1 });
+    await settle();
+
+    await settle(() => show(ended(APPROVAL_EXPIRED_ERROR)));
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('finds the expiry on a rerun reply that later messages follow', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount();
+    const later = {
+      messageId: 'later',
+      isCreatedByUser: false,
+      content: [],
+    } as unknown as TMessage;
+
+    await settle(() => {
+      store.set(pendingApprovalActionFamily('chat-1'), null);
+      show([...ended(APPROVAL_EXPIRED_ERROR), later]);
+    });
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it("saves under autosave's own key while another tab has attachments on the chat", async () => {
+    localStorage.setItem('librechat-live-tab:other', JSON.stringify({ seenAt: Date.now() }));
+    setFilesDraft('chat-1', { fileIds: ['theirs'], pendingPastes: {}, tabId: 'other' });
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    mount();
+
+    await expire();
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+
+    expect(getDraft('chat-1')).toBeFalsy();
+    expect(getDraft(getPendingDraftId(0))).toBe('a ripe mango');
+  });
+
+  it('writes no draft of the chat when drafts are off', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ saveDrafts: false });
+
+    await expire();
+
+    expect(composer).toHaveValue('a ripe mango');
+    expect(getDraft('chat-1')).toBeFalsy();
+  });
+
+  it.each([
+    ['writes no draft of a temporary chat', 0, ''],
+    ['saves the draft of a side chat beside a temporary main chat', 1, 'a ripe mango'],
+  ])('%s', async (_, index, draft) => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ temporary: true, index });
+
+    await expire();
+
+    expect(composer).toHaveValue('a ripe mango');
+    expect(getDraft('chat-1') || '').toBe(draft);
+  });
+
+  it('hands over an answer held in memory while draft saving is off', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ saveDrafts: false });
+    type(composer, 'an older message');
+
+    await expire();
+
+    expect(composer).toHaveValue('an older message\n\na ripe mango');
+  });
+
+  it('gives each tab on the chat back what was typed in it', async () => {
+    const other = createStore();
+    other.set(pendingApprovalActionFamily('chat-1'), action);
+    other.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } });
+    mount();
+    const second = mount({ own: other });
+
+    await expire();
+    await settle(() => other.set(pendingApprovalActionFamily('chat-1'), null));
+
+    expect(second.composer).toHaveValue('wrong folder');
+  });
+
+  it('hands over the notes typed into approval cards', async () => {
+    store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } });
+    const { composer } = mount();
+
+    await expire();
+
+    expect(composer).toHaveValue('wrong folder');
+    expect(store.get(approvalTextAtom)).toEqual({});
+  });
+
+  it('finds the answer again in a tab opened after the question expired', async () => {
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    mount().unmount();
+    store = createStore();
+    store.set(submittingAtom, false);
+    show(ended(APPROVAL_EXPIRED_ERROR));
+
+    const { composer } = mount();
+    await settle();
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('keeps the text of a new pause on a reply that carries an older expiry', async () => {
+    const older = { type: ContentTypes.ERROR, error: APPROVAL_EXPIRED_ERROR };
+    const next = { type: ContentTypes.TOOL_CALL, tool_call: { id: 'ask-2' } };
+    show(reply([older, next]));
+    const second = { ...action, actionId: 'a2' };
+    store.set(pendingApprovalActionFamily('chat-1'), second);
+    store.set(askAnswerTextAtom, { a2: 'a ripe mango' });
+    const { composer } = mount();
+    expect(composer).toHaveValue('');
+
+    await settle(() => {
+      store.set(pendingApprovalActionFamily('chat-1'), null);
+      show(reply([older, next, older]));
+    });
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('keeps an answer whose words the draft already contains', async () => {
+    store.set(askAnswerTextAtom, { a1: 'staging' });
+    const { composer } = mount();
+    type(composer, 'compare staging and prod');
+
+    await expire();
+
+    expect(composer).toHaveValue('compare staging and prod\n\nstaging');
+  });
+
+  it('takes the answer of the pause last recorded, not of one this tab saw earlier', async () => {
+    const { composer } = mount();
+    setDraft({ id: getPauseDraftId('chat-1'), value: 'a2\nreply' });
+    setDraft({ id: getAskAnswerDraftId('a2'), value: 'a ripe mango' });
+
+    await expire();
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('leaves a later pause of another tab alone while this one still shows an older expiry', async () => {
+    const record = getPauseDraftId('chat-1');
+    setDraft({ id: record, value: 'a2\nreply-2' });
+    setDraft({ id: getAskAnswerDraftId('a2'), value: 'a ripe mango' });
+    store = createStore();
+    store.set(submittingAtom, false);
+    show(ended(APPROVAL_EXPIRED_ERROR));
+
+    const { composer } = mount();
+    await settle();
+
+    expect(composer).toHaveValue('');
+    expect(getDraft(getAskAnswerDraftId('a2'))).toBe('a ripe mango');
+    expect(getDraft(record)).toBe('a2\nreply-2');
+  });
+
+  it('keeps what this tab typed in the card when another tab saved something after it', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a green pear' });
+    const { composer } = mount();
+
+    await expire();
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('keeps the answer typed after the question moved to the composer', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe' });
+    store.set(expandedAskActionsAtom, ['a1']);
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe' });
+    const { composer } = mount();
+    expect(composer).toHaveValue('a ripe');
+    type(composer, 'a ripe mango');
+
+    await expire();
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it('brings nothing back that was deleted after the question moved to the composer', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    store.set(expandedAskActionsAtom, ['a1']);
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const { composer } = mount();
+    type(composer, '');
+
+    await expire();
+
+    expect(composer).toHaveValue('');
+  });
+
+  it('leaves the composer alone when the run ends any other way', async () => {
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const { composer } = mount();
+
+    await expire('quota exceeded');
+
+    expect(composer).toHaveValue('');
+    expect(getDraft(getAskAnswerDraftId('a1'))).toBe('a ripe mango');
+  });
+});

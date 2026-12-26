@@ -61,6 +61,19 @@ export function getSafeOAuthErrorCode(error: unknown): OAuthErrorCode | undefine
   return undefined;
 }
 
+/**
+ * Whether a refresh was refused because the grant expired or was revoked, which a new sign-in
+ * settles. Not when the answer also names another error or blames the client: that is a fault of
+ * the setup.
+ */
+export function isExpiredGrantMessage(message: string): boolean {
+  const text = message.toLowerCase();
+  return (
+    !isInvalidClientMessage(text) &&
+    OAUTH_ERROR_CODES.every((code) => text.includes(code) === (code === 'invalid_grant'))
+  );
+}
+
 /** Keep recovery codes without propagating provider text, payloads, or causes. */
 export function getSafeOAuthError(error: unknown, message: string): Error {
   const code = classifyOAuthError(error);

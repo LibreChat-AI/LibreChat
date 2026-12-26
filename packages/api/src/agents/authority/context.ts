@@ -57,7 +57,7 @@ export interface ExecutionContext {
   readonly unattended: boolean;
 }
 
-interface AuthenticatedRequest {
+export interface AuthenticatedRequest {
   user: { id: string; tenantId?: string };
 }
 

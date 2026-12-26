@@ -55,6 +55,8 @@ function readReviewA2APausedTasks(
 export interface RefusedDelivery {
   record: StoredResponseRecord;
   error: ResponseError;
+  /** Its run did start, in a process that is gone, so nobody else ends it. */
+  lost?: boolean;
 }
 
 const terminal = (record: StoredResponseRecord) =>
@@ -270,6 +272,13 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       return retired;
     }
     if (!record) throw new Error('Response retirement identity unavailable');
+    // The end was saved by a process that is gone since. Its job has to end before that can count.
+    if (refusal?.lost && (terminal(record) || record.pendingTerminal))
+      await deps.jobs.abortJob(responseId, {
+        expectedCreatedAt: record.generationCreatedAt,
+        awaitProviderDrain: true,
+        retainTerminalPersistence: true,
+      });
     if (terminal(record)) {
       await recover(record);
       cancelStopped(record);
@@ -356,6 +365,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       refusal &&
       (record.resume?.providerExecutionId !== refusal.record.resume?.providerExecutionId ||
         (record.resume &&
+          !refusal.lost &&
           job.metadata.providerExecutionStartedId === record.resume.providerExecutionId))
     )
       return 'stopped';
@@ -382,7 +392,8 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       const stopped = await deps.jobs.getJob(responseId);
       const proof = stopped?.metadata;
       if (
-        stopped?.status !== 'aborted' ||
+        !stopped ||
+        (stopped.status !== 'aborted' && !(refusal?.lost && stopped.status === 'running')) ||
         !proof ||
         proof.providerDrained !== true ||
         stopped.createdAt !== epoch ||
@@ -447,6 +458,9 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
           throw error;
       }
     }
+    // The servers look for lost runs among the running jobs. With its end saved first, the response
+    // is found again whenever this server dies too: by its job, or by the end that waits.
+    if (refusal?.lost) await stageCancellation();
     const aborted = await deps.jobs.abortJob(responseId, {
       expectedCreatedAt: record.generationCreatedAt,
       // A Stop follows the run wherever it goes. A refusal only ends the attempt it looked at.

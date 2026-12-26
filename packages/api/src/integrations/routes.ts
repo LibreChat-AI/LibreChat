@@ -174,7 +174,7 @@ export function createIntegrationHandlers(deps: {
       const bound =
         validateOAuthCsrf(req, res, claims.flowId, INTEGRATION_OAUTH_CALLBACK_PATH) ||
         validateOAuthSession(req, claims.userId);
-      if (!bound) return fail(res, 'invalid_state');
+      if (!bound) return fail(res, 'session_required');
       if (typeof error === 'string' && error !== '') {
         return fail(res, 'callback_failed', claims.flowId);
       }
@@ -247,15 +247,16 @@ type ServiceDeps = {
   env: Env;
 };
 
-/** The deployment's integration service, or null without `JWT_SECRET` (it signs the state). */
-export function createIntegrationServiceFromEnv(deps: ServiceDeps): IntegrationService | null {
-  const secret = deps.env.JWT_SECRET;
-  if (!secret) return null;
+/**
+ * The deployment's integration service. `JWT_SECRET` signs the state of a sign-in; without it, as
+ * in a process that only executes runs, connected accounts are still read.
+ */
+export function createIntegrationServiceFromEnv(deps: ServiceDeps): IntegrationService {
   return createIntegrationService({
     accounts: deps.accounts,
     store: deps.store,
     fetchFn: deps.fetchFn,
-    secret,
+    secret: deps.env.JWT_SECRET,
     redirectUri: getOAuthCallbackUrl(
       deps.env.DOMAIN_SERVER || 'http://localhost:3080',
       INTEGRATION_OAUTH_CALLBACK_PATH,
@@ -264,9 +265,9 @@ export function createIntegrationServiceFromEnv(deps: ServiceDeps): IntegrationS
 }
 
 /** Mounted under `/api/integrations` (callback URL `/api/integrations/oauth/callback`); without
- *  a service (no `JWT_SECRET`) no route is registered. */
+ *  `JWT_SECRET` no route is registered. */
 export function createIntegrationRouter(deps: {
-  service: IntegrationService | null;
+  service: IntegrationService;
   env: Env;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
   getUserById: (
@@ -280,7 +281,7 @@ export function createIntegrationRouter(deps: {
 }): Router {
   const router = express.Router();
   const { service } = deps;
-  if (service == null) return router;
+  if (!deps.env.JWT_SECRET) return router;
   const handlers = createIntegrationHandlers({
     service,
     getAppConfig: deps.getAppConfig,

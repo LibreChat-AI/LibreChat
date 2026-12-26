@@ -3,6 +3,7 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { createFolder, stopMongo } = require('./mongo');
 const { keepIdleConnections } = require('./keepalive');
 
 /** Matches `DEFAULT_BASE_URL` in `env.ts`. */
@@ -195,7 +196,7 @@ async function shutdown(exitCode = 0) {
     ),
   );
   if (mongoServer) {
-    await mongoServer.stop();
+    await stopMongo(mongoServer);
   }
   process.exit(exitCode);
 }
@@ -205,6 +206,7 @@ async function startCluster() {
   mongoServer = await MongoMemoryServer.create({
     instance: {
       dbName: 'LibreChat-e2e',
+      dbPath: await createFolder(),
       ip: '127.0.0.1',
     },
   });

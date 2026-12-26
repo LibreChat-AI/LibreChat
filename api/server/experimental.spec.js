@@ -92,9 +92,10 @@ describe('Experimental server configuration', () => {
   });
 
   it('starts approval expiry after installing the scheduled-run callback', () => {
-    const handlerIndex = source.indexOf(
-      'GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);',
+    const registration = source.match(
+      /GenerationJobManager\.setApprovalExpiredHandler\(\s*createApprovalExpiredHandler\(agentEventMethods, recordExpiredScheduleApproval\),?\s*\);/,
     );
+    const handlerIndex = registration?.index ?? -1;
     const initializeIndex = source.indexOf('GenerationJobManager.initialize();');
 
     expect(handlerIndex).toBeGreaterThan(-1);
@@ -200,7 +201,10 @@ describe('Experimental server configuration', () => {
   });
 
   it('boots from librechat.yaml only, like the standard entry, so `__base__` overrides never reach worker-wide state', () => {
-    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const runtime = fs.readFileSync(path.join(__dirname, 'services/runtime.js'), 'utf8');
+    const standard = fs
+      .readFileSync(path.join(__dirname, 'index.js'), 'utf8')
+      .replace('await startRuntime(app, appConfig);', () => runtime);
     for (const entrypoint of [source, standard]) {
       const reads = entrypoint.match(/await getAppConfig\([^)]*\)/g);
       expect(reads).toEqual(['await getAppConfig({ baseOnly: true })']);

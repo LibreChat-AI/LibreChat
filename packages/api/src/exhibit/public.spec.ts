@@ -37,9 +37,11 @@ import type { LinkHandlers } from './links';
 import type { LinkGrant } from './origin';
 import { createLinkHandlers, createLinkLimiters, createBaseConfigMiddleware } from './links';
 import { createPublicAccess, createPublicLinks, publicLinkCapabilities } from './public';
-import { createViewLinks, createViewTokens } from './origin';
+import { createViewLinks, createViewTokens, createAddressReader } from './origin';
+import { createServedVersions } from './origin/versions';
 import { createArtifactMount } from './origin/mount';
 import { createArtifactAccess } from './access';
+import { createCheckHandlers } from './check';
 
 const DAY_MS = 86_400_000;
 const ROLE = 'PUBLISHER';
@@ -342,13 +344,13 @@ describe('what a server remembers', () => {
   };
   const idOf = (number: number): string => `${number}`.padStart(32, '0');
 
-  it('lets a withdrawn link work for 30 seconds at most', async () => {
+  it('lets a withdrawn link work for 10 seconds at most', async () => {
     const { id, link } = await share();
     passTime(0);
     await Promise.all([open(link.linkId), open(link.linkId)]);
     expect(lookups).toHaveBeenCalledTimes(1);
     await db.withdrawArtifactLink(id);
-    passTime(29_000);
+    passTime(9_000);
     expect(await open(link.linkId)).not.toBeNull();
     passTime(1_000);
     expect(await open(link.linkId)).toBeNull();
@@ -607,6 +609,29 @@ describe('the address a visitor loads an artifact from', () => {
     });
     await mount(app, config);
 
+    const versions = createServedVersions({
+      db: methods,
+      check,
+      getAppConfig,
+      openPublicLink: open,
+      openChatArtifact: async () => null,
+      isBanned: async (id) => banned.has(id),
+    });
+    const checks = createCheckHandlers({
+      versions,
+      openLink: open,
+      read: createAddressReader(keys),
+      logger: { error: jest.fn() },
+    });
+    app.post('/check/:linkId', express.json(), (req, res) =>
+      checks.forVisitor(req as unknown as Parameters<typeof checks.forVisitor>[0], res),
+    );
+    /** What an open page is told about the address that it shows. */
+    const ask = (linkId: string, address: string): request.Test =>
+      request(app)
+        .post(`/check/${linkId}`)
+        .send({ page: `https://${HOST}${address}` });
+
     /** What a visitor is given when they open the link on this server. */
     const visit = async (linkId: string): Promise<string> => {
       const shown = await open(linkId);
@@ -624,7 +649,7 @@ describe('the address a visitor loads an artifact from', () => {
       const { status, text } = await load(address.replace(/view$/, 'files/index.html'));
       return status === 200 ? text.replace(/<script.*<\/script>/, '') : status;
     };
-    return { visit, load, page };
+    return { visit, load, page, ask };
   }
 
   const change = async ({ owner, id }: Shared, input: Partial<PublicLinkInput>) => {
@@ -678,14 +703,14 @@ describe('the address a visitor loads an artifact from', () => {
   it.each<[string, number | null, number]>([
     ['from version 2 to version 1', 2, 1],
     ['from the newest version to version 1', null, 1],
-  ])('closes within 30 seconds when a link is changed %s', async (_name, before, after) => {
+  ])('closes within 10 seconds when a link is changed %s', async (_name, before, after) => {
     const shared = await share({ version: before });
     const { visit, page } = await start();
     passTime(0);
     const address = await visit(shared.link.linkId);
     expect(await page(address)).toBe('2');
     await change(shared, { version: after });
-    passTime(29_000);
+    passTime(9_000);
     expect(await page(address)).toBe('2');
     passTime(1_000);
     expect(await page(address)).toBe(404);
@@ -728,7 +753,7 @@ describe('the address a visitor loads an artifact from', () => {
     ['closed because its artifact is archived', ({ id }) => db.setArtifactArchived(id, true)],
     ['closed because its maker is banned', ({ owner }) => banned.add(owner.id)],
     ['closed because the setting is off', () => (publicLinks = { enabled: false })],
-  ])('closes within 30 seconds once the link is %s', async (_name, act) => {
+  ])('closes within 10 seconds once the link is %s', async (_name, act) => {
     const shared = await share();
     const { visit, page } = await start();
     passTime(0);
@@ -736,31 +761,102 @@ describe('the address a visitor loads an artifact from', () => {
     expect(await page(address)).toBe('1');
     await act(shared);
     /** Kept busy all the time, so that nothing is remembered on top of something remembered. */
-    for (let passed = 0; passed < 30_000; passed += 10_000) {
-      passTime(passed === 0 ? 9_000 : 10_000);
+    for (let passed = 0; passed < 9_000; passed += 3_000) {
+      passTime(3_000);
       expect(await page(address)).toBe('1');
     }
     passTime(1_000);
     expect(await page(address)).toBe(404);
   });
 
-  it('closes on every server within 30 seconds of the withdrawal', async () => {
+  it.each<[string, string, (shared: Shared) => unknown]>([
+    ['the link is withdrawn', 'gone', ({ id }) => db.withdrawArtifactLink(id)],
+    ['the link is replaced', 'gone', (shared) => change(shared, { replace: true })],
+    ['the artifact is archived', 'gone', ({ id }) => db.setArtifactArchived(id, true)],
+    ['the artifact is deleted', 'gone', ({ id }) => db.tombstoneArtifact(id)],
+    ['its maker is banned', 'gone', ({ owner }) => banned.add(owner.id)],
+    ['its maker has left', 'gone', ({ owner }) => db.deleteUserById(owner.id)],
+    ['the role may no longer make artifacts public', 'gone', () => setRole(false)],
+    ['public links are switched off', 'gone', () => (publicLinks = { enabled: false })],
+    ['its end has come', 'gone', () => passTime(31 * DAY_MS)],
+    ['the link is pinned to another version', 'replaced', (s) => change(s, { version: 1 })],
+    ['the link is pinned to the version shown', 'shown', (s) => change(s, { version: 2 })],
+    ['a newer version is published', 'shown', ({ id, owner }) => publish(id, 2, owner.id)],
+    ['only the address has ended', 'shown', () => passTime(3 * 3_600_000)],
+    [
+      'a newer version was published and the address has ended',
+      'replaced',
+      async ({ id, owner }) => {
+        await publish(id, 2, owner.id);
+        passTime(3 * 3_600_000);
+      },
+    ],
+  ])('tells an open page when %s: %s', async (_name, expected, act) => {
+    const shared = await share({ version: null, days: 30 });
+    const { visit, ask } = await start();
+    passTime(0);
+    const address = await visit(shared.link.linkId);
+    const { linkId } = shared.link;
+    expect((await ask(linkId, address)).body).toEqual({ page: 'shown', stale: [] });
+    await act(shared);
+    passTime(10_000);
+    const answer = await ask(linkId, address);
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ page: expected, stale: [] });
+  });
+
+  it('gives an open page one answer for what never existed and what was withdrawn', async () => {
+    const [live, ended] = [await share(), await share()];
+    const { visit, ask } = await start();
+    passTime(0);
+    const address = await visit(live.link.linkId);
+    const old = await visit(ended.link.linkId);
+    await db.withdrawArtifactLink(ended.id);
+    passTime(10_000);
+    const made = '/exhibit/made-up/view';
+    const nobody = 'x'.repeat(32);
+    for (const [linkId, page] of [
+      [nobody, made],
+      [nobody, address],
+      [live.link.linkId, made],
+      [live.link.linkId, old],
+      [ended.link.linkId, old],
+    ]) {
+      const { status, body } = await ask(linkId, page);
+      expect([status, body]).toEqual([200, { page: 'gone', stale: [] }]);
+    }
+  });
+
+  it('answers a failed lookup as neither shown nor gone', async () => {
+    const { link } = await share();
+    const lookups = jest.fn((linkId: string) => db.findArtifactLinkTenant(linkId));
+    const { visit, ask } = await start({ ...db, findArtifactLinkTenant: lookups });
+    passTime(0);
+    const address = await visit(link.linkId);
+    lookups.mockRejectedValue(new Error('unreachable'));
+    passTime(10_000);
+    const failed = await ask(link.linkId, address);
+    expect(failed.status).toBe(500);
+    expect(failed.body).toEqual({ error: { code: 'server_error' } });
+  });
+
+  it('closes on every server within 10 seconds of the withdrawal', async () => {
     const shared = await share();
     const [first, second] = await Promise.all([start(), start()]);
     passTime(0);
     const address = await first.visit(shared.link.linkId);
     expect(await first.page(address)).toBe('1');
     /** The second server learns of the link later, just before it is withdrawn. */
-    passTime(20_000);
+    passTime(7_000);
     expect(await second.page(address)).toBe('1');
     passTime(1_000);
     await db.withdrawArtifactLink(shared.id);
-    /** Each keeps what it learned for 30 seconds from when it learned it, never longer. */
-    passTime(9_500);
+    /** Each keeps what it learned for 10 seconds from when it learned it, never longer. */
+    passTime(2_500);
     expect(await Promise.all([first.page(address), second.page(address)])).toEqual([404, '1']);
-    passTime(19_000);
+    passTime(6_000);
     expect(await second.page(address)).toBe('1');
-    passTime(1_000);
+    passTime(500);
     expect(await Promise.all([first.page(address), second.page(address)])).toEqual([404, 404]);
   });
 

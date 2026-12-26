@@ -26,6 +26,12 @@ import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNavigate = jest.fn();
 
+jest.mock('~/components/SidePanel/Schedules/ScheduleMCPRecovery', () => ({
+  __esModule: true,
+  default: ({ onRunAgain }: { onRunAgain?: () => void }) => (
+    <div role="status">{onRunAgain != null && <button aria-label="run again" />}</div>
+  ),
+}));
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
@@ -68,8 +74,8 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
       com_ui_schedule_delete: 'Delete schedule',
       com_ui_schedule_consent_title: 'Tool access',
-      com_ui_schedule_mcp_strict: 'Require ready MCP servers',
-      com_ui_schedule_mcp_strict_note: 'Skip run if an MCP server is unavailable.',
+      com_ui_schedule_mcp_strict: 'If a tool is unavailable',
+      com_ui_schedule_mcp_strict_note: 'What a run does without an MCP server.',
       com_ui_schedule_time: 'Time',
       com_ui_schedule_timezone: 'Timezone',
       com_ui_schedule_daily: 'Daily',
@@ -430,6 +436,16 @@ describe('SchedulePanelEditor', () => {
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
+  });
+
+  it.each([true, false])('offers to run again only to who may, canWrite: %s', (canWrite) => {
+    const missed = { server: 'clickstack', status: 'mcp_unavailable', skipped: true } as const;
+    const lastRun = { status: 'success', firedAt: '2026-12-25T14:03:25Z', mcp: [missed] } as const;
+    renderEditor(
+      { schedule: { ...sampleSchedule, lastRun: { ...lastRun, mcp: [missed] } } },
+      { canWrite },
+    );
+    expect(screen.queryAllByRole('button', { name: 'run again' })).toHaveLength(canWrite ? 1 : 0);
   });
 
   it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {

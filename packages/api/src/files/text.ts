@@ -94,7 +94,7 @@ export async function parseText({
   }
 
   try {
-    const jwtToken = generateRagToken(userId);
+    const jwtToken = await generateRagToken(userId);
     const formData = new FormData();
     formData.append('file_id', file_id);
     formData.append('file', createReadStream(file.path), getRagFileOptions(file));

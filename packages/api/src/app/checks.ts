@@ -180,6 +180,10 @@ export function checkVariables(): void {
  * only, allowing a new instance to establish its identity without storing secret values.
  */
 export async function checkCredentialDatabase(): Promise<void> {
+  /** A process that signs nobody in has no login secrets, so it is not one to record or compare. */
+  if (!process.env.JWT_SECRET && !process.env.JWT_REFRESH_SECRET) {
+    return;
+  }
   if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
     return;
   }
@@ -203,19 +207,27 @@ export async function checkCredentialDatabase(): Promise<void> {
     if (!metadata) {
       if (!hasUsers) {
         const activeFingerprints = getCredentialFingerprints();
-        const result = await collection.updateOne(
-          { _id: credentialMetadataId },
-          {
-            $setOnInsert: {
-              _id: credentialMetadataId,
-              fingerprints: activeFingerprints,
-              createdAt: new Date(),
+        let upserted = false;
+        try {
+          const result = await collection.updateOne(
+            { _id: credentialMetadataId },
+            {
+              $setOnInsert: {
+                _id: credentialMetadataId,
+                fingerprints: activeFingerprints,
+                createdAt: new Date(),
+              },
             },
-          },
-          { upsert: true },
-        );
+            { upsert: true },
+          );
+          upserted = result.upsertedCount === 1;
+        } catch (upsertError) {
+          if ((upsertError as { code?: unknown })?.code !== 11000) {
+            throw upsertError;
+          }
+        }
         metadata = await collection.findOne({ _id: credentialMetadataId });
-        if (result.upsertedCount === 1) {
+        if (upserted) {
           logger.info(
             '[credentials] New database detected. Credential fingerprints were recorded for future key-drift checks.',
           );

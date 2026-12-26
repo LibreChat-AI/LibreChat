@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
+import type { SlackWorkspaceStorage, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { SlackWorkspace, SlackWorkspaceManifest } from 'librechat-data-provider';
-import type { SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
-import { setOAuthCsrfCookie, validateOAuthCsrf, validateOAuthSession } from '~/oauth/csrf';
+import { createOAuthBrowserBinding, oauthBrowserClaimsSchema } from '~/oauth/browser';
 import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -26,6 +26,9 @@ const connectBody = z
   .object({ workspaceId: identifier.optional(), appId: appId.optional() })
   .strict();
 const pageQuery = z.object({ cursor: identifier.optional() }).strict();
+const SLACK_INSTALL_COOKIE = 'slack_install';
+/** Ask the person to sign in and start again, on the sign-in error page. */
+const SESSION_REQUIRED = 'session_required';
 
 interface SlackWebhookSetup {
   redirectUri: string;
@@ -100,9 +103,23 @@ export function createSlackWorkspaceHandlers(deps: {
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   /** Whether a channel gateway checked in recently; absent, the detail omits the check. */
   gatewaySeen?: () => Promise<boolean>;
+  browserSessions: DiscordBrowserSessionStorage;
+  sessionSecret: string;
+  publicBaseUrl: string;
   clientBaseUrl: string;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }): SlackWorkspaceHandlers {
+  const binding = createOAuthBrowserBinding({
+    cookie: SLACK_INSTALL_COOKIE,
+    issuer: 'librechat:slack:oauth',
+    audience: 'slack-installation',
+    schema: oauthBrowserClaimsSchema,
+    cookiePath: new URL(getOAuthCallbackUrl(deps.publicBaseUrl, '/api/channels/workspaces'))
+      .pathname,
+    callbackPath: SLACK_WORKSPACE_CALLBACK_PATH,
+    sessionSecret: deps.sessionSecret,
+    browserSessions: deps.browserSessions,
+  });
   const browser =
     (
       action: (req: Request, res: Response, principal: SlackWorkspacePrincipal) => Promise<void>,
@@ -293,7 +310,8 @@ export function createSlackWorkspaceHandlers(deps: {
         deps.canManage(principal),
         deps.gatewaySeen?.(),
       ]);
-      if (!workspace) {
+      /* Anyone else gets the answer for a workspace that does not exist. */
+      if (!workspace || !(canManage || workspace.canManageBot === true)) {
         res.sendStatus(404);
         return;
       }
@@ -304,7 +322,7 @@ export function createSlackWorkspaceHandlers(deps: {
         workspace: {
           ...workspace,
           ...missing(workspace, settings.nativeSessions),
-          canManageBot: canManage || workspace.canManageBot === true,
+          canManageBot: true,
         },
       });
     }),
@@ -337,15 +355,24 @@ export function createSlackWorkspaceHandlers(deps: {
         res.status(400).json({ ok: false, error: { code: 'invalid_install' } });
         return;
       }
+      const session = await binding.session(req, principal.id);
+      if (!session || session.userId !== principal.id || session.tenantId !== principal.tenantId) {
+        res.status(409).json({ ok: false, error: { code: 'reauthenticate' } });
+        return;
+      }
       const result = await deps.service.start(principal, body.data.workspaceId, body.data.appId);
       if (!result.ok) {
         res.status(result.error.code === 'forbidden' ? 403 : 409).json(result);
         return;
       }
-      setOAuthCsrfCookie(
+      binding.issue(
         res,
-        result.value.flowId,
-        SLACK_WORKSPACE_CALLBACK_PATH,
+        {
+          userId: principal.id,
+          tenantId: principal.tenantId,
+          sessionId: session.sessionId,
+          flowId: result.value.flowId,
+        },
         result.value.expiresInSeconds * 1000,
       );
       res.json(result.value);
@@ -381,31 +408,30 @@ export function createSlackWorkspaceHandlers(deps: {
       };
       try {
         if (typeof req.query.state !== 'string') {
-          fail('invalid_state');
+          fail(SESSION_REQUIRED);
           return;
         }
         const flow = await deps.service.flow(req.query.state);
-        if (!flow) {
-          fail('invalid_state');
+        const claims = flow && binding.read(req, flow.stateHash);
+        if (
+          !flow ||
+          !claims ||
+          claims.userId !== flow.userId ||
+          claims.tenantId !== (flow.tenantId || undefined)
+        ) {
+          fail(SESSION_REQUIRED);
           return;
         }
-        const current = getTenantId();
-        if (current && current !== flow.tenantId) {
-          fail('invalid_state');
-          return;
-        }
-        const bound =
-          validateOAuthCsrf(req, res, flow.stateHash, SLACK_WORKSPACE_CALLBACK_PATH) ||
-          validateOAuthSession(req, flow.userId);
-        if (!bound) {
-          fail('invalid_state');
+        binding.clear(res, claims.flowId);
+        if (!binding.owns(req, res, claims) || !(await binding.live(req, claims))) {
+          fail(SESSION_REQUIRED);
           return;
         }
         const claimed = await tenantStorage.run({ tenantId: flow.tenantId }, () =>
           deps.service.claim(flow),
         );
         if (!claimed) {
-          fail('invalid_state');
+          fail(SESSION_REQUIRED);
           return;
         }
         flowId = claimed.stateHash;
@@ -414,13 +440,14 @@ export function createSlackWorkspaceHandlers(deps: {
           try {
             if (req.query.error || typeof code !== 'string')
               return { ok: false, error: { code: 'slack_refused' } } as const;
-            return await deps.service.finish(claimed, code);
+            return await deps.service.finish(claimed, code, () => binding.live(req, claims));
           } finally {
             await deps.service.retire(claimed);
           }
         });
         if (!result.ok) {
-          fail(`slack_${result.error.code}`);
+          const { code: reason } = result.error;
+          fail(reason === 'signed_out' ? SESSION_REQUIRED : `slack_${reason}`);
           return;
         }
         res.redirect(landing('/oauth/success', { serverName: 'Slack', flow: flowId }));

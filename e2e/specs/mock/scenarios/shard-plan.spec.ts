@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test';
 import { inOneProject, repoRoot, run } from './lint.helpers';
 
 /**
- * CI splits the mock suite across thirty-six memory shards with
+ * CI splits the mock suite across forty-eight memory shards with
  * `.github/scripts/playwright-shards.mjs`, planned from the recorded timings every shard of a run
  * resolves alike, or from `e2e/timings.mock.json` when there are none. These scenarios run the
  * real `plan` and `record` commands, and the workflow's own timings step against a stand-in for
@@ -17,7 +17,9 @@ import { inOneProject, repoRoot, run } from './lint.helpers';
 
 const SCRIPT = resolve(repoRoot, '.github/scripts/playwright-shards.mjs');
 const TIMINGS = resolve(repoRoot, 'e2e/timings.mock.json');
-const SHARDS = 36;
+const MOCK_DIR = resolve(repoRoot, 'e2e/specs/mock');
+const MOCK_CONFIG = resolve(repoRoot, 'e2e/playwright.config.mock.ts');
+const SHARDS = 48;
 
 /** A `playwright test --list --reporter=json` report: tests nested in a describe per file. */
 function listing(files: Record<string, number>) {
@@ -45,16 +47,17 @@ function scratch(): string {
 
 type Plan = { shards: string[][]; estimates: number[] };
 
-/** Every shard's plan, the way the thirty-six CI jobs each compute their own. */
+/** Every shard's plan, the way the CI jobs each compute their own. */
 function planAll(
   dir: string,
-  options: { files: Record<string, number>; timings: string; reserve?: string },
+  options: { files: Record<string, number>; timings: string; reserve?: string; total?: number },
 ): Plan {
+  const total = options.total ?? SHARDS;
   const list = join(dir, 'list.json');
   writeFileSync(list, JSON.stringify(listing(options.files)));
   const shards: string[][] = [];
   let estimates: number[] = [];
-  for (let index = 1; index <= SHARDS; index++) {
+  for (let index = 1; index <= total; index++) {
     const out = join(dir, `shard-${index}.txt`);
     const result = run(process.execPath, [
       SCRIPT,
@@ -64,7 +67,48 @@ function planAll(
       '--timings',
       options.timings,
       '--shard',
-      `${index}/${SHARDS}`,
+      `${index}/${total}`,
+      '--reserve',
+      options.reserve ?? '',
+      '--out',
+      out,
+    ]);
+    expect(result.status, result.output).toBe(0);
+    shards.push(readFileSync(out, 'utf8').split('\n').filter(Boolean));
+    const line = /estimated seconds per shard: ([\d ]+)/.exec(result.stdout);
+    expect(line, result.output).not.toBeNull();
+    estimates = line![1].trim().split(' ').map(Number);
+  }
+  return { shards, estimates };
+}
+
+/** Plans every shard of a project via static discovery, as CI shards do. */
+function planProject(
+  dir: string,
+  options: {
+    project: 'all' | 'chrome' | 'chrome-serial';
+    total: number;
+    timings: string;
+    reserve?: string;
+  },
+): Plan {
+  const shards: string[][] = [];
+  let estimates: number[] = [];
+  for (let index = 1; index <= options.total; index++) {
+    const out = join(dir, `${options.project}-shard-${index}.txt`);
+    const result = run(process.execPath, [
+      SCRIPT,
+      'plan',
+      '--dir',
+      MOCK_DIR,
+      '--config',
+      MOCK_CONFIG,
+      '--project',
+      options.project,
+      '--timings',
+      options.timings,
+      '--shard',
+      `${index}/${options.total}`,
       '--reserve',
       options.reserve ?? '',
       '--out',
@@ -188,27 +232,26 @@ test.beforeEach(() => {
   inOneProject();
 });
 
-test('the committed timings plan thirty-six memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
+test('the committed timings plan the forty-eight memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
   const dir = scratch();
   try {
-    const { files } = JSON.parse(readFileSync(TIMINGS, 'utf8')) as {
-      files: Record<string, number>;
-    };
-    const suite = Object.fromEntries(Object.keys(files).map((file) => [file, 1]));
-    const { shards, estimates } = planAll(dir, {
-      files: suite,
+    const plan = planProject(dir, {
+      project: 'all',
+      total: SHARDS,
       timings: TIMINGS,
       reserve: '1:160',
     });
-    expectExactCover(shards, Object.keys(files));
-    const total = Object.values(files).reduce((sum, seconds) => sum + seconds, 0) + 160;
-    const even = total / SHARDS;
-    expect(Math.max(...estimates), `per-shard estimates ${estimates.join(' ')}`).toBeLessThan(
-      even * 1.05,
-    );
-    expect(Math.min(...estimates), `per-shard estimates ${estimates.join(' ')}`).toBeGreaterThan(
-      even * 0.95,
-    );
+    const avg = plan.estimates.reduce((sum, seconds) => sum + seconds, 0) / SHARDS;
+    expect(
+      Math.max(...plan.estimates),
+      `per-shard estimates ${plan.estimates.join(' ')}`,
+    ).toBeLessThan(avg * 1.05);
+    expect(
+      Math.min(...plan.estimates),
+      `per-shard estimates ${plan.estimates.join(' ')}`,
+    ).toBeGreaterThan(avg * 0.95);
+    const combined = plan.shards.flat();
+    expect(new Set(combined).size, 'no file is planned on two shards').toBe(combined.length);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -238,7 +281,7 @@ test('recorded timings reach every shard as the one copy the run resolved @scena
       2,
     );
     // Lanes resolve on their own runners and report the same plan to the gate.
-    const lanes = ['memory-1-of-36', 'memory-36-of-36', 'redis-transport-2-of-4'].map((lane) =>
+    const lanes = ['memory-1-of-48', 'memory-48-of-48', 'redis-transport-2-of-6'].map((lane) =>
       shardTimings(dir, lane, published),
     );
     expect(new Set(lanes.map(({ plan }) => plan)).size).toBe(1);
@@ -267,7 +310,7 @@ test('recorded timings that cannot be read leave every shard on the committed fi
   for (const recorded of unreadable) {
     const dir = scratch();
     try {
-      const { file, plan } = shardTimings(dir, 'memory-1-of-36', recorded);
+      const { file, plan } = shardTimings(dir, 'memory-1-of-48', recorded);
       expect(file, String(recorded)).toBe('e2e/timings.mock.json');
       expect(plan, String(recorded)).toMatch(/ the committed e2e\/timings\.mock\.json$/);
     } finally {

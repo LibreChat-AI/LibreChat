@@ -12,6 +12,8 @@ import { detachOnAbort } from '~/utils/promises';
 
 export interface OboConfig {
   scopes: string;
+  /** The server the token is for. */
+  mcpServer?: string;
 }
 
 /**
@@ -24,6 +26,8 @@ export type OboTokenResolver = (
   scopes: string,
   fromCache?: boolean,
   identityContext?: AuthIdentityContext,
+  /** Undefined for Microsoft Graph, whose scopes the deployment sets once. */
+  mcpServer?: string,
 ) => Promise<{ access_token: string; expires_in?: number; expires_at?: number }>;
 
 /**
@@ -349,6 +353,7 @@ export async function resolveOboToken(
       oboConfig.scopes,
       !forceRefresh,
       identityContext,
+      oboConfig.mcpServer,
     );
 
     if (!response?.access_token) {

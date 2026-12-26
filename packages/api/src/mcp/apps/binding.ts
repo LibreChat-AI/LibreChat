@@ -28,8 +28,10 @@ export interface MCPAppBindingCodec {
   /**
    * Tells whether a server is still the same one for this person. Opens nothing, unlike a binding,
    * so it can be stored and shown. Changes with the server's configuration, its address included.
+   * One value for each secret, or two for a server with a stored credential: the first is for
+   * storing, a stored one may be any of them.
    */
-  identify(subject: MCPAppBindingSubject): string;
+  identify(subject: MCPAppBindingSubject): readonly string[];
   /** The scope a binding carries, or undefined when it carries none. Trust it only after `verify`. */
   readScope(binding: string): MCPAppScopeCheck | undefined;
 }
@@ -48,9 +50,46 @@ export function projectMCPAppRuntimeTarget(config: MCPOptions): MCPAppRuntimeTar
   return { type: config.type, url: config.url };
 }
 
-export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
+/**
+ * Bindings are stored in chats and identities in people's consents, so one that an earlier secret
+ * made stays valid: the first secret makes new ones, all of them are accepted.
+ */
+export function createMCPAppBindingCodec(...secrets: string[]): MCPAppBindingCodec {
+  const codecs = secrets.map(createCodec);
+  const [current] = codecs;
+  if (!current) {
+    throw new Error('AGENT_SIGNING_KEY or JWT_SECRET is required to bind persisted MCP Apps');
+  }
+  if (codecs.length === 1) return current;
+  return {
+    create: current.create,
+    identify: (subject) => codecs.flatMap((codec) => codec.identify(subject)),
+    verify: (binding, subject) => codecs.some((codec) => codec.verify(binding, subject)),
+    readScope(binding) {
+      const checks = codecs.flatMap((codec) => codec.readScope(binding) ?? []);
+      if (checks.length === 0) return undefined;
+      return {
+        isAgent: (agentId) => checks.some((check) => check.isAgent(agentId)),
+        isResource: (uri) => checks.some((check) => check.isResource(uri)),
+        hasTool: (name) => checks.some((check) => check.hasTool(name)),
+      };
+    },
+  };
+}
+
+/**
+ * The server by the marks of its stored credentials, which every process has, and then by the
+ * credentials themselves, as bindings and identities were made before there were marks.
+ */
+function getForms(subject: MCPAppBindingSubject): MCPAppBindingSubject[] {
+  const { secretMarks, ...serverConfig } = subject.connectionTarget.serverConfig;
+  if (!secretMarks) return [subject];
+  return [subject, { ...subject, connectionTarget: { ...subject.connectionTarget, serverConfig } }];
+}
+
+function createCodec(secret: string): MCPAppBindingCodec {
   if (!secret) {
-    throw new Error('JWT_SECRET is required to bind persisted MCP Apps');
+    throw new Error('A binding of persisted MCP Apps needs a secret');
   }
   const key = createHmac('sha256', secret).update(BINDING_KEY_DOMAIN).digest();
   /** Hides what the viewer may not otherwise see, such as the names of the agent's other tools. */
@@ -92,13 +131,17 @@ export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
     create: (subject, scope) => seal(subject, scope && encodeScope(scope)),
     verify(binding, subject) {
       const actual = Buffer.from(binding);
-      const expected = Buffer.from(seal(subject, getScope(binding)));
-      return actual.length === expected.length && timingSafeEqual(actual, expected);
+      return getForms(subject).some((form) => {
+        const expected = Buffer.from(seal(form, getScope(binding)));
+        return actual.length === expected.length && timingSafeEqual(actual, expected);
+      });
     },
     identify: (subject) =>
-      createHmac('sha256', key)
-        .update(JSON.stringify(['identity', digest(subject)]))
-        .digest('base64url'),
+      getForms(subject).map((form) =>
+        createHmac('sha256', key)
+          .update(JSON.stringify(['identity', digest(form)]))
+          .digest('base64url'),
+      ),
     readScope(binding) {
       const scope = getScope(binding);
       if (scope === undefined) {

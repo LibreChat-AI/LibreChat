@@ -12,6 +12,7 @@ import debounce from 'lodash/debounce';
 import { getDefaultStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useSetRecoilState } from 'recoil';
 import {
   request,
@@ -56,10 +57,10 @@ import {
   useLogoutUserMutation,
   useRefreshTokenMutation,
 } from '~/data-provider';
+import { useClearSessionState, hasOutlivedWrites } from './Auth/useClearSessionState';
 import { resetCodeApprovalPreferenceAtom } from './Agents/codeApprovalPreference';
 import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { isPublicRoute, appBasePath } from '~/Providers/themeCache';
-import { useClearSessionState } from './Auth/useClearSessionState';
 import { dropUnsentAtom } from '~/components/Exhibit/unsent';
 import { mcpPinnedAtom } from '~/store/mcp';
 import Retry from '~/components/Auth/Retry';
@@ -152,6 +153,7 @@ const AuthContextProvider = ({
   const navigate = useNavigate();
   const clearConversations = store.useClearConvoState();
   const clearSessionState = useClearSessionState();
+  const queryClient = useQueryClient();
 
   /** Ends the session in the browser; Retry belongs to the session that is ending. */
   const endSession = useCallback(
@@ -183,17 +185,23 @@ const AuthContextProvider = ({
     () =>
       debounce((userContext: TUserContext) => {
         const { token, isAuthenticated, user, redirect } = userContext;
-        setUser(user);
-        setToken(token);
-        setTokenHeader(token);
-        setIsAuthenticated(isAuthenticated);
-        setIsAuthReady(true);
         const logoutRedirect = logoutRedirectRef.current;
         logoutRedirectRef.current = undefined;
 
         /** Callers resolve the post-login destination, so it is consumed exactly once per sign-in. */
         const finalRedirect =
           logoutRedirect ?? (redirect && isSafeRedirect(redirect) ? redirect : null);
+
+        /** A password sign-in and a silent refresh both sign in here. */
+        if (isAuthenticated && hasOutlivedWrites(queryClient)) {
+          window.location.replace(withBasePath(finalRedirect ?? '/c/new'));
+          return;
+        }
+        setUser(user);
+        setToken(token);
+        setTokenHeader(token);
+        setIsAuthenticated(isAuthenticated);
+        setIsAuthReady(true);
 
         if (isAuthenticated) {
           sessionActiveRef.current = true;
@@ -232,7 +240,7 @@ const AuthContextProvider = ({
 
         navigate(finalRedirect, { replace: true });
       }, 50),
-    [authConfig?.optional, navigate, setUser, setQueriesEnabled, endSession],
+    [authConfig?.optional, queryClient, navigate, setUser, setQueriesEnabled, endSession],
   );
   const setErrorAfterTimeout = useCallback(
     (error: string | number | boolean | null) => setError(error as string | undefined),
@@ -354,6 +362,10 @@ const AuthContextProvider = ({
       signInRequiredRef.current = false;
       claimStorage(authenticatedUser);
       request.setAuthSessionIdentity(authenticatedUser, authenticatedToken);
+      if (hasOutlivedWrites(queryClient)) {
+        window.location.replace(withBasePath(redirect));
+        return;
+      }
       sessionActiveRef.current = true;
       setUser(authenticatedUser);
       setToken(authenticatedToken);
@@ -365,7 +377,15 @@ const AuthContextProvider = ({
       openFileDeletionRetention();
       navigate(redirect, { replace: true });
     },
-    [clearSessionState, navigate, setQueriesEnabled, setUser, setUserContext, claimStorage],
+    [
+      queryClient,
+      clearSessionState,
+      navigate,
+      setQueriesEnabled,
+      setUser,
+      setUserContext,
+      claimStorage,
+    ],
   );
 
   /**

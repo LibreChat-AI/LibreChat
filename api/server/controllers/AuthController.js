@@ -26,6 +26,7 @@ const {
   sanitizeUserForAuthResponse,
   getAzureResponseEndpoint,
   clearSessionHintCookie,
+  sendReusedOpenIDSession,
   getOpenIDBearerAudiences,
   selectReusableOpenIDBearer,
 } = require('@librechat/api');
@@ -283,9 +284,11 @@ const refreshController = async (req, res) => {
                   has_access_token: Boolean(reuseSessionTokens?.accessToken),
                   cloudfront_cookies_set: cloudFrontCookiesSet,
                 });
-                return res.status(200).send({
+                return sendReusedOpenIDSession(res, {
+                  userId: reuseUserId,
                   token: reusableSessionToken.token,
-                  user: sanitizeUserForAuthResponse(user, azureEndpoint),
+                  user,
+                  azureEndpoint,
                 });
               });
             },

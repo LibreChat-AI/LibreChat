@@ -1,7 +1,8 @@
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
 import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
-import { resolveHeaders, processAgentPlaceholders } from './env';
+import { resolveHeaders, processAgentPlaceholders, toHeaderText } from './env';
+import { setResolvedHeaders } from '~/endpoints/environment';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
   '{{LIBRECHAT_USER_TENANTID}}',
@@ -140,7 +141,7 @@ export function addConfiguredHeaders(
   return mergeHeaders(resolved, headers) ?? headers;
 }
 
-type DefaultHeadersContainer = { defaultHeaders?: Record<string, string> };
+type DefaultHeadersContainer = { defaultHeaders?: Record<string, string>; fetch?: unknown };
 type CustomHeadersContainer = { customHeaders?: Record<string, string> };
 
 function resolveTenantPlaceholders(
@@ -150,9 +151,11 @@ function resolveTenantPlaceholders(
   return Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [
       name,
-      TENANT_ID_HEADER_PLACEHOLDERS.reduce(
-        (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
-        value,
+      toHeaderText(
+        TENANT_ID_HEADER_PLACEHOLDERS.reduce(
+          (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
+          value,
+        ),
       ),
     ]),
   );
@@ -209,7 +212,7 @@ export function setLiteralHeader(
   name: string,
   value: string,
 ): void {
-  headers[name] = value;
+  headers[name] = toHeaderText(value);
   const names = new Set(literalHeaderNames.get(headers));
   names.add(name);
   literalHeaderNames.set(headers, names);
@@ -302,6 +305,7 @@ export function resolveConfigHeaders({
   const configuration = llmConfig.configuration as DefaultHeadersContainer | undefined;
   if (configuration?.defaultHeaders != null) {
     configuration.defaultHeaders = resolveOnce(configuration.defaultHeaders);
+    setResolvedHeaders(configuration.fetch, configuration.defaultHeaders);
   }
 
   const clientOptions = (llmConfig as AnthropicClientOptions).clientOptions as
@@ -309,6 +313,7 @@ export function resolveConfigHeaders({
     | undefined;
   if (clientOptions?.defaultHeaders != null) {
     clientOptions.defaultHeaders = resolveOnce(clientOptions.defaultHeaders);
+    setResolvedHeaders(clientOptions.fetch, clientOptions.defaultHeaders);
   }
 
   const customHeadersContainer = llmConfig as CustomHeadersContainer;
@@ -318,10 +323,11 @@ export function resolveConfigHeaders({
       const resolved = resolveTenantPlaceholders(headers, tenantId);
       const managed = googleManagedHeaders.get(headers);
       for (const [name, value] of Object.entries(headers)) {
-        resolved[name] =
+        resolved[name] = toHeaderText(
           (managed?.has(name.toLowerCase()) ?? name.toLowerCase() === 'authorization')
             ? value
-            : processAgentPlaceholders(resolved[name], agent ?? {});
+            : processAgentPlaceholders(resolved[name], agent ?? {}),
+        );
       }
       customHeadersContainer.customHeaders = resolved;
       resolvedHeaderMaps.add(customHeadersContainer.customHeaders);

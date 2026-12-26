@@ -20,35 +20,38 @@ const alertVariants: (
         size?: 'default' | 'roomy' | null | undefined;
       } & ClassProp)
     | undefined,
-) => string = cva('relative flex gap-3 rounded-xl border border-border-light px-4 py-3 text-sm', {
-  variants: {
-    variant: {
-      info: 'border-status-info-border bg-status-info-subtle text-status-info',
-      success: 'border-status-success-border bg-status-success-subtle text-status-success',
-      warning: 'border-status-warning-border bg-status-warning-subtle text-status-warning',
-      error: 'border-alert-error-border bg-alert-error-fill text-status-error',
-      /** An error stated among other failures in a transcript, which read in the ordinary copy
-       *  color: the border and fill still mark it as an error. */
-      'error-quiet': 'border-alert-error-border bg-alert-error-fill text-text-secondary',
-      neutral: 'border-status-neutral-border bg-status-neutral-subtle text-status-neutral',
+) => string = cva(
+  'relative flex items-baseline gap-3 rounded-xl border border-border-light px-4 py-3 text-sm',
+  {
+    variants: {
+      variant: {
+        info: 'border-status-info-border bg-status-info-subtle text-status-info',
+        success: 'border-status-success-border bg-status-success-subtle text-status-success',
+        warning: 'border-status-warning-border bg-status-warning-subtle text-status-warning',
+        error: 'border-alert-error-border bg-alert-error-fill text-status-error',
+        /** An error stated among other failures in a transcript, which read in the ordinary copy
+         *  color: the border and fill still mark it as an error. */
+        'error-quiet': 'border-alert-error-border bg-alert-error-fill text-text-secondary',
+        neutral: 'border-status-neutral-border bg-status-neutral-subtle text-status-neutral',
+      },
+      /** `raised` lifts a notice off the surface it sits on with the lightest shadow. */
+      elevation: {
+        flat: '',
+        raised: 'shadow-xs',
+      },
+      /** `roomy` gives a standalone notice, such as a form's outcome, more air than an inline one. */
+      size: {
+        default: '',
+        roomy: 'px-6 py-4',
+      },
     },
-    /** `raised` lifts a notice off the surface it sits on with the lightest shadow. */
-    elevation: {
-      flat: '',
-      raised: 'shadow-xs',
-    },
-    /** `roomy` gives a standalone notice, such as a form's outcome, more air than an inline one. */
-    size: {
-      default: '',
-      roomy: 'px-6 py-4',
+    defaultVariants: {
+      variant: 'info',
+      elevation: 'flat',
+      size: 'default',
     },
   },
-  defaultVariants: {
-    variant: 'info',
-    elevation: 'flat',
-    size: 'default',
-  },
-});
+);
 
 type AlertVariant = NonNullable<VariantProps<typeof alertVariants>['variant']>;
 
@@ -84,7 +87,13 @@ const Alert: React.ForwardRefExoticComponent<AlertProps & React.RefAttributes<HT
           {...props}
         >
           {icon !== false && (
-            <span className="mt-0.5 shrink-0" aria-hidden="true">
+            /* An invisible letter stands in front of the icon and lines up with the first line
+               of the message, so the icon stays beside it when the message wraps and when a
+               taller button shares the row. */
+            <span
+              className="flex h-5 shrink-0 items-center before:invisible before:w-0 before:content-['x']"
+              aria-hidden="true"
+            >
               {icon ?? <DefaultIcon className="size-4" />}
             </span>
           )}

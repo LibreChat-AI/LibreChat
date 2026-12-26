@@ -15,6 +15,7 @@ import type { FirebaseStorage } from 'firebase/storage';
 import type { NextFunction, Response } from 'express';
 import type { FileStorageDeletionObserver } from './dispatch';
 import { extractAzureBlobPath } from '~/storage/ownedBlobDelete';
+import { withoutOpenAIVariables } from '~/endpoints/environment';
 import { isEnabled, isUserProvided } from '~/utils/common';
 import { createSSRFSafeFetchOptions } from '~/auth/agent';
 import { disposeCodeApiUploadSource } from '~/utils/code';
@@ -46,7 +47,10 @@ type ArchivedFile = {
   user?: { toString(): string } | string | null;
 };
 
-type Connection = {
+type Connection = Pick<
+  ReturnType<typeof withoutOpenAIVariables>,
+  'fetch' | 'organization' | 'project'
+> & {
   apiKey: string;
   baseURL: string;
   defaultHeaders?: Record<string, string>;
@@ -400,7 +404,13 @@ async function resolveArchivedFileConnection(
   if (userProvidesURL) {
     const allowed = req.config?.endpoints?.allowedAddresses;
     await validateEndpointURL(baseURL, azure ? FileSources.azure : FileSources.openai, allowed);
-    return { apiKey, baseURL, fetchOptions: createSSRFSafeFetchOptions(baseURL, allowed) };
+    const fetchOptions = createSSRFSafeFetchOptions(baseURL, allowed);
+    const { fetch, project, organization } = withoutOpenAIVariables(
+      {},
+      { authorization: `Bearer ${apiKey}` },
+      deps.env.OPENAI_CUSTOM_HEADERS,
+    );
+    return { apiKey, baseURL, fetchOptions, organization, project, ...(fetch && { fetch }) };
   }
   return { apiKey, baseURL };
 }

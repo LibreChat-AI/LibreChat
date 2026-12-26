@@ -883,6 +883,10 @@ describe('e2e/setup/start-server.js centralized shutdown wiring', () => {
               },
             };
           }
+          if (id === './mongo') {
+            const { stopMongo } = require('../../e2e/setup/mongo');
+            return { stopMongo, createFolder: async () => 'librechat-e2e-mongo-test' };
+          }
           if (id === '@librechat/api') {
             return {
               setupGracefulShutdown,

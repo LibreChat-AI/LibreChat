@@ -1,7 +1,6 @@
 import { useSetAtom } from 'jotai';
 import { Button } from '@librechat/client';
 import { useNavigate } from 'react-router-dom';
-import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { EventSubscriptionSlotProps } from '@librechat/chat/react';
 import useWorkspacePresentation from '~/hooks/Nav/useWorkspacePresentation';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -10,8 +9,8 @@ import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import { useEventSubscriptions } from '~/data-provider/Events';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { activityHref } from '~/components/Workspace/paths';
-import { useGetStartupConfig } from '~/data-provider';
-import { useHasAccess, useLocalize } from '~/hooks';
+import useEventsOffered from './useEventsOffered';
+import { useLocalize } from '~/hooks';
 
 /**
  * The way from a turn an event started to the subscription it ran under: opens the subscription
@@ -20,15 +19,7 @@ import { useHasAccess, useLocalize } from '~/hooks';
  */
 export default function EventSubscription({ subscription, agentId }: EventSubscriptionSlotProps) {
   const localize = useLocalize();
-  const { data: startupConfig } = useGetStartupConfig();
-  const canUseEvents = useHasAccess({
-    permissionType: PermissionTypes.AGENT_EVENTS,
-    permission: Permissions.USE,
-  });
-  const offered =
-    startupConfig?.agentEventsEnabled === true &&
-    startupConfig.automationsUnavailable !== 'clustered' &&
-    canUseEvents;
+  const offered = useEventsOffered();
   const list = useEventSubscriptions(offered && agentId ? agentId : undefined);
   const setTarget = useSetAtom(automationsTargetAtom);
   const setPanel = useSetAtom(activePanelAtom);

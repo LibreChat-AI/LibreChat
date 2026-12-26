@@ -121,10 +121,14 @@ export function orderMessageLineage<T extends LineageMessage>(messages: readonly
 }
 
 const toDate = (value: LineageSource['createdAt']): Date => {
-  if (!value) {
+  if (!(value instanceof Date) && typeof value !== 'string' && typeof value !== 'number') {
     return new Date();
   }
-  return value instanceof Date ? value : new Date(value);
+  if (value === '' || value === 0) {
+    return new Date();
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : new Date();
 };
 
 /**

@@ -48,7 +48,7 @@ beforeAll(async () => {
   Agent = mongoose.models.Agent as mongoose.Model<IAgent>;
   SharedLink = mongoose.models.SharedLink as mongoose.Model<ISharedLink>;
   methods = createMethods(mongoose);
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   await File.createIndexes();
 });
 

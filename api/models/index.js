@@ -6,6 +6,7 @@ const {
   createPostgresFavoriteBackend,
 } = require('@librechat/data-schemas');
 const {
+  getRunSecrets,
   matchModelName,
   findMatchingPattern,
   isDeploymentSkillId,
@@ -39,6 +40,7 @@ const methods = createMethods(mongoose, {
   getChannelStorageConfig: channelStorageConfig.getConfig,
   getMCPAppMessageBudget: messageBudget.getBudget,
   allowSharedLinks: isSharedLinksEnabled(),
+  getRemoteKeyReader: () => getRunSecrets()?.key,
 });
 
 const seedDatabase = async () => {

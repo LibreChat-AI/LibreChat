@@ -154,7 +154,12 @@ beforeAll(async () => {
     replSet: { count: 1 },
     instanceOpts: [{ args: ['--nounixsocket'] }],
   });
-  await mongoose.connect(mongo.getUri(), { autoIndex: false });
+  // Some tests set the clock to the deadline of a pause, an hour ahead. Mongoose reads a heartbeat
+  // that old as a lost connection, unless heartbeats are this far apart.
+  await mongoose.connect(mongo.getUri(), {
+    autoIndex: false,
+    heartbeatFrequencyMS: 3_600_000,
+  });
   createModels(mongoose);
   storage = createResponseStorage(mongoose);
 });
@@ -1647,7 +1652,7 @@ it('uses production validation for a real retained question and rejects changed 
         getActions: async () => [],
         getUserMemories: async () => [],
         getRoleByName: async () => ({ name: 'USER', permissions: {} }) as IRole,
-        decryptMetadata: async (metadata) => metadata,
+        openActionMetadata: async ({ metadata }) => metadata,
       },
     });
     const paused = (await storage.read(owner, responseId))!;

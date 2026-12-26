@@ -1,0 +1,311 @@
+import { z } from 'zod';
+import { logger, projectFileRefs } from '@librechat/data-schemas';
+import { ErrorTypes, hasActivePiiFields, hasPermissions } from 'librechat-data-provider';
+import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { Router } from 'express';
+import type { AgentAccessRecord, AgentAccessUser, AuthorizeAgentDeps } from '../access';
+import type { ActionToken, ActionTokenReader } from '~/actions/tokens';
+import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
+import type { Admitted, RunAnswers, RunAsker } from './question';
+import type { WorkerStatusReader } from '~/code/capabilities';
+import type { CodeBridgeWorkerStatus } from '~/code/bridge';
+import type { ToolValueReader } from '~/tools/value';
+import type { createRunGrantReader } from './grant';
+import type { Lent, RunSecrets } from './context';
+import { checkRemoteAgentAccess } from '~/apiKeys/service';
+import { decryptActionMetadata } from '~/actions/tokens';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
+import { checkProjectAccess } from '~/projects/access';
+import { ToolValueNotFoundError } from '~/tools/value';
+import { RunRefusal, runQuestion } from './question';
+import { createRunAutomation } from './automation';
+import { signCodeApiToken } from '~/auth/codeapi';
+import { createRunServers } from './servers';
+import { signRagToken } from '~/crypto/jwt';
+import { createRunAnswer } from './answer';
+import { authorizeAgent } from '../access';
+import { getRunProject } from './context';
+import { createRunFind } from './find';
+
+/** Where the web process opens or signs what one run is about to use. */
+export const RUN_SECRET_PATH = '/api/agents/host/secret';
+
+/** How `getUserKey` says that a person has no key. The client shows its own text for it. */
+const NO_USER_KEY = JSON.stringify({ type: ErrorTypes.NO_USER_KEY });
+/** A search token is valid for five minutes, and a search may wait a while before it is sent. */
+const SEARCH_REUSE_MS = 3 * 60 * 1000;
+
+const actionQuestion = { agentId: z.string().min(1), actionId: z.string().min(1) };
+const secretRequest = runQuestion.extend({
+  /** It names what is wanted. A sealed value is never part of it. */
+  want: z.discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('key'),
+      name: z.string().min(1),
+      activeOnly: z.boolean().optional(),
+    }),
+    z.object({
+      kind: z.literal('value'),
+      field: z.string().min(1),
+      plugin: z.string().min(1).optional(),
+    }),
+    z.object({ kind: z.literal('action'), ...actionQuestion }),
+    z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
+    z.object({ kind: z.literal('sandbox'), worker: z.string().min(1).optional() }),
+    z.object({ kind: z.literal('settings') }),
+    z.object({
+      kind: z.literal('worker'),
+      workerId: z.string().min(1),
+      environmentId: z.string().min(1).optional(),
+      baseUrl: z.string(),
+      bypassCache: z.boolean().optional(),
+    }),
+    z.object({
+      kind: z.literal('search'),
+      /** An agent, or a person who added a file to `project`. */
+      entityId: z.string().min(1).optional(),
+      project: z.string().min(1).optional(),
+    }),
+  ]),
+});
+type Want = z.infer<typeof secretRequest>['want'];
+
+const valueSchema = z.object({ value: z.string().nullable() });
+/** By name, or by the stored form for the credentials of the settings. */
+const credentialsSchema = z.record(z.string(), z.string());
+const actionTokenSchema: z.ZodType<ActionToken | null> = z
+  .object({ access_token: z.string().min(1), expires_at: z.string().optional() })
+  .nullable();
+const lentSchema: z.ZodType<Lent> = z.object({ token: z.string(), until: z.number() });
+/** Already checked by the web process, which reads it from the bridge. */
+const workerSchema = z.object({
+  status: z
+    .custom<CodeBridgeWorkerStatus>(
+      (value) => typeof value === 'object' && value !== null && 'status' in value,
+    )
+    .nullable(),
+});
+
+/** The run process's side, for one run: a signature is used again for as long as it may be. */
+export function createRunSecrets(ask: RunAsker): RunSecrets {
+  const lent = new Map<string, { token: Promise<string>; until: number }>();
+  let settings: Promise<Map<string, string>> | undefined;
+  const want = (question: Want, signal?: AbortSignal) =>
+    ask(RUN_SECRET_PATH, { want: question }, signal);
+
+  /** One that is still being asked for is shared, and one that failed is asked for again. */
+  function lend(question: Want): Promise<string> {
+    const id = JSON.stringify(question);
+    const known = lent.get(id);
+    if (known && known.until > Date.now()) return known.token;
+    const asked = want(question).then((answer) => lentSchema.parse(answer));
+    const entry = { token: asked.then(({ token }) => token), until: Infinity };
+    lent.set(id, entry);
+    asked.then(
+      ({ until }) => (entry.until = until),
+      () => (entry.until = 0),
+    );
+    return entry.token;
+  }
+
+  return {
+    key: async (question) => {
+      const { value } = valueSchema.parse(await want({ kind: 'key', ...question }));
+      if (value == null) throw new Error(NO_USER_KEY);
+      return value;
+    },
+    value: async (question) => valueSchema.parse(await want({ kind: 'value', ...question })).value,
+    action: async (question) =>
+      credentialsSchema.parse(await want({ kind: 'action', ...question })),
+    actionToken: async (question, signal) =>
+      actionTokenSchema.parse(await want({ kind: 'actionToken', ...question }, signal)) ??
+      undefined,
+    sandbox: (worker) => lend({ kind: 'sandbox', worker }),
+    worker: async (question) =>
+      workerSchema.parse(await want({ kind: 'worker', ...question })).status,
+    search: (entityId) => lend({ kind: 'search', entityId, project: entityId && getRunProject() }),
+    servers: createRunServers(ask),
+    answer: createRunAnswer(ask),
+    find: createRunFind(ask),
+    automate: createRunAutomation(ask),
+    settings: () => {
+      settings ??= want({ kind: 'settings' })
+        .then((answer) => new Map(Object.entries(credentialsSchema.parse(answer))))
+        .finally(() => (settings = undefined));
+      return settings;
+    },
+  };
+}
+
+export interface RunSecretDependencies {
+  db: Pick<AllMethods, 'getActions' | 'getAgent' | 'getChatProjectGrant' | 'getUserKey'>;
+  readValue: ToolValueReader;
+  hasCapability: AuthorizeAgentDeps<AgentAccessRecord, AgentAccessUser>['hasCapability'];
+  getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
+  readActionToken: ActionTokenReader;
+  readWorker: WorkerStatusReader;
+  readGrant: ReturnType<typeof createRunGrantReader>;
+  getConfig: (
+    user: IUser,
+  ) => Promise<Pick<AppConfig, 'actions' | 'config' | 'endpoints' | 'filters' | 'timeouts'>>;
+}
+
+/** The error `getUserKey` throws for a person who has no key says so in its text only. */
+const isMissingKey = (error: unknown): boolean =>
+  error instanceof Error && error.message === NO_USER_KEY;
+
+/**
+ * The web side. What is opened or signed is always the run's user's own, or belongs to an agent
+ * that this user may run.
+ */
+export function addRunSecretCalls(
+  router: Router,
+  answer: RunAnswers,
+  deps: RunSecretDependencies,
+): void {
+  const { db, hasCapability, getEffectivePermissions } = deps;
+
+  /** An API run needs the agent's remote grant, as the run itself did, and a chat the one to see it. */
+  async function mayRun({ run, user }: Admitted, agentId: string): Promise<boolean> {
+    const { userId } = run;
+    const { role, idOnTheSource } = user;
+    if (!run.turn) {
+      const getAgent = db.getAgent;
+      const query = { userId, role, idOnTheSource, agentId, getAgent, getEffectivePermissions };
+      return (await checkRemoteAgentAccess(query)).hasAccess;
+    }
+    const allowed = await authorizeAgent(
+      { user: { ...user, id: userId }, agentId, required: 'VIEW' },
+      {
+        hasCapability,
+        getAgent: async (id) => {
+          const agent = await db.getAgent({ id });
+          return agent && { _id: String(agent._id) };
+        },
+        checkPermission: async ({ requiredPermission, ...query }) =>
+          hasPermissions(
+            await getEffectivePermissions({ ...query, idOnTheSource }),
+            requiredPermission,
+          ),
+      },
+    );
+    return allowed.ok;
+  }
+
+  async function requireAgent(admitted: Admitted, agentId: string): Promise<void> {
+    if (await mayRun(admitted, agentId)) return;
+    throw new RunRefusal('agent_not_allowed', admitted.run.runId);
+  }
+
+  /** Whether `memberId` added a file to a project that this user may open. */
+  async function sharesFiles(user: IUser, memberId: string, projectId: string): Promise<boolean> {
+    const access = await checkProjectAccess(user, projectId, 'content', db);
+    return access.ok && projectFileRefs(access.project).some((file) => file.user === memberId);
+  }
+
+  async function readAction(
+    admitted: Admitted,
+    { agentId, actionId }: { agentId: string; actionId: string },
+  ) {
+    const [[action]] = await Promise.all([
+      db.getActions({ actionId, agentId }, true),
+      requireAgent(admitted, agentId),
+    ]);
+    if (!action) throw new RunRefusal('action_not_found', admitted.run.runId);
+    return action;
+  }
+
+  /** The code service takes the signed name of a worker as proof that its user may use it. */
+  async function requireWorker({ run, user }: Admitted, worker: string): Promise<void> {
+    const { endpoints } = await deps.getConfig(user);
+    const environments = endpoints?.agents?.statefulCodeSessions?.environments;
+    if (environments?.some((own) => (own.workerId ?? own.pairing?.workerId) === worker)) return;
+    throw new RunRefusal('worker_not_allowed', run.runId);
+  }
+
+  async function give(admitted: Admitted, want: Want): Promise<object | null> {
+    const { run, user } = admitted;
+    const { userId, runId } = run;
+    switch (want.kind) {
+      case 'key': {
+        const { name, activeOnly } = want;
+        try {
+          return { value: await db.getUserKey({ userId, name, activeOnly }) };
+        } catch (error) {
+          if (isMissingKey(error)) return { value: null };
+          throw error;
+        }
+      }
+      case 'value': {
+        const { field, plugin } = want;
+        try {
+          return { value: await deps.readValue(userId, field, true, plugin) };
+        } catch (error) {
+          if (error instanceof ToolValueNotFoundError) return { value: null };
+          throw error;
+        }
+      }
+      case 'action': {
+        const [{ metadata }, { filters }] = await Promise.all([
+          readAction(admitted, want),
+          deps.getConfig(user),
+        ]);
+        const { api_key, oauth_client_id, oauth_client_secret } =
+          await decryptActionMetadata(metadata);
+        /** The run sends the client's secret nowhere. It reads it only to check it for private data. */
+        const isChecked = hasActivePiiFields(filters?.actionMetadata?.pii, ['oauth_client_secret']);
+        return {
+          ...(api_key && { api_key }),
+          ...(oauth_client_id && { oauth_client_id }),
+          ...(isChecked && oauth_client_secret && { oauth_client_secret }),
+        };
+      }
+      case 'actionToken': {
+        const [{ metadata }, config] = await Promise.all([
+          readAction(admitted, want),
+          deps.getConfig(user),
+        ]);
+        logger.info('[agent host] A run asks for a token for an action', {
+          runId,
+          userId,
+          actionId: want.actionId,
+        });
+        const token = await deps.readActionToken({
+          userId,
+          metadata,
+          actionId: want.actionId,
+          limits: {
+            allowedAddresses: config.actions?.allowedAddresses,
+            allowedDomains: config.actions?.allowedDomains,
+            operatorDomains: config.config?.actions?.allowedDomains,
+            timeoutMs: getOutboundTimeoutMs(config, 'actionsMs'),
+          },
+        });
+        return token ?? null;
+      }
+      case 'worker': {
+        const { endpoints } = await deps.getConfig(user);
+        const environments = endpoints?.agents?.statefulCodeSessions?.environments;
+        return { status: await deps.readWorker(want, environments) };
+      }
+      case 'settings': {
+        const { settings } = await deps.readGrant({ userId, tenantId: run.tenantId, user }, true);
+        return Object.fromEntries(settings);
+      }
+      case 'sandbox':
+        if (want.worker) await requireWorker(admitted, want.worker);
+        return signCodeApiToken({ user, authStrategy: run.authStrategy }, want.worker);
+      case 'search': {
+        const { entityId, project } = want;
+        const isMember = entityId && project && (await sharesFiles(user, entityId, project));
+        if (entityId && !isMember) await requireAgent(admitted, entityId);
+        return { token: signRagToken(userId, entityId), until: Date.now() + SEARCH_REUSE_MS };
+      }
+    }
+  }
+
+  router.post(
+    '/secret',
+    answer(secretRequest, (admitted, { want }) => give(admitted, want)),
+  );
+}

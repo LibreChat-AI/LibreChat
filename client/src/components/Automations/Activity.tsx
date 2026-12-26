@@ -3,6 +3,14 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
+  Button,
+  Chip,
+  Dropdown,
+  EmptyState,
+  TooltipAnchor,
+  VirtualizedDataTable,
+} from '@librechat/client';
+import {
   CircleCheck,
   Clock,
   Eye,
@@ -12,15 +20,6 @@ import {
   TriangleAlert,
   Workflow,
 } from 'lucide-react';
-import {
-  Alert,
-  Button,
-  Chip,
-  Dropdown,
-  EmptyState,
-  TooltipAnchor,
-  VirtualizedDataTable,
-} from '@librechat/client';
 import type { TableColumn } from '@librechat/client';
 import type { ActivityResultFilter, ActivityRow } from './activityRows';
 import type { WorkspaceTab } from '~/components/Workspace/Tabs';
@@ -35,16 +34,18 @@ import { useGetStartupConfig, useScheduleRunHistory, useSchedulesQuery } from '~
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { buildActivityRows, filterActivityRows } from './activityRows';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
+import { leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ProviderIcon } from '~/components/Events/Provider';
 import WorkspaceShell from '~/components/Workspace/Shell';
+import { FilterMenu, useRefresh } from '~/components/ui';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
+import LoadError from '~/components/ui/LoadError';
 import { FIXED_RUN_PARAM } from './fixed/route';
-import { FilterMenu } from '~/components/ui';
 import { subscriptionTitle } from './items';
 import { resultWords } from './results';
 import Line from './Line';
@@ -313,7 +314,16 @@ function ActivityRuns() {
   const eventFailed =
     (includeEventFeed && (feed.isError || feedNextPageError)) ||
     (includeSubscriptions && subscriptions.isError);
-  const failed = accessFailed || scheduleFailed || eventFailed;
+  const isError = accessFailed || scheduleFailed || eventFailed;
+  /* Only the requests of the scope on screen, which are the ones Retry asks: a query left behind
+     in the other scope keeps its error. */
+  const loadError = leadingError(
+    accessFailed ? access.error : null,
+    includeScheduleRuns ? schedules.error : null,
+    includeScheduleRuns ? history.error : null,
+    includeEventFeed ? feed.error : null,
+    includeSubscriptions ? subscriptions.error : null,
+  );
   const retrying =
     (needsAccessCheck && access.isFetching) ||
     schedules.isFetching ||
@@ -358,7 +368,7 @@ function ActivityRuns() {
     await Promise.all(tasks);
   }, [includeScheduleRuns, includeEventFeed, scope, history, feed]);
 
-  const retry = () => {
+  const refetch = () => {
     if (accessFailed) {
       void access.refetch();
     }
@@ -392,6 +402,8 @@ function ActivityRuns() {
       }
     }
   };
+  const retry = useRefresh({ isError, isFetching: retrying, refetch }, scope);
+  const failure = useKeptFailure(loadError, retry);
 
   const columns = useMemo<TableColumn<ActivityRow, unknown>[]>(() => {
     const reviews = (item: ActivityRow) => canReviewFixed && item.fixedPauseRunId != null;
@@ -522,15 +534,8 @@ function ActivityRuns() {
   }, [localize, i18n.language, hour12, canReviewFixed, mobile]);
 
   const renderContent = () => {
-    if (failed && allRows.length === 0) {
-      return (
-        <div className="flex flex-col items-start gap-2 pt-2">
-          <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-          <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
-      );
+    if (failure && allRows.length === 0) {
+      return <LoadError title={localize('com_ui_automations_activity_error')} failure={failure} />;
     }
     if (!loading && allRows.length === 0) {
       return (
@@ -541,12 +546,9 @@ function ActivityRuns() {
         />
       );
     }
-    const errorBanner = failed ? (
-      <div className="mb-3 flex flex-col items-start gap-2">
-        <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-        <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-          {localize('com_ui_retry')}
-        </Button>
+    const errorBanner = failure ? (
+      <div className="mb-3">
+        <LoadError beside title={localize('com_ui_automations_activity_error')} failure={failure} />
       </div>
     ) : null;
 

@@ -12,7 +12,11 @@ const {
 } = require('@librechat/api');
 const { protectChatReplayTelemetry } = require('@librechat/api/telemetry');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
-const { fireScheduleNow, deleteScheduleForOwner } = require('~/server/services/Schedules');
+const {
+  wakeSchedules,
+  fireScheduleNow,
+  deleteScheduleForOwner,
+} = require('~/server/services/Schedules');
 const { scheduleWrites } = require('~/server/services/Schedules/write');
 const canAccessFixedPause = require('~/server/services/Schedules/pause');
 const methods = require('~/models');
@@ -37,6 +41,7 @@ const checkSchedulesCreate = generateCheckAccess({
 const handlers = createSchedulesHandlers({
   ...scheduleWrites,
   fireNow: fireScheduleNow,
+  wake: wakeSchedules,
   // Quiesce-then-erase delete: stops new claims, settles provably job-less runs
   // synchronously, aborts live ones, and reports honestly (see ScheduleDeleteResult);
   // a delivered abort erases on the generation's own outcome write, in any topology.
@@ -98,6 +103,7 @@ router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);
 router.delete('/:id', checkSchedulesCreate, handlers.deleteSchedule);
+router.post('/:id/wait', checkSchedulesCreate, handlers.decideWait);
 // Run-now mutates runtime state; gate it on CREATE like the UI does (not USE).
 // This is also where LIMIT_MESSAGE_IP has to apply to a manual run: the fire itself is a
 // loopback POST carrying the server's address, so limiting by IP there would pool every

@@ -13,16 +13,17 @@ jest.mock('copy-to-clipboard', () => ({ __esModule: true, default: jest.fn() }))
 beforeAll(initEnglish);
 
 let observed: Element[] = [];
-let report: ((visible: boolean) => void) | undefined;
+/** The browser hands over every change since the last delivery, oldest first. */
+let report: ((...changes: boolean[]) => void) | undefined;
 
 beforeEach(() => {
   observed = [];
   report = undefined;
   class Observer {
     constructor(callback: IntersectionObserverCallback) {
-      report = (visible) =>
+      report = (...changes) =>
         callback(
-          [{ isIntersecting: visible } as IntersectionObserverEntry],
+          changes.map((isIntersecting) => ({ isIntersecting }) as IntersectionObserverEntry),
           this as unknown as IntersectionObserver,
         );
     }
@@ -123,5 +124,20 @@ describe('CodeBlock', () => {
 
     fireEvent.mouseLeave(block);
     expect(floating).toHaveClass('opacity-0');
+  });
+
+  /* A busy page delivers both at once: the bar left the view and came back, or the reverse. */
+  it('follows the newest of the changes delivered together', () => {
+    const { container } = render(<CodeBlock lang="python" codeChildren="print(1)" />);
+    const block = container.firstElementChild as HTMLElement;
+    const floating = block.querySelector('.absolute') as HTMLElement;
+    const floatingAction = () => within(floating).getAllByRole('button')[0];
+    fireEvent.mouseEnter(block);
+
+    act(() => report?.(true, false));
+    expect(floatingAction()).toHaveAttribute('tabindex', '0');
+
+    act(() => report?.(false, true));
+    expect(floatingAction()).toHaveAttribute('tabindex', '-1');
   });
 });

@@ -39,9 +39,13 @@ let ArtifactBlob: mongoose.Model<IArtifactBlob>;
 beforeAll(async () => {
   logger.silent = true;
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   ({ Artifact, ArtifactVersion, ArtifactBlob } = createModels(mongoose));
-  await Promise.all([Artifact.init(), ArtifactVersion.init(), ArtifactBlob.init()]);
+  await Promise.all([
+    Artifact.createIndexes(),
+    ArtifactVersion.createIndexes(),
+    ArtifactBlob.createIndexes(),
+  ]);
 });
 
 afterAll(async () => {

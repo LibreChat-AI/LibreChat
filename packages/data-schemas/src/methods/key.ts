@@ -6,6 +6,11 @@ import logger from '~/config/winston';
 
 type KeyLookup = { userId: string; name: string; activeOnly?: boolean };
 
+export interface KeyDeps {
+  /** How keys are read in a process that opens none itself. Undefined where this one does. */
+  getRemoteKeyReader?: () => ((params: KeyLookup) => Promise<string>) | undefined;
+}
+
 const V3_PREFIX = 'v3:';
 
 /** Values written by earlier releases are bare hex (fixed IV); `v3:` values carry a random IV. */
@@ -14,7 +19,10 @@ function decryptStoredKey(value: string): Promise<string> | string {
 }
 
 /** Factory function that takes mongoose instance and returns the key methods */
-export function createKeyMethods(mongoose: typeof import('mongoose')): {
+export function createKeyMethods(
+  mongoose: typeof import('mongoose'),
+  { getRemoteKeyReader }: KeyDeps = {},
+): {
   getUserKey: (params: KeyLookup) => Promise<string>;
   updateUserKey: (params: {
     userId: string;
@@ -42,6 +50,8 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
    *              an error indicating that there is no user key available.
    */
   async function getUserKey({ userId, name, activeOnly }: KeyLookup): Promise<string> {
+    const read = getRemoteKeyReader?.();
+    if (read) return read({ userId, name, activeOnly });
     const Key = mongoose.models.Key;
     const keyValue = (await Key.findOne({
       userId,

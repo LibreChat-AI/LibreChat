@@ -307,7 +307,8 @@ beforeAll(async () => {
     withDeploymentSkillIds: (ids: object[]) => ids,
     getTokenConfigStore: () => undefined,
     getMCPManager: () => ({}),
-    getKey: () => undefined,
+    getTextKey: () => undefined,
+    getUsageKey: () => undefined,
     agentLogHandler: { handle: () => undefined },
     contextualizeModelUsage: (usage: object) => usage,
   } as unknown as RemoteAgentWiring);

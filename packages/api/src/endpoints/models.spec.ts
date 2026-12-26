@@ -243,6 +243,23 @@ describe('built-in saved-spec catalogs', () => {
     },
   );
 
+  it.each([
+    [
+      'a gateway of the OpenAI endpoint',
+      EModelEndpoint.openAI,
+      'https://openai.example.test/v1',
+      'org',
+    ],
+    ['a custom endpoint at OpenAI', 'Gateway', 'https://api.openai.com/v1', 'org'],
+    ['a custom endpoint elsewhere', 'Gateway', 'https://openai.example.test/v1', undefined],
+  ])('sends the organization to %s: %s, %s', async (_label, name, baseURL, organization) => {
+    jest.replaceProperty(process, 'env', { ...process.env, OPENAI_ORGANIZATION: 'org' });
+    mockedAxios.get.mockClear().mockResolvedValueOnce({ data: { data: [{ id: 'model' }] } });
+    await fetchModels({ name, baseURL, apiKey: 'key', skipCache: true });
+    const { headers } = mockedAxios.get.mock.calls[0][1] ?? {};
+    expect(headers?.['OpenAI-Organization']).toBe(organization);
+  });
+
   it('uses an active owner connection for configured OpenAI proxy discovery', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,

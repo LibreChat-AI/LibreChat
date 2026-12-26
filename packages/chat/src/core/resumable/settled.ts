@@ -7,6 +7,7 @@ import {
   keepLocalCodeApprovalMode,
 } from './messages';
 import { toStartGenerationError } from './start';
+import { showHistory } from './history';
 
 /**
  * The server reports the turn already settled (a duplicate start of a finished generation).
@@ -95,6 +96,26 @@ export async function settleStart(
       conversationId: settledConversationId,
       error,
     });
+  }
+
+  if (conversationLookup !== 'not_found') {
+    try {
+      const history = await host.cache.fetchMessages(settledConversationId, true);
+      if (!isCurrent()) {
+        return;
+      }
+      if (ownsPane() && Array.isArray(history)) {
+        showHistory(host, submission.userMessage.messageId, history);
+      }
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      host.logger.warn('ResumableSSE', 'Could not read settled generation history', {
+        conversationId: settledConversationId,
+        error,
+      });
+    }
   }
 
   const stillOwnsPane = !startedAsNewConvo || ownsPane();

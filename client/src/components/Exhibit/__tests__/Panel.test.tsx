@@ -897,6 +897,169 @@ describe('editing the text', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('keeps what is typed while a save runs, on top of the saved version', async () => {
+    const first = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(first.promise);
+    start(3);
+    await frame(3);
+    await edit('<h1>Sent</h1>');
+    /** jsdom shows both places of the note field. */
+    const [note] = screen.getAllByLabelText('Note for this version (optional)');
+    await userEvent.type(note, 'First');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.change(screen.getByLabelText('Text of index.html'), {
+      target: { value: '<h1>Sent and more</h1>' },
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    const leave = within(asked).getByRole('button', { name: 'Save and leave' });
+    expect(leave).toBeDisabled();
+    expect(within(asked).getByRole('button', { name: 'Discard changes' })).toBeDisabled();
+    first.resolve({ artifact: { ...artifact(), currentVersion: 4 }, version: version(4) });
+    await waitFor(() => expect(leave).toBeEnabled());
+    expect(note).toHaveValue('');
+    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Sent and more</h1>');
+
+    await userEvent.click(leave);
+    expect(publish).toHaveBeenLastCalledWith('one', {
+      baseVersion: 4,
+      files: [{ path: 'index.html', content: '<h1>Sent and more</h1>' }],
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('stays when more was typed while the leave question saved', async () => {
+    const first = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(first.promise);
+    start(3);
+    await frame(3);
+    await edit('<h1>Sent</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    await userEvent.click(within(asked).getByRole('button', { name: 'Save and leave' }));
+    fireEvent.change(screen.getByLabelText('Text of index.html'), {
+      target: { value: '<h1>Sent and more</h1>' },
+    });
+    first.resolve({ artifact: { ...artifact(), currentVersion: 4 }, version: version(4) });
+    expect(await screen.findByText('1 file changed')).toBeInTheDocument();
+    await screen.findByText('https://view.example/4');
+    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Sent and more</h1>');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('shows the saved version only once the question about leaving is answered', async () => {
+    const onShow = jest.fn();
+    const first = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(first.promise);
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={new QueryClient()}>
+          <Panel
+            kind="html"
+            artifactId="one"
+            version={3}
+            title="Garden"
+            onShow={onShow}
+            onClose={onClose}
+          />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    first.resolve({ artifact: { ...artifact(), currentVersion: 4 }, version: version(4) });
+    await settle();
+    expect(onShow).not.toHaveBeenCalled();
+    await userEvent.click(within(asked).getByRole('button', { name: 'Keep editing' }));
+    expect(onShow).toHaveBeenCalledWith(4, false);
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    ['Save', () => userEvent.click(screen.getByRole('button', { name: 'Save' }))],
+    [
+      'Save and leave, with more typed',
+      async () => {
+        await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+        const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+        await userEvent.click(within(asked).getByRole('button', { name: 'Save and leave' }));
+        fireEvent.change(screen.getByLabelText('Text of index.html'), {
+          target: { value: '<h1>Mine and more</h1>' },
+        });
+      },
+    ],
+  ])('keeps one save at a time (%s), and a late answer moves no later panel', async (_, send) => {
+    const onShow = jest.fn();
+    const first = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(first.promise);
+    const client = new QueryClient();
+    const panel = (show: (version: number, held: boolean) => void) => (
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Panel
+            kind="html"
+            artifactId="one"
+            version={3}
+            title="Garden"
+            onShow={show}
+            onClose={onClose}
+          />
+        </QueryClientProvider>
+      </Provider>
+    );
+    const before = render(panel(onShow));
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await send();
+    before.unmount();
+
+    render(panel(jest.fn()));
+    await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
+    expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
+    first.resolve({ artifact: { ...artifact(), currentVersion: 4 }, version: version(4) });
+    await settle();
+    expect(onShow).not.toHaveBeenCalled();
+  });
+
+  it('shows the newer text of a file that was put back, after saving on top of it', async () => {
+    const files = (css: string) => [
+      { path: 'index.html', size: 10, sha256: 'a' },
+      { path: 'style.css', size: 10, sha256: css },
+    ];
+    view.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: { ...version(number === 'live' ? newest : number), files: files('a') },
+      url: `https://view.example/${number}`,
+      expiresAt: '2026-12-01T11:00:00.000Z',
+    }));
+    versionOf.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: { ...version(number), files: files('a') },
+    }));
+    read.mockImplementation(async (_id, number) => new Blob([`of version ${number}`]));
+    const choose = async (from: string, to: string) => {
+      await userEvent.click(screen.getByRole('button', { name: `File ${from}, choose another` }));
+      await userEvent.click(await screen.findByRole('menuitemradio', { name: to }));
+      return screen.findByLabelText(`Text of ${to}`);
+    };
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    const style = await choose('index.html', 'style.css');
+    fireEvent.change(style, { target: { value: 'tried' } });
+    fireEvent.change(style, { target: { value: 'of version 3' } });
+    publish.mockRejectedValueOnce(conflict(4, 'a', files('b')));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    publish.mockRejectedValueOnce(refusal(503, { code: 'build_unavailable' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save on top of version 4' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Text of style.css')).toHaveValue('of version 4'),
+    );
+  });
+
   it('publishes an edit of an older version on top of the newest one', async () => {
     start(2);
     await frame(2);

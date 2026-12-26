@@ -19,13 +19,14 @@ jest.mock('librechat-data-provider', () => {
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
 let mockMayPublish = true;
+const mockShowToast = jest.fn();
 jest.mock('~/hooks/Roles/useHasAccess', () => ({
   __esModule: true,
   default: () => mockMayPublish,
 }));
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: jest.fn() }),
+  useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
 const read = jest.mocked(dataService.getArtifactLink);
@@ -178,6 +179,35 @@ it('asks before it withdraws the link, and then offers to make one again', async
   await waitFor(() => expect(withdraw).toHaveBeenCalledTimes(1));
   expect(await screen.findByRole('button', { name: 'Make public link' })).toBeInTheDocument();
   expect(screen.queryByRole('textbox', { name: 'Public address' })).not.toBeInTheDocument();
+});
+
+it('keeps the keyboard focus on a control beside the one used', async () => {
+  show();
+  const press = async (name: string) => {
+    screen.getByRole('button', { name }).focus();
+    await userEvent.keyboard('{Enter}');
+  };
+  await screen.findByRole('button', { name: 'Make public link' });
+  await press('Make public link');
+  const address = await screen.findByRole('textbox', { name: 'Public address' });
+  await waitFor(() => expect(address).toHaveFocus());
+
+  await press('Replace address');
+  await waitFor(() => expect(address).toHaveFocus());
+  expect(mockShowToast).toHaveBeenCalledWith({
+    status: 'success',
+    message: 'The link has a new address.',
+  });
+
+  await press('Withdraw link');
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await press('Cancel');
+  expect(screen.getByRole('button', { name: 'Withdraw link' })).toHaveFocus();
+
+  await press('Withdraw link');
+  await press('Withdraw');
+  const make = await screen.findByRole('button', { name: 'Make public link' });
+  await waitFor(() => expect(make).toHaveFocus());
 });
 
 it('says when too many links were changed', async () => {

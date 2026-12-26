@@ -195,7 +195,7 @@ beforeEach(async () => {
       revoke: jest.fn(),
     },
     flowSecret: 'secret',
-    redirectUri: 'https://chat.example.test/oauth/openid/callback',
+    getLogin: () => ({ redirectUri: 'https://chat.example.test/oauth/openid/callback' }),
     clientUrl: 'https://chat.example.test',
   });
 });

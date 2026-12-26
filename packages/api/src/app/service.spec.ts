@@ -26,7 +26,11 @@ import {
 } from './service';
 import { loadCustomEndpointsConfig } from '~/endpoints/custom/config';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { createRunSecrets } from '~/agents/host/secret';
 import { createEnvReferencePolicy } from './allowlist';
+import { withRunTicket } from '~/agents/host/context';
+import { resolveConfigSecret } from '~/admin/secrets';
+import { deriveRunKeys } from '~/agents/host/keys';
 import { expandCustomEndpoint } from './params';
 import { ConfigReloadError } from './loader';
 
@@ -79,6 +83,113 @@ function createDeps(overrides = {}) {
     ...overrides,
   };
 }
+
+describe('the settings of a run that was handed over', () => {
+  const sealed = (id: string) => `v3:${id.repeat(32)}:abcd`;
+  const [old, replaced] = [sealed('0'), sealed('1')];
+  const user = { role: 'USER', userId: 'uid1' };
+  /** Only the deployment's own document may set it. */
+  const keyed = (secretKey: string) => [
+    {
+      principalType: PrincipalType.ROLE,
+      principalId: BASE_CONFIG_PRINCIPAL_ID,
+      priority: 0,
+      overrides: { langfuse: { secretKey } },
+    },
+  ];
+
+  /** A run that knows `old`, and the web process answering with `settings`. */
+  function handOver(settings: Record<string, string>) {
+    const grant = {
+      keys: deriveRunKeys('f'.repeat(64), undefined),
+      settings: new Map([[old, 'old']]),
+    };
+    const ask = jest.fn(async () => settings);
+    const secrets = createRunSecrets(ask);
+    return {
+      ask,
+      run: <T>(work: () => Promise<T>) => withRunTicket('t', work, { grant, secrets }),
+    };
+  }
+  const readKey = async (service: ReturnType<typeof createAppConfigService>) =>
+    resolveConfigSecret((await service.getAppConfig(user)).langfuse?.secretKey);
+
+  it('are asked for again, once for all readers, when a key was replaced since', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({ [replaced]: 'new' });
+    const read = () => Promise.all([readKey(service), readKey(service)]);
+    await expect(run(read)).resolves.toEqual(['new', 'new']);
+    await expect(run(() => readKey(service))).resolves.toBe('new');
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('are read anew when the cached ones hold a key the web process no longer has', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(sealed('2')));
+    const service = createAppConfigService(deps);
+    await service.getAppConfig(user);
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const { run } = handOver({ [replaced]: 'new' });
+    await expect(run(() => readKey(service))).resolves.toBe('new');
+  });
+
+  it('count a key that opens nowhere as unset, and do not ask for it at every read', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    await expect(run(() => readKey(service))).resolves.toBeUndefined();
+    await expect(run(() => readKey(service))).resolves.toBeUndefined();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('are still read while the web process does not answer', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({ [replaced]: 'new' });
+    ask.mockRejectedValueOnce(new Error('unavailable'));
+    await expect(run(() => readKey(service))).resolves.toBeUndefined();
+    await expect(run(() => readKey(service))).resolves.toBe('new');
+  });
+
+  it('are used once they arrive, by a reader of the same cached settings', async () => {
+    const files = {
+      type: 'streamable-http',
+      url: 'https://files.example.com/mcp',
+      apiKey: { source: 'admin', authorization_type: 'bearer', key: replaced },
+    };
+    const deps = createDeps();
+    const [layer] = keyed(old);
+    deps.getApplicableConfigs.mockResolvedValue([
+      { ...layer, overrides: { mcpServers: { files } } },
+    ]);
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    const read = async () => {
+      const server = (await service.getAppConfig(user)).mcpConfig?.files;
+      return server && 'apiKey' in server ? server.apiKey?.key : undefined;
+    };
+    ask.mockRejectedValue(new Error('unavailable'));
+    await expect(run(read)).resolves.toBe('');
+    await expect(run(read)).resolves.toBe('');
+    const reads = deps.getApplicableConfigs.mock.calls.length;
+    ask.mockResolvedValue({ [replaced]: 'new' });
+    await expect(run(read)).resolves.toBe('new');
+    expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(reads);
+  });
+
+  it('are not asked for while the run knows every key, nor in one process', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(old));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    await expect(run(() => readKey(service))).resolves.toBe('old');
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {

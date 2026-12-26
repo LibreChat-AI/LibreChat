@@ -1565,6 +1565,145 @@ describe('importLibreChatConvo', () => {
     );
   });
 
+  it('resolves unknown LibreChat endpoint and model onto a served non-agents endpoint instead of agents', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({
+      [EModelEndpoint.agents]: {},
+      StandIn: { type: 'custom' },
+    });
+    mockGetModelsConfig.mockResolvedValue({
+      StandIn: ['standin-1'],
+    });
+
+    const jsonData = {
+      conversationId: 'unknown-ep-convo',
+      endpoint: 'nonexistent_provider',
+      title: 'Unknown Endpoint LC Export',
+      recursive: false,
+      options: {
+        endpoint: 'nonexistent_provider',
+        endpointType: 'custom',
+        model: 'unknown-model-99',
+      },
+      messages: [
+        {
+          messageId: 'u1',
+          parentMessageId: Constants.NO_PARENT,
+          sender: 'User',
+          text: 'Hello',
+          isCreatedByUser: true,
+          endpoint: 'nonexistent_provider',
+          createdAt: '2025-11-03T07:50:00.000Z',
+        },
+        {
+          messageId: 'a1',
+          parentMessageId: 'u1',
+          sender: 'Assistant',
+          text: 'Hi',
+          isCreatedByUser: false,
+          endpoint: 'nonexistent_provider',
+          model: 'unknown-model-99',
+          createdAt: '2025-11-03T07:55:00.000Z',
+        },
+      ],
+    };
+
+    const builder = new ImportBatchBuilder('user-123');
+    await getImporter(jsonData)(jsonData, 'user-123', () => builder, 'USER');
+
+    expect(builder.conversations[0]).toMatchObject({
+      endpoint: 'StandIn',
+      endpointType: 'custom',
+      model: 'standin-1',
+    });
+    expect(builder.conversations[0]).not.toHaveProperty('agent_id');
+    expect(builder.messages.every((m) => m.endpoint === 'StandIn')).toBe(true);
+  });
+
+  it('resolves unknown endpoint and model across a 500-message recursive export while preserving empty-parent reparenting, file-only rows, and deep updatedAt cleanup', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({
+      [EModelEndpoint.agents]: {},
+      StandIn: { type: 'custom' },
+    });
+    mockGetModelsConfig.mockResolvedValue({
+      StandIn: ['standin-1'],
+    });
+
+    const total = 500;
+    let node = {
+      messageId: `m-${total - 1}`,
+      parentMessageId: `m-${total - 2}`,
+      sender: 'Assistant',
+      text: `Turn ${total - 1}`,
+      isCreatedByUser: false,
+      endpoint: 'nonexistent_provider',
+      model: 'unknown-model-99',
+      updatedAt: 'garbage-date',
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, total - 1)).toISOString(),
+      children: [],
+    };
+    for (let i = total - 2; i >= 0; i--) {
+      const isEmptyMiddle = i === 250;
+      const isFileOnly = i === 251;
+      node = {
+        messageId: `m-${i}`,
+        parentMessageId: i === 0 ? Constants.NO_PARENT : `m-${i - 1}`,
+        sender: i % 2 === 0 ? 'User' : 'Assistant',
+        text: isEmptyMiddle || isFileOnly ? '' : `Turn ${i}`,
+        ...(isFileOnly && { files: [{ file_id: 'f-251', filename: 'note.txt' }] }),
+        isCreatedByUser: i % 2 === 0,
+        endpoint: 'nonexistent_provider',
+        model: 'unknown-model-99',
+        ...(i === 400 && { updatedAt: 'not-a-date' }),
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+        children: [node],
+      };
+    }
+
+    const jsonData = {
+      conversationId: 'deep-unknown-ep-convo',
+      endpoint: 'nonexistent_provider',
+      title: 'Deep Unknown Endpoint Export',
+      recursive: true,
+      options: {
+        endpoint: 'nonexistent_provider',
+        endpointType: 'custom',
+        model: 'unknown-model-99',
+      },
+      messages: [node],
+    };
+
+    const builder = new ImportBatchBuilder('user-123');
+    await getImporter(jsonData)(jsonData, 'user-123', () => builder, 'USER');
+
+    expect(builder.conversations[0]).toMatchObject({
+      endpoint: 'StandIn',
+      endpointType: 'custom',
+      model: 'standin-1',
+    });
+    expect(builder.conversations[0]).not.toHaveProperty('agent_id');
+    expect(builder.messages).toHaveLength(total - 1);
+    expect(builder.messages.every((m) => m.endpoint === 'StandIn')).toBe(true);
+    expect(builder.messages.every((m) => m.updatedAt === undefined)).toBe(true);
+
+    const beforeEmpty = builder.messages[249];
+    const fileOnly = builder.messages[250];
+    expect(beforeEmpty.text).toBe('Turn 249');
+    expect(fileOnly.files).toEqual([{ file_id: 'f-251', filename: 'note.txt' }]);
+    expect(fileOnly.parentMessageId).toBe(beforeEmpty.messageId);
+  });
+
+  it('rejects malformed non-object LibreChat message entries with a 400 ConversationImportError', async () => {
+    const jsonData = {
+      conversationId: 'bad-rows',
+      recursive: false,
+      messages: [null],
+    };
+    const builder = new ImportBatchBuilder('user-123');
+    await expect(
+      getImporter(jsonData)(jsonData, 'user-123', () => builder, 'USER'),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
   describe('finishConversation', () => {
     it('should retain properties from the original conversation as well as update with new settings', () => {
       const requestUserId = 'user-123';

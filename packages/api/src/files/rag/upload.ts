@@ -6,6 +6,7 @@ import { FileSources, inferMimeType } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
 import type { ReadStream } from 'node:fs';
 import type { FileStorageUploadObserver } from '../operations';
+import type { RagTokenSigner } from '~/crypto/jwt';
 import { dispatchFileStorageOperation } from '../dispatch';
 import { isStorageRefusalStatus } from '../operations';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -117,7 +118,7 @@ export function createVectorFileUploader({
 }: {
   baseUrl?: string;
   httpClient: Pick<AxiosInstance, 'post'>;
-  generateToken: (userId: string, entityId?: string) => string;
+  generateToken: RagTokenSigner;
 }): (params: VectorUpload) => Promise<{
   bytes?: number;
   filename: string;
@@ -128,7 +129,7 @@ export function createVectorFileUploader({
     let stream: ReadStream | undefined;
     try {
       if (!baseUrl) throw new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN');
-      const token = generateToken(req.user.id, entity_id);
+      const token = await generateToken(req.user.id, entity_id);
       const body = new FormData();
       body.append('file_id', file_id);
       stream = createReadStream(file.path);

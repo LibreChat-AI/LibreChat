@@ -25,6 +25,7 @@ const skippedReasonLabels: Partial<Record<ScheduleRunStatus, TranslationKeys>> =
   skipped_overlap: 'com_ui_automations_skipped_overlap',
   skipped_balance: 'com_ui_automations_skipped_balance',
   skipped_cap: 'com_ui_automations_skipped_cap',
+  skipped_mcp: 'com_ui_automations_skipped_mcp',
 };
 
 /** Why a run did not take place, for the line below its result. */

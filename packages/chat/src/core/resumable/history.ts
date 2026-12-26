@@ -1,7 +1,9 @@
 import type { TMessage } from 'librechat-data-provider';
 import type { TerminalContext } from './terminal';
+import type { ResumableHost } from './host';
 import { supportsGenerationProtocolV2, GENERATION_PROTOCOL_VERSION } from '../protocol';
 import { handoffToReplacement } from './terminal';
+import { isEmptyContentPart } from '../content';
 
 const HISTORY_RETRY_MS = 30_000;
 const HISTORY_RETRIES = 2;
@@ -89,4 +91,39 @@ export async function readTerminalHistory(
     sub.finalReceived = true;
   }
   return { deferred: false };
+}
+
+const hasContent = (row: TMessage) =>
+  row.text?.length > 0 ||
+  row.content?.some((part) => part != null && !isEmptyContentPart(part)) === true;
+
+/** Replies to `sent` that the pane shows and the server has no row for: a write that failed. */
+function unsavedReplies(sent: string, shown: TMessage[], history: TMessage[]): TMessage[] {
+  const isReply = (row: TMessage) => row.parentMessageId === sent && !row.isCreatedByUser;
+  const onPane = new Set(shown.map((row) => row.messageId));
+  if (history.some((row) => isReply(row) && !onPane.has(row.messageId))) {
+    return [];
+  }
+  const saved = new Set(history.map((row) => row.messageId));
+  return shown.filter((row) => isReply(row) && !saved.has(row.messageId) && hasContent(row));
+}
+
+/**
+ * Puts the history read after a run onto the pane. A pane on `/c/new` reads the new-chat list,
+ * which no history query fills, so the read has to be written there or the reply stays blank.
+ * History that lacks the sent message the pane still shows (nothing saved) is left off, and so
+ * is the removal of a streamed reply that only its sent message was saved for.
+ */
+export function showHistory(
+  host: ResumableHost,
+  sent: string | undefined,
+  history: TMessage[],
+): void {
+  const holds = (rows?: TMessage[] | null) => rows?.some((row) => row.messageId === sent) === true;
+  const shown = host.messages.get() ?? [];
+  if (!holds(history) && holds(shown)) {
+    return;
+  }
+  const kept = sent ? unsavedReplies(sent, shown, history) : [];
+  host.messages.set(kept.length > 0 ? [...history, ...kept] : history);
 }

@@ -1,0 +1,55 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { GetAppConfigOptions } from '~/app/service';
+import { createRunGrantReader } from './grant';
+
+const { TENANT_ISOLATION_STRICT } = process.env;
+let server: MongoMemoryServer;
+let findUser: ReturnType<typeof createMethods>['findUser'];
+let userId: string;
+
+beforeAll(async () => {
+  process.env.TENANT_ISOLATION_STRICT = 'true';
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  ({ findUser } = createMethods(mongoose));
+  const account = { email: 'person@example.test', provider: 'local', role: 'EDITOR' };
+  const user = await tenantStorage.run({ tenantId: 'tenant-1' }, async () =>
+    mongoose.models.User.create(account),
+  );
+  userId = String(user._id);
+}, 60_000);
+
+afterAll(async () => {
+  if (TENANT_ISOLATION_STRICT === undefined) delete process.env.TENANT_ISOLATION_STRICT;
+  else process.env.TENANT_ISOLATION_STRICT = TENANT_ISOLATION_STRICT;
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+describe('what is sent with a run', () => {
+  const getAppConfig = jest.fn<Promise<AppConfig>, [GetAppConfigOptions]>();
+  const read = createRunGrantReader({
+    findUser: (...query) => findUser(...query),
+    getKey: () => 'f'.repeat(64),
+    getAppConfig,
+  });
+  beforeEach(() => getAppConfig.mockReset().mockResolvedValue({ config: {} } as AppConfig));
+
+  it("has the owner of a queued response read in the owner's tenant", async () => {
+    await expect(findUser({ _id: userId })).rejects.toThrow(/tenant/i);
+    const { keys } = await read({ userId, tenantId: 'tenant-1' });
+    expect(keys.text).toHaveLength(32);
+    expect(getAppConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ userId, role: 'EDITOR', tenantId: 'tenant-1', sealed: true }),
+    );
+  });
+
+  it('does not read that owner in another tenant', async () => {
+    await read({ userId, tenantId: 'tenant-2' });
+    expect(getAppConfig).not.toHaveBeenCalledWith(expect.objectContaining({ role: 'EDITOR' }));
+  });
+});

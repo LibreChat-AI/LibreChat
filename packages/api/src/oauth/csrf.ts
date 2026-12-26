@@ -97,6 +97,7 @@ export function setSessionHintCookie(
     secure: shouldUseSecureCookie(),
     sameSite: 'strict',
   });
+  endOtherOAuthSignIns(res, userId.toString());
 }
 
 export interface LocalSessionCookieOptions extends SessionHintOwner {
@@ -127,6 +128,32 @@ export function clearSessionHintCookie(res: Response): void {
   res.clearCookie(SESSION_HINT_COOKIE);
 }
 
+/** Where a callback reads the shared `oauth_csrf` cookie. */
+const OAUTH_CSRF_PATHS = [
+  '/api/mcp',
+  '/api/actions',
+  '/api/integrations/oauth/callback',
+  '/api/pull-requests/oauth/callback',
+];
+
+/** Signing out ends every OAuth sign-in this browser still has under way. */
+export function clearOAuthFlowCookies(res: Response): void {
+  res.clearCookie(OAUTH_SESSION_COOKIE, { path: getOAuthCookiePath(OAUTH_SESSION_COOKIE_PATH) });
+  for (const path of OAUTH_CSRF_PATHS) {
+    res.clearCookie(OAUTH_CSRF_COOKIE, { path: getOAuthCookiePath(path) });
+  }
+}
+
+/**
+ * Sign-ins under way belong to the person `oauth_session` names, so another person signing in
+ * ends them (after a provider sign-in with the first refresh). It never sets the cookie: only the
+ * start of a sign-in does.
+ */
+export function endOtherOAuthSignIns(res: Response, userId: string): void {
+  const held = res.req?.cookies?.[OAUTH_SESSION_COOKIE];
+  if (held && !validateOAuthSession(res.req, userId)) clearOAuthFlowCookies(res);
+}
+
 /**
  * Drops every cookie of a signed-in session. Does nothing once the response was sent: its
  * headers cannot change any more, and the caller has deleted the sessions the cookies name.
@@ -139,6 +166,7 @@ export function dropSessionCookies(res: Response): void {
   res.clearCookie('openid_user_id');
   res.clearCookie(TOKEN_PROVIDER_COOKIE);
   clearSessionHintCookie(res);
+  clearOAuthFlowCookies(res);
 }
 
 export interface OpenIDMarkerCookieOptions {
@@ -283,7 +311,7 @@ export function matchesOAuthCsrf(
  */
 export function setOAuthSession(req: Request, res: Response, next: NextFunction): void {
   const user = (req as Request & { user?: { id?: string } }).user;
-  if (user?.id && !validateOAuthSession(req, user.id)) {
+  if (user?.id) {
     setOAuthSessionCookie(res, user.id);
   }
   next();

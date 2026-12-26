@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Alert, Button, OGDialog, OGDialogTemplate, Spinner } from '@librechat/client';
+import { Button, OGDialog, OGDialogTemplate, Spinner } from '@librechat/client';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { oauthErrorKey } from '~/components/OAuth/reason';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Manage, { connected } from './slack/Manage';
 import ProviderIcon from './links/ProviderIcon';
 import { ErrorCard } from '~/components/ui';
+import useNotify from './useNotify';
 import Hint from './links/Hint';
 
 type ConnectionAttempt = {
   workspaceId?: string;
   appId?: string;
   popup: Window | null;
-  retryPopup?: Window;
   flowId?: string;
   cancelling: boolean;
   stopWatch?: () => void;
@@ -26,7 +27,6 @@ const connectionTitles = {
   pending: 'com_ui_slack_connecting',
   cancelling: 'com_ui_slack_connecting',
   closed: 'com_ui_slack_popup_closed',
-  failed: 'com_ui_slack_connection_failed',
 } as const;
 
 const POPUP_POLL_MS = 500;
@@ -45,13 +45,18 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
-  const [connection, setConnection] = useState<
-    'pending' | 'closed' | 'failed' | 'cancelling' | null
-  >(null);
+  const notify = useNotify();
+  /** The settlement watch reads this: it cancels the flow when it restarts, so a language change
+   *  must not restart it. */
+  const reporter = useRef(notify);
+  reporter.current = notify;
+  const [connection, setConnection] = useState<'pending' | 'closed' | 'cancelling' | null>(null);
+  /** Finished connections; the dialog goes back to its first page at each one. */
+  const [connections, setConnections] = useState(0);
   const [open, setOpen] = useState(false);
   const manageRef = useRef<HTMLButtonElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const attempt = useRef<ConnectionAttempt | null>(null);
-  const popupBlocked = useRef(false);
   const connectionTrigger = useRef<HTMLElement | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout>>();
   const mounted = useRef(true);
@@ -79,11 +84,11 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
     clearTimeout(deadline.current);
     attempt.current?.stopWatch?.();
     attempt.current?.popup?.close();
-    attempt.current?.retryPopup?.close();
     attempt.current = null;
     setConnection(null);
   };
 
+  /** Ends the server's flow. False when it has none yet, or could not be ended. */
   const retireAttempt = async (current: ConnectionAttempt) => {
     current.cancelling = true;
     current.stopWatch?.();
@@ -97,20 +102,22 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
       current.flowId = undefined;
       return true;
     } catch {
-      if (mounted.current && attempt.current === current) {
-        current.cancelling = false;
-        setConnection('failed');
-      }
       return false;
     }
   };
 
+  /** The failed flow expires on its own if the server cannot be told to drop it. */
   const failAttempt = async (current: ConnectionAttempt) => {
     await retireAttempt(current);
-    if (mounted.current && attempt.current === current) {
-      current.cancelling = false;
-      setConnection('failed');
-    }
+    if (!mounted.current || attempt.current !== current) return;
+    finish();
+    notify.error('com_ui_slack_connect_failed');
+  };
+
+  const cancelled = () => {
+    finish();
+    notify.info('com_ui_slack_connection_cancelled');
+    void refresh();
   };
 
   useEffect(() => {
@@ -122,10 +129,18 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
       current.stopWatch?.();
       current.flowId = undefined;
       current.popup?.close();
-      if (data.outcome === 'failed') setConnection('failed');
-      else {
-        attempt.current = null;
-        setConnection(null);
+      attempt.current = null;
+      setConnection(null);
+      if (data.outcome === 'failed') {
+        const reason = oauthErrorKey(typeof data.error === 'string' ? data.error : '');
+        reporter.current.error(
+          reason === 'com_ui_oauth_error_generic' ? 'com_ui_slack_connect_failed' : reason,
+        );
+      } else {
+        setConnections((count) => count + 1);
+        reporter.current.success(
+          current.workspaceId ? 'com_ui_slack_reconnected_toast' : 'com_ui_slack_connected_toast',
+        );
       }
       void client.cancelQueries([QueryKeys.slackWorkspaces, principalKey]).then(() => refresh());
     });
@@ -137,7 +152,6 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
       attempt.current = null;
       current?.stopWatch?.();
       current?.popup?.close();
-      current?.retryPopup?.close();
       if (current?.flowId)
         void dataService.cancelSlackWorkspaceInstall(current.flowId).catch(() => {});
     };
@@ -164,24 +178,19 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
     };
   };
 
-  const start = (workspaceId?: string, appId?: string, retry = false, retryPopup?: Window) => {
-    if (!retry) connectionTrigger.current = document.activeElement as HTMLElement | null;
+  const start = (workspaceId?: string, appId?: string) => {
+    const popup = window.open('', '_blank');
+    if (!popup) {
+      notify.error('com_ui_slack_popup_blocked');
+      return;
+    }
+    popup.opener = null;
+    connectionTrigger.current = document.activeElement as HTMLElement | null;
     connect.reset();
     cancel.reset();
     setConnection('pending');
-    const current: ConnectionAttempt = {
-      workspaceId,
-      appId,
-      popup: retryPopup ?? window.open('', '_blank'),
-      cancelling: false,
-    };
+    const current: ConnectionAttempt = { workspaceId, appId, popup, cancelling: false };
     attempt.current = current;
-    popupBlocked.current = !current.popup;
-    if (!current.popup) {
-      setConnection('failed');
-      return;
-    }
-    current.popup.opener = null;
     connect.mutateAsync({ workspaceId, appId }).then(
       async (result) => {
         if (!mounted.current || attempt.current !== current) {
@@ -191,10 +200,10 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
         }
         current.flowId = result.flowId;
         if (current.cancelling) {
-          if (await retireAttempt(current)) {
-            finish();
-            void refresh();
-          }
+          /* The popup never got the address, so nothing can finish this flow: it is cancelled
+             even when the server cannot be told to drop it, and it expires there. */
+          await retireAttempt(current);
+          if (mounted.current && attempt.current === current) cancelled();
           return;
         }
         let destination: URL | undefined;
@@ -220,11 +229,16 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
         if (current.popup) current.popup.location.href = result.url;
         watchPopup(current);
       },
-      () => {
+      (error) => {
         current.popup?.close();
         if (!mounted.current || attempt.current !== current) return;
-        if (current.cancelling) finish();
-        else setConnection('failed');
+        if (current.cancelling) {
+          cancelled();
+          return;
+        }
+        finish();
+        const key = channelErrorLabel(error, 'com_ui_slack_workspaces_error');
+        notify.error(key === 'com_ui_slack_workspaces_error' ? 'com_ui_slack_connect_failed' : key);
       },
     );
   };
@@ -232,37 +246,27 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
   const dismissConnection = async () => {
     const current = attempt.current;
     if (!current || connection === 'cancelling') return;
-    if (!current.flowId && !connect.isLoading) finish();
-    else if (await retireAttempt(current)) {
-      finish();
-      void refresh();
-    }
-  };
-
-  const retryConnection = async () => {
-    const current = attempt.current;
-    if (!current || connection !== 'failed') return;
-    // Open during the click so server retirement cannot consume browser user activation.
-    const popup = window.open('', '_blank');
-    if (!popup) return;
-    popup.opener = null;
-    current.retryPopup = popup;
-    if (current.flowId && !(await retireAttempt(current))) {
-      popup.close();
-      current.retryPopup = undefined;
+    if (!current.flowId && !connect.isLoading) {
+      cancelled();
       return;
     }
-    if (!mounted.current || attempt.current !== current) {
-      popup.close();
-      return;
+    /* With no flow yet, the answer to the request ends the attempt. */
+    const pending = !current.flowId;
+    if (await retireAttempt(current)) cancelled();
+    else if (!pending && mounted.current && attempt.current === current) {
+      current.cancelling = false;
+      setConnection('closed');
+      notify.error('com_ui_slack_cancel_failed');
     }
-    current.retryPopup = undefined;
-    start(current.workspaceId, current.appId, true, popup);
   };
 
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   if (first && !first.configured && workspaces.length === 0) return null;
+  /* A member with no workspace has nothing to set up here; an open dialog is left to say so. */
+  if (!open && first && !first.canManage && workspaces.length === 0 && !status.hasNextPage) {
+    return null;
+  }
   const busy = connection !== null || connect.isLoading || cancel.isLoading;
   const count = new Set(
     workspaces
@@ -270,39 +274,29 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
       .map((workspace) => workspace.teamId),
   ).size;
   let description = localize('com_ui_loading');
-  if (first) description = localize('com_ui_slack_row_description');
+  /* A failed load says so below the row, so the row stops claiming to load. */
+  if (first || status.isError) description = localize('com_ui_slack_row_description');
   if (count > 0)
     description = localize(
       status.hasNextPage ? 'com_ui_slack_connected_partial' : 'com_ui_slack_connected_count',
       { count },
     );
-  let connectionBody = (
-    <div role="status" className="text-text-secondary flex items-center gap-3 text-sm">
-      <Spinner className="size-5 shrink-0" aria-hidden="true" />
-      <p>
-        {localize(
-          connection === 'cancelling'
-            ? 'com_ui_slack_connection_cancelling'
-            : 'com_ui_slack_workspaces_waiting',
-        )}
-      </p>
-    </div>
-  );
-  if (connection === 'closed')
-    connectionBody = (
+  const connectionBody =
+    connection === 'closed' ? (
       <p role="status" className="text-text-secondary text-sm">
         {localize('com_ui_slack_popup_closed_description')}
       </p>
-    );
-  else if (connection === 'failed')
-    connectionBody = (
-      <Alert variant="error">
-        {localize(
-          popupBlocked.current
-            ? 'com_ui_slack_popup_blocked'
-            : channelErrorLabel(cancel.error ?? connect.error, 'com_ui_slack_workspaces_error'),
-        )}
-      </Alert>
+    ) : (
+      <div role="status" className="text-text-secondary flex items-center gap-3 text-sm">
+        <Spinner className="size-5 shrink-0" aria-hidden="true" />
+        <p>
+          {localize(
+            connection === 'cancelling'
+              ? 'com_ui_slack_connection_cancelling'
+              : 'com_ui_slack_workspaces_waiting',
+          )}
+        </p>
+      </div>
     );
   return (
     <>
@@ -328,7 +322,8 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
         </SettingsRow>
         {status.isError && (
           <ErrorCard
-            message={localize('com_ui_slack_workspaces_error')}
+            className="mt-2"
+            message={localize('com_ui_slack_workspaces_load_error')}
             action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
           />
         )}
@@ -339,7 +334,9 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
           principalKey={principalKey}
           showLink={hint === 'dialog'}
           busy={busy}
-          onInstall={(workspaceId, appId) => start(workspaceId, appId)}
+          connections={connections}
+          titleRef={titleRef}
+          onInstall={start}
         />
         <OGDialog open={connection !== null} onOpenChange={() => {}} triggerRef={connectionTrigger}>
           <OGDialogTemplate
@@ -351,7 +348,9 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
             onInteractOutside={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
+              /* A finished connection replaces the page that held the trigger. */
               if (connectionTrigger.current?.isConnected) connectionTrigger.current.focus();
+              else if (titleRef.current?.isConnected) titleRef.current.focus();
               else manageRef.current?.focus();
             }}
             main={connectionBody}
@@ -364,11 +363,8 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
                 >
                   {localize('com_ui_cancel')}
                 </Button>
-                {connection === 'failed' && (
-                  <Button onClick={() => void retryConnection()}>{localize('com_ui_retry')}</Button>
-                )}
                 {connection === 'closed' && (
-                  <Button onClick={() => setConnection('pending')}>
+                  <Button variant="submit" onClick={() => setConnection('pending')}>
                     {localize('com_ui_slack_keep_waiting')}
                   </Button>
                 )}

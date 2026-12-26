@@ -14,7 +14,8 @@ export interface UseAutoRetryOptions {
   /** True while the caller's request is in flight, which pauses the backoff. */
   isRetrying: boolean;
   onRetry?: () => void;
-  /** Backoff steps in milliseconds; the count also bounds the attempts. */
+  /** Backoff steps in milliseconds; the count also bounds the attempts. None leaves every retry
+   *  to the person, a returning connection or view included. */
   delaysMs?: readonly number[];
 }
 
@@ -108,8 +109,9 @@ export default function useAutoRetry({
    * and a window that only lost focus fires `focus` alone, so recovery is counted once
    * per activation rather than once per event.
    */
+  const recovers = enabled && delaysMs.length > 0;
   useEffect(() => {
-    if (!enabled) {
+    if (!recovers) {
       return;
     }
 
@@ -149,7 +151,7 @@ export default function useAutoRetry({
       window.removeEventListener('blur', deactivate);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [enabled, restart]);
+  }, [recovers, restart]);
 
   return {
     countdown,

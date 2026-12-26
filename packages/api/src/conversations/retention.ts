@@ -236,5 +236,8 @@ export function resolveImportTagCounts(
   retention: ImportRetentionFields,
   tags: readonly string[],
 ): string[] {
-  return retention.isTemporary === true ? [] : [...tags];
+  if (retention.isTemporary === true || !Array.isArray(tags)) {
+    return [];
+  }
+  return tags.filter((tag): tag is string => typeof tag === 'string');
 }

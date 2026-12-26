@@ -493,3 +493,22 @@ describe('resolveModelHeaders', () => {
     expect(headers).toEqual({ 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' });
   });
 });
+
+describe('a header filled in after the other values', () => {
+  const tenant = { 'X-Tenant': '{{LIBRECHAT_USER_TENANTID}}' };
+  const tenantId = 'made-up-\r\ntenant';
+
+  it('can be sent with a tenant id that holds a line break', () => {
+    expect(resolveModelHeaders({ headers: tenant, tenantId })).toEqual({
+      'X-Tenant': 'made-up-tenant',
+    });
+  });
+
+  it('can be sent by the native Google client', () => {
+    const llmConfig = { customHeaders: { ...tenant } } as unknown as RunLLMConfig;
+
+    resolveConfigHeaders({ llmConfig, tenantId });
+
+    expect(llmConfig).toHaveProperty('customHeaders', { 'X-Tenant': 'made-up-tenant' });
+  });
+});

@@ -189,6 +189,7 @@ export const linear: Linear = {
   title: 'Linear',
   accepted: 200,
   entries,
+  awaits: ({ item }) => parseItemKey(item)?.kind === 'session',
   stopEvents: (item) =>
     parseItemKey(item)?.kind === 'session'
       ? ['linear.agent_session.created', 'linear.agent_session.prompted']

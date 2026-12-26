@@ -23,6 +23,11 @@ export function getMCPConnectKey(
   return JSON.stringify([owner, configuration]);
 }
 
+/** Whose connections these are, which fences the results of another sign-in. */
+export function getMCPOwner(user?: { id?: string; tenantId?: string }): string {
+  return JSON.stringify([user?.id, user?.tenantId]);
+}
+
 /** Only relevant operation evidence may influence presentation; observations remain untouched. */
 export function reconcileMCPConnectResult(
   result: MCPConnectResult,

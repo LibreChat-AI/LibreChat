@@ -1,1 +1,1 @@
-export { isLeader } from './LeaderElection';
+export { abstainFromLeadership, isLeader, isLeaderCandidate } from './LeaderElection';

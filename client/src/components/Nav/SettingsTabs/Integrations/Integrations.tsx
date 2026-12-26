@@ -29,10 +29,13 @@ import {
   useGetStartupConfig,
   usePullRequestConnectionQuery,
 } from '~/data-provider';
+import {
+  useDiscordApplications,
+  useDiscordServerless,
+} from '~/components/Channels/discord/queries';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
 import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
-import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
@@ -123,6 +126,10 @@ export default function Integrations() {
   const links = useLinksSummary(principalKey);
   const slack = useSlackWorkspaces(principalKey, user != null);
   const discord = useDiscordApplications();
+  const serverless = useDiscordServerless(
+    discord.principal,
+    discord.available && discord.hasApplications,
+  );
   const signIn = useBackgroundSignInQuery(user?.provider === 'openid');
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
   const [open, setOpen] = useState<Key | null>(null);
@@ -241,9 +248,13 @@ export default function Integrations() {
   }
   const slackFirst = slack.data?.pages[0];
   const workspaces = slack.data?.pages.flatMap((page) => page.workspaces) ?? [];
-  /** A failed read stays listed: the Slack row shows the error and its own Retry. */
-  const showSlack =
-    user != null && (slack.isError || slackFirst?.configured === true || workspaces.length > 0);
+  /** A failed read stays listed: the Slack row shows the error and its own Retry. It stays while
+   *  the list is read again too, or opening its dialog would take both away. */
+  const failedSlack = slack.isError || (slackFirst == null && slack.errorUpdatedAt > 0);
+  /* A member with no workspace has nothing to set up, so no row leads them to it. */
+  const offersSlack =
+    slackFirst?.configured === true && (slackFirst.canManage || slack.hasNextPage === true);
+  const showSlack = user != null && (failedSlack || offersSlack || workspaces.length > 0);
   const hasSlackLinks = links.data?.providers.some((row) => row.provider === 'slack');
   const hasDiscordLinks = links.data?.providers.some((row) => row.provider === 'discord');
   if (showSlack && !links.isInitialLoading && !hasSlackLinks) {
@@ -300,7 +311,7 @@ export default function Integrations() {
       key: 'discord',
       name: localize('com_ui_discord_name'),
       icon: null,
-      connected: discord.hasApplications,
+      connected: discord.hasApplications && !serverless,
       row: <DiscordSettings />,
     });
   }

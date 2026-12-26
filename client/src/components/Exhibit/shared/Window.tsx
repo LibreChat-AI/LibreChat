@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import axios from 'axios';
 import { dataService } from 'librechat-data-provider';
 import {
@@ -11,6 +11,7 @@ import {
   OGDialogDescription,
 } from '@librechat/client';
 import type { LibraryArtifact } from '@librechat/chat/react';
+import type { Follow } from '../follow';
 import { useSharedArtifactQuery } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
 import Frame from '../Frame';
@@ -26,8 +27,17 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
     () => ({ open: (ticket: string) => dataService.openSharedEmbed(shareId, ticket) }),
     [shareId],
   );
+  const [isEnded, setEnded] = useState(false);
+  const follow = useMemo<Follow>(
+    () => ({
+      ask: (seen) => dataService.checkSharedArtifact(shareId, artifactId, version, seen),
+      onGone: () => setEnded(true),
+      onReplaced: () => void refetch(),
+    }),
+    [shareId, artifactId, version, refetch],
+  );
 
-  if (data) {
+  if (data && !isEnded) {
     return (
       <Frame
         title={title}
@@ -36,6 +46,7 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
         onRenew={renew}
         onFindings={ignore}
         slots={slots}
+        follow={follow}
       />
     );
   }
@@ -46,7 +57,7 @@ function Content({ shareId, artifactId, version, title }: LibraryArtifact & { sh
       </div>
     );
   }
-  const isGone = axios.isAxiosError(error) && error.response?.status === 404;
+  const isGone = isEnded || (axios.isAxiosError(error) && error.response?.status === 404);
   return (
     <div
       role="status"
@@ -100,7 +111,11 @@ export default function Window({
           </OGDialogHeader>
         </div>
         <div className="flex min-h-0 flex-1 flex-col">
-          <Content {...artifact} shareId={shareId} />
+          <Content
+            key={`${artifact.artifactId}:${artifact.version}`}
+            {...artifact}
+            shareId={shareId}
+          />
         </div>
       </OGDialogContent>
     </OGDialog>

@@ -12,6 +12,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
+import { isRemoteChoice, showsLocalTools } from './remote';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
@@ -20,7 +21,6 @@ import { OverflowTooltip } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
 import { getModelLabel, cn } from '~/utils';
-import { showsLocalTools } from './remote';
 import Instructions from './Instructions';
 import RemoteSelect from './RemoteSelect';
 import FileContext from './FileContext';
@@ -75,12 +75,12 @@ export default function AgentConfig({
   const agent = useWatch({ control, name: 'agent' });
   const agent_id = useWatch({ control, name: 'id' });
   const { contextFiles } = useAgentFileEntries();
-  const isRemote = remote.picked != null;
+  const isRemote = isRemoteChoice(remote);
   const showsTools = showsLocalTools(remote, {
     agent,
     sdk_runtime: methods.getValues('sdk_runtime'),
   });
-  const showsRemote = remote.options.length > 0 || remote.unlisted != null;
+  const showsRemote = remote.options.length > 0 || isRemote;
 
   const providerValue = typeof provider === 'string' ? provider : provider?.value;
   const modelLabels = getEndpointField(
@@ -110,7 +110,7 @@ export default function AgentConfig({
           )}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
-            {providerValue !== undefined && (
+            {providerValue && (
               <div className="avatar-stroke bg-surface-primary text-text-primary relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
                 <ResolvedProviderIcon
                   provider={providerId}
@@ -304,7 +304,7 @@ export default function AgentConfig({
   );
 
   if (workspace) {
-    const modelMissing = isSubmitted && !model && remote.unlisted == null;
+    const modelMissing = isSubmitted && !model;
     /* Two columns of one build pane. The first holds what the author writes: who the agent
        is, which model runs it, how a chat opens and what it is told. The second holds what the author
        attaches, as one list. Every group opens with the same heading, so the columns and

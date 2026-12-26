@@ -19,6 +19,8 @@ const {
   createHiddenPlaces,
   createSlotLinks,
   createSlotHandlers,
+  createCheckHandlers,
+  createAddressReader,
   createServedVersions,
   createChatArtifacts,
   createSharedLinkRules,
@@ -37,7 +39,7 @@ const { getCodeBaseURL } = require('@librechat/agents');
 const mongoose = require('mongoose');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const mcpSession = require('~/server/services/MCPSession');
-const { exchangeOboToken } = require('~/server/services/OboTokenService');
+const { exchangeForPages } = require('~/server/services/OboTokenService');
 const { createOboTrustChecker } = require('~/server/services/OboPolicyService');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { grantPermission } = require('~/server/services/PermissionService');
@@ -92,7 +94,7 @@ const liveService = createLiveService({
   openServers: createLiveServers({
     ...mcpSession,
     db,
-    oboTokenResolver: exchangeOboToken,
+    exchange: exchangeForPages,
     oboTrustChecker: createOboTrustChecker(),
   }),
   countCall: createCallCounter({ limiterCache }),
@@ -159,12 +161,21 @@ const versionDeps = {
   openChatArtifact: chatArtifacts.open,
 };
 
+const versions = createServedVersions(versionDeps);
+
 const slotHandlers = createSlotHandlers({
   logger,
+  versions,
   live: liveService,
   openSession: liveHandlers.openSession,
   slots: createSlotLinks(process.env),
-  versions: createServedVersions(versionDeps),
+});
+
+const checkHandlers = createCheckHandlers({
+  logger,
+  versions,
+  openLink: openPublicLink,
+  read: createAddressReader(process.env),
 });
 
 const mountArtifactOrigin = createArtifactMount({
@@ -182,6 +193,7 @@ module.exports = {
   linkHandlers,
   liveHandlers,
   slotHandlers,
+  checkHandlers,
   chatArtifacts,
   chatArtifactHandlers,
   artifactTools,

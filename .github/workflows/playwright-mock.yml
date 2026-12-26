@@ -11,6 +11,10 @@ on:
       - '!**.md'
       - '!.github/workflows/**'
       - '.github/workflows/playwright-mock.yml'
+      - '!packages/channel-gateway/**'
+      - '!otel/**'
+      - '!helm/**'
+      - '!formal/authz/**'
   # Post-merge safety net, as backend-review.yml and frontend-review.yml have for jest. A
   # regression that reaches dev fails this suite on every open pull request, and without a run
   # on dev itself nothing names the merge that caused it. A push runs the pull request profile
@@ -24,6 +28,10 @@ on:
       - '!**.md'
       - '!.github/workflows/**'
       - '.github/workflows/playwright-mock.yml'
+      - '!packages/channel-gateway/**'
+      - '!otel/**'
+      - '!helm/**'
+      - '!formal/authz/**'
   # The merge queue tests the commit about to land on dev. It has no path filter and runs
   # the pull request profile with no lane narrowed, so a failure in the queue is one the
   # pull request's own checks can reproduce.
@@ -122,46 +130,60 @@ jobs:
     # What each lane planned from, under its own name: a matrix job's outputs are merged across
     # its lanes, so only distinct names reach the gate side by side. One per lane of every matrix.
     outputs:
-      memory_1_of_36: ${{ steps.timings.outputs.memory_1_of_36 }}
-      memory_2_of_36: ${{ steps.timings.outputs.memory_2_of_36 }}
-      memory_3_of_36: ${{ steps.timings.outputs.memory_3_of_36 }}
-      memory_4_of_36: ${{ steps.timings.outputs.memory_4_of_36 }}
-      memory_5_of_36: ${{ steps.timings.outputs.memory_5_of_36 }}
-      memory_6_of_36: ${{ steps.timings.outputs.memory_6_of_36 }}
-      memory_7_of_36: ${{ steps.timings.outputs.memory_7_of_36 }}
-      memory_8_of_36: ${{ steps.timings.outputs.memory_8_of_36 }}
-      memory_9_of_36: ${{ steps.timings.outputs.memory_9_of_36 }}
-      memory_10_of_36: ${{ steps.timings.outputs.memory_10_of_36 }}
-      memory_11_of_36: ${{ steps.timings.outputs.memory_11_of_36 }}
-      memory_12_of_36: ${{ steps.timings.outputs.memory_12_of_36 }}
-      memory_13_of_36: ${{ steps.timings.outputs.memory_13_of_36 }}
-      memory_14_of_36: ${{ steps.timings.outputs.memory_14_of_36 }}
-      memory_15_of_36: ${{ steps.timings.outputs.memory_15_of_36 }}
-      memory_16_of_36: ${{ steps.timings.outputs.memory_16_of_36 }}
-      memory_17_of_36: ${{ steps.timings.outputs.memory_17_of_36 }}
-      memory_18_of_36: ${{ steps.timings.outputs.memory_18_of_36 }}
-      memory_19_of_36: ${{ steps.timings.outputs.memory_19_of_36 }}
-      memory_20_of_36: ${{ steps.timings.outputs.memory_20_of_36 }}
-      memory_21_of_36: ${{ steps.timings.outputs.memory_21_of_36 }}
-      memory_22_of_36: ${{ steps.timings.outputs.memory_22_of_36 }}
-      memory_23_of_36: ${{ steps.timings.outputs.memory_23_of_36 }}
-      memory_24_of_36: ${{ steps.timings.outputs.memory_24_of_36 }}
-      memory_25_of_36: ${{ steps.timings.outputs.memory_25_of_36 }}
-      memory_26_of_36: ${{ steps.timings.outputs.memory_26_of_36 }}
-      memory_27_of_36: ${{ steps.timings.outputs.memory_27_of_36 }}
-      memory_28_of_36: ${{ steps.timings.outputs.memory_28_of_36 }}
-      memory_29_of_36: ${{ steps.timings.outputs.memory_29_of_36 }}
-      memory_30_of_36: ${{ steps.timings.outputs.memory_30_of_36 }}
-      memory_31_of_36: ${{ steps.timings.outputs.memory_31_of_36 }}
-      memory_32_of_36: ${{ steps.timings.outputs.memory_32_of_36 }}
-      memory_33_of_36: ${{ steps.timings.outputs.memory_33_of_36 }}
-      memory_34_of_36: ${{ steps.timings.outputs.memory_34_of_36 }}
-      memory_35_of_36: ${{ steps.timings.outputs.memory_35_of_36 }}
-      memory_36_of_36: ${{ steps.timings.outputs.memory_36_of_36 }}
-      redis_transport_1_of_4: ${{ steps.timings.outputs.redis_transport_1_of_4 }}
-      redis_transport_2_of_4: ${{ steps.timings.outputs.redis_transport_2_of_4 }}
-      redis_transport_3_of_4: ${{ steps.timings.outputs.redis_transport_3_of_4 }}
-      redis_transport_4_of_4: ${{ steps.timings.outputs.redis_transport_4_of_4 }}
+      memory_1_of_48: ${{ steps.timings.outputs.memory_1_of_48 }}
+      memory_2_of_48: ${{ steps.timings.outputs.memory_2_of_48 }}
+      memory_3_of_48: ${{ steps.timings.outputs.memory_3_of_48 }}
+      memory_4_of_48: ${{ steps.timings.outputs.memory_4_of_48 }}
+      memory_5_of_48: ${{ steps.timings.outputs.memory_5_of_48 }}
+      memory_6_of_48: ${{ steps.timings.outputs.memory_6_of_48 }}
+      memory_7_of_48: ${{ steps.timings.outputs.memory_7_of_48 }}
+      memory_8_of_48: ${{ steps.timings.outputs.memory_8_of_48 }}
+      memory_9_of_48: ${{ steps.timings.outputs.memory_9_of_48 }}
+      memory_10_of_48: ${{ steps.timings.outputs.memory_10_of_48 }}
+      memory_11_of_48: ${{ steps.timings.outputs.memory_11_of_48 }}
+      memory_12_of_48: ${{ steps.timings.outputs.memory_12_of_48 }}
+      memory_13_of_48: ${{ steps.timings.outputs.memory_13_of_48 }}
+      memory_14_of_48: ${{ steps.timings.outputs.memory_14_of_48 }}
+      memory_15_of_48: ${{ steps.timings.outputs.memory_15_of_48 }}
+      memory_16_of_48: ${{ steps.timings.outputs.memory_16_of_48 }}
+      memory_17_of_48: ${{ steps.timings.outputs.memory_17_of_48 }}
+      memory_18_of_48: ${{ steps.timings.outputs.memory_18_of_48 }}
+      memory_19_of_48: ${{ steps.timings.outputs.memory_19_of_48 }}
+      memory_20_of_48: ${{ steps.timings.outputs.memory_20_of_48 }}
+      memory_21_of_48: ${{ steps.timings.outputs.memory_21_of_48 }}
+      memory_22_of_48: ${{ steps.timings.outputs.memory_22_of_48 }}
+      memory_23_of_48: ${{ steps.timings.outputs.memory_23_of_48 }}
+      memory_24_of_48: ${{ steps.timings.outputs.memory_24_of_48 }}
+      memory_25_of_48: ${{ steps.timings.outputs.memory_25_of_48 }}
+      memory_26_of_48: ${{ steps.timings.outputs.memory_26_of_48 }}
+      memory_27_of_48: ${{ steps.timings.outputs.memory_27_of_48 }}
+      memory_28_of_48: ${{ steps.timings.outputs.memory_28_of_48 }}
+      memory_29_of_48: ${{ steps.timings.outputs.memory_29_of_48 }}
+      memory_30_of_48: ${{ steps.timings.outputs.memory_30_of_48 }}
+      memory_31_of_48: ${{ steps.timings.outputs.memory_31_of_48 }}
+      memory_32_of_48: ${{ steps.timings.outputs.memory_32_of_48 }}
+      memory_33_of_48: ${{ steps.timings.outputs.memory_33_of_48 }}
+      memory_34_of_48: ${{ steps.timings.outputs.memory_34_of_48 }}
+      memory_35_of_48: ${{ steps.timings.outputs.memory_35_of_48 }}
+      memory_36_of_48: ${{ steps.timings.outputs.memory_36_of_48 }}
+      memory_37_of_48: ${{ steps.timings.outputs.memory_37_of_48 }}
+      memory_38_of_48: ${{ steps.timings.outputs.memory_38_of_48 }}
+      memory_39_of_48: ${{ steps.timings.outputs.memory_39_of_48 }}
+      memory_40_of_48: ${{ steps.timings.outputs.memory_40_of_48 }}
+      memory_41_of_48: ${{ steps.timings.outputs.memory_41_of_48 }}
+      memory_42_of_48: ${{ steps.timings.outputs.memory_42_of_48 }}
+      memory_43_of_48: ${{ steps.timings.outputs.memory_43_of_48 }}
+      memory_44_of_48: ${{ steps.timings.outputs.memory_44_of_48 }}
+      memory_45_of_48: ${{ steps.timings.outputs.memory_45_of_48 }}
+      memory_46_of_48: ${{ steps.timings.outputs.memory_46_of_48 }}
+      memory_47_of_48: ${{ steps.timings.outputs.memory_47_of_48 }}
+      memory_48_of_48: ${{ steps.timings.outputs.memory_48_of_48 }}
+      redis_transport_1_of_6: ${{ steps.timings.outputs.redis_transport_1_of_6 }}
+      redis_transport_2_of_6: ${{ steps.timings.outputs.redis_transport_2_of_6 }}
+      redis_transport_3_of_6: ${{ steps.timings.outputs.redis_transport_3_of_6 }}
+      redis_transport_4_of_6: ${{ steps.timings.outputs.redis_transport_4_of_6 }}
+      redis_transport_5_of_6: ${{ steps.timings.outputs.redis_transport_5_of_6 }}
+      redis_transport_6_of_6: ${{ steps.timings.outputs.redis_transport_6_of_6 }}
       redis_1_of_10: ${{ steps.timings.outputs.redis_1_of_10 }}
       redis_2_of_10: ${{ steps.timings.outputs.redis_2_of_10 }}
       redis_3_of_10: ${{ steps.timings.outputs.redis_3_of_10 }}
@@ -172,17 +194,18 @@ jobs:
       redis_8_of_10: ${{ steps.timings.outputs.redis_8_of_10 }}
       redis_9_of_10: ${{ steps.timings.outputs.redis_9_of_10 }}
       redis_10_of_10: ${{ steps.timings.outputs.redis_10_of_10 }}
-    # Separate runners isolate each shard's MongoDB, Redis and fixture state. Within a shard,
-    # every Playwright worker signs in as its own user (e2e/README.md, "--workers").
+    # Separate runners isolate each shard's MongoDB, Redis and fixture state. Each shard runs
+    # with workers=1 on stock 4-vCPU runners so dual-browser CPU contention never triggers 30s
+    # timeouts, while 48 memory shards + 6 redis transport shards keep wall clock under ~6m.
     strategy:
       fail-fast: false
       matrix: >-
         ${{
           ((github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' || inputs.coverage == 'pr') &&
-          fromJSON('{"include":[{"name":"memory, shard 1/36","stream_store":"memory","redis_image":"","suite":"full","shard":"1/36","artifact":"memory-1-of-36","email_change":"true"},{"name":"memory, shard 2/36","stream_store":"memory","redis_image":"","suite":"full","shard":"2/36","artifact":"memory-2-of-36"},{"name":"memory, shard 3/36","stream_store":"memory","redis_image":"","suite":"full","shard":"3/36","artifact":"memory-3-of-36"},{"name":"memory, shard 4/36","stream_store":"memory","redis_image":"","suite":"full","shard":"4/36","artifact":"memory-4-of-36"},{"name":"memory, shard 5/36","stream_store":"memory","redis_image":"","suite":"full","shard":"5/36","artifact":"memory-5-of-36"},{"name":"memory, shard 6/36","stream_store":"memory","redis_image":"","suite":"full","shard":"6/36","artifact":"memory-6-of-36"},{"name":"memory, shard 7/36","stream_store":"memory","redis_image":"","suite":"full","shard":"7/36","artifact":"memory-7-of-36"},{"name":"memory, shard 8/36","stream_store":"memory","redis_image":"","suite":"full","shard":"8/36","artifact":"memory-8-of-36"},{"name":"memory, shard 9/36","stream_store":"memory","redis_image":"","suite":"full","shard":"9/36","artifact":"memory-9-of-36"},{"name":"memory, shard 10/36","stream_store":"memory","redis_image":"","suite":"full","shard":"10/36","artifact":"memory-10-of-36"},{"name":"memory, shard 11/36","stream_store":"memory","redis_image":"","suite":"full","shard":"11/36","artifact":"memory-11-of-36"},{"name":"memory, shard 12/36","stream_store":"memory","redis_image":"","suite":"full","shard":"12/36","artifact":"memory-12-of-36"},{"name":"memory, shard 13/36","stream_store":"memory","redis_image":"","suite":"full","shard":"13/36","artifact":"memory-13-of-36"},{"name":"memory, shard 14/36","stream_store":"memory","redis_image":"","suite":"full","shard":"14/36","artifact":"memory-14-of-36"},{"name":"memory, shard 15/36","stream_store":"memory","redis_image":"","suite":"full","shard":"15/36","artifact":"memory-15-of-36"},{"name":"memory, shard 16/36","stream_store":"memory","redis_image":"","suite":"full","shard":"16/36","artifact":"memory-16-of-36"},{"name":"memory, shard 17/36","stream_store":"memory","redis_image":"","suite":"full","shard":"17/36","artifact":"memory-17-of-36"},{"name":"memory, shard 18/36","stream_store":"memory","redis_image":"","suite":"full","shard":"18/36","artifact":"memory-18-of-36"},{"name":"memory, shard 19/36","stream_store":"memory","redis_image":"","suite":"full","shard":"19/36","artifact":"memory-19-of-36"},{"name":"memory, shard 20/36","stream_store":"memory","redis_image":"","suite":"full","shard":"20/36","artifact":"memory-20-of-36"},{"name":"memory, shard 21/36","stream_store":"memory","redis_image":"","suite":"full","shard":"21/36","artifact":"memory-21-of-36"},{"name":"memory, shard 22/36","stream_store":"memory","redis_image":"","suite":"full","shard":"22/36","artifact":"memory-22-of-36"},{"name":"memory, shard 23/36","stream_store":"memory","redis_image":"","suite":"full","shard":"23/36","artifact":"memory-23-of-36"},{"name":"memory, shard 24/36","stream_store":"memory","redis_image":"","suite":"full","shard":"24/36","artifact":"memory-24-of-36"},{"name":"memory, shard 25/36","stream_store":"memory","redis_image":"","suite":"full","shard":"25/36","artifact":"memory-25-of-36"},{"name":"memory, shard 26/36","stream_store":"memory","redis_image":"","suite":"full","shard":"26/36","artifact":"memory-26-of-36"},{"name":"memory, shard 27/36","stream_store":"memory","redis_image":"","suite":"full","shard":"27/36","artifact":"memory-27-of-36"},{"name":"memory, shard 28/36","stream_store":"memory","redis_image":"","suite":"full","shard":"28/36","artifact":"memory-28-of-36"},{"name":"memory, shard 29/36","stream_store":"memory","redis_image":"","suite":"full","shard":"29/36","artifact":"memory-29-of-36"},{"name":"memory, shard 30/36","stream_store":"memory","redis_image":"","suite":"full","shard":"30/36","artifact":"memory-30-of-36"},{"name":"memory, shard 31/36","stream_store":"memory","redis_image":"","suite":"full","shard":"31/36","artifact":"memory-31-of-36"},{"name":"memory, shard 32/36","stream_store":"memory","redis_image":"","suite":"full","shard":"32/36","artifact":"memory-32-of-36"},{"name":"memory, shard 33/36","stream_store":"memory","redis_image":"","suite":"full","shard":"33/36","artifact":"memory-33-of-36"},{"name":"memory, shard 34/36","stream_store":"memory","redis_image":"","suite":"full","shard":"34/36","artifact":"memory-34-of-36"},{"name":"memory, shard 35/36","stream_store":"memory","redis_image":"","suite":"full","shard":"35/36","artifact":"memory-35-of-36"},{"name":"memory, shard 36/36","stream_store":"memory","redis_image":"","suite":"full","shard":"36/36","artifact":"memory-36-of-36"},{"name":"redis transport, shard 1/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"1/4","artifact":"redis-transport-1-of-4"},{"name":"redis transport, shard 2/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"2/4","artifact":"redis-transport-2-of-4"},{"name":"redis transport, shard 3/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"3/4","artifact":"redis-transport-3-of-4"},{"name":"redis transport, shard 4/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"4/4","artifact":"redis-transport-4-of-4"}]}')) ||
+          fromJSON('{"include":[{"name":"memory, shard 1/48","stream_store":"memory","redis_image":"","suite":"full","shard":"1/48","artifact":"memory-1-of-48","email_change":"true"},{"name":"memory, shard 2/48","stream_store":"memory","redis_image":"","suite":"full","shard":"2/48","artifact":"memory-2-of-48"},{"name":"memory, shard 3/48","stream_store":"memory","redis_image":"","suite":"full","shard":"3/48","artifact":"memory-3-of-48"},{"name":"memory, shard 4/48","stream_store":"memory","redis_image":"","suite":"full","shard":"4/48","artifact":"memory-4-of-48"},{"name":"memory, shard 5/48","stream_store":"memory","redis_image":"","suite":"full","shard":"5/48","artifact":"memory-5-of-48"},{"name":"memory, shard 6/48","stream_store":"memory","redis_image":"","suite":"full","shard":"6/48","artifact":"memory-6-of-48"},{"name":"memory, shard 7/48","stream_store":"memory","redis_image":"","suite":"full","shard":"7/48","artifact":"memory-7-of-48"},{"name":"memory, shard 8/48","stream_store":"memory","redis_image":"","suite":"full","shard":"8/48","artifact":"memory-8-of-48"},{"name":"memory, shard 9/48","stream_store":"memory","redis_image":"","suite":"full","shard":"9/48","artifact":"memory-9-of-48"},{"name":"memory, shard 10/48","stream_store":"memory","redis_image":"","suite":"full","shard":"10/48","artifact":"memory-10-of-48"},{"name":"memory, shard 11/48","stream_store":"memory","redis_image":"","suite":"full","shard":"11/48","artifact":"memory-11-of-48"},{"name":"memory, shard 12/48","stream_store":"memory","redis_image":"","suite":"full","shard":"12/48","artifact":"memory-12-of-48"},{"name":"memory, shard 13/48","stream_store":"memory","redis_image":"","suite":"full","shard":"13/48","artifact":"memory-13-of-48"},{"name":"memory, shard 14/48","stream_store":"memory","redis_image":"","suite":"full","shard":"14/48","artifact":"memory-14-of-48"},{"name":"memory, shard 15/48","stream_store":"memory","redis_image":"","suite":"full","shard":"15/48","artifact":"memory-15-of-48"},{"name":"memory, shard 16/48","stream_store":"memory","redis_image":"","suite":"full","shard":"16/48","artifact":"memory-16-of-48"},{"name":"memory, shard 17/48","stream_store":"memory","redis_image":"","suite":"full","shard":"17/48","artifact":"memory-17-of-48"},{"name":"memory, shard 18/48","stream_store":"memory","redis_image":"","suite":"full","shard":"18/48","artifact":"memory-18-of-48"},{"name":"memory, shard 19/48","stream_store":"memory","redis_image":"","suite":"full","shard":"19/48","artifact":"memory-19-of-48"},{"name":"memory, shard 20/48","stream_store":"memory","redis_image":"","suite":"full","shard":"20/48","artifact":"memory-20-of-48"},{"name":"memory, shard 21/48","stream_store":"memory","redis_image":"","suite":"full","shard":"21/48","artifact":"memory-21-of-48"},{"name":"memory, shard 22/48","stream_store":"memory","redis_image":"","suite":"full","shard":"22/48","artifact":"memory-22-of-48"},{"name":"memory, shard 23/48","stream_store":"memory","redis_image":"","suite":"full","shard":"23/48","artifact":"memory-23-of-48"},{"name":"memory, shard 24/48","stream_store":"memory","redis_image":"","suite":"full","shard":"24/48","artifact":"memory-24-of-48"},{"name":"memory, shard 25/48","stream_store":"memory","redis_image":"","suite":"full","shard":"25/48","artifact":"memory-25-of-48"},{"name":"memory, shard 26/48","stream_store":"memory","redis_image":"","suite":"full","shard":"26/48","artifact":"memory-26-of-48"},{"name":"memory, shard 27/48","stream_store":"memory","redis_image":"","suite":"full","shard":"27/48","artifact":"memory-27-of-48"},{"name":"memory, shard 28/48","stream_store":"memory","redis_image":"","suite":"full","shard":"28/48","artifact":"memory-28-of-48"},{"name":"memory, shard 29/48","stream_store":"memory","redis_image":"","suite":"full","shard":"29/48","artifact":"memory-29-of-48"},{"name":"memory, shard 30/48","stream_store":"memory","redis_image":"","suite":"full","shard":"30/48","artifact":"memory-30-of-48"},{"name":"memory, shard 31/48","stream_store":"memory","redis_image":"","suite":"full","shard":"31/48","artifact":"memory-31-of-48"},{"name":"memory, shard 32/48","stream_store":"memory","redis_image":"","suite":"full","shard":"32/48","artifact":"memory-32-of-48"},{"name":"memory, shard 33/48","stream_store":"memory","redis_image":"","suite":"full","shard":"33/48","artifact":"memory-33-of-48"},{"name":"memory, shard 34/48","stream_store":"memory","redis_image":"","suite":"full","shard":"34/48","artifact":"memory-34-of-48"},{"name":"memory, shard 35/48","stream_store":"memory","redis_image":"","suite":"full","shard":"35/48","artifact":"memory-35-of-48"},{"name":"memory, shard 36/48","stream_store":"memory","redis_image":"","suite":"full","shard":"36/48","artifact":"memory-36-of-48"},{"name":"memory, shard 37/48","stream_store":"memory","redis_image":"","suite":"full","shard":"37/48","artifact":"memory-37-of-48"},{"name":"memory, shard 38/48","stream_store":"memory","redis_image":"","suite":"full","shard":"38/48","artifact":"memory-38-of-48"},{"name":"memory, shard 39/48","stream_store":"memory","redis_image":"","suite":"full","shard":"39/48","artifact":"memory-39-of-48"},{"name":"memory, shard 40/48","stream_store":"memory","redis_image":"","suite":"full","shard":"40/48","artifact":"memory-40-of-48"},{"name":"memory, shard 41/48","stream_store":"memory","redis_image":"","suite":"full","shard":"41/48","artifact":"memory-41-of-48"},{"name":"memory, shard 42/48","stream_store":"memory","redis_image":"","suite":"full","shard":"42/48","artifact":"memory-42-of-48"},{"name":"memory, shard 43/48","stream_store":"memory","redis_image":"","suite":"full","shard":"43/48","artifact":"memory-43-of-48"},{"name":"memory, shard 44/48","stream_store":"memory","redis_image":"","suite":"full","shard":"44/48","artifact":"memory-44-of-48"},{"name":"memory, shard 45/48","stream_store":"memory","redis_image":"","suite":"full","shard":"45/48","artifact":"memory-45-of-48"},{"name":"memory, shard 46/48","stream_store":"memory","redis_image":"","suite":"full","shard":"46/48","artifact":"memory-46-of-48"},{"name":"memory, shard 47/48","stream_store":"memory","redis_image":"","suite":"full","shard":"47/48","artifact":"memory-47-of-48"},{"name":"memory, shard 48/48","stream_store":"memory","redis_image":"","suite":"full","shard":"48/48","artifact":"memory-48-of-48"},{"name":"redis transport, shard 1/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"1/6","artifact":"redis-transport-1-of-6"},{"name":"redis transport, shard 2/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"2/6","artifact":"redis-transport-2-of-6"},{"name":"redis transport, shard 3/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"3/6","artifact":"redis-transport-3-of-6"},{"name":"redis transport, shard 4/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"4/6","artifact":"redis-transport-4-of-6"},{"name":"redis transport, shard 5/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"5/6","artifact":"redis-transport-5-of-6"},{"name":"redis transport, shard 6/6","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"6/6","artifact":"redis-transport-6-of-6"}]}')) ||
           (github.event_name == 'schedule' && needs.coverage.outputs.memory_covered == 'true' &&
           fromJSON('{"include":[{"name":"redis, shard 1/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"1/10","artifact":"redis-1-of-10"},{"name":"redis, shard 2/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"2/10","artifact":"redis-2-of-10"},{"name":"redis, shard 3/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"3/10","artifact":"redis-3-of-10"},{"name":"redis, shard 4/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"4/10","artifact":"redis-4-of-10"},{"name":"redis, shard 5/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"5/10","artifact":"redis-5-of-10"},{"name":"redis, shard 6/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"6/10","artifact":"redis-6-of-10"},{"name":"redis, shard 7/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"7/10","artifact":"redis-7-of-10"},{"name":"redis, shard 8/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"8/10","artifact":"redis-8-of-10"},{"name":"redis, shard 9/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"9/10","artifact":"redis-9-of-10"},{"name":"redis, shard 10/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"10/10","artifact":"redis-10-of-10"}]}')) ||
-          fromJSON('{"include":[{"name":"memory, shard 1/36","stream_store":"memory","redis_image":"","suite":"full","shard":"1/36","artifact":"memory-1-of-36","email_change":"true"},{"name":"memory, shard 2/36","stream_store":"memory","redis_image":"","suite":"full","shard":"2/36","artifact":"memory-2-of-36"},{"name":"memory, shard 3/36","stream_store":"memory","redis_image":"","suite":"full","shard":"3/36","artifact":"memory-3-of-36"},{"name":"memory, shard 4/36","stream_store":"memory","redis_image":"","suite":"full","shard":"4/36","artifact":"memory-4-of-36"},{"name":"memory, shard 5/36","stream_store":"memory","redis_image":"","suite":"full","shard":"5/36","artifact":"memory-5-of-36"},{"name":"memory, shard 6/36","stream_store":"memory","redis_image":"","suite":"full","shard":"6/36","artifact":"memory-6-of-36"},{"name":"memory, shard 7/36","stream_store":"memory","redis_image":"","suite":"full","shard":"7/36","artifact":"memory-7-of-36"},{"name":"memory, shard 8/36","stream_store":"memory","redis_image":"","suite":"full","shard":"8/36","artifact":"memory-8-of-36"},{"name":"memory, shard 9/36","stream_store":"memory","redis_image":"","suite":"full","shard":"9/36","artifact":"memory-9-of-36"},{"name":"memory, shard 10/36","stream_store":"memory","redis_image":"","suite":"full","shard":"10/36","artifact":"memory-10-of-36"},{"name":"memory, shard 11/36","stream_store":"memory","redis_image":"","suite":"full","shard":"11/36","artifact":"memory-11-of-36"},{"name":"memory, shard 12/36","stream_store":"memory","redis_image":"","suite":"full","shard":"12/36","artifact":"memory-12-of-36"},{"name":"memory, shard 13/36","stream_store":"memory","redis_image":"","suite":"full","shard":"13/36","artifact":"memory-13-of-36"},{"name":"memory, shard 14/36","stream_store":"memory","redis_image":"","suite":"full","shard":"14/36","artifact":"memory-14-of-36"},{"name":"memory, shard 15/36","stream_store":"memory","redis_image":"","suite":"full","shard":"15/36","artifact":"memory-15-of-36"},{"name":"memory, shard 16/36","stream_store":"memory","redis_image":"","suite":"full","shard":"16/36","artifact":"memory-16-of-36"},{"name":"memory, shard 17/36","stream_store":"memory","redis_image":"","suite":"full","shard":"17/36","artifact":"memory-17-of-36"},{"name":"memory, shard 18/36","stream_store":"memory","redis_image":"","suite":"full","shard":"18/36","artifact":"memory-18-of-36"},{"name":"memory, shard 19/36","stream_store":"memory","redis_image":"","suite":"full","shard":"19/36","artifact":"memory-19-of-36"},{"name":"memory, shard 20/36","stream_store":"memory","redis_image":"","suite":"full","shard":"20/36","artifact":"memory-20-of-36"},{"name":"memory, shard 21/36","stream_store":"memory","redis_image":"","suite":"full","shard":"21/36","artifact":"memory-21-of-36"},{"name":"memory, shard 22/36","stream_store":"memory","redis_image":"","suite":"full","shard":"22/36","artifact":"memory-22-of-36"},{"name":"memory, shard 23/36","stream_store":"memory","redis_image":"","suite":"full","shard":"23/36","artifact":"memory-23-of-36"},{"name":"memory, shard 24/36","stream_store":"memory","redis_image":"","suite":"full","shard":"24/36","artifact":"memory-24-of-36"},{"name":"memory, shard 25/36","stream_store":"memory","redis_image":"","suite":"full","shard":"25/36","artifact":"memory-25-of-36"},{"name":"memory, shard 26/36","stream_store":"memory","redis_image":"","suite":"full","shard":"26/36","artifact":"memory-26-of-36"},{"name":"memory, shard 27/36","stream_store":"memory","redis_image":"","suite":"full","shard":"27/36","artifact":"memory-27-of-36"},{"name":"memory, shard 28/36","stream_store":"memory","redis_image":"","suite":"full","shard":"28/36","artifact":"memory-28-of-36"},{"name":"memory, shard 29/36","stream_store":"memory","redis_image":"","suite":"full","shard":"29/36","artifact":"memory-29-of-36"},{"name":"memory, shard 30/36","stream_store":"memory","redis_image":"","suite":"full","shard":"30/36","artifact":"memory-30-of-36"},{"name":"memory, shard 31/36","stream_store":"memory","redis_image":"","suite":"full","shard":"31/36","artifact":"memory-31-of-36"},{"name":"memory, shard 32/36","stream_store":"memory","redis_image":"","suite":"full","shard":"32/36","artifact":"memory-32-of-36"},{"name":"memory, shard 33/36","stream_store":"memory","redis_image":"","suite":"full","shard":"33/36","artifact":"memory-33-of-36"},{"name":"memory, shard 34/36","stream_store":"memory","redis_image":"","suite":"full","shard":"34/36","artifact":"memory-34-of-36"},{"name":"memory, shard 35/36","stream_store":"memory","redis_image":"","suite":"full","shard":"35/36","artifact":"memory-35-of-36"},{"name":"memory, shard 36/36","stream_store":"memory","redis_image":"","suite":"full","shard":"36/36","artifact":"memory-36-of-36"},{"name":"redis, shard 1/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"1/10","artifact":"redis-1-of-10"},{"name":"redis, shard 2/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"2/10","artifact":"redis-2-of-10"},{"name":"redis, shard 3/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"3/10","artifact":"redis-3-of-10"},{"name":"redis, shard 4/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"4/10","artifact":"redis-4-of-10"},{"name":"redis, shard 5/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"5/10","artifact":"redis-5-of-10"},{"name":"redis, shard 6/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"6/10","artifact":"redis-6-of-10"},{"name":"redis, shard 7/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"7/10","artifact":"redis-7-of-10"},{"name":"redis, shard 8/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"8/10","artifact":"redis-8-of-10"},{"name":"redis, shard 9/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"9/10","artifact":"redis-9-of-10"},{"name":"redis, shard 10/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"10/10","artifact":"redis-10-of-10"}]}')
+          fromJSON('{"include":[{"name":"memory, shard 1/48","stream_store":"memory","redis_image":"","suite":"full","shard":"1/48","artifact":"memory-1-of-48","email_change":"true"},{"name":"memory, shard 2/48","stream_store":"memory","redis_image":"","suite":"full","shard":"2/48","artifact":"memory-2-of-48"},{"name":"memory, shard 3/48","stream_store":"memory","redis_image":"","suite":"full","shard":"3/48","artifact":"memory-3-of-48"},{"name":"memory, shard 4/48","stream_store":"memory","redis_image":"","suite":"full","shard":"4/48","artifact":"memory-4-of-48"},{"name":"memory, shard 5/48","stream_store":"memory","redis_image":"","suite":"full","shard":"5/48","artifact":"memory-5-of-48"},{"name":"memory, shard 6/48","stream_store":"memory","redis_image":"","suite":"full","shard":"6/48","artifact":"memory-6-of-48"},{"name":"memory, shard 7/48","stream_store":"memory","redis_image":"","suite":"full","shard":"7/48","artifact":"memory-7-of-48"},{"name":"memory, shard 8/48","stream_store":"memory","redis_image":"","suite":"full","shard":"8/48","artifact":"memory-8-of-48"},{"name":"memory, shard 9/48","stream_store":"memory","redis_image":"","suite":"full","shard":"9/48","artifact":"memory-9-of-48"},{"name":"memory, shard 10/48","stream_store":"memory","redis_image":"","suite":"full","shard":"10/48","artifact":"memory-10-of-48"},{"name":"memory, shard 11/48","stream_store":"memory","redis_image":"","suite":"full","shard":"11/48","artifact":"memory-11-of-48"},{"name":"memory, shard 12/48","stream_store":"memory","redis_image":"","suite":"full","shard":"12/48","artifact":"memory-12-of-48"},{"name":"memory, shard 13/48","stream_store":"memory","redis_image":"","suite":"full","shard":"13/48","artifact":"memory-13-of-48"},{"name":"memory, shard 14/48","stream_store":"memory","redis_image":"","suite":"full","shard":"14/48","artifact":"memory-14-of-48"},{"name":"memory, shard 15/48","stream_store":"memory","redis_image":"","suite":"full","shard":"15/48","artifact":"memory-15-of-48"},{"name":"memory, shard 16/48","stream_store":"memory","redis_image":"","suite":"full","shard":"16/48","artifact":"memory-16-of-48"},{"name":"memory, shard 17/48","stream_store":"memory","redis_image":"","suite":"full","shard":"17/48","artifact":"memory-17-of-48"},{"name":"memory, shard 18/48","stream_store":"memory","redis_image":"","suite":"full","shard":"18/48","artifact":"memory-18-of-48"},{"name":"memory, shard 19/48","stream_store":"memory","redis_image":"","suite":"full","shard":"19/48","artifact":"memory-19-of-48"},{"name":"memory, shard 20/48","stream_store":"memory","redis_image":"","suite":"full","shard":"20/48","artifact":"memory-20-of-48"},{"name":"memory, shard 21/48","stream_store":"memory","redis_image":"","suite":"full","shard":"21/48","artifact":"memory-21-of-48"},{"name":"memory, shard 22/48","stream_store":"memory","redis_image":"","suite":"full","shard":"22/48","artifact":"memory-22-of-48"},{"name":"memory, shard 23/48","stream_store":"memory","redis_image":"","suite":"full","shard":"23/48","artifact":"memory-23-of-48"},{"name":"memory, shard 24/48","stream_store":"memory","redis_image":"","suite":"full","shard":"24/48","artifact":"memory-24-of-48"},{"name":"memory, shard 25/48","stream_store":"memory","redis_image":"","suite":"full","shard":"25/48","artifact":"memory-25-of-48"},{"name":"memory, shard 26/48","stream_store":"memory","redis_image":"","suite":"full","shard":"26/48","artifact":"memory-26-of-48"},{"name":"memory, shard 27/48","stream_store":"memory","redis_image":"","suite":"full","shard":"27/48","artifact":"memory-27-of-48"},{"name":"memory, shard 28/48","stream_store":"memory","redis_image":"","suite":"full","shard":"28/48","artifact":"memory-28-of-48"},{"name":"memory, shard 29/48","stream_store":"memory","redis_image":"","suite":"full","shard":"29/48","artifact":"memory-29-of-48"},{"name":"memory, shard 30/48","stream_store":"memory","redis_image":"","suite":"full","shard":"30/48","artifact":"memory-30-of-48"},{"name":"memory, shard 31/48","stream_store":"memory","redis_image":"","suite":"full","shard":"31/48","artifact":"memory-31-of-48"},{"name":"memory, shard 32/48","stream_store":"memory","redis_image":"","suite":"full","shard":"32/48","artifact":"memory-32-of-48"},{"name":"memory, shard 33/48","stream_store":"memory","redis_image":"","suite":"full","shard":"33/48","artifact":"memory-33-of-48"},{"name":"memory, shard 34/48","stream_store":"memory","redis_image":"","suite":"full","shard":"34/48","artifact":"memory-34-of-48"},{"name":"memory, shard 35/48","stream_store":"memory","redis_image":"","suite":"full","shard":"35/48","artifact":"memory-35-of-48"},{"name":"memory, shard 36/48","stream_store":"memory","redis_image":"","suite":"full","shard":"36/48","artifact":"memory-36-of-48"},{"name":"memory, shard 37/48","stream_store":"memory","redis_image":"","suite":"full","shard":"37/48","artifact":"memory-37-of-48"},{"name":"memory, shard 38/48","stream_store":"memory","redis_image":"","suite":"full","shard":"38/48","artifact":"memory-38-of-48"},{"name":"memory, shard 39/48","stream_store":"memory","redis_image":"","suite":"full","shard":"39/48","artifact":"memory-39-of-48"},{"name":"memory, shard 40/48","stream_store":"memory","redis_image":"","suite":"full","shard":"40/48","artifact":"memory-40-of-48"},{"name":"memory, shard 41/48","stream_store":"memory","redis_image":"","suite":"full","shard":"41/48","artifact":"memory-41-of-48"},{"name":"memory, shard 42/48","stream_store":"memory","redis_image":"","suite":"full","shard":"42/48","artifact":"memory-42-of-48"},{"name":"memory, shard 43/48","stream_store":"memory","redis_image":"","suite":"full","shard":"43/48","artifact":"memory-43-of-48"},{"name":"memory, shard 44/48","stream_store":"memory","redis_image":"","suite":"full","shard":"44/48","artifact":"memory-44-of-48"},{"name":"memory, shard 45/48","stream_store":"memory","redis_image":"","suite":"full","shard":"45/48","artifact":"memory-45-of-48"},{"name":"memory, shard 46/48","stream_store":"memory","redis_image":"","suite":"full","shard":"46/48","artifact":"memory-46-of-48"},{"name":"memory, shard 47/48","stream_store":"memory","redis_image":"","suite":"full","shard":"47/48","artifact":"memory-47-of-48"},{"name":"memory, shard 48/48","stream_store":"memory","redis_image":"","suite":"full","shard":"48/48","artifact":"memory-48-of-48"},{"name":"redis, shard 1/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"1/10","artifact":"redis-1-of-10"},{"name":"redis, shard 2/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"2/10","artifact":"redis-2-of-10"},{"name":"redis, shard 3/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"3/10","artifact":"redis-3-of-10"},{"name":"redis, shard 4/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"4/10","artifact":"redis-4-of-10"},{"name":"redis, shard 5/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"5/10","artifact":"redis-5-of-10"},{"name":"redis, shard 6/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"6/10","artifact":"redis-6-of-10"},{"name":"redis, shard 7/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"7/10","artifact":"redis-7-of-10"},{"name":"redis, shard 8/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"8/10","artifact":"redis-8-of-10"},{"name":"redis, shard 9/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"9/10","artifact":"redis-9-of-10"},{"name":"redis, shard 10/10","stream_store":"redis","redis_image":"redis:7-alpine","suite":"full","shard":"10/10","artifact":"redis-10-of-10"}]}')
         }}
     services:
       redis:
@@ -282,9 +305,11 @@ jobs:
         with:
           node-version: '24.24.0'
 
+      # Pull requests restore caches read-only to avoid 54-way save lock contention and PR
+      # eviction of dev baseline entries. Only shard 1 on a push to dev/main saves updated caches.
       - name: Restore node_modules cache
         id: cache-node-modules
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             node_modules
@@ -299,77 +324,142 @@ jobs:
           key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
+        id: install-node-modules
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
+      - name: Save node_modules cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.install-node-modules.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
+
       - name: Restore data-provider build cache
         id: cache-data-provider
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/data-provider/dist
           key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
       - name: Build data-provider
+        id: build-data-provider
         if: steps.cache-data-provider.outputs.cache-hit != 'true'
         run: npm run build:data-provider
 
+      - name: Save data-provider build cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-data-provider.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: packages/data-provider/dist
+          key: ${{ steps.cache-data-provider.outputs.cache-primary-key }}
+
       - name: Restore data-schemas build cache
         id: cache-data-schemas
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/data-schemas/dist
           key: build-data-schemas-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
       - name: Build data-schemas
+        id: build-data-schemas
         if: steps.cache-data-schemas.outputs.cache-hit != 'true'
         run: npm run build:data-schemas
 
+      - name: Save data-schemas build cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-data-schemas.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: packages/data-schemas/dist
+          key: ${{ steps.cache-data-schemas.outputs.cache-primary-key }}
+
       - name: Restore api build cache
         id: cache-api
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/api/dist
           key: build-api-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/api/src/**', 'packages/api/tsconfig*.json', 'packages/api/tsdown.config.mjs', 'packages/api/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json') }}
 
       - name: Build api
+        id: build-api
         if: steps.cache-api.outputs.cache-hit != 'true'
         run: npm run build:api
 
+      - name: Save api build cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-api.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: packages/api/dist
+          key: ${{ steps.cache-api.outputs.cache-primary-key }}
+
       - name: Restore client-package build cache
         id: cache-client-package
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/client/dist
           key: build-client-package-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/client/src/**', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
       - name: Build client-package
+        id: build-client-package
         if: steps.cache-client-package.outputs.cache-hit != 'true'
         run: npm run build:client-package
+
+      - name: Save client-package build cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-client-package.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: packages/client/dist
+          key: ${{ steps.cache-client-package.outputs.cache-primary-key }}
 
       # The chat-package scenarios load the built entries. The build is unbundled with every peer
       # left external and declarations from its own sources, so its output depends only on the
       # package's files and the toolchain the lockfile pins.
       - name: Restore chat package build cache
         id: cache-chat
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/chat/dist
           key: build-chat-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/chat/src/**', 'packages/chat/tsconfig*.json', 'packages/chat/tsdown.config.mjs', 'packages/chat/package.json') }}
 
       - name: Build chat package
+        id: build-chat
         if: steps.cache-chat.outputs.cache-hit != 'true'
         run: npm run build:chat
 
+      - name: Save chat package build cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-chat.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: packages/chat/dist
+          key: ${{ steps.cache-chat.outputs.cache-primary-key }}
+
       - name: Restore client app build cache
         id: cache-client-app
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: client/dist
           key: build-client-app-e2e-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'client/src/**', 'client/public/**', 'client/index.html', 'client/package.json', 'client/vite.config.*', 'client/tsconfig*.json', 'client/tailwind.config.*', 'client/postcss.config.*', 'packages/client/src/**', 'packages/chat/src/**', 'packages/client/tailwind.preset.cjs', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
       - name: Build client app
+        id: build-client-app
         if: steps.cache-client-app.outputs.cache-hit != 'true'
         run: npm run build:client
+
+      - name: Save client app build cache
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.build-client-app.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: client/dist
+          key: ${{ steps.cache-client-app.outputs.cache-primary-key }}
 
       - name: Provision MongoDB memory-server binary
         uses: ./.github/actions/mongodb-binary
@@ -415,7 +505,7 @@ jobs:
           .github/scripts/verify-playwright-ffmpeg.sh
 
       - name: Save Playwright ffmpeg cache
-        if: steps.install-ffmpeg.outcome == 'success'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && matrix.artifact == 'memory-1-of-48' && steps.install-ffmpeg.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
@@ -437,30 +527,27 @@ jobs:
           E2E_CONFIG: ${{ matrix.suite == 'transport' && 'e2e/playwright.config.redis.ts' || 'e2e/playwright.config.mock.ts' }}
           # Seconds of work memory shard 1 does after its suite (both registered-email profiles,
           # the graph subagent regression and the title ownership regressions: 149 to 183 s), so
-          # the plan hands it that much less of the suite. With 130 s its job ran 29 s above the
-          # median shard in sixteen runs (nine dev pushes, seven pull requests), hence 160. Every
-          # lane of one store plans with the same value, so they agree.
+          # the plan hands it that much less of the suite. Every memory shard plans with the same
+          # value, so they agree.
           E2E_SHARD_RESERVE: ${{ matrix.stream_store == 'memory' && '1:160' || '' }}
           # The timings file the run resolved, the same for every shard.
           E2E_SHARD_TIMINGS: ${{ steps.timings.outputs.file }}
-        # Shards are planned by recorded duration, not test count: Playwright lists the lane's
-        # suite, and .github/scripts/playwright-shards.mjs assigns whole spec files longest-first
-        # to the least-loaded shard, using the timings the run resolved. Every shard of a lane
-        # derives the same disjoint partition of the files its config lists, so together they run
-        # exactly that suite. The transport lanes plan from the same timings: their specs are
-        # memory-lane specs, and the two stores' recorded seconds agree within a few percent.
+        # Shards are planned by recorded duration using fast static discovery over e2e/specs/mock
+        # (matching e2e/setup/serial.ts, e2e/setup/tooling.ts and the config's testMatch) instead
+        # of running `playwright test --list` on every shard. Every shard of one store derives the
+        # same disjoint partition of its files, so together they run the full suite at workers=1.
         run: |
-          PLAYWRIGHT_JSON_OUTPUT_FILE=e2e/.generated/playwright-list.json \
-            npx playwright test --config="$E2E_CONFIG" --list --reporter=json > /dev/null
           node .github/scripts/playwright-shards.mjs plan \
-            --list e2e/.generated/playwright-list.json \
+            --dir e2e/specs/mock \
+            --config "$E2E_CONFIG" \
+            --project all \
             --timings "${E2E_SHARD_TIMINGS:?}" \
             --shard '${{ matrix.shard }}' \
             --reserve "$E2E_SHARD_RESERVE" \
             --out e2e/.generated/shard-tests.txt
           # Skips or the reservation can leave a shard no files: the plan warns and writes an
           # empty list, which Playwright would fail with "No tests found". An empty suite
-          # listing still fails, in the plan itself.
+          # discovery still fails, in the plan itself.
           if [ -s e2e/.generated/shard-tests.txt ]; then
             npx playwright test --config="$E2E_CONFIG" --test-list=e2e/.generated/shard-tests.txt
           fi
@@ -506,6 +593,7 @@ jobs:
           name: playwright-test-results-${{ matrix.artifact }}
           path: e2e/specs/.test-results/**
           include-hidden-files: true
+          compression-level: 0
           retention-days: 7
           if-no-files-found: ignore
 
@@ -539,6 +627,7 @@ jobs:
           name: playwright-title-ownership-${{ matrix.artifact }}
           path: e2e/specs/.test-results/title-ownership/**
           include-hidden-files: true
+          compression-level: 0
           retention-days: 7
           if-no-files-found: ignore
 
@@ -566,16 +655,16 @@ jobs:
       E2E_MCP_LIST_CHANGED: 'true'
       E2E_REPLICAS: ${{ matrix.replicas }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Use Node.js 24.24.0
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             node_modules
@@ -593,8 +682,21 @@ jobs:
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Build e2e dependencies
-        run: npm run e2e:prepare
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api client-package chat
+
+      - name: Restore client app build cache
+        id: cache-client-app
+        uses: actions/cache/restore@v5
+        with:
+          path: client/dist
+          key: build-client-app-e2e-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'client/src/**', 'client/public/**', 'client/index.html', 'client/package.json', 'client/vite.config.*', 'client/tsconfig*.json', 'client/tailwind.config.*', 'client/postcss.config.*', 'packages/client/src/**', 'packages/chat/src/**', 'packages/client/tailwind.preset.cjs', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+
+      - name: Build client app
+        if: steps.cache-client-app.outputs.cache-hit != 'true'
+        run: npm run build:client
 
       - name: Provision MongoDB memory-server binary
         uses: ./.github/actions/mongodb-binary
@@ -602,7 +704,7 @@ jobs:
       - name: Verify Chrome is present
         run: google-chrome --version
 
-      # ffmpeg for retry video — see the note in the e2e_shards job.
+      # ffmpeg for retry video: see the note in the e2e_shards job.
       - name: Resolve Playwright version
         id: playwright-version
         run: |
@@ -624,14 +726,6 @@ jobs:
         run: |
           timeout -k 10 60 npx playwright install ffmpeg
           .github/scripts/verify-playwright-ffmpeg.sh
-
-      - name: Save Playwright ffmpeg cache
-        if: steps.install-ffmpeg.outcome == 'success'
-        continue-on-error: true
-        uses: actions/cache/save@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-ffmpeg-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       # This job deliberately skips the optional font install: the MCP suite
       # does not enable visual snapshot assertions, so nothing here needs apt.
@@ -686,32 +780,13 @@ jobs:
           E2E_REPLICA_DIAGNOSTIC: 'true'
         run: npx playwright test --config=e2e/playwright.config.mcp-connect.ts
 
-      - name: Test output protection after generation owner loss
-        if: matrix.replicas == 2
-        env:
-          E2E_STREAM_STORE: redis
-          REDIS_URI: redis://127.0.0.1:6379
-          # This invocation starts a fresh MongoDB. Do not reuse cached role IDs from earlier steps.
-          E2E_REDIS_KEY_PREFIX: LibreChatE2E-ProtectedRestart-${{ github.run_id }}-${{ github.run_attempt }}
-          E2E_REPLICA_DIAGNOSTIC: 'true'
-        run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts --retries=0
-
-      - name: Test fixed-chat admission across two replicas
-        if: matrix.replicas == 2
-        env:
-          E2E_STREAM_STORE: redis
-          REDIS_URI: redis://127.0.0.1:6379
-          E2E_REDIS_KEY_PREFIX: LibreChatE2E-FixedChatRace-${{ github.run_id }}-${{ github.run_attempt }}
-          E2E_FIXED_CHAT_RACE: 'true'
-        run: npx playwright test --config=e2e/playwright.config.mock.ts fixed-chat-race.spec.ts --retries=0
-
       # Debugging aids that no job downloads: non-fatal and bounded, as the note on the
       # e2e_shards uploads explains.
       - name: Upload Playwright HTML report
         if: ${{ !cancelled() }}
         timeout-minutes: 3
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: playwright-mcp-list-changed-${{ matrix.replicas }}-replicas
           path: e2e/playwright-report/**
@@ -722,11 +797,12 @@ jobs:
         if: failure()
         timeout-minutes: 3
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: playwright-mcp-list-changed-results-${{ matrix.replicas }}-replicas
           path: e2e/specs/.test-results/**
           include-hidden-files: true
+          compression-level: 0
           retention-days: 7
           if-no-files-found: ignore
 
@@ -735,6 +811,147 @@ jobs:
         run: |
           ./redis-config/stop-cluster.sh || true
           redis-cli -p 6379 shutdown || true
+
+  # Runs the non-MCP two-replica specs in parallel with MCP list_changed so the 2-replica
+  # MCP job is not extended by ~190s of unrelated protected-restart and fixed-chat specs.
+  replica_recovery:
+    name: 2-replica recovery & admission
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request != null &&
+      !github.event.pull_request.draft &&
+      (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      CI: 'true'
+      E2E_CHROMIUM_CHANNEL: chrome
+      E2E_REPLICAS: '2'
+      E2E_STREAM_STORE: redis
+      REDIS_URI: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Use Node.js 24.24.0
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api client-package chat
+
+      - name: Restore client app build cache
+        id: cache-client-app
+        uses: actions/cache/restore@v5
+        with:
+          path: client/dist
+          key: build-client-app-e2e-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'client/src/**', 'client/public/**', 'client/index.html', 'client/package.json', 'client/vite.config.*', 'client/tsconfig*.json', 'client/tailwind.config.*', 'client/postcss.config.*', 'packages/client/src/**', 'packages/chat/src/**', 'packages/client/tailwind.preset.cjs', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+
+      - name: Build client app
+        if: steps.cache-client-app.outputs.cache-hit != 'true'
+        run: npm run build:client
+
+      - name: Provision MongoDB memory-server binary
+        uses: ./.github/actions/mongodb-binary
+
+      - name: Verify Chrome is present
+        run: google-chrome --version
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright ffmpeg cache
+        id: cache-ffmpeg
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ffmpeg-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright ffmpeg (best effort)
+        id: install-ffmpeg
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          timeout -k 10 60 npx playwright install ffmpeg
+          .github/scripts/verify-playwright-ffmpeg.sh
+
+      - name: Test output protection after generation owner loss
+        env:
+          # This invocation starts a fresh MongoDB. Do not reuse cached role IDs from earlier steps.
+          E2E_REDIS_KEY_PREFIX: LibreChatE2E-ProtectedRestart-${{ github.run_id }}-${{ github.run_attempt }}
+          E2E_REPLICA_DIAGNOSTIC: 'true'
+        run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts --retries=0
+
+      - name: Test fixed-chat admission across two replicas
+        env:
+          E2E_REDIS_KEY_PREFIX: LibreChatE2E-FixedChatRace-${{ github.run_id }}-${{ github.run_attempt }}
+          E2E_FIXED_CHAT_RACE: 'true'
+        run: npx playwright test --config=e2e/playwright.config.mock.ts fixed-chat-race.spec.ts --retries=0
+
+      - name: Upload Playwright HTML report
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-replica-recovery-report
+          path: e2e/playwright-report/**
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload traces & screenshots
+        if: failure()
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-replica-recovery-results
+          path: e2e/specs/.test-results/**
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
 
   mcp_apps:
     name: MCP Apps (browser and server)
@@ -765,7 +982,7 @@ jobs:
 
       - name: Restore node_modules cache
         id: cache-node-modules
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             node_modules
@@ -783,6 +1000,24 @@ jobs:
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api client-package chat
+
+      - name: Restore client app build cache
+        id: cache-client-app
+        uses: actions/cache/restore@v5
+        with:
+          path: client/dist
+          key: build-client-app-e2e-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'client/src/**', 'client/public/**', 'client/index.html', 'client/package.json', 'client/vite.config.*', 'client/tsconfig*.json', 'client/tailwind.config.*', 'client/postcss.config.*', 'packages/client/src/**', 'packages/chat/src/**', 'packages/client/tailwind.preset.cjs', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+
+      - name: Build client app
+        if: steps.cache-client-app.outputs.cache-hit != 'true'
+        env:
+          VITE_MCP_SANDBOX_URL: ''
+        run: npm run build:client
+
       - name: Provision MongoDB memory-server binary
         uses: ./.github/actions/mongodb-binary
 
@@ -797,15 +1032,20 @@ jobs:
       - name: Check mock server readiness configuration
         run: node --test e2e/readiness.test.mjs
 
+      - name: Check that leftover test databases are removed
+        run: node --test e2e/mongo.test.mjs
+
       - name: Check MCP Apps result gating and same-repository PR eligibility
         run: node --test e2e/mcp-apps/results.test.mjs e2e/mcp-apps/workflow.test.mjs
 
       - name: Check real SDK server fixture
         run: node --test e2e/mcp-apps/server.test.mjs
 
-      # The runner builds once, then runs all four browser policy phases against one disposable
-      # MongoDB. It also rejects a Playwright-successful phase if every test was skipped.
+      # Packages and client/dist are already restored or built above, so skip e2e:prepare and run
+      # all four browser policy phases against one disposable MongoDB.
       - name: Run MCP Apps browser fixture (enabled, disabled, omitted, quota)
+        env:
+          E2E_SKIP_PREPARE: '1'
         run: node e2e/mcp-apps/run.mjs
 
       # Debugging aids that no job downloads: non-fatal and bounded, as the note on the
@@ -833,6 +1073,7 @@ jobs:
           name: playwright-mcp-apps-results
           path: e2e/specs/.test-results/mcp-apps-*/**
           include-hidden-files: true
+          compression-level: 0
           retention-days: 7
           if-no-files-found: ignore
 
@@ -864,10 +1105,15 @@ jobs:
       pull-requests: read
     strategy:
       fail-fast: false
-      matrix:
-        # Keep the list in step with the groups of e2e/setup/tooling.ts; playwright-matrix.test.mjs
-        # checks that it is.
-        group: [inline, baseline, theme]
+      # Pull requests collapse into a single runner that evaluates dorny/paths-filter once and runs
+      # only matched tooling group(s). Push, merge_group, schedule and manual runs keep the 3-way
+      # parallel matrix aligned with the groups of e2e/setup/tooling.ts.
+      matrix: >-
+        ${{
+          github.event_name == 'pull_request' &&
+          fromJSON('{"group":["pr"]}') ||
+          fromJSON('{"group":["inline","baseline","theme"]}')
+        }}
     env:
       CI: 'true'
       E2E_TOOLING_GROUP: ${{ matrix.group }}
@@ -1003,12 +1249,19 @@ jobs:
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ steps.paths.outputs.changes }}
         run: |
-          if [ "$EVENT" != pull_request ] ||
-              jq -e --arg group "$E2E_TOOLING_GROUP" 'index($group) != null' <<< "$CHANGES" > /dev/null; then
+          if [ "$EVENT" != pull_request ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "groups=$E2E_TOOLING_GROUP" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "nothing the $E2E_TOOLING_GROUP group reads changed; its specs do not run"
+          MATCHED=$(jq -r 'join(" ")' <<< "$CHANGES")
+          if [ -n "$MATCHED" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "groups=$MATCHED" >> "$GITHUB_OUTPUT"
+            echo "running matched tooling group(s): $MATCHED"
+            exit 0
+          fi
+          echo "nothing any tooling group reads changed; tooling specs do not run"
 
       - uses: actions/checkout@v5
         if: steps.scope.outputs.run == 'true'
@@ -1022,7 +1275,7 @@ jobs:
       - name: Restore node_modules cache
         id: cache-node-modules
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: |
             node_modules
@@ -1043,11 +1296,11 @@ jobs:
       # The theme group loads the YAML config and the backend probes through the built
       # packages and pins text in the data-provider and client bundles; the other groups
       # classify primitives through the client bundle and load the chat package's entries.
-      # Same caches as the mock shards.
+      # Same caches as the mock shards, restored read-only.
       - name: Restore data-provider build cache
         id: cache-data-provider
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/data-provider/dist
           key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
@@ -1059,7 +1312,7 @@ jobs:
       - name: Restore data-schemas build cache
         id: cache-data-schemas
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/data-schemas/dist
           key: build-data-schemas-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
@@ -1071,7 +1324,7 @@ jobs:
       - name: Restore api build cache
         id: cache-api
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/api/dist
           key: build-api-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/api/src/**', 'packages/api/tsconfig*.json', 'packages/api/tsdown.config.mjs', 'packages/api/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json') }}
@@ -1083,10 +1336,17 @@ jobs:
       - name: Restore client-package build cache
         id: cache-client-package
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/client/dist
           key: build-client-package-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/client/src/**', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+
+      # The cache key hashes every source and manifest designMetadataIsFresh() checks; refresh
+      # restored mtimes so static-checks does not rebuild packages/client/dist mid-run while
+      # another concurrent tooling group reads it.
+      - name: Refresh restored client-package dist timestamps
+        if: steps.scope.outputs.run == 'true' && steps.cache-client-package.outputs.cache-hit == 'true'
+        run: find packages/client/dist -type f -exec touch {} +
 
       - name: Build client-package
         if: steps.scope.outputs.run == 'true' && steps.cache-client-package.outputs.cache-hit != 'true'
@@ -1095,7 +1355,7 @@ jobs:
       - name: Restore chat package build cache
         id: cache-chat
         if: steps.scope.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: packages/chat/dist
           key: build-chat-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/chat/src/**', 'packages/chat/tsconfig*.json', 'packages/chat/tsdown.config.mjs', 'packages/chat/package.json') }}
@@ -1105,8 +1365,80 @@ jobs:
         run: npm run build:chat
 
       - name: Run the tooling specs
+        id: run-tooling
         if: steps.scope.outputs.run == 'true'
-        run: npx playwright test --config=e2e/playwright.config.tooling.ts
+        env:
+          GROUPS: ${{ steps.scope.outputs.groups }}
+        run: |
+          set -- $GROUPS
+          if [ "$#" -eq 1 ]; then
+            E2E_TOOLING_GROUP="$1" npx playwright test --config=e2e/playwright.config.tooling.ts
+            exit 0
+          fi
+          status=0
+          has_inline=false
+          for group in "$@"; do
+            if [ "$group" = "inline" ]; then
+              has_inline=true
+            fi
+          done
+          # pre-push.spec.ts runs static-checks.mts --only typecheck for packages/chat, which
+          # rebuilds packages/data-provider, packages/client, and packages/chat dist/ in-place.
+          # Run it solo first (~20s) so baseline and theme never read a half-built dist/.
+          inline_rest=()
+          if [ "$has_inline" = "true" ]; then
+            if E2E_TOOLING_GROUP=inline npx playwright test --config=e2e/playwright.config.tooling.ts scenarios/pre-push.spec.ts; then
+              prepush_rc=0
+            else
+              prepush_rc=$?
+              status=1
+            fi
+            if [ -f e2e/playwright-report/tooling-inline/results.json ]; then
+              mkdir -p e2e/playwright-report/tooling-inline-prepush
+              mv e2e/playwright-report/tooling-inline/results.json e2e/playwright-report/tooling-inline-prepush/results.json
+            fi
+            echo "e2e tooling (inline pre-push.spec.ts) [exit $prepush_rc]"
+            while IFS= read -r spec; do
+              [ -n "$spec" ] && inline_rest+=("$spec")
+            done < <(node --no-warnings -e "import('./e2e/setup/tooling.ts').then(({ groups }) => console.log(groups.inline.filter((f) => f !== 'scenarios/pre-push.spec.ts').join('\n')))")
+          fi
+          # Each remaining tooling group writes to its own isolated report directory, .test-results
+          # subdir, and probe filenames, and never rewrites packages/*/dist, so matched PR groups
+          # run concurrently on the 4-vCPU runner.
+          pids=()
+          names=()
+          logs=()
+          for group in "$@"; do
+            if [ "$group" = "inline" ] && [ "${#inline_rest[@]}" -eq 0 ]; then
+              continue
+            fi
+            log="${RUNNER_TEMP:-/tmp}/tooling-${group}.log"
+            names+=("$group")
+            logs+=("$log")
+            if [ "$group" = "inline" ]; then
+              (
+                E2E_TOOLING_GROUP=inline npx playwright test --config=e2e/playwright.config.tooling.ts "${inline_rest[@]}"
+              ) >"$log" 2>&1 &
+            else
+              (
+                E2E_TOOLING_GROUP="$group" npx playwright test --config=e2e/playwright.config.tooling.ts
+              ) >"$log" 2>&1 &
+            fi
+            pids+=($!)
+          done
+          for i in "${!pids[@]}"; do
+            group="${names[$i]}"
+            if wait "${pids[$i]}"; then
+              rc=0
+            else
+              rc=$?
+              status=1
+            fi
+            echo "::group::e2e tooling ($group) [exit $rc]"
+            cat "${logs[$i]}"
+            echo "::endgroup::"
+          done
+          exit "$status"
 
       # Per-test timings for whoever sizes these groups; no job downloads it.
       - name: Upload the tooling report
@@ -1116,7 +1448,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: playwright-report-tooling-${{ matrix.group }}
-          path: e2e/playwright-report/tooling-${{ matrix.group }}/results.json
+          path: e2e/playwright-report/tooling-*/results.json
           retention-days: 7
           if-no-files-found: warn
 
@@ -1125,8 +1457,8 @@ jobs:
     # `!cancelled()`, not `always()`: the gate has to survive a failed shard to report it, but a
     # run superseded by `cancel-in-progress` has nothing to adjudicate. Under `always()` it was
     # still dispatched onto a fresh runner while every other job went `cancelled`, then read
-    # `needs.e2e_shards.result == 'cancelled'` and exited 1 — so each superseded push left this
-    # required check red instead of cancelled. Matches all three lanes it gates.
+    # `needs.e2e_shards.result == 'cancelled'` and exited 1, so each superseded push left this
+    # required check red instead of cancelled. Matches every lane it gates.
     if: >-
       !cancelled() &&
       (github.event_name == 'schedule' ||
@@ -1138,7 +1470,7 @@ jobs:
       !github.event.pull_request.draft &&
       (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
       github.event.pull_request.head.repo.full_name == github.repository)))
-    needs: [coverage, e2e_shards, mcp_tool_list_changed, mcp_apps, e2e_tooling]
+    needs: [coverage, e2e_shards, mcp_tool_list_changed, replica_recovery, mcp_apps, e2e_tooling]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1166,5 +1498,6 @@ jobs:
           needs.e2e_shards.result != 'success' ||
           needs.mcp_apps.result != 'success' ||
           needs.e2e_tooling.result != 'success' ||
+          needs.replica_recovery.result != 'success' ||
           needs.mcp_tool_list_changed.result != 'success'
         run: exit 1

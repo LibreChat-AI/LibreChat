@@ -2,6 +2,7 @@ import path from 'path';
 import { z } from 'zod';
 import { tmpdir } from 'os';
 import http2 from 'node:http2';
+import { OpenAI } from 'openai';
 import { JWT } from 'google-auth-library';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { NodeHttp2Handler } from '@smithy/node-http-handler';
@@ -28,7 +29,6 @@ import type {
 import type { AppConfig, ConfigOverrideLayer, IUser } from '@librechat/data-schemas';
 import type { SummarizationConfig, TEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@langchain/core/messages';
-import type { OpenAI } from 'openai';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { OpenAIConfiguration, AzureOptions } from '~/types';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
@@ -41,6 +41,7 @@ import { createSecretRebindingGuard } from '~/app/rebinding';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createEnvReferencePolicy } from '~/app/allowlist';
 import { mergeOverrideLayers } from '~/app/overrides';
+import { bootstrapCredentials } from '~/credentials';
 
 // Mock winston logger — `format` must be callable so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -822,6 +823,27 @@ describe('summarizationEnabled resolution', () => {
 // Suite 4: summarizationConfig field passthrough
 // ---------------------------------------------------------------------------
 describe('summarizationConfig field passthrough', () => {
+  it('sends settings written with a line break without it', async () => {
+    const agents = await callAndCapture({
+      summarizationConfig: {
+        enabled: true,
+        provider: 'anthropic',
+        model: 'claude-3-haiku',
+        parameters: {
+          apiKey: 'made-up-\nvalue',
+          clientOptions: { defaultHeaders: { 'X-Value': 'made-up-\r\nvalue' } },
+          configuration: { organization: 'made-up-\norg', project: 'made-up-\nproject' },
+        } as unknown as SummarizationConfig['parameters'],
+      },
+    });
+    const config = agents[0].summarizationConfig as Record<string, unknown>;
+    expect(config.parameters).toMatchObject({
+      apiKey: 'made-up-value',
+      clientOptions: { defaultHeaders: { 'X-Value': 'made-up-value' } },
+      configuration: { organization: 'made-up-org', project: 'made-up-project' },
+    });
+  });
+
   it("sends the summary endpoint's own tool name limit when it differs", async () => {
     const agents = await callAndCapture({
       summarizationConfig: { enabled: true, provider: 'anthropic', model: 'claude-3-haiku' },
@@ -4113,6 +4135,82 @@ describe('where a credential in `summarization.parameters` is sent', () => {
     });
   });
 
+  describe('after a start with a line break in the organization and project variables', () => {
+    let directory: string;
+    beforeEach(() => {
+      directory = mkdtempSync(path.join(tmpdir(), 'librechat-start-'));
+    });
+    afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+    /** What the server does with its variables before it makes a client. */
+    const start = (env: Record<string, string> = {}): Record<string, string> => {
+      jest.replaceProperty(process, 'env', {
+        LIBRECHAT_TEMP_CREDENTIALS_PATH: path.join(directory, '.env.temp'),
+        OPENAI_ORG_ID: 'made-up-\norg',
+        OPENAI_PROJECT_ID: 'made-up-\nproject',
+        ...env,
+      });
+      bootstrapCredentials();
+      return { ...process.env } as Record<string, string>;
+    };
+
+    /** A client built straight from the endpoint's configuration, and its one request. */
+    const sendFrom = async (
+      options: Parameters<typeof getOpenAIConfig>[1],
+      endpoint: string,
+    ): Promise<Headers> => {
+      let headers = new Headers();
+      const { configOptions } = getOpenAIConfig('made-up-value', options, endpoint);
+      const client = new OpenAI({
+        apiKey: 'made-up-value',
+        ...configOptions,
+        fetch: async (_url, init) => {
+          headers = new Headers(init?.headers as HeadersInit);
+          return Response.json(reply);
+        },
+      });
+      await client.chat.completions.create({ model: 'm', messages: [] });
+      return headers;
+    };
+
+    const ways: Array<[string, () => Promise<Headers | undefined>]> = [
+      [
+        'an empty OPENAI_ORGANIZATION',
+        () => {
+          start({ OPENAI_ORGANIZATION: '' });
+          return sendFrom({ reverseProxyUrl: `${GATEWAY}/v1` }, 'openAI');
+        },
+      ],
+      [
+        'an endpoint with Anthropic parameters',
+        () => {
+          start();
+          const customParams = { defaultParamsEndpoint: 'anthropic' };
+          return sendFrom({ reverseProxyUrl: `${GATEWAY}/v1`, customParams }, 'Gateway');
+        },
+      ],
+      [
+        'a built-in summary',
+        async () => {
+          const { requests } = await summarize({
+            ...none,
+            env: start(),
+            agent: onGateway('anthropic', 'anthropic'),
+            summarization: { provider: 'openAI', parameters: { streaming: false } },
+          });
+          return requests[0]?.headers;
+        },
+      ],
+    ];
+
+    it.each(ways)('sends both cleaned with %s', async (_label, send) => {
+      const headers = await send();
+
+      expect(headers?.get('openai-organization')).toBe('made-up-org');
+      expect(headers?.get('openai-project')).toBe('made-up-project');
+    });
+  });
+
   describe('for an agent on another provider', () => {
     const PROXY = 'https://proxy.example.com';
     const endpoints = {
@@ -4958,6 +5056,162 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         expect(requests).toHaveLength(1);
         expect(requests[0].headers.get('x-api-key')).toMatch(/^(?:set|other)-key$/);
         expect(requests[0].headers.get('authorization')).toBeNull();
+      },
+    );
+
+    /** What the client libraries read from the environment. */
+    const variables = {
+      OPENAI_API_KEY: 'server-key',
+      OPENAI_ORG_ID: 'server-org-id',
+      OPENAI_PROJECT_ID: 'server-project',
+      OPENAI_ORGANIZATION: 'server-organization',
+      OPENAI_CUSTOM_HEADERS: 'X-Server: server-header\nAuthorization: Bearer server-openai',
+      ANTHROPIC_API_KEY: 'server-key',
+      ANTHROPIC_AUTH_TOKEN: 'server-token',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-Server: server-header\nx-api-key: server-anthropic',
+    };
+    const compatible = {
+      name: 'Compatible',
+      baseURL: `${OTHER}/v1`,
+      apiKey: 'other-key',
+    } as TEndpoint;
+    const withCompatible = { ...served, custom: [...served.custom, compatible] };
+    const atSummary = { baseURL: `${SUMMARY}/v1`, apiKey: 'set-key' };
+    const atNative = { anthropicApiUrl: SUMMARY, apiKey: 'set-key' };
+
+    it.each<[string, SummarizationConfig, string]>([
+      ['anthropic', { parameters: atNative }, 'set-key'],
+      ['openAI', { provider: 'anthropic', parameters: atNative }, 'set-key'],
+      ['openAI', { provider: 'Other' }, 'other-key'],
+      ['openAI', { provider: 'Other', parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['openAI', { parameters: atSummary }, 'set-key'],
+      ['anthropic', { provider: 'openAI', parameters: atSummary }, 'set-key'],
+      ['anthropic', { provider: 'Compatible' }, 'other-key'],
+      ['anthropic', { provider: 'Compatible', parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['Compatible', {}, 'other-key'],
+      ['Compatible', { parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['Compatible', { parameters: { baseURL: `${OTHER}/v1`, apiKey: 'set-key' } }, 'set-key'],
+      ['Other', { parameters: { apiKey: 'set-key' } }, 'set-key'],
+      ['Bearer', {}, 'user-key'],
+    ])(
+      'sends only what is configured for the address, for an agent on %s: %j',
+      async (endpoint, summarization, key) => {
+        const { requests } = await send(endpoint, variables, summarization, withCompatible);
+        expect(requests).toHaveLength(1);
+        const sent = JSON.stringify([...requests[0].headers]);
+        expect(sent).not.toContain('server-');
+        expect(sent).toContain(key);
+      },
+    );
+
+    it.each(['Compatible', 'Other'])(
+      'sends the key set for the summary when a header variable holds the same one, for an agent on %s',
+      async (endpoint) => {
+        const same = {
+          ...variables,
+          OPENAI_CUSTOM_HEADERS: 'Authorization: Bearer set-key',
+          ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: set-key',
+        };
+        const summarization = { parameters: { apiKey: 'set-key' } };
+        const { requests } = await send(endpoint, same, summarization, withCompatible);
+        expect(requests).toHaveLength(1);
+        const sent = JSON.stringify([...requests[0].headers]);
+        expect(sent).toContain('set-key');
+        expect(sent).not.toContain('other-key');
+      },
+    );
+
+    describe('on a stored Azure group, when a header variable holds the key', () => {
+      const summarizeOnGroup = async (
+        key: string,
+        endpoint: string,
+        summarization: SummarizationConfig,
+        additionalHeaders?: Record<string, string>,
+      ) => {
+        const env = { ...variables, OPENAI_CUSTOM_HEADERS: `api-key: ${key}` };
+        const group = {
+          apiKey: 'group-key',
+          instanceName: 'g',
+          version: '2024-10-21',
+          baseURL: `${OTHER}/openai/deployments/\${DEPLOYMENT_NAME}`,
+          models: { m: { deploymentName: 'one' }, other: { deploymentName: 'two' } },
+          additionalHeaders,
+        };
+        const modelGroupMap = { m: { group: 'g' }, other: { group: 'g' } };
+        const azureOpenAI = { groupMap: { g: group }, modelGroupMap };
+        const endpoints = { azureOpenAI } as unknown as AppConfig['endpoints'];
+        const appConfig = { ...makeAppConfig([]), endpoints, config: { endpoints: {} } };
+        jest.replaceProperty(process, 'env', env);
+        const { getOptions } = getProviderConfig({
+          provider: 'azureOpenAI',
+          appConfig: appConfig as AppConfig,
+        });
+        const options = await getOptions({
+          endpoint: 'azureOpenAI',
+          model_parameters: { model: 'm' },
+          runtime: { appConfig, user: { id: 'user-1' }, requestBody: {} },
+          db: {},
+        } as unknown as Parameters<typeof getOptions>[0]);
+        const onGroup = makeAgent({
+          endpoint,
+          model: 'm',
+          provider: Providers.AZURE,
+          azureOptions: options.azureOptions,
+          model_parameters: { ...options.llmConfig, configuration: options.configOptions },
+        });
+        const { requests } = await summarize({
+          env,
+          agent: endpoint === 'azureOpenAI' ? onGroup : onGateway('openAI', endpoint),
+          served: endpoints,
+          configured: {},
+          summarization: {
+            ...summarization,
+            parameters: { streaming: false, ...summarization.parameters },
+          },
+          configuredSummarization: {},
+        });
+        expect(requests.map(({ origin }) => origin)).toEqual([OTHER]);
+        return requests[0].headers.get('api-key');
+      };
+      const agents = ['openAI', 'azureOpenAI'];
+
+      it.each([
+        ['openAI', 'm', 'azureOpenAIApiKey'],
+        ['openAI', 'other', 'azureOpenAIApiKey'],
+        ['openAI', 'm', 'apiKey'],
+        ['azureOpenAI', 'm', 'azureOpenAIApiKey'],
+        ['azureOpenAI', 'one', 'azureOpenAIApiKey'],
+        ['azureOpenAI', 'other', 'azureOpenAIApiKey'],
+        ['azureOpenAI', 'm', 'apiKey'],
+        ['azureOpenAI', 'other', 'apiKey'],
+      ])(
+        'sends the one of the summary, for an agent on %s: %s, %s',
+        async (endpoint, model, name) => {
+          const named = { provider: 'azureOpenAI', model, parameters: { [name]: 'set-key' } };
+          expect(await summarizeOnGroup('set-key', endpoint, named)).toBe('set-key');
+        },
+      );
+
+      it.each(agents)(
+        'sends the one of the group over a configured header, for %s',
+        async (endpoint) => {
+          const headers = { 'api-key': 'header-key' };
+          const named = { provider: 'azureOpenAI', model: 'm' };
+          expect(await summarizeOnGroup('group-key', endpoint, named, headers)).toBe('group-key');
+        },
+      );
+    });
+
+    it.each<[string, SummarizationConfig]>([
+      ['Compatible', { provider: 'anthropic', parameters: {} }],
+      ['Other', { provider: 'openAI' }],
+      ['Other', { provider: 'openAI', parameters: { baseURL: 'https://api.openai.com/v1' } }],
+    ])(
+      'keeps the variables for the built-in endpoint, for an agent on %s: %j',
+      async (endpoint, summarization) => {
+        const { requests } = await send(endpoint, variables, summarization, withCompatible);
+        expect(requests).toHaveLength(1);
+        expect(requests[0].headers.get('x-server')).toBe('server-header');
       },
     );
 
@@ -5915,6 +6169,8 @@ describe('built-in provider request shaping', () => {
       configuration: {
         baseURL: 'https://gateway.internal/v1',
         fetchOptions: { dispatcher: expect.any(Object) },
+        organization: null,
+        project: null,
       },
     });
   });

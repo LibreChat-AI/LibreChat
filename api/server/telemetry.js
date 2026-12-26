@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH || '.env' });
 
 function isTruthy(value) {
   return value?.trim().toLowerCase() === 'true';

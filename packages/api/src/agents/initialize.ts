@@ -209,6 +209,7 @@ import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
+import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
@@ -424,6 +425,7 @@ async function resolveRuntimeProjectFiles({
   getProjectFiles: GetProjectFiles;
   filters?: AppConfig['filters'];
 }): Promise<TFile[]> {
+  nameRunProject(context.projectId);
   const files = await resolveChatProjectFiles({
     files: context.files,
     resources: context.resources,

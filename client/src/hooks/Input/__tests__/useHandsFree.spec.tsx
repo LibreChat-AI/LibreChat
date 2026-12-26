@@ -113,6 +113,16 @@ describe('useHandsFree', () => {
     expect(chat.microphone()).toBe(1);
   });
 
+  it('keeps awaiting the reply when route adoption clears submission to an empty sentinel', () => {
+    const chat = setup(Constants.NEW_CONVO);
+    chat.speak('one');
+    chat.update({ conversationId: 'chat' });
+    act(() => chat.jotai.set(submissionByIndex(0), {} as TSubmission));
+
+    chat.heard(replyTo('one'));
+    expect(chat.microphone()).toBe(1);
+  });
+
   it('stays off when a reply without a parent is heard and nothing was said', () => {
     const chat = setup();
     chat.heard({ messageId: 'imported' } as TMessage);

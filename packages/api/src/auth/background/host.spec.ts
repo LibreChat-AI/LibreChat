@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { AgentApiKeyBinding, AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type { BackgroundSignInHostDependencies } from './host';
 import { createBackgroundSignInHost, resolveBackgroundSignInOffer } from './host';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
@@ -92,7 +93,7 @@ function setup(section?: AppConfig['backgroundSignIn']) {
       revoke,
     },
     flowSecret: 'secret',
-    redirectUri: 'https://chat.example.test/oauth/openid/callback',
+    getLogin: () => ({ redirectUri: 'https://chat.example.test/oauth/openid/callback' }),
     clientUrl: 'https://chat.example.test',
   });
   return { host, methods, getAppConfig, readSlackProfile, revoke };
@@ -253,6 +254,44 @@ describe('createBackgroundSignInHost', () => {
     },
   );
 
+  describe('for a run that executes in another process', () => {
+    const everywhere = { ...on, runs: ['channels', 'apiKeys'] as BackgroundSignInRun[] };
+
+    it('looks for the sign-in only where the run may carry one', async () => {
+      const { host, methods } = setup(everywhere);
+      await expect(host.issue({ kind: 'apiKey' }, user, {})).rejects.toMatchObject({
+        reason: 'missing',
+      });
+      expect(methods.getAgentApiKeyById).not.toHaveBeenCalled();
+
+      methods.getAgentChannelMetadata.mockResolvedValue(channelOf('shared'));
+      methods.findToken.mockClear();
+      const key = { kind: 'key', keyId: 'key' } as const;
+      expect(await host.issue(key, user, {})).toBeNull();
+      expect(methods.getAgentApiKeyById).toHaveBeenCalledWith('key', 'user-1');
+      await expect(host.issue(key, user, { issued: 'before' })).rejects.toMatchObject({
+        reason: 'not_eligible',
+      });
+      expect(methods.findToken).not.toHaveBeenCalled();
+    });
+
+    it('looks for it for a turn that nobody sent themselves, as an operator allows', async () => {
+      const all = { ...everywhere, runs: ['channels', 'automations'] as BackgroundSignInRun[] };
+      const { host } = setup(all);
+      for (const kind of ['automations', 'channels'] as const) {
+        await expect(host.issue({ kind }, user, {})).rejects.toMatchObject({ reason: 'missing' });
+      }
+      const strict = setup({ ...all, requireEmailMatch: true });
+      expect(await strict.host.issue({ kind: 'channels' }, user, {})).toBeNull();
+    });
+
+    it('has none while an operator has it off', async () => {
+      const { host, methods } = setup();
+      expect(await host.issue({ kind: 'key', keyId: 'key' }, user, {})).toBeNull();
+      expect(methods.getAgentApiKeyById).not.toHaveBeenCalled();
+    });
+  });
+
   it('never blocks a user who does not sign in with OpenID', async () => {
     const { host, methods } = setup(on);
     methods.getUserById.mockResolvedValue({ ...user, provider: 'local' } as IUser);
@@ -283,7 +322,7 @@ describe('createBackgroundSignInHost', () => {
           revoke: jest.fn(),
         },
         flowSecret: 'secret',
-        redirectUri: 'chat.example.test/oauth/openid/callback',
+        getLogin: () => ({ redirectUri: 'chat.example.test/oauth/openid/callback' }),
         clientUrl: '',
       }),
     ).not.toThrow();

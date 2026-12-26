@@ -423,8 +423,9 @@ export default function GenericGrantAccessDialog({
           </OGDialogDescription>
         </OGDialogHeader>
 
+        {/* A scrolling area clips focus rings at its edge: room for them, with nothing moved. */}
         <div
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2"
+          className="-mx-1 -mt-1 min-h-0 flex-1 space-y-4 overflow-y-auto px-1 pt-1 pb-2"
           aria-busy={isLoadingPermissions}
         >
           {notice}

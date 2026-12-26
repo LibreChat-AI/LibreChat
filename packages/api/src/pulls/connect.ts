@@ -151,7 +151,7 @@ export function createPullRequestConnectionHandlers(deps: {
         validateOAuthCsrf(req, res, claims.flowId, PULL_REQUEST_OAUTH_CALLBACK_PATH) ||
         validateOAuthSession(req, claims.userId);
       if (!bound) {
-        fail(res, 'invalid_state');
+        fail(res, 'session_required');
         return;
       }
       if (typeof error === 'string' && error !== '') {

@@ -132,6 +132,15 @@ export function readsAsMCPSignIn(error: unknown, requiresOAuth?: boolean): boole
   return typeof message === 'string' && /OAuth|authentication|401/.test(message);
 }
 
+/** Whether the server itself asked for a sign-in (401). A 403 or any other answer does not. */
+export function isSignInChallenge(error: unknown): boolean {
+  if (getMCPServerStatus(error) === 401) {
+    return true;
+  }
+  const { status, statusCode } = (error ?? {}) as OAuthErrorLike;
+  return isMCPTransportAuthenticationError(error) && (status ?? statusCode) === 401;
+}
+
 const OAUTH_HTTP_STATUS_PATTERN =
   /(?:\bhttp\s+(?:401|403)\b|\bnon-2\d\d\s+status\s+code\s*\((?:401|403)\)|^(?:error:\s*)?(?:401|403)\b|\bunauthorized\s*\(\s*401\s*\)|\bforbidden\s*\(\s*403\s*\))/i;
 const MISSING_AUTHORIZATION_PATTERN = /\bno authorization (?:headers?|values?)\b/i;

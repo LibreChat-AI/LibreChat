@@ -5,6 +5,7 @@ import type {
   ScheduleMCPOutcome,
   ScheduleDisabledReason,
 } from 'librechat-data-provider';
+import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import type { TranslationKeys, useLocalize } from '~/hooks';
 
 export const MCP_STATUS_LABELS: Record<ScheduleMCPStatus, TranslationKeys> = {
@@ -122,7 +123,7 @@ export function scheduleDisabledMCPLabel(
 }
 
 export function scheduleMCPRecoveryOutcomes(
-  schedule: Pick<TSchedule, 'enabled' | 'disabledReason' | 'lastRun'>,
+  schedule: Pick<TSchedule, 'enabled' | 'disabledReason' | 'lastRun' | 'finishedAt'>,
 ) {
   const reason = schedule.disabledReason;
   const preservesMCPRecovery =
@@ -131,9 +132,10 @@ export function scheduleMCPRecoveryOutcomes(
     reason === 'mcp_permission_denied' ||
     reason === 'too_many_failures';
   const persisted = scheduleMCPOutcomeSchema.array().safeParse(schedule.lastRun?.mcp);
-  // A schedule that is on shows only what its last run went without: those servers were
-  // not ready, and it ran all the same.
-  if (schedule.enabled)
+  // A schedule that is on shows only what its last run went without, or was skipped for. A
+  // one-time one is off once it was skipped, and still has its run to give.
+  const finished = schedule.finishedAt != null && schedule.lastRun?.status === 'skipped_mcp';
+  if (schedule.enabled || finished)
     return persisted.success ? persisted.data.filter((outcome) => outcome.skipped === true) : [];
   if (!preservesMCPRecovery) return [];
   return persisted.success ? persisted.data : readScheduleMCPOutcomes(schedule.lastRun?.error);
@@ -158,14 +160,60 @@ export function scheduleMCPCardOutcomes(
     : scheduleMCPRecoveryOutcomes(schedule);
 }
 
-export function scheduleMCPNeedsAgentRecovery(outcomes: ScheduleMCPOutcome[]): boolean {
-  return outcomes.some(
-    (outcome) =>
-      outcome.status !== 'ready' &&
-      outcome.status !== 'mcp_permission_denied' &&
-      !needsUnattendedProvider(outcome) &&
-      !needsScheduleAuthorization(outcome),
+/** Whether what is missing is not the owner's to fix by connecting the server. */
+const needsOtherRecovery = (outcome: ScheduleMCPOutcome): boolean =>
+  outcome.status === 'ready' ||
+  outcome.status === 'mcp_permission_denied' ||
+  needsUnattendedProvider(outcome) ||
+  needsScheduleAuthorization(outcome);
+
+/** The one step with which the owner gets a server back, or none when it is not theirs. */
+export function recoveryOf(
+  outcome: ScheduleMCPOutcome,
+): { kind: 'connect' | 'configure'; label: TranslationKeys } | undefined {
+  if (needsOtherRecovery(outcome)) return;
+  if (outcome.status === 'mcp_configuration_missing')
+    return { kind: 'configure', label: 'com_ui_schedule_mcp_set_up' };
+  return {
+    kind: 'connect',
+    label:
+      outcome.status === 'mcp_reauth_required'
+        ? 'com_ui_mcp_sign_in'
+        : 'com_ui_schedule_mcp_try_again',
+  };
+}
+
+/**
+ * Whether a server a run went without works now, so nothing is left to fix. One that could not
+ * be reached is back only once it answers: a stored sign-in says nothing about that. One that
+ * was not set up is back once its settings are saved, connected right now or not.
+ */
+export function isServerBack(
+  outcome: ScheduleMCPOutcome,
+  view: Pick<MCPConnectionView, 'state' | 'canUse' | 'observation'> | undefined,
+): boolean {
+  if (view == null || needsOtherRecovery(outcome)) return false;
+  if (outcome.status === 'mcp_unavailable') {
+    return view.state === 'connected' || view.state === 'succeeded';
+  }
+  if (view.canUse) return true;
+  if (outcome.status !== 'mcp_configuration_missing' || view.state !== 'unknown') return false;
+  const { configurationState, authorizationState } = view.observation ?? {};
+  return (
+    configurationState === 'configured' &&
+    (authorizationState === 'authorized' || authorizationState === 'not_required')
   );
+}
+
+/**
+ * Whether only a run can tell if a server is back. One that connects for each request has no
+ * connection to look at between runs, and trying it from here reaches nothing.
+ */
+export function needsRunToTell(
+  outcome: ScheduleMCPOutcome,
+  view: Pick<MCPConnectionView, 'state'> | undefined,
+): boolean {
+  return outcome.status === 'mcp_unavailable' && view?.state === 'on_demand';
 }
 
 export function scheduleMCPErrorMessage(

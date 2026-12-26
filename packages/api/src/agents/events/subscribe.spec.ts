@@ -20,17 +20,24 @@ import type {
   TAutomationLimits,
   TSubscribeToolsConfig,
 } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { SubscriptionPatch, AppConfig } from '@librechat/data-schemas';
 import type { LCToolRegistry } from '@librechat/agents';
+import type { AutomationCall } from '~/agents/automations/call';
 import type { Followed, Reply, Sought } from './provider';
+import type { RunSecrets } from '~/agents/host/context';
 import type { SubscribeToolDeps } from './subscribe';
 import type { EventConfig } from './settings';
 import type { Sight, Unseen } from './person';
 import type { ServerRequest } from '~/types';
-import { createSubscribeToolResolver, registerSubscribeTools } from './subscribe';
+import {
+  createSubscribeCaller,
+  createSubscribeToolResolver,
+  registerSubscribeTools,
+} from './subscribe';
 import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { withRunTicket } from '~/agents/host/context';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { createProviders } from './providers';
 
@@ -95,6 +102,12 @@ interface Setup {
   /** What the connection's own access finds. */
   found?: Reply<Followed>;
   deps?: Partial<SubscribeToolDeps>;
+  /** What the web process does for a run that was handed over. */
+  web?: {
+    role?: Partial<Record<Permissions, boolean>>;
+    subscribe?: TSubscribeToolsConfig;
+    capabilities?: AgentCapabilities[];
+  };
 }
 
 const newUser = () => new mongoose.Types.ObjectId().toString();
@@ -181,26 +194,55 @@ async function open(setup: Setup = {}) {
   const resolve = createSubscribeToolResolver({
     getRoleByName,
     checkCapability: async () => setup.capability ?? true,
-    getDeps: () => deps,
+    getDeps: () => {
+      if (setup.web) throw new Error('Only the web process has these');
+      return deps;
+    },
   });
   const agent = {
     id: AGENT,
     tool_options: { [AgentCapabilities.subscribe]: { limits: setup.agentLimits } },
   };
   const conversationId = setup.conversationId ?? CHAT;
+  const { web } = setup;
+  const execute = createSubscribeCaller({
+    app: {} as ServerRequest['app'],
+    getDeps: () => deps,
+    getAppConfig: async () =>
+      ({
+        endpoints: {
+          agents: {
+            events,
+            subscribe: web?.subscribe,
+            capabilities: web?.capabilities ?? [AgentCapabilities.subscribe],
+          },
+        },
+      }) as unknown as AppConfig,
+    getRoleByName: async () =>
+      ({
+        permissions: { [PermissionTypes.AGENT_EVENTS]: { USE: true, CREATE: true, ...web?.role } },
+      }) as never,
+  });
+  const automate = jest.fn((asked: AutomationCall) =>
+    execute(req.user!, JSON.parse(JSON.stringify(asked))),
+  );
+  const secrets = { automate } as unknown as RunSecrets;
   let calls = 0;
   const call = async (name: string, args: object): Promise<Outcome> => {
     const tool = await resolve({ tool: name, req, agent, toolRegistry })?.();
     if (!tool) throw new Error(`${name} was not loaded`);
-    const result = await tool.invoke(
-      { id: `call-${++calls}`, name, args, type: 'tool_call' },
-      { configurable: { requestBody: { messageId: 'message-1', conversationId } } },
-    );
+    const invoke = () =>
+      tool.invoke(
+        { id: `call-${++calls}`, name, args, type: 'tool_call' },
+        { configurable: { requestBody: { messageId: 'message-1', conversationId } } },
+      );
+    const result = await (setup.web ? withRunTicket('ticket', invoke, { secrets }) : invoke());
     return JSON.parse(String(result.content ?? result));
   };
   return {
     see,
     find,
+    automate,
     userId,
     toolNames,
     subscriptions,
@@ -213,6 +255,72 @@ async function open(setup: Setup = {}) {
     made: () => subscriptions.list(userId),
   };
 }
+
+describe('subscribe in a run that was handed over', () => {
+  it('is executed by the web process, with what the request says of the chat', async () => {
+    await connect();
+    const { subscribe, unsubscribe, automate, held } = await open({ web: {} });
+    expect((await subscribe({ instructions: 'Fix it.' })).subscribed).toMatchObject({
+      item: 'acme/widget#42',
+    });
+    expect(automate.mock.calls[0][0]).toEqual({
+      tool: SUBSCRIBE,
+      args: { item: PULL, instructions: 'Fix it.' },
+      agentId: AGENT,
+      conversationId: CHAT,
+      key: expect.any(String),
+      limits: {},
+      isShared: false,
+      inChannel: false,
+    });
+    expect(await held()).toHaveLength(1);
+    expect(await unsubscribe()).toEqual({ unsubscribed: 'acme/widget#42' });
+    expect(await held()).toHaveLength(0);
+  });
+
+  it('is refused by the role the person has in the web process', async () => {
+    await connect();
+    const { subscribe, held } = await open({ web: { role: { [Permissions.CREATE]: false } } });
+    expect((await subscribe()).error?.code).toBe('not_permitted');
+    expect(await held()).toHaveLength(0);
+  });
+
+  it('is refused where the operator does not offer it', async () => {
+    await connect();
+    const { subscribe, held } = await open({ web: { capabilities: [AgentCapabilities.tools] } });
+    expect((await subscribe()).error?.code).toBe('unavailable');
+    expect(await held()).toHaveLength(0);
+  });
+
+  it('keeps to the limits of the web process, and to stricter ones of the agent', async () => {
+    await connect();
+    const loose = await open({ web: { subscribe: { maxPerChat: 1 } } });
+    await loose.subscribe();
+    const second = { item: 'acme/widget#43' };
+    expect((await loose.subscribe(second)).error?.code).toBe('chat_limit_reached');
+
+    const strict = await open({
+      agentLimits: { maxPerChat: 1 },
+      web: { subscribe: { maxPerChat: 5 } },
+    });
+    await strict.subscribe();
+    expect((await strict.subscribe(second)).error?.code).toBe('chat_limit_reached');
+  });
+
+  it('follows nothing for a temporary chat', async () => {
+    await connect();
+    const { subscribe } = await open({ web: {}, request: { body: { isTemporary: true } } });
+    expect((await subscribe()).error?.code).toBe('no_chat');
+  });
+
+  it('says nothing of the account of the person where others read the answer', async () => {
+    await connect();
+    const { find_all } = await open({ web: {}, request: { body: { memory: 'none' } } });
+    const [service] = (await find_all()).services ?? [];
+    expect(service).toBeDefined();
+    expect(service).not.toHaveProperty('account_of_the_person');
+  });
+});
 
 const daysLeft = (watch: Watch) => (Date.parse(watch.expiresAt) - Date.now()) / DAY;
 
@@ -249,6 +357,29 @@ describe('subscribe', () => {
       actors: 'write',
       group: { by: 'item', only: true },
     });
+  });
+
+  it('says which events never arrive as the person has set the trigger by then', async () => {
+    await connect();
+    const { subscribe, made, userId } = await open();
+    expect((await subscribe()).not_delivered).toBe(
+      'Events by bots, and by people who may not write to the repository.',
+    );
+
+    const [trigger] = await made();
+    const change = async (patch: SubscriptionPatch) => {
+      const changed = await createSubscriptions(mongoose).update(trigger.id, userId, patch);
+      expect(changed).toMatchObject({ ok: true });
+      return (await subscribe()).not_delivered;
+    };
+    expect(await change({ bots: true })).toBe(
+      'Events by people who may not write to the repository.',
+    );
+    const rules = [{ field: 'actor', op: 'is_not' as const, value: 'helper[bot]' }];
+    expect(await change({ when: { match: 'all', rules } })).toBe(
+      'Events by people who may not write to the repository, and that do not meet the conditions the person set at the link.',
+    );
+    expect(await change({ actors: 'any', when: null })).toBeUndefined();
   });
 
   it('runs every item of one connection under the same trigger', async () => {

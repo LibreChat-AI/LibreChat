@@ -702,7 +702,11 @@ test.describe('chat projects', () => {
       }, 'A pasted line long enough to become a file.\n'.repeat(120));
       const attachment = page.getByText('pasted-text.txt').first();
       await expect(attachment).toBeVisible();
-      await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 30000 });
+      /* Until it is uploaded, a paste can be sent as text, so the send button does not wait for it. */
+      await expect(page.getByTestId('composer-tray').locator('[aria-busy=true]')).toHaveCount(0, {
+        timeout: 30000,
+      });
+      await expect(page.getByTestId('send-button')).toBeEnabled();
 
       if (lookupFails) {
         await page.route(

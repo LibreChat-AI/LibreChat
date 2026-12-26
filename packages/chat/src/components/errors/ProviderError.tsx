@@ -57,13 +57,14 @@ function readProviderError(json: ErrorPayload | undefined): string | undefined {
 /** Renders provider-produced failures with identity-aware copy and readable provider details. */
 export default function ProviderError({ json, message }: ErrorRendererProps): ReactNode {
   const localize = useLocalize();
-  const { provider, model } = useErrorEndpoint(message);
+  const { provider, model, agentName, runtime } = useErrorEndpoint(message);
   const errorKey = readString(json, 'code') ?? readString(json, 'type');
 
   if (errorKey === ErrorTypes.REFUSAL) {
+    const subject = model ?? (runtime != null ? agentName : undefined);
     const headline =
-      model != null
-        ? localize('com_error_refusal', { 0: model })
+      subject != null
+        ? localize('com_error_refusal', { 0: subject })
         : localize('com_error_refusal_unknown');
     const explanation = readRefusalExplanation(json);
     return explanation == null
@@ -131,7 +132,7 @@ export default function ProviderError({ json, message }: ErrorRendererProps): Re
 /** Fallback for provider prose and payloads whose error code has no localized renderer. */
 export function UnclassifiedError({ json, text, message }: UnclassifiedErrorProps): ReactNode {
   const localize = useLocalize();
-  const { provider } = useErrorEndpoint(message);
+  const { provider, agentName, runtime } = useErrorEndpoint(message);
   const jsonString = extractJson(text);
   const payloadProse =
     readProviderError(json) ?? readString(json, 'message') ?? readString(json, 'info');
@@ -160,10 +161,10 @@ export function UnclassifiedError({ json, text, message }: UnclassifiedErrorProp
     );
   }
   /** A payload that told us nothing usable is its own statement; otherwise name who failed. */
+  const actor = provider ?? (runtime != null ? agentName : undefined);
+  const neutralKey = runtime === 'a2a' ? 'com_error_a2a_task_failed' : 'com_error_upstream_model';
   const providerHeadline =
-    provider != null
-      ? localize('com_error_provider_failed', { 0: provider })
-      : localize('com_error_upstream_model');
+    actor != null ? localize('com_error_provider_failed', { 0: actor }) : localize(neutralKey);
   const headline = prose == null && json != null ? localize('com_error_unknown') : providerHeadline;
 
   return (

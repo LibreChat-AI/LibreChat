@@ -310,6 +310,20 @@ export type TPublicArtifact = {
   expiresAt: string;
 };
 
+/** What an open page has on the screen, by the addresses that its content was loaded from. */
+export type TArtifactCheckRequest = {
+  page: string;
+  /** Of what it shows in its places. */
+  places: string[];
+};
+
+export type TArtifactCheck = {
+  /** `replaced`: ask for the page again, which now shows something else. */
+  page: 'shown' | 'replaced' | 'gone';
+  /** The places to ask for again, by their index in what was sent. */
+  stale: number[];
+};
+
 /**
  * What was found out when a version was displayed. The page writes it itself, so its texts are as
  * untrusted as the artifact.
@@ -423,6 +437,10 @@ export type TArtifactErrorCode =
   | 'link_conflict'
   | 'invalid_end'
   | 'too_many_links'
+  /** An open page asked too often whether it may go on showing what it shows. */
+  | 'too_many_checks'
+  /** The session has ended: sign in again, or renew it. */
+  | 'sign_in'
   /** The sources do not build. Nothing was saved. */
   | 'build_failed'
   /** This server cannot build now, or not at all. Says nothing about the sources. */

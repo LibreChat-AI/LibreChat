@@ -126,6 +126,7 @@ jest.mock('@librechat/api', () => {
   );
   const { uploadImageBuffer, saveBase64Image } = jest.requireActual('@librechat/api');
   return {
+    createToolValueReader: () => jest.fn(),
     readChatTurnState: jest.requireActual('../../../../packages/api/src/agents/chat/state')
       .readChatTurnState,
     ...jest.requireActual('../../../../packages/api/src/files/storage'),

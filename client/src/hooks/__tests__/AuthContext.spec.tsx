@@ -166,7 +166,7 @@ function renderProvider() {
     </QueryClientProvider>
   );
   const result = render(tree());
-  return { ...result, rerenderProvider: () => result.rerender(tree()) };
+  return { ...result, queryClient, rerenderProvider: () => result.rerender(tree()) };
 }
 
 /** Renders without test:true so silentRefresh actually runs */
@@ -175,7 +175,7 @@ function renderProviderLive() {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
 
-  return render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <RecoilRoot>
         <MemoryRouter>
@@ -186,6 +186,7 @@ function renderProviderLive() {
       </RecoilRoot>
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 }
 
 function QueriesEnabledProbe() {
@@ -3143,5 +3144,89 @@ describe('AuthContextProvider: unified session clearing and account switch handl
     expect(localStorage.getItem(LocalStorageKeys.LAST_MODEL)).toBe(
       JSON.stringify({ openAI: 'gpt-bob' }),
     );
+  });
+});
+
+describe('AuthContextProvider: sign-in after a write outlived its session', () => {
+  const account = { id: 'bob-id', role: 'USER' } as TUser;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    window.history.replaceState({}, '', '/login');
+    request.clearAuthSessionIdentity();
+  });
+
+  afterEach(() => {
+    request.clearAuthSessionIdentity();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it.each([
+    [
+      'a password',
+      'still in flight',
+      () => mockCapturedLoginOptions.onSuccess({ token: 't', user: account }),
+    ],
+    [
+      'a second factor',
+      'still in flight',
+      () => capturedAuthContext?.completeAuthentication('t', account),
+    ],
+    [
+      'a password',
+      'already answered',
+      () => mockCapturedLoginOptions.onSuccess({ token: 't', user: account }),
+    ],
+  ])('signs in with %s when a write was %s', async (_factor, write, signIn) => {
+    const replaceSpy = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
+    const { queryClient } = renderProvider();
+    const pending = write === 'still in flight';
+    await act(async () => {
+      void queryClient
+        .getMutationCache()
+        .build(queryClient, {
+          mutationFn: () => (pending ? new Promise(() => {}) : Promise.resolve('saved')),
+        })
+        .execute();
+    });
+    request.setAuthSessionIdentity({ id: 'alice-id' });
+    act(() => mockCapturedLogoutOptions.onSuccess({ message: 'ok' }));
+    mockNavigate.mockClear();
+
+    act(() => signIn());
+
+    /** A fresh page drops the write; otherwise the app moves on in place. */
+    await waitFor(() =>
+      pending
+        ? expect(replaceSpy).toHaveBeenCalledWith('/c/new')
+        : expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true }),
+    );
+    expect(replaceSpy).toHaveBeenCalledTimes(pending ? 1 : 0);
+    replaceSpy.mockRestore();
+  });
+
+  it('loads a fresh page when a silent refresh signs in after a write outlived its session', async () => {
+    const replaceSpy = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
+    window.history.replaceState({}, '', '/c/new');
+    const answerRefresh = (user: TUser) =>
+      act(async () => mockRefreshMutate.mock.lastCall?.[1].onSuccess({ token: 't', user }));
+    const { queryClient, getByTestId } = renderProviderLive();
+    await answerRefresh({ id: 'alice-id', role: 'USER' } as TUser);
+    await waitFor(() => expect(getByTestId('consumer').dataset.authenticated).toBe('true'));
+    await act(async () => {
+      void queryClient
+        .getMutationCache()
+        .build(queryClient, { mutationFn: () => new Promise(() => {}) })
+        .execute();
+    });
+
+    mockRefreshMutate.mockClear();
+    act(() => mockCapturedLogoutOptions.onSuccess({ message: 'ok' }));
+    await waitFor(() => expect(mockRefreshMutate).toHaveBeenCalled());
+    await answerRefresh(account);
+
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledTimes(1));
+    expect(getByTestId('consumer').dataset.authenticated).toBe('false');
+    replaceSpy.mockRestore();
   });
 });

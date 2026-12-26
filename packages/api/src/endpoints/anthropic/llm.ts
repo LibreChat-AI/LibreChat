@@ -32,10 +32,12 @@ import {
 } from './helpers';
 import { createAnthropicVertexClient, getVertexDeploymentName } from './vertex';
 import { filterUnshadowedHeaders, mergeHeaders } from '~/utils/headers';
+import { withoutAnthropicVariables } from '~/endpoints/environment';
 import { createAnthropicBearerClientFactory } from './bearer';
 import { getStoredTransport } from '~/endpoints/address';
 import { createSSRFSafeUndiciConnect } from '~/auth';
 import { getProxyDispatcher } from '~/utils/proxy';
+import { toHeaderText } from '~/utils/env';
 
 const WEB_SEARCH_BETA = 'web-search-2025-03-05';
 
@@ -206,6 +208,7 @@ function getLLMConfig(
   } else if (!vertex && credentials && AuthKeys.ANTHROPIC_API_KEY in credentials) {
     apiKey = credentials[AuthKeys.ANTHROPIC_API_KEY] ?? null;
   }
+  apiKey = typeof apiKey === 'string' ? toHeaderText(apiKey) : apiKey;
 
   const isBearerAuth = !vertex && options.bearerAuth === true;
 
@@ -522,6 +525,14 @@ function getLLMConfig(
       requestOptions.clientOptions.fetch = fetch;
     }
     mergeFetchOptions(requestOptions.clientOptions, fetchOptions);
+  }
+
+  if (apiKey && !isBearerAuth && (options.withholdVariables || shouldProtectUserBaseURL)) {
+    requestOptions.clientOptions = withoutAnthropicVariables(
+      requestOptions.clientOptions,
+      { 'x-api-key': apiKey },
+      process.env.ANTHROPIC_CUSTOM_HEADERS,
+    );
   }
 
   return {

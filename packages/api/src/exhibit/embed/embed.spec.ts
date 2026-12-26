@@ -21,15 +21,17 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, ArtifactEmbed, IUser } from '@librechat/data-schemas';
-import type { TArtifactSlot } from 'librechat-data-provider';
+import type { TArtifactCheckRequest, TArtifactSlot } from 'librechat-data-provider';
 import type { LiveSession } from '../live/servers';
 import type { SlotHandlers } from './handlers';
+import type { CheckHandlers } from '../check';
 import type { ViewGrant } from '../origin';
+import { createAddressReader, createSlotLinks, createViewLinks } from '../origin';
 import { createArtifactAccess, createArtifactFilter } from '../access';
 import { createSlotHandlers, createSlotLimiter } from './handlers';
+import { createCheckHandlers, createCheckLimiter } from '../check';
 import { createPublicAccess, createPublicLinks } from '../public';
 import { createSharedLinkRules } from '~/shared-links/access';
-import { createSlotLinks, createViewLinks } from '../origin';
 import { createServedVersions } from '../origin/versions';
 import { createArtifactMount } from '../origin/mount';
 import { createChatArtifacts } from '../chat';
@@ -264,7 +266,28 @@ async function start() {
     });
     return request(app).post('/').send({ ticket });
   };
-  return { load, place, exchange, ticketOf, addressOf };
+  const checks = createCheckHandlers({
+    versions: createServedVersions(deps),
+    openLink: openPublicLink,
+    read: createAddressReader(keys),
+    logger: { error: failed },
+  });
+  /** What an open page asks about what it shows. */
+  const ask = (
+    way: keyof CheckHandlers,
+    params: Record<string, string>,
+    shown: TArtifactCheckRequest,
+    user?: IUser,
+  ): request.Test => {
+    const app = express();
+    app.use(express.json());
+    app.post('/', (req, res, next) => {
+      const found = { config: configOf(user?.id), user, params };
+      checks[way](Object.assign(req, found), res).catch(next);
+    });
+    return request(app).post('/').send(shown);
+  };
+  return { load, place, exchange, ticketOf, addressOf, ask };
 }
 type Started = Awaited<ReturnType<typeof start>>;
 
@@ -819,6 +842,52 @@ describe('an artifact in a page that a public link shows', () => {
     });
   });
 
+  it('tells an open page which of its places it has to ask for again', async () => {
+    await save(owner, inner);
+    const app = await start();
+    const revision = (await db.getArtifactLink(page.id))?.revision ?? 0;
+    const outer = { linkId, revision, newest: false, artifactId: page.id, version: 1 };
+    const { body } = await visit(app);
+    const shown = {
+      page: app.addressOf(outer, 'view'),
+      places: [body.url, 'https://nowhere.example/'],
+    };
+    const told = async () => (await app.ask('forVisitor', { linkId }, shown)).body;
+    expect(await told()).toEqual({ page: 'shown', stale: [1] });
+    await db.withdrawArtifactLink(inner.id);
+    passTime();
+    expect(await told()).toEqual({ page: 'shown', stale: [0, 1] });
+  });
+
+  it('has an open page loaded anew when a place changes after its address ended', async () => {
+    await save(owner, inner);
+    const app = await start();
+    const revision = (await db.getArtifactLink(page.id))?.revision ?? 0;
+    const outer = { linkId, revision, newest: false, artifactId: page.id, version: 1 };
+    const shown = { page: app.addressOf(outer, 'view'), places: [(await visit(app)).body.url] };
+    const told = async () => (await app.ask('forVisitor', { linkId }, shown)).body;
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 3 * 3_600_000);
+    expect(await told()).toEqual({ page: 'shown', stale: [] });
+    await db.withdrawArtifactLink(inner.id);
+    passTime();
+    expect(await told()).toEqual({ page: 'replaced', stale: [] });
+  });
+
+  it('takes a place made for another version than the page for one to ask for again', async () => {
+    await save(owner, inner);
+    await db.withdrawArtifactLink(page.id);
+    linkId = await save(owner, page, null);
+    const app = await start();
+    const outer = { linkId, revision: 1, newest: true, artifactId: page.id, version: 1 };
+    const placed = await app.exchange('forVisitor', await app.ticketOf(outer), { linkId });
+    const places = [urlOf(placed.body)];
+    await publish(owner, page, 'Board');
+    passTime();
+    const shown = { page: app.addressOf({ ...outer, version: 2 }, 'view'), places };
+    const { body } = await app.ask('forVisitor', { linkId }, shown);
+    expect(body).toEqual({ page: 'shown', stale: [0] });
+  });
+
   it('ends when one of the two links does', async () => {
     for (const lost of [inner, page]) {
       jest.restoreAllMocks();
@@ -947,6 +1016,35 @@ describe('an artifact in a page of a shared chat', () => {
     expect((await app.load(body.url)).text).toContain('Sales 1');
   });
 
+  it('gives an open page one answer for what never existed, ended or is not theirs', async () => {
+    await share([
+      [page, 1],
+      [inner, 1],
+    ]);
+    const [reader, other] = [await join('reader'), await join('other')];
+    const app = await start();
+    const address = app.addressOf(outerOf(page, reader), 'view');
+    const places = [urlOf(await read(app, page, reader))];
+    const own = { shareId: SHARE_ID, artifactId: page.id, version: '1' };
+    const told = async (user?: IUser, params = own, shown = address) => {
+      const { status, body } = await app.ask('forReader', params, { page: shown, places }, user);
+      return [status, body];
+    };
+    const gone = [200, { page: 'gone', stale: [] }];
+    expect(await told(reader)).toEqual([200, { page: 'shown', stale: [] }]);
+    expect(await told(other)).toEqual(gone);
+    expect(await told()).toEqual(gone);
+    expect(await told(reader, { ...own, shareId: 'share_other' })).toEqual(gone);
+    expect(await told(reader, own, 'https://nowhere.example/')).toEqual(gone);
+    const signedOut = await app
+      .ask('forReader', own, { page: address, places })
+      .set('Authorization', 'Bearer ended');
+    expect(signedOut.status).toBe(401);
+    await mongoose.models.SharedLink.deleteMany({});
+    passTime();
+    expect(await told(reader)).toEqual(gone);
+  });
+
   it('refuses the ticket of another reader or another chat, and ends with the chat', async () => {
     await share([
       [page, 1],
@@ -993,5 +1091,21 @@ describe('createSlotLimiter', () => {
     expect(await statuses(build(), 5)).toEqual([204, 204, 204, 204, 429]);
     const answer = await request(build({ id: 'one' })).post('/');
     expect(answer.status).toBe(204);
+  });
+});
+
+describe('createCheckLimiter', () => {
+  it('lets ten open pages ask for every page that may be opened', async () => {
+    publicLinks = { enabled: true, opensPerMinute: 1 };
+    const app = express();
+    app.use((req, _res, next) => next(void Object.assign(req, { config: configOf() })));
+    app.use(createCheckLimiter({ limiterCache: () => undefined, removePorts: ({ ip }) => ip }));
+    app.post('/', (_req, res) => void res.sendStatus(204));
+    for (let asked = 0; asked < 10; asked++) {
+      expect((await request(app).post('/')).status).toBe(204);
+    }
+    const over = await request(app).post('/');
+    expect([over.status, over.body]).toEqual([429, { error: { code: 'too_many_checks' } }]);
+    expect(over.headers['cache-control']).toBe('private, no-store');
   });
 });

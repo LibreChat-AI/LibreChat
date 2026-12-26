@@ -3,7 +3,7 @@ require('dotenv').config();
 require('module-alias/register');
 const path = require('node:path');
 require('module-alias').addAlias('~', path.resolve(__dirname, '../api'));
-const { runPostgresCommand } = require('@librechat/api');
+const { runPostgresCommand } = require('@librechat/api/cli');
 const mongoose = require('mongoose');
 const { createMongoFavoriteStore, createPostgresDatabase } = require('@librechat/data-schemas');
 const { exitWhenFlushed } = require('./helpers');

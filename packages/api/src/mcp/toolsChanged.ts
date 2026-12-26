@@ -6,6 +6,7 @@ import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPOptions, ParsedServerConfig } from './types';
 import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { processMCPEnv } from '../utils/env';
+import { withSecretMarks } from './sealed';
 
 const RETRY_BASE_DELAY_MS = 250;
 const RETRY_MAX_DELAY_MS = 30_000;
@@ -50,7 +51,8 @@ function withoutOptional(config: ParsedServerConfig): ParsedServerConfig {
 }
 
 /** Returns a stable token for the connection-relevant portion of an MCP config. */
-export function getMCPAppToolsPublicationGeneration(config: ParsedServerConfig): string {
+export function getMCPAppToolsPublicationGeneration(server: ParsedServerConfig): string {
+  const config = withSecretMarks(server);
   /** App replicas can resolve the same stored config through different process environments during
    * a rolling deployment. Address the catalog by the effective runtime config so an old replica's
    * live connection cannot publish into the new replica's slice. DB-sourced configs deliberately

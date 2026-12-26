@@ -120,7 +120,7 @@ export async function setUpRemoteAgentRun(
   const turnUsage = createConfiguredTurnUsage(
     appConfig?.interfaceConfig,
     { isResume, user: { id: userId, tenantId: principal.tenantId } },
-    { getSecret: () => deps.getKey(), write: deps.db.recordItemUsage },
+    { getSecret: deps.getUsageKey, write: deps.db.recordItemUsage },
   );
   const db: InitializeAgentDbMethods = {
     turnUsage,

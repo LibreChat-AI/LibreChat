@@ -1,7 +1,7 @@
 require('module-alias/register');
 const mongoose = require('mongoose');
 const { createModels, createMethods, runAsSystem } = require('@librechat/data-schemas');
-const { runSkillUploadRecoveryCommand } = require('@librechat/api');
+const { runSkillUploadRecoveryCommand } = require('@librechat/api/cli');
 
 createModels(mongoose);
 const methods = createMethods(mongoose);

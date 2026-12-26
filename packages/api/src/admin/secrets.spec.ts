@@ -3,6 +3,7 @@ process.env.CREDS_KEY =
 
 // Loaded via dynamic import in beforeAll so encryption initializes after
 // CREDS_KEY is set above (encryptV3 reads the key at module load).
+let openRunSettings: typeof import('./secrets').openRunSettings;
 let decryptConfigSecret: typeof import('./secrets').decryptConfigSecret;
 let encryptConfigSecretFields: typeof import('./secrets').encryptConfigSecretFields;
 let encryptConfigSecrets: typeof import('./secrets').encryptConfigSecrets;
@@ -32,6 +33,7 @@ let encryptV3: typeof import('@librechat/data-schemas').encryptV3;
 
 beforeAll(async () => {
   ({
+    openRunSettings,
     decryptConfigSecret,
     encryptConfigSecretFields,
     encryptConfigSecrets,
@@ -2021,5 +2023,63 @@ describe('speech OpenAI headers secret map redaction', () => {
     });
     expect(JSON.stringify(redacted)).not.toContain('secret-tts-key');
     expect(JSON.stringify(redacted)).not.toContain('secret-stt-key');
+  });
+});
+
+describe('openRunSettings', () => {
+  it('opens what a run reads, and nothing that only the web process does', () => {
+    const [ocr, traces, custom, azure, speech, mcp] = [
+      'ocr',
+      'traces',
+      'custom',
+      'azure',
+      'speech',
+      'mcp',
+    ].map(encryptV3);
+    const settings = openRunSettings({
+      ocr: { apiKey: ocr },
+      langfuse: { secretKey: traces },
+      webSearch: { serperApiKey: '${SERPER_API_KEY}' },
+      endpoints: {
+        custom: [
+          { name: 'one', apiKey: custom },
+          { name: 'two', apiKey: 'user_provided' },
+        ],
+        azureOpenAI: { groups: [{ group: 'eu', apiKey: azure }] },
+      },
+      speech: { stt: { openai: { apiKey: speech } } },
+      mcpServers: { files: { apiKey: { key: mcp } } },
+    });
+    expect(Object.fromEntries(settings)).toEqual({
+      [ocr]: 'ocr',
+      [traces]: 'traces',
+      [custom]: 'custom',
+      [azure]: 'azure',
+    });
+  });
+
+  it('is where a run takes them from', async () => {
+    const { withRunTicket } = await import('~/agents/host/context');
+    const { deriveRunKeys } = await import('~/agents/host/keys');
+    const sealed = `v3:${'0'.repeat(32)}:abcd`;
+    const grant = {
+      keys: deriveRunKeys(process.env.CREDS_KEY ?? '', undefined),
+      settings: new Map([[sealed, '${JWT_SECRET}']]),
+    };
+    /** A reference in it is not looked up, as in one process. */
+    expect(withRunTicket('ticket', () => resolveConfigSecret(sealed), { grant })).toBe(
+      '${JWT_SECRET}',
+    );
+    const groups = [{ group: 'eu', apiKey: sealed }];
+    expect(
+      withRunTicket(
+        'ticket',
+        () => resolveRuntimeConfigSecrets({ endpoints: { azureOpenAI: { groups } } }),
+        { grant },
+      ),
+    ).toEqual({
+      endpoints: { azureOpenAI: { groups: [{ group: 'eu', apiKey: '${JWT_SECRET}' }] } },
+    });
+    expect(resolveConfigSecret(sealed)).not.toBe('${JWT_SECRET}');
   });
 });

@@ -4,12 +4,14 @@ import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
   handoffToReplacement,
+  isUnconfirmedConversation,
+  settleOptimisticConversation,
   clearAttachedGenerationCreatedAt,
   clearPendingApprovalForTerminal,
 } from './terminal';
 import { completedResponseMessageId, isInitialNewConversation } from './messages';
+import { readTerminalHistory, showHistory } from './history';
 import { supportsGenerationProtocolV2 } from '../protocol';
-import { readTerminalHistory } from './history';
 import { settleStoredSteers } from './steers';
 import { getRecoverySteerId } from './start';
 
@@ -67,15 +69,19 @@ export async function reconcileGenerationLifecycle(
   sub.close();
   host.events.clearStepMaps();
   const history = await readTerminalHistory(ctx, reconciliationConvoId, {
+    fallback: true,
     retry: event.terminalStatus === 'complete',
     epoch: event.generationCreatedAt ?? generationCreatedAt,
   });
   if (history.deferred || !sub.isCurrent()) return;
   const persistedMessages = history.messages;
   try {
-    await host.cache.refreshConversation(reconciliationConvoId);
-    if (!sub.isCurrent()) {
-      return;
+    /** An unconfirmed conversation has no query to refetch; it is read directly below. */
+    if (!isUnconfirmedConversation(sub)) {
+      await host.cache.refreshConversation(reconciliationConvoId);
+      if (!sub.isCurrent()) {
+        return;
+      }
     }
     await host.cache.refreshConversationLists();
     if (!sub.isCurrent()) {
@@ -152,6 +158,12 @@ export async function reconcileGenerationLifecycle(
   host.cache.removeActiveJob(currentStreamId);
   clearAttachedGenerationCreatedAt(ctx);
   clearPendingApprovalForTerminal(ctx, reconciliationConvoId);
+  if (!(await settleOptimisticConversation(ctx, reconciliationConvoId))) {
+    return;
+  }
+  if (persistedMessages) {
+    showHistory(host, sub.userMessage?.messageId, persistedMessages);
+  }
   host.pane.clearComposerDrafts(reconciliationConvoId, {
     includeNewChatDraft:
       !reconciliationConvoId ||
@@ -159,18 +171,6 @@ export async function reconcileGenerationLifecycle(
       run.optimisticStreamIds.has(currentStreamId) ||
       isInitialNewConversation(sub.submission),
   });
-  host.pane.setIsSubmitting(false);
-  host.pane.setShowStopButton(false);
-  if (event.reconcileReason === 'abort_persistence_failed') {
-    /** Interrupt & send arms an override that drains even an `aborted`
-     * run. This terminal frame explicitly says durable persistence is
-     * unknown, so consume that override before publishing runEnd; the
-     * queued words remain available for a deliberate retry. */
-    host.pane.clearDrainAfterAbort(
-      sub.submission.conversation?.conversationId || String(Constants.NEW_CONVO),
-      generationCreatedAt,
-    );
-  }
   let reconciliationOutcome: 'completed' | 'aborted' | 'error' = 'aborted';
   if (event.terminalStatus === 'complete') {
     reconciliationOutcome = persistedMessages != null ? 'completed' : 'error';
@@ -182,14 +182,42 @@ export async function reconcileGenerationLifecycle(
       ? completedResponseMessageId(
           persistedMessages,
           sub.userMessage?.messageId,
-          status?.resumeState?.responseMessageId ?? sub.submission.initialResponse?.messageId,
+          status?.terminalOutcome?.responseMessageId ??
+            status?.resumeState?.responseMessageId ??
+            sub.submission.initialResponse?.messageId,
         )
       : undefined;
+  const completedReply =
+    reconciledResponseMessageId != null
+      ? persistedMessages?.find((message) => message.messageId === reconciledResponseMessageId)
+      : undefined;
+  if (completedReply != null && completedReply.unfinished !== true && !run.activeRunRenewed) {
+    run.activeRunRenewed = true;
+    host.pane.renewActiveRun();
+  }
+  host.pane.setIsSubmitting(false);
+  host.pane.setShowStopButton(false);
+  if (event.reconcileReason === 'abort_persistence_failed') {
+    /** Interrupt & send arms an override that drains even an `aborted`
+     * run. This terminal frame explicitly says durable persistence is
+     * unknown, so consume that override before publishing runEnd; the
+     * queued words remain available for a deliberate retry. */
+    host.pane.clearDrainAfterAbort(
+      sub.submission.conversation?.conversationId || String(Constants.NEW_CONVO),
+      generationCreatedAt,
+    );
+    if (run.optimisticStreamIds.has(currentStreamId)) {
+      /** Armed before the chat had its id, the override is still keyed by the new chat. */
+      host.pane.clearDrainAfterAbort(String(Constants.NEW_CONVO), generationCreatedAt);
+    }
+  }
   host.pane.publishRunEnd({
     conversationId: reconciliationConvoId,
     outcome: reconciliationOutcome,
     endedAt: run.scheduler.now(),
     generationCreatedAt: status?.createdAt ?? generationCreatedAt,
+    /** Moves what was queued before the new chat had its id over to it. */
+    ...(run.optimisticStreamIds.has(currentStreamId) && { startedAsNewConvo: true }),
     ...(reconciledResponseMessageId != null && {
       responseMessageId: reconciledResponseMessageId,
     }),

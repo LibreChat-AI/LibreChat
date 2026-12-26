@@ -73,9 +73,7 @@ export default function Instructions({
       <div className="flex items-center justify-between gap-3 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
         <h3
           className={cn(
-            workspace
-              ? cn(labelVariants(), 'text-sm font-medium')
-              : labelVariants({ variant: 'section' }),
+            workspace ? labelVariants({ variant: 'field' }) : labelVariants({ variant: 'section' }),
             'max-md:grow',
           )}
           data-testid="instructions-heading"

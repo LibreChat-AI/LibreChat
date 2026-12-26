@@ -4,6 +4,7 @@ import {
   Constants,
   ContentTypes,
   A2A_STEP_TOOL,
+  A2A_FILES_TOOL,
   ToolCallTypes,
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
@@ -28,6 +29,11 @@ import type {
   PartRenderers,
   ToolRenderProps,
 } from './partTypes';
+import {
+  AttachmentGroup,
+  getDroppedFileReasonKey,
+  isDroppedFileAttachment,
+} from './parts/Attachment';
 import { getActivityLabelPart, getActivityLabelText } from '../core/parts/activityLabels';
 import { HostedQuestion, HostedToolApproval } from './approval/hosted';
 import { isBashProgrammaticToolCall } from '../core/parts/routing';
@@ -37,7 +43,6 @@ import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
-import { AttachmentGroup } from './parts/Attachment';
 import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
@@ -427,7 +432,33 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   [A2A_STEP_TOOL]: ({ part: _part, info: _info, matchInfo: _matchInfo, ...props }) => (
     <RemoteStep {...props} />
   ),
+  [A2A_FILES_TOOL]: (props) => <SaveFilesTool {...props} />,
 });
+
+/** Localizes the expanded panel of `a2a_files` from its attachments instead of raw server text. */
+function SaveFilesTool(props: ToolRenderProps): ReactNode {
+  const localize = useLocalize();
+  const { attachments } = props;
+  const hasStructured =
+    attachments != null && attachments.some((attachment) => isDroppedFileAttachment(attachment));
+  if (!hasStructured) {
+    return renderDefaultTool(props);
+  }
+  const localizedOutput = attachments
+    .map((attachment) => {
+      const name = attachment.filename ?? '';
+      if (isDroppedFileAttachment(attachment)) {
+        return `${name}: ${localize(getDroppedFileReasonKey(attachment.droppedReason))}`;
+      }
+      return name;
+    })
+    .filter(Boolean)
+    .join('\n');
+  return renderDefaultTool({
+    ...props,
+    toolCall: { ...props.toolCall, output: localizedOutput },
+  });
+}
 
 const renderDefaultTool: ToolRenderer = ({
   toolCall,

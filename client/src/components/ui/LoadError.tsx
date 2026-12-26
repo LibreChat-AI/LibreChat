@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { Button, RetryableError } from '@librechat/client';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
@@ -6,6 +6,7 @@ import { usePanelShown } from '~/Providers/ActivePanelContext';
 import { isTransientError } from '~/utils/errors';
 import { useLocalize } from '~/hooks';
 import ErrorCard from './ErrorCard';
+import useAnchor from './anchor';
 import Refresh from './Refresh';
 import { cn } from '~/utils';
 
@@ -18,6 +19,8 @@ interface LoadErrorProps {
   /** For the Retry of the one line, so a dialog can move focus to it. */
   id?: string;
   className?: string;
+  /** For a list whose deployment sets how often it is asked again by itself. */
+  retryDelaysMs?: readonly number[];
 }
 
 /**
@@ -31,10 +34,11 @@ export default function LoadError({
   beside = false,
   id,
   className,
+  retryDelaysMs,
 }: LoadErrorProps) {
   const { error, isRetrying, retry } = failure;
   const localize = useLocalize();
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useAnchor<HTMLDivElement>(!beside);
   /** A panel out of sight does not keep asking. */
   const shown = usePanelShown();
 
@@ -70,10 +74,10 @@ export default function LoadError({
         host.focus({ preventScroll: true });
       });
     };
-  }, []);
+  }, [ref]);
 
   return (
-    <div ref={ref} className="contents">
+    <div ref={ref} className="contents" data-load-error={beside ? undefined : ''}>
       {beside ? (
         <ErrorCard
           className={cn('shrink-0', className)}
@@ -104,6 +108,7 @@ export default function LoadError({
           onRetry={retry}
           isRetrying={isRetrying}
           autoRetry={shown && isTransientError(error)}
+          retryDelaysMs={retryDelaysMs}
           className={className}
           labels={{
             retry: localize('com_ui_retry'),
