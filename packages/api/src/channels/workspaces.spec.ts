@@ -202,9 +202,6 @@ describe('Slack workspace installation', () => {
       await scoped(() => service.configureApp(principal, { appId: 'A999', clientId: '123.456' })),
     ).toEqual({ ok: false, error: { code: 'invalid_install' } });
     expect(
-      await scoped(() => service.configureApp(principal, { ...input, name: 'x'.repeat(101) })),
-    ).toEqual({ ok: false, error: { code: 'invalid_install' } });
-    expect(
       await scoped(() => service.configureApp(principal, { ...input, clientSecret: '' })),
     ).toEqual({ ok: false, error: { code: 'invalid_install' } });
   });
@@ -559,6 +556,53 @@ describe('Slack workspace installation', () => {
     return supertest(server);
   }
 
+  it('puts the callback addresses in the first link once the gateway can read them', async () => {
+    let reads = false;
+    const runtime = createSlackWorkspaceRuntime({
+      storage,
+      publicBaseUrl: 'https://api.example',
+      clientBaseUrl: 'https://chat.example',
+      readAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: {
+          agents: {
+            channels: channelConfigSchema.parse({
+              enabled: true,
+              transport: 'webhook',
+              slackApp: { enabled: true },
+            }),
+          },
+        },
+      }),
+      findUser: async () => ({ ...principal, role: 'WORKSPACE_ADMIN' }),
+      isPrincipalActive: async () => true,
+      hasCapability: async () => true,
+      gatewayReadsTenantAddresses: async () => reads,
+      fetch: request,
+      logError: jest.fn(),
+    });
+    const manifest = async () =>
+      (
+        await http(runtime)
+          .get('/workspaces/apps')
+          .set('x-test-user', 'yes')
+          .set('x-test-tenant', 'org-a')
+          .expect(200)
+      ).body.setup.manifest;
+    expect((await manifest()).settings).not.toHaveProperty('event_subscriptions');
+    reads = true;
+    const full = await manifest();
+    expect(full.settings.event_subscriptions.request_url).toBe(
+      'https://api.example/slack/events/org-a',
+    );
+    expect(full.settings.interactivity.request_url).toBe(
+      'https://api.example/slack/interactions/org-a',
+    );
+    expect(full.features.slash_commands[0].url).toBe('https://api.example/slack/commands/org-a');
+  });
+
   it('lets a capability-authorized workspace admin find and grant managers without legacy people-picker access', async () => {
     const { flow } = await start();
     const installed = await scoped(() => service.finish(flow, 'code', signedIn));
@@ -696,6 +740,7 @@ describe('Slack workspace installation', () => {
     const input = {
       appId: 'A123',
       clientId: '123.456',
+      name: 'Help (desk)',
       clientSecret: 'private-client',
       signingSecret: 'private-signing',
     };
@@ -729,6 +774,14 @@ describe('Slack workspace installation', () => {
       .expect(200);
     expect(listed.body.apps).toEqual([{ ...saved.body, manifest: expect.any(Object) }]);
     const { manifest } = listed.body.apps[0];
+    expect(manifest.display_information.name).toBe('Help desk');
+    canManage.mockResolvedValueOnce(false);
+    const member = await http()
+      .get('/workspaces/apps')
+      .set('x-test-user', 'yes')
+      .set('x-test-tenant', 'org-a')
+      .expect(200);
+    expect(member.body).toEqual({ configured: true, canManage: false, apps: [] });
     expect(manifest.features.slash_commands).toEqual([
       expect.objectContaining({
         command: '/agent',
@@ -780,12 +833,6 @@ describe('Slack workspace installation', () => {
     }).expect(200);
     expect(edited.body.name).toBe('Help desk');
     expect(JSON.stringify(edited.body)).not.toMatch(/private-|encrypted/);
-    await put({
-      appId: 'A123',
-      clientId: '123.456',
-      name: 'x'.repeat(101),
-      expectedRevision: edited.body.revision,
-    }).expect(400);
     await put({
       appId: 'A123',
       clientId: '123.456',

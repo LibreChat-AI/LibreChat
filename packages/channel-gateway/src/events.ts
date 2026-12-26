@@ -225,6 +225,40 @@ export interface SlackWebhookSecurity {
   signatureToleranceSeconds: number;
 }
 
+const challengeSchema = z.object({
+  type: z.literal('url_verification'),
+  challenge: z.string().min(1).max(2048),
+});
+const appIdSchema = z.string().regex(/^A[A-Z0-9]{1,255}$/);
+const namedApp = z.object({ api_app_id: appIdSchema });
+
+/** The text Slack's address check asks to have returned; the caller has checked the signature. */
+export function slackChallenge(body: Buffer): string | undefined {
+  try {
+    return challengeSchema.parse(JSON.parse(body.toString())).challenge;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The app a request names, for an address that names none. Nothing is proven by it: it only chooses
+ * the signing secret that the request is then checked against.
+ */
+export function namedSlackApp(
+  kind: 'events' | 'interactions' | 'commands',
+  body: Buffer,
+): string | undefined {
+  try {
+    if (kind === 'events') return namedApp.parse(JSON.parse(body.toString())).api_app_id;
+    const form = new URLSearchParams(body.toString());
+    if (kind === 'commands') return appIdSchema.parse(form.get('api_app_id'));
+    return namedApp.parse(JSON.parse(form.get('payload') ?? '')).api_app_id;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Authenticate original bytes before any workspace lookup or URL-verification acknowledgement. */
 export function parseSignedWebhook(
   body: Buffer,
@@ -262,9 +296,7 @@ export function parseSignedWebhook(
       return { ok: true, request: { kind: 'interaction', payload } };
     }
     const value: unknown = JSON.parse(body.toString());
-    const challenge = z
-      .object({ type: z.literal('url_verification'), challenge: z.string().min(1).max(2048) })
-      .safeParse(value);
+    const challenge = challengeSchema.safeParse(value);
     if (challenge.success)
       return { ok: true, request: { kind: 'challenge', challenge: challenge.data.challenge } };
     return { ok: true, request: { kind: 'event', envelope: envelopeSchema.parse(value) } };

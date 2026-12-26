@@ -38,6 +38,10 @@ export interface SlackWorkspaceStorage {
   /** Credentials and the OAuth installation fence share the same organization/app revision. */
   app(appId: string): Promise<SlackInstallGeneration | null>;
   apps(cursor?: string, limit?: number): Promise<{ apps: SlackAppRegistration[]; next?: string }>;
+  /** The saved signing secrets of the current organization, or of one of its apps. */
+  signingSecrets(appId?: string): Promise<Array<{ appId: string; encryptedSigningSecret: string }>>;
+  /** Records Slack's address check, unless the secret it was signed with has been replaced. */
+  markEventsVerified(appId: string, encryptedSigningSecret: string, at: Date): Promise<void>;
   configureApp(
     input: Required<Pick<SlackInstallGeneration, 'appId' | 'clientId'>> &
       Pick<SlackInstallGeneration, 'name' | 'encryptedClientSecret' | 'encryptedSigningSecret'>,
@@ -110,6 +114,8 @@ function metadata(record: SlackWorkspaceRecord): SlackWorkspaceMetadata {
 }
 
 const OWNER_CLAIM_LEASE_MS = 30_000;
+/** An unsigned-in request can ask for every secret to be tried, so the newest apps bound it. */
+const SIGNER_APP_LIMIT = 100;
 
 /** Another installation already holds the app's place in this Slack team, or legacy `slack_active_app` has not been retired yet. */
 function isOccupied(mongoose: typeof import('mongoose'), error: unknown): boolean {
@@ -370,13 +376,41 @@ export function createSlackWorkspaceStorage(
         .limit(limit + 1)
         .read('primary')
         .lean();
-      const apps = records.slice(0, limit).map(({ appId, clientId, revision, name }) => ({
-        appId,
-        clientId: clientId!,
-        revision,
-        ...(name ? { name } : {}),
-      }));
+      const apps = records
+        .slice(0, limit)
+        .map(({ appId, clientId, revision, name, eventsVerifiedAt }) => ({
+          appId,
+          clientId: clientId!,
+          revision,
+          ...(name ? { name } : {}),
+          ...(eventsVerifiedAt ? { eventsVerifiedAt: eventsVerifiedAt.toISOString() } : {}),
+        }));
       return { apps, ...(records.length > limit ? { next: apps[apps.length - 1].appId } : {}) };
+    },
+    async signingSecrets(appId) {
+      const records = await generations
+        .find({
+          partition: tenant() || '_',
+          tenantId: tenant() ?? null,
+          encryptedSigningSecret: { $exists: true },
+          ...(appId ? { appId } : {}),
+        })
+        /* An app added again keeps its row, so the row's own age does not say how new it is. */
+        .sort({ addedAt: -1, _id: -1 })
+        .limit(SIGNER_APP_LIMIT)
+        .select('+encryptedSigningSecret')
+        .read('primary')
+        .lean();
+      return records.map((record) => ({
+        appId: record.appId,
+        encryptedSigningSecret: record.encryptedSigningSecret!,
+      }));
+    },
+    async markEventsVerified(appId, encryptedSigningSecret, at) {
+      await generations.updateOne(
+        { ...appKey(appId), encryptedSigningSecret },
+        { $set: { eventsVerifiedAt: at } },
+      );
     },
     async configureApp(input, userId, expectedRevision) {
       const parsedName = slackAppNameSchema.optional().safeParse(input.name);
@@ -400,6 +434,10 @@ export function createSlackWorkspaceStorage(
         return null;
       const { appId, clientId, encryptedClientSecret, encryptedSigningSecret } = input;
       const revision = nanoid();
+      const unset = {
+        ...(name === '' ? { name: 1 as const } : {}),
+        ...(encryptedSigningSecret ? { eventsVerifiedAt: 1 as const } : {}),
+      };
       const changed = await generations.updateOne(
         { ...appKey(appId), revision: current.revision },
         {
@@ -407,17 +445,31 @@ export function createSlackWorkspaceStorage(
             appId,
             clientId,
             revision,
+            ...(current.clientId ? {} : { addedAt: new Date() }),
             ...(name ? { name } : {}),
             ...(encryptedClientSecret ? { encryptedClientSecret } : {}),
             ...(encryptedSigningSecret ? { encryptedSigningSecret } : {}),
           },
-          ...(name === '' ? { $unset: { name: 1 } } : {}),
+          ...(Object.keys(unset).length ? { $unset: unset } : {}),
           $inc: { writes: 1 },
         },
       );
       if (!changed.matchedCount) return null;
+      /* Messages that arrived under the old secret say nothing about the new one. */
+      if (encryptedSigningSecret && current.clientId)
+        await workspaces.updateMany(
+          { appId, tenantId: tenantId ?? null },
+          { $unset: { lastEventAt: 1 } },
+        );
       const savedName = name === undefined ? current.name : name;
-      return { appId, clientId, revision, ...(savedName ? { name: savedName } : {}) };
+      const verifiedAt = encryptedSigningSecret ? undefined : current.eventsVerifiedAt;
+      return {
+        appId,
+        clientId,
+        revision,
+        ...(savedName ? { name: savedName } : {}),
+        ...(verifiedAt ? { eventsVerifiedAt: verifiedAt.toISOString() } : {}),
+      };
     },
     async removeApp(appId, expectedRevision) {
       await ensureIndexes();
@@ -448,7 +500,13 @@ export function createSlackWorkspaceStorage(
         { ...app, revision: fence, writes: fenced.writes },
         {
           $set: { revision: nanoid() },
-          $unset: { clientId: 1, name: 1, encryptedClientSecret: 1, encryptedSigningSecret: 1 },
+          $unset: {
+            clientId: 1,
+            name: 1,
+            encryptedClientSecret: 1,
+            encryptedSigningSecret: 1,
+            eventsVerifiedAt: 1,
+          },
         },
       );
       if (!removed.matchedCount) return 'conflict';
@@ -828,7 +886,12 @@ export function createSlackWorkspaceStorage(
           .findOne({ appId, teamId, status: 'active' })
           .read('primary')
           .lean();
-        return record ? metadata(record) : null;
+        if (!record) return null;
+        const { lastEventAt } = record;
+        return {
+          ...metadata(record),
+          ...(lastEventAt ? { lastEventAt: lastEventAt.toISOString() } : {}),
+        };
       });
     },
     async markEvent(workspaceId, at, intervalMs) {

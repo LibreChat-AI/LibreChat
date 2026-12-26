@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { getTenantId, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  getTenantId,
+  runAsSystem,
+  tenantStorage,
+  isTenantIsolationStrict,
+} from '@librechat/data-schemas';
 import {
   tenantIdSchema,
   sharedSlackRouteLookupSchema,
@@ -13,8 +19,8 @@ import type {
   SlackUserPreferenceStorage,
   AgentChannelMethods,
 } from '@librechat/data-schemas';
+import type { SharedSlackRoute, SharedSlackSigner } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
-import type { SharedSlackRoute } from 'librechat-data-provider';
 import type { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
 import type { SlackGatewayPulse } from './workspaceAdmin';
 import type { SlackWorkspaceFetch } from './workspaces';
@@ -25,10 +31,22 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { readSlackJSON } from './workspaces';
 
 const installation = sharedSlackRouteLookupSchema.shape;
-const scopeInput = z.object({ tenantId: tenantIdSchema, appId: installation.appId });
+/* A tenant segment taken from a callback address, which `holdsApps` judges. */
+const addressedTenant = z.string().min(1).max(128);
+const scopeInput = z.object({ tenantId: addressedTenant, appId: installation.appId });
 const routeInput = sharedSlackRouteLookupSchema.safeExtend({ tenantId: tenantIdSchema });
 const lifecycleInput = z
   .object({ tenantId: tenantIdSchema, appId: installation.appId, teamId: installation.teamId })
+  .strict();
+const signedInput = z
+  .object({
+    tenantId: addressedTenant,
+    appId: installation.appId.optional(),
+    timestamp: z.string().regex(/^\d{1,12}$/),
+    signature: z.string().regex(/^v0=[a-f0-9]{64}$/),
+    body: z.string().max(2 * 1024 * 1024),
+    addressCheck: z.boolean(),
+  })
   .strict();
 const credentialStatus = z.object({
   ok: z.boolean(),
@@ -44,6 +62,15 @@ const invalidCredentials = new Set([
   'account_inactive',
 ]);
 
+/**
+ * Whether a tenant can have saved apps. The system tenant never does, and a server in strict
+ * isolation keeps none outside a tenant.
+ */
+function holdsApps(tenantId: string): boolean {
+  if (tenantId === '_') return !isTenantIsolationStrict();
+  return tenantIdSchema.safeParse(tenantId).success;
+}
+
 /** Trusted gateway operations resolve a signed Slack installation before entering its tenant. */
 export function createSlackDispatchHandlers(deps: {
   readSettings: ReturnType<typeof createSlackWorkspaceSettingsReader>;
@@ -57,11 +84,18 @@ export function createSlackDispatchHandlers(deps: {
   fetch: SlackWorkspaceFetch;
   /** Records the gateway's check-in and a team's events for the workspace status. */
   pulse?: Pick<SlackGatewayPulse, 'beat'>;
-  markEvent?: (workspaceId: string) => void;
-  logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
+  now?: () => number;
+  markEvent?: (workspaceId: string, unstamped?: boolean) => void;
+  logError: (
+    metadata: ReturnType<typeof getSafeErrorMetadata> & {
+      appId?: string;
+      reason?: 'signing_secret_unreadable';
+    },
+  ) => void;
 }): {
   bootstrap: RequestHandler;
   app: RequestHandler;
+  signer: RequestHandler;
   resolve: RequestHandler;
   discover: RequestHandler;
   lifecycle: RequestHandler;
@@ -75,6 +109,25 @@ export function createSlackDispatchHandlers(deps: {
       throw error;
     });
     return readiness;
+  };
+  /* Saved secrets already reported as unreadable, so that each is logged once per process. */
+  const unreadable = new Set<string>();
+  /** A secret that cannot be decrypted signs nothing, and must not stop the other apps' checks. */
+  const readSecret = async (app: { appId: string; encryptedSigningSecret: string }) => {
+    try {
+      /* An empty secret is no secret: anybody could sign with it. */
+      return (await decryptCredential(app.encryptedSigningSecret)) || undefined;
+    } catch (error) {
+      if (!unreadable.has(app.encryptedSigningSecret)) {
+        unreadable.add(app.encryptedSigningSecret);
+        deps.logError({
+          ...getSafeErrorMetadata(error),
+          appId: app.appId,
+          reason: 'signing_secret_unreadable',
+        });
+      }
+      return undefined;
+    }
   };
   const protect =
     (action: (req: Request, res: Response) => Promise<void>): RequestHandler =>
@@ -113,6 +166,10 @@ export function createSlackDispatchHandlers(deps: {
         res.sendStatus(400);
         return;
       }
+      if (!holdsApps(input.data.tenantId)) {
+        res.sendStatus(404);
+        return;
+      }
       await tenantStorage.run(
         { tenantId: input.data.tenantId === '_' ? undefined : input.data.tenantId },
         async () => {
@@ -126,14 +183,14 @@ export function createSlackDispatchHandlers(deps: {
       );
     });
   return {
-    bootstrap: global(async (_req, res, { channels }) => {
+    bootstrap: global(async (req, res, { channels }) => {
       const slack = channels.slackApp;
       if (!slack) {
         res.sendStatus(404);
         return;
       }
       await prepare();
-      deps.pulse?.beat();
+      deps.pulse?.beat({ tenantAddresses: req.query?.tenantAddresses === '1' });
       const workers = slack.gateway;
       res.json({
         messageAdapter: slack.messageAdapter,
@@ -152,6 +209,64 @@ export function createSlackDispatchHandlers(deps: {
         tenantId: getTenantId() || '_',
         appId: app.appId,
         signingSecret: app.signingSecret,
+      });
+    }),
+    /*
+     * Names the saved app whose signing secret signed a request that reached an address without an
+     * app ID, and records Slack's address check against that secret.
+     */
+    signer: protect(async (req, res) => {
+      const input = signedInput.safeParse(req.body);
+      if (!input.success) {
+        res.sendStatus(400);
+        return;
+      }
+      const { tenantId, appId, timestamp, signature } = input.data;
+      if (!holdsApps(tenantId)) {
+        res.json({ signed: false } satisfies SharedSlackSigner);
+        return;
+      }
+      await tenantStorage.run({ tenantId: tenantId === '_' ? undefined : tenantId }, async () => {
+        const settings = await deps.readSettings();
+        if (!enabled(settings)) {
+          res.sendStatus(404);
+          return;
+        }
+        const age = Math.abs((deps.now ?? Date.now)() / 1000 - Number(timestamp));
+        if (age > settings.channels.signatureToleranceSeconds) {
+          res.json({ signed: false } satisfies SharedSlackSigner);
+          return;
+        }
+        const body = Buffer.from(input.data.body, 'base64');
+        const given = Buffer.from(signature);
+        const saved = await deps.workspaces.signingSecrets(appId);
+        const signers = await Promise.all(
+          saved.map(async (app) => {
+            const secret = await readSecret(app);
+            if (secret === undefined) return undefined;
+            const digest = createHmac('sha256', secret)
+              .update(`v0:${timestamp}:`)
+              .update(body)
+              .digest('hex');
+            return timingSafeEqual(given, Buffer.from(`v0=${digest}`)) ? app : undefined;
+          }),
+        );
+        const [signer, another] = signers.filter((app) => app !== undefined);
+        if (!signer) {
+          res.json({ signed: false } satisfies SharedSlackSigner);
+          return;
+        }
+        if (another) {
+          res.json({ signed: true } satisfies SharedSlackSigner);
+          return;
+        }
+        if (input.data.addressCheck)
+          await deps.workspaces.markEventsVerified(
+            signer.appId,
+            signer.encryptedSigningSecret,
+            new Date((deps.now ?? Date.now)()),
+          );
+        res.json({ signed: true, appId: signer.appId } satisfies SharedSlackSigner);
       });
     }),
     resolve: organization(async (req, res, { app }) => {
@@ -182,7 +297,8 @@ export function createSlackDispatchHandlers(deps: {
           );
         };
         // Threads come from the Events API; the other targets come from interactions.
-        if (target.kind === 'thread') deps.markEvent?.(workspace.workspaceId);
+        if (target.kind === 'thread')
+          deps.markEvent?.(workspace.workspaceId, !workspace.lastEventAt);
         let channelId: string | null = null;
         let retiredThread = false;
         if (target.kind === 'thread') {
