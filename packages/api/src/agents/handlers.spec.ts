@@ -6576,6 +6576,31 @@ describe('createToolExecuteHandler', () => {
       expect(createSkill.mock.calls[0][0].body).toContain('disable-model-invocation: true');
     });
 
+    it('skips leading horizontal rules when deriving a description for a new skill', async () => {
+      const createSkill = jest.fn(async ({ body }: { body: string; description: string }) => ({
+        status: 'created',
+        skill: { _id: SKILL_ID, name: 'deploy', body, version: 1 },
+      }));
+      const handler = makeAuthoringHandler({
+        getSkillByName: jest.fn(async () => null),
+        createSkill: createSkill as unknown as ToolExecuteOptions['createSkill'],
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_rule_desc',
+          name: 'create_file',
+          args: {
+            path: 'skills/deploy/SKILL.md',
+            content: '---\n\n# Deploy steps\n\nRun the release script.\n',
+          },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(createSkill.mock.calls[0][0].description).toBe('Run the release script.');
+    });
+
     it('handles concurrent edits with version conflict on the loser', async () => {
       let version = 1;
       const updateSkill = jest.fn(

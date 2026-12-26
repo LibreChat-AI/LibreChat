@@ -93,7 +93,7 @@ export function deriveSkillDescription(body: string, skillName: string): string 
   const headingCandidates: string[] = [];
   for (const line of body.split('\n')) {
     const trimmed = line.trim();
-    if (!trimmed) {
+    if (!trimmed || /^([-*_])(?:[ \t]*\1){2,}$/.test(trimmed)) {
       continue;
     }
     const withoutMarkdown = trimmed
