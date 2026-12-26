@@ -28,9 +28,11 @@ permissions:
   contents: read
   packages: write
 
+# A running build finishes, and of those that wait only the newest is kept. Cancelling it instead
+# published nothing for as long as merges followed each other faster than a build takes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   publish:
