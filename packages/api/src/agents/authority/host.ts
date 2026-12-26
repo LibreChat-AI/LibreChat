@@ -72,7 +72,12 @@ async function put<Identity extends RunGrantIdentity, Input extends SubjectInput
     found.identity,
     found.stage,
     found.require === 'grant',
-    { ...found.options, ...(principal && { principal }), ...(without && { without }) },
+    {
+      ...found.options,
+      ...(principal && { principal }),
+      ...(without && { without }),
+      ...(input.signal && { signal: input.signal }),
+    },
   );
   if (!placed && found.require === 'run')
     throw new RunGrantPolicyError('binding_mismatch', '', found.agentId);

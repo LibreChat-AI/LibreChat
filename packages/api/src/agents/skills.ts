@@ -236,10 +236,10 @@ export function isSkillPrimeMessage(msg: unknown): boolean {
  * (`skillsCapabilityEnabled`, ephemeral toggle, persisted `skills_enabled`)
  * is enforced uniformly.
  */
-export function scopeSkillIds(
-  accessibleSkillIds: Types.ObjectId[],
+export function scopeSkillIds<Id extends { toString(): string }>(
+  accessibleSkillIds: Id[],
   agentSkills: string[] | null | undefined,
-): Types.ObjectId[] {
+): Id[] {
   if (agentSkills == null) {
     return accessibleSkillIds;
   }
@@ -344,11 +344,11 @@ export async function resolveModelSpecSkillIds({
   });
 }
 
-export interface ResolveAgentScopedSkillIdsParams {
+export interface ResolveAgentScopedSkillIdsParams<Id = Types.ObjectId> {
   /** Agent being initialized. Reads its persisted skill capability and catalog scope. */
   agent: Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'skills_scope'>;
   /** Full set of skill IDs the user can VIEW (pre-scoped by ACL). */
-  accessibleSkillIds: Types.ObjectId[];
+  accessibleSkillIds: Id[];
   /** Admin capability: `AgentCapabilities.skills` on the agents endpoint. */
   skillsCapabilityEnabled: boolean;
   /** Per-conversation skills badge toggle (`req.body.ephemeralAgent.skills`). */
@@ -373,9 +373,9 @@ export interface ResolveAgentScopedSkillIdsParams {
  * would fall through to the "full catalog" branch of `scopeSkillIds`,
  * exposing the skill tool on runs where the author never opted in.
  */
-export function resolveAgentScopedSkillIds(
-  params: ResolveAgentScopedSkillIdsParams,
-): Types.ObjectId[] {
+export function resolveAgentScopedSkillIds<Id extends { toString(): string }>(
+  params: ResolveAgentScopedSkillIdsParams<Id>,
+): Id[] {
   const { agent, accessibleSkillIds, skillsCapabilityEnabled, ephemeralSkillsToggle } = params;
   if (!skillsCapabilityEnabled || accessibleSkillIds.length === 0) {
     return [];

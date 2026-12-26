@@ -176,6 +176,7 @@ it("puts a key's delivery under the key before the run initializes", async () =>
   expect(h.keyHost.resolve).toHaveBeenCalledWith({ req, executionContext, signal });
   expect(h.keyHost.execution.attach).toHaveBeenCalledWith(context, keyIdentity, 'invoke', false, {
     principal,
+    signal,
   });
   expect(h.built.schedule).toBe(0);
   expect(h.retain).not.toHaveBeenCalled();

@@ -7603,6 +7603,9 @@ export const configSchema = z.object({
             .min(1)
             .max(8)
             .default([5 * 60_000, 10 * 60_000, 20 * 60_000, 30 * 60_000]),
+          /** How long one server may take to list its tools: for a chat whose catalog is cold, and
+           * for the tools the owner of an event trigger is shown to allow. Also how long a run of
+           * such a trigger may wait to learn which servers there are. */
           discoveryTimeoutMs: z
             .number()
             .int()

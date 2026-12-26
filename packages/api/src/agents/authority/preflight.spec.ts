@@ -350,6 +350,28 @@ describe('a server the grant holds no consent for', () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
+  it('is connected to for one tool there where the agent selects the whole server', async () => {
+    const { preflight, deps, storage } = await setup();
+    const { enrollment } = (await storage.readRunGrant(identity))!;
+    const grant = (tool: string) => ({
+      ...enrollment!,
+      consents: [],
+      tools: [{ agentId: 'agent_a', tools: [tool] }],
+    });
+    deps.getServerConfigs = async () => ({ notes });
+    deps.getAgentGraphNodes = async (ids) =>
+      ids.map((id) => ({ id, provider: 'test', model: 'test', tools: [every], agent_ids: [] }));
+    deps.connect = async () => ({
+      fetchToolsSnapshot: async () => ({ tools: [readTool], complete: true }),
+    });
+    const check = (tool: string) =>
+      preflight('agent_a', principal, { concurrency: 2, grant: grant(tool) });
+    await expect(check('query_mcp_notes')).resolves.toEqual(ok);
+    await expect(check('query_mcp_other')).resolves.toEqual([]);
+    // Its key can be read as a tool of this server or of another one.
+    await expect(check('query_mcp_other_mcp_notes')).resolves.toEqual([]);
+  });
+
   it('is connected to for the agents the grant lists its tools for', async () => {
     const f = await unconsented(
       { tools: ['query_mcp_notes', 'purge_mcp_notes'], allowTools: ['query_mcp_notes'] },

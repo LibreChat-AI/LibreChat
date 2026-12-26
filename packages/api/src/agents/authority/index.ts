@@ -6,6 +6,7 @@ export * from './service';
 export * from './handlers';
 export type * from './contract';
 export * from './offer';
+export * from './groups';
 export * from './execution';
 export * from './policy';
 export * from './preflight';

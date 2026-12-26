@@ -9,6 +9,8 @@ import type {
   Subscription,
   TConversation,
 } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
+import { grantToolLabel } from '~/components/MCP/GrantTools';
 import EventGrant from '../EventGrant';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
@@ -235,6 +237,114 @@ it('only shows the grant when there is nothing to choose from', async () => {
     screen.queryByRole('button', { name: 'com_ui_schedule_consent_confirm' }),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+});
+
+it('names a server that could not be listed when that leaves nothing to choose', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    state: 'missing',
+    tools: { offered: [], allowed: [], unread: ['sys__all__sys_mcp_orders'], servers: ['orders'] },
+  });
+  show();
+  expect(await screen.findByText('com_ui_events_unread_server')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_events_grant_missing')).toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: 'com_ui_schedule_consent_confirm' }),
+  ).not.toBeInTheDocument();
+});
+
+it('says that the skills could not be listed when the agent has nothing else', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    state: 'missing',
+    tools: { offered: [], allowed: [], unread: ['skills'] },
+  });
+  show();
+  expect(await screen.findByText('com_ui_events_unread_several')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_events_grant_unsupported')).not.toBeInTheDocument();
+});
+
+it('says which tools are not included when none of the others can be named', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    state: 'missing',
+    tools: { offered: [], allowed: [], unclear: ['read_mcp_old_mcp_orders'], servers: ['orders'] },
+  });
+  show();
+  expect(await screen.findByText('com_ui_events_unclear')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_events_grant_unsupported')).not.toBeInTheDocument();
+});
+
+it('ticks nothing for access to everything that its owner revoked', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    state: 'revoked',
+    everything: true,
+    tools: { offered: ['web_search'], allowed: [], kept: [] },
+  });
+  show();
+  expect(
+    await screen.findByRole('checkbox', { name: 'com_ui_schedule_consent_tool_web' }),
+  ).not.toBeChecked();
+});
+
+it('asks for no access where the agent has nothing to allow', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    state: 'missing',
+    required: true,
+    tools: { offered: [], allowed: [] },
+  });
+  show();
+  expect(await screen.findByText('com_ui_events_grant_unsupported')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_events_grant_required')).not.toBeInTheDocument();
+});
+
+it('says when access ends early because a whole server is kept', async () => {
+  mockNoMachines = true;
+  const whole = 'sys__all__sys_mcp_orders';
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    expiresAtMs: Date.now() + 2 * 3_600_000,
+    tools: {
+      offered: ['web_search', whole],
+      allowed: ['web_search', whole],
+      unread: [whole],
+      servers: ['orders'],
+    },
+  });
+  show();
+  expect(await screen.findByText('com_ui_events_unread')).toBeInTheDocument();
+  const hours = await screen.findByRole('spinbutton');
+  await userEvent.clear(hours);
+  await userEvent.type(hours, '1');
+  expect(screen.getAllByText('com_ui_schedule_consent_deadline')).toHaveLength(1);
+  await userEvent.type(hours, '0');
+  expect(screen.getAllByText('com_ui_schedule_consent_deadline')).toHaveLength(2);
+  // Without the server the hours asked for hold.
+  await userEvent.click(screen.getByRole('checkbox', { name: 'com_ui_events_server_later' }));
+  expect(screen.getAllByText('com_ui_schedule_consent_deadline')).toHaveLength(1);
+});
+
+it('shows a tool as one of its server, also when it is named like a skill', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    tools: { offered: ['skills:delete_mcp_orders'], allowed: [], servers: ['orders'] },
+  });
+  show();
+  expect(
+    await screen.findByRole('checkbox', { name: 'com_ui_schedule_consent_tool_on_server' }),
+  ).toBeInTheDocument();
+});
+
+it('names the server a run takes a tool for, also when no agent uses that server', () => {
+  const localize = (_key: string, values?: object) => Object.values(values ?? {}).join(' on ');
+  const label = grantToolLabel(
+    'charge_mcp_pay_mcp_orders',
+    { servers: ['orders'], unusedServers: ['pay_mcp_orders'] },
+    localize as LocalizeFunction,
+  );
+  expect(label).toBe('charge on pay_mcp_orders');
 });
 
 it('says how many tools an agent can be allowed when a confirmation names more', async () => {
