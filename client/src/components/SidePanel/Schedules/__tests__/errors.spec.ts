@@ -5,7 +5,8 @@ import {
   scheduleMCPCardOutcomes,
   scheduleMCPRecoveryOutcomes,
   scheduleMCPStatusLabel,
-  scheduleMCPNeedsAgentRecovery,
+  recoveryOf,
+  isServerBack,
   scheduleDisabledMCPLabel,
 } from '../errors';
 
@@ -103,7 +104,7 @@ it('preserves the permanent unattended-auth failure across API errors and saved 
       },
     }),
   ).toEqual(outcomes);
-  expect(scheduleMCPNeedsAgentRecovery(outcomes)).toBe(false);
+  expect(outcomes.map(recoveryOf).every((step) => step == null)).toBe(true);
   expect(scheduleDisabledMCPLabel('mcp_configuration_missing', outcomes)).toBe(
     'com_ui_schedule_disabled_mcp_unattended_auth',
   );
@@ -175,12 +176,8 @@ it('does not label unrelated schedule 503 responses as MCP failures', () => {
 });
 
 it('does not offer agent reconnection for permission-only recovery', () => {
-  expect(
-    scheduleMCPNeedsAgentRecovery([{ server: 'Notion', status: 'mcp_permission_denied' }]),
-  ).toBe(false);
-  expect(scheduleMCPNeedsAgentRecovery([{ server: 'Notion', status: 'mcp_reauth_required' }])).toBe(
-    true,
-  );
+  expect(recoveryOf({ server: 'Notion', status: 'mcp_permission_denied' }) != null).toBe(false);
+  expect(recoveryOf({ server: 'Notion', status: 'mcp_reauth_required' }) != null).toBe(true);
 });
 
 it('sends the owner to the authorization dialog, not the agent, for a missing or stale grant', () => {
@@ -195,7 +192,7 @@ it('sends the owner to the authorization dialog, not the agent, for a missing or
     expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(
       'warehouse: com_ui_schedule_mcp_authorization',
     );
-    expect(scheduleMCPNeedsAgentRecovery([outcome])).toBe(false);
+    expect(recoveryOf(outcome) != null).toBe(false);
   }
   const reconnect = {
     server: 'warehouse',
@@ -206,10 +203,8 @@ it('sends the owner to the authorization dialog, not the agent, for a missing or
   expect(scheduleMCPErrorMessage(error, (key) => key)).toBe(
     'warehouse: com_ui_schedule_mcp_reauth',
   );
-  expect(scheduleMCPNeedsAgentRecovery([reconnect])).toBe(true);
-  expect(
-    scheduleMCPNeedsAgentRecovery([{ server: 'warehouse', status: 'mcp_reauth_required' }]),
-  ).toBe(true);
+  expect(recoveryOf(reconnect) != null).toBe(true);
+  expect(recoveryOf({ server: 'warehouse', status: 'mcp_reauth_required' }) != null).toBe(true);
 });
 
 it('shows what the last run of a schedule that is on went without, and nothing else', () => {
@@ -257,7 +252,7 @@ it('keeps the specific way out for a server a run went without', () => {
   };
   // Reconnecting the server would not renew the schedule's grant.
   expect(scheduleMCPStatusLabel(unauthorized)).toBe('com_ui_schedule_mcp_authorization');
-  expect(scheduleMCPNeedsAgentRecovery([unauthorized])).toBe(false);
+  expect(recoveryOf(unauthorized) != null).toBe(false);
 
   const unattended = {
     server: 'Vault',
@@ -270,7 +265,7 @@ it('keeps the specific way out for a server a run went without', () => {
   expect(scheduleMCPStatusLabel({ ...unattended, recovery: 'configure' })).toBe(
     'com_ui_schedule_mcp_unattended_auth',
   );
-  expect(scheduleMCPNeedsAgentRecovery([unattended])).toBe(false);
+  expect(recoveryOf(unattended) != null).toBe(false);
 
   // A plain sign-in is the owner's to fix from the agent.
   const signedOut = {
@@ -279,5 +274,35 @@ it('keeps the specific way out for a server a run went without', () => {
     skipped: true as const,
   };
   expect(scheduleMCPStatusLabel(signedOut)).toBe('com_ui_schedule_mcp_skipped_reauth');
-  expect(scheduleMCPNeedsAgentRecovery([signedOut])).toBe(true);
+  expect(recoveryOf(signedOut) != null).toBe(true);
+});
+
+it('counts a server that was down as back only once it answers', () => {
+  const down = { server: 'ClickStack', status: 'mcp_unavailable', skipped: true } as const;
+  const signIn = { server: 'Notion', status: 'mcp_reauth_required', skipped: true } as const;
+  expect(isServerBack(down, undefined)).toBe(false);
+  expect(isServerBack(down, { state: 'authorized', canUse: true })).toBe(false);
+  expect(isServerBack(down, { state: 'on_demand', canUse: true })).toBe(false);
+  expect(isServerBack(down, { state: 'connected', canUse: true })).toBe(true);
+  expect(isServerBack(signIn, { state: 'needs_authorization', canUse: false })).toBe(false);
+  expect(isServerBack(signIn, { state: 'authorized', canUse: true })).toBe(true);
+  const setUp = { server: 'notes', status: 'mcp_configuration_missing' as const };
+  const idle = (authorizationState?: 'not_required') => ({
+    state: 'unknown' as const,
+    canUse: false,
+    observation: {
+      requiresOAuth: false,
+      connectionState: 'disconnected' as const,
+      configurationState: 'configured' as const,
+      authorizationState,
+    },
+  });
+  expect(isServerBack(setUp, { state: 'unknown', canUse: false })).toBe(false);
+  expect(isServerBack(setUp, idle())).toBe(false);
+  expect(isServerBack(setUp, idle('not_required'))).toBe(true);
+  expect(isServerBack(signIn, idle('not_required'))).toBe(false);
+  // The schedule itself lacks the authorization, whatever the server's connection says.
+  expect(
+    isServerBack({ ...signIn, reason: 'consent_expired' }, { state: 'connected', canUse: true }),
+  ).toBe(false);
 });

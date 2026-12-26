@@ -486,4 +486,49 @@ test.describe('agent events that start runs', () => {
       page.getByRole('list', { name: 'Pull requests and issues this conversation follows' }),
     ).toContainText(`Watching ${item}`);
   });
+
+  test('a turn that ran without tools offers them in the chat, and the agent goes on with it @scenario:events-allow-tools-from-the-chat', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events no tools', ['web_search']);
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+    });
+    const before = await conversationIds(staged.userId);
+    const reviewed = await deliver(request, 'pull_request_review', review(75, 7501));
+    expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+    const [started] = (await conversationIds(staged.userId)).filter((id) => !before.includes(id));
+
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    const turn = page.getByTestId('event-turn');
+    await expect(turn).toContainText('no tools are allowed for these runs');
+    await turn.getByRole('button', { name: 'Choose tools' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    /** Opening the dialog allows nothing. */
+    await expect(turn).toContainText('no tools are allowed for these runs');
+
+    await allowTools(request, token, subscription.id);
+    await turn.getByRole('button', { name: 'Choose tools' }).click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(turn).toContainText('Tools are allowed now.');
+    await turn.getByRole('button', { name: 'Continue now' }).click();
+    await expect(
+      page.getByText('You can use your tools now. Please continue with the event above.'),
+    ).toBeVisible();
+    await expect(turn).not.toContainText('Tools are allowed now.');
+  });
 });

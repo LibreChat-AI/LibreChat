@@ -28,6 +28,7 @@ import {
 import useLoadFailure, { joinFailures, leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
+import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
@@ -49,6 +50,7 @@ import LoadError from '~/components/ui/LoadError';
 import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
 import { cn } from '~/utils';
+import Fix from './Fix';
 import Row from './Row';
 
 function tileIcon(item: AutomationItem): LucideIcon {
@@ -174,6 +176,13 @@ function AvailableAutomations({
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const grantStates = useEventGrantStates(canEvents);
 
+  const [acted, setActed] = useState<ReadonlySet<string>>(new Set());
+  const missing = useMissingServers(canSchedules ? schedules.data?.schedules : undefined, acted);
+  const noteActed = useCallback(
+    (server: string) => setActed((previous) => new Set(previous).add(server)),
+    [],
+  );
+
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
   const [atomAgentFilter, setAtomAgentFilter] = useAtom(automationsAgentFilterAtom);
@@ -222,7 +231,16 @@ function AvailableAutomations({
     const next: AutomationItem[] = [];
     if (canSchedules) {
       for (const schedule of schedules.data?.schedules ?? []) {
-        next.push(scheduleItem(schedule, localize, i18n.language, hour12, weekStartsOn));
+        next.push(
+          scheduleItem(
+            schedule,
+            localize,
+            i18n.language,
+            hour12,
+            weekStartsOn,
+            missing.get(schedule.id),
+          ),
+        );
       }
     }
     if (canEvents) {
@@ -250,6 +268,7 @@ function AvailableAutomations({
     connectionChoices,
     connectionText,
     grantStates,
+    missing,
     localize,
     i18n.language,
     hour12,
@@ -535,6 +554,17 @@ function AvailableAutomations({
                 title={item.name}
                 description={describe(item)}
                 badge={renderTileBadge(item, localize)}
+                actionsGutter="pe-32"
+                actions={
+                  canCreateSchedules && item.schedule != null && item.missing?.step != null ? (
+                    <Fix
+                      schedule={item.schedule}
+                      missing={item.missing}
+                      step={item.missing.step}
+                      onActed={noteActed}
+                    />
+                  ) : undefined
+                }
                 onClick={() => handleOpenItem(item)}
               />
             );
@@ -565,6 +595,7 @@ function AvailableAutomations({
               onOpen={() => handleOpenItem(item)}
               onDeleted={() => focusAfterDelete(item.id, item.kind)}
               onError={setRowError}
+              onActed={noteActed}
             />
           ))}
         </ul>

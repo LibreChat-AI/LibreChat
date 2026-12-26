@@ -19,6 +19,7 @@ import { useLiveAnnouncer } from '~/Providers';
 import DeleteDialog from './DeleteDialog';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+import Fix from './Fix';
 
 interface RowProps {
   item: AutomationItem;
@@ -28,6 +29,8 @@ interface RowProps {
   onOpen: (opener: HTMLButtonElement | null) => void;
   onDeleted: () => void;
   onError: (message: string | null) => void;
+  /** Called with a server the owner acts on from here. */
+  onActed: (server: string) => void;
 }
 
 /** Reserve the menu button's space so the status stays put on hover and focus. */
@@ -39,6 +42,7 @@ export default function Row({
   onOpen,
   onDeleted,
   onError,
+  onActed,
 }: RowProps) {
   const localize = useLocalize();
   const statusId = useId();
@@ -191,7 +195,8 @@ export default function Row({
         id: `automation-run-${item.id}`,
         label: localize('com_ui_schedule_run_now'),
         icon: <Zap aria-hidden="true" />,
-        disabled: running,
+        /* The due run is about to start or be skipped; another would come on top of it. */
+        disabled: running || item.schedule?.mcpWait != null,
         onClick: runNow,
       });
     }
@@ -218,6 +223,7 @@ export default function Row({
     canDelete,
     toggling,
     running,
+    item.schedule?.mcpWait,
     localize,
     onOpen,
     toggle,
@@ -229,6 +235,7 @@ export default function Row({
   );
   const scheduled = item.kind === 'schedule';
   const renderStatus = () => {
+    if (item.note != null) return null;
     if (item.attention != null) {
       return <Chip tone={item.attention.tone}>{item.attention.label}</Chip>;
     }
@@ -286,17 +293,33 @@ export default function Row({
             >
               {item.name}
             </span>
-            <span dir="auto" className="text-text-secondary truncate text-xs font-normal">
-              {[item.when, agentName].filter(Boolean).join(' · ')}
+            <span
+              dir="auto"
+              className={cn(
+                'truncate text-xs font-normal',
+                item.note != null && item.attention != null && item.missing?.back !== true
+                  ? 'text-text-warning'
+                  : 'text-text-secondary',
+              )}
+            >
+              {item.note ?? [item.when, agentName].filter(Boolean).join(' · ')}
             </span>
           </span>
         </span>
       </Button>
-      <span className="me-2 flex max-w-36 shrink-0 items-center gap-1">
+      <span className="me-2 flex max-w-40 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
           {scheduled && item.finished !== true && <span className="sr-only">{state} </span>}
           {renderStatus()}
         </span>
+        {canWrite && item.schedule != null && item.missing?.step != null && (
+          <Fix
+            schedule={item.schedule}
+            missing={item.missing}
+            step={item.missing.step}
+            onActed={onActed}
+          />
+        )}
         {hasMenu && (
           <span className="shrink-0">
             <DropdownPopup

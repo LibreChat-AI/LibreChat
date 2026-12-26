@@ -553,6 +553,9 @@ interface:
   #   # How many minutes late a schedule may start while it waits for a free place; then it is missed (5-1440).
   #   # A schedule that runs once goes by `once.lateMinutes` instead.
   #   startWithinMinutes: 60
+  #   # How many minutes a schedule waits for an MCP server that cannot be reached, checking it
+  #   # about once a minute, before it runs without it (0-60; 0 does not wait).
+  #   mcpWaitMinutes: 5
   #   # Maximum MCP readiness connections opened at once by one schedule admission (1-10).
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).

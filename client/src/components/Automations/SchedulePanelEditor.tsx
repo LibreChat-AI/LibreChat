@@ -38,6 +38,7 @@ import {
 } from '~/components/SidePanel/Schedules/cadence';
 import ScheduleMCPRecovery from '~/components/SidePanel/Schedules/ScheduleMCPRecovery';
 import { CHAT_RUNS, runLabel } from '~/components/SidePanel/Agents/Events/labels';
+import ScheduleMCPWait from '~/components/SidePanel/Schedules/ScheduleMCPWait';
 import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
 import { useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
@@ -247,6 +248,8 @@ function SchedulePanelBody({
   } = f;
 
   const current = live ?? base;
+  /** The due run, while it waits for a server: it is told about instead of the last run. */
+  const waits = current?.mcpWait;
   const view = useScheduleView(current ?? PLACEHOLDER);
   const actions = useScheduleActions(current ?? PLACEHOLDER, (updated) => {
     f.adopt(updated);
@@ -449,11 +452,28 @@ function SchedulePanelBody({
               </div>
             </Alert>
           )}
-          {(f.mcpRecoveryOutcomes.length > 0 || actions.outcomes.length > 0) && (
+          {waits != null && (
+            <Alert variant="info">
+              <ScheduleMCPWait
+                wait={waits}
+                strict={current?.mcpStrict === true}
+                busy={actions.deciding}
+                onDecide={readOnly ? undefined : actions.decide}
+              />
+            </Alert>
+          )}
+          {(f.mcpRecoveryOutcomes.length > 0 || (waits == null && actions.outcomes.length > 0)) && (
             <Alert variant="warning">
               <ScheduleMCPRecovery
+                passed={current?.lastRun?.status === 'skipped_mcp'}
                 outcomes={
                   f.mcpRecoveryOutcomes.length > 0 ? f.mcpRecoveryOutcomes : actions.outcomes
+                }
+                at={current?.lastRun?.firedAt}
+                onRunAgain={
+                  readOnly || pending || busy || actions.running
+                    ? undefined
+                    : () => actions.runNow()
                 }
                 fallbackAgentId={base?.agent_id ?? selectedAgentId}
                 agentNames={f.mcpRecoveryOutcomes.length > 0 ? agents.names : agentNames}
@@ -1108,7 +1128,7 @@ function SchedulePanelBody({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={actions.running || busy}
+                    disabled={actions.running || busy || waits != null}
                     onClick={() => actions.runNow()}
                   >
                     {actions.running ? (

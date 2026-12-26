@@ -6,6 +6,7 @@ import type {
   ConnectionProvider,
   SubscriptionActors,
 } from 'librechat-data-provider';
+import type { MissingServer } from '~/components/SidePanel/Schedules/useMissingServers';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
 import {
@@ -21,7 +22,8 @@ import { resultWords } from './results';
 export type AutomationKind = 'schedule' | 'event';
 
 export interface AttentionState {
-  tone: 'error' | 'warning';
+  /** `success` for what works again and only has its run left to make up for. */
+  tone: 'error' | 'warning' | 'success';
   label: string;
   detail: string;
 }
@@ -37,6 +39,10 @@ export interface AutomationItem {
   /** No run is left. Only a new time turns it on again, so nothing offers to do that alone. */
   finished?: boolean;
   attention?: AttentionState;
+  /** What a narrow row says under the name instead of a badge, which would squeeze the name out. */
+  note?: string;
+  /** The server a schedule's run missed or waits for; see `useMissingServers`. */
+  missing?: MissingServer;
   next?: string;
   codeWorkspaces?: boolean;
   schedule?: TSchedule;
@@ -62,16 +68,46 @@ export function subscriptionTitle(
     .join(', ');
 }
 
+/** What is wrong with the server a schedule misses, or that it works again. */
+function missingNote(
+  { name, status, back, step }: MissingServer,
+  schedule: TSchedule,
+  localize: LocalizeFunction,
+): string {
+  if (schedule.mcpWait != null) return localize('com_ui_automations_waiting_server', { 0: name });
+  if (schedule.lastRun?.status === 'skipped_mcp')
+    return localize('com_ui_automations_skipped_server', { 0: name });
+  if (back === true) return localize('com_ui_automations_server_back', { 0: name });
+  if (step?.kind === 'configure') return localize('com_ui_automations_set_up_server', { 0: name });
+  if (step?.kind === 'connect' && status === 'mcp_reauth_required')
+    return localize('com_ui_automations_sign_in_server', { 0: name });
+  return localize('com_ui_automations_missed_server', { 0: name });
+}
+
 export function scheduleItem(
   schedule: TSchedule,
   localize: LocalizeFunction,
   locale: string,
   hour12: boolean,
   weekStartsOn: WeekStartDay,
+  missing?: MissingServer,
 ): AutomationItem {
   const rowState = scheduleRowState(schedule, localize);
   let attention: AttentionState | undefined;
-  if (rowState.tone === 'error') {
+  /** A run that failed or waits for its owner says that first, unless the server is the cause. */
+  const named =
+    schedule.mcpWait != null ||
+    schedule.lastRun?.status === 'skipped_mcp' ||
+    ((schedule.disabledReason === 'mcp_reauth_required' ||
+      schedule.disabledReason === 'mcp_configuration_missing') &&
+      missing?.step != null) ||
+    (rowState.tone !== 'error' && rowState.tone !== 'warning')
+      ? missing
+      : undefined;
+  const note = named == null ? undefined : missingNote(named, schedule, localize);
+  if (note != null && schedule.mcpWait == null) {
+    attention = { tone: named?.back === true ? 'success' : 'warning', label: note, detail: note };
+  } else if (rowState.tone === 'error') {
     attention = {
       tone: 'error',
       label:
@@ -103,10 +139,12 @@ export function scheduleItem(
     kind: 'schedule',
     name: schedule.name,
     agentId: schedule.agent_id,
+    note,
     when: describeSchedule(schedule, localize, locale, hour12, weekStartsOn),
     enabled: schedule.enabled,
     finished: schedule.finishedAt != null,
     attention,
+    missing: named,
     next: rowState.tone === 'finished' ? (rowState.label ?? undefined) : next,
     schedule,
   };

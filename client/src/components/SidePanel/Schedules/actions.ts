@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useToastContext } from '@librechat/client';
-import type { TSchedule } from 'librechat-data-provider';
+import type { ScheduleWaitAction, TSchedule } from 'librechat-data-provider';
 import type { ImmediateScheduleMCPFailure } from './errors';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -12,7 +12,11 @@ import {
   scheduleRunErrorMessage,
   DISABLED_REASON_LABELS,
 } from './errors';
-import { useUpdateScheduleMutation, useRunScheduleNowMutation } from '~/data-provider';
+import {
+  useUpdateScheduleMutation,
+  useRunScheduleNowMutation,
+  useDecideScheduleWaitMutation,
+} from '~/data-provider';
 import { useLiveAnnouncer } from '~/Providers';
 import { useLocalize } from '~/hooks';
 
@@ -68,6 +72,7 @@ export default function useScheduleActions(
     },
   });
   const run = useRunScheduleNowMutation();
+  const wait = useDecideScheduleWaitMutation();
 
   const toggle = useCallback(
     (checked: boolean) => {
@@ -96,6 +101,27 @@ export default function useScheduleActions(
     [schedule.id, run, showToast, localize, lastRunKey],
   );
 
+  /** Has the due run go on without the servers it waits for, or not run at all. */
+  const decide = useCallback(
+    (action: ScheduleWaitAction) => {
+      if (schedule.nextRunAt == null) return;
+      wait.mutate(
+        { id: schedule.id, action, scheduledFor: schedule.nextRunAt },
+        {
+          onError: (error) => {
+            const { status } =
+              (error as { response?: { status?: number } } | undefined)?.response ?? {};
+            showToast({
+              message: localize(status === 409 ? 'com_ui_schedule_wait_over' : 'com_ui_error'),
+              status: 'error',
+            });
+          },
+        },
+      );
+    },
+    [schedule.id, schedule.nextRunAt, wait, showToast, localize],
+  );
+
   return {
     outcomes,
     disabledLabel,
@@ -105,5 +131,7 @@ export default function useScheduleActions(
     clearToggleError: () => setToggleError(null),
     runNow,
     running: run.isLoading,
+    decide,
+    deciding: wait.isLoading,
   };
 }

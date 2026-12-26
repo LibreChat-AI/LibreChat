@@ -4,7 +4,11 @@ import {
   getScheduleMCPDisabledReason,
   projectScheduleMCPReceipt,
 } from 'librechat-data-provider';
-import type { ScheduleRunStatus, ScheduleDisabledReason } from 'librechat-data-provider';
+import type {
+  ScheduleRunStatus,
+  ScheduleWaitAction,
+  ScheduleDisabledReason,
+} from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { Model, Types, AnyBulkWriteOperation, QueryFilter } from 'mongoose';
 import type {
@@ -22,6 +26,7 @@ import type {
   IScheduleRun,
   IScheduleRunDocument,
   PendingMissedRun,
+  ScheduleMCPWait,
 } from '~/types/schedule';
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
@@ -71,6 +76,7 @@ const TERMINAL_CARD_STATUSES = [
   'interrupted',
   'skipped_overlap',
   'skipped_balance',
+  'skipped_mcp',
 ] as const satisfies readonly ScheduleRunStatus[];
 
 /** A duplicate-key error whose conflict is one of the cap indexes, per user or per chat. */
@@ -122,6 +128,11 @@ export interface ClaimDueScheduleParams {
 
 /** A due occurrence nobody holds: whose it is, and since when it waits. */
 export type DueSchedule = Pick<ISchedule, 'user' | 'nextRunAt'>;
+
+/** A run whose bookkeeping is applied again: also one skipped before it could have an outcome. */
+export type FinalizeRunParams = Omit<RecordRunOutcomeParams, 'status'> & {
+  status: RecordRunOutcomeParams['status'] | 'skipped_mcp';
+};
 
 /** What schedules plan for one chat that they continue. */
 export interface ScheduledChat {
@@ -331,6 +342,20 @@ export type ScheduleMethods = {
     expectedConfigRevision?: number,
   ) => Promise<boolean>;
   releaseLease: (id: string, expectedClaimToken?: string) => Promise<boolean>;
+  /** Leaves the due run for later and gives up the lease; false when the claim was lost. */
+  deferSchedule: (
+    id: string,
+    claimToken: string,
+    retryAt: Date,
+    wait: Omit<ScheduleMCPWait, 'decision'>,
+  ) => Promise<boolean>;
+  /** Has the waiting run go on without its servers, or not run; null when it waits no more. */
+  decideScheduleWait: (
+    id: string,
+    userId: string | Types.ObjectId,
+    scheduledFor: Date,
+    decision: ScheduleWaitAction,
+  ) => Promise<ISchedule | null>;
   releaseLeaseByHolder: (id: string, leaseBy: string) => Promise<void>;
   revalidateClaim: (id: string, claimToken: string, requireEnabled?: boolean) => Promise<boolean>;
   advanceSchedule: (
@@ -487,7 +512,7 @@ export type ScheduleMethods = {
   eraseScheduleIfDrained: (id: string) => Promise<boolean>;
   deleteSchedulesByUser: (userId: string | Types.ObjectId) => Promise<void>;
   getUnbookkeptRuns: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
-  finalizeBookkeeping: (params: RecordRunOutcomeParams) => Promise<void>;
+  finalizeBookkeeping: (params: FinalizeRunParams) => Promise<void>;
   recordRunOutcome: (params: RecordRunOutcomeParams) => Promise<void>;
   recordPrivateFixedOutcome: (
     params: RecordRunOutcomeParams & { fixedTerminal: FixedSchedulePrivateDrain },
@@ -499,7 +524,7 @@ export type ScheduleMethods = {
     data: Partial<IScheduleRun> & {
       scheduleId: string;
       scheduledFor: Date;
-      status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance'>;
+      status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance' | 'skipped_mcp'>;
     },
     balanceSkipDisableThreshold?: number,
   ) => Promise<void>;
@@ -1758,6 +1783,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     enabled: true,
     deleting: { $ne: true },
     nextRunAt: { $lte: now, ...(before && { $lt: before }) },
+    // Also matches the schedules without one.
+    retryAt: { $not: { $gt: now } },
     ...(before && { 'cadence.at': { $exists: false } }),
     ...(notBefore && {
       $and: [{ $or: [{ nextRunAt: { $gte: notBefore } }, { 'cadence.at': { $exists: true } }] }],
@@ -1939,6 +1966,56 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     }
     const result = await Schedule().updateOne(filter, { $unset: { leaseUntil: 1, leaseBy: 1 } });
     return (result.matchedCount ?? 0) > 0;
+  }
+
+  /**
+   * Leaves a claimed run due, not to be claimed again before `retryAt`. A manual run does not
+   * wait for it. The time passes by itself, so nothing has to clear it.
+   */
+  async function deferSchedule(
+    id: string,
+    claimToken: string,
+    retryAt: Date,
+    { scheduledFor, until, servers }: Omit<ScheduleMCPWait, 'decision'>,
+  ): Promise<boolean> {
+    const result = await Schedule().updateOne(
+      { id, claimToken, enabled: true, deleting: { $ne: true } },
+      {
+        $set: { retryAt, mcpWait: { scheduledFor, until, servers } },
+        $unset: { leaseUntil: 1, leaseBy: 1 },
+      },
+    );
+    return (result.matchedCount ?? 0) > 0;
+  }
+
+  /**
+   * Stores what the owner decided about the waiting run and lets it be claimed at once. The
+   * claim that follows carries it out. A new `claimToken` has a check already going step aside,
+   * as an owner's edit does, so it can neither start the run nor put it back to waiting.
+   */
+  async function decideScheduleWait(
+    id: string,
+    userId: string | Types.ObjectId,
+    scheduledFor: Date,
+    decision: ScheduleWaitAction,
+  ): Promise<ISchedule | null> {
+    return Schedule()
+      .findOneAndUpdate(
+        {
+          id,
+          user: userId,
+          enabled: true,
+          deleting: { $ne: true },
+          nextRunAt: scheduledFor,
+          'mcpWait.scheduledFor': scheduledFor,
+        },
+        {
+          $set: { 'mcpWait.decision': decision, claimToken: randomUUID() },
+          $unset: { retryAt: 1 },
+        },
+        { returnDocument: 'after', timestamps: false },
+      )
+      .lean<ISchedule>();
   }
 
   /**
@@ -2644,13 +2721,15 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
-   * Overlap-skip bookkeeping, shared by the pre-fire skip (recordSkippedRun) and its
+   * Bookkeeping of a skip that says nothing about the balance (an overlap, or a server the
+   * run would not go without), shared by the pre-fire skip (recordSkippedRun) and its
    * crash-retry replay (finalizeBookkeeping): projects the skip onto the card and
-   * BREAKS the consecutive-balance-skip streak (an overlap is an intervening
-   * non-balance outcome). Both writes are idempotent and order-fenced, so replays
+   * BREAKS the consecutive-balance-skip streak (an intervening non-balance outcome). Both writes are idempotent and order-fenced, so replays
    * are safe.
    */
-  async function applyOverlapSkipBookkeeping(params: {
+  async function applySkipBookkeeping(params: {
+    status: 'skipped_overlap' | 'skipped_mcp';
+    mcp?: IScheduleRun['mcp'];
     scheduleId: string;
     scheduledFor: Date;
     firedAt: Date;
@@ -2662,7 +2741,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // and let an older occurrence's outcome overwrite this newer skip.
     await projectLastRun(
       params.scheduleId,
-      { status: 'skipped_overlap', firedAt: params.firedAt },
+      {
+        status: params.status,
+        firedAt: params.firedAt,
+        ...(params.mcp != null && params.mcp.length > 0 && { mcp: params.mcp }),
+      },
       params.scheduledFor,
       revisionFilter,
     );
@@ -2846,7 +2929,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     data: Partial<IScheduleRun> & {
       scheduleId: string;
       scheduledFor: Date;
-      status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance'>;
+      status: Extract<ScheduleRunStatus, 'skipped_overlap' | 'skipped_balance' | 'skipped_mcp'>;
     },
     balanceSkipDisableThreshold?: number,
   ): Promise<void> {
@@ -2880,7 +2963,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         balanceSkipDisableThreshold,
       });
     } else {
-      await applyOverlapSkipBookkeeping({
+      await applySkipBookkeeping({
+        status: data.status,
+        mcp: data.mcp,
         scheduleId: data.scheduleId,
         scheduledFor: data.scheduledFor,
         firedAt: skipped.firedAt,
@@ -2958,7 +3043,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return ScheduleRun()
       .find({
         status: {
-          $in: ['success', 'error', 'interrupted', 'skipped_balance', 'skipped_overlap'],
+          $in: [
+            'success',
+            'error',
+            'interrupted',
+            'skipped_balance',
+            'skipped_overlap',
+            'skipped_mcp',
+          ],
         },
         bookkept: false,
         firedAt: { $lt: olderThan },
@@ -2970,7 +3062,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /** Re-applies (idempotent) bookkeeping for a terminal run and marks it bookkept. */
-  async function finalizeBookkeeping(params: RecordRunOutcomeParams): Promise<void> {
+  async function finalizeBookkeeping(params: FinalizeRunParams): Promise<void> {
     // Same single seam as recordRunOutcome: derive the config fence from the row, so the
     // crash-retry path cannot apply bookkeeping the inline path would have refused.
     // The row's ORIGINAL firedAt is reused too: this replay runs minutes (or many
@@ -2991,8 +3083,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         rowRevision: run?.configRevision,
         balanceSkipDisableThreshold: params.balanceSkipDisableThreshold,
       });
-    } else if (params.status === 'skipped_overlap') {
-      await applyOverlapSkipBookkeeping({
+    } else if (params.status === 'skipped_overlap' || params.status === 'skipped_mcp') {
+      await applySkipBookkeeping({
+        status: params.status,
+        mcp: params.mcp,
         scheduleId: params.scheduleId,
         scheduledFor: params.scheduledFor,
         firedAt,
@@ -3001,6 +3095,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     } else {
       await applyTerminalBookkeeping({
         ...params,
+        status: params.status,
         firedAt,
         stopped: run != null && stoppedByPerson(run),
         expectConfigRevision: run?.configRevision,
@@ -3629,6 +3724,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     acquireResumeLease,
     consumeResumeLease,
     releaseLease,
+    deferSchedule,
+    decideScheduleWait,
     releaseLeaseByHolder,
     revalidateClaim,
     advanceSchedule,

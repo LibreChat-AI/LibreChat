@@ -8,6 +8,7 @@ import type {
   TStructuredCadence,
   TScheduleOrigin,
   TCronCadence,
+  ScheduleWaitAction,
 } from 'librechat-data-provider';
 import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
@@ -49,6 +50,13 @@ export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
  * the schedule off.
  */
 export type StoredCadence = TStructuredCadence | (TCronCadence & { at?: Date });
+
+export interface ScheduleMCPWait {
+  scheduledFor: Date;
+  until: Date;
+  servers: string[];
+  decision?: ScheduleWaitAction;
+}
 
 export interface ISchedule {
   _id?: Types.ObjectId;
@@ -114,6 +122,10 @@ export interface ISchedule {
   eraseAttemptedAt?: Date;
   pendingMissed?: PendingMissedRun[];
   capacityFullAt?: Date;
+  /** The due run waits for a server until then, and is not claimed before. */
+  retryAt?: Date;
+  /** What the run due at `scheduledFor` waits for, and what its owner decided meanwhile. */
+  mcpWait?: ScheduleMCPWait;
   lastRun?: {
     conversationId?: string;
     status: ScheduleRunStatus;

@@ -822,6 +822,7 @@ export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
 export const runSchedule = (id: string) => `${schedule(id)}/run`;
+export const scheduleWait = (id: string) => `${schedule(id)}/wait`;
 
 /* Agent event subscriptions */
 export const agentEvents = () => `${BASE_URL}/api/agents/events`;

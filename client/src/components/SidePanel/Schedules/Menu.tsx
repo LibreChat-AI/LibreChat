@@ -92,7 +92,7 @@ export default function Menu({
             type="button"
             variant="outline"
             size="sm"
-            disabled={actions.running || busy}
+            disabled={actions.running || busy || schedule.mcpWait != null}
             onClick={() => actions.runNow()}
           >
             {actions.running ? (

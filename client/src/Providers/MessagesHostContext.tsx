@@ -29,6 +29,7 @@ import {
 import { useSelectedSender, useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
 import { useForkConvoMutation, useCachedMessages, useGetEndpointsQuery } from '~/data-provider';
 import EventSubscription from '~/components/Chat/Messages/Content/EventSubscription';
+import EventNotice from '~/components/Chat/Messages/Content/EventNotice';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
@@ -199,6 +200,7 @@ export const appMessagesHost: MessagesHost = {
   renderMessageEditor: (props) => <EditMessage {...props} />,
   renderPrivateText: (props) => <PrivateText {...props} />,
   renderEventSubscription: (props) => <EventSubscription {...props} />,
+  renderEventNotice: (props) => <EventNotice {...props} />,
   renderActivity: (props) => <EventSubagentActivityGroup {...props} />,
   useFileMap: useFileMapContext,
 };

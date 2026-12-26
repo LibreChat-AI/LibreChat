@@ -53,7 +53,12 @@ import {
   mcpConnectResultsAtom,
   mcpServerInitStatesAtom,
 } from '~/store/mcp';
-import { getMCPConnectionView, getMCPConnectKey, reconcileMCPConnectResult } from './connection';
+import {
+  getMCPOwner,
+  getMCPConnectKey,
+  getMCPConnectionView,
+  reconcileMCPConnectResult,
+} from './connection';
 import { useGetStartupConfig, useMCPServersQuery, useMCPToolsQuery } from '~/data-provider';
 import { getMCPReinitializeErrorMessage, getMCPFailure } from './errors';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
@@ -114,7 +119,7 @@ export function useMCPServerManager({
   const localize = useLocalize();
   const sessionStore = useStore();
   const { user } = useAuthContext();
-  const ownerKey = JSON.stringify([user?.id, user?.tenantId]);
+  const ownerKey = getMCPOwner(user);
   const [connectResults, setConnectResults] = useAtom(mcpConnectResultsAtom);
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();

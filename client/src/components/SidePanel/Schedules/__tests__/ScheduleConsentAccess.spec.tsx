@@ -34,6 +34,7 @@ jest.mock('~/data-provider', () => ({
   useCreateScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false, reset: jest.fn() }),
   useUpdateScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false, reset: jest.fn() }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useDecideScheduleWaitMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useScheduleMCPConsentMutations: () => ({
     confirm: { mutate: jest.fn(), isLoading: false },

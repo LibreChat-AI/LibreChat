@@ -1,6 +1,7 @@
 import { logger, stoppedByPerson } from '@librechat/data-schemas';
 import {
   runMissedReasons,
+  decideScheduleWaitSchema,
   createSchedulePayloadSchema,
   updateSchedulePayloadSchema,
 } from 'librechat-data-provider';
@@ -8,6 +9,7 @@ import type {
   TSchedule,
   ConfirmRunGrant,
   RunMissedReason,
+  TScheduleMCPWait,
   ScheduledMCPIdentity,
   ScheduledMCPEnrollment,
 } from 'librechat-data-provider';
@@ -57,6 +59,8 @@ export interface SchedulesHandlersDeps extends ScheduleWriteDeps {
     limits: ScheduleLimits,
     options?: { signal?: AbortSignal },
   ) => Promise<FireResult | null>;
+  /** Looks for due runs at once, where this process is the one that starts them. */
+  wake?: () => void;
   /**
    * Soft-deletes a schedule with quiescing: stops new claims, aborts in-flight
    * runs, and erases once drained. See ScheduleDeleteResult for the honest states.
@@ -96,7 +100,7 @@ export type WireSchedule = Pick<
   | 'createdAt'
   | 'updatedAt'
 > &
-  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin' | 'waiting'> & {
+  Pick<TSchedule, 'hasMCPConsent' | 'cadence' | 'origin' | 'waiting' | 'mcpWait'> & {
     lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
@@ -158,6 +162,16 @@ function isWaiting(
   );
 }
 
+/** What the due run waits for. An earlier run's wait says nothing about this one. */
+function toWireWait({ mcpWait, nextRunAt }: ISchedule): TScheduleMCPWait | undefined {
+  if (mcpWait == null || mcpWait.scheduledFor.getTime() !== nextRunAt?.getTime()) return undefined;
+  return {
+    servers: mcpWait.servers,
+    until: mcpWait.until.toISOString(),
+    ...(mcpWait.decision != null && { decision: mcpWait.decision }),
+  };
+}
+
 function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
   const reason = lastRun && missedReasonOf(lastRun.status, lastRun.error);
   return reason ? { ...lastRun!, reason } : lastRun;
@@ -175,6 +189,8 @@ export function toWireSchedule(
   limits?: Pick<ScheduleLimits, 'projectId'> & Partial<Pick<ScheduleLimits, 'enabled'>>,
   inFlight: readonly IScheduleRun[] = [],
 ): WireSchedule {
+  const waiting = isWaiting(schedule, inFlight, limits);
+  const mcpWait = waiting ? toWireWait(schedule) : undefined;
   return {
     id: schedule.id,
     ...(schedule.mcpConsent && { hasMCPConsent: true }),
@@ -200,7 +216,8 @@ export function toWireSchedule(
       origin: { conversationId: schedule.origin.conversationId },
     }),
     nextRunAt: schedule.nextRunAt,
-    ...(isWaiting(schedule, inFlight, limits) && { waiting: true }),
+    ...(waiting && { waiting: true }),
+    ...(mcpWait && { mcpWait }),
     lastRun: toWireLastRun(schedule.lastRun),
     runCount: schedule.runCount,
     failureCount: schedule.failureCount,
@@ -243,6 +260,7 @@ export interface SchedulesHandlers {
   updateSchedule: ScheduleHandler;
   deleteSchedule: ScheduleHandler;
   runScheduleNow: ScheduleHandler;
+  decideWait: ScheduleHandler;
   listRunHistory: ScheduleHandler;
 }
 
@@ -874,6 +892,34 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
   }
 
   /**
+   * The owner's answer to a run that waits for a server: go on without it, or not at all. The
+   * scheduler carries it out, so the run is started or skipped in one place only.
+   */
+  async function decideWait(req: ServerRequest, res: Response): Promise<void> {
+    const { id } = req.params as { id: string };
+    const user = requestUser(req);
+    if (await rejectIfUserDeleting(deps, user.id, res)) {
+      return;
+    }
+    const parsed = decideScheduleWaitSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid request' });
+      return;
+    }
+    const { action, scheduledFor } = parsed.data;
+    const [decided, limits] = await Promise.all([
+      deps.methods.decideScheduleWait(id, user.id, new Date(scheduledFor), action),
+      deps.getLimits(user),
+    ]);
+    if (decided == null) {
+      res.status(409).json({ error: 'This run is not waiting anymore', code: 'wait_over' });
+      return;
+    }
+    deps.wake?.();
+    res.json(toWireSchedule(decided, limits));
+  }
+
+  /**
    * One page of the caller's runs across all their schedules, newest first, for the
    * Automations activity list. Owner-scoped like the list; the tenant comes from the
    * request's scope. A cursor this server did not issue is refused, never ignored.
@@ -937,6 +983,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     updateSchedule,
     deleteSchedule,
     runScheduleNow,
+    decideWait,
     listRunHistory,
   };
 }

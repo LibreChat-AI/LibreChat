@@ -233,6 +233,7 @@ export const activityRunLabels: Record<ScheduleRunStatus, TranslationKeys> = {
   skipped_overlap: resultWords.skipped,
   skipped_balance: resultWords.skipped,
   skipped_cap: resultWords.skipped,
+  skipped_mcp: resultWords.skipped,
   refused: 'com_ui_events_activity_run_refused',
   missed: resultWords.missed,
 };

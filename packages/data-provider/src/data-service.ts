@@ -2379,6 +2379,13 @@ export function deleteSchedule(id: string): Promise<{ id: string }> {
   return request.delete(endpoints.schedule(id));
 }
 
+export function decideScheduleWait(
+  id: string,
+  payload: sch.TDecideScheduleWait,
+): Promise<sch.TSchedule> {
+  return request.post(endpoints.scheduleWait(id), payload);
+}
+
 export function runScheduleNow(id: string): Promise<sch.TScheduleRunNowResponse> {
   return request.post(endpoints.runSchedule(id), {});
 }
