@@ -4,8 +4,8 @@
  * Semantic event emitters and response tracking for the Open Responses API.
  * Events follow the Open Responses spec with proper lifecycle management.
  */
+import type { A2ADroppedFileReason, TFile } from 'librechat-data-provider';
 import type { Response as ServerResponse } from 'express';
-import type { TFile } from 'librechat-data-provider';
 import type {
   Response,
   ResponseAccounting,
@@ -853,6 +853,8 @@ export interface AttachmentData {
    * on PR #12934.
    */
   textFormat?: 'html' | 'text' | null;
+  /** Stable drop reason when a remote A2A returned file could not be stored */
+  droppedReason?: A2ADroppedFileReason;
   /** Additional metadata */
   [key: string]: unknown;
 }
@@ -863,19 +865,25 @@ export interface AttachmentData {
  * not be stored has no record, only the browser's download route.
  */
 export function toAttachmentData(
-  file: Pick<
-    TFile,
-    | 'file_id'
-    | 'filename'
-    | 'type'
-    | 'filepath'
-    | 'width'
-    | 'height'
-    | 'text'
-    | 'textFormat'
-    | 'status'
-    | 'previewError'
-  > & { workspaceChange?: unknown; toolCallId?: string },
+  file: Partial<
+    Pick<
+      TFile,
+      | 'file_id'
+      | 'filename'
+      | 'type'
+      | 'filepath'
+      | 'width'
+      | 'height'
+      | 'text'
+      | 'textFormat'
+      | 'status'
+      | 'previewError'
+    >
+  > & {
+    workspaceChange?: unknown;
+    toolCallId?: string;
+    droppedReason?: A2ADroppedFileReason;
+  },
   toolCallId: string | undefined = file.toolCallId,
 ): AttachmentData {
   return {
@@ -890,6 +898,7 @@ export function toAttachmentData(
     textFormat: file.textFormat ?? null,
     status: file.status,
     previewError: file.previewError,
+    ...(file.droppedReason !== undefined ? { droppedReason: file.droppedReason } : {}),
     workspaceChange: file.workspaceChange,
   };
 }

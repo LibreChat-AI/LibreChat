@@ -823,6 +823,30 @@ describe('A2A run', () => {
         { filename: 'second.txt', reason: 'total_limit' },
         { filename: 'missing.txt', reason: 'fetch_failed' },
       ]);
+
+      // Without a configured totalSizeLimit, options.maxFileBytes stays a per-file cap (matching raw files).
+      const uncappedServer = await returning((origin) => [
+        {
+          content: { $case: 'url', value: `${origin}/files/part1.txt` },
+          filename: 'part1.txt',
+          mediaType: 'text/plain',
+        },
+        {
+          content: { $case: 'url', value: `${origin}/files/part2.txt` },
+          filename: 'part2.txt',
+          mediaType: 'text/plain',
+        },
+      ]);
+      uncappedServer.fileHandler = (_req, res) => {
+        res.type('text/plain').send('z'.repeat(700));
+      };
+      const uncappedHost = host();
+      const uncappedRun = await build(
+        { server: uncappedServer, options: { fetchArtifactUrls: true, maxFileBytes: 1024 } },
+        { a2aFiles: uncappedHost },
+      );
+      await uncappedRun.start();
+      expect(uncappedHost.save).toHaveBeenCalledTimes(2);
     });
 
     it('fetches an address only when told to, without our credentials', async () => {

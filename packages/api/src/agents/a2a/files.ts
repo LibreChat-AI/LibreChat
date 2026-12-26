@@ -308,10 +308,8 @@ export async function receiveA2AFile(
     options.maxFileBytes,
     limits?.fileSizeLimit != null && limits.fileSizeLimit > 0 ? limits.fileSizeLimit : Infinity,
   );
-  let totalCap = options.maxFileBytes;
-  if (limits?.totalSizeLimit != null) {
-    totalCap = limits.totalSizeLimit > 0 ? limits.totalSizeLimit : Infinity;
-  }
+  const totalCap =
+    limits?.totalSizeLimit != null && limits.totalSizeLimit > 0 ? limits.totalSizeLimit : Infinity;
   const remaining = totalCap - files.bytes;
   if (remaining <= 0) {
     files.drop(filename, 'total_limit');
