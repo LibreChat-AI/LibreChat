@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 import type { RedisReadinessClients } from '~/app/readiness';
 import type { RunHandoverProtocol } from './handover';
 import type { RunHostSettings } from './settings';
+import type { ProgramRunner } from './runner';
 import {
   runFailureShutdown,
   isShutdownInProgress,
@@ -35,6 +36,8 @@ export interface RunHostDependencies {
   /** Everything a process needs before it can execute runs, the generation streams included. */
   prepare: (app: Application, config: AppConfig) => Promise<void>;
   readSettings: (config: AppConfig) => RunHostSettings | undefined;
+  /** The programs of MCP servers, which web processes ask for as soon as they start. */
+  programs: (settings: RunHostSettings, config: AppConfig) => ProgramRunner;
   /** Adds the routes that execute runs. Only holders of the service token reach them. */
   mount: (app: Application, config: AppConfig) => void;
   /** Connects what runs use, once this process listens and before it says that it is ready. */
@@ -78,6 +81,10 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   app.use('/metrics', metricsRouter);
   app.use(requireServiceToken(settings.tokens));
   app.use(metricsMiddleware);
+  /* Before this process is ready: a web process that starts at the same time lists their tools. */
+  const programs = deps.programs(settings, config);
+  registerShutdownTask('MCP programs', programs.stop, { phase: 'pre-drain' });
+  app.use(programs.router);
   app.use(express.json({ limit: '4mb' }));
   /* The web process does not ask `/readyz` before it sends a run. */
   app.use((req, res, next) => {

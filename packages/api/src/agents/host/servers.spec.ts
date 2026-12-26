@@ -84,6 +84,8 @@ beforeAll(async () => {
     queueTimeoutMs: 5000,
     tokenTimeoutMs: 5000,
     ticketGraceMs: 0,
+    programPingMs: 15000,
+    programIdleMs: 45000,
   };
   const app = express();
   app.use(

@@ -14,6 +14,8 @@ export { logRefusals } from './refusals';
 export { createRunSecrets } from './secret';
 export { createRunCharges, createRunChargeSwitch } from './charge';
 export { createRunAsker } from './question';
+export { createHostPrograms } from './recovery';
+export { createProgramRunner } from './runner';
 export { getRunSecrets } from './context';
 export { createRunViolationReport, createViolationLogger } from './violation';
 export { grantOwner } from './own';
