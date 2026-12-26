@@ -114,6 +114,7 @@
       "packages/data-schemas/src/postgres/searchOwners.sql"
     ],
     "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
+    "packages/api/src/stream/__tests__/creators.spec.ts": ["api/", "packages/api/src/"],
     "packages/client/src/components/AnimatedTabs.spec.tsx": [
       "packages/client/src/components/AnimatedTabs.css"
     ],
