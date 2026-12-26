@@ -112,7 +112,7 @@ test('the owner signs in to the server in a chat', async () => {
   const stream = await chat.follow(await chat.start(chat.turn(agent, 'Use the tool')));
   await arrived(stream, '/authorize');
   const link = /http[^"]*\/authorize[^"]*/.exec(JSON.stringify(stream.frames))?.[0] ?? '';
-  await chat.signIn('renewed', link);
+  await chat.signIn('/api/mcp/renewed', link);
   await stream.ended;
   await harness.store.settled(() => chat.idle());
   assert.deepEqual(called(), [{ value: 'chat' }]);
