@@ -184,7 +184,10 @@ export function createProgramRunner(
       await stop();
       throw error;
     }
-    if (left || stopped) return stop();
+    if (left || stopped) {
+      await stop();
+      return refuse(res, 503, 'program_unavailable');
+    }
     res.status(200).set({
       'content-type': 'application/x-ndjson',
       'cache-control': 'no-store',

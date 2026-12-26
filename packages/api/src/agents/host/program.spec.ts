@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer, request } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { MCPOptions } from 'librechat-data-provider';
 import type { IncomingMessage, Server } from 'node:http';
 import type { IUser } from '@librechat/data-schemas';
@@ -345,6 +346,24 @@ describe('the end of a program', () => {
       await opening;
     }
     await expect(noneLeft()).resolves.toBeUndefined();
+  });
+
+  it('is reported when its host stops while it is starting', async () => {
+    const url = await startHost();
+    const { start: begin } = StdioClientTransport.prototype;
+    const stopping = jest
+      .spyOn(StdioClientTransport.prototype, 'start')
+      .mockImplementationOnce(async function (this: StdioClientTransport) {
+        const running = begin.call(this);
+        void runners[0].stop();
+        return running;
+      });
+    const error = await start(url, 'echo')
+      .start()
+      .catch((reason: Error) => reason);
+    stopping.mockRestore();
+    expect(error).toMatchObject({ code: 'program_unavailable' });
+    await noneLeft();
   });
 
   it('does not come to a quiet one that both sides hear of', async () => {
