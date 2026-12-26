@@ -198,6 +198,7 @@ Setup:
        name: librechat-agent-host-token
    librechat:
      configYamlContent: |
+       version: 1.3.20
        endpoints:
          agents:
            host:

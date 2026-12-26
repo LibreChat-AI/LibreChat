@@ -100,6 +100,7 @@ try {
   assert.deepEqual(
     host.env.map(({ name, value }) => [name, value]),
     [
+      ['AGENT_HOST_TOKEN', undefined],
       ['NODE_ENV', 'production'],
       ['HOST', '0.0.0.0'],
       ['PORT', '3081'],
@@ -117,13 +118,16 @@ try {
     pod.terminationGracePeriodSeconds >= 60 + Number(host.lifecycle.preStop.exec.command[1]),
   );
 
-  /* Both processes find the token where librechat.yaml says. */
-  for (const { containers, volumes } of [web, pod]) {
-    const mount = containers[0].volumeMounts.find(({ name }) => name === 'agent-host-token');
-    const { secret } = volumes.find(({ name }) => name === 'agent-host-token');
-    assert.equal(secret.secretName, 'run-token');
-    assert.equal(`${mount.mountPath}/${secret.items[0].path}`, TOKEN);
-  }
+  /* The web process finds the token where librechat.yaml says, the run process in its environment. */
+  const mount = web.containers[0].volumeMounts.find(({ name }) => name === 'agent-host-token');
+  const { secret } = web.volumes.find(({ name }) => name === 'agent-host-token');
+  assert.equal(secret.secretName, 'run-token');
+  assert.equal(`${mount.mountPath}/${secret.items[0].path}`, TOKEN);
+  assert.deepEqual(host.env[0].valueFrom.secretKeyRef, {
+    name: secret.secretName,
+    key: secret.items[0].key,
+  });
+  assert.ok(!(pod.volumes ?? []).some(({ secret: file }) => file));
 
   /* No selector may take in the pods of the other Deployment. */
   const service = find(docs, 'Service', HOST);

@@ -98,7 +98,6 @@ spec:
               mountPath: /app/librechat.yaml
               subPath: librechat.yaml
               readOnly: true
-            {{- include "librechat.agentHost.tokenMount" . | nindent 12 }}
             {{- if $images }}
             - name: image-volume
               mountPath: /app/client/public/images
@@ -112,6 +111,7 @@ spec:
             - secretRef:
                 name: {{ $secret }}
           env:
+            {{- include "librechat.agentHost.tokenEnv" . | nindent 12 }}
             - name: NODE_ENV
               value: production
             - name: HOST
@@ -132,7 +132,6 @@ spec:
         - name: config-yaml
           configMap:
             name: {{ .Values.librechat.existingConfigYaml | default (printf "%s-config" (include "librechat.fullname" .)) }}
-        {{- include "librechat.agentHost.tokenVolume" . | nindent 8 }}
         {{- if $images }}
         - name: image-volume
           persistentVolumeClaim:

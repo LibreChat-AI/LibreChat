@@ -44,6 +44,9 @@ services:
     security_opt:
       - no-new-privileges:true
     depends_on:
+      # Stops after this process, whose last runs it still books.
+      api:
+        condition: service_started
       mongodb-logins:
         condition: service_completed_successfully
       redis:
@@ -69,7 +72,8 @@ services:
       REDIS_KEY_PREFIX: librechat
       MEILI_HOST: http://meilisearch:7700
       RAG_API_URL: http://rag_api:${RAG_PORT:-8000}
-      # The web process reads the same value from .env.
+      # The web process has the same two values.
+      AGENT_HOST_TOKEN: ${AGENT_HOST_TOKEN:?Set AGENT_HOST_TOKEN in .env}
       AGENT_SIGNING_KEY: ${AGENT_SIGNING_KEY:?Set AGENT_SIGNING_KEY in .env}
       PROXY: ${PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
@@ -79,7 +83,6 @@ services:
       https_proxy: ${https_proxy:-}
       no_proxy: ${no_proxy:-localhost,127.0.0.1,::1},${NO_PROXY:-},api,mongodb,redis,meilisearch,rag_api,host.docker.internal
       LIBRECHAT_LOG_DIR: /app/data/logs
-    secrets: [agent-host-token]
     volumes:
       - ./librechat.yaml:/app/librechat.yaml:ro
       # With local file storage both processes read and write the same files.

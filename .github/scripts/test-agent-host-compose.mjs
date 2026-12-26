@@ -96,7 +96,7 @@ for (const name of ['WEB_ONLY', ...webSecrets]) assert.equal(host.environment[na
 for (const name of ['DOMAIN_CLIENT', 'DOMAIN_SERVER', ...Object.keys(shared)]) {
   assert.equal(host.environment[name], settings[name]);
 }
-for (const name of ['MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD', 'AGENT_HOST_TOKEN']) {
+for (const name of ['MONGO_ROOT_PASSWORD', 'MONGO_APP_PASSWORD']) {
   assert.equal(host.environment[name], undefined);
 }
 assert.ok(!host.volumes.some(({ target }) => target === '/app/.env'));
@@ -108,7 +108,12 @@ for (const { environment } of [api, host]) {
 assert.equal(api.environment.REDIS_KEY_PREFIX, host.environment.REDIS_KEY_PREFIX);
 
 assert.deepEqual(secrets['agent-host-token'].environment, 'AGENT_HOST_TOKEN');
-for (const { secrets: mounted } of [api, host]) assert.equal(mounted.length, 1);
+assert.equal(api.secrets.length, 1);
+/* In its environment, which its copy of `node` keeps to itself. */
+assert.equal(host.secrets, undefined);
+assert.equal(host.environment.AGENT_HOST_TOKEN, settings.AGENT_HOST_TOKEN);
+/* Compose stops a service before those it depends on. */
+assert.equal(host.depends_on.api.condition, 'service_started');
 assert.equal(host.stop_grace_period, '1m15s');
 
 assert.deepEqual(mongodb.command, ['mongod', '--auth']);
@@ -128,7 +133,7 @@ const { url, webUrl, tokenFile } = yaml.load(block).endpoints.agents.host;
 assert.equal(new URL(url).port, host.environment.PORT);
 assert.ok(services[new URL(url).hostname] && services[new URL(webUrl).hostname]);
 assert.equal(new URL(webUrl).port, String(api.ports[0].target));
-assert.equal(tokenFile, `/run/secrets/${host.secrets[0].source}`);
+assert.equal(tokenFile, `/run/secrets/${api.secrets[0].source}`);
 
 for (const name of [...Object.keys(logins), ...Object.keys(shared), 'REDIS_PASSWORD']) {
   assert.throws(() => configuration({ [name]: '' }), new RegExp(name));

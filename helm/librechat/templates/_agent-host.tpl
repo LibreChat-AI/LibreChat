@@ -30,7 +30,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end }}
 
-{{/* The file both processes read the shared token from, as `tokenFile` in librechat.yaml names it. */}}
+{{/* The file the web process reads the shared token from, as `tokenFile` in librechat.yaml names it. */}}
 {{- define "librechat.agentHost.tokenFile" -}}
 /etc/librechat/agent-host/token
 {{- end }}
@@ -39,6 +39,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - name: agent-host-token
   mountPath: {{ include "librechat.agentHost.tokenFile" . | dir }}
   readOnly: true
+{{- end }}
+
+{{/* The run process has it in its environment, which its copy of `node` keeps to itself. */}}
+{{- define "librechat.agentHost.tokenEnv" -}}
+{{- $token := .Values.agentHost.tokenSecret -}}
+- name: AGENT_HOST_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "agentHost.tokenSecret.name is required: a Secret with a random token of 32 characters or more" $token.name | quote }}
+      key: {{ $token.key | quote }}
 {{- end }}
 
 {{- define "librechat.agentHost.tokenVolume" -}}
