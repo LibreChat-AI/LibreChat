@@ -344,7 +344,11 @@ function getSkillToolDeps() {
 }
 
 function getSkillLearningDeps() {
-  return createSkillLearningDeps(db, canEditSkill);
+  return createSkillLearningDeps(db, canEditSkill, {
+    canCreateSkill,
+    historyConfigured: skillToolDeps.skillRevisions != null,
+    suggestionsConfigured: skillToolDeps.skillRevisions?.createSkillSuggestion != null,
+  });
 }
 
 module.exports = {

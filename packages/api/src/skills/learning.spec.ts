@@ -5,6 +5,7 @@ import { authorizeSkillWrite, resolveSkillLearningRun, shouldGuideSkill } from '
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { captureChatTurnOrigin } from '~/agents/chat/origin';
+import * as deployment from './deployment';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
@@ -36,7 +37,11 @@ function makeDeps(rows: SkillLearningTarget[], editable = true): SkillLearningDe
 }
 
 function call(path: string, id = 'call_1', toolName = 'edit_file'): Input {
-  return { toolName, toolInput: { path }, toolUseId: id } as unknown as Input;
+  const toolInput =
+    toolName === 'create_file'
+      ? { path, content: '# Skill\n\nInstructions.\n', overwrite: true, title: 'Create skill' }
+      : { path, old_text: 'One.', new_text: 'Two.', title: 'Update skill' };
+  return { toolName, toolInput, toolUseId: id } as unknown as Input;
 }
 
 const reviewSkill = { _id: 'skill_1', learning: 'review' as const, source: 'inline' };
@@ -298,5 +303,279 @@ describe('skill learning guidance', () => {
     ['the skill is not inline', {}, { ...own, source: 'github' }],
   ])('does not guide when %s', (_name, overrides, skill) => {
     expect(guide(overrides, skill)).toBe(false);
+  });
+});
+
+describe('pre-review refusals before asking', () => {
+  const signal = new AbortController().signal;
+  const editInput = (overrides: Record<string, unknown> = {}): Input =>
+    ({
+      toolName: 'edit_file',
+      toolUseId: 'call_pre',
+      executingAgentId: AGENT.id,
+      toolInput: {
+        path: 'skills/style/SKILL.md',
+        old_text: 'One.',
+        new_text: 'Two.',
+        title: 'Update instruction',
+        ...overrides,
+      },
+    }) as unknown as Input;
+
+  it('refuses a review-mode SKILL.md edit missing a title before asking', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [AGENT],
+      deps: makeDeps([{ ...reviewSkill, author: 'user_1' }]),
+    });
+    const output = await run!.hook(true)(editInput({ title: undefined }), signal);
+    expect(output.decision).toBe('deny');
+    expect(output.reason).toContain('Provide a short title');
+  });
+
+  it('refuses a review-mode edit when the caller lacks edit right on a known skill', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: makeDeps([{ ...reviewSkill, author: 'user_2' }], false),
+    });
+    const output = await run!.hook(true)(editInput(), signal);
+    expect(output.decision).toBe('deny');
+    expect(output.reason).toContain('Insufficient permissions');
+  });
+
+  it('refuses a review-mode edit on a known read-only GitHub skill before asking', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: makeDeps([{ _id: 'skill_1', learning: 'review', source: 'github', author: 'user_1' }]),
+    });
+    const output = await run!.hook(true)(editInput(), signal);
+    expect(output.decision).toBe('deny');
+    expect(output.reason).toContain('read-only');
+  });
+
+  it('refuses a create_file with broken YAML header or skill name mismatch before asking', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: makeDeps([]),
+    });
+    const broken = await run!.hook(true)(
+      {
+        toolName: 'create_file',
+        toolUseId: 'call_bad_yaml',
+        executingAgentId: AGENT.id,
+        toolInput: {
+          path: 'skills/fresh/SKILL.md',
+          content: '---\nname: fresh\ndescription: [unclosed\n---\nBody',
+        },
+      } as unknown as Input,
+      signal,
+    );
+    expect(broken.decision).toBe('deny');
+
+    const mismatch = await run!.hook(true)(
+      {
+        toolName: 'create_file',
+        toolUseId: 'call_mismatch',
+        executingAgentId: AGENT.id,
+        toolInput: {
+          path: 'skills/fresh/SKILL.md',
+          content: '---\nname: other\ndescription: Wrong name\n---\nBody',
+        },
+      } as unknown as Input,
+      signal,
+    );
+    expect(mismatch.decision).toBe('deny');
+    expect(mismatch.reason).toContain('must match path skill name');
+  });
+
+  it('does not leak a private skill of another user outside scope via a lazy subagent', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [
+        { id: 'primary', lazySubagentConfigs: [{ id: 'lazy', skillAuthoringAvailable: true }] },
+      ],
+      deps: makeDeps(
+        [{ _id: 'skill_secret', learning: 'review', source: 'github', author: 'user_2' }],
+        false,
+      ),
+    });
+    const output = await run!.hook(true)(
+      {
+        ...editInput({ path: 'skills/secret/SKILL.md' }),
+        executingAgentId: 'lazy',
+      } as unknown as Input,
+      signal,
+    );
+    expect(output.reason ?? '').not.toContain('read-only');
+    expect(output.reason ?? '').not.toContain('Insufficient permissions');
+  });
+
+  it('refuses create_file without CREATE right before asking under requireReviewForModelEdits', async () => {
+    const run = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: { ...makeDeps([]), canCreateSkill: async () => false },
+    });
+    const output = await run!.hook(true)(
+      {
+        toolName: 'create_file',
+        toolUseId: 'call_no_create',
+        executingAgentId: AGENT.id,
+        toolInput: {
+          path: 'skills/fresh/SKILL.md',
+          content: '---\nname: fresh\ndescription: New skill\n---\nBody',
+        },
+      } as unknown as Input,
+      signal,
+    );
+    expect(output.decision).toBe('deny');
+    expect(output.reason).toContain('Insufficient permissions to create skills');
+  });
+
+  it('refuses read-only deployment skill and bundled files on read-only skills before asking', async () => {
+    const deploymentId = '0123456789abcdef01234567';
+    const spy = jest
+      .spyOn(deployment, 'getDeploymentSkillById')
+      .mockImplementation((id) =>
+        id.toString() === deploymentId
+          ? ({ _id: deploymentId, name: 'house', source: 'deployment' } as never)
+          : null,
+      );
+    try {
+      const deploymentRun = resolveSkillLearningRun({
+        req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+        agents: [{ ...AGENT, accessibleSkillIds: [deploymentId] }],
+        deps: makeDeps([]),
+      });
+      const deploymentOut = await deploymentRun!.hook(true)(
+        editInput({ path: 'skills/house/SKILL.md' }),
+        signal,
+      );
+      expect(deploymentOut.decision).toBe('deny');
+      expect(deploymentOut.reason).toContain('read-only');
+    } finally {
+      spy.mockRestore();
+    }
+
+    const githubFileRun = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: makeDeps([{ _id: 'skill_1', learning: 'review', source: 'github', author: 'user_1' }]),
+    });
+    const githubFileOut = await githubFileRun!.hook(true)(
+      editInput({ path: 'skills/style/references/guide.md', title: undefined }),
+      signal,
+    );
+    expect(githubFileOut.decision).toBe('deny');
+    expect(githubFileOut.reason).toContain('read-only');
+  });
+
+  it('refuses edit_file preview with header error, skill name mismatch, or oversized body before asking', async () => {
+    const snapshot = {
+      _id: 'skill_1',
+      name: 'style',
+      description: 'Keep description',
+      body: '---\nname: style\ndescription: Keep description\n---\n\nOne.\n',
+      alwaysApply: false,
+    };
+    const run = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [AGENT],
+      deps: {
+        ...makeDeps([{ ...reviewSkill, author: 'user_1' }]),
+        getSkillById: async () => snapshot,
+      },
+    });
+    const hook = run!.hook(true);
+
+    const badHeader = await hook(
+      editInput({ old_text: 'description: Keep description', new_text: 'description: [unclosed' }),
+      signal,
+    );
+    expect(badHeader.decision).toBe('deny');
+
+    const mismatch = await hook(
+      editInput({ old_text: 'name: style', new_text: 'name: renamed' }),
+      signal,
+    );
+    expect(mismatch.decision).toBe('deny');
+    expect(mismatch.reason).toContain('must match path skill name');
+
+    const oversized = await hook(
+      editInput({ old_text: 'One.', new_text: 'x'.repeat(100_005) }),
+      signal,
+    );
+    expect(oversized.decision).toBe('deny');
+    expect(oversized.reason).toContain('100000');
+  });
+
+  it('refuses when history is not configured and skips title requirement for bundled files and off skills', async () => {
+    const noHistory = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [AGENT],
+      deps: { ...makeDeps([{ ...reviewSkill, author: 'user_1' }]), historyConfigured: false },
+    });
+    const historyOut = await noHistory!.hook(true)(editInput(), signal);
+    expect(historyOut.decision).toBe('deny');
+    expect(historyOut.reason).toContain('Skill history is not configured');
+
+    const withHistory = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [AGENT],
+      deps: makeDeps([{ ...reviewSkill, author: 'user_1' }]),
+    });
+    const bundledOut = await withHistory!.hook(true)(
+      editInput({ path: 'skills/style/references/guide.md', title: undefined }),
+      signal,
+    );
+    expect(bundledOut.decision).toBe('ask');
+
+    const offSkill = resolveSkillLearningRun({
+      req: makeReq(),
+      agents: [AGENT],
+      deps: makeDeps([{ _id: 'skill_1', learning: 'off', source: 'inline', author: 'user_1' }]),
+    });
+    expect(await offSkill!.hook(true)(editInput({ title: undefined }), signal)).toEqual({});
+  });
+
+  it('allows same-batch create plus edit to ask when CREATE is allowed, and denies identically without leaking private skills when CREATE is absent', async () => {
+    const canCreate = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: { ...makeDeps([]), canCreateSkill: async () => true },
+    });
+    const batchEdit = await canCreate!.hook(true)(
+      editInput({ path: 'skills/fresh/SKILL.md' }),
+      signal,
+    );
+    expect(batchEdit.decision).toBe('ask');
+
+    const noCreate = resolveSkillLearningRun({
+      req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
+      agents: [AGENT],
+      deps: {
+        findSkillsByName: async (name) =>
+          name === 'private-other'
+            ? [{ _id: 'skill_other', learning: 'review', source: 'github', author: 'user_2' }]
+            : [],
+        canEditSkill: async () => false,
+        canCreateSkill: async () => false,
+      },
+    });
+    const missing = await noCreate!.hook(true)(
+      editInput({ path: 'skills/missing/SKILL.md' }),
+      signal,
+    );
+    const priv = await noCreate!.hook(true)(
+      editInput({ path: 'skills/private-other/SKILL.md' }),
+      signal,
+    );
+    expect(missing.decision).toBe('deny');
+    expect(priv.decision).toBe('deny');
+    expect(priv.reason).toBe('Skill "private-other" not found or not accessible.');
+    expect(missing.reason).toBe('Skill "missing" not found or not accessible.');
   });
 });

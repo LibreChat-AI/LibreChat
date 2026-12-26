@@ -32,18 +32,31 @@ export function createSkillLearningDeps(
     | 'getSkillLearningTargets'
     | 'findEntriesByResource'
     | 'findSharedResourceIds'
-  >,
+  > &
+    Partial<Pick<AllMethods, 'getSkillById'>>,
   canEditSkill: SkillLearningDeps['canEditSkill'],
+  options?: Pick<
+    SkillLearningDeps,
+    'canCreateSkill' | 'historyConfigured' | 'suggestionsConfigured'
+  >,
 ): SkillLearningDeps {
   return {
     findSkillsByName: db.listSkillLearningTargets,
     getSkillsByIds: db.getSkillLearningTargets,
+    ...(db.getSkillById ? { getSkillById: (id) => db.getSkillById!(id) } : {}),
     findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
     findSharedSkillIds: (skillIds, ownerId) =>
       db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId, PermissionBits.EDIT),
     findEditableSharedAgentIds: (agentIds, ownerId) =>
       db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
     canEditSkill,
+    ...(options?.canCreateSkill ? { canCreateSkill: options.canCreateSkill } : {}),
+    ...(options?.historyConfigured !== undefined
+      ? { historyConfigured: options.historyConfigured }
+      : {}),
+    ...(options?.suggestionsConfigured !== undefined
+      ? { suggestionsConfigured: options.suggestionsConfigured }
+      : {}),
   };
 }
 

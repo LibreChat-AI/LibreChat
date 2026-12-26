@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { isUserEditableSkillSource } from 'librechat-data-provider';
+import {
+  skillEditTitle,
+  SKILL_BODY_MAX_LENGTH,
+  isUserEditableSkillSource,
+} from 'librechat-data-provider';
 import type { SkillLearningMode } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type {
@@ -15,19 +19,28 @@ import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { TurnSource } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
+  SKILL_MD,
+  MAX_AUTHORING_BYTES,
+  resolveSkillMdWrite,
+  validateSkillMdLimits,
+  parseSkillAuthoringPath,
+} from '~/skills/markdown';
+import {
   WRITE_TOOLS,
   readConfig,
   WRITE_TOOL_SET,
-  isSkillMdPath,
   isSuggestedReason,
-  skillNameFromPath,
   effectiveLearningMode,
 } from './mode';
 import { branches, release, states, noteSkillUsed, getSkillLearningState } from './state';
+import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { applyHostTextEdits } from '~/agents/files/processing';
+import { getDeploymentSkillById } from '~/skills/deployment';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { collectPolicyAgents } from '~/agents/hitl/byom';
 import { holdReason, isTrustedTool } from './provenance';
-import { EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { SKILL_FILE_PREFIX } from '~/agents/skills';
+import { normalizeEditArgs } from '~/agents/edits';
 import { isTriggered } from '~/agents/chat/origin';
 
 export interface SkillLearningRun {
@@ -295,52 +308,258 @@ function createDecision({
     const scope = agentId != null ? scopes.get(agentId) : undefined;
     return scope == null || scope.has(row._id.toString());
   };
-  return async (input) => {
+  const isKnownToCaller = (
+    row: SkillLearningTarget,
+    scope: ReadonlySet<string> | undefined,
+  ): boolean => {
+    if (row.author != null && row.author.toString() === req.user?.id) {
+      return true;
+    }
+    return scope != null && scope.has(row._id.toString());
+  };
+  const hasDeploymentSkill = (scope: ReadonlySet<string> | undefined, name: string): boolean => {
+    if (!scope) {
+      return false;
+    }
+    for (const skillId of scope) {
+      if (getDeploymentSkillById(skillId)?.name === name) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return async (input, signal) => {
     if (!WRITE_TOOL_SET.has(input.toolName)) {
       return {};
     }
-    const path = input.toolInput?.path;
-    const name = skillNameFromPath(path);
-    if (!name) {
+    const rawPath = input.toolInput?.path;
+    if (typeof rawPath !== 'string' || !rawPath.startsWith(SKILL_FILE_PREFIX)) {
       return {};
     }
     const id = input.toolUseId;
     const agentId = input.executingAgentId;
-    if (state.temporary) {
+    const deny = (reason: string): Decision => {
       state.ledger.delete(id);
-      return { decision: 'deny', reason: 'Skills cannot be changed in a temporary chat' };
+      return { decision: 'deny', reason };
+    };
+    if (state.temporary) {
+      return deny('Skills cannot be changed in a temporary chat');
     }
+    const parsedPath = parseSkillAuthoringPath(rawPath);
+    if (typeof parsedPath === 'string') {
+      return deny(parsedPath);
+    }
+    const { skillName: name, relativePath } = parsedPath;
+    const isSkillMd = relativePath === SKILL_MD;
+    const isCreate = input.toolName === CREATE_FILE_TOOL_NAME;
+    const isEdit = input.toolName === EDIT_FILE_TOOL_NAME;
+    const args = (input.toolInput ?? {}) as Record<string, unknown>;
+
+    if (isCreate) {
+      if (typeof args.content !== 'string') {
+        return deny(
+          'content is required. If the file is large, your response may have been cut off at the ' +
+            'output token limit before content finished. Keep the main file lean and move bulky ' +
+            'sections (templates, schemas, long docs) into separate files written in their own calls.',
+        );
+      }
+      if (Buffer.byteLength(args.content, 'utf8') > MAX_AUTHORING_BYTES) {
+        return deny(`content exceeds ${MAX_AUTHORING_BYTES} byte limit`);
+      }
+      if (isSkillMd) {
+        const limitError = validateSkillMdLimits({ skillName: name, content: args.content });
+        if (limitError) {
+          return deny(limitError);
+        }
+      }
+    }
+
+    let parsedEdits: ReturnType<typeof normalizeEditArgs> | undefined;
+    if (isEdit) {
+      parsedEdits = normalizeEditArgs(args as Parameters<typeof normalizeEditArgs>[0]);
+      if (typeof parsedEdits === 'string') {
+        return deny(parsedEdits);
+      }
+      for (const edit of parsedEdits) {
+        if (Buffer.byteLength(edit.new_text, 'utf8') > MAX_AUTHORING_BYTES) {
+          return deny(`edited content exceeds ${MAX_AUTHORING_BYTES} byte limit`);
+        }
+        if (isSkillMd && edit.new_text.length > SKILL_BODY_MAX_LENGTH) {
+          const limitError = validateSkillMdLimits({ skillName: name, content: edit.new_text });
+          if (limitError) {
+            return deny(limitError);
+          }
+        }
+      }
+    }
+
     /** Only a targeted `SKILL.md` edit can apply unreviewed. */
-    const candidate = input.toolName === EDIT_FILE_TOOL_NAME && isSkillMdPath(path, name);
+    const candidate = isEdit && isSkillMd;
+    const scope = agentId != null ? scopes.get(agentId) : undefined;
     try {
       const rows = await deps.findSkillsByName(name);
       const ids = new Set<string>();
       const targets = new Map<string, SkillLearningTarget>();
+      const editableRows: SkillLearningTarget[] = [];
+      let hasKnownUneditable = false;
+      let hasKnownReadOnly = hasDeploymentSkill(scope, name);
+
       await Promise.all(
         rows.map(async (row) => {
-          if (!isUserEditableSkillSource(row.source)) {
-            return;
-          }
-          if (effectiveLearningMode(row.learning, state.config) === 'off') {
-            return;
-          }
           if (!reachable(row, agentId)) {
             return;
           }
           const skillId = row._id.toString();
-          if (await deps.canEditSkill({ req, skillId })) {
+          const known = isKnownToCaller(row, scope);
+          const canEdit = await deps.canEditSkill({ req, skillId });
+          if (!canEdit) {
+            if (known) {
+              hasKnownUneditable = true;
+            }
+            return;
+          }
+          if (!isUserEditableSkillSource(row.source)) {
+            if (known) {
+              hasKnownReadOnly = true;
+            }
+            return;
+          }
+          editableRows.push(row);
+          if (effectiveLearningMode(row.learning, state.config) !== 'off') {
             ids.add(skillId);
             targets.set(skillId, row);
           }
         }),
       );
+
       if (ids.size === 0) {
-        if (state.config.requireReviewForModelEdits) {
-          return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
+        if (editableRows.length > 0) {
+          state.ledger.delete(id);
+          return {};
         }
-        state.ledger.delete(id);
-        return {};
+        if (hasKnownUneditable || hasKnownReadOnly) {
+          if (isCreate && isSkillMd && args.overwrite !== true) {
+            return deny(
+              `Skill "${name}" already exists. Use edit_file for targeted changes, or pass overwrite: true only if replacing the entire ${SKILL_FILE_PREFIX}${name}/${SKILL_MD} is intended.`,
+            );
+          }
+          if (hasKnownUneditable) {
+            return deny('Insufficient permissions to edit this skill.');
+          }
+          return deny(
+            isSkillMd
+              ? 'Externally managed skills are read-only.'
+              : 'Externally managed skill files are read-only.',
+          );
+        }
+        if (!state.config.requireReviewForModelEdits) {
+          state.ledger.delete(id);
+          return {};
+        }
+        if (deps.canCreateSkill && !(await deps.canCreateSkill({ req }))) {
+          return deny(
+            isCreate
+              ? 'Insufficient permissions to create skills.'
+              : `Skill "${name}" not found or not accessible.`,
+          );
+        }
+        if (isCreate && isSkillMd) {
+          const resolved = resolveSkillMdWrite({
+            content: args.content as string,
+            skillName: name,
+            existing: null,
+          });
+          if (resolved.status === 'error') {
+            return deny(resolved.error);
+          }
+          const limitError = validateSkillMdLimits({
+            skillName: name,
+            content: resolved.content,
+            description: resolved.description,
+            frontmatter: resolved.frontmatter,
+          });
+          if (limitError) {
+            return deny(limitError);
+          }
+        }
+        return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
       }
+
+      if (isCreate && isSkillMd && args.overwrite !== true) {
+        return deny(
+          `Skill "${name}" already exists. Use edit_file for targeted changes, or pass overwrite: true only if replacing the entire ${SKILL_FILE_PREFIX}${name}/${SKILL_MD} is intended.`,
+        );
+      }
+
+      if (isSkillMd) {
+        if (!skillEditTitle(args.title)) {
+          return deny('Provide a short title describing what changed in SKILL.md.');
+        }
+        if (!req.user?.id || deps.historyConfigured === false) {
+          return deny('Skill history is not configured.');
+        }
+        const [singleTarget] = targets.size === 1 ? targets.values() : [];
+        const snapshot =
+          singleTarget && deps.getSkillById
+            ? await deps.getSkillById(singleTarget._id.toString())
+            : null;
+        if (isCreate) {
+          const resolved = resolveSkillMdWrite({
+            content: args.content as string,
+            skillName: name,
+            existing: snapshot ?? { name, description: name, body: '' },
+          });
+          if (resolved.status === 'error') {
+            return deny(resolved.error);
+          }
+          const limitError = validateSkillMdLimits({
+            skillName: name,
+            content: resolved.content,
+            description: resolved.description,
+            frontmatter: resolved.frontmatter,
+          });
+          if (limitError) {
+            return deny(limitError);
+          }
+        } else if (isEdit && Array.isArray(parsedEdits) && snapshot) {
+          let preview: { content: string } | undefined;
+          try {
+            preview = await applyHostTextEdits(
+              snapshot.body ?? '',
+              parsedEdits,
+              req.config?.endpoints?.agents?.hostFileEdits,
+              signal,
+            );
+          } catch (editError) {
+            if (signal?.aborted) {
+              throw editError;
+            }
+          }
+          if (preview) {
+            if (Buffer.byteLength(preview.content, 'utf8') > MAX_AUTHORING_BYTES) {
+              return deny(`edited content exceeds ${MAX_AUTHORING_BYTES} byte limit`);
+            }
+            const resolved = resolveSkillMdWrite({
+              content: preview.content,
+              skillName: name,
+              existing: snapshot,
+            });
+            if (resolved.status === 'error') {
+              return deny(resolved.error);
+            }
+            const limitError = validateSkillMdLimits({
+              skillName: name,
+              content: resolved.content,
+              description: resolved.description,
+              frontmatter: resolved.frontmatter,
+            });
+            if (limitError) {
+              return deny(limitError);
+            }
+          }
+        }
+      }
+
       /** The replay of a call the user approved: their approval is the review, so it is not
        *  re-decided (a resumed run has no branch and would queue it as a suggestion). */
       if (approved.has(id)) {
@@ -368,6 +587,9 @@ function createDecision({
           agentId,
         });
         if (isSuggestedReason(held)) {
+          if (deps.suggestionsConfigured === false) {
+            return deny('Skill history is not configured.');
+          }
           state.ledger.set(id, { name, ids, agentId, verdict: 'suggest', reason: held });
           return {};
         }

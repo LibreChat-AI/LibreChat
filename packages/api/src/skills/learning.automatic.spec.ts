@@ -56,9 +56,13 @@ function makeDeps(
 }
 
 function edit(id = 'call_1', path = 'skills/style/SKILL.md', toolName = 'edit_file'): Input {
+  const toolInput =
+    toolName === 'create_file'
+      ? { path, content: '# Style\n\nUpdated.\n', overwrite: true, title: 'Rewrite style' }
+      : { path, old_text: 'One.', new_text: 'Two.', title: 'Refine style' };
   return {
     toolName,
-    toolInput: { path },
+    toolInput,
     toolUseId: id,
     executingAgentId: AGENT.id,
   } as unknown as Input;

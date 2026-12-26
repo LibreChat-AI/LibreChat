@@ -148,6 +148,8 @@ export function appendMissingAttachmentsNote(
   return fileContext ? `${fileContext}\n\n${note}` : note;
 }
 
+const MISSING_CONTAINER_CODES = new Set(['NoSuchBucket', 'ContainerNotFound']);
+
 /** Whether a storage backend reported that the requested object does not exist. */
 export function isStorageNotFoundError(error: unknown): boolean {
   if (typeof error !== 'object' || error == null) {
@@ -155,16 +157,28 @@ export function isStorageNotFoundError(error: unknown): boolean {
   }
   const storageError = error as {
     name?: string;
-    code?: string;
+    code?: string | number;
     status?: number;
     statusCode?: number;
+    details?: { errorCode?: string };
     response?: { status?: number };
     $metadata?: { httpStatusCode?: number };
   };
+  if (
+    (typeof storageError.name === 'string' && MISSING_CONTAINER_CODES.has(storageError.name)) ||
+    (typeof storageError.code === 'string' && MISSING_CONTAINER_CODES.has(storageError.code)) ||
+    (typeof storageError.details?.errorCode === 'string' &&
+      MISSING_CONTAINER_CODES.has(storageError.details.errorCode))
+  ) {
+    return false;
+  }
   return (
     storageError.name === 'NoSuchKey' ||
     storageError.code === 'NoSuchKey' ||
     storageError.code === 'ENOENT' ||
+    storageError.code === 'NotFound' ||
+    storageError.code === 'BlobNotFound' ||
+    storageError.code === 'storage/object-not-found' ||
     storageError.status === 404 ||
     storageError.statusCode === 404 ||
     storageError.response?.status === 404 ||
