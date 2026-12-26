@@ -13,6 +13,7 @@ on:
       - 'config/circular-deps.mjs'
       - 'config/jest.swc.cjs'
       - '.github/workflows/backend-review.yml'
+      - '.github/scripts/ci-changes.mjs'
       - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a backend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
@@ -40,6 +41,7 @@ on:
       - 'config/circular-deps.mjs'
       - 'config/jest.swc.cjs'
       - '.github/workflows/backend-review.yml'
+      - '.github/scripts/ci-changes.mjs'
       - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a backend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
@@ -68,13 +70,12 @@ permissions:
   contents: read
 
 concurrency:
-  # PR pushes supersede each other (per-PR canceling group). Push events get a PER-COMMIT group:
-  # dev-push runs are the post-merge safety net, and with a shared
-  # canceling group closely spaced merges cancel each other's runs — observed live on 2026-08-23,
-  # when three consecutive dev merges cancelled the runs that would have caught #15142's red
-  # (Codex P2 on #15145).
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  # PR pushes supersede each other (per-PR canceling group). Pushes to dev share a canceling
+  # group so rapid squash-merge bursts do not pile hundreds of superseded runs into the runner
+  # queue, while the latest dev commit always runs in full. Main, merge_group, and
+  # workflow_dispatch stay per-commit and non-canceling.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev-push' || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
 
 env:
   SCARF_ANALYTICS: 'false'
@@ -82,6 +83,39 @@ env:
   NODE_OPTIONS: '--max-old-space-size=${{ secrets.NODE_MAX_OLD_SPACE_SIZE || 6144 }}'
 
 jobs:
+  # Computes affected backend suites from the workspace dependency graph on pull requests.
+  # Strictly fail-open: push, merge_group, workflow_dispatch, root/shared/unknown edits, or
+  # any git/graph failure outputs true for every suite.
+  changes:
+    name: Detect affected backend suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.detect.outputs.api }}
+      data_schemas: ${{ steps.detect.outputs.data_schemas }}
+      packages_api: ${{ steps.detect.outputs.packages_api }}
+      golden: ${{ steps.detect.outputs.golden }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /api/package.json
+            /client/package.json
+            /packages/*/package.json
+            /.github/guard-specs.json
+            /.github/scripts/ci-changes.mjs
+
+      - name: Resolve affected suites
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node .github/scripts/ci-changes.mjs
+
   # Consolidates package builds, typechecks, OpenAPI checks, circular-dep checks, guard-spec
   # trigger checks, managed-sink verification, and data-provider tests onto a single runner.
   # No other job waits for this one; each test shard restores or builds the packages it reads
@@ -172,6 +206,7 @@ jobs:
           '
           start "Circular dependency checks" node config/circular-deps.mjs
           start "Guard spec triggers" node --test .github/scripts/guard-specs.test.mjs
+          start "Change graph selector" node --test .github/scripts/ci-changes.test.mjs
           start "Managed-sink inventory and loopback egress" bash -euo pipefail -c '
             node --test scripts/protection/sinks.test.mts
             node scripts/protection/sinks.mts scripts/protection/sinks.fixture.json
@@ -206,6 +241,8 @@ jobs:
 
   test-api:
     name: 'Tests: api (shard ${{ matrix.shard }}/5)'
+    needs: [changes]
+    if: needs.changes.outputs.api != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -272,6 +309,8 @@ jobs:
 
   test-data-schemas:
     name: 'Tests: data-schemas (shard ${{ matrix.shard }}/4)'
+    needs: [changes]
+    if: needs.changes.outputs.data_schemas != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -321,6 +360,8 @@ jobs:
 
   test-packages-api:
     name: 'Tests: @librechat/api (shard ${{ matrix.shard }}/6)'
+    needs: [changes]
+    if: needs.changes.outputs.packages_api != 'false'
     runs-on: ubuntu-latest
     # Suite typically completes in ~5 min on a warm runner, but tail-latency
     # cancellations have started showing up: tests are actively passing right
@@ -377,6 +418,8 @@ jobs:
   # Type checking e2e/golden runs once in the consolidated checks job above.
   golden:
     name: "Golden agent runs${{ matrix.host && ' in a process of their own' || '' }} (shard ${{ matrix.shard }}/3)"
+    needs: [changes]
+    if: needs.changes.outputs.golden != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -435,6 +478,7 @@ jobs:
   gate:
     name: backend
     needs:
+      - changes
       - checks
       - test-api
       - test-data-schemas
@@ -454,4 +498,14 @@ jobs:
       - name: Verify every backend job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          ALLOW_SKIPPED: >-
+            ${{
+              (needs.changes.result == 'success' && needs.changes.outputs.api == 'false' && 'test-api ' || '')
+            }}${{
+              (needs.changes.result == 'success' && needs.changes.outputs.data_schemas == 'false' && 'test-data-schemas ' || '')
+            }}${{
+              (needs.changes.result == 'success' && needs.changes.outputs.packages_api == 'false' && 'test-packages-api ' || '')
+            }}${{
+              (needs.changes.result == 'success' && needs.changes.outputs.golden == 'false' && 'golden' || '')
+            }}
         run: node .github/scripts/merge-gate.mjs verify

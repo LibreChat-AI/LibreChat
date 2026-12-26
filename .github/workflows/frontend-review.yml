@@ -14,6 +14,7 @@ on:
       - 'package-lock.json'
       - '.bun-version'
       - '.github/workflows/frontend-review.yml'
+      - '.github/scripts/ci-changes.mjs'
       - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a frontend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
@@ -37,6 +38,7 @@ on:
       - 'package-lock.json'
       - '.bun-version'
       - '.github/workflows/frontend-review.yml'
+      - '.github/scripts/ci-changes.mjs'
       - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a frontend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
@@ -54,18 +56,48 @@ permissions:
   contents: read
 
 concurrency:
-  # PR pushes supersede each other (per-PR canceling group). Push events get a PER-COMMIT group:
-  # dev-push runs are the post-merge safety net, and with a shared
-  # canceling group closely spaced merges cancel each other's runs — observed live on 2026-08-23,
-  # when three consecutive dev merges cancelled the runs that would have caught #15142's red
-  # (Codex P2 on #15145).
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  # PR pushes supersede each other (per-PR canceling group). Pushes to dev share a canceling
+  # group so rapid squash-merge bursts do not pile hundreds of superseded runs into the runner
+  # queue, while the latest dev commit always runs in full. Main, merge_group, and
+  # workflow_dispatch stay per-commit and non-canceling.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev-push' || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
 
 env:
   NODE_OPTIONS: '--max-old-space-size=${{ secrets.NODE_MAX_OLD_SPACE_SIZE || 6144 }}'
 
 jobs:
+  # Computes affected frontend suites from the workspace dependency graph on pull requests.
+  # Strictly fail-open: push, merge_group, workflow_dispatch, root/shared/unknown edits, or
+  # any git/graph failure outputs true for every suite.
+  changes:
+    name: Detect affected frontend suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      chat: ${{ steps.detect.outputs.chat }}
+      client: ${{ steps.detect.outputs.client }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /api/package.json
+            /client/package.json
+            /packages/*/package.json
+            /.github/guard-specs.json
+            /.github/scripts/ci-changes.mjs
+
+      - name: Resolve affected suites
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node .github/scripts/ci-changes.mjs
+
   # Keeps the job ID `client-build-regression` so `ci-setup.spec.ts` continues to validate
   # its shared `node-modules-e2e` restore/save cache contract. Runs the five lightweight
   # frontend checks (workspace package build, client typecheck, @librechat/client tests,
@@ -183,6 +215,8 @@ jobs:
 
   test-packages-chat:
     name: 'Tests: @librechat/chat (shard ${{ matrix.shard }}/2)'
+    needs: [changes]
+    if: needs.changes.outputs.chat != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -235,6 +269,8 @@ jobs:
 
   test-ubuntu:
     name: 'Tests: Ubuntu (shard ${{ matrix.shard }}/4)'
+    needs: [changes]
+    if: needs.changes.outputs.client != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -280,6 +316,7 @@ jobs:
   gate:
     name: frontend
     needs:
+      - changes
       - client-build-regression
       - test-packages-chat
       - test-ubuntu
@@ -297,4 +334,10 @@ jobs:
       - name: Verify every frontend job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          ALLOW_SKIPPED: >-
+            ${{
+              (needs.changes.result == 'success' && needs.changes.outputs.chat == 'false' && 'test-packages-chat ' || '')
+            }}${{
+              (needs.changes.result == 'success' && needs.changes.outputs.client == 'false' && 'test-ubuntu' || '')
+            }}
         run: node .github/scripts/merge-gate.mjs verify

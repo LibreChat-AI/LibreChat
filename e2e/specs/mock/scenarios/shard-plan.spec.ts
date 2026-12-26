@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test';
 import { inOneProject, repoRoot, run } from './lint.helpers';
 
 /**
- * CI splits the mock suite across forty-eight memory shards with
+ * CI splits the mock suite across thirty-six memory shards with
  * `.github/scripts/playwright-shards.mjs`, planned from the recorded timings every shard of a run
  * resolves alike, or from `e2e/timings.mock.json` when there are none. These scenarios run the
  * real `plan` and `record` commands, and the workflow's own timings step against a stand-in for
@@ -19,7 +19,7 @@ const SCRIPT = resolve(repoRoot, '.github/scripts/playwright-shards.mjs');
 const TIMINGS = resolve(repoRoot, 'e2e/timings.mock.json');
 const MOCK_DIR = resolve(repoRoot, 'e2e/specs/mock');
 const MOCK_CONFIG = resolve(repoRoot, 'e2e/playwright.config.mock.ts');
-const SHARDS = 48;
+const SHARDS = 36;
 
 /** A `playwright test --list --reporter=json` report: tests nested in a describe per file. */
 function listing(files: Record<string, number>) {
@@ -232,7 +232,7 @@ test.beforeEach(() => {
   inOneProject();
 });
 
-test('the committed timings plan the forty-eight memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
+test('the committed timings plan the thirty-six memory shards close to an even split @scenario:pr-memory-shards-finish-balanced', () => {
   const dir = scratch();
   try {
     const plan = planProject(dir, {
@@ -281,7 +281,7 @@ test('recorded timings reach every shard as the one copy the run resolved @scena
       2,
     );
     // Lanes resolve on their own runners and report the same plan to the gate.
-    const lanes = ['memory-1-of-48', 'memory-48-of-48', 'redis-transport-2-of-6'].map((lane) =>
+    const lanes = ['memory-1-of-36', 'memory-36-of-36', 'redis-transport-2-of-4'].map((lane) =>
       shardTimings(dir, lane, published),
     );
     expect(new Set(lanes.map(({ plan }) => plan)).size).toBe(1);
@@ -310,7 +310,7 @@ test('recorded timings that cannot be read leave every shard on the committed fi
   for (const recorded of unreadable) {
     const dir = scratch();
     try {
-      const { file, plan } = shardTimings(dir, 'memory-1-of-48', recorded);
+      const { file, plan } = shardTimings(dir, 'memory-1-of-36', recorded);
       expect(file, String(recorded)).toBe('e2e/timings.mock.json');
       expect(plan, String(recorded)).toMatch(/ the committed e2e\/timings\.mock\.json$/);
     } finally {
