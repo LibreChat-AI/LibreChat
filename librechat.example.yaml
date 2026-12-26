@@ -2194,6 +2194,20 @@ endpoints:
       # reasoningLabelMaxPerRun: 8
       modelDisplayLabel: 'Claude (Compatible)'
 
+    # CLōD Example (https://clod.io)
+    - name: 'CLōD'
+      apiKey: '${CLOD_API_KEY}'
+      baseURL: 'https://api.clod.io/v1'
+      models:
+        default:
+          - 'clod/qwen3p5-9b'
+          - 'clod/deepseek-v4-pro'
+          - 'clod/glm-5p3-flash'
+        fetch: true
+      titleConvo: true
+      titleModel: 'clod/qwen3p5-9b'
+      modelDisplayLabel: 'CLōD'
+
     # Groq Example
     - name: 'groq'
       apiKey: '${GROQ_API_KEY}'
