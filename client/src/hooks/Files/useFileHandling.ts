@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue, useSetRecoilState, useRecoilCallback } from 'recoil';
 import {
   megabyte,
+  ATTACHMENT_TEXT_LIMIT_CODE,
   QueryKeys,
   Constants,
   FileSources,
@@ -547,6 +548,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         const serverMessage = error?.response?.data?.message;
         if (error?.code === 'ERR_CANCELED') {
           setError('com_error_files_upload_canceled');
+        } else if (
+          error?.response?.data?.error === ATTACHMENT_TEXT_LIMIT_CODE ||
+          serverMessage === 'com_error_attachment_text_limit'
+        ) {
+          pushError(
+            localize('com_error_attachment_text_limit', {
+              filename: (body.get('file') as File | null)?.name ?? '',
+            }),
+          );
         } else if (serverMessage) {
           /** The server sends either a translation key or its own plain-text message */
           pushError(localize(serverMessage as TranslationKeys) || serverMessage);

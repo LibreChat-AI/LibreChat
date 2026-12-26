@@ -451,6 +451,7 @@ export function getAgentErrorMetadata(
       code?: string;
       type?: AgentRunBalanceError['type'];
       retryable?: boolean;
+      rejectedFileIds?: string[];
     }
   | undefined {
   if (error instanceof AgentModelPolicyError) {
@@ -491,7 +492,12 @@ export function getAgentErrorMetadata(
   if (!error || typeof error !== 'object') {
     return undefined;
   }
-  const candidate = error as { status?: unknown; statusCode?: unknown; code?: unknown };
+  const candidate = error as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    rejectedFileIds?: unknown;
+  };
   const status = candidate.status ?? candidate.statusCode;
   // A turn a subscription's host refused is a grant failure to the run host, and carries that
   // failure's MCP status as its code. Outward it is named for what it is, so a reader is never
@@ -505,6 +511,13 @@ export function getAgentErrorMetadata(
     ...(code != null && { code }),
     ...(code == null && !protectionEnabled && typeof candidate.code === 'string'
       ? { code: candidate.code }
+      : {}),
+    ...(!protectionEnabled &&
+    candidate.code === AGENT_ATTACHMENT_LIMIT_EXCEEDED &&
+    Array.isArray(candidate.rejectedFileIds) &&
+    candidate.rejectedFileIds.length > 0 &&
+    candidate.rejectedFileIds.every((id) => typeof id === 'string')
+      ? { rejectedFileIds: candidate.rejectedFileIds }
       : {}),
   };
 }
