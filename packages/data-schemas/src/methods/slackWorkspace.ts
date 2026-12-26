@@ -7,11 +7,13 @@ import type {
   SlackWorkspaceRecord,
   SlackClaimedInstall,
   SlackInstallGeneration,
+  SlackHeldCheck,
 } from '~/models/slackWorkspace';
 import type { BotManagerWriteResult, BotManagerUpdate } from './slackBotAccess';
 import type { SlackConnection } from './slackLinks';
 import {
   SLACK_APP_OWNER_PARTITION,
+  createSlackSetupModel,
   createSlackInstallModel,
   createSlackWorkspaceModel,
   createSlackInstallGenerationModel,
@@ -49,7 +51,15 @@ export interface SlackWorkspaceStorage {
     teamId?: string,
   ): Promise<Array<{ appId: string; encryptedSigningSecret: string }>>;
   /** Records Slack's address check, unless the secret it was signed with has been replaced. */
-  markEventsVerified(appId: string, encryptedSigningSecret: string, at: Date): Promise<void>;
+  markEventsVerified(appId: string, encryptedSigningSecret: string, at: Date): Promise<boolean>;
+  /** Notes that the current organization is creating a Slack app, for an hour from `at`. */
+  openSetup(at: Date): Promise<void>;
+  /** Keeps an address check while setup is open, only the newest few. False when it is not. */
+  holdAddressCheck(check: SlackHeldCheck): Promise<boolean>;
+  /** The kept checks that are less than an hour old at `at`, oldest first. */
+  heldAddressChecks(at: Date): Promise<SlackHeldCheck[]>;
+  /** Takes kept checks out of the setup. True for only one of the callers that want the same ones. */
+  claimAddressChecks(signatures: string[]): Promise<boolean>;
   configureApp(
     input: Required<Pick<SlackInstallGeneration, 'appId' | 'clientId'>> &
       Pick<SlackInstallGeneration, 'name' | 'encryptedClientSecret' | 'encryptedSigningSecret'>,
@@ -124,6 +134,10 @@ function metadata(record: SlackWorkspaceRecord): SlackWorkspaceMetadata {
 const OWNER_CLAIM_LEASE_MS = 30_000;
 /** An unsigned-in request can ask for every secret to be tried, so the newest apps bound it. */
 const SIGNER_APP_LIMIT = 100;
+/** How long after its last opening a setup still answers, and how long a check stays usable. */
+const SETUP_WINDOW_MS = 60 * 60 * 1000;
+/** Anybody can send a check while a setup is open, so only the newest are kept. */
+const HELD_CHECK_LIMIT = 8;
 
 /** Another installation already holds the app's place in this Slack team, or legacy `slack_active_app` has not been retired yet. */
 function isOccupied(mongoose: typeof import('mongoose'), error: unknown): boolean {
@@ -144,10 +158,12 @@ export function createSlackWorkspaceStorage(
   const botAccess = createSlackBotAccess(mongoose);
   const flows = createSlackInstallModel(mongoose);
   const generations = createSlackInstallGenerationModel(mongoose);
+  const setups = createSlackSetupModel(mongoose);
   const ensureIndexes = createChannelIndexGate(() => [
     workspaces,
     flows,
     generations,
+    setups,
     createAclEntryModel(mongoose),
   ]);
 
@@ -200,6 +216,8 @@ export function createSlackWorkspaceStorage(
       throw error;
     }
   }
+
+  const setupKey = () => ({ partition: tenant() || '_', tenantId: tenant() ?? null });
 
   const isActive = async (appId: string) =>
     (await workspaces
@@ -432,10 +450,54 @@ export function createSlackWorkspaceStorage(
       }));
     },
     async markEventsVerified(appId, encryptedSigningSecret, at) {
-      await generations.updateOne(
+      const { matchedCount } = await generations.updateOne(
         { ...appKey(appId), encryptedSigningSecret },
-        { $set: { eventsVerifiedAt: at } },
+        /* A kept check is older than a request that arrived while it waited. */
+        { $max: { eventsVerifiedAt: at } },
       );
+      return matchedCount > 0;
+    },
+    async openSetup(at) {
+      await ensureIndexes();
+      const write = () =>
+        setups.updateOne(
+          setupKey(),
+          {
+            $set: { expiresAt: new Date(at.getTime() + SETUP_WINDOW_MS) },
+            $pull: { checks: { at: { $lte: new Date(at.getTime() - SETUP_WINDOW_MS) } } },
+            $setOnInsert: { tenantId: tenant() },
+          },
+          { upsert: true },
+        );
+      try {
+        await write();
+      } catch (error) {
+        // Another admin has just opened it.
+        if (!(error instanceof mongoose.mongo.MongoServerError && error.code === 11000))
+          throw error;
+        await write();
+      }
+    },
+    async holdAddressCheck(check) {
+      const { matchedCount } = await setups.updateOne(
+        { ...setupKey(), expiresAt: { $gt: check.at } },
+        { $push: { checks: { $each: [check], $slice: -HELD_CHECK_LIMIT } } },
+      );
+      return matchedCount > 0;
+    },
+    async heldAddressChecks(at) {
+      const setup = await setups
+        .findOne({ ...setupKey(), expiresAt: { $gt: at } })
+        .read('primary')
+        .lean();
+      const since = at.getTime() - SETUP_WINDOW_MS;
+      return (setup?.checks ?? []).filter((check) => check.at.getTime() > since);
+    },
+    async claimAddressChecks(signatures) {
+      const { modifiedCount } = await setups.updateOne(setupKey(), {
+        $pull: { checks: { signature: { $in: signatures } } },
+      });
+      return modifiedCount > 0;
     },
     async configureApp(input, userId, expectedRevision) {
       const parsedName = slackAppNameSchema.optional().safeParse(input.name);

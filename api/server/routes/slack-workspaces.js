@@ -17,6 +17,7 @@ router.get(
 router.get('/workspaces', requireJwtAuth, handlers.list);
 router.get('/workspaces/apps', requireJwtAuth, handlers.apps);
 router.put('/workspaces/apps', requireJwtAuth, requireSameOrigin, handlers.configureApp);
+router.post('/workspaces/apps/setup', requireJwtAuth, requireSameOrigin, handlers.openSetup);
 router.post(
   '/workspaces/apps/:appId/remove',
   requireJwtAuth,

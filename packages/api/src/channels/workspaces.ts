@@ -14,6 +14,8 @@ import type {
   SlackInstallRecord,
   SlackClaimedInstall,
 } from '@librechat/data-schemas';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { signsSlackRequest } from './signing';
 
 export const SLACK_WORKSPACE_CALLBACK_PATH = '/api/channels/workspaces/oauth/callback';
 
@@ -143,10 +145,44 @@ export function createSlackWorkspaceService(deps: {
   config: (appId?: string) => Promise<SlackWorkspaceApp | undefined>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   encrypt: (token: string) => Promise<string>;
+  decrypt: (value: string) => Promise<string>;
   fetch: SlackWorkspaceFetch;
   now?: () => number;
+  logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }) {
   const now = deps.now ?? Date.now;
+
+  /** Whether another saved app of the organization has this secret, so neither can be told apart. */
+  async function isSharedSecret(appId: string, secret: string): Promise<boolean> {
+    const others = (await deps.storage.signingSecrets()).filter((app) => app.appId !== appId);
+    const secrets = await Promise.all(
+      others.map((app) => deps.decrypt(app.encryptedSigningSecret).catch(() => undefined)),
+    );
+    return secrets.includes(secret);
+  }
+
+  /** Records the address check Slack sent before this secret was saved, when one was kept. */
+  async function confirmHeldCheck(
+    appId: string,
+    secret: string,
+    encrypted: string,
+  ): Promise<Date | undefined> {
+    try {
+      const signed = (await deps.storage.heldAddressChecks(new Date(now()))).filter((check) =>
+        signsSlackRequest(secret, { ...check, body: Buffer.from(check.body, 'base64') }),
+      );
+      const newest = signed[signed.length - 1];
+      if (!newest) return;
+      /* Claimed before anything is recorded, so that one check never counts for two saves. */
+      if (!(await deps.storage.claimAddressChecks(signed.map((check) => check.signature)))) return;
+      if (await isSharedSecret(appId, secret)) return;
+      if (!(await deps.storage.markEventsVerified(appId, encrypted, newest.at))) return;
+      return newest.at;
+    } catch (error) {
+      /* The app is saved; a later check or message still shows that Slack reaches it. */
+      deps.logError(getSafeErrorMetadata(error));
+    }
+  }
 
   function inScope(principal: SlackWorkspacePrincipal): boolean {
     const tenant = getTenantId();
@@ -181,7 +217,12 @@ export function createSlackWorkspaceService(deps: {
         principal.id,
         configuration.expectedRevision,
       );
-      return saved ? { ok: true, value: saved } : failure('stale_install');
+      if (!saved) return failure('stale_install');
+      const verifiedAt =
+        encryptedSigningSecret &&
+        (await confirmHeldCheck(saved.appId, configuration.signingSecret!, encryptedSigningSecret));
+      if (!verifiedAt) return { ok: true, value: saved };
+      return { ok: true, value: { ...saved, eventsVerifiedAt: verifiedAt.toISOString() } };
     },
     async removeApp(
       principal: SlackWorkspacePrincipal,

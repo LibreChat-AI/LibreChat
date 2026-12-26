@@ -82,6 +82,9 @@ export default function Add({
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
     { getNextPageParam: (page) => page.next },
   );
+  /* Lets LibreChat answer the address check Slack sends for the app being created. A failure
+     costs only that: Slack offers Retry once the app is saved. */
+  const { mutate: openSetup } = useMutation({ mutationFn: () => dataService.openSlackSetup() });
   const save = useMutation({
     mutationKey: [MutationKeys.slackApps, principalKey, 'save'],
     mutationFn: async () => {
@@ -129,6 +132,7 @@ export default function Add({
     save.reset();
     setChecked(false);
     setForm(empty);
+    openSetup();
   };
   const label = (
     <>
@@ -279,7 +283,12 @@ export default function Add({
                 {manifest !== '' && (
                   <div className="flex flex-col items-start gap-2">
                     <Button asChild variant="outline">
-                      <a href={slackCreateUrl(manifest)} target="_blank" rel="noopener noreferrer">
+                      <a
+                        href={slackCreateUrl(manifest)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => openSetup()}
+                      >
                         {localize('com_ui_channels_create_in_slack')}
                         <ExternalLink className="size-4" aria-hidden="true" />
                       </a>

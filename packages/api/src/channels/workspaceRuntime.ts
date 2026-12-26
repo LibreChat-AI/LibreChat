@@ -123,6 +123,7 @@ export function createSlackWorkspaceRuntime(
     config,
     canManage,
     encrypt: encryptCredential,
+    decrypt: decryptCredential,
   });
   return createSlackWorkspaceHandlers({
     ...deps,

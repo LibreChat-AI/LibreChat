@@ -3,6 +3,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import supertest from 'supertest';
 import session from 'express-session';
+import { createHmac } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
   FileSources,
@@ -100,6 +101,7 @@ describe('Slack workspace installation', () => {
         'SlackWorkspace',
         'SlackInstall',
         'SlackInstallGeneration',
+        'SlackSetup',
         'AclEntry',
         'Session',
         'User',
@@ -126,6 +128,8 @@ describe('Slack workspace installation', () => {
       canManage,
       fetch: request,
       encrypt: encryptCredential,
+      decrypt: decryptCredential,
+      logError: jest.fn(),
     });
     process.env.JWT_SECRET = 'slack-workspace-test-secret';
     await signIn();
@@ -204,6 +208,85 @@ describe('Slack workspace installation', () => {
     expect(
       await scoped(() => service.configureApp(principal, { ...input, clientSecret: '' })),
     ).toEqual({ ok: false, error: { code: 'invalid_install' } });
+  });
+
+  describe('address checks kept during setup', () => {
+    const at = new Date();
+    const check = (secret: string, age = 0) => {
+      const timestamp = String(Math.floor(at.getTime() / 1000) - age);
+      const body = '{"type":"url_verification","challenge":"check"}';
+      const digest = createHmac('sha256', secret).update(`v0:${timestamp}:${body}`).digest('hex');
+      return {
+        at,
+        timestamp,
+        signature: `v0=${digest}`,
+        body: Buffer.from(body).toString('base64'),
+      };
+    };
+    const save = async (appId: string, signingSecret: string, expectedRevision?: string) => {
+      const input = { appId, clientId: '123.456', clientSecret: 'client', signingSecret };
+      const result = await scoped(() =>
+        service.configureApp(principal, { ...input, expectedRevision }),
+      );
+      if (!result.ok) throw new Error(result.error.code);
+      return result.value;
+    };
+    const hold = (...checks: Array<ReturnType<typeof check>>) =>
+      scoped(async () => {
+        await storage.openSetup(at);
+        for (const held of checks) await storage.holdAddressCheck(held);
+      });
+    const kept = () => scoped(() => storage.heldAddressChecks(new Date()));
+    const listed = async (appId: string) =>
+      (await scoped(() => storage.apps())).apps.find((one) => one.appId === appId);
+    it('records one once the secret that signed it is saved', async () => {
+      await hold(check('first-app'), check('second-app'));
+      const mistaken = await save('A123', 'mistyped');
+      expect(mistaken.eventsVerifiedAt).toBeUndefined();
+      const corrected = await save('A123', 'first-app', mistaken.revision);
+      expect(corrected.eventsVerifiedAt).toBe(at.toISOString());
+      expect((await save('A456', 'second-app')).eventsVerifiedAt).toBe(at.toISOString());
+      expect(await kept()).toEqual([]);
+    });
+
+    it('never records an app whose secret another app has', async () => {
+      await save('A123', 'shared');
+      await hold(check('shared'));
+      expect((await save('A456', 'shared')).eventsVerifiedAt).toBeUndefined();
+      expect(await listed('A123')).not.toHaveProperty('eventsVerifiedAt');
+      expect(await kept()).toEqual([]);
+    });
+
+    it('lets only one of two claims have a check', async () => {
+      await hold(check('first-app'));
+      const claim = () => scoped(() => storage.claimAddressChecks([check('first-app').signature]));
+      expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
+    });
+
+    it('records nothing when the check cannot be claimed', async () => {
+      await hold(check('first-app'));
+      jest.spyOn(storage, 'claimAddressChecks').mockRejectedValueOnce(new Error('unavailable'));
+      expect((await save('A123', 'first-app')).eventsVerifiedAt).toBeUndefined();
+      expect(await listed('A123')).not.toHaveProperty('eventsVerifiedAt');
+    });
+
+    it('passes over a broken kept entry', async () => {
+      await hold(check('first-app'), { ...check('first-app', 1), signature: 'v0=short' });
+      expect((await save('A123', 'first-app')).eventsVerifiedAt).toBe(at.toISOString());
+    });
+
+    it('keeps the later time of a check that arrived while a kept one waited', async () => {
+      await hold(check('first-app'));
+      const later = new Date(at.getTime() + 60_000);
+      const claim = storage.claimAddressChecks.bind(storage);
+      jest.spyOn(storage, 'claimAddressChecks').mockImplementationOnce(async (signatures) => {
+        const [{ encryptedSigningSecret }] = await storage.signingSecrets('A123');
+        await storage.markEventsVerified('A123', encryptedSigningSecret, later);
+        return claim(signatures);
+      });
+      await save('A123', 'first-app');
+      expect((await listed('A123'))?.eventsVerifiedAt).toBe(later.toISOString());
+    });
   });
 
   it('rejects users without organization management permission before creating an attempt', async () => {
@@ -529,6 +612,7 @@ describe('Slack workspace installation', () => {
     server.get('/workspaces', handlers.list);
     server.get('/workspaces/apps', handlers.apps);
     server.put('/workspaces/apps', handlers.configureApp);
+    server.post('/workspaces/apps/setup', handlers.openSetup);
     server.post('/workspaces/apps/:appId/remove', handlers.removeApp);
     server.get('/workspaces/:workspaceId/managers', handlers.managers);
     server.get('/workspaces/:workspaceId/managers/search', handlers.searchManagers);
@@ -761,6 +845,14 @@ describe('Slack workspace installation', () => {
       .send(input)
       .expect(403);
     expect(await scoped(() => storage.app('A123'))).toBeNull();
+    const open = () =>
+      http().post('/workspaces/apps/setup').set('x-test-user', 'yes').set('x-test-tenant', 'org-a');
+    await http().post('/workspaces/apps/setup').expect(401);
+    canManage.mockResolvedValueOnce(false);
+    await open().expect(403);
+    expect(await db.models.SlackSetup.countDocuments()).toBe(0);
+    await open().expect(204);
+    expect(await db.models.SlackSetup.findOne().lean()).toMatchObject({ partition: 'org-a' });
     const saved = await http()
       .put('/workspaces/apps')
       .set('x-test-user', 'yes')

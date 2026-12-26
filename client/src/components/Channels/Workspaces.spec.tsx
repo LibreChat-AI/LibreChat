@@ -25,6 +25,7 @@ jest.mock('librechat-data-provider', () => {
       sendSlackWorkspaceTest: jest.fn(),
       removeSlackApp: jest.fn(),
       configureSlackApp: jest.fn(),
+      openSlackSetup: jest.fn(),
       getSlackWorkspaceRoutes: jest.fn(),
       getSlackWorkspaceChannels: jest.fn(),
       assignSlackWorkspaceRoute: jest.fn(),
@@ -549,6 +550,8 @@ test('Add Slack app saves a new app from its own dialog and offers it to connect
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_apps_add' }));
   const form = await screen.findByRole('dialog', { name: 'com_ui_slack_apps_add' });
+  /* The create step is open, so LibreChat is told to answer Slack's address check. */
+  expect(dataService.openSlackSetup).toHaveBeenCalled();
   await user.type(within(form).getByLabelText('com_ui_slack_apps_app_id'), 'A555');
   await user.type(within(form).getByLabelText('com_ui_slack_apps_client_id'), '5.5');
   await user.type(within(form).getByLabelText('com_ui_slack_apps_client_secret'), 'secret');

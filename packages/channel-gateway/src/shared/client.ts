@@ -34,7 +34,7 @@ const appSecuritySchema = z.object({
   signingSecret: z.string().min(1).max(512),
 });
 const signerSchema = z.discriminatedUnion('signed', [
-  z.object({ signed: z.literal(false) }),
+  z.object({ signed: z.literal(false), held: z.boolean().optional() }),
   z.object({ signed: z.literal(true), appId: identifier.optional() }),
 ]);
 const scopeSchema = z.object({ tenantId: tenantIdSchema, channelId: identifier });
@@ -91,7 +91,10 @@ export class WorkspaceClient extends ServiceClient {
     return result;
   }
   async signer(input: SharedSlackSignedRequest, signal?: AbortSignal): Promise<SharedSlackSigner> {
-    return signerSchema.parse(await this.request<unknown>(`${root}/signer`, input, signal));
+    /* Says that this gateway answers a held check; a server that does not hold any ignores it. */
+    return signerSchema.parse(
+      await this.request<unknown>(`${root}/signer?heldChecks=1`, input, signal),
+    );
   }
   async route(
     tenantId: string,

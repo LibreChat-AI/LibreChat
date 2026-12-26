@@ -43,7 +43,12 @@ function fixture(messageAdapter?: boolean) {
     CHANNEL_SERVICE_TOKEN: 'test-service-token-32-characters-minimum',
   });
   if (bootstrap.mode !== 'shared') throw new Error('Expected shared config');
-  const calls: Array<{ path: string; tenant: string | null; body: Record<string, unknown> }> = [];
+  const calls: Array<{
+    path: string;
+    search: string;
+    tenant: string | null;
+    body: Record<string, unknown>;
+  }> = [];
   let unmapped: 'unmapped' | 'retired_thread' | undefined;
   let routingGate: Promise<void> | undefined;
   /** Absent stands for a server from before the signer route. */
@@ -52,10 +57,10 @@ function fixture(messageAdapter?: boolean) {
   const normalize = jest.fn(slack.channels.normalize);
   const transport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
     async (input, init) => {
-      const path = new URL(String(input)).pathname;
+      const { pathname: path, search } = new URL(String(input));
       const body = JSON.parse(String(init?.body ?? '{}'));
       const tenant = new Headers(init?.headers).get('X-Tenant-Id');
-      calls.push({ path, tenant, body });
+      calls.push({ path, search, tenant, body });
       if (path.endsWith('/service/workspaces')) return json({ ...settings, messageAdapter });
       if (path.endsWith('/signer')) {
         if (signer !== 'stalls') return signer ? json(signer) : json({}, 404);
@@ -807,6 +812,16 @@ describe('callback addresses that name no app', () => {
     /* Two apps hold the secret: Slack is shown a failure rather than a check nothing records. */
     current.setSigner({ signed: true });
     expect((await send('/slack/events/org.a', check)).status).toBe(401);
+  });
+
+  it('answers a kept address check in plain text, for an app that is being created', async () => {
+    current.setSigner({ signed: false, held: true });
+    const answer = await send('/slack/events/org.a', check);
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(answer.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await answer.text()).toBe('the-challenge');
+    expect(called('/signer')[0].search).toBe('?heldChecks=1');
   });
 
   it('refuses what no saved app can have sent without asking the server', async () => {
