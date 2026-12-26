@@ -146,6 +146,8 @@ export interface Admitted {
 export type RunAnswers = <T extends RunQuestion>(
   schema: z.ZodType<T>,
   work: (admitted: Admitted, question: T) => Promise<object | null>,
+  /** For what a run may still ask once it is over, however long ago. */
+  options?: { afterEnd: true },
 ) => (req: { body?: unknown }, res: Response) => Promise<void>;
 
 /**
@@ -177,13 +179,13 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
   }
 
   /** The run and its user, while the run may still ask. */
-  async function admit({ ticket, turn }: RunQuestion): Promise<Admitted> {
+  async function admit({ ticket, turn }: RunQuestion, afterEnd = false): Promise<Admitted> {
     const run = readRunTicket(ticket, deps.signingSecret());
     if (!run) throw new RunRefusal('invalid_run_ticket');
     const { userId, tenantId } = run;
     const [endedAt, found, isActive] = await tenantStorage.run({ tenantId, userId }, async () =>
       Promise.all([
-        endOf(run, turn),
+        afterEnd ? undefined : endOf(run, turn),
         deps.db.findUser({ _id: userId }),
         deps.db.isAgentTriggerPrincipalActive(userId),
       ]),
@@ -220,12 +222,12 @@ export function createRunAnswers(graceMs: () => number, deps: RunQuestionDepende
     refuse(res, retryable ? 503 : 502, { code, retryable });
   }
 
-  return (schema, work) => async (req, res) => {
+  return (schema, work, options) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return refuse(res, 400, { code: 'invalid_token_request' });
     try {
-      const admitted = await admit(parsed.data);
+      const admitted = await admit(parsed.data, options?.afterEnd);
       const { userId, tenantId } = admitted.run;
       res.json(
         await tenantStorage.run({ tenantId, userId }, async () => work(admitted, parsed.data)),

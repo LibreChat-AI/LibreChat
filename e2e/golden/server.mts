@@ -95,8 +95,10 @@ const SECRETS = {
   JWT_SECRET: secret(32),
   JWT_REFRESH_SECRET: secret(32),
 };
-/** What signs people in, also to the file search. The process that executes runs refuses it. */
+/** What signs people in, and what opens stored secrets. The process that executes runs refuses it. */
 const LOGIN = {
+  CREDS_KEY: undefined,
+  CREDS_IV: undefined,
   JWT_SECRET: undefined,
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
@@ -248,9 +250,8 @@ export class Server {
     if (this.setup.host) {
       fs.writeFileSync(this.tokenFile, secret(32));
       /* The web process's own file, which the other process must not read. */
-      const { JWT_SECRET, JWT_REFRESH_SECRET } = SECRETS;
-      const file = `JWT_SECRET=${JWT_SECRET}\nJWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}\n`;
-      fs.writeFileSync(path.join(this.home, '.env'), file);
+      const file = Object.entries(SECRETS).map(([name, value]) => `${name}=${value}\n`);
+      fs.writeFileSync(path.join(this.home, '.env'), file.join(''));
     }
     if (this.setup.linked) {
       this.link = new Link(() => this.host);

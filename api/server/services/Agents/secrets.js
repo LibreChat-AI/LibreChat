@@ -10,10 +10,12 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getAppConfig } = require('~/server/services/Config');
 const { getActionFlowStateManager } = require('~/config');
 const getLogStores = require('~/cache/getLogStores');
+const { readGrant } = require('./host');
 const db = require('~/models');
 
 module.exports = {
   db,
+  readGrant,
   hasCapability,
   getEffectivePermissions,
   readValue: createToolValueReader(db),

@@ -375,20 +375,6 @@ function adoptCredentialFile(
   return true;
 }
 
-/**
- * For a process that opens stored secrets but signs nobody in: takes the two keys for that from
- * the environment and creates none, because a new key could not open what is stored.
- */
-export function requireStorageCredentials(env: NodeJS.ProcessEnv = process.env): void {
-  for (const name of ['CREDS_KEY', 'CREDS_IV'] as const) {
-    if (!isUsableTemporaryCredential(name, env[name])) {
-      throw new Error(
-        `[credentials] ${name} must be set to the value that the web process uses. This process creates none.`,
-      );
-    }
-  }
-}
-
 export function bootstrapCredentials(): CredentialRuntimeState {
   cleanClientVariables();
   const existingState = getRuntimeState();

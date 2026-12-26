@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Located, LocateQuestion } from '../events/locate';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
+import type { AutomationCall } from '../automations/call';
+import type { MCPOAuthTokens } from '~/mcp/oauth/types';
 
 /** The generation a chat turn began, or the one it answered. */
 export interface TurnGeneration {
@@ -60,13 +63,60 @@ export interface RunSecrets {
   /** Signs the person in to the file search, for their own files or also those of an agent or a
    *  member of the run's project. */
   search: (entityId?: string) => Promise<string>;
+  servers: RunServers;
+  /** Has the web process post the answer of an event run that ended. */
+  answer: (row: EventRow) => Promise<void>;
+  /** Has the web process look up an item that the run wants to follow. */
+  find: (question: LocateQuestion) => Promise<Located>;
+  /** Has the web process execute a call of a tool for schedules or subscriptions. */
+  automate: (call: AutomationCall, signal?: AbortSignal) => Promise<Record<string, unknown>>;
+  /** The opened credentials of the settings that apply to the user now, by their stored form. */
+  settings: () => Promise<Map<string, string>>;
+}
+
+/** One MCP server, as the run knows it. */
+export interface RunServerQuestion {
+  server: string;
+  /** Tells the web process whether it knows the same server by this name. */
+  generation: string;
+  /** What the server's address asks for of the request. */
+  body?: Record<string, string | undefined>;
+  /** The token an API caller sent, where the server's address or sign-in is made from it. */
+  caller?: { access_token: string; expires_at?: number };
+}
+
+export interface RunTokenQuestion extends RunServerQuestion {
+  /** The server refused the tokens of `rejected`, so they are replaced before they expire. */
+  renew?: boolean;
+  rejected?: string | null;
+}
+
+/** What a run asks for to use MCP servers. */
+export interface RunServers {
+  /** The key of a server from the database, or nothing where it does not open. */
+  key: (question: { id: string; mark: string }) => Promise<string | null>;
+  /** What the person saved for these servers, by server and field. */
+  values: (plugins: string[]) => Promise<Record<string, Record<string, string>>>;
+  /** Has the servers of the person's settings inspected, or the one that failed. */
+  inspect: (server?: string) => Promise<void>;
+  /** The person's tokens for a server, or nothing where they have to sign in. */
+  tokens: (question: RunTokenQuestion, signal?: AbortSignal) => Promise<MCPOAuthTokens | null>;
+  /** Opens a sign-in. Nothing where the person has just finished one. */
+  signIn: (question: RunServerQuestion, signal?: AbortSignal) => Promise<string | null>;
+}
+
+/** The run of a subscription that an event started, by the key of its delivery. */
+export interface EventRow {
+  subscription: string;
+  key: string;
+  occurredAt: number;
 }
 
 /** What the web process sent with the run, so that using it takes no question. */
 export interface RunGrant {
   keys: RunKeys;
   /** Credentials from the settings that apply to the run's user, by their stored form. */
-  settings: ReadonlyMap<string, string>;
+  settings: Map<string, string>;
 }
 
 interface RunContext {

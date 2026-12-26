@@ -8,7 +8,6 @@ import {
   getCredentialFingerprints,
   getCredentialRuntimeState,
   isLegacyCredential,
-  requireStorageCredentials,
 } from './credentials';
 import {
   expectPrivateWindowsAcl,
@@ -29,22 +28,6 @@ function resetCredentialRuntime(): void {
     Record<symbol, CredentialRuntimeState | undefined>;
   delete runtime[credentialRuntimeKey];
 }
-
-describe('requireStorageCredentials', () => {
-  const env = { CREDS_KEY: 'a'.repeat(64), CREDS_IV: 'b'.repeat(32) };
-
-  it('takes the two keys and creates none', () => {
-    const given = { ...env };
-    expect(() => requireStorageCredentials(given)).not.toThrow();
-    expect(given).toEqual(env);
-  });
-
-  it.each(['CREDS_KEY', 'CREDS_IV'])('refuses to go on without %s', (name) => {
-    const given: NodeJS.ProcessEnv = { ...env, [name]: undefined };
-    expect(() => requireStorageCredentials(given)).toThrow(name);
-    expect(given[name]).toBeUndefined();
-  });
-});
 
 describe('credentials', () => {
   const originalEnv = process.env;

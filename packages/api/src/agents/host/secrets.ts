@@ -5,11 +5,15 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 /**
  * What only the web process works with: it signs people in, signs this deployment in to its
- * identity providers, sends mail and answers the channel services. It also signs a run's user in to
- * the sandbox and the file search, each time the run asks (`secret.ts`). `secrets.spec.ts` has the
+ * identity providers, sends mail, answers the channel services and opens what is stored encrypted.
+ * A run gets what it needs of that with its hand-over (`grant.ts`) or asks for it (`secret.ts`),
+ * as it does for its user's sign-in to the sandbox and the file search. `secrets.spec.ts` has the
  * others that `.env.example` names, and fails for one that is in neither list.
  */
 export const WEB_SECRETS = [
+  'CREDS_KEY',
+  'CREDS_KEY_PREVIOUS',
+  'CREDS_IV',
   'JWT_SECRET',
   'JWT_REFRESH_SECRET',
   'OPENID_CLIENT_SECRET',

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BackgroundSignInTokens as OpenIDTokens } from '~/auth/background/service';
+import type { EventRow } from './context';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 
 const audience = 'librechat-agent-run';
@@ -54,6 +55,8 @@ export interface RunTicketClaims {
   turn?: true;
   /** A queued response, stored as `runId`. */
   queued?: true;
+  /** The event run this turn starts or resumes, whose answer the web process posts back. */
+  event?: EventRow;
 }
 
 /** A ticket as it was read. `ticketId` tells two hand-overs of one run apart. */
@@ -92,6 +95,9 @@ const claimsSchema = z.object({
     .optional(),
   turn: z.literal(true).optional(),
   queued: z.literal(true).optional(),
+  event: z
+    .object({ subscription: z.string().min(1), key: z.string().min(1), occurredAt: z.number() })
+    .optional(),
 });
 
 /** The signing secret can have any form, and the cipher derives its own key from this one. */

@@ -133,6 +133,7 @@ import { MCPConnection } from './connection';
 import { isEnabled } from '~/utils/common';
 import { observeToolCall } from './usage';
 import { mcpConfig } from './mcpConfig';
+import { openServer } from './sealed';
 
 function createOboToolCallErrorMessage(
   logPrefix: string,
@@ -2042,7 +2043,7 @@ export class MCPManager extends UserConnectionManager {
         /** Folded in before scope detection, Graph preprocessing and
          *  direct-bearer resolution, so this pipeline sees the same single
          *  header map the factory does. */
-        const rawConfig = declaredConfig && applyRequestHeaders(declaredConfig);
+        const rawConfig = declaredConfig && (await openServer(applyRequestHeaders(declaredConfig)));
         if (!rawConfig || !declaredConfig) {
           throw new McpError(
             ErrorCode.InvalidRequest,
@@ -2088,7 +2089,7 @@ export class MCPManager extends UserConnectionManager {
           config:
             scheduledConfig === declaredConfig
               ? graphProcessedConfig
-              : applyRequestHeaders(scheduledConfig),
+              : applyRequestHeaders(await openServer(scheduledConfig)),
           upstreamTokenProvider,
           resolvedConfig: directBearerRecoveryState.resolvedConfig,
           signal: options?.signal,

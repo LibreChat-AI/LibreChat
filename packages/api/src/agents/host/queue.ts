@@ -3,20 +3,28 @@ import { json, Router } from 'express';
 import { logger } from '@librechat/data-schemas';
 import type { RequestHandler, Response } from 'express';
 import type { AgentTriggerProducer, AgentTriggerService } from '../triggers/service';
+import type { RunAutomationDependencies } from './automation';
 import type { RunQuestionDependencies } from './question';
+import type { RunServerDependencies } from './servers';
+import type { RunAnswerDependencies } from './answer';
 import type { RunSignInDependencies } from './signin';
 import type { RunSecretDependencies } from './secret';
+import type { RunFindDependencies } from './find';
 import type { RunHostSettings } from './settings';
 import { AgentTriggerServiceUnavailableError } from '../triggers/service';
 import { parseAgentTriggerEnvelope } from '../triggers/envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { addRunAutomationCall } from './automation';
 import { requireServiceToken } from './intake';
 import { createTicketLedger } from './ledger';
 import { createRunAnswers } from './question';
+import { addRunServerCalls } from './servers';
 import { addRunSignInCalls } from './signin';
 import { addRunSecretCalls } from './secret';
+import { addRunAnswerCall } from './answer';
 import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
+import { addRunFindCall } from './find';
 
 /** Where the web process takes work from a run that executes elsewhere. */
 export const RUN_QUEUE_PATHS = {
@@ -114,6 +122,10 @@ export interface RunQueueRouterDependencies {
   /** Answers what runs ask about their user: tokens, and what only this process opens or signs. */
   signIn?: Omit<RunQuestionDependencies & RunSignInDependencies, 'signingSecret' | 'tickets'>;
   secrets?: RunSecretDependencies;
+  servers?: Omit<RunServerDependencies, keyof RunSignInDependencies>;
+  events?: RunAnswerDependencies & RunFindDependencies;
+  /** Executes the calls of the tools for schedules and subscriptions. */
+  automations?: RunAutomationDependencies;
   tickets?: RunQuestionDependencies['tickets'] & RunSignInDependencies['tickets'];
 }
 
@@ -130,6 +142,9 @@ export function createRunQueueRouter({
   signingSecret,
   signIn,
   secrets,
+  servers,
+  events,
+  automations,
   tickets = createTicketLedger(),
 }: RunQueueRouterDependencies): Router {
   const refuse = (res: Response, status: number, code: string): void => {
@@ -180,6 +195,12 @@ export function createRunQueueRouter({
     const answer = createRunAnswers(() => graceMs, { ...signIn, signingSecret, tickets });
     addRunSignInCalls(router, answer, { ...signIn, tickets });
     if (secrets) addRunSecretCalls(router, answer, secrets);
+    if (events) {
+      addRunAnswerCall(router, answer, events);
+      addRunFindCall(router, answer, events);
+    }
+    if (automations) addRunAutomationCall(router, answer, automations);
+    if (servers) addRunServerCalls(router, answer, { ...signIn, ...servers, tickets });
   }
   return router;
 }

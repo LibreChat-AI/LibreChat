@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { RunHandover, RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { EventRow, RunGrant, TurnGeneration } from './context';
 import type { RunSignIn, RunTicketClaims } from './ticket';
-import type { RunGrant, TurnGeneration } from './context';
 import type { WorkerClaims } from '../responses/worker';
 import type { RunHostTarget } from './client';
 import type { TicketLedger } from './ledger';
@@ -31,6 +31,8 @@ export interface RunIngressDependencies {
   readTurnSignIn: (req: RunHandoverRequest) => Promise<RunSignIn | undefined>;
   /** What a run of this user needs from the start, and only this process can open or derive. */
   readGrant: (owner: RunOwner) => Promise<RunGrant>;
+  /** Tells which event run a chat turn belongs to. */
+  readEventRow?: (req: RunHandoverRequest) => Promise<EventRow | undefined>;
   /** Told what became of a run, which may ask for stored credentials until it has ended. */
   tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
@@ -63,6 +65,7 @@ export function createRunIngress({
   signingSecret,
   readTurnSignIn,
   readGrant,
+  readEventRow,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
   let target: RunHostTarget | undefined;
@@ -129,6 +132,7 @@ export function createRunIngress({
         return refuseQueuedSession(res);
       }
     }
+    const event = turn ? await readEventRow?.(request) : undefined;
     const claims = {
       requestId,
       runId: requestId,
@@ -137,6 +141,7 @@ export function createRunIngress({
       ...(authStrategy ? { authStrategy } : {}),
       ...(signIn ? { signIn } : {}),
       ...(turn ? { turn } : {}),
+      ...(event ? { event } : {}),
     };
     const grant = packRunGrant(await granted);
     return send(to, request, res, { protocol, grant }, claims);

@@ -28,7 +28,8 @@ export interface MCPAppBindingCodec {
   /**
    * Tells whether a server is still the same one for this person. Opens nothing, unlike a binding,
    * so it can be stored and shown. Changes with the server's configuration, its address included.
-   * One value for each secret: the first is for storing, a stored one may be any of them.
+   * One value for each secret, or two for a server with a stored credential: the first is for
+   * storing, a stored one may be any of them.
    */
   identify(subject: MCPAppBindingSubject): readonly string[];
   /** The scope a binding carries, or undefined when it carries none. Trust it only after `verify`. */
@@ -76,6 +77,16 @@ export function createMCPAppBindingCodec(...secrets: string[]): MCPAppBindingCod
   };
 }
 
+/**
+ * The server by the marks of its stored credentials, which every process has, and then by the
+ * credentials themselves, as bindings and identities were made before there were marks.
+ */
+function getForms(subject: MCPAppBindingSubject): MCPAppBindingSubject[] {
+  const { secretMarks, ...serverConfig } = subject.connectionTarget.serverConfig;
+  if (!secretMarks) return [subject];
+  return [subject, { ...subject, connectionTarget: { ...subject.connectionTarget, serverConfig } }];
+}
+
 function createCodec(secret: string): MCPAppBindingCodec {
   if (!secret) {
     throw new Error('A binding of persisted MCP Apps needs a secret');
@@ -120,14 +131,17 @@ function createCodec(secret: string): MCPAppBindingCodec {
     create: (subject, scope) => seal(subject, scope && encodeScope(scope)),
     verify(binding, subject) {
       const actual = Buffer.from(binding);
-      const expected = Buffer.from(seal(subject, getScope(binding)));
-      return actual.length === expected.length && timingSafeEqual(actual, expected);
+      return getForms(subject).some((form) => {
+        const expected = Buffer.from(seal(form, getScope(binding)));
+        return actual.length === expected.length && timingSafeEqual(actual, expected);
+      });
     },
-    identify: (subject) => [
-      createHmac('sha256', key)
-        .update(JSON.stringify(['identity', digest(subject)]))
-        .digest('base64url'),
-    ],
+    identify: (subject) =>
+      getForms(subject).map((form) =>
+        createHmac('sha256', key)
+          .update(JSON.stringify(['identity', digest(form)]))
+          .digest('base64url'),
+      ),
     readScope(binding) {
       const scope = getScope(binding);
       if (scope === undefined) {

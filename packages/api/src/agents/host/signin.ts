@@ -154,6 +154,26 @@ export interface RunSignInDependencies {
 }
 
 /**
+ * The tokens of the sign-in that a run carries, or `null` where this process has none for it. The
+ * token of an API caller is the one the run sends back, if it is the one its ticket was made for.
+ */
+export async function issueRunTokens(
+  deps: Pick<RunSignInDependencies, 'readPerson' | 'issue' | 'tickets'>,
+  { signIn }: RunTicket,
+  user: IUser,
+  { issued, renew, caller }: { issued?: string; renew?: boolean; caller?: BackgroundSignInTokens },
+): Promise<BackgroundSignInTokens | null> {
+  if (!signIn) return null;
+  if (signIn.kind === 'caller') {
+    return caller && digestToken(caller.access_token) === signIn.digest ? caller : null;
+  }
+  const options = { issued, renew: renew && (await deps.tickets.claimRenewal(user.id)) };
+  return signIn.kind === 'person'
+    ? deps.readPerson(signIn.person, user, options)
+    : deps.issue(signIn, user, options);
+}
+
+/**
  * The web side. Whose token it is, which sign-in it comes from and what it may be exchanged for
  * are read from the ticket and from this process's own settings, never from the question.
  */
@@ -162,18 +182,6 @@ export function addRunSignInCalls(
   answer: RunAnswers,
   deps: RunSignInDependencies,
 ): void {
-  async function issue(
-    { signIn }: RunTicket,
-    user: IUser,
-    { issued, renew }: { issued?: string; renew?: boolean },
-  ): Promise<BackgroundSignInTokens | null> {
-    if (!signIn || signIn.kind === 'caller') return null;
-    const options = { issued, renew: renew && (await deps.tickets.claimRenewal(user.id)) };
-    return signIn.kind === 'person'
-      ? deps.readPerson(signIn.person, user, options)
-      : deps.issue(signIn, user, options);
-  }
-
   /** Whether a model endpoint or a server of this user is configured to be sent the ID token. */
   async function usesIdToken(user: IUser): Promise<boolean> {
     const { endpoints } = await deps.getConfig(user);
@@ -187,7 +195,7 @@ export function addRunSignInCalls(
     { run, user }: Admitted,
     { issued, renew }: z.infer<typeof tokenRequest>,
   ): Promise<BackgroundSignInTokens | null> {
-    const tokens = await issue(run, user, { issued, renew });
+    const tokens = await issueRunTokens(deps, run, user, { issued, renew });
     if (!tokens?.id_token || (await usesIdToken(user))) return tokens;
     const { id_token: _unused, ...rest } = tokens;
     return rest;
@@ -212,13 +220,12 @@ export function addRunSignInCalls(
     { run, user }: Admitted,
     { server, fresh, limited, assertion }: z.infer<typeof exchangeRequest>,
   ): Promise<object> {
-    const { signIn, runId, userId, tenantId } = run;
-    const isCallers =
-      signIn?.kind === 'caller' && assertion != null && digestToken(assertion) === signIn.digest;
+    const { runId, userId, tenantId } = run;
+    const caller = assertion ? { access_token: assertion } : undefined;
     const [resolve, scopes, tokens] = await Promise.all([
       limited ? limitedFor(user) : deps.exchange,
       scopesOf(user, server),
-      isCallers ? { access_token: assertion } : issue(run, user, { issued: assertion }),
+      issueRunTokens(deps, run, user, { issued: assertion, caller }),
     ]);
     if (!scopes) throw new RunRefusal('exchange_not_configured', runId);
     if (!tokens) throw new RunRefusal('no_sign_in', runId);

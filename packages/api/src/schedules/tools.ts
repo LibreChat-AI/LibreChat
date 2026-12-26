@@ -18,7 +18,6 @@ import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automati
 import type { AutomationLimits } from '~/agents/automations/settings';
 import type { ScheduleDeleteResult } from './types';
 import type { ScheduleWriter } from './write';
-import type { ServerRequest } from '~/types';
 import {
   createAutomationTools,
   defineTool,
@@ -28,10 +27,7 @@ import {
 } from '~/agents/automations/toolkit';
 import { onceAt, isValidTimezone, isValidCronExpression, cadenceIntervalMinutes } from './cadence';
 import { resolveScheduleToolLimits } from '~/agents/automations/settings';
-import { isChannelMessage, readScheduleId } from '~/agents/chat/origin';
 import { SCHEDULE_FAMILY } from '~/agents/automations/approval';
-import { hasChannelName } from '~/agents/responses/person';
-import { hasOtherReaders } from '~/agents/chat/state';
 import { scheduleWriteBlock } from './readiness';
 
 const MINUTE_MS = 60_000;
@@ -75,10 +71,8 @@ export interface ScheduleToolDeps {
 
 type ScheduleToolRun = ToolRun<AutomationLimits>;
 
-const zoneOf = ({ body }: ServerRequest): string => {
-  const timezone = body?.timezone;
-  return typeof timezone === 'string' && isValidTimezone(timezone) ? timezone : 'UTC';
-};
+const zoneOf = ({ timezone }: ScheduleToolRun): string =>
+  timezone != null && isValidTimezone(timezone) ? timezone : 'UTC';
 
 const showTime = (at: Date, timezone: string): string =>
   `${at.toLocaleString('sv-SE', { timeZone: timezone }).slice(0, 16)} ${timezone}`;
@@ -227,11 +221,11 @@ async function create(
   run: ScheduleToolRun,
   args: CreateArgs,
 ): Promise<Reply> {
-  const { req, userId, agentId, limits, conversationId, key } = run;
-  const blocked = scheduleWriteBlock(req);
+  const { user, agentId, limits, conversationId, key, inChannel } = run;
+  const blocked = scheduleWriteBlock(run);
   if (blocked) return refuse('unavailable', BLOCKED[blocked]);
   if (!conversationId) return refuse('no_chat', 'This run belongs to no chat.');
-  const timezone = args.timezone ?? zoneOf(req);
+  const timezone = args.timezone ?? zoneOf(run);
   if (!isValidTimezone(timezone)) {
     return refuse('invalid_timezone', '`timezone` must be an IANA zone like Europe/Berlin.');
   }
@@ -240,11 +234,10 @@ async function create(
    * first attempt's schedule is found by its key and not by what it would be made of now.
    */
   const clientRequestId = `tool_${key ?? randomUUID()}`;
-  const made = key && (await deps.methods.getScheduleByClientRequestId(userId, clientRequestId));
-  /** Nothing sends the answer of a scheduled run to a channel yet. */
-  const inChannel = isChannelMessage(req) || hasChannelName(req);
+  const made = key && (await deps.methods.getScheduleByClientRequestId(user.id, clientRequestId));
   const answer = (schedule: ISchedule) => ({
     created: describe(deps, schedule, conversationId),
+    /** Nothing sends the answer of a scheduled run to a channel yet. */
     ...(inChannel && { note: IN_LIBRECHAT }),
   });
   if (made && made.deleting !== true) return answer(made);
@@ -267,7 +260,7 @@ async function create(
   }
   const signal = run.signal ?? new AbortController().signal;
   const { maxPerChat } = limits;
-  const result = await deps.writer.create(req, payload.data, signal, {
+  const result = await deps.writer.create({ user }, payload.data, signal, {
     conversationId,
     maxPerChat,
   });
@@ -294,16 +287,16 @@ async function create(
  * answer only one that was made in this chat. The rest is the person's own business.
  */
 function isInReach(
-  { req, agentId, conversationId }: ScheduleToolRun,
+  { isShared, agentId, conversationId }: ScheduleToolRun,
   schedule: ISchedule,
 ): boolean {
   if (schedule.agent_id !== agentId) return false;
-  if (!hasOtherReaders(req)) return true;
+  if (!isShared) return true;
   return conversationId != null && schedule.origin?.conversationId === conversationId;
 }
 
 async function list(deps: ScheduleToolDeps, run: ScheduleToolRun): Promise<Reply> {
-  const schedules = (await deps.methods.getSchedulesByUser(run.userId))
+  const schedules = (await deps.methods.getSchedulesByUser(run.user.id))
     .filter((schedule) => isInReach(run, schedule))
     .sort(
       (a, b) =>
@@ -311,14 +304,14 @@ async function list(deps: ScheduleToolDeps, run: ScheduleToolRun): Promise<Reply
         Number(b.createdAt) - Number(a.createdAt),
     );
   return {
-    now: showTime(new Date(), zoneOf(run.req)),
+    now: showTime(new Date(), zoneOf(run)),
     schedules: schedules.slice(0, LISTED).map((schedule) => ({
       ...describe(deps, schedule, run.conversationId),
       prompt: schedule.prompt.slice(0, PROMPT_PREVIEW),
       ...(schedule.origin == null && { made_by: 'the person, who manages it in Automations' }),
     })),
     ...(schedules.length > LISTED && { not_shown: schedules.length - LISTED }),
-    ...(hasOtherReaders(run.req) && {
+    ...(run.isShared && {
       note: 'Others can read this chat, so only schedules made in it are listed. The person sees all of them in Automations.',
     }),
     ...(run.noCreate && { cannot_create: run.noCreate }),
@@ -330,7 +323,7 @@ async function cancel(
   run: ScheduleToolRun,
   { id }: z.output<typeof cancelSchema>,
 ): Promise<Reply> {
-  const { req, userId } = run;
+  const { id: userId } = run.user;
   const schedule = await deps.methods.getScheduleById(id, userId);
   if (schedule == null || !isInReach(run, schedule)) {
     return refuse('not_found', 'You have no schedule with this id. `list_schedules` shows them.');
@@ -341,7 +334,7 @@ async function cancel(
       `The person made this schedule and removes it in Automations: ${linkTo(deps, id)}`,
     );
   }
-  if (readScheduleId(req) === id) {
+  if (run.scheduleId === id) {
     return refuse('running_now', 'This run belongs to that schedule, so it cannot remove it.');
   }
   const outcome = await deps.deleteSchedule(id, userId);
@@ -390,5 +383,7 @@ const tools: AutomationTools<ScheduleToolDeps> = createAutomationTools<
 });
 
 export const registerScheduleTools: AutomationTools<ScheduleToolDeps>['register'] = tools.register;
+export const createScheduleCaller: AutomationTools<ScheduleToolDeps>['createCaller'] =
+  tools.createCaller;
 export const createScheduleToolResolver: AutomationTools<ScheduleToolDeps>['createResolver'] =
   tools.createResolver;

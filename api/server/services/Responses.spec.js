@@ -36,6 +36,7 @@ jest.mock('@librechat/api', () => ({
   createTurnSignInReader: () => jest.fn(),
   createQueuedSessionReader: () => jest.fn(),
   createRunGrantReader: () => jest.fn(),
+  createEventRowReader: () => jest.fn(),
   createRunSignInSwitch: () => ({
     use: jest.fn(),
     client: jest.fn(),

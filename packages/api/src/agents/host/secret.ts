@@ -10,6 +10,7 @@ import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { WorkerStatusReader } from '~/code/capabilities';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { ToolValueReader } from '~/tools/value';
+import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
@@ -17,10 +18,14 @@ import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { checkProjectAccess } from '~/projects/access';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { RunRefusal, runQuestion } from './question';
+import { createRunAutomation } from './automation';
 import { signCodeApiToken } from '~/auth/codeapi';
+import { createRunServers } from './servers';
 import { signRagToken } from '~/crypto/jwt';
+import { createRunAnswer } from './answer';
 import { authorizeAgent } from '../access';
 import { getRunProject } from './context';
+import { createRunFind } from './find';
 
 /** Where the web process opens or signs what one run is about to use. */
 export const RUN_SECRET_PATH = '/api/agents/host/secret';
@@ -47,6 +52,7 @@ const secretRequest = runQuestion.extend({
     z.object({ kind: z.literal('action'), ...actionQuestion }),
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
     z.object({ kind: z.literal('sandbox'), worker: z.string().min(1).optional() }),
+    z.object({ kind: z.literal('settings') }),
     z.object({
       kind: z.literal('worker'),
       workerId: z.string().min(1),
@@ -65,6 +71,7 @@ const secretRequest = runQuestion.extend({
 type Want = z.infer<typeof secretRequest>['want'];
 
 const valueSchema = z.object({ value: z.string().nullable() });
+/** By name, or by the stored form for the credentials of the settings. */
 const credentialsSchema = z.record(z.string(), z.string());
 const actionTokenSchema: z.ZodType<ActionToken | null> = z
   .object({ access_token: z.string().min(1), expires_at: z.string().optional() })
@@ -82,6 +89,7 @@ const workerSchema = z.object({
 /** The run process's side, for one run: a signature is used again for as long as it may be. */
 export function createRunSecrets(ask: RunAsker): RunSecrets {
   const lent = new Map<string, { token: Promise<string>; until: number }>();
+  let settings: Promise<Map<string, string>> | undefined;
   const want = (question: Want, signal?: AbortSignal) =>
     ask(RUN_SECRET_PATH, { want: question }, signal);
 
@@ -116,6 +124,16 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     worker: async (question) =>
       workerSchema.parse(await want({ kind: 'worker', ...question })).status,
     search: (entityId) => lend({ kind: 'search', entityId, project: entityId && getRunProject() }),
+    servers: createRunServers(ask),
+    answer: createRunAnswer(ask),
+    find: createRunFind(ask),
+    automate: createRunAutomation(ask),
+    settings: () => {
+      settings ??= want({ kind: 'settings' })
+        .then((answer) => new Map(Object.entries(credentialsSchema.parse(answer))))
+        .finally(() => (settings = undefined));
+      return settings;
+    },
   };
 }
 
@@ -126,6 +144,7 @@ export interface RunSecretDependencies {
   getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
   readActionToken: ActionTokenReader;
   readWorker: WorkerStatusReader;
+  readGrant: ReturnType<typeof createRunGrantReader>;
   getConfig: (
     user: IUser,
   ) => Promise<Pick<AppConfig, 'actions' | 'config' | 'endpoints' | 'filters' | 'timeouts'>>;
@@ -268,6 +287,10 @@ export function addRunSecretCalls(
         const { endpoints } = await deps.getConfig(user);
         const environments = endpoints?.agents?.statefulCodeSessions?.environments;
         return { status: await deps.readWorker(want, environments) };
+      }
+      case 'settings': {
+        const { settings } = await deps.readGrant({ userId, tenantId: run.tenantId, user }, true);
+        return Object.fromEntries(settings);
       }
       case 'sandbox':
         if (want.worker) await requireWorker(admitted, want.worker);

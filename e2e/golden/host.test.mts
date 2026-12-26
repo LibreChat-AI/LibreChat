@@ -1,12 +1,14 @@
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { test } from 'node:test';
 import jwt from 'jsonwebtoken';
 import { ask, received, Remote, ROUTES } from './remote.mts';
+import type { Json } from './json.mts';
 import { Case, setup } from './harness.mts';
 import { Chat } from './chat.mts';
 import { Gate } from './timeline.mts';
-import { at } from './json.mts';
+import { at, text } from './json.mts';
 
 /**
  * Runs in a process of their own. What such a run does is compared with the recordings by
@@ -171,4 +173,34 @@ test('nothing in its environment signs a login that the web process accepts', as
   for (const [name, value] of values) {
     assert.equal((await login(String(value))).status, 401, `${name} signed a login`);
   }
+});
+
+test('the web process takes the answer of an event run, and looks up an item, for the run asking', async () => {
+  const { env, config, origin } = harness.server;
+  const token = fs.readFileSync(text(config, 'endpoints', 'agents', 'host', 'tokenFile'), 'utf8');
+  const row = { subscription: 'golden-subscription', key: 'golden-delivery', occurredAt: 1 };
+  const claims = { runId: 'golden-run', userId: harness.owner.id, event: row };
+  const ticket = jwt.sign(claims, text(env, 'JWT_SECRET'), {
+    audience: 'librechat-agent-run',
+    jwtid: 'golden-ticket',
+    expiresIn: '1m',
+  });
+  const post = async (call: string, question: Json) => {
+    const response = await fetch(`${origin}/api/agents/host/${call}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token.trim()}` },
+      body: JSON.stringify({ ticket, ...question }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  assert.deepEqual(await post('answer', { row }), { status: 200, body: {} });
+  assert.deepEqual(await post('answer', { row: { ...row, key: 'another' } }), {
+    status: 403,
+    body: { error: { code: 'event_not_allowed' } },
+  });
+  assert.deepEqual(await post('find', { item: 'golden/repository#1' }), {
+    status: 200,
+    body: { ok: false, reason: 'not_accessible' },
+  });
 });

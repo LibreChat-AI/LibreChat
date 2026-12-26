@@ -35,6 +35,7 @@ jest.mock('@librechat/api', () => ({
   createRunAdmission: (...args) => jest.requireActual('@librechat/api').createRunAdmission(...args),
   createRunIngress: (...args) => jest.requireActual('@librechat/api').createRunIngress(...args),
   createRunGrantReader: () => jest.fn(),
+  createEventRowReader: () => jest.fn(),
   createTurnSignInReader: () => jest.fn(),
   createQueuedSessionReader: () => jest.fn(),
   createRunSignInSwitch: () => ({

@@ -210,6 +210,8 @@ export type ParsedServerConfig = MCPOptions & {
   initDuration?: number;
   updatedAt?: number;
   dbId?: string;
+  /** Stands for each stored credential of a server from the database. See `markSecret`. */
+  secretMarks?: { apiKey?: string; clientSecret?: string };
   /** Origin of this server definition — determines trust level and placeholder resolution */
   source?: MCPServerSource;
   /** Set by the registry when `proxy` is not the value librechat.yaml gives this server. */

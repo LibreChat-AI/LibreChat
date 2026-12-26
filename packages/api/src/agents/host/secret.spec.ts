@@ -5,7 +5,9 @@ import { AuthTypeEnum, ErrorTypes, PermissionBits } from 'librechat-data-provide
 import type { IAction, IAgent, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import type { RunAutomationDependencies } from './automation';
 import type { RunSecretDependencies } from './secret';
+import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
 import type { RunSecrets } from './context';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
@@ -17,6 +19,7 @@ import { createRunQueueRouter } from './queue';
 import { createRunSecrets } from './secret';
 import { createRunAsker } from './question';
 import { mintRunTicket } from './ticket';
+import { deriveRunKeys } from './keys';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -51,8 +54,12 @@ const deps = {
   getEffectivePermissions: mocked<RunSecretDependencies['getEffectivePermissions']>(),
   readActionToken: mocked<RunSecretDependencies['readActionToken']>(),
   readWorker: mocked<RunSecretDependencies['readWorker']>(),
+  readGrant: mocked<RunSecretDependencies['readGrant']>(),
   getConfig: mocked<RunSecretDependencies['getConfig']>(),
 };
+const takeAnswer = jest.fn<Promise<void>, unknown[]>();
+const locate = mocked<RunFindDependencies['locate']>();
+const automate = mocked<RunAutomationDependencies['automate']>();
 const ended = new Map<string, number>();
 let server: Server;
 let secrets: RunSecrets;
@@ -98,6 +105,8 @@ beforeAll(async () => {
         responses: { readState: jest.fn() },
       },
       secrets: deps,
+      events: { takeAnswer, locate },
+      automations: { automate },
     }),
   );
   server = createServer(app);
@@ -307,6 +316,118 @@ describe('the state of a worker', () => {
   it('is nothing where the web process cannot tell', async () => {
     deps.readWorker.mockResolvedValueOnce(null);
     await expect(run((ask) => ask.worker(question))).resolves.toBeNull();
+  });
+});
+
+describe('the answer of an event run', () => {
+  const row = { subscription: 'subscription-1', key: 'delivery-1', occurredAt: 1234 };
+  beforeEach(() => takeAnswer.mockReset().mockResolvedValue(undefined));
+
+  it("is taken on for the ticket's own run, also after that has ended", async () => {
+    const { ticket, ticketId } = mintRunTicket({ ...chat, event: row }, signing);
+    ended.set(ticketId, 1);
+    const asked = withRunTicket(ticket, () => secrets.answer({ ...row, occurredAt: 1 }));
+    await expect(asked).resolves.toBeUndefined();
+    expect(takeAnswer).toHaveBeenCalledWith(row, 'user-1');
+  });
+
+  it.each([
+    ['another delivery', { ...chat, event: { ...row, key: 'delivery-2' } }],
+    ['another subscription', { ...chat, event: { ...row, subscription: 'subscription-2' } }],
+    ['no event', chat],
+  ])('is refused for a run of %s', async (_name, claims) => {
+    const { ticket } = mintRunTicket(claims, signing);
+    await expect(withRunTicket(ticket, () => secrets.answer(row))).rejects.toMatchObject({
+      code: 'event_not_allowed',
+    });
+    expect(takeAnswer).not.toHaveBeenCalled();
+  });
+
+  it('is asked for again later when the web process could not take it on', async () => {
+    takeAnswer.mockRejectedValueOnce(new Error('database'));
+    const { ticket } = mintRunTicket({ ...chat, event: row }, signing);
+    await expect(withRunTicket(ticket, () => secrets.answer(row))).rejects.toBeDefined();
+  });
+});
+
+describe('an item that a run wants to follow', () => {
+  const { ticket } = mintRunTicket(chat, signing);
+  const find = () =>
+    withRunTicket(ticket, () => secrets.find({ item: 'owner/name#1', agentId: 'agent-1' }));
+  const through = {
+    subscription: 'subscription-1',
+    connection: 'connection-1',
+    item: 'github:pull_request:1:1',
+    label: 'owner/name#1',
+  };
+
+  it("is looked up for the ticket's user, and only what a watch keeps comes back", async () => {
+    const extended = { ...through, installation: '4242' };
+    locate.mockResolvedValueOnce({ ok: true, reference: 'owner/name#1', through: extended });
+    await expect(find()).resolves.toEqual({ ok: true, reference: 'owner/name#1', through });
+    expect(locate).toHaveBeenCalledWith(
+      { id: 'user-1', tenantId: 'tenant-1', role: 'USER' },
+      { item: 'owner/name#1', agentId: 'agent-1' },
+    );
+  });
+
+  it('reads as an outage where the web process failed for now', async () => {
+    locate.mockRejectedValueOnce(Object.assign(new Error('database'), { status: 503 }));
+    await expect(find()).resolves.toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  it('is refused without a valid ticket', async () => {
+    locate.mockClear();
+    const asked = withRunTicket('another', () => secrets.find({ item: 'owner/name#1' }));
+    await expect(asked).rejects.toMatchObject({ code: 'invalid_run_ticket' });
+    expect(locate).not.toHaveBeenCalled();
+  });
+});
+
+describe('a call of a tool for schedules or subscriptions', () => {
+  const { ticket } = mintRunTicket(chat, signing);
+  const call = {
+    tool: 'subscribe',
+    args: { item: 'owner/name#1' },
+    agentId: 'agent-1',
+    conversationId: 'chat-1',
+    limits: { maxPerChat: 2 },
+    isShared: false,
+    inChannel: false,
+  };
+
+  it("is executed for the ticket's user, whatever it says", async () => {
+    automate.mockResolvedValueOnce({ subscribed: { item: 'owner/name#1' } });
+    const asked = withRunTicket(ticket, () =>
+      secrets.automate(Object.assign({ user: { id: 'user-2' } }, call)),
+    );
+    await expect(asked).resolves.toEqual({ subscribed: { item: 'owner/name#1' } });
+    expect(automate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'user-1', tenantId: 'tenant-1', role: 'USER' }),
+      call,
+    );
+  });
+
+  it('is refused without a valid ticket', async () => {
+    automate.mockClear();
+    await expect(withRunTicket('another', () => secrets.automate(call))).rejects.toMatchObject({
+      code: 'invalid_run_ticket',
+    });
+    expect(automate).not.toHaveBeenCalled();
+  });
+});
+
+describe('the settings of a run that asks again', () => {
+  it("are the ticket's user's, read anew, and shared by those who ask at once", async () => {
+    const settings = new Map([['v3:stored', 'opened']]);
+    deps.readGrant.mockResolvedValue({ keys: deriveRunKeys('f'.repeat(64), undefined), settings });
+    const read = () => Promise.all([secrets.settings(), secrets.settings()]);
+    await expect(run(read)).resolves.toEqual([settings, settings]);
+    expect(deps.readGrant).toHaveBeenCalledTimes(1);
+    expect(deps.readGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', tenantId: chat.tenantId }),
+      true,
+    );
   });
 });
 

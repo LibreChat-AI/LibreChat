@@ -43,6 +43,9 @@ export const COUNTED = {
   config: { roleCache: { enabled: true, changeStreamsEnabled: false, ttlMs: 300_000 } },
 } as const;
 
+/** MCP servers that a person signs in to. */
+const SIGNED_IN = new Set(['locked', 'renewed']);
+
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string; identity?: { issuer: string } },
@@ -69,7 +72,7 @@ export function createConfig(
     type: 'streamable-http',
     url: `${urls.mcp}/${path}`,
     startup: false,
-    ...(path !== 'locked' && { requiresOAuth: false }),
+    ...(!SIGNED_IN.has(path) && { requiresOAuth: false }),
     ...(headers && { headers }),
     ...(initTimeout !== undefined && { initTimeout }),
   });
@@ -159,6 +162,21 @@ export function createConfig(
           client_id: 'golden',
         },
       },
+      ...(stored && {
+        valued: {
+          ...server('valued', { 'X-Golden-Value': '{{GOLDEN_VALUE}}' }),
+          customUserVars: { GOLDEN_VALUE: { title: 'Value', description: 'A saved value' } },
+        },
+        renewed: {
+          ...server('renewed'),
+          requiresOAuth: true,
+          oauth: {
+            authorization_url: `${urls.mcp}/authorize`,
+            token_url: `${urls.mcp}/grant`,
+            client_id: 'golden',
+          },
+        },
+      }),
     },
     endpoints: {
       ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),

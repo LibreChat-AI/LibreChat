@@ -486,6 +486,16 @@ export function hasRuntimeUrlPlaceholders(config: UserScopedConnectionConfig): b
   return hasRuntimeContextPlaceholder(config.url);
 }
 
+/** Whether a server's address or sign-in is filled in from its user's own company sign-in. */
+export function signsInWithSession(config: ParsedServerConfig): boolean {
+  return (
+    canResolveRuntimePlaceholders(config) &&
+    [config.url, config.oauth, config.oauth_headers].some((value) =>
+      hasPlaceholder(value, SESSION_TOKEN_PLACEHOLDER_PATTERN),
+    )
+  );
+}
+
 export function getMCPRequestScope(config: UserScopedConnectionConfig): MCPRequestScope {
   if (!canResolveRuntimePlaceholders(config)) {
     return { requestScoped: false, requiredBodyFields: [] };

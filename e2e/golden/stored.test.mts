@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ask, Remote, ROUTES } from './remote.mts';
+import { arrived, ask, Remote, ROUTES } from './remote.mts';
 import { MODELS, OWN, PROVIDER } from './config.mts';
 import { Case, setup } from './harness.mts';
 import { at, isRecord, parse, text } from './json.mts';
@@ -9,13 +9,13 @@ import { Chat } from './chat.mts';
 
 /**
  * Runs that use a credential the app keeps: a person's own key for a provider, the key an action's
- * author gave it, one an administrator set in the admin panel, and the token the app signs for the
- * code service. `npm run e2e:golden:host` runs the same cases with the runs in another process.
+ * author gave it, one an administrator set in the admin panel, what MCP servers are called with, and
+ * the token the app signs for the code service. `npm run e2e:golden:host` runs the same cases with the runs in another process.
  */
 const harness = setup({ replicated: true, stored: true, code: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
-const { client, provider } = harness;
+const { client, mcp, provider } = harness;
 
 /** Starts one run of an agent through each of the ways in. */
 const WAYS: Record<string, (agent: string) => Promise<void>> = {
@@ -138,6 +138,83 @@ for (const [way, start] of Object.entries(WAYS)) {
     assert.ok(isRecord(claims) && Object.values(claims).includes(id), JSON.stringify(claims));
   });
 }
+
+/** The tool of a server is called once through each of the ways in. */
+async function callEach(
+  server: string,
+  check: (way: string) => void,
+  before: (way: string) => Promise<void>,
+) {
+  const tool = `echo_mcp_${server}`;
+  const agent = await new Case(harness).agent('stored', { tools: [tool] });
+  for (const [way, start] of Object.entries(WAYS)) {
+    await before(way);
+    mcp.clear();
+    provider.clear();
+    const call = { name: tool, args: { value: way } };
+    new Case(harness).script('main', { tools: [call] }, { text: ['Done'] });
+    await start(agent);
+    assert.deepEqual(
+      mcp.toolCalls().map(({ args }) => args),
+      [{ value: way }],
+      way,
+    );
+    check(way);
+  }
+}
+
+test('an MCP server gets the value that a person saved for it, also once it was replaced', async () => {
+  const { token } = harness.owner;
+  await callEach(
+    'valued',
+    (way) => assert.equal(mcp.toolCalls()[0].headers.value, `saved for ${way}`),
+    async (way) => {
+      const auth = { GOLDEN_VALUE: `saved for ${way}` };
+      const body = { pluginKey: 'mcp_valued', action: 'install', auth };
+      const saved = await client.request('/api/user/plugins', { method: 'POST', token, body });
+      assert.equal(saved.status, 200);
+    },
+  );
+});
+
+test('an MCP server that a person added is called with its key', async () => {
+  const { token } = harness.owner;
+  const base = text(harness.server.config, 'mcpSettings', 'allowedDomains', 0);
+  const apiKey = { source: 'admin', key: 'server-key', authorization_type: 'bearer' };
+  const config = { type: 'streamable-http', url: `${base}/keyed`, title: 'Keyed', apiKey };
+  const added = await client.expect('/api/mcp/servers', { token, body: { config } });
+  await callEach(
+    text(added, 'serverName'),
+    () => assert.deepEqual([...new Set(mcp.bearers)], ['Bearer server-key']),
+    async () => {},
+  );
+});
+
+test("a person's sign-in to an MCP server is renewed when the server refuses it", async () => {
+  mcp.clear();
+  provider.clear();
+  const agent = await new Case(harness).agent('stored', { tools: ['echo_mcp_renewed'] });
+  new Case(harness).script(
+    'main',
+    { tools: [{ name: 'echo_mcp_renewed', args: { value: 'first' } }] },
+    { text: ['Done'] },
+  );
+  const started = await chat.start(chat.turn(agent, 'Use the tool'));
+  const stream = await chat.follow(started);
+  await arrived(stream, '/authorize');
+  const link = /http[^"]*\/authorize[^"]*/.exec(JSON.stringify(stream.frames))?.[0] ?? '';
+  await chat.signIn('renewed', link);
+  await stream.ended;
+  await harness.store.settled(() => chat.idle());
+  assert.equal(mcp.toolCalls().length, 1, 'the chat goes on with the tools of the server');
+  assert.deepEqual(mcp.grants, ['authorization_code']);
+
+  await callEach(
+    'renewed',
+    () => assert.deepEqual(mcp.grants, ['refresh_token']),
+    async () => mcp.expire(),
+  );
+});
 
 test('a key set in the admin panel goes to its provider, also once it was replaced', async () => {
   const { token } = harness.owner;

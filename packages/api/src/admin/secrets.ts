@@ -684,10 +684,10 @@ const SECRET_VALUE_LOCATIONS: ReadonlyArray<readonly string[]> = [
   ...RECORD_SECRET_LOCATIONS.map(({ secret }) => secret),
 ];
 
-/** What a run of agents reads from its user's configuration. MCP servers are not part of it yet. */
+/** What a run of agents reads from its user's configuration. */
 const RUN_SECRET_LOCATIONS = SECRET_VALUE_LOCATIONS.filter(
   ([section, name]) =>
-    ['langfuse', 'ocr', 'webSearch'].includes(section) ||
+    ['langfuse', 'ocr', 'webSearch', MCP_CONFIG_ALIAS].includes(section) ||
     (section === 'endpoints' && name !== 'assistants' && name !== 'azureAssistants'),
 );
 
@@ -712,20 +712,25 @@ function collectStringsAt(value: unknown, rest: readonly string[], into: Set<str
   }
 }
 
+/** The stored form of every credential a run reads from `config`, which still holds them so. */
+export function listRunSecrets(config: object): string[] {
+  const stored = new Set<string>();
+  for (const location of RUN_SECRET_LOCATIONS) {
+    collectStringsAt(config, location, stored);
+  }
+  return [...stored].filter(isEncryptedSecretPayload).map((value) => value.trim());
+}
+
 /**
  * The stored credentials a run reads from `config`, each opened, by its stored form. One that does
  * not open is left out. `config` still holds them as stored (`GetAppConfigOptions.sealed`).
  */
 export function openRunSettings(config: object): Map<string, string> {
-  const stored = new Set<string>();
-  for (const location of RUN_SECRET_LOCATIONS) {
-    collectStringsAt(config, location, stored);
-  }
   const opened = new Map<string, string>();
-  for (const value of stored) {
-    const secret = isEncryptedSecretPayload(value) ? decryptConfigSecret(value) : undefined;
+  for (const value of listRunSecrets(config)) {
+    const secret = decryptConfigSecret(value);
     if (secret !== undefined) {
-      opened.set(value.trim(), secret);
+      opened.set(value, secret);
     }
   }
   return opened;
