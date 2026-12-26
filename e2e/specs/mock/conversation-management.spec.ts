@@ -13,6 +13,8 @@ import {
 } from './helpers';
 import { expect, test, unroute } from './fixtures';
 import { openSidebar } from './scenarios/sidebar';
+import { getE2EUser } from '../../setup/user';
+import { clearUserConversations } from './db';
 
 function uniqueLabel(prefix: string) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -85,6 +87,11 @@ async function renameConversation(page: Page, conversation: Locator, title: stri
 }
 
 test.describe('conversation management', () => {
+  /** An answering chat moves to the Running group at the top of the sidebar. Unread replies that
+   *  other specs left behind push the chat's own row down, so using it scrolls the list, and the
+   *  virtualized list then drops the moved row from the page. */
+  test.beforeEach(() => clearUserConversations(getE2EUser().email));
+
   test('loads a past sidebar conversation with its message history', async ({ page }) => {
     test.setTimeout(90000);
     const firstLabel = uniqueLabel('sidebar-history-first');
