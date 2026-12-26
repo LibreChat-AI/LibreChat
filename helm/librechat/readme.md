@@ -155,7 +155,7 @@ What each process gets:
 
 Both processes need the same `AGENT_SIGNING_KEY`, a new value from `openssl rand -hex 32`. It signs what a run hands out and the web process checks later, such as the sign-in links of actions.
 
-The run process does not start with a secret that only the web process uses, such as `JWT_SECRET`, `CREDS_KEY`, `RAG_JWT_SECRET`, `CODEAPI_JWT_PRIVATE_KEY` or `OPENID_CLIENT_SECRET`. It asks the web process for the stored keys of a run. The other `CODEAPI_JWT_*` settings go to both.
+The run process does not start with a secret that only the web process uses, such as `JWT_SECRET`, `CREDS_KEY`, `RAG_JWT_SECRET`, `CODEAPI_JWT_PRIVATE_KEY`, `OPENID_CLIENT_SECRET` or the variable that `pairing.tokenEnv` names in `librechat.yaml` (`CODE_BRIDGE_ADMIN_TOKEN`). It asks the web process for the stored keys of a run and for the state of a person's own computer. The other `CODEAPI_JWT_*` settings go to both.
 
 The run process has a database login with only the rights that runs need, by collection. It reads users without their passwords, second factors and sessions, and creates or drops no collection and no index. It starts from a copy of `node` that its user can start but not read, so Linux does not let other programs of the same user, such as MCP servers of type `stdio`, read its environment or memory.
 
@@ -234,7 +234,7 @@ Setup:
 - Replicas of the run process pass messages on to each other at the pod address where a connection came in, on the container's port. The network policy of this chart allows it. With more than one replica, a sidecar that hands connections over from a loopback address breaks it.
 - The settings `programPingMs` and `programIdleMs`, and what a proxy between the two processes has to allow, are described in [MCP servers of type `stdio`](../../docs/agent-host.md#mcp-servers-of-type-stdio).
 
-**Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis and the indexes that the web process builds, and returns 503 during shutdown. While an index is missing, the log of the run process names it. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
+**Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis, the indexes that the web process builds and a view `run_users` that leaves out all that this release leaves out. It returns 503 during shutdown. While an index, the view or a right is missing, the log of the run process names it. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
 
 **Shutdown.** The run process has the same 60 seconds as described above and the same rule for `agentHost.terminationGracePeriodSeconds`; a longer value alone does not give runs more time. `agentHost.lifecycle` waits 5 seconds before SIGTERM so that the Service stops sending runs there first.
 

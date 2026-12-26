@@ -27,6 +27,10 @@ the sandbox. The other `CODEAPI_JWT_*` settings go to both processes.
 `CREDS_KEY` and `CREDS_IV`, which open stored keys, also stay in the web process. The run process
 asks it for the keys of a run and does not start with either of the two.
 
+If people connect their own computers for code execution, the variable that `pairing.tokenEnv` names
+in `librechat.yaml`, such as `CODE_BRIDGE_ADMIN_TOKEN`, is for the web process alone as well. The run
+process asks it for the state of a computer and does not start with that variable.
+
 The shared secrets are `AGENT_HOST_TOKEN` and `AGENT_SIGNING_KEY`.
 
 The database login of the web process can read and write the whole LibreChat database. The one of
@@ -146,6 +150,9 @@ db.createRole({ role: "agent-host", privileges, roles: [] })
 db.createUser({ user: "agent-host", pwd: passwordPrompt(), roles: ["agent-host"] })
 ```
 
+Among the rights is `listCollections`, with which the run process checks the view that it reads users
+through.
+
 The web process keeps the view `run_users` up to date, which `readWrite` does not cover. Unless its
 login has `dbAdmin`, `dbOwner` or `root`, give it that right as well, here for a login `librechat`:
 
@@ -174,7 +181,8 @@ new web process knows only the old servers until the web process is up.
 
 ## Health and metrics
 
-`/livez` answers as soon as the run process listens. `/readyz` also needs Redis and the indexes that
-the web process builds, and returns 503 during shutdown. While an index is missing, the log of the
-run process names it. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
+`/livez` answers as soon as the run process listens. `/readyz` also needs Redis, the indexes that the
+web process builds and a view `run_users` that leaves out all that this release leaves out. It
+returns 503 during shutdown. While an index, the view or a right is missing, the log of the run
+process names it. `/metrics` needs `METRICS_SECRET` in `.env.agent-host` and a scraper on the
 `agents` network that sends it as a bearer token.
