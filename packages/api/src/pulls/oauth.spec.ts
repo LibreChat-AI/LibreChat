@@ -1108,6 +1108,30 @@ describe('who signed in', () => {
     await expect(named(oauth, user)).resolves.toMatchObject({ account });
   });
 
+  it('is still naming while an expiring token is refreshed before the question', async () => {
+    let clock = Date.now();
+    const { oauth, fetchFn } = setup(
+      [
+        () => json({ access_token: 'a1', refresh_token: 'r1', expires_in: 600 }),
+        () => {
+          clock += 8_000;
+          return json({ access_token: 'a2', refresh_token: 'r2', expires_in: 7200 });
+        },
+        async () => {
+          clock += 8_000;
+          await expect(oauth.status(user, gitlab)).resolves.toMatchObject({ naming: true });
+          return json(profile);
+        },
+      ],
+      () => clock,
+    );
+    const user = userId();
+    await connect(oauth, user, gitlab);
+    clock += 590_000;
+    await expect(named(oauth, user)).resolves.toMatchObject({ connected: true, account });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     ['refuses', () => json({ message: 'insufficient_scope' }, { status: 403 })],
     [
@@ -1127,7 +1151,7 @@ describe('who signed in', () => {
       await oauth.status(user, gitlab);
       await waitFor(() => fetchFn.mock.calls.length === 2);
       await settle();
-      clock += 11_000;
+      clock += 21_000;
       const later = await oauth.status(user, gitlab);
       expect(later).toEqual({ connected: true, flowId: expect.any(String) });
       expect(fetchFn).toHaveBeenCalledTimes(2);

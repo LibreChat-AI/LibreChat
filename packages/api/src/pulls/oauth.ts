@@ -571,6 +571,10 @@ export function createPullRequestOAuth({
    *  one's answer is then still stored, as it carries the same lineage. */
   const leaseOf = (config: PullRequestOAuthConfig): number => 2 * requestMs(config);
 
+  /** When a question about who signed in is over: a refresh and the question itself. */
+  const namingUntil = (askedAt: number, config: PullRequestOAuthConfig): number =>
+    askedAt + 2 * requestMs(config);
+
   /** How long the row may live: an access token that expires without a refresh token lives that
    *  long; a refusal lives a day, long enough for a slower refresh of the same grant to land; any
    *  other grant lives the retention, which every use extends (see `token`). */
@@ -694,10 +698,13 @@ export function createPullRequestOAuth({
       }
       return false;
     };
-    if (!(await note({ askedAt: now() }))) return;
+    const askedAt = now();
+    if (!(await note({ askedAt }))) return;
+    /** An expiring token is refreshed first, so the question gets what is left of both requests. */
     const accessToken = await sharedToken(userId, config);
-    if (accessToken == null) return;
-    const account = await fetchProfile(fetchFn, config, accessToken, requestMs(config));
+    const left = Math.min(requestMs(config), namingUntil(askedAt, config) - now());
+    if (accessToken == null || left <= 0) return;
+    const account = await fetchProfile(fetchFn, config, accessToken, left);
     if (account != null) await note({ account });
   }
 
@@ -997,7 +1004,7 @@ export function createPullRequestOAuth({
         });
         return { ...status, naming: true };
       }
-      return grant.askedAt + requestMs(config) > now() ? { ...status, naming: true } : status;
+      return namingUntil(grant.askedAt, config) > now() ? { ...status, naming: true } : status;
     },
 
     async storedStatus(userId) {

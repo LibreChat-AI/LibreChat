@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { atom, getDefaultStore, useAtomValue } from 'jotai';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { TPullRequestConnection } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
@@ -80,15 +80,14 @@ export function onSignInSessionEnd(stop: () => void): () => void {
 
 /** Which sign-in a window is open for: the pull request one, or a provider account's. */
 type SignInKind = 'pulls' | 'account';
-const opened: Record<SignInKind, number> = { pulls: 0, account: 0 };
-const listeners = new Set<() => void>();
+/** How many are open. Watchers run outside React and outlive Settings, so both sides use the
+ *  default store. */
+const openSignIns = { pulls: atom(0), account: atom(0) };
 
 /** Counts a sign-in as open until the returned function is called, however often it is. */
 export function trackSignIn(kind: SignInKind): () => void {
-  const count = (change: number) => {
-    opened[kind] += change;
-    for (const listener of listeners) listener();
-  };
+  const count = (change: number) =>
+    getDefaultStore().set(openSignIns[kind], (current) => current + change);
   let open = true;
   count(1);
   return () => {
@@ -98,16 +97,9 @@ export function trackSignIn(kind: SignInKind): () => void {
   };
 }
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
 /** Whether a sign-in of that kind is still open in another window, also after Settings closed. */
 export function useSignInOpen(kind: SignInKind): boolean {
-  return useSyncExternalStore(subscribe, () => opened[kind] > 0);
+  return useAtomValue(openSignIns[kind], { store: getDefaultStore() }) > 0;
 }
 
 /** The current session; a sign-in started now is watched only while this stays current. */

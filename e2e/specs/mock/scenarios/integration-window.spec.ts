@@ -23,7 +23,7 @@ test.use({ serviceWorkers: 'block' });
 
 async function mockGitHub(
   page: Page,
-  state: { account: Account; organizations: Organization[] },
+  state: { account: Account; organizations: Organization[]; tokens?: boolean },
   manage = true,
 ) {
   await page.route('**/api/config', async (route) => {
@@ -64,6 +64,7 @@ async function mockGitHub(
     return json(route, {
       configured: true,
       ingress: '',
+      tokens: state.tokens === true,
       providers: [{ provider: 'github', configured: true, ingress: '' }],
       connections: state.organizations.map(({ id, name, status }) => ({
         id,
@@ -104,7 +105,18 @@ async function tabTo(page: Page, name: string) {
   return button;
 }
 
+/** Colors are measured once the window has settled, not while a button changes its look. */
 const accessible = async (page: Page) => {
+  const moving = () =>
+    page
+      .getByTestId('integration-dialog-github')
+      .evaluate(
+        (node) =>
+          node
+            .getAnimations({ subtree: true })
+            .filter((one) => one.effect?.getComputedTiming().iterations !== Infinity).length,
+      );
+  await expect.poll(moving).toBe(0);
   const { violations } = await new AxeBuilder({ page })
     .include('[data-testid="integration-dialog-github"]')
     .withTags(['wcag2a', 'wcag2aa'])
@@ -220,6 +232,7 @@ test.describe('the GitHub window', () => {
     await mockGitHub(page, {
       account: { connected: true, account: mona },
       organizations: [{ id: 'c1', name: 'acme-robotics', status: 'active' }],
+      tokens: true,
     });
     const { github } = await openGitHub(page);
 
@@ -228,7 +241,17 @@ test.describe('the GitHub window', () => {
     await expect(page.getByRole('menuitem')).toHaveText([
       'Install on another organization',
       'Link an existing install',
+      'Use a token',
     ]);
+
+    /** The token form opens over the menu, and closing it leads back to the entry it came from. */
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    const form = page.getByRole('dialog', { name: 'Connect GitHub with a token' });
+    await expect(form).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(form).toBeHidden();
+    await expect(page.getByRole('menuitem', { name: 'Use a token' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(github).toBeVisible();
     await expect(add).toBeFocused();

@@ -19,7 +19,7 @@ import type {
   EventSetupAccess,
   PullRequestProvider,
 } from 'librechat-data-provider';
-import type { ComponentProps, RefObject } from 'react';
+import type { ButtonHTMLAttributes, ComponentProps, RefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { AccountActions, NoAccount, useAccountLine, useIntegrationSignIn } from './Accounts';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
@@ -106,6 +106,7 @@ export default function Detail({
   const [menu, setMenu] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const addRef = useRef<HTMLButtonElement | null>(null);
+  const tokenRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const github = provider === 'github';
   const words = WORDS[provider];
@@ -260,7 +261,17 @@ export default function Detail({
         isOpen={menu}
         setIsOpen={setMenu}
         trigger={<Ariakit.MenuButton render={addButton({})} />}
-        items={ways.map(({ label, icon, onClick }) => ({ label, icon, onClick }))}
+        items={ways.map(({ label, icon, dialog, onClick }) => ({
+          label,
+          icon,
+          onClick,
+          ...(dialog === true && {
+            ariaHasPopup: 'dialog' as const,
+            hideOnClick: false,
+            ref: tokenRef,
+            render: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+          }),
+        }))}
       />
     );
   }
@@ -504,7 +515,7 @@ export default function Detail({
           )}
         </div>
         {addable && (
-          <OGDialog open={adding} onOpenChange={setAdding} triggerRef={addRef}>
+          <OGDialog open={adding} onOpenChange={setAdding} triggerRef={menu ? tokenRef : addRef}>
             <OGDialogTemplate
               title={localize('com_ui_events_token_title')}
               className="w-11/12 max-w-lg"

@@ -86,6 +86,7 @@ export function Picture({
   name: string;
   avatar?: string;
   square?: boolean;
+  /** Fades the picture of what is not working. Initials keep their contrast. */
   dim?: boolean;
 }) {
   const [failed, setFailed] = useState<string>();
@@ -96,7 +97,6 @@ export function Picture({
       className={cn(
         'bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center overflow-hidden text-xs font-medium uppercase',
         shape(square),
-        dim && 'opacity-50 grayscale',
       )}
     >
       {src != null && src !== failed ? (
@@ -104,7 +104,7 @@ export function Picture({
           src={src}
           alt=""
           referrerPolicy="no-referrer"
-          className="size-full object-cover"
+          className={cn('size-full object-cover', dim && 'opacity-50 grayscale')}
           onError={() => setFailed(src)}
         />
       ) : (

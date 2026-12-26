@@ -110,7 +110,7 @@ const isConnectionKnowable = (startupConfig?: Partial<TStartupConfig>): boolean 
   startupConfig?.pullRequestsEnabled === true || startupConfig?.pullRequestsConnect != null;
 
 /** How soon a status is read again while the provider is being asked who signed in. The server
- *  says so only until its request times out, so this ends by itself. */
+ *  says so only for as long as its requests may take, so this ends by itself. */
 const NAMING_POLL_MS = 1000;
 
 /**

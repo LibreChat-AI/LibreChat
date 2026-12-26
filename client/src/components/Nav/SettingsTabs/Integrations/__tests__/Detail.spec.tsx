@@ -260,13 +260,18 @@ describe('Detail', () => {
   });
   const paused = acme({ status: 'suspended', operatorSuspended: true });
   /** A server with both parts of GitHub, the pull request sign-in and the app. */
-  function both(status: Partial<TPullRequestConnection> | Error, connections: object[] = [acme()]) {
+  function both(
+    status: Partial<TPullRequestConnection> | Error,
+    connections: object[] = [acme()],
+    tokens = false,
+  ) {
     mockStartup.current = { pullRequestsConnect: 'github', pullRequestsEnabled: true };
     const read = jest.mocked(dataService.getPullRequestConnection);
     if (status instanceof Error) read.mockRejectedValue(status);
     else
       read.mockResolvedValue({ configured: true, provider: 'github', connected: false, ...status });
     jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      tokens,
       connections,
       providers: [{ provider: 'github', configured: true, ingress: '' }],
     } as unknown as AdminConnections);
@@ -440,6 +445,24 @@ describe('Detail', () => {
     ]);
     await userEvent.keyboard('{ArrowDown}{Enter}');
     await waitFor(() => expect(leave).toHaveBeenCalled());
+  });
+
+  it('returns focus to the menu entry that opened the token form', async () => {
+    both(connected, [acme()], true);
+    show({ pull: true });
+    const add = await screen.findByRole('button', {
+      name: 'com_ui_add com_ui_integrations_organizations',
+    });
+    add.focus();
+    await userEvent.keyboard('{Enter}');
+    const entry = await screen.findByRole('menuitem', { name: 'com_ui_events_way_github_token' });
+    expect(entry).toHaveAttribute('aria-haspopup', 'dialog');
+    await userEvent.keyboard('{End}{Enter}');
+    const form = await screen.findByRole('dialog', { name: 'com_ui_events_token_title' });
+    await waitFor(() => expect(form).toContainElement(document.activeElement as HTMLElement));
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(form).not.toBeInTheDocument());
+    await waitFor(() => expect(entry).toHaveFocus());
   });
 
   it('says what could not be read and reads it again', async () => {
