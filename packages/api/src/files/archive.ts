@@ -408,6 +408,7 @@ async function resolveArchivedFileConnection(
     const { fetch, project, organization } = withoutOpenAIVariables(
       {},
       { authorization: `Bearer ${apiKey}` },
+      deps.env.OPENAI_CUSTOM_HEADERS,
     );
     return { apiKey, baseURL, fetchOptions, organization, project, ...(fetch && { fetch }) };
   }

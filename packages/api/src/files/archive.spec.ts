@@ -402,16 +402,18 @@ it('permits a copy-only download but never deletes the copy without trusted File
 });
 
 it('uses only the key and address saved in the settings of a user', async () => {
+  const OPENAI_CUSTOM_HEADERS = 'X-Server: server-header\nAuthorization: Bearer server-openai';
   jest.replaceProperty(process, 'env', {
     ...process.env,
     OPENAI_PROJECT_ID: 'server-project',
     OPENAI_ORGANIZATION: 'server-organization',
-    OPENAI_CUSTOM_HEADERS: 'X-Server: server-header\nAuthorization: Bearer server-openai',
+    OPENAI_CUSTOM_HEADERS,
   });
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
   const { getOpenAIFileStream, deps } = setup({
     ASSISTANTS_API_KEY: 'user_provided',
     ASSISTANTS_BASE_URL: 'user_provided',
+    OPENAI_CUSTOM_HEADERS,
   });
   const baseURL = 'https://203.0.113.7/v1';
   deps.getUserKeyValues.mockResolvedValue({ apiKey: 'user-key', baseURL });

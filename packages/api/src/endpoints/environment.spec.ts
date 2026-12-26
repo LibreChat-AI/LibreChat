@@ -199,11 +199,10 @@ describe('variables the client libraries read', () => {
   });
 
   it('give back the organization, project and key of a configuration', async () => {
-    process.env.OPENAI_CUSTOM_HEADERS =
-      'OpenAI-Organization: server-organization\nopenai-project: server-project\nauthorization: server';
     const { fetch } = withoutOpenAIVariables(
       { organization: 'own', project: 'own' },
       { authorization: 'Bearer own-\nkey' },
+      'OpenAI-Organization: server-organization\nopenai-project: server-project\nauthorization: server',
     );
     await fetch?.(FIXED, {
       headers: {

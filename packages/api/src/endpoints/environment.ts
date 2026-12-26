@@ -43,38 +43,50 @@ function getConfigured(headers: object | null | undefined): Map<string, string |
   );
 }
 
-/** What each `fetch` made here compares with, until the placeholders of a request are filled in. */
-const configuredHeaders = new WeakMap<object, { values: ReturnType<typeof getConfigured> }>();
+interface Wrapped {
+  /** What the headers are compared with, until the placeholders of a request are filled in. */
+  configured: ReturnType<typeof getConfigured>;
+  /** The transport below, unset for the one the library uses by itself. */
+  fetch: Fetch | undefined;
+}
+
+const wrappers = new WeakMap<object, Wrapped>();
 
 /** Tells the `fetch` of a client the headers its placeholders were resolved to. */
 export function setResolvedHeaders(fetch: unknown, headers: object): void {
-  const configured = typeof fetch === 'function' ? configuredHeaders.get(fetch) : undefined;
-  if (configured) {
-    configured.values = getConfigured(headers);
+  const wrapped = typeof fetch === 'function' ? wrappers.get(fetch) : undefined;
+  if (wrapped) {
+    wrapped.configured = getConfigured(headers);
   }
 }
 
+/** The transport below a `fetch` made here, which does not change where or how a request goes. */
+export function getWrappedFetch(fetch: unknown): unknown {
+  const wrapped = typeof fetch === 'function' ? wrappers.get(fetch) : undefined;
+  return wrapped ? wrapped.fetch : fetch;
+}
+
 /**
- * `fetch` without the headers the library took from `variable`. The library puts them over its own,
+ * `fetch` without the headers the library took from its `variable`, given as its value. The library puts them over its own,
  * so `own` holds what goes out in their place. A header stays when `headers` sets the same value.
  * The same name is not enough: a placeholder without a value for this user is left out later.
  */
 function withoutVariableHeaders(
-  variable: string,
+  variable: string | undefined,
   fetch: Fetch | undefined,
   headers: object | null | undefined,
   own: Record<string, string>,
 ): Fetch | undefined {
-  const added = parseHeaders(process.env[variable]);
+  const added = parseHeaders(variable);
   if (added.length === 0) {
     return fetch;
   }
-  const configured = { values: getConfigured(headers) };
+  const wrapped: Wrapped = { configured: getConfigured(headers), fetch };
   const replaced: Record<string, string> = { ...LIBRARY_HEADERS, ...own };
   const send: Fetch = (input, init) => {
     const sent = new Headers(init?.headers);
     for (const [name, value] of added) {
-      if (sent.get(name) !== value || configured.values.get(name) === value) {
+      if (sent.get(name) !== value || wrapped.configured.get(name) === value) {
         continue;
       }
       if (replaced[name] != null) {
@@ -85,21 +97,23 @@ function withoutVariableHeaders(
     }
     return (fetch ?? globalThis.fetch)(input, { ...init, headers: sent });
   };
-  configuredHeaders.set(send, configured);
+  wrappers.set(send, wrapped);
   return send;
 }
 
 /**
  * The OpenAI client options with only the organization, project and headers they already hold;
- * `credential` is the header that signs the client in.
+ * `credential` is the header that signs the client in and `variable` what `OPENAI_CUSTOM_HEADERS`
+ * holds.
  */
 export function withoutOpenAIVariables(
   configuration: NonNullable<OpenAIConfiguration>,
   credential: Record<string, string>,
+  variable: string | undefined,
 ): NonNullable<OpenAIConfiguration> {
   const { project, organization, defaultHeaders } = configuration;
   const fetch = withoutVariableHeaders(
-    'OPENAI_CUSTOM_HEADERS',
+    variable,
     configuration.fetch as Fetch | undefined,
     defaultHeaders,
     {
@@ -117,13 +131,14 @@ export function withoutOpenAIVariables(
   };
 }
 
-/** The Anthropic counterpart. */
+/** The Anthropic counterpart, with what `ANTHROPIC_CUSTOM_HEADERS` holds. */
 export function withoutAnthropicVariables(
   options: AnthropicOptions | undefined,
   credential: Record<string, string>,
+  variable: string | undefined,
 ): AnthropicOptions {
   const fetch = withoutVariableHeaders(
-    'ANTHROPIC_CUSTOM_HEADERS',
+    variable,
     options?.fetch as Fetch | undefined,
     options?.defaultHeaders,
     { 'anthropic-version': '2023-06-01', ...credential },

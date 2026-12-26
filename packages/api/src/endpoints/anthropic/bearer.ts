@@ -19,7 +19,11 @@ const bearerClientTargets = new WeakMap<
 export function createAnthropicBearerClientFactory(token: string): AnthropicBearerClientFactory {
   const createClient: AnthropicBearerClientFactory = (options?: ClientOptions) =>
     new Anthropic({
-      ...withoutAnthropicVariables(options, { authorization: `Bearer ${token}` }),
+      ...withoutAnthropicVariables(
+        options,
+        { authorization: `Bearer ${token}` },
+        process.env.ANTHROPIC_CUSTOM_HEADERS,
+      ),
       apiKey: null,
       authToken: token,
     });

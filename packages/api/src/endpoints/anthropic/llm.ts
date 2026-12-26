@@ -528,9 +528,11 @@ function getLLMConfig(
   }
 
   if (apiKey && !isBearerAuth && (options.withholdVariables || shouldProtectUserBaseURL)) {
-    requestOptions.clientOptions = withoutAnthropicVariables(requestOptions.clientOptions, {
-      'x-api-key': apiKey,
-    });
+    requestOptions.clientOptions = withoutAnthropicVariables(
+      requestOptions.clientOptions,
+      { 'x-api-key': apiKey },
+      process.env.ANTHROPIC_CUSTOM_HEADERS,
+    );
   }
 
   return {

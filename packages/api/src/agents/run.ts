@@ -1864,6 +1864,7 @@ function withoutServerVariables(
           clientOptions: withoutAnthropicVariables(
             isPlainObject(clientOptions) ? clientOptions : undefined,
             key ? { 'x-api-key': key } : {},
+            process.env.ANTHROPIC_CUSTOM_HEADERS,
           ),
         };
   }
@@ -1876,6 +1877,7 @@ function withoutServerVariables(
     configuration: withoutOpenAIVariables(
       isPlainObject(configuration) ? configuration : {},
       key ? { [credential]: provider === Providers.AZURE ? key : `Bearer ${key}` } : {},
+      process.env.OPENAI_CUSTOM_HEADERS,
     ),
   };
 }

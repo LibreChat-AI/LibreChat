@@ -8,6 +8,7 @@ import type { ResponseReasoningLimits, TAgentsEndpoint } from 'librechat-data-pr
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Response as ServerResponse } from 'express';
 import type { Response as ResponsesBody } from './types';
+import type { BaseInitializeParams } from '~/types';
 import {
   buildAggregatedResponse,
   createAggregatorEventHandlers,
@@ -23,6 +24,7 @@ import {
 import { loadForegroundResponseHistory, projectStoredResponseMessage } from './foreground';
 import { rememberOpenAITransport } from '~/endpoints/openai/transportIdentity';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { initializeCustom } from '~/endpoints/custom/initialize';
 import { prepareResponseReasoningPrompt } from './prompt';
 import { formatResponseMessages } from './continuation';
 import { createResponseTracker } from './handlers';
@@ -1102,6 +1104,67 @@ it('accepts a host-built fixed transport only while its actual functions and dis
     ResponseReasoningError,
   );
 });
+
+it.each<[string, Record<string, unknown>]>([
+  ['OpenAI-compatible', {}],
+  ['Anthropic', { provider: 'anthropic' }],
+  ['Anthropic with bearer sign-in', { provider: 'anthropic', bearerAuth: true }],
+])(
+  'replays reasoning on a custom endpoint whatever the header variables hold: %s',
+  async (_kind, entry) => {
+    const session = async (variable?: string) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        OPENAI_CUSTOM_HEADERS: variable,
+        ANTHROPIC_CUSTOM_HEADERS: variable,
+      });
+      const endpoints = {
+        custom: [
+          {
+            name: 'Gateway',
+            apiKey: 'key',
+            baseURL: 'https://gateway.example/v1',
+            models: {},
+            ...entry,
+          },
+        ],
+      };
+      const { llmConfig, configOptions } = await initializeCustom({
+        req: {
+          user: { id: 'owner' },
+          body: {},
+          config: { endpoints, config: { endpoints } },
+        },
+        endpoint: 'Gateway',
+        model_parameters: { model: config.model },
+        db: {},
+      } as unknown as BaseInitializeParams);
+      const agent = {
+        ...config,
+        endpoint: 'Gateway',
+        model_parameters: { ...llmConfig, ...(configOptions && { configuration: configOptions }) },
+      };
+      return createResponseReasoning(owner, agent, [agent], key, {
+        includeEncrypted: true,
+        store: false,
+      });
+    };
+    const turn = await session();
+    turn.capture(
+      {
+        content: 'answer',
+        response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+      },
+      { langgraph_node: 'agent=agent' },
+    );
+    const response = visible('answer');
+    turn.append(response);
+    expect(response.output).toHaveLength(2);
+    const next = await session('X-Route: built-in');
+    jest.restoreAllMocks();
+    expect(() => next.restore(formatReplay(response.output), [], response.output)).not.toThrow();
+  },
+);
 
 it('preserves signed model turns across JSON server tool execution and stored replay', async () => {
   const agent = { ...config, provider: 'anthropic', model: 'claude', endpoint: 'anthropic' };

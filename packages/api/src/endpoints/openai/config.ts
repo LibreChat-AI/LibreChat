@@ -418,6 +418,7 @@ export function getOpenAIConfig(
     configOptions = withoutOpenAIVariables(
       configOptions,
       usesAzureClient ? { 'api-key': apiKey } : { authorization: `Bearer ${apiKey}` },
+      process.env.OPENAI_CUSTOM_HEADERS,
     );
   }
 
