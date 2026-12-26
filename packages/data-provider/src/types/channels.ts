@@ -317,6 +317,8 @@ export interface SharedSlackAppSecurity {
 export interface SharedSlackSignedRequest {
   tenantId: string;
   appId?: string;
+  /** The team a request that names no app came from: only the apps installed there are tried. */
+  teamId?: string;
   timestamp: string;
   signature: string;
   /** The received bytes in base64. */

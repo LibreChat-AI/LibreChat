@@ -753,6 +753,15 @@ describe('shared Slack service routing', () => {
     expect(JSON.stringify(logError.mock.calls)).not.toContain('v3:');
   });
 
+  it('tries only the apps installed in the team a request names', async () => {
+    await scoped(() => install());
+    await scoped(() => register('A456', 'signing-secret'));
+    const from = async (teamId: string) =>
+      (await post('/signer', { ...signed('signing-secret'), teamId }).expect(200)).body;
+    expect(await from('T123')).toEqual({ signed: true, appId: 'A123' });
+    expect(await from('TELSEWHERE')).toEqual({ signed: false });
+  });
+
   it('never matches a saved secret that is empty', async () => {
     await scoped(() => register('A123', ''));
     expect((await post('/signer', signed('')).expect(200)).body).toEqual({ signed: false });

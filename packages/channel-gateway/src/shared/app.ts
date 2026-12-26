@@ -6,20 +6,21 @@ import type { ShortcutPromptCache } from '../app';
 import type { SlackChannels } from '../providers';
 import type { Logger } from '../types';
 import {
-  HOME_ACTION_IDS,
-  WORKSPACE_HOME_ACTION_IDS,
-  buildAgentPickerResponse,
-  buildAppHomeView,
-  parseSelectedChannelId,
-} from '../home';
-import {
   parseSignedWebhook,
   parseSlashCommand,
   normalizeEvent,
   isSlackMessage,
   slackChallenge,
   namedSlackApp,
+  slackTeam,
 } from '../events';
+import {
+  HOME_ACTION_IDS,
+  WORKSPACE_HOME_ACTION_IDS,
+  buildAgentPickerResponse,
+  buildAppHomeView,
+  parseSelectedChannelId,
+} from '../home';
 import { SHORTCUT_ASK_BLOCK_ID, SHORTCUT_MODAL_CALLBACK_ID } from '../shortcuts';
 import { ingressReaders, resolveGatewayConfig } from '../config';
 import { GatewayApp, interactionSchema } from '../app';
@@ -38,11 +39,8 @@ const callback =
 const lifecycleEvents = new Set<string>(SLACK_CHANNEL_LIFECYCLE_EVENTS);
 const signatureShape = /^v0=[a-f0-9]{64}$/;
 const timestampShape = /^\d{1,12}$/;
-/*
- * A request that names no app is tried against every saved secret, so its size is bounded. Slack's
- * longest message, 40,000 characters, form-encodes to less than this in a shortcut.
- */
-const UNNAMED_BODY_BYTES = 512 * 1024;
+/* Slack's address check names no app and no team, so every saved secret is tried: it is tiny. */
+const ADDRESS_CHECK_BYTES = 64 * 1024;
 /* How long Slack's address check waits to be recorded, out of the 2 s a delivery has in all. */
 const CHECK_RECORD_MS = 500;
 
@@ -127,9 +125,15 @@ export class SharedGatewayApp {
           record.decide('invalid_signature');
           return unsigned;
         }
-        if (!named && body.length > UNNAMED_BODY_BYTES) {
+        if (!named && kind === 'events' && body.length > ADDRESS_CHECK_BYTES) {
           record.decide('payload_too_large');
           return { status: 413, body: { error: 'payload_too_large' } };
+        }
+        /* A shortcut can be as large as its message, and only its team's apps are tried. */
+        const teamId = !named && kind === 'interactions' ? slackTeam(body) : undefined;
+        if (!named && kind === 'interactions' && !teamId) {
+          record.decide('invalid_signature');
+          return unsigned;
         }
         const settings = await client.bootstrap(signal);
         const signer = async (appId: string | undefined, addressCheck: boolean, until = signal) => {
@@ -138,6 +142,7 @@ export class SharedGatewayApp {
             {
               tenantId,
               ...(appId && { appId }),
+              ...(teamId && { teamId }),
               ...signed,
               body: body.toString('base64'),
               addressCheck,

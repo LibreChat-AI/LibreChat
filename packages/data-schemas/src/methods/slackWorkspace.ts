@@ -38,8 +38,11 @@ export interface SlackWorkspaceStorage {
   /** Credentials and the OAuth installation fence share the same organization/app revision. */
   app(appId: string): Promise<SlackInstallGeneration | null>;
   apps(cursor?: string, limit?: number): Promise<{ apps: SlackAppRegistration[]; next?: string }>;
-  /** The saved signing secrets of the current organization, or of one of its apps. */
-  signingSecrets(appId?: string): Promise<Array<{ appId: string; encryptedSigningSecret: string }>>;
+  /** The saved signing secrets of the current organization: all, one app's, or one team's apps'. */
+  signingSecrets(
+    appId?: string,
+    teamId?: string,
+  ): Promise<Array<{ appId: string; encryptedSigningSecret: string }>>;
   /** Records Slack's address check, unless the secret it was signed with has been replaced. */
   markEventsVerified(appId: string, encryptedSigningSecret: string, at: Date): Promise<void>;
   configureApp(
@@ -387,12 +390,20 @@ export function createSlackWorkspaceStorage(
         }));
       return { apps, ...(records.length > limit ? { next: apps[apps.length - 1].appId } : {}) };
     },
-    async signingSecrets(appId) {
+    async signingSecrets(appId, teamId) {
+      const installed = teamId
+        ? await workspaces
+            .find({ tenantId: tenant() ?? null, teamId })
+            .select('appId')
+            .read('primary')
+            .lean()
+        : undefined;
       const records = await generations
         .find({
           partition: tenant() || '_',
           tenantId: tenant() ?? null,
           encryptedSigningSecret: { $exists: true },
+          ...(installed ? { appId: { $in: installed.map((record) => record.appId) } } : {}),
           ...(appId ? { appId } : {}),
         })
         /* An app added again keeps its row, so the row's own age does not say how new it is. */

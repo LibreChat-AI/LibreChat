@@ -808,11 +808,13 @@ describe('callback addresses that name no app', () => {
   });
 
   it('refuses what no saved app can have sent without asking the server', async () => {
-    const unnamed = (size: number) => `payload=${'a'.repeat(size)}`;
     const command = await send('/slack/commands/org.a', 'command=%2Fagent&team_id=T1');
-    const large = await send('/slack/interactions/org.a', unnamed(600 * 1024));
+    const teamless = await send('/slack/interactions/org.a', 'payload=%7B%7D');
+    const large = await send('/slack/events/org.a', check.padEnd(70 * 1024));
+    const misaddressed = await send('/slack/interactions/org.a', check);
     const unsigned = await fetch(`${base}/slack/events/org.a`, { method: 'POST', body: check });
-    expect([command.status, large.status, unsigned.status]).toEqual([401, 413, 401]);
+    const statuses = [command, teamless, large, misaddressed, unsigned].map(({ status }) => status);
+    expect(statuses).toEqual([401, 401, 413, 401, 401]);
     expect(current.calls).toHaveLength(0);
   });
 
@@ -825,12 +827,6 @@ describe('callback addresses that name no app', () => {
     current.setSigner('stalls');
     const slow = await send('/slack/events/org.a/A1', check);
     expect(await slow.json()).toEqual({ challenge: 'the-challenge' });
-  });
-
-  it('calls a check finished only at the events address', async () => {
-    current.setSigner({ signed: true, appId: 'A1' });
-    expect((await send('/slack/interactions/org.a', check)).status).toBe(400);
-    expect(called('/signer')[0].body).toMatchObject({ addressCheck: false });
   });
 
   it('checks an event against the app it names, and hides which apps exist', async () => {
@@ -848,6 +844,8 @@ describe('callback addresses that name no app', () => {
   });
 
   it('asks who signed a shortcut that names no app, and refuses one two apps could own', async () => {
+    /* A long message, repeated in its blocks, as large as a delivery may be. */
+    const text = '\u754c'.repeat(40_000);
     const shortcut = `payload=${encodeURIComponent(
       JSON.stringify({
         type: 'message_action',
@@ -856,11 +854,12 @@ describe('callback addresses that name no app', () => {
         team: { id: 'T1' },
         user: { id: 'UACTOR' },
         channel: { id: 'C1' },
-        message: { ts: '1.000001' },
+        message: { ts: '1.000001', text, blocks: [{ type: 'section', text: { text } }] },
       }),
     )}`;
     current.setSigner({ signed: true });
     expect((await send('/slack/interactions/org.a', shortcut)).status).toBe(401);
+    expect(called('/signer')[0].body).toMatchObject({ teamId: 'T1', addressCheck: false });
     expect(called('/resolve')).toHaveLength(0);
     current.setSigner({ signed: true, appId: 'A1' });
     current.setUnmapped();

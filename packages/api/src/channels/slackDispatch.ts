@@ -42,6 +42,7 @@ const signedInput = z
   .object({
     tenantId: addressedTenant,
     appId: installation.appId.optional(),
+    teamId: installation.teamId.optional(),
     timestamp: z.string().regex(/^\d{1,12}$/),
     signature: z.string().regex(/^v0=[a-f0-9]{64}$/),
     body: z.string().max(2 * 1024 * 1024),
@@ -221,7 +222,7 @@ export function createSlackDispatchHandlers(deps: {
         res.sendStatus(400);
         return;
       }
-      const { tenantId, appId, timestamp, signature } = input.data;
+      const { tenantId, appId, teamId, timestamp, signature } = input.data;
       if (!holdsApps(tenantId)) {
         res.json({ signed: false } satisfies SharedSlackSigner);
         return;
@@ -239,7 +240,7 @@ export function createSlackDispatchHandlers(deps: {
         }
         const body = Buffer.from(input.data.body, 'base64');
         const given = Buffer.from(signature);
-        const saved = await deps.workspaces.signingSecrets(appId);
+        const saved = await deps.workspaces.signingSecrets(appId, teamId);
         const signers = await Promise.all(
           saved.map(async (app) => {
             const secret = await readSecret(app);
