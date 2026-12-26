@@ -138,6 +138,19 @@ describe('useKeptPauseText', () => {
     expect(composer).toHaveValue('my own draft\n\na ripe mango');
   });
 
+  it('reads the pause off the reply where none is kept beside the list, as in a side chat', async () => {
+    const question = { actionId: 'a1', question: { question: 'Which fruit?' } };
+    show(reply([{ type: 'ask_user_question', ask_user_question: question }]));
+    store = createStore();
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    const { composer } = mount({ index: 1 });
+    await settle();
+
+    await settle(() => show(ended(APPROVAL_EXPIRED_ERROR)));
+
+    expect(composer).toHaveValue('a ripe mango');
+  });
+
   it('writes no draft of the chat when drafts are off', async () => {
     store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
     const { composer } = mount({ saveDrafts: false });

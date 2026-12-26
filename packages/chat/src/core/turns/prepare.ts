@@ -10,6 +10,7 @@ import {
   getExistingConversationAbortMessages,
 } from '../resumable';
 import { STREAM_START_FAILED_METADATA_KEY } from '../regenerate';
+import { closePendingPause } from '../pending';
 import { resolveErrorTurn } from './errors';
 
 /**
@@ -93,7 +94,8 @@ export function failedTurnMessages(
   const { errorResponse } = resolveErrorTurn({
     data: data as unknown as TResData,
     submission,
-    getMessages: () => current,
+    /** No pause outlives its run, so the reply takes the failure without controls to answer. */
+    getMessages: () => closePendingPause(current),
     isNewConversationRoute: false,
   });
   return mergeErrorMessages({ ...submission, errorMessage: errorResponse });

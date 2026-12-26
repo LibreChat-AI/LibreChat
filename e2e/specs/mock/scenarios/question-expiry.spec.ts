@@ -11,6 +11,7 @@ import {
   sendMessage,
   mockReply,
 } from '../helpers';
+import { overrideApprovalWindow } from '../approvals.helpers';
 
 /**
  * An `ask_user_question` nobody answers in time. The pause, the expiry sweep and the saved
@@ -43,21 +44,6 @@ async function createAgent(page: Page): Promise<AgentDetail> {
       model: MOCK_ENDPOINTS[0].model,
       tools: [ASK_TOOL_ID],
     },
-  });
-}
-
-async function overrideApprovalWindow(page: Page, seconds: number | null): Promise<void> {
-  const token = await getAccessToken(page);
-  const { id } = await requestJson<{ id: string }>(page, { path: '/api/user', token });
-  await requestJson(page, {
-    path: `/api/admin/config/user/${id}`,
-    token,
-    ...(seconds == null
-      ? { method: 'DELETE' }
-      : {
-          method: 'PUT',
-          body: { overrides: { endpoints: { agents: { checkpointer: { ttl: seconds } } } } },
-        }),
   });
 }
 

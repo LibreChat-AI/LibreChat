@@ -278,6 +278,26 @@ export function hasPendingApprovalInPart(part: StoredContentPart): boolean {
   );
 }
 
+/** The request a reply is drawn waiting on: its question, or a tool call's approval at any depth. */
+export function findPauseActionId(content: StoredContentPart[] | undefined): string | null {
+  for (let i = (content?.length ?? 0) - 1; i >= 0; i--) {
+    const part = content?.[i];
+    if (isAskUserQuestionPart(part)) {
+      return part[ASK_USER_QUESTION].actionId;
+    }
+    if (part?.type !== ContentTypes.TOOL_CALL) {
+      continue;
+    }
+    const toolCall = part[ContentTypes.TOOL_CALL] as ToolCallWithApproval | undefined;
+    const approval = getPendingToolApproval(toolCall) as { actionId?: string } | undefined;
+    const actionId = approval?.actionId ?? findPauseActionId(toolCall?.subagent_content);
+    if (actionId) {
+      return actionId;
+    }
+  }
+  return null;
+}
+
 /** A tool call without the controls of an approval still waiting on it, at any subagent depth. */
 function closeApprovalOnPart(part: StoredContentPart): StoredContentPart {
   if (part?.type !== ContentTypes.TOOL_CALL) {

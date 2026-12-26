@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useAtomValue, useStore } from 'jotai';
+import { findPauseActionId } from '@librechat/chat';
 import { APPROVAL_EXPIRED_ERROR, Constants, ContentTypes } from 'librechat-data-provider';
 import {
   useAskAnswerHost,
@@ -30,6 +31,16 @@ const expiredReply = (messages: TMessage[] | null | undefined): string | null =>
   return expired ? (reply?.messageId ?? null) : null;
 };
 
+/**
+ * The pause drawn on the chat's last reply. A side chat keeps no pending record beside its list,
+ * so the list is what says it is waiting.
+ */
+const drawnPause = (messages: TMessage[] | null | undefined): Pause | null => {
+  const reply = messages?.[messages.length - 1];
+  const actionId = reply ? findPauseActionId(reply.content) : null;
+  return reply && actionId ? { actionId, reply: reply.messageId } : null;
+};
+
 /** The pause last recorded for a chat, by any of its tabs. */
 const readPause = (id: string): Pause | null => {
   const [actionId, reply = ''] = getDraft(id)?.split('\n') ?? [];
@@ -57,6 +68,7 @@ export default function useKeptPauseText(
   const scope = enabled ? conversationId : '';
   const pending = useAtomValue(pendingApprovalActionFamily(scope));
   const { data: expired } = useCachedMessages(scope, expiredReply);
+  const { data: drawn } = useCachedMessages(scope, drawnPause);
   const formContext = useOptionalChatFormContext();
   const saveDrafts = useAskAnswerHost();
   const { isTemporary } = useChatSettings();
@@ -73,10 +85,12 @@ export default function useKeptPauseText(
     }
     const pauseId = getPauseDraftId(scope);
     if (expired == null) {
-      if (pending != null) {
-        const { actionId, responseMessageId: reply = '' } = pending;
-        seen.current = { scope, actionId, reply };
-        setDraft({ id: pauseId, value: `${actionId}\n${reply}` });
+      const waiting = pending
+        ? { actionId: pending.actionId, reply: pending.responseMessageId ?? '' }
+        : drawn;
+      if (waiting) {
+        seen.current = { scope, ...waiting };
+        setDraft({ id: pauseId, value: `${waiting.actionId}\n${waiting.reply}` });
       }
       return;
     }
@@ -134,5 +148,5 @@ export default function useKeptPauseText(
     if (textAreaRef?.current) {
       forceResize(textAreaRef.current);
     }
-  }, [scope, expired, pending, saveDrafts, temporary, formContext, store, textAreaRef]);
+  }, [scope, expired, drawn, pending, saveDrafts, temporary, formContext, store, textAreaRef]);
 }
