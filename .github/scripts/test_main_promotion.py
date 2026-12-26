@@ -503,12 +503,22 @@ class WorkflowBoundaryTests(unittest.TestCase):
             lines = text.splitlines()
             # The gate, the last job, may skip itself on a pull request whose other jobs all
             # passed. On every other event it runs, so promotion still finds each job successful.
+            jobs_start = lines.index('jobs:')
             gate = lines.index('  gate:')
             self.assertFalse([line for line in lines[gate + 1:] if re.match(r'  [\w-]+:', line)])
             self.assertEqual(lines.count(GATE_CONDITION), 1, filename)
             self.assertGreater(lines.index(GATE_CONDITION), gate, filename)
+            # Top-level concurrency may reference github.event_name to cancel superseded dev pushes
+            # and PR runs while keeping main, merge_group, and workflow_dispatch non-canceling.
             for idx, line in enumerate(lines):
                 if 'github.event_name' not in line or line == GATE_CONDITION:
+                    continue
+                if idx < jobs_start:
+                    self.assertRegex(
+                        line,
+                        r'^  (?:group|cancel-in-progress):\s',
+                        f'{filename}:{idx + 1} uses github.event_name outside concurrency',
+                    )
                     continue
                 next_line = lines[idx + 1] if idx + 1 < len(lines) else ''
                 self.assertRegex(

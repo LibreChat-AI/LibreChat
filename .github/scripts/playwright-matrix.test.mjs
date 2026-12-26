@@ -36,20 +36,31 @@ function assertPartition(matrix, store, suite, count) {
 }
 
 const REPOSITORY = 'LibreChat-AI/LibreChat';
-const event = (event_name, ref, payload = {}) => ({
+const event = (event_name, ref, payload = {}, sha = 'a'.repeat(40)) => ({
+  workflow: workflow.name,
   event_name,
   ref,
+  sha,
   repository: REPOSITORY,
   event: payload,
 });
-const pushToDev = event('push', 'refs/heads/dev');
-const nightly = event('schedule', 'refs/heads/main');
-const manual = event('workflow_dispatch', 'refs/heads/dev');
+const pushToDev = event('push', 'refs/heads/dev', {}, '1'.repeat(40));
+const nightly = event('schedule', 'refs/heads/main', {}, '3'.repeat(40));
+const manual = event('workflow_dispatch', 'refs/heads/dev', {}, '4'.repeat(40));
 const pullRequest = (action, association = 'MEMBER', head = REPOSITORY) =>
-  event('pull_request', 'refs/pull/1/merge', {
-    action,
-    pull_request: { author_association: association, head: { repo: { full_name: head } } },
-  });
+  event(
+    'pull_request',
+    'refs/pull/1/merge',
+    {
+      action,
+      pull_request: {
+        number: 1,
+        author_association: association,
+        head: { repo: { full_name: head } },
+      },
+    },
+    '5'.repeat(40),
+  );
 
 /** What the workflow's own expressions resolve to for one event, before any job has run. */
 function resolve(github, { inputs = {}, coverage = {}, vars = {} } = {}) {
@@ -105,17 +116,17 @@ function gateFails(results, event = 'push') {
   });
 }
 
-test('the pull request profile splits memory and redis transport across 54 workers=1 lanes', () => {
+test('the pull request profile splits memory and redis transport across 40 workers=1 lanes', () => {
   assert.equal(defaults.length, 3);
-  assert.equal(prMatrix.include.length, 54);
-  assertPartition(prMatrix, 'memory', 'full', 48);
-  assertPartition(prMatrix, 'redis', 'transport', 6);
+  assert.equal(prMatrix.include.length, 40);
+  assertPartition(prMatrix, 'memory', 'full', 36);
+  assertPartition(prMatrix, 'redis', 'transport', 4);
 });
 
 test('nightly and default manual runs retain full-suite coverage on both stores', () => {
   assert.equal(workflow.on.workflow_dispatch.inputs.coverage.default, 'full');
-  assert.equal(fullNight.include.length, 58);
-  assertPartition(fullNight, 'memory', 'full', 48);
+  assert.equal(fullNight.include.length, 46);
+  assertPartition(fullNight, 'memory', 'full', 36);
   assertPartition(fullNight, 'redis', 'full', 10);
 });
 
@@ -291,7 +302,7 @@ test('every lane plans its shard statically and runs with workers=1', () => {
     assert.doesNotMatch(entry.uses, /^actions\/cache@/, `${entry.name} must split restore/save`);
     if (entry.uses.startsWith('actions/cache/save@')) {
       assert.match(entry.if, /github\.event_name == 'push'/, entry.name);
-      assert.match(entry.if, /matrix\.artifact == 'memory-1-of-48'/, entry.name);
+      assert.match(entry.if, /matrix\.artifact == 'memory-1-of-36'/, entry.name);
     }
   }
 });
@@ -312,7 +323,7 @@ function resolveTimings(
   {
     artifacts = [],
     recorded = '{"files":{"a.spec.ts":2}}',
-    lane = 'memory-3-of-48',
+    lane = 'memory-3-of-36',
     fail = '',
     failures = 99,
   } = {},
@@ -416,7 +427,7 @@ test('every lane of every matrix reports its plan under its own output name', ()
   const lanes = [
     ...new Set(defaults.flatMap((matrix) => matrix.include.map((lane) => lane.artifact))),
   ];
-  assert.equal(lanes.length, 64);
+  assert.equal(lanes.length, 50);
   assert.deepEqual(
     shards.outputs,
     Object.fromEntries(
@@ -438,7 +449,7 @@ test('shards resolve the newest dev timings created ten minutes before their run
   ];
   const recorded = JSON.stringify({ files: { 'a.spec.ts': 2, 'gone.spec.ts': 'slow' } }, null, 2);
   const planned = '{"files":{"a.spec.ts":2}}\n';
-  const plans = ['memory-3-of-48', 'redis-transport-2-of-6'].map((lane) => {
+  const plans = ['memory-3-of-36', 'redis-transport-2-of-4'].map((lane) => {
     const resolved = resolveTimings(t, { artifacts, recorded, lane });
     assert.equal(resolved.status, 0, resolved.log);
     assert.equal(resolved.fetched, 'repos/fixture/repo/actions/artifacts/2/zip\n');
@@ -491,7 +502,7 @@ test('missing or malformed recorded timings put every shard on the committed fil
     assert.equal(resolved.outputs.file, 'e2e/timings.mock.json');
     assert.equal(resolved.planned, COMMITTED);
     assert.equal(
-      resolved.outputs.memory_3_of_48,
+      resolved.outputs.memory_3_of_36,
       `${sha(COMMITTED)} the committed e2e/timings.mock.json`,
     );
   }
@@ -523,14 +534,14 @@ function agreement(plans) {
 }
 
 test('the gate fails a run whose shards planned from different timings', () => {
-  const same = { memory_1_of_48: 'abc artifact 2', memory_2_of_48: 'abc artifact 2' };
+  const same = { memory_1_of_36: 'abc artifact 2', memory_2_of_36: 'abc artifact 2' };
   assert.equal(agreement(same).status, 0);
   /** Two artifacts with the same content plan the same partition. */
-  assert.equal(agreement({ ...same, memory_3_of_48: 'abc artifact 9' }).status, 0);
+  assert.equal(agreement({ ...same, memory_3_of_36: 'abc artifact 9' }).status, 0);
   assert.equal(agreement({}).status, 0);
-  const split = agreement({ ...same, memory_3_of_48: 'def the committed e2e/timings.mock.json' });
+  const split = agreement({ ...same, memory_3_of_36: 'def the committed e2e/timings.mock.json' });
   assert.equal(split.status, 1);
-  assert.match(split.stdout, /memory_3_of_48: def/);
+  assert.match(split.stdout, /memory_3_of_36: def/);
   assert.match(split.stdout + split.stderr, /re-run all jobs/);
 });
 
