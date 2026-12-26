@@ -1,7 +1,10 @@
 import jwt from 'jsonwebtoken';
 import { createHash } from 'node:crypto';
+import type { Response } from 'express';
 import type { TokenIssuance, TokenRetirementSignals } from '../twoFactor';
 import type { SessionOpenIDTokens } from './types';
+import { sanitizeUserForAuthResponse } from '../localRefresh';
+import { endOtherOAuthSignIns } from '~/oauth/csrf';
 import { isTokenRetired } from '../twoFactor';
 
 export interface OpenIDReuseCredential extends TokenIssuance {
@@ -40,6 +43,19 @@ export function getValidOpenIDReuseCredential(
   } catch {
     return null;
   }
+}
+
+/**
+ * Answers a refresh with the session token this server already holds. No session cookie is set on
+ * this path, so the check that a sign-in runs on pending OAuth sign-ins happens here.
+ */
+export function sendReusedOpenIDSession<T extends object>(
+  res: Response,
+  session: { userId: string; token: string; user: T; azureEndpoint?: string },
+): Response {
+  endOtherOAuthSignIns(res, session.userId);
+  const user = sanitizeUserForAuthResponse(session.user, session.azureEndpoint);
+  return res.status(200).send({ token: session.token, user });
 }
 
 export interface OpenIDSessionRetirementInput {
