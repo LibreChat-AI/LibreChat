@@ -172,6 +172,12 @@ import {
   registerA2APausedTasks,
 } from './a2a';
 import {
+  isHITLEnabled,
+  resolveToolApprovalPolicy,
+  isToolApprovalPauseCapable,
+  exemptAskUserQuestionFromApproval,
+} from '~/agents/hitl/policy';
+import {
   createSubagentWakeupHandleHook,
   agentUsesSubagentCompletionWakeups,
   usesSubagentCompletionWakeups,
@@ -207,11 +213,6 @@ import {
   protectCalculatorHandler,
 } from '~/protection/calculator';
 import {
-  isHITLEnabled,
-  resolveToolApprovalPolicy,
-  exemptAskUserQuestionFromApproval,
-} from '~/agents/hitl/policy';
-import {
   getBuiltInBaseURL,
   hasFixedAzureOrigin,
   getPromptCacheRetention,
@@ -245,6 +246,7 @@ import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPrompt
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { getSummaryKey, loadSummaryServiceKey, resolveSummaryCredentials } from './summarizer';
+import { isSessionReadTool, SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/providers';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
@@ -258,7 +260,6 @@ import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts'
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
-import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
@@ -4382,7 +4383,7 @@ export async function createRun({
     return pressure;
   };
   const root = agents[0];
-  const sessionTools =
+  const asksForSessions =
     hitlCapable &&
     approvalCard &&
     !summarizeOnly &&
@@ -4391,19 +4392,22 @@ export async function createRun({
     grantExecution == null &&
     !eventActorCheckpointing &&
     registration == null &&
-    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false
-      ? [sessionSend, sessionStart].flatMap((entry) => {
-          if (!entry || entry.agentId !== root.id) return [];
-          const name = entry.name ?? SEND_MESSAGE;
-          if (
-            root.toolRegistry?.has(name) ||
-            root.toolDefinitions?.some((def) => def.name === name) ||
-            root.tools?.some((tool) => tool?.name === name)
-          )
-            return [];
-          return [{ entry, ...entry.forRun(sessionSendApproval) }];
-        })
-      : [];
+    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false;
+  const sessionTools = asksForSessions
+    ? [sessionSend, sessionStart].flatMap((entry) => {
+        if (!entry || entry.agentId !== root.id) return [];
+        const name = entry.name ?? SEND_MESSAGE;
+        if (
+          root.toolRegistry?.has(name) ||
+          root.toolDefinitions?.some((def) => def.name === name) ||
+          root.tools?.some((tool) => tool?.name === name)
+        )
+          return [];
+        return [{ entry, ...entry.forRun(sessionSendApproval) }];
+      })
+    : [];
+  /** Set only once the session reads are offered, in a run that can ask about a locked chat. */
+  let sessionReadHook: HookCallback<'PreToolUse'> | undefined;
   const a2aChildren = collectA2AChildren(agents);
   const a2aChildPauses = new Map<string, A2APausedTask>();
   /** Read when a call sets its child up, by which time the run knows whether it can wait. */
@@ -4917,7 +4921,13 @@ export async function createRun({
           tools?.some((tool) => tool?.name === name),
       )
     ) {
-      graphTools = [...(graphTools ?? []), ...sessionReads.tools];
+      const asking = asksForSessions
+        ? sessionReads.forRun(sessionSendApproval, (name) =>
+            isToolApprovalPauseCapable(effectiveToolApprovalPolicy(), false, [name]),
+          )
+        : undefined;
+      sessionReadHook = asking?.hook;
+      graphTools = [...(graphTools ?? []), ...(asking ?? sessionReads).tools];
     }
     if (!isSubagent && agent === root && sessionTools.length > 0) {
       graphTools = [...(graphTools ?? []), ...sessionTools.map(({ tool }) => tool)];
@@ -5110,6 +5120,7 @@ export async function createRun({
     ownerApproval: grantExecution?.mayAsk === true,
     skillLearning: skillLearning?.layer,
     asks: sessionSendApprovalAsks(runApproval.asks, ...sessionTools.map(({ entry }) => entry)),
+    sessionReads: sessionReadHook != null,
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -5173,12 +5184,13 @@ export async function createRun({
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
     ],
     nativeEditFileAgentIds,
-    sessionTools.length > 0 || automationReview != null
+    sessionTools.length > 0 || sessionReadHook != null || automationReview != null
       ? (input, signal) => {
           const found = sessionTools.find(
             ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
           );
-          return (found?.hook ?? automationReview)?.(input, signal) ?? {};
+          const reads = isSessionReadTool(input.toolName) ? sessionReadHook : undefined;
+          return (found?.hook ?? reads ?? automationReview)?.(input, signal) ?? {};
         }
       : undefined,
     (input) => signInTools.covers(input),
