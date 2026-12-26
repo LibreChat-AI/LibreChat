@@ -12,6 +12,7 @@ import {
   SystemRoles,
   AccessRoleIds,
 } from 'librechat-data-provider';
+import type { SkillSyncGitHubSourceConfig } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { GitRepoAdapter } from './adapters/types';
@@ -38,9 +39,8 @@ afterAll(async () => {
   await server?.stop();
 });
 
-it('preserves group sharing across content updates, no-op syncs and revocation', async () => {
-  const access = new AccessControlService(mongoose, db);
-  const grantPermission: GitHubSkillSyncDeps['grantPermission'] = (params) => {
+function skillGrant(access: AccessControlService): GitHubSkillSyncDeps['grantPermission'] {
+  return (params) => {
     const principalType = Object.values(PrincipalType).find(
       (type) => type === params.principalType,
     );
@@ -50,6 +50,11 @@ it('preserves group sharing across content updates, no-op syncs and revocation',
     }
     return access.grantPermission({ ...params, principalType, accessRoleId });
   };
+}
+
+it('preserves group sharing across content updates, no-op syncs and revocation', async () => {
+  const access = new AccessControlService(mongoose, db);
+  const grantPermission = skillGrant(access);
   const adminId = new Types.ObjectId().toString();
   let sharePublicly = true;
   let body = 'Initial instructions';
@@ -298,4 +303,192 @@ it('preserves group sharing across content updates, no-op syncs and revocation',
   expect((await runner.runOnce()).status).toBe('completed');
   expect(await catalogue(adminId, SystemRoles.ADMIN)).not.toContain(importedId);
   expect(await catalogue(clientId, SystemRoles.USER)).toContain(importedId);
+});
+
+it('applies configured folder audiences during native sync and updates only owned group grants', async () => {
+  const employeeId = new Types.ObjectId().toString();
+  const clientId = new Types.ObjectId().toString();
+  const otherId = new Types.ObjectId().toString();
+  const employees = await db.createGroup({
+    name: 'rule-employees',
+    source: 'local',
+    memberIds: [employeeId],
+  });
+  const clients = await db.createGroup({
+    name: 'rule-clients',
+    source: 'local',
+    memberIds: [clientId],
+  });
+  const outsiders = await db.createGroup({
+    name: 'rule-outsiders',
+    source: 'local',
+    memberIds: [otherId],
+  });
+  const unrelated = await db.createGroup({
+    name: 'manual-reviewers',
+    source: 'local',
+    memberIds: [],
+  });
+  const roots = [
+    'packages/engineering/research',
+    'packages/reusable/audit',
+    'packages/custom/acme/deck',
+  ];
+  let body = 'Initial body';
+  const storedFiles = new Map<string, Buffer>();
+  const adapter: GitRepoAdapter = {
+    resolveCommit: async () => ({ id: 'commit', treeId: 'tree' }),
+    fetchTreeEntries: async () => [
+      ...roots.map((root) => ({
+        path: `${root}/SKILL.md`,
+        type: 'blob' as const,
+        id: `${root}-${body}`,
+        size: 128,
+      })),
+      { path: `${roots[1]}/reference.txt`, type: 'blob', id: `file-${body}`, size: 128 },
+    ],
+    fetchFileContent: async (_commit, entry) => {
+      if (entry.path.endsWith('/reference.txt')) return Buffer.from(`File: ${body}`);
+      const segments = entry.path.split('/');
+      const name = segments[segments.length - 2];
+      return Buffer.from(
+        `---\nname: ${name}\ndescription: Configured audience fixture\n---\n${body}`,
+      );
+    },
+  };
+  const source: SkillSyncGitHubSourceConfig = {
+    id: 'rule-test',
+    owner: 'example',
+    repo: 'packages',
+    ref: 'main',
+    paths: ['packages'],
+    skillDiscoveryDepth: 4,
+    credentialKey: 'test',
+    sharePublicly: false,
+    sharingRules: [
+      { paths: ['packages/engineering'], groups: ['rule-employees'] },
+      { paths: ['packages/reusable'], groups: ['rule-clients'] },
+    ],
+  };
+  const runner = createGitHubSkillSyncRunner({
+    ...db,
+    deleteFile: async ({ filepath }) => {
+      storedFiles.delete(filepath);
+    },
+    getConfig: () => ({
+      github: { enabled: true, intervalMinutes: 60, runOnStartup: false, sources: [source] },
+    }),
+    getCredentialToken: async () => 'synthetic-token',
+    getCredentialSummary: db.getSkillSyncCredentialSummary,
+    listCredentials: db.listSkillSyncCredentials,
+    listStatuses: db.listSkillSyncStatuses,
+    upsertStatus: db.upsertSkillSyncStatus,
+    tryAcquireLock: db.tryAcquireSkillSyncLock,
+    refreshLock: db.refreshSkillSyncLock,
+    releaseLock: db.releaseSkillSyncLock,
+    createAdapter: () => adapter,
+    reserveBlob: async ({ userId, fileName, tenantId }) => ({
+      filepath: `/uploads/${fileName}`,
+      source: 'local',
+      writeLocation: { userId, fileName, basePath: 'uploads' as const, tenantId },
+    }),
+    saveBuffer: async ({ reservation, buffer }) => {
+      storedFiles.set(reservation.filepath, Buffer.from(buffer));
+      return { filepath: reservation.filepath, source: reservation.source };
+    },
+    grantPermission: skillGrant(new AccessControlService(mongoose, db)),
+  });
+  async function run() {
+    const result = await runner.runOnce();
+    expect(
+      result.sources.map((status) => ({ status: status.status, error: status.errorCode })),
+    ).toEqual([{ status: 'succeeded', error: undefined }]);
+  }
+  await run();
+  const skill = async (root: string) => {
+    const result = await db.findSkillBySourceIdentity({
+      source: 'github',
+      upstreamId: `rule-test:${root}`,
+    });
+    if (!result) throw new Error('Missing fixture skill');
+    return result;
+  };
+  const internal = await skill(roots[0]);
+  const shared = await skill(roots[1]);
+  const customer = await skill(roots[2]);
+  const access = new AccessControlService(mongoose, db);
+  const canView = (userId: string, id: Types.ObjectId) =>
+    access.checkPermission({
+      userId,
+      role: SystemRoles.USER,
+      resourceType: ResourceType.SKILL,
+      resourceId: id.toString(),
+      requiredPermission: PermissionBits.VIEW,
+    });
+  expect(await canView(employeeId, internal._id)).toBe(true);
+  expect(await canView(clientId, internal._id)).toBe(false);
+  expect(await canView(clientId, shared._id)).toBe(true);
+  expect(await canView(otherId, shared._id)).toBe(false);
+  expect(await canView(clientId, customer._id)).toBe(false);
+  await db.grantPermission(
+    PrincipalType.GROUP,
+    clients._id,
+    ResourceType.SKILL,
+    customer._id,
+    PermissionBits.VIEW,
+  );
+  await db.grantPermission(
+    PrincipalType.GROUP,
+    unrelated._id,
+    ResourceType.SKILL,
+    shared._id,
+    PermissionBits.VIEW,
+  );
+  const customerAcl = await db.findEntriesByResource(ResourceType.SKILL, customer._id);
+  source.sharingRules![1].groups = ['rule-outsiders'];
+  body = 'Updated body';
+  await run();
+  expect(await canView(clientId, shared._id)).toBe(false);
+  expect(await canView(otherId, shared._id)).toBe(true);
+  expect(await canView(clientId, customer._id)).toBe(true);
+  expect(await db.findEntriesByResource(ResourceType.SKILL, customer._id)).toEqual(customerAcl);
+  expect(
+    await db.hasPermission(
+      [{ principalType: PrincipalType.GROUP, principalId: unrelated._id }],
+      ResourceType.SKILL,
+      shared._id,
+      PermissionBits.VIEW,
+    ),
+  ).toBe(true);
+  const aclBefore = await db.findEntriesByResource(ResourceType.SKILL, shared._id);
+  const versionBefore = (await db.getSkillById(shared._id))?.version;
+  await run();
+  expect(await db.findEntriesByResource(ResourceType.SKILL, shared._id)).toEqual(aclBefore);
+  expect((await db.getSkillById(shared._id))?.version).toBe(versionBefore);
+  await db.grantPermission(
+    PrincipalType.PUBLIC,
+    null,
+    ResourceType.SKILL,
+    shared._id,
+    PermissionBits.VIEW,
+  );
+  const beforeRestriction = await db.findEntriesByResource(ResourceType.SKILL, shared._id);
+  const beforeContent = await db.getSkillById(shared._id);
+  const beforeFiles = await db.listSkillFiles(shared._id);
+  const beforeBlobs = new Map(storedFiles);
+  source.sharingRules![1].groups = ['missing-group'];
+  body = 'Confidential replacement body';
+  const failed = await runner.runOnce();
+  expect(failed.sources[0].status).not.toBe('succeeded');
+  expect(await db.findEntriesByResource(ResourceType.SKILL, shared._id)).toEqual(beforeRestriction);
+  expect((await db.getSkillById(shared._id))?.body).toBe(beforeContent?.body);
+  expect((await db.getSkillById(shared._id))?.version).toBe(beforeContent?.version);
+  expect(await db.listSkillFiles(shared._id)).toEqual(beforeFiles);
+  expect(storedFiles).toEqual(beforeBlobs);
+  source.sharingRules![1].groups = [];
+  await run();
+  expect(await canView(otherId, shared._id)).toBe(false);
+  expect((await db.getSkillById(shared._id))?.syncSharingGroupIds).toEqual([]);
+  expect(employees._id).toBeDefined();
+  expect(outsiders._id).toBeDefined();
 });

@@ -66,6 +66,7 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
+import { createSkillSharingMethods, type SkillSharingMethods } from './skillSharing';
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -394,6 +395,7 @@ export type AllMethods = {
   SubagentContentMethods &
   ToolApprovalGrantStorage &
   IntegrationAccountMethods &
+  SkillSharingMethods &
   UserMethods &
   SessionMethods &
   TokenMethods &
@@ -663,6 +665,7 @@ export function createMethods(
     getSoleOwnedResourceIds: aclEntryMethods.getSoleOwnedResourceIds,
   };
   const skillMethods = createSkillMethods(mongoose, skillDeps);
+  const skillSharingMethods = createSkillSharingMethods(mongoose, aclEntryMethods);
 
   // Tier 1: action methods (created as variable for agent dependency)
   const actionMethods = createActionMethods(mongoose);
@@ -741,6 +744,7 @@ export function createMethods(
     ...spendTokensMethods,
     ...promptMethods,
     ...skillMethods,
+    ...skillSharingMethods,
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
     ...createSkillRevisionMethods(mongoose),
