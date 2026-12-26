@@ -829,7 +829,7 @@ describe('createRemoteToolOptions', () => {
   it('loads the tools of the agent that called them, for the job of the run', async () => {
     const services = createServices();
     const child = {
-      agent: { ...agent, id: 'agent-2' },
+      agent: { ...agent, id: 'agent-2', actions: ['api---example---com_action_act-2'] },
       actionsEnabled: true,
       toolRegistry: new Map([['search', { name: 'search' }]]),
     } as RemoteToolContext;
