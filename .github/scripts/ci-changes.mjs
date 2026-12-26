@@ -3,11 +3,13 @@
  * Workspace-graph PR change detector for backend-review.yml and frontend-review.yml.
  *
  * Reads the monorepo workspace dependency graph from root `package.json` and each
- * workspace `package.json`, computes transitive dependents for a pull request diff,
- * and emits per-suite boolean outputs (`true`/`false`) to `GITHUB_OUTPUT`.
+ * workspace `package.json`, loads `.github/guard-specs.json` for cross-workspace
+ * filesystem guard specs, applies explicit path-level rules for direct cross-workspace
+ * test imports, computes transitive dependents for a pull request diff, and emits
+ * per-suite boolean outputs (`true`/`false`) to `GITHUB_OUTPUT`.
  *
  * Strictly fail-open: on push, merge_group, workflow_dispatch, root/shared/unknown
- * file changes, or any git/graph error, every suite output is `true`.
+ * file changes, or any git/graph/manifest error, every suite output is `true`.
  */
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -23,20 +25,52 @@ const OUTPUT_KEYS = Object.freeze([
   'client',
 ]);
 
-/**
- * Implicit test-only cross-workspace edges not declared in package.json:
- * backend specs (`background.spec.ts`, `hitl/edits.spec.ts`, `hitlCheckpoint.e2e.spec.js`)
- * import protocol/transport helpers from `packages/chat`.
- */
-const IMPLICIT_DEPENDENTS = Object.freeze({
-  'packages/chat': Object.freeze(['api', 'packages/api']),
-});
+const GUARD_SPECS_PATH = '.github/guard-specs.json';
+const INVALID_GUARD_PATH = /\s|[*?[\]{}$`\\]|(^|\/)\.\.(\/|$)|^\//;
 
 /**
- * Guard-spec files under `client/` that backend `packages/api` specs read via `fs`.
+ * Direct cross-workspace test imports and non-guard-manifest filesystem reads that
+ * workspace `package.json` manifests do not declare. Each rule maps a changed
+ * target path to the workspace(s) whose test suite imports or reads it.
  */
-const CLIENT_BACKEND_GUARD_FILES = Object.freeze(['client/public/mcp-sandbox.html']);
-const CLIENT_BACKEND_GUARD_PREFIXES = Object.freeze(['client/public/exhibit/']);
+export const CROSS_WORKSPACE_TEST_RULES = Object.freeze([
+  // packages/api specs importing ~/api/server/utils/{staticCache,files} via Jest moduleNameMapper
+  Object.freeze({
+    match: /^api\/server\/utils\/staticCache(?:\.|\/|$)/,
+    targets: Object.freeze(['packages/api']),
+  }),
+  Object.freeze({
+    match: /^api\/server\/utils\/files(?:\.|\/|$)/,
+    targets: Object.freeze(['packages/api']),
+  }),
+  // backend specs (packages/api & api) importing packages/chat/src/core/* protocol/transport helpers
+  Object.freeze({
+    match: /^packages\/chat\/(?:src\/core\/|package\.json$)/,
+    targets: Object.freeze(['packages/api', 'api']),
+  }),
+  // api/server/controllers/agents/__tests__/hitlCheckpoint.e2e.spec.js importing client fixed stream
+  Object.freeze({
+    match:
+      /^client\/src\/(?:components\/Automations\/fixed\/stream|data-provider\/SSE\/protocol)(?:\.|\/|$)/,
+    targets: Object.freeze(['api']),
+  }),
+  // client/src/hooks/Chat/__tests__/turn.messageIds.spec.ts importing packages/api/src/middleware/messageIds
+  Object.freeze({
+    match:
+      /^packages\/api\/src\/(?:middleware\/messageIds|utils\/message|langfuse\/trace)(?:\.|\/|$)/,
+    targets: Object.freeze(['client']),
+  }),
+  // packages/chat locale and stylesheet tests reading client/src/{locales/,style.css,mobile.css}
+  Object.freeze({
+    match: /^client\/src\/(?:locales\/|style\.css$|mobile\.css$)/,
+    targets: Object.freeze(['packages/chat']),
+  }),
+  // packages/api exhibit and mcp-apps specs referencing client/public/
+  Object.freeze({
+    match: /^client\/public\//,
+    targets: Object.freeze(['packages/api']),
+  }),
+]);
 
 export function allTrue(reason) {
   const result = { full: true, reason };
@@ -131,6 +165,39 @@ export function loadWorkspaceGraph(repoRoot) {
   return { workspaces, byName, dependents };
 }
 
+/**
+ * Loads `.github/guard-specs.json` and validates its `guards` map.
+ * Throws when missing or malformed so callers fail open.
+ */
+export function loadGuardSpecs(repoRoot) {
+  const manifestPath = join(repoRoot, GUARD_SPECS_PATH);
+  const parsed = readJson(manifestPath);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${GUARD_SPECS_PATH} must be a JSON object`);
+  }
+  const { guards } = parsed;
+  if (!guards || typeof guards !== 'object' || Array.isArray(guards)) {
+    throw new Error(`${GUARD_SPECS_PATH} must define a "guards" object`);
+  }
+
+  const entries = [];
+  for (const [spec, paths] of Object.entries(guards)) {
+    if (typeof spec !== 'string' || !spec || INVALID_GUARD_PATH.test(spec)) {
+      throw new Error(`Invalid guard spec path: ${spec}`);
+    }
+    if (!Array.isArray(paths) || paths.length === 0) {
+      throw new Error(`Guard spec ${spec} must list at least one watched path`);
+    }
+    for (const target of paths) {
+      if (typeof target !== 'string' || !target || INVALID_GUARD_PATH.test(target)) {
+        throw new Error(`Invalid watched path ${String(target)} for ${spec}`);
+      }
+    }
+    entries.push({ spec, paths });
+  }
+  return entries;
+}
+
 function matchWorkspace(filePath, workspaces) {
   let matched = null;
   for (const ws of workspaces) {
@@ -143,18 +210,17 @@ function matchWorkspace(filePath, workspaces) {
   return matched;
 }
 
-function matchesClientBackendGuard(filePath) {
-  if (CLIENT_BACKEND_GUARD_FILES.includes(filePath)) {
-    return true;
-  }
-  return CLIENT_BACKEND_GUARD_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+function matchesGuardPath(filePath, watchedPath) {
+  return watchedPath.endsWith('/') ? filePath.startsWith(watchedPath) : filePath === watchedPath;
 }
 
 /**
  * Classifies a list of changed repo-relative file paths into per-suite flags.
- * Any root, config, workflow, tooling, e2e, or unrecognized path fails open.
+ * Incorporates workspace package dependencies, `.github/guard-specs.json` watched
+ * paths, and explicit cross-workspace test import rules. Any root, config, workflow,
+ * tooling, e2e, or unrecognized path fails open.
  */
-export function classifyFiles(files, graph) {
+export function classifyFiles(files, graph, guardSpecs = []) {
   if (!Array.isArray(files) || files.length === 0) {
     return allTrue('empty-diff');
   }
@@ -169,33 +235,37 @@ export function classifyFiles(files, graph) {
   }
 
   const changedWorkspaces = new Set();
+  const extraTargets = new Set();
+
   for (const file of codeFiles) {
     const ws = matchWorkspace(file, graph.workspaces);
     if (!ws) {
       return allTrue(`fail-open:${file}`);
     }
     changedWorkspaces.add(ws);
-    if (matchesClientBackendGuard(file)) {
-      changedWorkspaces.add('packages/api');
-    }
-  }
 
-  const affected = new Set(changedWorkspaces);
-  const queue = [...changedWorkspaces];
-
-  // Apply explicit non-transitive test edges only for directly changed workspaces.
-  for (const ws of changedWorkspaces) {
-    const extra = IMPLICIT_DEPENDENTS[ws];
-    if (!extra) {
-      continue;
+    for (const entry of guardSpecs) {
+      if (!entry.paths.some((watched) => matchesGuardPath(file, watched))) {
+        continue;
+      }
+      const owner = matchWorkspace(entry.spec, graph.workspaces);
+      if (!owner) {
+        return allTrue(`fail-open:guard-owner:${entry.spec}`);
+      }
+      extraTargets.add(owner);
     }
-    for (const target of extra) {
-      if (!affected.has(target)) {
-        affected.add(target);
-        queue.push(target);
+
+    for (const rule of CROSS_WORKSPACE_TEST_RULES) {
+      if (rule.match.test(file)) {
+        for (const target of rule.targets) {
+          extraTargets.add(target);
+        }
       }
     }
   }
+
+  const affected = new Set([...changedWorkspaces, ...extraTargets]);
+  const queue = [...affected];
 
   while (queue.length > 0) {
     const current = queue.shift();
@@ -276,7 +346,8 @@ export function resolveChangedFiles({ cwd, baseSha = '' }) {
 }
 
 /**
- * Top-level fail-open detector combining event check, workspace graph, and git diff.
+ * Top-level fail-open detector combining event check, workspace graph, guard manifest,
+ * and git diff.
  */
 export function detectChanges({
   repoRoot = process.cwd(),
@@ -293,8 +364,9 @@ export function detectChanges({
   }
   try {
     const graph = loadWorkspaceGraph(repoRoot);
+    const guardSpecs = loadGuardSpecs(repoRoot);
     const changed = files ?? resolveChangedFiles({ cwd: repoRoot, baseSha });
-    return classifyFiles(changed, graph);
+    return classifyFiles(changed, graph, guardSpecs);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return allTrue(`fail-open:${message}`);
