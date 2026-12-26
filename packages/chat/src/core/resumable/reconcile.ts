@@ -171,7 +171,27 @@ export async function reconcileGenerationLifecycle(
       run.optimisticStreamIds.has(currentStreamId) ||
       isInitialNewConversation(sub.submission),
   });
-  if (event.terminalStatus === 'complete' && persistedMessages != null && !run.activeRunRenewed) {
+  let reconciliationOutcome: 'completed' | 'aborted' | 'error' = 'aborted';
+  if (event.terminalStatus === 'complete') {
+    reconciliationOutcome = persistedMessages != null ? 'completed' : 'error';
+  } else if (event.terminalStatus === 'error') {
+    reconciliationOutcome = 'error';
+  }
+  const reconciledResponseMessageId =
+    reconciliationOutcome === 'completed'
+      ? completedResponseMessageId(
+          persistedMessages,
+          sub.userMessage?.messageId,
+          status?.terminalOutcome?.responseMessageId ??
+            status?.resumeState?.responseMessageId ??
+            sub.submission.initialResponse?.messageId,
+        )
+      : undefined;
+  const completedReply =
+    reconciledResponseMessageId != null
+      ? persistedMessages?.find((message) => message.messageId === reconciledResponseMessageId)
+      : undefined;
+  if (completedReply != null && completedReply.unfinished !== true && !run.activeRunRenewed) {
     run.activeRunRenewed = true;
     host.pane.renewActiveRun();
   }
@@ -191,20 +211,6 @@ export async function reconcileGenerationLifecycle(
       host.pane.clearDrainAfterAbort(String(Constants.NEW_CONVO), generationCreatedAt);
     }
   }
-  let reconciliationOutcome: 'completed' | 'aborted' | 'error' = 'aborted';
-  if (event.terminalStatus === 'complete') {
-    reconciliationOutcome = persistedMessages != null ? 'completed' : 'error';
-  } else if (event.terminalStatus === 'error') {
-    reconciliationOutcome = 'error';
-  }
-  const reconciledResponseMessageId =
-    reconciliationOutcome === 'completed'
-      ? completedResponseMessageId(
-          persistedMessages,
-          sub.userMessage?.messageId,
-          status?.resumeState?.responseMessageId ?? sub.submission.initialResponse?.messageId,
-        )
-      : undefined;
   host.pane.publishRunEnd({
     conversationId: reconciliationConvoId,
     outcome: reconciliationOutcome,

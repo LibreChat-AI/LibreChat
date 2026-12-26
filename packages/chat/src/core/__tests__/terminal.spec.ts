@@ -272,7 +272,14 @@ describe('reconcileGenerationLifecycle', () => {
 
   it('renews the active run when a completed lifecycle frame reconciles without prior created', async () => {
     const { ctx, fetchStatus, host } = setup();
-    const persisted = [{ messageId: 'r-1', conversationId: 'c-1' } as TMessage];
+    const persisted = [
+      {
+        messageId: 'r-1',
+        parentMessageId: 'u-1',
+        conversationId: 'c-1',
+        isCreatedByUser: false,
+      } as TMessage,
+    ];
     jest.mocked(host.cache.fetchMessages).mockResolvedValue(persisted);
     fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
     await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
@@ -282,9 +289,32 @@ describe('reconcileGenerationLifecycle', () => {
     );
   });
 
+  it('does not renew the active run when completed reconciliation has no reply for this turn', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    const olderTurnOnly = [
+      {
+        messageId: 'old-reply',
+        parentMessageId: 'old-user',
+        conversationId: 'c-1',
+        isCreatedByUser: false,
+      } as TMessage,
+    ];
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue(olderTurnOnly);
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+    expect(host.pane.renewActiveRun).not.toHaveBeenCalled();
+  });
+
   it('renews the active run when a 404 stream recovery confirms completion without prior created', async () => {
     const { ctx, fetchStatus, host } = setup();
-    const persisted = [{ messageId: 'r-1', conversationId: 'c-1' } as TMessage];
+    const persisted = [
+      {
+        messageId: 'r-1',
+        parentMessageId: 'u-1',
+        conversationId: 'c-1',
+        isCreatedByUser: false,
+      } as TMessage,
+    ];
     jest.mocked(host.cache.fetchMessages).mockResolvedValue(persisted);
     fetchStatus.mockResolvedValue({
       active: false,
@@ -296,6 +326,18 @@ describe('reconcileGenerationLifecycle', () => {
     expect((host.pane.renewActiveRun as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
       (host.pane.setIsSubmitting as jest.Mock).mock.invocationCallOrder[0],
     );
+  });
+
+  it('does not renew the active run when 404 recovery finds no persisted reply for this turn', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue([]);
+    fetchStatus.mockResolvedValue({
+      active: false,
+      status: 'complete',
+      generationProtocolVersion: 2,
+    });
+    await recoverMissingStream(ctx);
+    expect(host.pane.renewActiveRun).not.toHaveBeenCalled();
   });
 });
 
