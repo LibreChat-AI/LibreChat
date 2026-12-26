@@ -1523,6 +1523,13 @@ export function createSkillMethods(
 
     const baseFilter = buildSkillFilter(params);
     const cursor = decodeCursor(params.cursor);
+    if (
+      !params.manageTenantId &&
+      Array.isArray(params.accessibleIds) &&
+      params.accessibleIds.length === 0
+    ) {
+      return { skills: [], has_more: false, after: null };
+    }
 
     let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
