@@ -13,7 +13,6 @@ import { openAppearanceSettings } from './ui-scale.helpers';
 import { getE2EUser } from '../../../setup/user';
 
 const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
-const RESIZE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const NO_PARENT = '00000000-0000-0000-0000-000000000000';
 
 const ENROLLED_USER = {
@@ -330,7 +329,7 @@ test.describe('reduced motion residuals', () => {
   test.describe('channels setup and choice cards', () => {
     test.use({ viewport: { width: 1280, height: 860 }, hasTouch: false, isMobile: false });
 
-    test('ChannelSetup progress bar uses transform scaleX and ChoiceCards uses 0.95 ease-out with reduced-motion guards @scenario:channel-setup-and-choice-cards-compositor-motion', async ({
+    test('ChannelSetup progress bar uses a transform and ChoiceCards uses 0.95 ease-out with reduced-motion guards @scenario:channel-setup-and-choice-cards-compositor-motion', async ({
       page,
     }) => {
       await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
@@ -444,18 +443,16 @@ test.describe('reduced motion residuals', () => {
             transitionProp: cs.transitionProperty,
             transitionDur: cs.transitionDuration,
             transitionTiming: cs.transitionTimingFunction,
-            originX: parseFloat(cs.transformOrigin.split(' ')[0]),
             width: fill.getBoundingClientRect().width,
             chevProp: chevSvg ? getComputedStyle(chevSvg).transitionProperty : null,
           };
         });
         expect(step1.inlineWidth).toBe('');
-        expect(step1.inlineTransform).toBe('scaleX(0)');
+        expect(step1.inlineTransform).toBe('translateX(-100%)');
         expect(step1.transitionProp).toContain('transform');
         expect(step1.transitionProp).not.toBe('all');
-        expect(step1.transitionDur).toBe('0.25s');
-        expect(step1.transitionTiming).toBe(RESIZE_EASE);
-        expect(step1.originX).toBe(0);
+        expect(step1.transitionDur).toBe('0.2s');
+        expect(step1.transitionTiming).toBe(EASE_OUT);
 
         await setupDialog.getByRole('button', { name: 'Continue', exact: true }).click();
         await expect(setupDialog.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
@@ -463,19 +460,17 @@ test.describe('reduced motion residuals', () => {
           const fill = el.querySelector('[role="progressbar"]')?.firstElementChild as HTMLElement;
           return fill.style.transform;
         });
-        expect(step2Transform).toBe('scaleX(0.5)');
+        expect(step2Transform).toBe('translateX(-50%)');
 
-        /** RTL mirrors the scaleX origin to the right edge so progress grows inline-start to inline-end. */
-        const rtlOriginX = await setupDialog.evaluate((el) => {
+        /** RTL mirrors the whole bar, so progress grows inline-start to inline-end. */
+        const mirrored = await setupDialog.evaluate((el) => {
           const bar = el.querySelector('[role="progressbar"]') as HTMLElement;
-          const fill = bar.firstElementChild as HTMLElement;
           bar.setAttribute('dir', 'rtl');
-          const origin = parseFloat(getComputedStyle(fill).transformOrigin.split(' ')[0]);
-          const barWidth = bar.getBoundingClientRect().width;
+          const scale = getComputedStyle(bar).scale;
           bar.removeAttribute('dir');
-          return { origin, barWidth };
+          return scale;
         });
-        expect(Math.abs(rtlOriginX.origin - rtlOriginX.barWidth)).toBeLessThanOrEqual(1);
+        expect(mirrored).toBe('-1 1');
 
         await page.emulateMedia({ reducedMotion: 'reduce' });
         await setupDialog.getByRole('button', { name: 'Back', exact: true }).click();

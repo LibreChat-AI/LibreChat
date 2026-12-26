@@ -7,7 +7,7 @@ import {
   OGDialogContent,
   OGDialogHeader,
   OGDialogTitle,
-  Progress,
+  Stepper,
 } from '@librechat/client';
 import type { TUser, TVerify2FARequest } from 'librechat-data-provider';
 import {
@@ -21,7 +21,6 @@ import { SetupPhase, QRPhase, VerifyPhase, BackupPhase, DisablePhase } from './T
 import { isCredentialRetirementIncomplete, useTwoFactorError } from './errors';
 import { DisableTwoFactorToggle } from './DisableTwoFactorToggle';
 import { useAuthContext, useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 import store from '~/store';
 import './security.css';
 
@@ -262,23 +261,13 @@ const TwoFactorAuthentication: React.FC = () => {
                 : localize('com_ui_2fa_setup')}
             </OGDialogTitle>
             {phase !== 'disable' && (
-              <div className="mt-4 space-y-3">
-                <Progress value={(currentStep / (steps.length - 1)) * 100} className="h-2" />
-                <div className="text-text-primary flex justify-between text-sm">
-                  {steps.map((step, index) => (
-                    <span
-                      key={step}
-                      data-settings-security-step=""
-                      className={cn(
-                        'text-text-primary font-medium',
-                        currentStep >= index ? 'opacity-100' : 'opacity-70',
-                      )}
-                    >
-                      {step}
-                    </span>
-                  ))}
-                </div>
-              </div>
+              <Stepper
+                className="mt-4"
+                steps={steps}
+                current={currentStep}
+                label={localize('com_ui_channels_setup_progress')}
+                done={localize('com_ui_done')}
+              />
             )}
           </OGDialogHeader>
 
