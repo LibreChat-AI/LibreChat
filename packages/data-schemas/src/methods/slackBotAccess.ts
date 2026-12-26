@@ -49,6 +49,12 @@ export interface SlackBotShare {
 /** The transaction a save runs in, where the database has them. */
 export type SlackBotShareSession = ClientSession;
 
+/**
+ * Makes the parameters of a write part of the running save, so that the two stand or fall
+ * together. For a caller that writes through a service and knows nothing of the database.
+ */
+export type SlackBotShareJoin = <P extends object>(params: P) => P;
+
 export interface BotSharingUpdate extends BotManagerUpdate {
   /** The groups, roles and everyone to be in effect after this save. */
   granted?: SlackBotShare[];
@@ -58,7 +64,11 @@ export interface BotSharingUpdate extends BotManagerUpdate {
    * Writes the share entries, after what the save takes away is out of effect and before anything
    * new takes effect. `held` is everything out of effect: its entries go unless granted again.
    */
-  write?: (held: SlackBotShare[], session?: SlackBotShareSession) => Promise<void>;
+  write?: (
+    held: SlackBotShare[],
+    session: SlackBotShareSession | undefined,
+    join: SlackBotShareJoin,
+  ) => Promise<void>;
 }
 
 /**
@@ -558,7 +568,9 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         return { ok: false, code: 'workspace_changed' };
       }
       claimed = true;
-      await write(held.map(shareOf), session);
+      await write(held.map(shareOf), session, (params) =>
+        session ? { ...params, session } : params,
+      );
       const revision = nanoid();
       const done = await workspaces.updateOne(
         { ...own, revision: claim },

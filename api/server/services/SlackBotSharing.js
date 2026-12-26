@@ -1,13 +1,10 @@
 const mongoose = require('mongoose');
-const { ResourceType } = require('librechat-data-provider');
 const {
   createSlackBotSharing,
   createSlackWorkspaceAdminGuard,
   createSlackWorkspaceSettingsReader,
-  getDirectoryAuthContext,
-  runPermissionUpdate,
 } = require('@librechat/api');
-const { logger, createSlackWorkspaceStorage } = require('@librechat/data-schemas');
+const { createSlackWorkspaceStorage } = require('@librechat/data-schemas');
 const {
   bulkUpdateResourcePermissions,
   preparePermissionPrincipals,
@@ -35,32 +32,11 @@ module.exports = createSlackBotSharing({
       process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
   }),
   entries: db.findResourcePermissionEntries,
-  roleExists: async (name) => Boolean(await db.getPartitionRole(name)),
-  prepare: (req, principals) =>
-    preparePermissionPrincipals(
-      principals,
-      getDirectoryAuthContext(req.user, entraIdPrincipalFeatureEnabled),
-      req.config,
-    ),
-  update: (req, resourceId, save) =>
-    runPermissionUpdate({
-      req,
-      resourceType: ResourceType.SLACK_BOT,
-      resourceId,
-      listing: db,
-      audit: { ...db, logger },
-      write: (options) =>
-        save((change, session) =>
-          bulkUpdateResourcePermissions({
-            ...change,
-            ...options,
-            session,
-            resourceId,
-            resourceType: ResourceType.SLACK_BOT,
-            grantedBy: req.user.id,
-          }),
-        ),
-    }),
+  findRole: db.getPartitionRole,
+  prepare: preparePermissionPrincipals,
+  isDirectoryEnabled: entraIdPrincipalFeatureEnabled,
+  listing: db,
+  audit: db,
+  write: bulkUpdateResourcePermissions,
   configure: configMiddleware,
-  logError: (metadata) => logger.error('[SlackBotSharing] Operation failed', metadata),
 });
