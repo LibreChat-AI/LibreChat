@@ -119,6 +119,12 @@ function coerceArgsObject(args: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+/** What a call says it is for, or nothing when it does not say. */
+export function readIntent(args: unknown): string | undefined {
+  const intent = coerceArgsObject(args)?.[INTENT_ARG];
+  return typeof intent === 'string' && intent.trim() !== '' ? intent.trim() : undefined;
+}
+
 /** Whether tool-call args carry the `intent` key at all (any value). */
 export function hasIntentArg(args: unknown): boolean {
   const obj = coerceArgsObject(args);

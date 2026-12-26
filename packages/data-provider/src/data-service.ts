@@ -2940,6 +2940,15 @@ export function getBanner(): Promise<t.TBannerResponse> {
   return request.get(endpoints.banner());
 }
 
+/** Keeps with the message that its reader finds a tool call's result fine. */
+export function acceptRating(
+  conversationId: string,
+  messageId: string,
+  payload: t.TAcceptRatingRequest,
+): Promise<void> {
+  return request.put(endpoints.toolRating(conversationId, messageId), payload);
+}
+
 export function updateFeedback(
   conversationId: string,
   messageId: string,

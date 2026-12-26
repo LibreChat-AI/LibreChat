@@ -1,5 +1,5 @@
 import type { SubagentIdentity, ContentTypes } from './runs';
-import type { ToolCause } from './usage';
+import type { ToolCause, ToolRating } from './usage';
 import type { Agents } from './agents';
 import type { TFile } from './files';
 
@@ -167,6 +167,8 @@ export type PartMetadata = {
   runStepClosedAt?: number;
   /** Why the tool call gave no result. Absent when it gave one, and on older content. */
   cause?: ToolCause;
+  /** Whether the result delivers what the call's label says. Absent when nothing rated it. */
+  rating?: ToolRating;
   /** First observed argument fragment, while this tool call is still being prepared. */
   toolPreparationStartedAt?: number;
   /** SDK handoff to direct invocation or host dispatch, not the MCP round trip. */

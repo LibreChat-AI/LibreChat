@@ -1061,6 +1061,10 @@ export const banner = () => `${BASE_URL}/api/banner`;
 export const feedback = (conversationId: string, messageId: string) =>
   `${BASE_URL}/api/messages/${conversationId}/${messageId}/feedback`;
 
+// Rating of a tool call
+export const toolRating = (conversationId: string, messageId: string) =>
+  `${BASE_URL}/api/messages/${encodeURIComponent(conversationId)}/${encodeURIComponent(messageId)}/rating`;
+
 // Two-Factor Endpoints
 export const enableTwoFactor = () => `${BASE_URL}/api/auth/2fa/enable`;
 export const enableTwoFactorSetup = () => `${BASE_URL}/api/auth/2fa/setup`;

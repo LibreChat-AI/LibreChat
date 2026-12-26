@@ -2788,6 +2788,26 @@ export const a2aRuntimeSchema = z
   });
 export type A2ARuntimeOptions = z.infer<typeof a2aRuntimeSchema>;
 
+/** Who rates whether a tool call's result delivers what the call was for. */
+export const toolRatingSchema = z.object({
+  /** Sends the input and output of tool calls to the service below. */
+  enabled: z.boolean().default(false),
+  /** Sets the address, the model and the request format, each of which can be changed below. */
+  provider: z.enum(['openrouter', 'typesafe', 'cloudflare', 'laya', 'http']).default('openrouter'),
+  apiKey: z.string().optional(),
+  apiKeyPreview: z.string().optional(),
+  /** The full address of the decision endpoint. */
+  baseURL: z.string().optional(),
+  model: z.string().optional(),
+  /** US dollars per million input tokens, for a model whose price is not known. */
+  price: z.number().min(0).optional(),
+  /** Characters of an output that are sent: its start and its end. */
+  charLimit: z.number().int().min(500).max(100_000).default(8_000),
+  maxPerRun: z.number().int().min(1).max(1_000).default(100),
+  timeoutMs: z.number().int().min(100).max(30_000).default(5_000),
+});
+export type TToolRating = z.infer<typeof toolRatingSchema>;
+
 /** Approval of a person's own computer in the browser. On wherever personal computers are allowed. */
 export const codeBrowserSetupSchema = z.object({
   /** `false` keeps it off, also when only a role or a person has it in their own settings. */
@@ -3021,6 +3041,7 @@ export const agentsEndpointSchema = baseEndpointSchema
         .default(DEFAULT_REDIS_GENERATION_LEASE),
       /** Aggregate parameter schema size and maximum nesting for Responses function tools. */
       responsesToolSchemaLimits: responsesToolSchemaLimitsSchema.optional(),
+      toolRating: toolRatingSchema.optional(),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),

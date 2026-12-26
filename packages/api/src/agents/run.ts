@@ -109,6 +109,7 @@ import type { PromptClock } from './contextUpdates';
 import type { GoogleServiceKey } from '~/utils/key';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { AgentUsage } from '~/insights/runs';
+import type { ToolRater } from './rating/rater';
 import type { Environment } from './summarizer';
 import type { RunFadingTiers } from './fading';
 import type { ServerRequest } from '~/types';
@@ -3841,6 +3842,7 @@ function registerPluginHooks(
 }
 
 export async function createRun({
+  rater,
   agentUsage,
   runId,
   signal,
@@ -3980,6 +3982,8 @@ export async function createRun({
   /** Model callbacks inherited by root, summary, fallback, and subagent clients. */
   modelCallbacks?: readonly RunModelCallback[];
   agentUsage?: AgentUsage;
+  /** Rates whether the run's tool calls delivered. A run with a budget of its own has no ratings. */
+  rater?: ToolRater;
   /** Caller-executed tools must never run eagerly before handoff is decided. */
   clientToolNames?: ReadonlySet<string>;
   /** Calibration ratio from previous run's contextMeta, seeds the pruner EMA */
@@ -5423,7 +5427,7 @@ export async function createRun({
       ),
     };
   }
-  runHandlers = reportCauses(runHandlers, toolHandler, signal);
+  runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

@@ -767,6 +767,7 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       skillId,
       skillLearning,
       subagent_content: transcript,
+      rating,
       ...rest
     } = call as Record<string, unknown>;
     if (holdsArtifactContent(rest.name)) {
@@ -780,7 +781,12 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       continue;
     }
     const nested = Array.isArray(transcript) ? toPublicCalls(transcript, included) : transcript;
-    if (skillId === undefined && skillLearning === undefined && nested === transcript) {
+    if (
+      skillId === undefined &&
+      skillLearning === undefined &&
+      rating === undefined &&
+      nested === transcript
+    ) {
       continue;
     }
     result ??= [...content];

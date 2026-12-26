@@ -20,7 +20,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
+import type { ToolRating, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
   PlaygroundHistory,
@@ -1068,6 +1068,29 @@ export interface MessageMethods {
     messageId: string;
     error: string;
     endedAt: Date;
+  }): Promise<boolean>;
+  /**
+   * Adds a rating that came after its message was stored. A call keeps the first one it got.
+   * @returns whether the user's message holds such a call without a rating
+   */
+  addToolRating(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    toolCallId: string;
+    stepId?: string;
+    rating: ToolRating;
+  }): Promise<boolean>;
+  /**
+   * Keeps with a rated tool call that its reader finds the result fine.
+   * @returns whether the user's message holds such a call
+   */
+  acceptToolRating(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    toolCallId: string;
+    stepId?: string;
   }): Promise<boolean>;
   updateToolCallResult(params: {
     userId: string;
@@ -2391,6 +2414,53 @@ export function createMessageMethods(
       hasResultClaim = entry.tool_call.backgroundTask?.resultClaim != null;
     }
     return candidates === 1 ? { content, hasResultClaim } : undefined;
+  }
+
+  async function addToolRating({
+    userId,
+    conversationId,
+    messageId,
+    toolCallId,
+    stepId,
+    rating,
+  }: Parameters<MessageMethods['addToolRating']>[0]): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const call = (prefix: string): Record<string, unknown> => ({
+      [`${prefix}type`]: 'tool_call',
+      [`${prefix}tool_call.id`]: toolCallId,
+      [`${prefix}tool_call.stepId`]: stepId ?? null,
+      [`${prefix}tool_call.rating`]: null,
+    });
+    const { matchedCount } = await Message.updateOne(
+      { messageId, conversationId, user: userId, content: { $elemMatch: call('') } },
+      { $inc: { __v: 1 }, $set: { 'content.$[part].tool_call.rating': rating } },
+      /** A rating does not rewrite the reply, so the date of its last write stays. */
+      { arrayFilters: [call('part.')], timestamps: false },
+    );
+    return matchedCount > 0;
+  }
+
+  async function acceptToolRating({
+    userId,
+    conversationId,
+    messageId,
+    toolCallId,
+    stepId,
+  }: Parameters<MessageMethods['acceptToolRating']>[0]): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    /** `null` matches a call that has no step. */
+    const call = (prefix: string): Record<string, unknown> => ({
+      [`${prefix}type`]: 'tool_call',
+      [`${prefix}tool_call.id`]: toolCallId,
+      [`${prefix}tool_call.stepId`]: stepId ?? null,
+      [`${prefix}tool_call.rating`]: { $ne: null },
+    });
+    const { matchedCount } = await Message.updateOne(
+      { messageId, conversationId, user: userId, content: { $elemMatch: call('') } },
+      { $inc: { __v: 1 }, $set: { 'content.$[part].tool_call.rating.accepted': true } },
+      { arrayFilters: [call('part.')], timestamps: false },
+    );
+    return matchedCount > 0;
   }
 
   async function settleToolCallResult(
@@ -5837,6 +5907,8 @@ export function createMessageMethods(
     bulkSaveMessages,
     setMessageContextAnchor,
     appendPausedMessageError,
+    addToolRating,
+    acceptToolRating,
     updateToolCallResult,
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,

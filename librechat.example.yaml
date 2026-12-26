@@ -1717,6 +1717,25 @@ endpoints:
   #     completionReceiptBatching: true
   #     # Allow owners to cooperatively cancel ordinary background tools, including BYOM Bash.
   #     ordinaryToolCancellation: false
+  #   # (optional) Rates whether each tool call delivered what its label says, and shows it in the
+  #   # chat. Off by default. Needs the `tool_intents` capability, because the label is the intent.
+  #   # Turning it on sends the input and output of tool calls to the service named here.
+  #   # Nothing is sent for temporary chats, where chat content is protected (`filters`,
+  #   # `messageFilter.pii`, output protection) or with `langfuse.privacy.mode: metricsOnly`.
+  #   toolRating:
+  #     enabled: true
+  #     provider: openrouter # or typesafe, cloudflare, laya, http
+  #     apiKey: '${TOOL_RATING_API_KEY}'
+  #     # Only for a server of your own, or a provider without an address (cloudflare, laya, http):
+  #     # baseURL: 'https://rating.example.com/v1/decisions'
+  #     # model: 'jev-latest'
+  #     # US dollars per million input tokens. Without a known price the tokens are recorded and
+  #     # nobody is charged.
+  #     # price: 0.05
+  #     # Characters of an output that are sent: its start and its end.
+  #     charLimit: 8000
+  #     maxPerRun: 100
+  #     timeoutMs: 5000
   #   # (optional) Agent events: signed deliveries from a GitHub App start agent runs, and an
   #   # agent can follow a pull request from its conversation. Off unless `enabled` is true, and
   #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.

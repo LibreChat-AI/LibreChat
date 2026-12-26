@@ -10,6 +10,7 @@ import {
   Tools,
   MCP_APP_MIME_TYPE,
 } from 'librechat-data-provider';
+import type { ToolRating } from 'librechat-data-provider';
 import type { AppConfig, IMessage } from '..';
 import {
   createMessageMethods,
@@ -2335,6 +2336,142 @@ describe('Message Operations', () => {
       await expect(
         updateMessage(mockCtx.userId, { messageId: 'nonexistent', text: 'Test' }),
       ).rejects.toThrow('Message not found or user not authorized.');
+    });
+  });
+
+  describe('addToolRating', () => {
+    const rating: ToolRating = { verdict: 'no', probability: 0.2, reason: 'cut_off' };
+    const add = (toolCallId: string, stepId?: string, userId = 'user123') =>
+      createMessageMethods(mongoose).addToolRating({
+        rating,
+        userId,
+        stepId,
+        toolCallId,
+        messageId: 'msg123',
+        conversationId: String(mockMessageData.conversationId),
+      });
+    const call = (id: string, stepId?: string, earlier?: ToolRating) => ({
+      type: 'tool_call',
+      tool_call: { id, ...(stepId && { stepId }), ...(earlier && { rating: earlier }) },
+    });
+    const ratings = async () => {
+      const stored = await Message.findOne({ messageId: 'msg123' }).lean<{
+        content: ReturnType<typeof call>[];
+      }>();
+      return stored?.content.map((part) => part.tool_call.rating);
+    };
+
+    it('rates only the call of the named step', async () => {
+      const content = [call('a', 's1'), call('a', 's2'), call('a')];
+      await saveMessage(mockCtx, { ...mockMessageData, content });
+      expect(await add('a', 's2')).toBe(true);
+      expect(await ratings()).toEqual([undefined, rating, undefined]);
+      expect(await add('a')).toBe(true);
+      expect(await ratings()).toEqual([undefined, rating, rating]);
+    });
+
+    it('leaves a paused reply open for the reason that it ended', async () => {
+      const methods = createMessageMethods(mongoose);
+      const messageId = 'msg123';
+      const conversationId = String(mockMessageData.conversationId);
+      const content = [call('a', 's1')];
+      await saveMessage(mockCtx, { ...mockMessageData, unfinished: true, content });
+      const { updatedAt } = await Message.findOne({ messageId }).orFail();
+      const endedAt = updatedAt ?? new Date();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(await add('a', 's1')).toBe(true);
+      const named = { messageId, conversationId, toolCallId: 'a', stepId: 's1' };
+      expect(await methods.acceptToolRating({ ...named, userId: 'user123' })).toBe(true);
+      const reason = { user: 'user123', conversationId, messageId, error: 'expired', endedAt };
+      expect(await methods.appendPausedMessageError(reason)).toBe(true);
+    });
+
+    it('is lost when the answer was written anew before it came', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 'old')] });
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 'new'), call('a')] });
+      await saveMessage(mockCtx, {
+        ...mockMessageData,
+        messageId: 'msg456',
+        content: [call('a', 'old')],
+      });
+      expect(await add('a', 'old')).toBe(false);
+      expect(await ratings()).toEqual([undefined, undefined]);
+      const other = await Message.findOne({ messageId: 'msg456' }).lean();
+      expect(JSON.stringify(other?.content)).not.toContain('rating');
+    });
+
+    it('keeps the first rating of a call', async () => {
+      const first: ToolRating = { verdict: 'yes', accepted: true };
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 's1', first)] });
+      expect(await add('a', 's1')).toBe(false);
+      expect(await ratings()).toEqual([first]);
+    });
+
+    it("changes nothing in another user's message, or before the message is stored", async () => {
+      expect(await add('a', 's1')).toBe(false);
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 's1')] });
+      expect(await add('a', 's1', 'someone')).toBe(false);
+      expect(await ratings()).toEqual([undefined]);
+    });
+  });
+
+  describe('acceptToolRating', () => {
+    const accept = (
+      input: Partial<
+        Parameters<ReturnType<typeof createMessageMethods>['acceptToolRating']>[0]
+      > = {},
+    ) =>
+      createMessageMethods(mongoose).acceptToolRating({
+        userId: 'user123',
+        conversationId: String(mockMessageData.conversationId),
+        messageId: 'msg123',
+        toolCallId: 'call_1',
+        ...input,
+      });
+    const rating = { verdict: 'no', probability: 0.2, reason: 'cut_off' };
+    const call = (stepId?: string, rated = true) => ({
+      type: 'tool_call',
+      tool_call: {
+        id: 'call_1',
+        name: 'read_log',
+        ...(stepId && { stepId }),
+        ...(rated && { rating }),
+      },
+    });
+    const accepted = async () => {
+      const stored = await Message.findOne({ messageId: 'msg123' }).lean<{
+        content: ReturnType<typeof call>[];
+      }>();
+      return stored?.content.map((part) => part.tool_call.rating);
+    };
+
+    it('marks only the named call and keeps what the check said', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('step_1'), call('step_2')] });
+      expect(await accept({ stepId: 'step_2' })).toBe(true);
+      expect(await accepted()).toEqual([rating, { ...rating, accepted: true }]);
+    });
+
+    it('finds a call without a step only when none is named', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call(), call('step_1')] });
+      expect(await accept({ stepId: 'step_9' })).toBe(false);
+      expect(await accept()).toBe(true);
+      expect(await accepted()).toEqual([{ ...rating, accepted: true }, rating]);
+    });
+
+    it.each([
+      ['another user', { userId: 'someone' }],
+      ['another conversation', { conversationId: uuidv4() }],
+      ['another call', { toolCallId: 'call_2' }],
+    ])('changes nothing for %s', async (_name, other) => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call()] });
+      expect(await accept(other)).toBe(false);
+      expect(await accepted()).toEqual([rating]);
+    });
+
+    it('never adds a rating to a call that has none', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call(undefined, false)] });
+      expect(await accept()).toBe(false);
+      expect(await accepted()).toEqual([undefined]);
     });
   });
 

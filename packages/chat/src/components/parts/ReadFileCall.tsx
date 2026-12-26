@@ -13,6 +13,7 @@ import { AttachmentGroup } from './Attachment';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
+import { RowNote } from './rating';
 
 const LANG_MAP: Record<string, string> = {
   py: 'python',
@@ -145,6 +146,7 @@ export default function ReadFileCall({
           />
         </div>
       )}
+      <RowNote open={showCode && phase === 'completed'} />
       <div
         className="tool-call-expand"
         style={

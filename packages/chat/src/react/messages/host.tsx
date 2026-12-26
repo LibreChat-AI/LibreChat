@@ -9,6 +9,7 @@ import type {
   SearchResultData,
   TEndpointsConfig,
   TForkConvoRequest,
+  TAcceptRatingRequest,
   TUpdateFeedbackRequest,
   TUpdateFeedbackResponse,
 } from 'librechat-data-provider';
@@ -147,6 +148,9 @@ export type MessageFeedbackWrite = (
   events: MessageFeedbackEvents,
 ) => void;
 
+/** Saves that the reader finds the result of a rated tool call fine. */
+export type RatingAccept = (call: TAcceptRatingRequest) => void;
+
 /** The renderer a message is displayed with: `full` for model text, `lite` for user markdown. */
 export type MarkdownVariant = 'full' | 'lite';
 
@@ -278,6 +282,11 @@ export interface MessagesHost {
   useStreamedAttachments: (messageId: string) => TAttachment[] | undefined;
   /** Writes feedback on one message of a conversation. */
   useMessageFeedback: (conversationId: string, messageId: string) => MessageFeedbackWrite;
+  /**
+   * Keeps with a message that its reader finds a rated tool call fine. The host updates its
+   * messages at once. Without it, the note of such a call has no control for that.
+   */
+  useAcceptRating?: (conversationId: string, messageId: string) => RatingAccept;
 
   /**
    * Renders a message author's icon, for a host with icons of its own. Without it a row draws the

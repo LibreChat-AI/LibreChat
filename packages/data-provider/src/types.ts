@@ -1527,6 +1527,12 @@ export type TUpdateFeedbackResponse = {
   feedback?: TMinimalFeedback;
 };
 
+/** Names one tool call of a message. A provider may repeat a call id, so its step belongs to it. */
+export type TAcceptRatingRequest = {
+  toolCallId: string;
+  stepId?: string;
+};
+
 export type TBalanceResponse = {
   tokenCredits: number;
   // Automatic refill settings

@@ -23,6 +23,7 @@ import { langFromPath } from './ReadFileCall';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
+import { RowNote } from './rating';
 
 type RefusalLabel =
   | 'com_ui_exhibit_refused'
@@ -172,6 +173,7 @@ export default function ArtifactCall({
           isExpanded={showCode}
         />
       </div>
+      <RowNote open={showCode && phase === 'completed'} />
       <div
         className="tool-call-expand"
         style={

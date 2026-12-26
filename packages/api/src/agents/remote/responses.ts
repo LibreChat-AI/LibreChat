@@ -54,16 +54,23 @@ import {
   extractResponseInputFileContent,
 } from '../responses/service';
 import {
+  responseCauses,
+  responseRatings,
+  responseSummary,
+  responseSubagents,
+  responseContextMeta,
+} from '../responses/types';
+import {
   UNTITLED_RESPONSE,
   bindStoredClientResults,
   loadForegroundResponseHistory,
 } from '../responses/foreground';
 import {
-  responseCauses,
-  responseSummary,
-  responseSubagents,
-  responseContextMeta,
-} from '../responses/types';
+  createRemoteRun,
+  createRemoteRater,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
+} from './run';
 import {
   emitResponseCreated,
   createResponseTracker,
@@ -78,7 +85,6 @@ import {
   handleResponseReasoningFailure,
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
-import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
@@ -923,6 +929,7 @@ export async function runRemoteResponse(
             sdkFiles: sdkFiles?.session,
             processRun: responseRuntime.processRun,
             settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+            ...(request.store === true && { rater: createRemoteRater(step, services, deps) }),
             preview: responseRuntime.answerPreview?.(execution),
             ...(request.store === true && { subagents }),
             contextMeta:
@@ -936,6 +943,7 @@ export async function runRemoteResponse(
           run,
           ending,
           causes: answer.readCauses(),
+          ratings: answer.readRatings(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),
         };
@@ -943,7 +951,7 @@ export async function runRemoteResponse(
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        { run, causes, summary, contextMeta }: Awaited<ReturnType<typeof runGraph>>,
+        { run, causes, ratings, summary, contextMeta }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
         { usage, mcpServerNames, subagents }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
@@ -956,6 +964,7 @@ export async function runRemoteResponse(
             response: {
               ...response,
               ...(causes.size > 0 && { [responseCauses]: causes }),
+              ...(ratings.size > 0 && { [responseRatings]: ratings }),
               ...(summary && { [responseSummary]: summary }),
               ...(contextMeta && { [responseContextMeta]: contextMeta }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),

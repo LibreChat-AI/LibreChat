@@ -22,6 +22,7 @@ import { isError } from '../../core/parts/output';
 import { useFilesHost } from '../../react/files';
 import OutputRenderer from './OutputRenderer';
 import ProgressText from './ProgressText';
+import { RowNote } from './rating';
 import ToolIcon from './ToolIcon';
 
 export type RetrievalCallProps = {
@@ -509,6 +510,7 @@ export default function RetrievalCall({
           />
         </div>
       )}
+      <RowNote open={showOutput && phase === 'completed'} />
       <div className="part-fold" data-open={showOutput ? 'true' : 'false'}>
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {hasExpandableContent && (
