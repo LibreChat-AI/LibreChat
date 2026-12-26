@@ -19,6 +19,7 @@ import { useLiveAnnouncer } from '~/Providers';
 import DeleteDialog from './DeleteDialog';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+import Fix from './Fix';
 
 interface RowProps {
   item: AutomationItem;
@@ -28,6 +29,8 @@ interface RowProps {
   onOpen: (opener: HTMLButtonElement | null) => void;
   onDeleted: () => void;
   onError: (message: string | null) => void;
+  /** Called once the owner acts on the server this row names. */
+  onActed: () => void;
 }
 
 /** Reserve the menu button's space so the status stays put on hover and focus. */
@@ -39,6 +42,7 @@ export default function Row({
   onOpen,
   onDeleted,
   onError,
+  onActed,
 }: RowProps) {
   const localize = useLocalize();
   const statusId = useId();
@@ -293,7 +297,7 @@ export default function Row({
               dir="auto"
               className={cn(
                 'truncate text-xs font-normal',
-                item.note != null && item.attention != null
+                item.note != null && item.attention != null && item.missing?.back !== true
                   ? 'text-text-warning'
                   : 'text-text-secondary',
               )}
@@ -303,11 +307,19 @@ export default function Row({
           </span>
         </span>
       </Button>
-      <span className="me-2 flex max-w-36 shrink-0 items-center gap-1">
+      <span className="me-2 flex max-w-40 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
           {scheduled && item.finished !== true && <span className="sr-only">{state} </span>}
           {renderStatus()}
         </span>
+        {canWrite && item.schedule != null && item.missing?.step != null && (
+          <Fix
+            schedule={item.schedule}
+            missing={item.missing}
+            step={item.missing.step}
+            onActed={onActed}
+          />
+        )}
         {hasMenu && (
           <span className="shrink-0">
             <DropdownPopup

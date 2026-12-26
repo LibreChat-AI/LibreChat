@@ -30,6 +30,7 @@ import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart
 import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
 import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
 import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
+import { scheduleLastRunKey } from '~/components/SidePanel/Schedules/errors';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
@@ -50,6 +51,7 @@ import LoadError from '~/components/ui/LoadError';
 import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
 import { cn } from '~/utils';
+import Fix from './Fix';
 import Row from './Row';
 
 function tileIcon(item: AutomationItem): LucideIcon {
@@ -175,7 +177,12 @@ function AvailableAutomations({
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const grantStates = useEventGrantStates(canEvents);
 
-  const missing = useMissingServers(canSchedules ? schedules.data?.schedules : undefined);
+  const [acted, setActed] = useState<ReadonlyMap<string, string>>(new Map());
+  const missing = useMissingServers(canSchedules ? schedules.data?.schedules : undefined, acted);
+  const noteActed = ({ schedule }: AutomationItem) => {
+    if (schedule == null) return;
+    setActed((previous) => new Map(previous).set(schedule.id, scheduleLastRunKey(schedule)));
+  };
 
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
@@ -548,6 +555,17 @@ function AvailableAutomations({
                 title={item.name}
                 description={describe(item)}
                 badge={renderTileBadge(item, localize)}
+                actionsGutter="pe-32"
+                actions={
+                  canCreateSchedules && item.schedule != null && item.missing?.step != null ? (
+                    <Fix
+                      schedule={item.schedule}
+                      missing={item.missing}
+                      step={item.missing.step}
+                      onActed={() => noteActed(item)}
+                    />
+                  ) : undefined
+                }
                 onClick={() => handleOpenItem(item)}
               />
             );
@@ -578,6 +596,7 @@ function AvailableAutomations({
               onOpen={() => handleOpenItem(item)}
               onDeleted={() => focusAfterDelete(item.id, item.kind)}
               onError={setRowError}
+              onActed={() => noteActed(item)}
             />
           ))}
         </ul>

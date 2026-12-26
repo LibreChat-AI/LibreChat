@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { MissingServer } from '~/components/SidePanel/Schedules/useMissingServers';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '../state';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
@@ -75,7 +76,7 @@ jest.mock('~/Providers', () => ({
   }),
 }));
 
-const mockMissing = new Map<string, string>();
+const mockMissing = new Map<string, MissingServer>();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
@@ -191,6 +192,13 @@ jest.mock('~/data-provider/Events', () => ({
 jest.mock('~/components/SidePanel/Schedules/useMissingServers', () => ({
   __esModule: true,
   default: () => mockMissing,
+}));
+
+jest.mock('../Fix', () => ({
+  __esModule: true,
+  default: ({ missing, onActed }: { missing: MissingServer; onActed: () => void }) => (
+    <button type="button" onClick={onActed}>{`Fix ${missing.name}`}</button>
+  ),
 }));
 
 jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
@@ -488,6 +496,24 @@ describe('AutomationsPanel', () => {
         'Run an agent on a schedule, or on an event from GitHub, Linear, or a webhook.',
       ),
     ).toBeInTheDocument();
+  });
+
+  it('offers the step for a missed server in its row, without opening the schedule', () => {
+    const [schedule] = mockSchedulesState.data?.schedules ?? [];
+    mockMissing.set(schedule.id, {
+      server: 'clickstack',
+      name: 'ClickStack',
+      status: 'mcp_reauth_required',
+      step: { kind: 'connect', label: 'com_ui_mcp_sign_in' },
+    });
+    try {
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Fix ClickStack' }));
+      expect(screen.getByText('Needs attention')).toBeInTheDocument();
+      expect(screen.queryByTestId('schedule-panel-editor-stub')).not.toBeInTheDocument();
+    } finally {
+      mockMissing.clear();
+    }
   });
 
   it('says why Run now started nothing, and never repeats the server text', async () => {

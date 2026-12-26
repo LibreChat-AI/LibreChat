@@ -1,4 +1,5 @@
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
+import type { MissingServer } from '~/components/SidePanel/Schedules/useMissingServers';
 import type { LocalizeFunction } from '~/common';
 import { eventItem, filterItems, groupItems, scheduleItem, subscriptionTitle } from '../items';
 
@@ -202,10 +203,67 @@ describe('Automations items', () => {
   });
 });
 
+const missingOf = (name?: string, over: Partial<MissingServer> = {}): MissingServer | undefined =>
+  name == null
+    ? undefined
+    : { server: 'clickstack', name, status: 'mcp_unavailable' as const, ...over };
+
+describe('what a schedule says about the server it misses', () => {
+  const connect = { kind: 'connect', label: 'com_ui_mcp_sign_in' } as const;
+  const lastRun = { status: 'success' as const, firedAt: '2026-12-25T14:03:25Z' };
+  const item = (over: Partial<MissingServer>, schedule: Partial<TSchedule> = {}) =>
+    scheduleItem(
+      { ...baseSchedule, lastRun, ...schedule },
+      localize,
+      'en-US',
+      false,
+      0,
+      missingOf('ClickStack', over),
+    );
+
+  it.each([
+    ['a sign-in', { status: 'mcp_reauth_required', step: connect }, 'sign_in_server', 'warning'],
+    [
+      'its settings',
+      {
+        status: 'mcp_configuration_missing',
+        step: { kind: 'configure', label: 'com_ui_schedule_mcp_set_up' },
+      },
+      'set_up_server',
+      'warning',
+    ],
+    [
+      'a refusal only others can lift',
+      { status: 'mcp_reauth_required' },
+      'missed_server',
+      'warning',
+    ],
+    ['nothing more', { back: true }, 'server_back', 'success'],
+  ] as const)('names %s', (_name, over, key, tone) => {
+    const { note, attention } = item(over);
+    expect(note).toBe(`com_ui_automations_${key}:{"0":"ClickStack"}`);
+    expect(attention).toMatchObject({ tone, label: note });
+  });
+
+  it('says a run failed before it names a server, and offers no step for one', () => {
+    const failed = item({ step: connect }, { lastRun: { ...lastRun, status: 'error' } });
+    expect(failed.attention?.tone).toBe('error');
+    expect(failed.note).toBeUndefined();
+    expect(failed.missing).toBeUndefined();
+  });
+
+  it('names the sign-in that turned a schedule off, only where its owner can give it', () => {
+    const off = { enabled: false, disabledReason: 'mcp_reauth_required' } as const;
+    const over = { status: 'mcp_reauth_required', step: connect } as const;
+    expect(item(over, off).note).toBe('com_ui_automations_sign_in_server:{"0":"ClickStack"}');
+    expect(item({ status: 'mcp_reauth_required' }, off).attention?.tone).toBe('error');
+  });
+});
+
 describe('a schedule whose last run missed a server', () => {
   const lastRun = { status: 'success' as const, firedAt: '2026-12-25T14:03:25Z' };
-  const item = (missing?: string) =>
-    scheduleItem({ ...baseSchedule, lastRun }, localize, 'en-US', false, 0, missing);
+  const item = (name?: string) =>
+    scheduleItem({ ...baseSchedule, lastRun }, localize, 'en-US', false, 0, missingOf(name));
 
   it('names the server while it is not back, and asks for nothing once it is', () => {
     expect(item('ClickStack').attention).toMatchObject({
@@ -221,8 +279,8 @@ describe('a schedule whose last run missed a server', () => {
 
 describe('a schedule whose run waits for a server, or was skipped for one', () => {
   const mcpWait = { servers: ['clickstack'], until: '2026-12-25T14:05:00Z' };
-  const item = (over: Partial<TSchedule>, missing?: string) =>
-    scheduleItem({ ...baseSchedule, ...over }, localize, 'en-US', false, 0, missing);
+  const item = (over: Partial<TSchedule>, name?: string) =>
+    scheduleItem({ ...baseSchedule, ...over }, localize, 'en-US', false, 0, missingOf(name));
 
   it('names the server it waits for, which asks for no attention', () => {
     const waits = item({ waiting: true, mcpWait }, 'ClickStack');
