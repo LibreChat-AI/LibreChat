@@ -1735,3 +1735,6 @@ export const getAskAnswerDraftId = (actionId: string): string =>
 
 export const isAskAnswerDraftId = (id?: string | null): boolean =>
   typeof id === 'string' && id.startsWith(ASK_ANSWER_DRAFT_PREFIX);
+
+/** Where a chat remembers which pause it last showed, so typed text is found again after it. */
+export const getPauseDraftId = (conversationId: string): string => `ask-pause:${conversationId}`;

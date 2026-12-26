@@ -278,6 +278,77 @@ export function hasPendingApprovalInPart(part: StoredContentPart): boolean {
   );
 }
 
+/** The request a reply is drawn waiting on: its question, or a tool call's approval at any depth. */
+export function findPauseActionId(content: StoredContentPart[] | undefined): string | null {
+  for (let i = (content?.length ?? 0) - 1; i >= 0; i--) {
+    const part = content?.[i];
+    if (isAskUserQuestionPart(part)) {
+      return part[ASK_USER_QUESTION].actionId;
+    }
+    if (part?.type !== ContentTypes.TOOL_CALL) {
+      continue;
+    }
+    const toolCall = part[ContentTypes.TOOL_CALL] as ToolCallWithApproval | undefined;
+    const approval = getPendingToolApproval(toolCall) as { actionId?: string } | undefined;
+    const actionId = approval?.actionId ?? findPauseActionId(toolCall?.subagent_content);
+    if (actionId) {
+      return actionId;
+    }
+  }
+  return null;
+}
+
+/** A tool call without the controls of an approval still waiting on it, at any subagent depth. */
+function closeApprovalOnPart(part: StoredContentPart): StoredContentPart {
+  if (part?.type !== ContentTypes.TOOL_CALL) {
+    return part;
+  }
+  const toolCall = part[ContentTypes.TOOL_CALL] as ToolCallWithApproval | undefined;
+  if (!toolCall) {
+    return part;
+  }
+
+  let next = toolCall;
+  const nested = toolCall.subagent_content;
+  if (Array.isArray(nested)) {
+    const closed = nested.map(closeApprovalOnPart);
+    if (closed.some((item, index) => item !== nested[index])) {
+      next = { ...next, subagent_content: closed };
+    }
+  }
+  if (getPendingToolApproval(toolCall) != null) {
+    const { approval: _approval, ...call } = next;
+    next = call;
+  }
+  return next === toolCall
+    ? part
+    : ({ ...part, [ContentTypes.TOOL_CALL]: next } as StoredContentPart);
+}
+
+/**
+ * Takes back what {@link applyPendingAction} added, for a run that ended before the pause was
+ * answered: the question card and the approval controls, which could only be refused from then
+ * on. What is left is the record a reload shows. Returns the input when nothing was waiting.
+ */
+export function closePendingPause(messages: TMessage[]): TMessage[] {
+  let changed = false;
+  const next = messages.map((message) => {
+    const content = message.content;
+    if (!Array.isArray(content)) {
+      return message;
+    }
+    const closed = content.filter((part) => !isAskUserQuestionPart(part)).map(closeApprovalOnPart);
+    const same =
+      closed.length === content.length && closed.every((part, index) => part === content[index]);
+    if (same) {
+      return message;
+    }
+    changed = true;
+    return { ...message, content: closed };
+  });
+  return changed ? next : messages;
+}
+
 /**
  * True while a standard tool call waits on a sign-in. A step the run already
  * closed can never be waiting, whatever its progress says: `ToolCall` hides

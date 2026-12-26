@@ -15,7 +15,11 @@ import {
   uniqueAgentName,
   waitForDetachedSubagentsToSettle,
 } from '../agents.helpers';
-import { APPROVAL_PROMPT_MARKER, createApprovalAgent } from '../approvals.helpers';
+import {
+  APPROVAL_PROMPT_MARKER,
+  createApprovalAgent,
+  overrideApprovalWindow,
+} from '../approvals.helpers';
 
 /**
  * A generation that pauses for the reader inside a side chat: the conversation a finished
@@ -155,6 +159,50 @@ test.describe('a pause inside a side chat', () => {
       await expect(page.getByRole('main')).not.toContainText(question);
     } finally {
       try {
+        await waitForDetachedSubagentsToSettle(page, conversationIdFromUrl(page));
+      } finally {
+        for (const agentId of createdAgentIds.reverse()) {
+          await cleanupAgent(page, agentId);
+        }
+      }
+    }
+  });
+
+  test('a question nobody answers in time closes in the side chat and keeps the typed answer @scenario:side-chat-closes-expired-question', async ({
+    page,
+  }) => {
+    /* The expiry sweep runs once a minute. */
+    test.setTimeout(300_000);
+    const label = `side-expiry-${Date.now().toString(36)}`;
+    const typed = 'the staging one, please';
+    const createdAgentIds: string[] = [];
+    try {
+      await page.goto('/c/new');
+      await overrideApprovalWindow(page, 10);
+      const child = await createAgent(page, uniqueAgentName('E2E Side Expiry Child'), {
+        tools: [ASK_TOOL_ID],
+      });
+      createdAgentIds.push(child.id);
+      const { sideChat } = await continueBeside(
+        page,
+        child,
+        label,
+        `${ASK_MARKER}${label}`,
+        createdAgentIds,
+      );
+
+      const submit = sideChat.getByRole('button', { name: 'Submit', exact: true });
+      await sideChat.getByPlaceholder('Type your answer').fill(typed);
+
+      const error = sideChat
+        .getByRole('alert')
+        .filter({ hasText: 'This request expired before it was answered.' });
+      await expect(error).toBeVisible({ timeout: 150_000 });
+      await expect(submit).toBeHidden();
+      await expect(sideChat.getByRole('textbox', { name: 'Message input' })).toHaveValue(typed);
+    } finally {
+      try {
+        await overrideApprovalWindow(page, null);
         await waitForDetachedSubagentsToSettle(page, conversationIdFromUrl(page));
       } finally {
         for (const agentId of createdAgentIds.reverse()) {

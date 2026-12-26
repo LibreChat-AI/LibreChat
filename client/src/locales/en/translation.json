@@ -1434,6 +1434,7 @@
   "com_endpoint_use_search_grounding": "Grounding with Google Search",
   "com_endpoint_use_url_context": "URL context",
   "com_endpoint_verbosity": "Verbosity",
+  "com_error_approval_expired": "This request expired before it was answered.",
   "com_error_assistant_output_unsupported": "Assistant reply protection requires a new text-only turn in Agent chat. Send a new message without attachments instead of regenerating or continuing.",
   "com_error_assistant_output_blocked": "Blocked by reply privacy checks. Only the approved text is shown.",
   "com_error_tool_output_unsupported": "Tool output protection requires a new text-only Agent chat with only the built-in calculator enabled.",

@@ -1,3 +1,4 @@
+import { APPROVAL_EXPIRED_ERROR } from 'librechat-data-provider';
 import type {
   Agents,
   TFile,
@@ -105,7 +106,7 @@ export function toWireRunSteps(steps: readonly RunStep[]): Agents.RunStep[] {
  */
 export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
-export const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
+export { APPROVAL_EXPIRED_ERROR };
 export const REAPED_JOB_ERROR = 'Generation timed out';
 export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
