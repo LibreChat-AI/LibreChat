@@ -10,7 +10,7 @@ import type {
   PartRenderProps,
   ToolRenderProps,
 } from './partTypes';
-import { settledStatus } from '../core/parts/outcome';
+import { getToolMeta, settledStatus } from '../core/parts/outcome';
 import { useMessageContext } from '../react/message';
 import { partRenderers } from './partRenderers';
 import { RatedCall } from './parts/rating';
@@ -61,11 +61,15 @@ const renderToolCall = (
       ownEntry(renderers.tools, displayCall.name) ??
       renderers.defaultTool);
   const card = render(toolProps);
+  /** A failed or stopped call keeps its own words, and nothing is put on top of them. */
+  const meta =
+    toolCall.rating && getToolMeta(props.part, { [displayCall.id ?? '']: props.attachments });
+  const rating = meta && !meta.failed && !meta.cancelled ? toolCall.rating : undefined;
   return (
     <ToolNote name={displayCall.name} cause={displayCall.cause}>
       <RatedCall
         call={toolCall}
-        rating={toolCall.rating}
+        rating={rating}
         name={displayCall.name}
         args={'args' in displayCall ? displayCall.args : undefined}
       >

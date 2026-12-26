@@ -28,16 +28,14 @@ import useServerIcons from '../../react/parts/icons';
 import useExpandCollapse from './useExpandCollapse';
 import { ASK_USER_QUESTION } from '../../core/ask';
 import StackedToolIcons from './StackedToolIcons';
-import { callKey } from '../../core/parts/marks';
 import { HeaderActionSlotContext } from './slot';
 import { AttachmentGroup } from './Attachment';
 import { getSourceDomains } from './sources';
 import ToolGroupHeader from './group/Header';
 import SearchVerticals from './verticals';
 import ToolGroupBody from './group/Body';
-import { useCallMarks } from './rating';
+import { DoubtCount } from './rating';
 import { useFoldParts } from './fold';
-import CallMarks from './CallMarks';
 
 export interface ToolCallGroupProps {
   parts: PartWithIndex[];
@@ -190,6 +188,7 @@ export default function ToolCallGroup({
     let cancelledCount = 0;
     let unreportedCount = 0;
     let emptyCount = 0;
+    let doubtfulCount = 0;
     let preparingCount = 0;
     let executingCount = 0;
 
@@ -221,6 +220,9 @@ export default function ToolCallGroup({
       if (tool.empty) {
         emptyCount++;
       }
+      if (tool.doubtful) {
+        doubtfulCount++;
+      }
       if (tool.unreported) {
         unreportedCount++;
       }
@@ -247,6 +249,7 @@ export default function ToolCallGroup({
       cancelledCount,
       unreportedCount,
       emptyCount,
+      doubtfulCount,
       preparingCount,
       executingCount,
       toolNameSummary,
@@ -451,29 +454,11 @@ export default function ToolCallGroup({
   const { value: revealValue, requestReveal } = useFailedRevealTrigger(
     isExpanded && shouldRenderBody,
   );
-  const openCalls = useCallback(
-    (target?: string) => {
-      handleToolExpand();
-      requestReveal(target);
-    },
-    [handleToolExpand, requestReveal],
-  );
-  const handleRevealFailed = useCallback(() => openCalls(), [openCalls]);
-  const relayReveal = useCallback(
-    (_claimFocus: () => boolean, target?: string) => openCalls(target),
-    [openCalls],
-  );
-  const ownParts = useMemo(() => parts.map(({ part }) => part), [parts]);
-  const holdsCall = useCallback(
-    (target: string) =>
-      ownParts.some(
-        (part) => part.type === ContentTypes.TOOL_CALL && callKey(part.tool_call) === target,
-      ),
-    [ownParts],
-  );
-  useFailedReveal(activitySummary.failedCount > 0, relayReveal, holdsCall);
-  const ownsHeader = !withinActivityPhase && !parentPhaseOwnsFailurePill;
-  const marks = useCallMarks(ownsHeader ? ownParts : undefined, attachmentsByToolCallId);
+  const handleRevealFailed = useCallback(() => {
+    handleToolExpand();
+    requestReveal();
+  }, [handleToolExpand, requestReveal]);
+  useFailedReveal(activitySummary.failedCount > 0, handleRevealFailed);
 
   const handleTransitionEnd = useCallback(
     (event: React.TransitionEvent<HTMLDivElement>) => {
@@ -667,7 +652,13 @@ export default function ToolCallGroup({
     );
   }
   const groupDetail = groupDetailParts.filter(Boolean).join(' · ');
-  const groupAriaLabel = [groupLabel, groupDetail, hasReasoning ? localize('com_ui_thoughts') : '']
+  const { doubtfulCount } = activitySummary;
+  const groupAriaLabel = [
+    groupLabel,
+    groupDetail,
+    doubtfulCount > 0 && localize('com_ui_rating_look_label', { 0: String(doubtfulCount) }),
+    hasReasoning && localize('com_ui_thoughts'),
+  ]
     .filter(Boolean)
     .join(', ');
   const visibleGroupDetail = groupDetailParts
@@ -714,6 +705,7 @@ export default function ToolCallGroup({
           label={groupLabel}
           detail={visibleGroupDetail}
           note={emptyNote}
+          doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}
           expanded={isExpanded}
           hidden={flattenGroup}
@@ -722,9 +714,8 @@ export default function ToolCallGroup({
           headerRef={headerRef}
           actionSlotRef={setActionSlot}
           onToggle={handleToggle}
-          marks={marks.length > 0 ? <CallMarks marks={marks} onOpen={openCalls} /> : undefined}
           failure={
-            ownsHeader
+            !withinActivityPhase && !parentPhaseOwnsFailurePill
               ? { count: activitySummary.failedCount, total: count, onReveal: handleRevealFailed }
               : undefined
           }

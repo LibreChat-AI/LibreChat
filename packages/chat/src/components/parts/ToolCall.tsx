@@ -30,13 +30,13 @@ import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
-import { RowNote, useRatedCall } from './rating';
 import { AttachmentGroup } from './Attachment';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
 import { TOOL_ROW_CLASSES } from './rows';
 import { ToolAuthWarning } from './auth';
+import { RowNote } from './rating';
 
 const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary overflow-hidden rounded-lg border`;
 
@@ -333,9 +333,7 @@ export default function ToolCall({
     },
     [expandRef],
   );
-  const callId = useRatedCall()?.key;
-  const isAsked = useCallback((target: string) => bare && target === callId, [bare, callId]);
-  useFailedReveal(bare && phase === 'failed', revealBareFailure, isAsked);
+  useFailedReveal(bare && phase === 'failed', revealBareFailure);
 
   const { shouldRenderBody, mountBody, handleTransitionEnd } = useLazyCollapseBody(showInfo);
 

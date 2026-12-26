@@ -1,9 +1,10 @@
 /**
  * @jest-environment jsdom
  */
+import { fireEvent, render, screen } from '@testing-library/react';
 import { ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-import { fireEvent, render, renderHook, screen } from '@testing-library/react';
-import type { TMessageContentParts, ToolRating } from 'librechat-data-provider';
+import type { PartMetadata, TMessageContentParts, ToolRating } from 'librechat-data-provider';
+import type { ReactElement } from 'react';
 import type { MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
@@ -12,96 +13,17 @@ import { createChatContract } from '../../../__fixtures__/chat';
 import { ChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { MessageContext } from '../../../react/message';
-import { ratedKind } from '../../../core/parts/marks';
-import { useMarkText } from '../rating';
-import CallMarks from '../CallMarks';
+import ActivityPhaseGroup from '../ActivityPhaseGroup';
+import ToolCallGroup from '../ToolCallGroup';
 import { Part } from '../../Part';
 
 beforeAll(initEnglish);
 
-const words = (rating: ToolRating) => {
-  const { result } = renderHook(() => useMarkText());
-  return result.current({ kind: ratedKind(rating), rating });
-};
-
-describe('the words of a rating', () => {
-  it.each<[ToolRating, string]>([
-    [{ verdict: 'yes', probability: 0.97 }, 'looks right, over 90% sure'],
-    [{ verdict: 'yes', probability: 0.9 }, 'looks right, over 90% sure'],
-    [{ verdict: 'yes', probability: 0.89 }, 'probably right'],
-    [{ verdict: 'yes', probability: 0.51 }, 'probably right'],
-    [{ verdict: 'yes', probability: 0.5 }, 'probably worth a look'],
-    [{ verdict: 'no', probability: 0.18 }, 'probably worth a look'],
-    [{ verdict: 'no', probability: 0.04 }, 'worth a look, over 90% sure'],
-    [{ verdict: 'partly', probability: 0.31 }, 'probably done in part'],
-    [{ verdict: 'yes' }, 'looks right'],
-    [{ verdict: 'partly' }, 'done in part'],
-  ])('says for %j: "%s"', (rating, verdict) => {
-    expect(words(rating).verdict).toBe(verdict);
-  });
-
-  it('gives a reason only for a call in doubt', () => {
-    expect(words({ verdict: 'no', probability: 0.2, reason: 'cut_off' }).reason).toBe(
-      'The result was cut off before the part it needed.',
-    );
-    expect(words({ verdict: 'no', probability: 0.8, reason: 'cut_off' }).reason).toBe('');
-  });
-
-  it.each<[ToolRating, string]>([
-    [
-      { verdict: 'no', probability: 0, reason: 'other' },
-      "The result doesn't show that this was done.",
-    ],
-    [{ verdict: 'no', probability: 0 }, "The result doesn't show that this was done."],
-    [
-      { verdict: 'partly', probability: 0, reason: 'other' },
-      "The result doesn't show that all of this was done.",
-    ],
-  ])('says what is missing when %j names no reason', (rating, reason) => {
-    expect(words(rating).reason).toBe(reason);
-  });
-});
-
-describe('the marks of a header', () => {
-  const full = (ratings: ToolRating[]) => {
-    const marks = ratings.map((rating, index) => ({
-      key: String(index),
-      title: 'Read the log',
-      kind: ratedKind(rating),
-      rating,
-    }));
-    const { container } = render(<CallMarks marks={marks} onOpen={() => undefined} />);
-    return [...container.querySelectorAll('path[transform]')].map((path) =>
-      path.getAttribute('transform')?.includes('scale(1)'),
-    );
-  };
-
-  it('fills a mark only when its words say it is sure', () => {
-    expect(
-      full([
-        { verdict: 'yes', probability: 0.9 },
-        { verdict: 'yes', probability: 0.89 },
-        { verdict: 'yes', probability: 0.51 },
-        { verdict: 'no', probability: 0.04 },
-        { verdict: 'no', probability: 0.3 },
-        { verdict: 'yes' },
-        { verdict: 'yes', probability: 0.6, accepted: true },
-      ]),
-    ).toEqual([true, false, false, true, false, true, true]);
-  });
-
-  it('always shows the half of a call done in part', () => {
-    expect(full([{ verdict: 'partly', probability: 0.31 }, { verdict: 'partly' }])).toEqual([
-      true,
-      true,
-    ]);
-  });
-});
-
 const part = (
-  rating: ToolRating,
+  rating: ToolRating | undefined,
   name = 'read_log_mcp_Tracker',
   args = '{"intent":"Read the log"}',
+  rest: Partial<PartMetadata> = {},
 ): TMessageContentParts => ({
   type: ContentTypes.TOOL_CALL,
   tool_call: {
@@ -114,6 +36,7 @@ const part = (
     progress: 1,
     runStepStatus: 'completed',
     rating,
+    ...rest,
   },
 });
 const DOUBT: ToolRating = { verdict: 'no', probability: 0.2, reason: 'cut_off' };
@@ -132,6 +55,109 @@ const show = (
       </MessagesHostProvider>
     </ChatContext.Provider>,
   );
+
+const GOOD: ToolRating = { verdict: 'yes', probability: 0.97 };
+
+describe('the header above rated calls', () => {
+  const group = (parts: TMessageContentParts[]) => (
+    <ToolCallGroup
+      parts={parts.map((each, idx) => ({ part: each, idx }))}
+      isSubmitting={false}
+      isLast={false}
+      showThinking={false}
+      lastContentIdx={parts.length - 1}
+      renderPart={() => null}
+    />
+  );
+  const phase = (parts: TMessageContentParts[]) => (
+    <ActivityPhaseGroup
+      labelPart={{
+        type: ContentTypes.ACTIVITY_LABEL,
+        activity_label: 'Looked into it',
+        activity_label_type: 'phase',
+      }}
+      hasContent
+      spanParts={parts}
+    >
+      {null}
+    </ActivityPhaseGroup>
+  );
+  const html = (element: ReactElement) =>
+    render(element).container.innerHTML.replace(/:r\w+:/g, '');
+
+  it.each([
+    ['a group', group],
+    ['a phase', phase],
+  ])('of %s looks as it does without ratings when all went well', (_name, header) => {
+    const plain = html(header([part(undefined), part(undefined)]));
+    expect(html(header([part(GOOD), part({ ...DOUBT, accepted: true })]))).toBe(plain);
+  });
+
+  it.each([
+    ['a group', group],
+    ['a phase', phase],
+  ])('of %s counts the results in doubt, and no failed or stopped call', (_name, header) => {
+    render(
+      header([
+        part(GOOD),
+        part(DOUBT),
+        part({ verdict: 'partly' }),
+        part(DOUBT, undefined, undefined, { runStepStatus: 'failed' }),
+        part(DOUBT, undefined, undefined, { runStepStatus: 'cancelled' }),
+      ]),
+    );
+    expect(screen.getByText('2 to look at')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { expanded: false, name: /Tool results to look at: 2$/ }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe('the row of a rated call', () => {
+  const plain = (shown: TMessageContentParts) =>
+    show(shown).container.innerHTML.replace(/:r\w+:/g, '');
+
+  it('looks as it does without a rating when the result looks right', () => {
+    expect(plain(part(GOOD))).toBe(plain(part(undefined)));
+  });
+
+  it.each<PartMetadata['runStepStatus']>(['failed', 'cancelled'])(
+    'puts nothing on top of a %s call',
+    (runStepStatus) => {
+      const rest = { runStepStatus };
+      expect(plain(part(DOUBT, undefined, undefined, rest))).toBe(
+        plain(part(undefined, undefined, undefined, rest)),
+      );
+    },
+  );
+
+  it.each<[ToolRating, string]>([
+    [GOOD, 'looks right, over 90% sure'],
+    [{ verdict: 'yes', probability: 0.9 }, 'looks right, over 90% sure'],
+    [{ verdict: 'yes', probability: 0.89 }, 'probably right'],
+    [{ verdict: 'partly', probability: 0.51 }, 'probably right'],
+    [{ verdict: 'yes' }, 'looks right'],
+    [{ ...DOUBT, accepted: true }, 'looks right'],
+  ])('says for %j, once it is open: "%s"', (rating, words) => {
+    show(part(rating));
+    expect(screen.queryByText(words)).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { expanded: false })[0]);
+    expect(screen.getByText(words)).toBeInTheDocument();
+  });
+
+  it.each<[ToolRating, string]>([
+    [DOUBT, 'The result was cut off before the part it needed.'],
+    [{ verdict: 'yes', probability: 0.5 }, "The result doesn't show that this was done."],
+    [{ verdict: 'no', reason: 'other' }, "The result doesn't show that this was done."],
+    [
+      { verdict: 'partly', probability: 0, reason: 'other' },
+      "The result doesn't show that all of this was done.",
+    ],
+  ])('says for %j why it needs a look', (rating, words) => {
+    show(part(rating));
+    expect(screen.getByTestId('doubt-note')).toHaveTextContent(words);
+  });
+});
 
 describe('the note of a call in doubt', () => {
   it.each<[string, string]>([

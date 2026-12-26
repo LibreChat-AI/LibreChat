@@ -25,6 +25,7 @@ import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
 import { isUnreported, readA2AStep } from './steps';
+import { isDoubtful } from './rating';
 import { isError } from './output';
 
 /**
@@ -46,6 +47,8 @@ export interface ToolMeta {
   preparing?: boolean;
   /** Set for a call that finished with nothing to show. */
   empty?: boolean;
+  /** Set for a call whose result may not be what its label says. A failed call already says more. */
+  doubtful?: boolean;
   /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
   unreported?: boolean;
   /** Set for a detached task: its dispatch step is long closed, so whether the
@@ -228,6 +231,10 @@ export function getToolMeta(
         outcome.hasOutput &&
         !outcome.failed &&
         !outcome.cancelled && { empty: true }),
+      ...(toolCall.rating != null &&
+        isDoubtful(toolCall.rating) &&
+        !outcome.failed &&
+        !outcome.cancelled && { doubtful: true }),
       ...outcome,
       ...(isPreparingTool(tc, outcome) && { preparing: true }),
     };
@@ -304,6 +311,8 @@ export function getOutcomeStatus({
 export type SpanSummary = SpanOutcome & {
   /** Calls that finished with nothing to show. */
   empty: number;
+  /** Calls whose result may not be what their label says. */
+  doubtful: number;
   /** Actual tool calls, excluding reasoning, labels and sparse slots. */
   total: number;
   /** Consecutive uses of the last tool, reset by another tool or an agent handoff.
@@ -393,6 +402,7 @@ export function summarizeSpan(
   let failed = 0;
   let cancelled = 0;
   let empty = 0;
+  let doubtful = 0;
   let total = 0;
   let trailingToolCount = 0;
   let trailingTool: string | undefined;
@@ -418,6 +428,9 @@ export function summarizeSpan(
     if (meta?.empty === true) {
       empty += 1;
     }
+    if (meta?.doubtful === true) {
+      doubtful += 1;
+    }
   }
-  return { failed, cancelled, empty, total, trailingToolCount, metaOf };
+  return { failed, cancelled, empty, doubtful, total, trailingToolCount, metaOf };
 }

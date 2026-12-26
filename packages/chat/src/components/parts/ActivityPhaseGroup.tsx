@@ -39,10 +39,9 @@ import { HeaderActionSlotContext } from './slot';
 import { AttachmentGroup } from './Attachment';
 import { getSourceDomains } from './sources';
 import SearchVerticals from './verticals';
-import { useCallMarks } from './rating';
 import PhaseLabel from './PhaseLabel';
+import { DoubtCount } from './rating';
 import { useFoldParts } from './fold';
-import CallMarks from './CallMarks';
 import { QuietNote } from './note';
 
 type ActivityPhasePart = Extract<StoredContentPart, { type: ContentTypes.ACTIVITY_LABEL }> & {
@@ -316,16 +315,19 @@ export default function ActivityPhaseGroup({
   const {
     failed: failedCount,
     empty: emptyCount,
+    doubtful: doubtfulCount,
     total: toolCount,
   } = useMemo(
     () =>
       outcomeParts == null
-        ? { failed: 0, empty: 0, total: 0 }
+        ? { failed: 0, empty: 0, doubtful: 0, total: 0 }
         : summarizeSpan(outcomeParts, attachmentsById),
     [outcomeParts, attachmentsById],
   );
   const emptyNote =
     emptyCount > 0 ? localize('com_ui_n_actions_empty', { 0: String(emptyCount) }) : '';
+  const doubtLabel =
+    doubtfulCount > 0 ? localize('com_ui_rating_look_label', { 0: String(doubtfulCount) }) : '';
 
   /** One call and nothing else has no tree to draw, so it lays out like the
    *  same call without a title: no rail, no indent. */
@@ -367,6 +369,7 @@ export default function ActivityPhaseGroup({
   const lineId = useId();
   const comboId = useId();
   const detailId = useId();
+  const doubtId = useId();
   /** One polite region for the card's whole life. It sits outside the button,
    *  so it never joins the disclosure's name, and it outlives the live header:
    *  a region that mounts already holding text is not announced, so the
@@ -458,24 +461,19 @@ export default function ActivityPhaseGroup({
 
   /** One click to the error from a closed card: open the card the way a
    *  toggle would, then ask every failed row below to open its own panel. */
-  const openCalls = useCallback(
-    (target?: string) => {
-      userOverrideRef.current = true;
-      cancelEntranceRef.current?.();
-      cancelEntranceRef.current = null;
-      mountBody();
-      setIsSettled(true);
-      if (!isExpanded) {
-        onExpansionChange?.(true);
-        setIsExpanded(true);
-        report?.({ kind: 'group', open: true, parts: held.current ?? [] });
-      }
-      requestReveal(target);
-    },
-    [mountBody, isExpanded, onExpansionChange, requestReveal, report],
-  );
-  const handleRevealFailed = useCallback(() => openCalls(), [openCalls]);
-  const marks = useCallMarks(outcomeParts, attachmentsById);
+  const handleRevealFailed = useCallback(() => {
+    userOverrideRef.current = true;
+    cancelEntranceRef.current?.();
+    cancelEntranceRef.current = null;
+    mountBody();
+    setIsSettled(true);
+    if (!isExpanded) {
+      onExpansionChange?.(true);
+      setIsExpanded(true);
+      report?.({ kind: 'group', open: true, parts: held.current ?? [] });
+    }
+    requestReveal();
+  }, [mountBody, isExpanded, onExpansionChange, requestReveal, report]);
 
   /** An open card is titled by its stable label: the rows themselves carry
    *  the live line now, and a header that kept tickering above them would
@@ -590,10 +588,14 @@ export default function ActivityPhaseGroup({
              *  is named by that line ALONE: the polite region beside it holds
              *  the previous line, and `sr-only` text still counts toward a
              *  button's computed name. */
-            aria-label={showLiveHeader ? undefined : [label, emptyNote].filter(Boolean).join(', ')}
+            aria-label={
+              showLiveHeader ? undefined : [label, emptyNote, doubtLabel].filter(Boolean).join(', ')
+            }
             /** Unresolved ids are skipped, so one list covers a row with no
-             *  multiplier and no outcome note as well as a row with both. */
-            aria-labelledby={showLiveHeader ? `${lineId} ${comboId} ${detailId}` : undefined}
+             *  multiplier, no outcome note and no doubt as well as a row with all. */
+            aria-labelledby={
+              showLiveHeader ? `${lineId} ${comboId} ${detailId} ${doubtId}` : undefined
+            }
           >
             {showLiveHeader ? (
               <LivePhaseHeader
@@ -620,6 +622,7 @@ export default function ActivityPhaseGroup({
                 {emptyNote && <QuietNote>{emptyNote}</QuietNote>}
               </>
             )}
+            {doubtfulCount > 0 && <DoubtCount id={doubtId} count={doubtfulCount} />}
             <ChevronDown
               className={cn(
                 'absolute end-0 size-4 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
@@ -628,7 +631,6 @@ export default function ActivityPhaseGroup({
               aria-hidden="true"
             />
           </button>
-          <CallMarks marks={marks} onOpen={openCalls} />
           <FailedRevealPill count={failedCount} total={toolCount} onReveal={handleRevealFailed} />
           <span ref={setActionSlot} className="flex shrink-0 items-center empty:hidden" />
         </div>

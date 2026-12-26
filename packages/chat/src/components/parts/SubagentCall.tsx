@@ -42,7 +42,6 @@ import { isError } from '../../core/parts/output';
 import { NestedContentContext } from '../nested';
 import { AttachmentGroup } from './Attachment';
 import { FOLD_GLYPH_CLASS } from './rows';
-import { useRatedCall } from './rating';
 import PendingFace from './PendingFace';
 import { useToolNote } from './note';
 
@@ -439,12 +438,7 @@ export default function SubagentCall({
     },
     [openDetails],
   );
-  const callId = useRatedCall()?.key;
-  const isAsked = useCallback(
-    (target: string) => canOpenDetails && target === callId,
-    [canOpenDetails, callId],
-  );
-  useFailedReveal(hasError && canOpenDetails, revealFailure, isAsked);
+  useFailedReveal(hasError && canOpenDetails, revealFailure);
 
   return (
     <>

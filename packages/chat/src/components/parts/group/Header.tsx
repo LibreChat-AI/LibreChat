@@ -12,6 +12,8 @@ export type ToolGroupHeaderProps = {
   detail: string;
   /** Stays whole when a long `detail` is cut. */
   note?: string;
+  /** Says that some results need a look. */
+  doubt?: ReactNode;
   ariaLabel: string;
   expanded: boolean;
   hidden: boolean;
@@ -21,8 +23,6 @@ export type ToolGroupHeaderProps = {
   headerRef: Ref<HTMLDivElement>;
   actionSlotRef: Ref<HTMLSpanElement>;
   onToggle: () => void;
-  /** The marks of the calls, when some of them are rated. */
-  marks?: ReactNode;
   failure?: { count: number; total: number; onReveal: () => void };
 };
 
@@ -31,6 +31,7 @@ export default function ToolGroupHeader({
   label,
   detail,
   note,
+  doubt,
   ariaLabel,
   expanded,
   hidden,
@@ -40,7 +41,6 @@ export default function ToolGroupHeader({
   headerRef,
   actionSlotRef,
   onToggle,
-  marks,
   failure,
 }: ToolGroupHeaderProps): ReactElement {
   return (
@@ -70,7 +70,7 @@ export default function ToolGroupHeader({
           <span
             className={cn(
               'text-text-secondary max-w-2/5 min-w-0 truncate text-xs font-normal',
-              (note || marks) && 'max-md:hidden',
+              (note || doubt) && 'max-md:hidden',
             )}
             title={detail}
           >
@@ -78,6 +78,7 @@ export default function ToolGroupHeader({
           </span>
         )}
         {note && <span className="text-text-secondary shrink-0 text-xs font-normal">· {note}</span>}
+        {doubt && <span className="shrink-0 text-xs">{doubt}</span>}
         <ChevronDown
           className={cn(
             'text-text-secondary absolute end-0 size-4 shrink-0 transition-transform duration-200 ease-out',
@@ -86,7 +87,6 @@ export default function ToolGroupHeader({
           aria-hidden="true"
         />
       </Button>
-      {marks}
       {failure && <FailedRevealPill {...failure} />}
       <span ref={actionSlotRef} className="flex shrink-0 items-center empty:hidden" />
     </div>

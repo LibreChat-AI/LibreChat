@@ -21,7 +21,6 @@ import { useToolPreparation } from './preparation';
 import { QuietNote, useToolNote } from './note';
 import CancelledIcon from './CancelledIcon';
 import { useFailedReveal } from './reveal';
-import { useRatedCall } from './rating';
 
 const wrapperClass = PROGRESS_TEXT_WRAPPER;
 
@@ -145,8 +144,8 @@ export default function ProgressText({
    *  own toggle, and, for the one row the request lets take focus, land the
    *  reader on the labeled button rather than on a wrapper. */
   const revealFailure = useCallback(
-    (claimFocus: () => boolean, target?: string) => {
-      if (!isExpanded && hasInput) {
+    (claimFocus: () => boolean) => {
+      if (!isExpanded) {
         onClick?.();
       }
       if (!claimFocus()) {
@@ -157,16 +156,13 @@ export default function ProgressText({
         return;
       }
       if (typeof button.scrollIntoView === 'function') {
-        button.scrollIntoView({ block: target == null ? 'nearest' : 'center' });
+        button.scrollIntoView({ block: 'nearest' });
       }
       button.focus({ preventScroll: true });
     },
-    [isExpanded, onClick, hasInput],
+    [isExpanded, onClick],
   );
-  const rated = useRatedCall();
-  const callId = rated?.key;
-  const isAsked = useCallback((target: string) => target === callId, [callId]);
-  useFailedReveal(phase === 'failed' && hasInput, revealFailure, isAsked);
+  useFailedReveal(phase === 'failed' && hasInput, revealFailure);
 
   /** Every branch below reads `phase`, so the label, the icon, the shimmer,
    *  the failure suffix and the duration cannot disagree about what state
