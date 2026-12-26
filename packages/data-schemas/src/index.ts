@@ -54,6 +54,13 @@ export {
   ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
+export { slackShareKey, isSlackShareHeld, SlackBotSharingError } from './methods/slackBotAccess';
+export type {
+  SlackBotShare,
+  SlackBotSharing,
+  BotSharingUpdate,
+  SlackBotShareJoin,
+} from './methods/slackBotAccess';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
 export {

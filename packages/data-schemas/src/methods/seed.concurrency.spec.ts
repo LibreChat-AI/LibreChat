@@ -32,7 +32,7 @@ const originalStrict = process.env.TENANT_ISOLATION_STRICT;
 
 const EXPECTED_CAPABILITY_COUNT = Object.values(SystemCapabilities).length;
 const EXPECTED_CATEGORY_COUNT = defaultAgentCategories.length;
-const EXPECTED_ACCESS_ROLE_COUNT = 32;
+const EXPECTED_ACCESS_ROLE_COUNT = 33;
 
 async function runSeed(methods: ReturnType<typeof createMethods>): Promise<void> {
   await runAsSystem(async () => {

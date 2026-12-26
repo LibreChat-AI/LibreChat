@@ -1,6 +1,6 @@
 const express = require('express');
 const { setOAuthSession, preAuthTenantMiddleware } = require('@librechat/api');
-const { requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
+const { checkBan, requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
 const { markOAuthNavigation } = require('~/server/middleware/oauthNavigation');
 const { loginLimiter } = require('~/server/middleware/limiters');
 const handlers = require('~/server/services/SlackWorkspaces');
@@ -14,42 +14,81 @@ router.get(
   loginLimiter,
   handlers.callback,
 );
-router.get('/workspaces', requireJwtAuth, handlers.list);
-router.get('/workspaces/apps', requireJwtAuth, handlers.apps);
-router.put('/workspaces/apps', requireJwtAuth, requireSameOrigin, handlers.configureApp);
+router.get('/workspaces', requireJwtAuth, checkBan, handlers.list);
+router.get('/workspaces/apps', requireJwtAuth, checkBan, handlers.apps);
+router.put('/workspaces/apps', requireJwtAuth, checkBan, requireSameOrigin, handlers.configureApp);
 router.post(
   '/workspaces/apps/:appId/remove',
   requireJwtAuth,
+  checkBan,
   requireSameOrigin,
   handlers.removeApp,
 );
-router.get('/workspaces/:workspaceId/managers', requireJwtAuth, handlers.managers);
-router.get('/workspaces/:workspaceId/managers/search', requireJwtAuth, handlers.searchManagers);
+router.get('/workspaces/:workspaceId/managers', requireJwtAuth, checkBan, handlers.managers);
+router.get(
+  '/workspaces/:workspaceId/managers/search',
+  requireJwtAuth,
+  checkBan,
+  handlers.searchManagers,
+);
 router.put(
   '/workspaces/:workspaceId/managers',
   requireJwtAuth,
+  checkBan,
   requireSameOrigin,
   handlers.updateManagers,
 );
-router.get('/workspaces/:workspaceId/channels', requireJwtAuth, admin.channels);
-router.post('/workspaces/:workspaceId/test', requireJwtAuth, requireSameOrigin, admin.test);
-router.get('/workspaces/:workspaceId/routes', requireJwtAuth, admin.routes);
-router.put('/workspaces/:workspaceId/routes', requireJwtAuth, requireSameOrigin, admin.assignRoute);
+router.get('/workspaces/:workspaceId/channels', requireJwtAuth, checkBan, admin.channels);
+router.post(
+  '/workspaces/:workspaceId/test',
+  requireJwtAuth,
+  checkBan,
+  requireSameOrigin,
+  admin.test,
+);
+router.get('/workspaces/:workspaceId/routes', requireJwtAuth, checkBan, admin.routes);
+router.put(
+  '/workspaces/:workspaceId/routes',
+  requireJwtAuth,
+  checkBan,
+  requireSameOrigin,
+  admin.assignRoute,
+);
 router.delete(
   '/workspaces/:workspaceId/routes',
   requireJwtAuth,
+  checkBan,
   requireSameOrigin,
   admin.removeRoute,
 );
-router.get('/workspaces/:workspaceId', requireJwtAuth, handlers.get);
-router.delete('/workspaces/attempts/:flowId', requireJwtAuth, requireSameOrigin, handlers.cancel);
+router.get('/workspaces/:workspaceId', requireJwtAuth, checkBan, handlers.get);
+router.delete(
+  '/workspaces/attempts/:flowId',
+  requireJwtAuth,
+  checkBan,
+  requireSameOrigin,
+  handlers.cancel,
+);
 router.post(
   '/workspaces/connect',
   requireJwtAuth,
+  checkBan,
   requireSameOrigin,
   setOAuthSession,
   handlers.connect,
 );
-router.delete('/workspaces/:workspaceId', requireJwtAuth, requireSameOrigin, handlers.disconnect);
-router.post('/workspaces/:workspaceId/remove', requireJwtAuth, requireSameOrigin, handlers.remove);
+router.delete(
+  '/workspaces/:workspaceId',
+  requireJwtAuth,
+  checkBan,
+  requireSameOrigin,
+  handlers.disconnect,
+);
+router.post(
+  '/workspaces/:workspaceId/remove',
+  requireJwtAuth,
+  checkBan,
+  requireSameOrigin,
+  handlers.remove,
+);
 module.exports = router;

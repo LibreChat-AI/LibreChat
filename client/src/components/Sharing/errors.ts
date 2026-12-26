@@ -6,6 +6,10 @@ const PERMISSION_ERROR_KEYS: Record<string, TranslationKeys> = {
   PERMISSION_AUDIT_UNAVAILABLE: 'com_ui_permissions_audit_unavailable',
   PRINCIPAL_PREPARATION_FAILED: 'com_ui_permissions_principal_preparation_failed',
   DIRECTORY_VERIFICATION_UNAVAILABLE: 'com_ui_permissions_directory_verification_unavailable',
+  SLACK_BOT_MANAGERS_LIMIT: 'com_ui_slack_bot_managers_too_many',
+  SLACK_BOT_SHARING_CHANGED: 'com_ui_slack_bot_sharing_changed',
+  SLACK_BOT_SHARING_BOTH: 'com_ui_slack_bot_sharing_both',
+  SLACK_BOT_SHARING_INCOMPLETE: 'com_ui_slack_bot_sharing_incomplete',
 };
 
 /** The localized message for a failed permission update, from the stable code the API returns. */

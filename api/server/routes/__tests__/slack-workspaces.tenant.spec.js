@@ -3,6 +3,7 @@ const request = require('supertest');
 const { getTenantId } = require('@librechat/data-schemas');
 
 jest.mock('~/server/middleware', () => ({
+  checkBan: (req, res, next) => (req.headers['x-banned'] ? res.sendStatus(403) : next()),
   requireJwtAuth: (_req, _res, next) => next(),
   requireSameOrigin: (_req, _res, next) => next(),
 }));
@@ -44,3 +45,15 @@ test.each([true, false])(
     expect(getTenantId()).toBeUndefined();
   },
 );
+
+test.each([
+  ['get', '/api/channels/workspaces'],
+  ['get', '/api/channels/workspaces/w1'],
+  ['put', '/api/channels/workspaces/w1/routes'],
+  ['post', '/api/channels/workspaces/w1/test'],
+])('a banned person is refused at %s %s, as at the neighbouring routes', async (method, path) => {
+  const app = express();
+  app.use('/api/channels', require('../slack-workspaces'));
+  const res = await request(app)[method](path).set('x-banned', '1');
+  expect(res.status).toBe(403);
+});

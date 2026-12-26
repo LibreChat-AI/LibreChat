@@ -709,7 +709,8 @@ describe('Slack workspace installation', () => {
         .send(body);
     await http().get(`/workspaces/${id}/managers`).expect(401);
     const initial = (await get().expect(200)).body;
-    expect(initial).toMatchObject({ managers: [], maxManagers: 50 });
+    /* Whoever set the workspace up is on the list. */
+    expect(initial).toMatchObject({ managers: [{ id: principal.id }], maxManagers: 50 });
     canManage.mockResolvedValue(false);
     await get().expect(403);
     await put({ revision: initial.revision, userIds: [userId] }).expect(403);
@@ -959,6 +960,21 @@ describe('Slack workspace installation', () => {
       .set('x-test-tenant', 'org-b')
       .expect(404);
     canManage.mockResolvedValue(false);
+    await scoped(() => db.models.User.create({ _id: principal.id, email: 'admin@example.com' }));
+    /* Whoever set the workspace up manages it without being a Slack administrator. */
+    expect((await browserGet('/workspaces').expect(200)).body.workspaces).toHaveLength(1);
+    const { workspaceId } = installed.value;
+    await scoped(async () => {
+      const current = await storage.botManagers(workspaceId);
+      const emptied = await storage.setBotManagers({
+        workspaceId,
+        revision: current!.revision,
+        userIds: [],
+        actorId: principal.id,
+        maxManagers: 50,
+      });
+      expect(emptied.ok).toBe(true);
+    });
     expect((await browserGet('/workspaces').expect(200)).body.workspaces).toEqual([]);
     await browserGet(`/workspaces/${installed.value.workspaceId}`).expect(404);
   });
