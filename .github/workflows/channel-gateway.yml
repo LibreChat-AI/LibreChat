@@ -60,9 +60,10 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -74,29 +75,132 @@ jobs:
       HUSKY: '0'
     steps:
       - uses: actions/checkout@v5
+      - name: Detect affected checks
+        id: paths
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            gateway_code:
+              - 'packages/channel-gateway/**'
+              - 'packages/data-provider/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'scripts/typecheck.mts'
+              - 'config/jest.swc.cjs'
+              - '.github/workflows/channel-gateway.yml'
+            gateway_image:
+              - 'packages/channel-gateway/**'
+              - 'packages/data-provider/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'scripts/typecheck.mts'
+              - '.dockerignore'
+              - '.github/workflows/channel-gateway.yml'
+            discord_compose:
+              - 'packages/channel-gateway/**'
+              - 'packages/data-provider/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'scripts/typecheck.mts'
+              - '.dockerignore'
+              - 'e2e/discord/**'
+              - 'docker-compose.yml'
+              - 'docker-compose.discord.yml'
+              - 'docker-compose.discord-build.yml'
+              - '.env.example'
+              - '.github/workflows/channel-gateway.yml'
+            release:
+              - '.github/scripts/test-channel-release.mjs'
+              - '.github/workflows/tag-images.yml'
+              - '.github/workflows/main-image-workflow.yml'
+              - '.github/workflows/retry-docker-builds.yml'
+              - '.github/workflows/docker-publish.yml'
+              - '.github/workflows/channel-gateway.yml'
+            helm:
+              - 'helm/librechat/**'
+              - 'packages/channel-gateway/**'
+              - 'packages/data-provider/**'
+              - 'package-lock.json'
+              - '.github/workflows/channel-gateway.yml'
+            compose_replica:
+              - 'docker-compose.yml'
+              - 'docker-compose.channels.yml'
+              - 'docker-compose.slack-workspaces.yml'
+              - 'docker-compose.channels-build.yml'
+              - 'docker-compose.mongo-replica.yml'
+              - 'utils/docker/init-replica.js'
+              - '.env.example'
+              - '.github/scripts/test-channel-compose.mjs'
+              - '.github/workflows/channel-gateway.yml'
       - uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
-          cache: npm
-      - name: Install gateway and shared contracts
-        run: npm ci --ignore-scripts --no-audit --workspace @librechat/channel-gateway --workspace librechat-data-provider --workspace @librechat/data-schemas --workspace @librechat/api --include-workspace-root=false
-      - name: Build shared contracts
-        run: npm run build --workspace librechat-data-provider && npm run build --workspace @librechat/data-schemas && npm run build --workspace @librechat/api
+      # Restores node-modules-e2e (not node-modules-backend) because
+      # packages/channel-gateway/node_modules holds workspace-local tsdown and Babel packages.
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        id: install-dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Save node_modules cache
+        if: steps.install-dependencies.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
+      - name: Restore or build shared contracts
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true' || steps.paths.outputs.discord_compose == 'true' || steps.paths.outputs.helm == 'true'
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api
       - name: Typecheck gateway
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true'
         run: npm run typecheck --workspace @librechat/channel-gateway
       - name: Test gateway
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true'
         run: npm run test:ci --workspace @librechat/channel-gateway
       - name: Build gateway
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_code == 'true'
         run: npm run build --workspace @librechat/channel-gateway
       - name: Verify release image provenance
+        if: github.event_name != 'pull_request' || steps.paths.outputs.release == 'true'
         run: node .github/scripts/test-channel-release.mjs
       - name: Install Helm
+        if: github.event_name != 'pull_request' || steps.paths.outputs.helm == 'true'
         uses: azure/setup-helm@v5
       - name: Verify gateway Helm configuration
+        if: github.event_name != 'pull_request' || steps.paths.outputs.helm == 'true'
         run: node helm/librechat/tests/channel_gateway_render_test.mjs
       - name: Verify release and source Compose configuration
+        if: github.event_name != 'pull_request' || steps.paths.outputs.compose_replica == 'true'
         run: node .github/scripts/test-channel-compose.mjs
       - name: Verify local replica conversion and restart
+        if: github.event_name != 'pull_request' || steps.paths.outputs.compose_replica == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -138,12 +242,15 @@ jobs:
           compose -f docker-compose.mongo-replica.yml -f "$fixture" exec -T mongodb mongosh --quiet --eval '
             if(db.getSiblingDB("replica_test").canary.countDocuments()!==2)throw new Error("Restart lost data");'
       - name: Build standalone image
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_image == 'true' || steps.paths.outputs.discord_compose == 'true'
         run: docker build -f packages/channel-gateway/Dockerfile -t channel-gateway:ci .
       - name: Verify Discord signed gateway Compose deployment
+        if: github.event_name != 'pull_request' || steps.paths.outputs.discord_compose == 'true'
         env:
           DISCORD_TEST_GATEWAY_IMAGE: channel-gateway:ci
         run: node --test e2e/discord/compose.mjs
       - name: Verify standalone image and fail-closed startup
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_image == 'true'
         shell: bash
         run: |
           docker run --rm --entrypoint node channel-gateway:ci -e "const fs=require('node:fs');if(process.getuid()===0||!fs.existsSync('/app/main.cjs')||fs.existsSync('/app/node_modules'))process.exit(1)"
@@ -160,6 +267,7 @@ jobs:
             exit 1
           fi
       - name: Smoke-test isolated webhook process
+        if: github.event_name != 'pull_request' || steps.paths.outputs.gateway_image == 'true'
         run: |
           docker run --rm -i --read-only --entrypoint node channel-gateway:ci - <<'NODE'
           const http = require('node:http');
