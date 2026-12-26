@@ -6429,7 +6429,7 @@
   "com_ui_slack_workspaces_load_error": "Could not load Slack workspaces",
   "com_ui_slack_apps_removed": "Slack app removed.",
   "com_ui_slack_bot_managers_saved": "Bot access saved.",
-  "com_ui_slack_bot_managers_too_many": "Too many single people can manage this bot. Share it with a group instead.",
+  "com_ui_slack_bot_managers_max_people": "Too many single people can manage this bot. Share it with a group instead.",
   "com_ui_slack_bot_role_manager": "Can manage",
   "com_ui_slack_bot_role_manager_desc": "Can check the status and channels, send a test message and choose which agent answers where",
   "com_ui_slack_bot_sharing_both": "The same person, group or role cannot be added and removed in one change.",
