@@ -723,10 +723,18 @@ test('tooling collapses to one runner on PRs and keeps the 3-way matrix on push/
     assert.deepEqual(decide(event, '', 'baseline'), { run: 'true', groups: 'baseline' }, event);
   }
 
-  /** Multiple matched PR groups run concurrently and propagate any group failure. */
+  /** Restored client-package dist timestamps are refreshed so static-checks does not rebuild mid-run. */
+  const refreshClientDist = tooling.steps.find(
+    (step) => step.name === 'Refresh restored client-package dist timestamps',
+  );
+  assert.ok(refreshClientDist, 'e2e_tooling must refresh restored client-package dist timestamps');
+  assert.match(refreshClientDist.if, /steps\.cache-client-package\.outputs\.cache-hit == 'true'/);
+
+  /** Multiple matched PR groups run pre-push.spec.ts solo first (it rebuilds dist/), then concurrently. */
   const runStep = tooling.steps.find((step) => step.id === 'run-tooling');
   assert.ok(runStep, 'e2e_tooling must have a run-tooling step');
-  const runTooling = (groupsValue, failGroup = '') => {
+  const repoRootDir = join(scriptsDir, '..', '..');
+  const runTooling = (groupsValue, failMatch = '') => {
     const dir = mkdtempSync(join(scriptsDir, '.playwright-matrix-test-'));
     const bin = join(dir, 'bin');
     mkdirSync(bin);
@@ -734,39 +742,69 @@ test('tooling collapses to one runner on PRs and keeps the 3-way matrix on push/
       join(bin, 'npx'),
       [
         '#!/usr/bin/env bash',
-        'echo "$E2E_TOOLING_GROUP" >> "$RAN_FILE"',
-        'echo "ran:$E2E_TOOLING_GROUP"',
-        '[ "$E2E_TOOLING_GROUP" != "$FAIL_GROUP" ]',
+        'echo "$E2E_TOOLING_GROUP:$*" >> "$RAN_FILE"',
+        'echo "ran:$E2E_TOOLING_GROUP:$*"',
+        'if [ -n "$FAIL_MATCH" ] && [[ "$E2E_TOOLING_GROUP:$*" == *"$FAIL_MATCH"* ]]; then exit 1; fi',
         '',
       ].join('\n'),
       { mode: 0o700 },
     );
     const ranFile = join(dir, 'ran');
     const result = spawnSync('bash', ['-e', '-c', runStep.run], {
+      cwd: repoRootDir,
       encoding: 'utf8',
       env: {
         PATH: `${bin}:${process.env.PATH}`,
         GROUPS: groupsValue,
         RUNNER_TEMP: dir,
         RAN_FILE: ranFile,
-        FAIL_GROUP: failGroup,
+        FAIL_MATCH: failMatch,
       },
     });
-    const ranGroups = readFileSync(ranFile, 'utf8').split('\n').filter(Boolean).sort();
+    const calls = readFileSync(ranFile, 'utf8').split('\n').filter(Boolean);
     rmSync(dir, { recursive: true, force: true });
-    return { status: result.status, stdout: result.stdout, ranGroups };
+    return { status: result.status, stdout: result.stdout, calls };
   };
   const single = runTooling('inline');
   assert.equal(single.status, 0);
-  assert.deepEqual(single.ranGroups, ['inline']);
+  assert.equal(single.calls.length, 1);
+  assert.match(
+    single.calls[0],
+    /^inline:playwright test --config=e2e\/playwright\.config\.tooling\.ts$/,
+  );
+
   const multi = runTooling('inline baseline theme');
   assert.equal(multi.status, 0);
-  assert.deepEqual(multi.ranGroups, ['baseline', 'inline', 'theme']);
+  assert.equal(multi.calls.length, 4);
+  assert.match(
+    multi.calls[0],
+    /^inline:playwright test --config=e2e\/playwright\.config\.tooling\.ts scenarios\/pre-push\.spec\.ts$/,
+    'pre-push.spec.ts must finish before concurrent tooling groups start',
+  );
+  const inlineRestCall = multi.calls.slice(1).find((call) => call.startsWith('inline:'));
+  assert.ok(inlineRestCall, 'remaining inline specs must still run');
+  assert.doesNotMatch(inlineRestCall, /pre-push\.spec\.ts/);
+  assert.match(inlineRestCall, /suppression-inline\.spec\.ts/);
+  assert.deepEqual(
+    multi.calls
+      .slice(1)
+      .map((call) => call.split(':')[0])
+      .sort(),
+    ['baseline', 'inline', 'theme'],
+  );
   assert.match(multi.stdout, /::group::e2e tooling \(baseline\) \[exit 0\]/);
-  const failed = runTooling('inline baseline theme', 'baseline');
-  assert.equal(failed.status, 1);
-  assert.deepEqual(failed.ranGroups, ['baseline', 'inline', 'theme']);
-  assert.match(failed.stdout, /::group::e2e tooling \(baseline\) \[exit 1\]/);
+
+  const noInline = runTooling('baseline theme');
+  assert.equal(noInline.status, 0);
+  assert.deepEqual(noInline.calls.map((call) => call.split(':')[0]).sort(), ['baseline', 'theme']);
+
+  const failedConcurrent = runTooling('inline baseline theme', 'baseline:');
+  assert.equal(failedConcurrent.status, 1);
+  assert.match(failedConcurrent.stdout, /::group::e2e tooling \(baseline\) \[exit 1\]/);
+
+  const failedPrepush = runTooling('inline baseline theme', 'scenarios/pre-push.spec.ts');
+  assert.equal(failedPrepush.status, 1);
+  assert.match(failedPrepush.stdout, /e2e tooling \(inline pre-push\.spec\.ts\) \[exit 1\]/);
 });
 
 test('dev pushes never cancel each other and share no group with any other event', () => {

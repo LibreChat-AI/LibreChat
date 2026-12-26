@@ -51,6 +51,8 @@ const SERIAL_SPECS: Readonly<Record<string, string>> = {
     'asserts frame-level SVG/CSS animation playback and MutationObserver timing sensitive to dual-Chromium CPU load',
   'scenarios/pinned-drag-rules.spec.ts':
     'exercises pointer drag-and-drop timing sensitive to dual-Chromium CPU load',
+  'scenarios/principal-type-labels.spec.ts':
+    'searches shared user names ("Test User B") that collide with worker 1 account ("Test User B W1") under multiple workers',
 };
 
 function walk(dir: string, files: string[] = []): string[] {

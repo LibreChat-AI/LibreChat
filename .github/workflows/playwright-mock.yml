@@ -1336,6 +1336,13 @@ jobs:
           path: packages/client/dist
           key: build-client-package-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/client/src/**', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
 
+      # The cache key hashes every source and manifest designMetadataIsFresh() checks; refresh
+      # restored mtimes so static-checks does not rebuild packages/client/dist mid-run while
+      # another concurrent tooling group reads it.
+      - name: Refresh restored client-package dist timestamps
+        if: steps.scope.outputs.run == 'true' && steps.cache-client-package.outputs.cache-hit == 'true'
+        run: find packages/client/dist -type f -exec touch {} +
+
       - name: Build client-package
         if: steps.scope.outputs.run == 'true' && steps.cache-client-package.outputs.cache-hit != 'true'
         run: npm run build:client-package
@@ -1363,21 +1370,57 @@ jobs:
             E2E_TOOLING_GROUP="$1" npx playwright test --config=e2e/playwright.config.tooling.ts
             exit 0
           fi
-          # Each tooling group writes to its own isolated report directory, .test-results subdir,
-          # and probe filename, so matched PR groups run concurrently on the 4-vCPU runner.
+          status=0
+          has_inline=false
+          for group in "$@"; do
+            if [ "$group" = "inline" ]; then
+              has_inline=true
+            fi
+          done
+          # pre-push.spec.ts runs static-checks.mts --only typecheck for packages/chat, which
+          # rebuilds packages/data-provider, packages/client, and packages/chat dist/ in-place.
+          # Run it solo first (~20s) so baseline and theme never read a half-built dist/.
+          inline_rest=()
+          if [ "$has_inline" = "true" ]; then
+            if E2E_TOOLING_GROUP=inline npx playwright test --config=e2e/playwright.config.tooling.ts scenarios/pre-push.spec.ts; then
+              prepush_rc=0
+            else
+              prepush_rc=$?
+              status=1
+            fi
+            if [ -f e2e/playwright-report/tooling-inline/results.json ]; then
+              mkdir -p e2e/playwright-report/tooling-inline-prepush
+              mv e2e/playwright-report/tooling-inline/results.json e2e/playwright-report/tooling-inline-prepush/results.json
+            fi
+            echo "e2e tooling (inline pre-push.spec.ts) [exit $prepush_rc]"
+            while IFS= read -r spec; do
+              [ -n "$spec" ] && inline_rest+=("$spec")
+            done < <(node --no-warnings -e "import('./e2e/setup/tooling.ts').then(({ groups }) => console.log(groups.inline.filter((f) => f !== 'scenarios/pre-push.spec.ts').join('\n')))")
+          fi
+          # Each remaining tooling group writes to its own isolated report directory, .test-results
+          # subdir, and probe filenames, and never rewrites packages/*/dist, so matched PR groups
+          # run concurrently on the 4-vCPU runner.
           pids=()
           names=()
           logs=()
           for group in "$@"; do
+            if [ "$group" = "inline" ] && [ "${#inline_rest[@]}" -eq 0 ]; then
+              continue
+            fi
             log="${RUNNER_TEMP:-/tmp}/tooling-${group}.log"
             names+=("$group")
             logs+=("$log")
-            (
-              E2E_TOOLING_GROUP="$group" npx playwright test --config=e2e/playwright.config.tooling.ts
-            ) >"$log" 2>&1 &
+            if [ "$group" = "inline" ]; then
+              (
+                E2E_TOOLING_GROUP=inline npx playwright test --config=e2e/playwright.config.tooling.ts "${inline_rest[@]}"
+              ) >"$log" 2>&1 &
+            else
+              (
+                E2E_TOOLING_GROUP="$group" npx playwright test --config=e2e/playwright.config.tooling.ts
+              ) >"$log" 2>&1 &
+            fi
             pids+=($!)
           done
-          status=0
           for i in "${!pids[@]}"; do
             group="${names[$i]}"
             if wait "${pids[$i]}"; then

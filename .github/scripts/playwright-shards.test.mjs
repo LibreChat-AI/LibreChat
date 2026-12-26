@@ -394,6 +394,7 @@ test('static discovery matches serialProjects() and playwright.config.redis.ts 1
     'scenarios/credential-encryption.spec.ts',
     'scenarios/icon-motion.spec.ts',
     'scenarios/pinned-drag-rules.spec.ts',
+    'scenarios/principal-type-labels.spec.ts',
   ]) {
     assert.equal(
       discoveredSerial.includes(serialFile),
