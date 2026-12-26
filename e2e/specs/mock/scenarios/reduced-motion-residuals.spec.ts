@@ -440,6 +440,7 @@ test.describe('reduced motion residuals', () => {
           return {
             inlineWidth: fill.style.width,
             inlineTransform: fill.style.transform,
+            visibility: cs.visibility,
             transitionProp: cs.transitionProperty,
             transitionDur: cs.transitionDuration,
             transitionTiming: cs.transitionTimingFunction,
@@ -449,6 +450,8 @@ test.describe('reduced motion residuals', () => {
         });
         expect(step1.inlineWidth).toBe('');
         expect(step1.inlineTransform).toBe('translateX(-100%)');
+        /** An empty fill paints nothing: parked outside the track it still bled into it. */
+        expect(step1.visibility).toBe('hidden');
         expect(step1.transitionProp).toContain('transform');
         expect(step1.transitionProp).not.toBe('all');
         expect(step1.transitionDur).toBe('0.2s');
@@ -461,6 +464,7 @@ test.describe('reduced motion residuals', () => {
           return fill.style.transform;
         });
         expect(step2Transform).toBe('translateX(-50%)');
+        await expect(setupDialog.getByRole('progressbar').locator('> *')).toBeVisible();
 
         /** RTL mirrors the whole bar, so progress grows inline-start to inline-end. */
         const mirrored = await setupDialog.evaluate((el) => {
@@ -484,6 +488,7 @@ test.describe('reduced motion residuals', () => {
           const animations = document.getAnimations();
           return {
             barProp: getComputedStyle(fill).transitionProperty,
+            barVisibility: getComputedStyle(fill).visibility,
             barAnims: animations.filter((anim) => anim.effect?.target === fill).length,
             chevProp: chevSvg ? getComputedStyle(chevSvg).transitionProperty : null,
             chevAnims: chevSvg
@@ -493,6 +498,7 @@ test.describe('reduced motion residuals', () => {
         });
         expect(reducedSetup.barProp).toBe('none');
         expect(reducedSetup.barAnims).toBe(0);
+        expect(reducedSetup.barVisibility).toBe('hidden');
         expect(reducedSetup.chevProp).toBe('none');
         expect(reducedSetup.chevAnims).toBe(0);
 
