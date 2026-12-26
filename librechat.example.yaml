@@ -618,6 +618,12 @@ interface:
   #     # How sure a rating (endpoints.agents.toolRating) must be that a tool call missed before
   #     # it is counted as a doubt (0.5 to 1). Changing it affects new calls only.
   #     minDoubt: 0.7
+  #     # "What to fix" in Insights shows a line when this many calls missed for the same reason,
+  #     minCalls: 5
+  #     # on this many days,
+  #     minDays: 2
+  #     # and, for doubts, when they are at least this share of the rated calls (0 to 1).
+  #     minDoubtShare: 0.02
   insights: true
   # Record daily item usage, and how tool calls end, for 90 days. Only counts are kept: per person
   # and tool, and per agent and tool with the kind of error but without the person. No historical

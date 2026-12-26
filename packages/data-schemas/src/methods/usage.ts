@@ -14,6 +14,7 @@ import type {
   ToolResultsPage,
 } from 'librechat-data-provider';
 import type { PipelineStage } from 'mongoose';
+import type { CallGroup, CallScope } from './usageCalls';
 import type { StoredKind } from '~/models/usage';
 import type { ToolReport } from './usageTools';
 import type { Catalog } from './usageCatalog';
@@ -21,6 +22,7 @@ import { createUsageModel, createUsageCoverageModel } from '~/models/usage';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
+import { groupCalls } from './usageCalls';
 import { rankTools } from './usageTools';
 
 const dayMs = 86_400_000;
@@ -85,6 +87,13 @@ export interface UsageMethods {
   /** Several uses are sent to the database together. */
   recordItemUsage(...uses: Use[]): Promise<void>;
   getToolResults(input: ToolReport): Promise<Omit<ToolResultsPage, 'partial'>>;
+  /** The calls of each agent and tool, with what their rows name: the agents that still exist among
+   *  those with a miss, and the servers. */
+  getUsageCalls(input: CallScope & Pick<Catalog, 'configured'>): Promise<{
+    calls: CallGroup[];
+    agents: Map<string, string>;
+    servers: string[];
+  }>;
   getItemUsage(input: Detail): Promise<ItemUsage>;
   purgeItemUsage(input: Item): Promise<void>;
 }
@@ -156,7 +165,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     const since = Math.max(row.since.getTime(), kind && counted ? counted.getTime() : 0);
     return new Date(Math.max(first, since));
   }
-  const { resolveUsageItem, names, liveStages } = usageCatalog(mongoose);
+  const { resolveUsageItem, names, agentNames, serverNames, liveStages } = usageCatalog(mongoose);
 
   // Coalesce shorter policies by tenant and UTC day, never by actor. The
   // default TTL needs no extra write. Only deployment changes create coverage.
@@ -438,6 +447,16 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     );
   }
 
+  async function getUsageCalls(input: CallScope & Pick<Catalog, 'configured'>) {
+    const calls = await groupCalls(model, input);
+    const missed = calls.filter(({ agentId, misses }) => agentId && misses.length > 0);
+    const [agents, servers] = await Promise.all([
+      agentNames(input, [...new Set(missed.map(({ agentId }) => agentId))]),
+      serverNames(input, [...new Set(calls.map(({ tool }) => tool))]),
+    ]);
+    return { calls, agents, servers };
+  }
+
   async function purgeItemUsage(input: Item) {
     await model.deleteMany(identity(input));
   }
@@ -449,6 +468,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     getUsageComparison,
     getUsageSections,
     getToolResults: (input) => rankTools(model, input),
+    getUsageCalls,
     recordItemUsage,
     getItemUsage,
     purgeItemUsage,

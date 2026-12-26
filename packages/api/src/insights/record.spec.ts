@@ -163,9 +163,9 @@ describe('the ratings of a turn', () => {
   });
 
   it('reads the rule as it is set, and the default for one that is not valid', () => {
-    expect(getFixes(true)).toEqual({ minDoubt: 0.7 });
-    expect(getFixes({ enabled: true, limit: 5 })).toEqual({ minDoubt: 0.7 });
-    expect(getFixes({ fixes: { minDoubt: 0.9 } })).toEqual({ minDoubt: 0.9 });
-    expect(getFixes({ fixes: { minDoubt: 70 } })).toEqual({ minDoubt: 0.7 });
+    expect(getFixes(true)).toMatchObject({ minDoubt: 0.7 });
+    expect(getFixes({ enabled: true, limit: 5 })).toMatchObject({ minDoubt: 0.7 });
+    expect(getFixes({ fixes: { minDoubt: 0.9 } })).toMatchObject({ minDoubt: 0.9 });
+    expect(getFixes({ fixes: { minDoubt: 70 } })).toMatchObject({ minDoubt: 0.7 });
   });
 });

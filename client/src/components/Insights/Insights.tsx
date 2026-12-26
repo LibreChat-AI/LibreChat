@@ -18,6 +18,7 @@ import LoadError from '~/components/ui/LoadError';
 import { Period, ScopePicker } from './Filters';
 import Conversations from './Conversations';
 import Sections from './Items/Sections';
+import Fixes from './Items/Fixes';
 import Activity from './Activity';
 import Quality from './Quality';
 import People from './People';
@@ -73,8 +74,10 @@ function Dashboard({
   narrow,
   panel,
   usage,
+  fixes,
 }: {
   usage: ReactNode;
+  fixes: ReactNode;
   data: TInsightsResponse;
   params: TInsightsParams;
   locale: string;
@@ -88,6 +91,7 @@ function Dashboard({
   return (
     <div className={cn('flex flex-col gap-3', panel && 'px-3')}>
       <Tiles data={data} locale={locale} />
+      {fixes}
       <Activity data={data} locale={locale} />
       <div className={cn('grid gap-3', columns)}>
         {list.map((card) => (
@@ -232,15 +236,16 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         description={localize('com_insights_empty_period_detail')}
       />
     ) : null;
-    const usage =
+    const counted =
       usageEnabled &&
       data.scope === 'all' &&
       params.scope === 'all' &&
       scopes.includes('all') &&
       !insights.isPreviousData &&
-      !insights.isError ? (
-        <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
-      ) : null;
+      !insights.isError;
+    const usage = counted ? (
+      <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
+    ) : null;
     if (empty) {
       return (
         <>
@@ -261,6 +266,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         {refreshError}
         <Dashboard
           usage={usage}
+          fixes={counted && <Fixes range={data.range} period={params.range} locale={locale} />}
           data={data}
           params={params}
           locale={locale}

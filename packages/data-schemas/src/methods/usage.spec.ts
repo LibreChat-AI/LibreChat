@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalType, ResourceType, PermissionBits } from 'librechat-data-provider';
+import { createMCPServerModel } from '~/models/mcpServer';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { OWNER_ACL_PERMISSION_BITS } from './aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
@@ -337,6 +338,74 @@ describe('tool results', () => {
       },
     ]);
     expect([await getToolResults(report), await getUsageSections(scope)]).toEqual(before);
+  });
+
+  it('adds up the calls by agent and tool, with the days of each kind of miss', async () => {
+    const { getUsageCalls } = createUsageMethods(mongoose);
+    const agents = createAgentModel(mongoose);
+    const servers = createMCPServerModel(mongoose);
+    const author = new mongoose.Types.ObjectId();
+    const model = { provider: 'openai', model: 'any', author };
+    await agents.create(
+      { ...model, id: 'agent_caller', name: 'Support helper', tenantId: 'one' },
+      { ...model, id: 'agent_other_tenant', name: 'Not yours', tenantId: 'two' },
+    );
+    await servers.create(
+      ['one', 'two'].map((tenantId) => ({
+        tenantId,
+        author,
+        config: {},
+        serverName: tenantId === 'one' ? 'Data_mcp_Warehouse' : 'Warehouse',
+      })),
+    );
+    const yesterday = new Date(now.getTime() - 86_400_000);
+    const itemId = 'export_mcp_Data_mcp_Warehouse';
+    const call = { ...tool, kind: 'call', itemId, agentId: 'agent_caller' } as const;
+    await recordItemUsage({ ...call, at: yesterday });
+    await recordItemUsage(
+      { ...call, cause: 'failed', fault: 'auth' },
+      { ...call, cause: 'timeout' },
+      { ...call, at: yesterday, cause: 'timeout' },
+      { ...call, uses: 0, ratings: { rated: 1, cut_off: 1 } },
+      { ...call, agentId: 'agent_other_tenant', uses: 0, cause: 'timeout' },
+      { ...call, tenantId: 'two', cause: 'timeout' },
+      { ...call, at: new Date(now.getTime() - 10 * 86_400_000), cause: 'timeout' },
+    );
+
+    const { calls, ...rest } = await getUsageCalls({
+      ...report,
+      start: new Date(now.getTime() - 6 * 86_400_000),
+      configured: ['Tracker'],
+    });
+    calls.sort((a, b) => a.agentId.localeCompare(b.agentId));
+    calls[0].misses[0].days.sort((a, b) => a.getTime() - b.getTime());
+    expect(calls).toEqual([
+      {
+        agentId: 'agent_caller',
+        tool: itemId,
+        uses: 4,
+        rated: 1,
+        first: yesterday,
+        misses: [
+          { field: 'timeout', count: 2, days: [yesterday, now] },
+          { field: 'auth', count: 1, days: [now] },
+          { field: 'cut_off', count: 1, days: [now] },
+        ],
+      },
+      {
+        agentId: 'agent_other_tenant',
+        tool: itemId,
+        uses: 0,
+        rated: 0,
+        first: null,
+        misses: [{ field: 'timeout', count: 1, days: [now] }],
+      },
+    ]);
+    // Neither an agent nor a server of another tenant is named.
+    expect(rest).toEqual({
+      agents: new Map([['agent_caller', 'Support helper']]),
+      servers: ['Tracker', 'Data_mcp_Warehouse'],
+    });
   });
 
   it('sorts by count or by share, and puts tools with few calls last by share', async () => {

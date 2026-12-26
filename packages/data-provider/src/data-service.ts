@@ -79,6 +79,17 @@ import type {
   TInsightsConversationsResponse,
 } from './types/insights';
 import type {
+  UsageComparison,
+  ToolFixes,
+  ToolResultsPage,
+  ToolResultsParams,
+  UsageSection,
+  UsagePeriod,
+  UsageDetail,
+  UsagePage,
+  UsageKind,
+} from './types/usage';
+import type {
   ChannelIdentityClient,
   ChannelIdentityResult,
   PersonalChannelLink,
@@ -92,16 +103,6 @@ import type {
   ChannelLinksSummary,
   ChannelLinkRevoked,
 } from './types/providerLinks';
-import type {
-  UsageComparison,
-  ToolResultsPage,
-  ToolResultsParams,
-  UsageSection,
-  UsagePeriod,
-  UsageDetail,
-  UsagePage,
-  UsageKind,
-} from './types/usage';
 import type {
   ResponseReviewView,
   ResponseCancelReceipt,
@@ -610,6 +611,10 @@ export function getUsageSections(period: UsagePeriod): Promise<UsageSection[]> {
 
 export function getToolResults(params: ToolResultsParams): Promise<ToolResultsPage> {
   return request.get(`${endpoints.usage()}/tools${insightsQuery(params)}`);
+}
+
+export function getToolFixes(period: UsagePeriod): Promise<ToolFixes> {
+  return request.get(`${endpoints.usage()}/fixes${insightsQuery(period)}`);
 }
 
 export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {

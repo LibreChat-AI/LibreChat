@@ -2793,6 +2793,13 @@ export const insightsFixesSchema = z.object({
   /** How sure a rating (`endpoints.agents.toolRating`) must be that a call missed before it counts,
    *  from 0.5 to 1. Applies to calls from now on: earlier ones were counted as they came. */
   minDoubt: z.number().min(0.5).max(1).default(0.7),
+  /** Calls that must miss for the same reason. */
+  minCalls: z.number().int().min(1).default(5),
+  /** Days on which they must happen, so that one run in a loop is no hint. */
+  minDays: z.number().int().min(1).max(90).default(2),
+  /** The share of checked results that must be in doubt, from 0 to 1. Some doubts are wrong, so a
+   *  busy tool collects a few that mean nothing. */
+  minDoubtShare: z.number().min(0).max(1).default(0.02),
 });
 export type TInsightsFixes = z.infer<typeof insightsFixesSchema>;
 
