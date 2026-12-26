@@ -83,6 +83,31 @@ folder layout and does not work with it. The release has to contain
    docker compose -f docker-compose.yml -f docker-compose.agent-host.yml up -d
    ```
 
+## MCP servers of type `stdio`
+
+The run process starts the programs of these servers, also for tool lists and MCP Apps. The web
+process starts none and reaches them through the run process.
+
+- Files that a program needs have to be mounted into `agent-host`. The image has `node`, `npx`,
+  `uvx` and `python3`; another command has to be added to it.
+- Variables that `librechat.yaml` names for such a server have to have the same value in `.env` and
+  in `.env.agent-host`. It cannot name one that the run process does not start with, such as
+  `JWT_SECRET`.
+- The folder of `DEPLOYMENT_PLUGINS_DIR`, if you use one, has to be mounted into both.
+- If you limit the memory of `agent-host`, count these programs, of all users.
+- When the run process restarts, its programs end, and the web process connects to them again.
+
+Two optional settings of `endpoints.agents.host`, in milliseconds:
+
+- `programPingMs` (15000): how often each side of a program's connection says that it is there. A
+  proxy of your own between the two processes has to allow a quiet connection for longer than this,
+  and must not buffer the responses of `/api/agents/programs`. For nginx nothing has to be set.
+- `programIdleMs` (45000): when one side is not heard for this long, the connection and the program
+  end. It has to be at least twice `programPingMs`, or neither process starts.
+
+Both processes call remote A2A agents: variables that `librechat.yaml` names for them have to be in
+both files.
+
 ## The database logins
 
 `mongodb-logins` runs before the two processes on every start. It creates the logins `root`,

@@ -139,14 +139,19 @@ try {
 
   assert.deepEqual(policy.policyTypes, ['Ingress', 'Egress']);
   assert.equal(policy.ingress.length, 1);
-  assert.equal(policy.ingress[0].from.length, 1);
-  assert.ok(matches(policy.ingress[0].from[0].podSelector.matchLabels, webLabels));
+  /* In: the web process and other replicas of this one. */
+  const [fromWeb, fromReplica, ...more] = policy.ingress[0].from;
+  assert.equal(more.length, 0);
+  assert.ok(matches(fromWeb.podSelector.matchLabels, webLabels));
+  assert.ok(matches(fromReplica.podSelector.matchLabels, labels));
+  assert.ok(!matches(fromReplica.podSelector.matchLabels, webLabels));
   assert.deepEqual(
     policy.egress.map(({ ports }) => ports.map(({ port }) => port)),
-    [[53, 53], [3080], [443]],
+    [[53, 53], [3080], [3081], [443]],
   );
   assert.ok(policy.egress.every(({ to }) => to.length > 0));
-  assert.ok(policy.egress[2].to[0].ipBlock.except.includes('169.254.0.0/16'));
+  assert.deepEqual(policy.egress[2].to, [fromReplica]);
+  assert.ok(policy.egress[3].to[0].ipBlock.except.includes('169.254.0.0/16'));
 
   const other = objects(on, {
     service: { containerPort: 3090 },
@@ -159,10 +164,10 @@ try {
     },
   });
   const changed = find(other, 'NetworkPolicy', HOST).spec;
-  assert.equal(changed.ingress[0].from.length, 2);
+  assert.equal(changed.ingress[0].from.length, 3);
   assert.deepEqual(
     changed.egress.map(({ ports }) => ports[0].port),
-    [53, 3090, 27017],
+    [53, 3090, 3081, 27017],
   );
   assert.equal(
     find(objects(on, { agentHost: { networkPolicy: { enabled: false } } }), 'NetworkPolicy', HOST),

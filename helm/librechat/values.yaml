@@ -431,6 +431,7 @@ agentHost:
       port: http
     periodSeconds: 5
     timeoutSeconds: 5
+  # A memory limit has to count the MCP servers of type stdio, which run here for every web replica.
   resources: {}
   podAnnotations: {}
   podLabels: {}

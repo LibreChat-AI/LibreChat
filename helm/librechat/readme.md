@@ -208,7 +208,15 @@ Setup:
 
 **Files.** With local file storage both processes have to see the same files. Set `agentHost.sharedImageVolume=true`, which needs `librechat.imageVolume.accessModes: ReadWriteMany`, or keep files in S3, Azure or Firebase and set it to `false`. The chart does not persist `/app/uploads`, so object storage is the better choice here.
 
-**Network.** `agentHost.networkPolicy` allows the web process and `metricsFrom` in, and out to DNS, the web process, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies.
+**Network.** `agentHost.networkPolicy` allows the web process, other replicas of the run process and `metricsFrom` in, and out to DNS, the web process, those replicas, the bundled services and public addresses on `publicPorts`. A database, model or MCP server on a private address outside this chart needs an entry in `networkPolicy.egress`. It has an effect only if the network plugin of the cluster enforces policies. It applies to the run process only. The web process calls remote A2A agents as well, so a policy of your own for it has to allow the way out to them.
+
+**MCP servers of type `stdio`.** The run process starts their programs, also for tool lists and MCP Apps; the web process starts none.
+
+- Files that a program needs go into `agentHost.volumes` and `agentHost.volumeMounts`. The folder of `DEPLOYMENT_PLUGINS_DIR`, if you use one, has to be in both Deployments.
+- Variables that `librechat.yaml` names for such a server, or for a remote A2A agent, have to have the same value in both processes. For such a server it cannot name one that the run process does not start with, such as `JWT_SECRET`.
+- A limit in `agentHost.resources` has to count the programs of all web replicas and all users.
+- Replicas of the run process pass messages on to each other at the pod address where a connection came in, on the container's port. The network policy of this chart allows it. With more than one replica, a sidecar that hands connections over from a loopback address breaks it.
+- The settings `programPingMs` and `programIdleMs`, and what a proxy between the two processes has to allow, are described in [MCP servers of type `stdio`](../../docs/agent-host.md#mcp-servers-of-type-stdio).
 
 **Probes and metrics.** `/livez` answers as soon as the process listens. `/readyz` also needs Redis and the indexes that the web process builds, and returns 503 during shutdown. While an index is missing, the log of the run process names it. `/metrics` on the same port needs `Authorization: Bearer <METRICS_SECRET>`.
 

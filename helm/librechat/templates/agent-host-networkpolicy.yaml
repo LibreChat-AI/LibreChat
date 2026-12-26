@@ -17,6 +17,10 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "librechat.selectorLabels" . | nindent 14 }}
+        # Its replicas pass messages for MCP servers of type stdio on to each other.
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.agentHost.selectorLabels" . | nindent 14 }}
         {{- with $policy.metricsFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -37,6 +41,13 @@ spec:
               {{- include "librechat.selectorLabels" . | nindent 14 }}
       ports:
         - port: {{ .Values.service.containerPort | default .Values.service.port }}
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.agentHost.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ $port }}
           protocol: TCP
     {{- if .Values.mongodb.enabled }}
     - to:
