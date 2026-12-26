@@ -180,10 +180,23 @@ function ControlCombobox({
   }, [selectOpen]);
 
   const matches = useMemo(() => {
-    const filteredItems = matchSorter(items, searchValue, {
-      keys: ['value', 'label'],
-      baseSort: (a, b) => (a.index < b.index ? -1 : 1),
-    });
+    // Nonempty strings all tie on the first key for an empty query. An empty
+    // key can rank higher even beyond the cap, so check the entire list.
+    const tied =
+      searchValue === '' &&
+      items.findIndex(
+        (item) =>
+          typeof item?.value !== 'string' ||
+          item.value === '' ||
+          typeof item.label !== 'string' ||
+          item.label === '',
+      ) === -1;
+    const filteredItems = tied
+      ? items
+      : matchSorter(items, searchValue, {
+          keys: ['value', 'label'],
+          baseSort: (a, b) => (a.index < b.index ? -1 : 1),
+        });
     const mapped = filteredItems.map(getItem);
     if (unsearchedLimit != null && searchValue.trim() === '') {
       const capped = mapped.slice(0, unsearchedLimit);
