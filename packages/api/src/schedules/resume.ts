@@ -5,6 +5,7 @@ import {
   ViolationTypes,
 } from 'librechat-data-provider';
 import type { logger, ScheduleMethods } from '@librechat/data-schemas';
+import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type {
   RecordScheduleOutcomeInput,
@@ -175,6 +176,10 @@ type ClaimCleanup = {
   decrementPending: (userId: string) => Promise<void>;
 };
 
+type LeaseSettings = Partial<
+  Pick<NonNullable<TAgentsEndpoint>, 'redisGenerationLease' | 'redisFinalizationRecoveryTimeoutMs'>
+>;
+
 interface ResumeExecution {
   claimConversation: (
     cleanup: ClaimCleanup,
@@ -194,10 +199,15 @@ interface ResumeExecution {
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
-  beginPublic: (
-    lease?: false | { ttlMs: number; graceMs: number },
-    recovery?: number,
-  ) => Promise<void> | undefined;
+  /**
+   * Starts the run and with it its lease, which covers the setup: that can wait for a sign-in. An
+   * event agent starts after its setup, since a claimed suspension is given back only while its run
+   * has no start.
+   */
+  publicStart: (
+    eventAgent: boolean,
+    agents?: LeaseSettings,
+  ) => Record<'beforeSetup' | 'afterSetup', () => Promise<void> | undefined>;
   staleFence: (deps: {
     finalize: () => Promise<boolean>;
     release: () => Promise<void>;
@@ -614,24 +624,28 @@ function createResumeExecution(
           if (!ok) throw new Error('Fixed schedule resume ownership changed');
         });
     },
-    beginPublic: (lease, recovery) => {
-      if (fixed) return;
-      claim?.assert();
-      const start = jobs.beginFencedChatProvider
-        ? jobs.beginFencedChatProvider(
-            streamId,
-            job.createdAt,
-            provider,
-            recovery ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
-            lease,
-          )
-        : jobs.beginProviderExecution(streamId, job.createdAt, provider);
-      return start.then((ok) => {
-        if (!ok)
+    publicStart(eventAgent, agents) {
+      const begin = async (): Promise<void> => {
+        claim?.assert();
+        const started = jobs.beginFencedChatProvider
+          ? await jobs.beginFencedChatProvider(
+              streamId,
+              job.createdAt,
+              provider,
+              agents?.redisFinalizationRecoveryTimeoutMs ??
+                DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
+              agents?.redisGenerationLease,
+            )
+          : await jobs.beginProviderExecution(streamId, job.createdAt, provider);
+        if (!started)
           throw Object.assign(new Error('Generation stopped before provider resume'), {
             code: 'RUN_REPLACED',
           });
-      });
+      };
+      return {
+        beforeSetup: () => (fixed || eventAgent ? undefined : begin()),
+        afterSetup: () => (!fixed && eventAgent ? begin() : undefined),
+      };
     },
     staleFence({ finalize, release, beforeStop, stop, prune }) {
       if (!identity.scheduleId) return;
