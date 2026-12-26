@@ -66,6 +66,16 @@ async function handleFinal(ctx: StreamContext, data: ChatFinalFrame): Promise<vo
       isInitialNewConversation(sub.submission),
   });
   settleFinalSteers(host.steers, finalConvoId, data, generationProtocolVersion);
+  if (
+    !run.activeRunRenewed &&
+    data.earlyAbort !== true &&
+    data.aborted !== true &&
+    data.responseMessage != null &&
+    data.responseMessage.unfinished !== true
+  ) {
+    run.activeRunRenewed = true;
+    host.pane.renewActiveRun();
+  }
   let finalHandled = false;
   try {
     host.events.finalHandler(data, sub.submission as EventSubmission);
@@ -129,6 +139,7 @@ function handleCreated(ctx: StreamContext, data: ChatCreatedFrame): void {
   if (startedAsNewConversation) {
     host.pane.setGenerationEpoch(Constants.NEW_CONVO, null, generationCreatedAt);
   }
+  run.activeRunRenewed = true;
   host.pane.renewActiveRun();
   sub.userMessage = {
     ...sub.userMessage,

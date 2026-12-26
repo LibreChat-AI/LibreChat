@@ -2,7 +2,13 @@ import { useRef, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
-import { QueryKeys, getSpeechText, getClientLimit, apiBaseUrl } from 'librechat-data-provider';
+import {
+  Constants,
+  QueryKeys,
+  getSpeechText,
+  getClientLimit,
+  apiBaseUrl,
+} from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { AutoPlayProps } from './AutoPlayAudio';
 import {
@@ -59,6 +65,12 @@ export default function StreamAudio({ index = 0, onFinished }: AutoPlayProps) {
   const { pauseGlobalAudio } = usePauseGlobalAudio();
 
   const { conversationId: paramId } = useParams();
+  // The primary route must adopt a persisted reply before its cleanup can cancel playback.
+  const awaitingRoute =
+    index === 0 &&
+    paramId === Constants.NEW_CONVO &&
+    !!latestMessage?.conversationId &&
+    latestMessage.conversationId !== paramId;
   const queryParam = paramId === 'new' ? paramId : (latestMessage?.conversationId ?? paramId ?? '');
 
   const queryClient = useQueryClient();
@@ -68,7 +80,7 @@ export default function StreamAudio({ index = 0, onFinished }: AutoPlayProps) {
   );
 
   useEffect(() => {
-    if (!(token != null && automaticPlayback && shouldPlay && !isFetching)) {
+    if (!(token != null && automaticPlayback && shouldPlay && !awaitingRoute && !isFetching)) {
       return;
     }
 
@@ -213,6 +225,7 @@ export default function StreamAudio({ index = 0, onFinished }: AutoPlayProps) {
     activeRunId,
     getMessages,
     shouldPlay,
+    awaitingRoute,
     isFetching,
     cacheTTS,
     audioRef,

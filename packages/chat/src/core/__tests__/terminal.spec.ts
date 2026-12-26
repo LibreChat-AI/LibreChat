@@ -3,8 +3,9 @@ import type { TConversation, TMessage, TSubmission } from 'librechat-data-provid
 import type { TerminalContext, StreamStatusResponse } from '../resumable';
 import {
   ResumableRun,
-  handoffToReplacement,
   withStatusDeadline,
+  handoffToReplacement,
+  recoverMissingStream,
   ResumableSubscription,
   STATUS_READ_TIMEOUT_MS,
   StatusReadTimeoutError,
@@ -266,6 +267,34 @@ describe('reconcileGenerationLifecycle', () => {
     expect(host.pane.clearDrainAfterAbort).toHaveBeenCalledWith('c-1', 2000);
     expect(host.pane.publishRunEnd).toHaveBeenCalledWith(
       expect.objectContaining({ outcome: 'aborted' }),
+    );
+  });
+
+  it('renews the active run when a completed lifecycle frame reconciles without prior created', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    const persisted = [{ messageId: 'r-1', conversationId: 'c-1' } as TMessage];
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue(persisted);
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    await reconcileGenerationLifecycle(ctx, { terminalStatus: 'complete' });
+    expect(host.pane.renewActiveRun).toHaveBeenCalledTimes(1);
+    expect((host.pane.renewActiveRun as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.pane.setIsSubmitting as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('renews the active run when a 404 stream recovery confirms completion without prior created', async () => {
+    const { ctx, fetchStatus, host } = setup();
+    const persisted = [{ messageId: 'r-1', conversationId: 'c-1' } as TMessage];
+    jest.mocked(host.cache.fetchMessages).mockResolvedValue(persisted);
+    fetchStatus.mockResolvedValue({
+      active: false,
+      status: 'complete',
+      generationProtocolVersion: 2,
+    });
+    await recoverMissingStream(ctx);
+    expect(host.pane.renewActiveRun).toHaveBeenCalledTimes(1);
+    expect((host.pane.renewActiveRun as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.pane.setIsSubmitting as jest.Mock).mock.invocationCallOrder[0],
     );
   });
 });

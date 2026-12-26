@@ -171,6 +171,10 @@ export async function reconcileGenerationLifecycle(
       run.optimisticStreamIds.has(currentStreamId) ||
       isInitialNewConversation(sub.submission),
   });
+  if (event.terminalStatus === 'complete' && persistedMessages != null && !run.activeRunRenewed) {
+    run.activeRunRenewed = true;
+    host.pane.renewActiveRun();
+  }
   host.pane.setIsSubmitting(false);
   host.pane.setShowStopButton(false);
   if (event.reconcileReason === 'abort_persistence_failed') {

@@ -158,6 +158,15 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
   if (persistedMessages) {
     showHistory(host, sub.userMessage?.messageId, persistedMessages);
   }
+  if (
+    status?.active === false &&
+    outcome === 'complete' &&
+    persistedMessages != null &&
+    !run.activeRunRenewed
+  ) {
+    run.activeRunRenewed = true;
+    host.pane.renewActiveRun();
+  }
   sub.retired = true;
   host.pane.setIsSubmitting(false);
   host.pane.setShowStopButton(false);

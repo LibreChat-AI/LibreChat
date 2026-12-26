@@ -212,6 +212,52 @@ describe('handleFrame', () => {
     expect(run.stream?.signal.aborted).toBe(true);
   });
 
+  it('renews the active run before finalHandler when final arrives without created or sync', async () => {
+    const { host, emit } = attach();
+    const responseMessage = { messageId: 'r-1', conversationId: 'c-1' } as TMessage;
+    await emit({
+      type: 'final',
+      data: { final: true, conversation: { conversationId: 'c-1' }, responseMessage },
+    } as ChatEvent);
+    expect(host.pane.renewActiveRun).toHaveBeenCalledTimes(1);
+    expect((host.pane.renewActiveRun as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.events.finalHandler as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not renew the active run a second time at final after created', async () => {
+    const { host, emit } = attach();
+    await emit({
+      type: 'created',
+      data: { created: true, message: { ...userMessage, messageId: 'u-2' } },
+    } as ChatEvent);
+    await emit({
+      type: 'final',
+      data: {
+        final: true,
+        conversation: { conversationId: 'c-1' },
+        responseMessage: { messageId: 'r-1', conversationId: 'c-1' },
+      },
+    } as ChatEvent);
+    expect(host.pane.renewActiveRun).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['aborted', { aborted: true, responseMessage: { messageId: 'r-1', conversationId: 'c-1' } }],
+    ['earlyAbort', { earlyAbort: true }],
+    [
+      'unfinished',
+      { responseMessage: { messageId: 'r-1', conversationId: 'c-1', unfinished: true } },
+    ],
+  ])('does not renew the active run for a %s final-only frame', async (_label, extra) => {
+    const { host, emit } = attach();
+    await emit({
+      type: 'final',
+      data: { final: true, conversation: { conversationId: 'c-1' }, ...extra },
+    } as ChatEvent);
+    expect(host.pane.renewActiveRun).not.toHaveBeenCalled();
+  });
+
   it('adopts promoted steers before converting the leftovers the final still reports', async () => {
     const { host, emit } = attach();
     const promoted = {
