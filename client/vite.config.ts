@@ -57,6 +57,27 @@ const QUERY_DEVTOOLS_CHUNK_MODULES = [
 const CLICK_UI_PACKAGES =
   /node_modules[\\/](?:@clickhouse[\\/]click-ui|@h6s[\\/]calendar|@radix-ui[\\/]react-(?:avatar|context-menu|dropdown-menu|menu|tooltip)|react-sortablejs|sortablejs|react-syntax-highlighter|refractor|react-virtualized-auto-sizer)[\\/]/;
 
+const devShims = Object.fromEntries(
+  ['buffer', 'process'].flatMap((name) => {
+    const shim = NODE_POLYFILL_SHIMS[`vite-plugin-node-polyfills/shims/${name}`];
+    return [
+      [name, shim],
+      [`node:${name}`, shim],
+    ];
+  }),
+);
+
+/**
+ * Folders the dev server may read. Bun's global store keeps shared packages outside the
+ * repository, where a font or stylesheet of one would otherwise be refused.
+ */
+function readableRoots(): string[] {
+  const root = path.resolve(import.meta.dirname, '..');
+  const entry = path.dirname(fs.realpathSync(require.resolve('katex/package.json')));
+  const store = path.resolve(entry, '../../..');
+  return path.basename(store) === 'links' ? [root, store] : [root];
+}
+
 export default defineConfig(({ command }) => ({
   base: '',
   server: {
@@ -65,6 +86,7 @@ export default defineConfig(({ command }) => ({
     host: process.env.HOST || 'localhost',
     port: (process.env.PORT && Number(process.env.PORT)) || 3090,
     strictPort: false,
+    fs: { allow: readableRoots() },
     proxy: {
       '/api': {
         target: backendURL,
@@ -93,6 +115,15 @@ export default defineConfig(({ command }) => ({
       },
     },
     nodePolyfills(),
+    {
+      /** The dev server's dependency optimizer goes by these aliases, not the resolver above. */
+      name: 'node-polyfills-dev-shims',
+      apply: 'serve',
+      config: () => ({
+        resolve: { alias: devShims },
+        optimizeDeps: { rolldownOptions: { resolve: { alias: devShims } } },
+      }),
+    },
     {
       name: 'emit-sw-heal',
       apply: 'build',
