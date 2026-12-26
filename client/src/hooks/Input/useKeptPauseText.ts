@@ -153,6 +153,9 @@ export default function useKeptPauseText(
       setDraft({ id: scope, value: text });
     }
     if (textAreaRef?.current) {
+      /** A value set from code raises no event. This has autosave store it under the key it
+       *  holds, which is not the chat's own while another tab has attachments there. */
+      textAreaRef.current.dispatchEvent(new Event('input', { bubbles: true }));
       forceResize(textAreaRef.current);
     }
   }, [

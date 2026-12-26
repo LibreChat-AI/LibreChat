@@ -15,8 +15,15 @@ import {
 } from '@librechat/chat/react';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { ExtendedFile, ChatFormValues } from '~/common';
+import {
+  getAskAnswerDraftId,
+  getPendingDraftId,
+  getPauseDraftId,
+  setFilesDraft,
+  getDraft,
+  setDraft,
+} from '~/utils';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import { getAskAnswerDraftId, getPauseDraftId, getDraft, setDraft } from '~/utils';
 import { ChatFormProvider, useChatFormContext } from '~/Providers';
 import useKeptPauseText from './useKeptPauseText';
 import { useAutoSave } from './useAutoSave';
@@ -179,6 +186,19 @@ describe('useKeptPauseText', () => {
     });
 
     expect(composer).toHaveValue('a ripe mango');
+  });
+
+  it("saves under autosave's own key while another tab has attachments on the chat", async () => {
+    localStorage.setItem('librechat-live-tab:other', JSON.stringify({ seenAt: Date.now() }));
+    setFilesDraft('chat-1', { fileIds: ['theirs'], pendingPastes: {}, tabId: 'other' });
+    store.set(askAnswerTextAtom, { a1: 'a ripe mango' });
+    mount();
+
+    await expire();
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+
+    expect(getDraft('chat-1')).toBeFalsy();
+    expect(getDraft(getPendingDraftId(0))).toBe('a ripe mango');
   });
 
   it('writes no draft of the chat when drafts are off', async () => {
