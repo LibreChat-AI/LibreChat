@@ -181,6 +181,8 @@ describeWithRedis('subagent cross-replica orchestration', () => {
     /** Each sibling wakeup has its own lane, so both can be admitted at once. The
      * chat route's generation epoch is what keeps them on one linear branch. */
     let epoch = 0;
+    /** The route's job runs from admission until the answer is saved, as a real turn's does. */
+    let running = false;
     let fenced = 0;
     const fetcher = jest.fn<ReturnType<AgentTriggerFetch>, Parameters<AgentTriggerFetch>>(
       async (_input, init) => {
@@ -206,6 +208,7 @@ describeWithRedis('subagent cross-replica orchestration', () => {
         }
         if (!continuationEffects.has(body.clientRequestId)) {
           epoch += 1;
+          running = true;
           const userMessageId = `${body.clientRequestId}:user`;
           const assistantMessageId = `${body.clientRequestId}:assistant`;
           await tenantStorage.run({ tenantId, userId }, async () => {
@@ -234,6 +237,7 @@ describeWithRedis('subagent cross-replica orchestration', () => {
               },
             );
           });
+          running = false;
           continuationEffects.set(body.clientRequestId, {
             input: body.text,
             parentMessageId: body.parentMessageId,
@@ -259,7 +263,7 @@ describeWithRedis('subagent cross-replica orchestration', () => {
 
     const resolver = createSubagentCompletionWakeupResolver({
       methods,
-      getGenerationJob: async () => null,
+      getGenerationJob: async () => (running ? { createdAt: epoch, status: 'running' } : null),
       getGenerationEpoch: async () => epoch,
     });
     triggerService = createAgentTriggerService({

@@ -316,6 +316,44 @@ describe('createSubagentCompletionWakeupResolver', () => {
     expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
   });
 
+  it.each(['epoch', 'job'] as const)(
+    'waits for a turn that began after the parent was read as idle, seen by its %s',
+    async (source) => {
+      const { methods } = resolverMethods();
+      const read = methods.getMessages.getMockImplementation()!;
+      let createdAt = 123;
+      methods.getMessages.mockImplementation(async (filter) => {
+        if (filter.conversationId !== 'conversation-1') {
+          return read(filter);
+        }
+        createdAt = 124;
+        return [
+          {
+            messageId: 'response-1',
+            parentMessageId: 'user-1',
+            isCreatedByUser: false,
+            createdAt: new Date(NOW - 30),
+          },
+          {
+            messageId: 'user-only',
+            parentMessageId: 'response-1',
+            isCreatedByUser: true,
+            createdAt: new Date(NOW),
+          },
+        ];
+      });
+      const resolve = createSubagentCompletionWakeupResolver({
+        methods: methods as never,
+        getGenerationJob: async () => ({ createdAt, status: 'complete' }),
+        ...(source === 'epoch' && { getGenerationEpoch: async () => createdAt }),
+      });
+      await expect(
+        resolve(wakeupEnvelope(), { idempotencyKey: 'delivery-1' }),
+      ).rejects.toMatchObject({ code: 'PARENT_NOT_READY', deferWithoutAttempt: true });
+      expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'inherits parent approval mode %s rather than child or event permissions',
     async (mode) => {
