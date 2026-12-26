@@ -19,6 +19,7 @@ type MentionProps = {
   newConversation: ConvoGenerator;
   textAreaRef: React.MutableRefObject<HTMLTextAreaElement | null>;
   commandChar?: string;
+  mode?: 'mention' | 'add-convo';
   placeholder?: TranslationKeys;
   /**
    * Offers only the choices that change the pane's conversation in place, for a pane that
@@ -34,7 +35,8 @@ function MentionContent({
   popoverAtom,
   newConversation,
   textAreaRef,
-  commandChar = '@',
+  commandChar,
+  mode,
   placeholder = 'com_ui_mention',
   inPlace = false,
 }: MentionProps) {
@@ -126,6 +128,7 @@ function MentionContent({
     <MentionPopover
       textAreaRef={textAreaRef}
       commandChar={commandChar}
+      mode={mode}
       placeholder={localize(placeholder)}
       sources={sources}
       resolve={resolve}
