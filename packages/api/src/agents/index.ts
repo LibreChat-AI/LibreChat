@@ -197,7 +197,7 @@ export * from './toolTiming';
 export * from './remote';
 export * from './queuedTurns';
 export * from './queuedTurnHttp';
-export { createQueuedSessionMiddleware } from './queuedSession';
+export { createQueuedSessionMiddleware, createQueuedSessionReader } from './queuedSession';
 export * from './files/index';
 export { captureAuthoredSkills, restoreAuthoredSkills } from './authored';
 

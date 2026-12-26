@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { RunHostTarget } from './client';
 import { assertServiceTokens } from './intake';
+import { assertRunHostKeys } from './secrets';
 
 export interface RunHostSettings {
   /** Every token either side accepts. The first one is the one that is sent. */
@@ -10,6 +11,10 @@ export interface RunHostSettings {
   web: RunHostTarget;
   /** How long the run process waits for the web process to queue work. */
   queueTimeoutMs: number;
+  /** How long the run process waits for a token of a run's user. */
+  tokenTimeoutMs: number;
+  /** How long a run that has ended may still ask for tokens, for tools that outlive it. */
+  ticketGraceMs: number;
 }
 
 /**
@@ -20,6 +25,7 @@ export interface RunHostSettings {
 export function readRunHostSettings(
   agents: Pick<TAgentsEndpoint, 'host' | 'checkpointer'> | undefined,
   sharedStreams: boolean,
+  env: Readonly<Record<string, string | undefined>>,
 ): RunHostSettings | undefined {
   const settings = agents?.host;
   if (!settings) return;
@@ -29,6 +35,7 @@ export function readRunHostSettings(
   if (agents.checkpointer?.type === 'memory') {
     throw new Error('endpoints.agents.host cannot be used with an in-memory checkpointer');
   }
+  assertRunHostKeys(env);
   const tokens = readFileSync(settings.tokenFile, 'utf8')
     .split('\n')
     .map((line) => line.trim())
@@ -41,5 +48,7 @@ export function readRunHostSettings(
     host: { url: settings.url, token },
     web: { url: settings.webUrl, token },
     queueTimeoutMs: settings.queueTimeoutMs,
+    tokenTimeoutMs: settings.tokenTimeoutMs,
+    ticketGraceMs: settings.ticketGraceMs,
   };
 }

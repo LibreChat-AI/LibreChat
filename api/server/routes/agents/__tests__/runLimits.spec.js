@@ -34,6 +34,13 @@ jest.mock('@librechat/api', () => ({
   rejectImageArea: (_req, _res, next) => next(),
   createRunAdmission: (...args) => jest.requireActual('@librechat/api').createRunAdmission(...args),
   createRunIngress: (...args) => jest.requireActual('@librechat/api').createRunIngress(...args),
+  createTurnSignInReader: () => jest.fn(),
+  createQueuedSessionReader: () => jest.fn(),
+  createRunSignInSwitch: () => ({
+    use: jest.fn(),
+    client: jest.fn(),
+    exchangeVia: (local) => local,
+  }),
   createRemoteModeration: () => mockStep('moderation'),
   createStoredToolContinuation: () => mockStep('continue'),
   createStoredChatReader: () => mockStep('stored'),

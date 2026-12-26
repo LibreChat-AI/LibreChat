@@ -94,6 +94,7 @@ jest.mock('~/models', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  agentSigningKeys: jest.fn(() => ['signing-key']),
   createMCPAppBindingCodec: jest.fn(() => mockAppBindingCodec),
   get createMCPPolicyResolver() {
     return mockCreateMCPPolicyResolver;

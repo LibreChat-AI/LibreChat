@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { logger } = require('@librechat/data-schemas');
 const { resolveMCPAppsPolicy } = require('librechat-data-provider');
 const {
+  agentSigningKeys,
   registerShutdownTask,
   setMCPToolsChangedHandler,
   getDeploymentPluginMcpServers,
@@ -126,7 +127,9 @@ async function initializeMCPs() {
       catalogRecoveryMaxStateEntries: appConfig?.mcpSettings?.catalogRecovery?.maxStateEntries,
       catalogRecoveryMaxDetachedDiscoveries:
         appConfig?.mcpSettings?.catalogRecovery?.maxDetachedDiscoveries,
-      appBindingCodec: createMCPAppBindingCodec(process.env.JWT_SECRET),
+      appBindingCodec: createMCPAppBindingCodec(
+        ...agentSigningKeys(process.env, 'mcp-app-binding'),
+      ),
     });
     startMCPAuthorizationFenceRetryWorker(invalidateCachedTools, {
       intervalMs: appConfig?.mcpSettings?.catalogRecovery?.authorizationFenceRetryIntervalMs,

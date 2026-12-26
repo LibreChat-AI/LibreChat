@@ -842,7 +842,7 @@ export class MCPConnectionFactory {
     return awaitOboOperation(
       resolveOboToken(
         this.user,
-        oboConfig,
+        { mcpServer: this.serverName, scopes: oboConfig.scopes },
         this.oboTokenResolver,
         this.upstreamTokenProvider,
         this.oboIdentityContext,

@@ -23,6 +23,7 @@ function setup(metadata: Partial<GenerationJob['metadata']> = {}, user: object |
     findUser: seen(user),
     getConfig: seen({ endpoints: { agents: { checkpointer: { ttl: 1 } } } }),
     failResponse: seen(undefined),
+    tickets: { end: seen(undefined) },
   };
   const job = {
     streamId: 'chat',
@@ -63,6 +64,13 @@ it.each([
     expectedProviderExecutionId: 'provider',
   });
   expect(stop).not.toHaveBeenCalled();
+  expect(deps.tickets.end).not.toHaveBeenCalled();
+});
+
+it('ends the ticket of an API run that was handed over', async () => {
+  const { deps, end } = setup({ endpoint: 'responses', runTicketId: 'ticket-1' });
+  await end();
+  expect(deps.tickets.end).toHaveBeenCalledWith('ticket-1');
 });
 
 it('leaves the end of a stored response to the response', async () => {

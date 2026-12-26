@@ -1,17 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
-import type { RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { RunHandover, RunHandoverProtocol, RunHandoverRequest } from './handover';
+import type { TicketLedger, TurnGeneration } from './ledger';
+import type { RunSignIn, RunTicketClaims } from './ticket';
 import type { WorkerClaims } from '../responses/worker';
 import type { RunHostTarget } from './client';
 import { rejectPrivateTextAdmission } from '~/protection/private/submission';
+import { refuseQueuedSession } from '../queuedSession';
+import { digestToken, mintRunTicket } from './ticket';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { readTurnGeneration } from './generation';
 import { createRunHandover } from './handover';
-import { isTurn, readSignIn } from './turn';
-import { mintRunTicket } from './ticket';
+import { createTicketLedger } from './ledger';
 import { sendRun } from './client';
+import { isTurn } from './turn';
 
 export interface RunIngressDependencies {
   /** Signs the ticket of each run. */
   signingSecret: () => string;
+  /** Whose tokens a chat turn may use. */
+  readTurnSignIn: (req: RunHandoverRequest) => Promise<RunSignIn | undefined>;
+  /** Told what became of a run that may ask for tokens. */
+  tickets?: Pick<TicketLedger, 'end' | 'follow'>;
 }
 
 export interface RunIngress {
@@ -24,11 +35,94 @@ export interface RunIngress {
 }
 
 /**
+ * Where this caller's tokens come from, for the web process to look up when the run asks. Only
+ * people who sign in through OpenID have any.
+ */
+function readRunSignIn(req: RunHandoverRequest): RunSignIn | undefined {
+  const token = req.user?.federatedTokens?.access_token;
+  if (token) return { kind: 'caller', digest: digestToken(token) };
+  if (!req.apiKeyId || req.user?.provider !== 'openid') return;
+  return req.apiKeyBound ? { kind: 'key', keyId: req.apiKeyId } : { kind: 'apiKey' };
+}
+
+/**
  * The one place where a run leaves the request that asked for it. In one process it is the next
  * step of the same route, with nothing read, copied or awaited in between.
  */
-export function createRunIngress({ signingSecret }: RunIngressDependencies): RunIngress {
+export function createRunIngress({
+  signingSecret,
+  readTurnSignIn,
+  tickets = createTicketLedger(),
+}: RunIngressDependencies): RunIngress {
   let target: RunHostTarget | undefined;
+
+  /**
+   * Hands a run over under a ticket of its own, which ends with the answer. A chat turn and a
+   * queued response are answered as soon as they have begun: there the generation the answer
+   * names and the stored response say when it has ended. A turn that began none has ended.
+   */
+  async function send(
+    to: RunHostTarget,
+    req: RunHandoverRequest,
+    res: Response,
+    input: Pick<RunHandover, 'protocol' | 'worker'>,
+    claims: RunTicketClaims & { requestId: string },
+  ): Promise<void> {
+    const { requestId, ...run } = claims;
+    const { ticket, ticketId } = mintRunTicket(run, signingSecret());
+    const record = (written: Promise<void>): Promise<void> =>
+      written.catch((error) => {
+        logger.warn('[agent host] The end of a run was not noted', getSafeErrorMetadata(error));
+      });
+    const hasTokens = run.signIn?.kind === 'person' ? true : undefined;
+    const handover = createRunHandover(req, { ...input, requestId, ticket, hasTokens });
+    /** The run decides about its private text there. Whoever asks here is refused, not kept waiting. */
+    rejectPrivateTextAdmission(req);
+    if (!run.signIn || run.queued) return sendRun(to, handover, res);
+    let begun: TurnGeneration | undefined;
+    let answered = false;
+    try {
+      await sendRun(to, handover, res, (headers) => {
+        answered = true;
+        begun = run.turn && readTurnGeneration(headers);
+        if (begun) void record(tickets.follow(ticketId, begun));
+      });
+    } finally {
+      /** A turn whose answer never came may be running. Its own questions name its generation. */
+      const mayRun = begun || (run.turn && !answered);
+      if (!mayRun) await record(tickets.end(ticketId));
+    }
+  }
+
+  async function start(
+    to: RunHostTarget,
+    protocol: RunHandoverProtocol,
+    request: RunHandoverRequest,
+    res: Response,
+  ): Promise<void> {
+    const turn = isTurn(protocol);
+    let signIn = readRunSignIn(request);
+    if (turn && signIn?.kind !== 'apiKey' && signIn?.kind !== 'key') {
+      try {
+        signIn = await readTurnSignIn(request);
+      } catch (error) {
+        logger.warn('[agent host] A turn was not handed over', getSafeErrorMetadata(error));
+        rejectPrivateTextAdmission(request);
+        return refuseQueuedSession(res);
+      }
+    }
+    const requestId = request.requestId ?? randomUUID();
+    const tenantId = request.tenantId ?? request.user?.tenantId;
+    const claims = {
+      requestId,
+      runId: requestId,
+      userId: request.user?.id ?? '',
+      ...(tenantId ? { tenantId } : {}),
+      ...(signIn ? { signIn } : {}),
+      ...(turn ? { turn } : {}),
+    };
+    return send(to, request, res, { protocol }, claims);
+  }
 
   return {
     configure: (value) => {
@@ -39,47 +133,26 @@ export function createRunIngress({ signingSecret }: RunIngressDependencies): Run
       if (protocol === 'chat' && req.method !== 'POST') return next();
       /** A response asked for in the background is only stored and queued here. */
       if (!target || (protocol === 'responses' && req.body?.background === true)) return next();
-      try {
-        const request = req as RunHandoverRequest;
-        const requestId = request.requestId ?? randomUUID();
-        const userId = request.user?.id ?? '';
-        const tenantId = request.tenantId ?? request.user?.tenantId;
-        const ticket = mintRunTicket(
-          {
-            runId: requestId,
-            userId,
-            ...(tenantId ? { tenantId } : {}),
-            ...(isTurn(protocol) ? readSignIn(request) : {}),
-          },
-          signingSecret(),
-        );
-        const handover = createRunHandover(request, { protocol, requestId, ticket });
-        /** The run decides about its private text there. Whoever asks here is refused, not kept waiting. */
-        rejectPrivateTextAdmission(request);
-        sendRun(target, handover, res).catch(next);
-      } catch (error) {
-        next(error);
-      }
+      start(target, protocol, req as RunHandoverRequest, res).catch(next);
     },
     handOverWorker: async (req, res, claims) => {
       if (!target) return false;
       const request = req as RunHandoverRequest;
-      const ticket = mintRunTicket(
+      const { userId, tenantId, responseId: runId, sourceKeyId: keyId } = claims;
+      await send(
+        target,
+        request,
+        res,
+        { protocol: 'responses', worker: claims },
         {
-          runId: claims.responseId,
-          userId: claims.userId,
-          ...(claims.tenantId ? { tenantId: claims.tenantId } : {}),
+          requestId: request.requestId ?? randomUUID(),
+          runId,
+          userId,
+          ...(tenantId ? { tenantId } : {}),
+          signIn: { kind: 'key', keyId },
+          queued: true,
         },
-        signingSecret(),
       );
-      const requestId = request.requestId ?? randomUUID();
-      const handover = createRunHandover(request, {
-        protocol: 'responses',
-        requestId,
-        ticket,
-        worker: claims,
-      });
-      await sendRun(target, handover, res);
       return true;
     },
   };

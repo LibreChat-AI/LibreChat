@@ -38,6 +38,7 @@ export * from './mcp/signin';
 export * from './mcp/selection';
 export * from './mcp/oauth';
 export * from './mcp/oauth/routes';
+export { limitExchanges } from './mcp/oauth/exchange';
 export * from './mcp/auth';
 export * from './mcp/zod';
 export * from './mcp/errors';

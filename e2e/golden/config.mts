@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { Setup } from './server.mts';
+import { AUDIENCE, EXCHANGE_SCOPES } from './idp.mts';
 
 /** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
@@ -42,7 +43,7 @@ export const COUNTED = {
 
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
-  urls: { provider: string; mcp: string },
+  urls: { provider: string; mcp: string; identity?: { issuer: string } },
   {
     approvalSeconds,
     audited,
@@ -50,6 +51,7 @@ export function createConfig(
     filtered,
     delegated,
     exhibits,
+    signIn,
     shown,
     counted,
     code,
@@ -57,7 +59,7 @@ export function createConfig(
     stable,
     enforced,
   }: Setup,
-  runHost?: { url: string; webUrl: string; tokenFile: string },
+  runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>, initTimeout?: number) => ({
@@ -84,12 +86,14 @@ export function createConfig(
         ],
       },
     }),
+    ...(urls.identity && { backgroundSignIn: { enabled: true, runs: ['apiKeys', 'automations'] } }),
     ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...(exhibits && {
       exhibits: {
         enabled: true,
         origin: { url: 'http://artifacts.localhost' },
+        ...(signIn && { live: { enabled: true } }),
         /* Every run of a measurement saves more than a hundred, all for one person. */
         ...(shown && { maxPerUser: 1_000_000 }),
       },
@@ -139,6 +143,9 @@ export function createConfig(
         'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
         'X-Golden-Parent': '{{LIBRECHAT_BODY_PARENTMESSAGEID}}',
       }),
+      ...(urls.identity && {
+        exchanged: { ...server('exchanged'), obo: { scopes: EXCHANGE_SCOPES } },
+      }),
       locked: {
         ...server('locked'),
         requiresOAuth: true,
@@ -174,6 +181,9 @@ export function createConfig(
           background: { enabled: true },
           a2a: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
+          ...(urls.identity && {
+            auth: { oidc: { enabled: true, issuer: urls.identity.issuer, audience: AUDIENCE } },
+          }),
         },
         sessionSend: true,
         /* With approvals on, the results of a batch are passed on together. */

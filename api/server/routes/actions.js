@@ -1,5 +1,4 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const { logger } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const {
@@ -11,6 +10,7 @@ const {
   setOAuthCsrfCookie,
   validateOAuthSession,
   OAUTH_SESSION_COOKIE,
+  readActionSignInState,
 } = require('@librechat/api');
 const { findToken, updateToken, createToken } = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -18,7 +18,6 @@ const { getActionFlowStateManager } = require('~/config');
 const { getLogStores } = require('~/cache');
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET;
 const OAUTH_CSRF_COOKIE_PATH = '/api/actions';
 
 /**
@@ -62,7 +61,7 @@ router.get('/:action_id/oauth/callback', async (req, res) => {
   try {
     let decodedState;
     try {
-      decodedState = jwt.verify(state, JWT_SECRET);
+      decodedState = readActionSignInState(state, process.env);
     } catch (err) {
       logger.error('Error verifying state parameter:', err);
       await flowManager.failFlow(identifier, 'oauth', 'Invalid or expired state parameter');

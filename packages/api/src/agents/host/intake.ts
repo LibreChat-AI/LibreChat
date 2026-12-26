@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
@@ -11,21 +10,10 @@ import { parseRunHandover, restoreRunRequest } from './handover';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isTurn, restoreTurn } from './turn';
+import { withRunTicket } from './context';
 
 /** The shortest service token accepted, in characters. */
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
-
-const tickets = new AsyncLocalStorage<string>();
-
-/** The ticket of the run this code belongs to, its background tools included. */
-export function getRunTicket(): string | undefined {
-  return tickets.getStore();
-}
-
-/** Runs `work`, and everything it starts, as part of the run the ticket was issued for. */
-export function withRunTicket<T>(ticket: string, work: () => T): T {
-  return tickets.run(ticket, work);
-}
 
 /** Refuses tokens that are easy to guess or that a header cannot carry, before any is used. */
 export function assertServiceTokens(tokens: readonly string[]): void {
@@ -115,7 +103,7 @@ export function createRunIntake({
       });
       request.user = user;
       if (tenantId) request.tenantId = tenantId;
-      if (turn && isTurn(protocol)) restoreTurn(request, turn, turns, protocol);
+      if (turn && isTurn(protocol)) restoreTurn(request, turn, turns, protocol, userId);
       withRunTicket(ticket, () => tenantContextMiddleware(request, res, next));
     } catch (error) {
       logger.error('[agent host] A run could not be admitted', getSafeErrorMetadata(error));

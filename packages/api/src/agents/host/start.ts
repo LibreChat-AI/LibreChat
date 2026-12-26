@@ -18,6 +18,7 @@ import { configureServerTimeouts } from '~/app/server';
 import { createAzureReplacer } from '~/cdn/response';
 import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
+import { assertNoWebSecrets } from './secrets';
 import { requireServiceToken } from './intake';
 import { createMetrics } from '~/app/metrics';
 import { refuseUnavailable } from './client';
@@ -55,6 +56,7 @@ function protocolOf(path: string): RunHandoverProtocol {
 }
 
 async function serve(deps: RunHostDependencies): Promise<Server> {
+  assertNoWebSecrets(deps.env);
   await deps.connectCache();
   const { metricsMiddleware, metricsRouter } = createMetrics();
   await deps.connectDatabase();

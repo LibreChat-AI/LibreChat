@@ -3,7 +3,13 @@ import { logger } from '@librechat/data-schemas';
 import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
-import type { BackgroundSignIn, BackgroundSignInPrincipal } from './service';
+import type {
+  BackgroundSignIn,
+  BackgroundSignInPrincipal,
+  BackgroundSignInSource,
+  BackgroundSignInTokens,
+} from './service';
+import type { OpenIDLogin } from './provider';
 import {
   BACKGROUND_SIGN_IN_UNAVAILABLE_CODE,
   BackgroundSignInError,
@@ -34,13 +40,23 @@ export interface EligibleRun {
 
 export interface BackgroundSignInHttpDependencies {
   signIn: BackgroundSignIn;
-  /** Where the identity provider returns to: the ordinary OpenID callback. */
-  redirectUri: string;
+  getLogin(): Pick<OpenIDLogin, 'redirectUri'>;
   clientUrl: string;
   /** Which kind of run a key starts; null where it must not carry its owner's stored sign-in. */
   runOfKey(keyId: string, userId: string): Promise<EligibleRun | null>;
   /** The same for a message the trigger host brings from a channel. */
   runOfChannelMessage(): Promise<EligibleRun | null>;
+  /** Set in a process that only executes runs: the one that signs people in answers instead. */
+  remote?(): RemoteSignIn | undefined;
+}
+
+export type RemoteTokenSource = (
+  options?: Parameters<BackgroundSignInSource>[0],
+) => Promise<BackgroundSignInTokens | null>;
+
+/** Gives a run its user's tokens, or null when it carries none. It knows the run by itself. */
+export interface RemoteSignIn {
+  source(): RemoteTokenSource;
 }
 
 /** Express handlers. Each sits behind the authentication that fills the fields it reads. */
@@ -82,12 +98,13 @@ export function toBackgroundSignInPrincipal(user: IUser): BackgroundSignInPrinci
 export function createBackgroundSignInHttp({
   signIn,
   clientUrl,
-  redirectUri,
+  getLogin,
   runOfKey,
   runOfChannelMessage,
+  remote,
 }: BackgroundSignInHttpDependencies): BackgroundSignInHttp {
   /** Read per request: a deployment without OpenID need not have a usable address here. */
-  const cookieOptions = () => ({ path: new URL(redirectUri).pathname });
+  const cookieOptions = () => ({ path: new URL(getLogin().redirectUri).pathname });
   /** Joined, not resolved, so an application served under a path keeps that path. */
   const clientBase = clientUrl.replace(/\/+$/, '');
 
@@ -130,6 +147,36 @@ export function createBackgroundSignInHttp({
     return isTriggered(req) ? { run: 'automations' } : null;
   }
 
+  /** The source of a run's tokens, or null when it carries none. */
+  async function sourceOf(req: RunRequest, user: IUser): Promise<RemoteTokenSource | null> {
+    const web = remote?.();
+    if (web) {
+      if (user.federatedTokens?.access_token || readUpstreamTokens(req, user)) return null;
+      const isUnattended =
+        req.apiKeyId != null || getBackgroundResponseWorkerRecord(req) != null || isTriggered(req);
+      if (!isUnattended || user.provider !== 'openid') return null;
+      return (await signIn.isEnabled()) ? web.source() : null;
+    }
+    const eligible = await runOf(req, user);
+    if (!eligible) return null;
+    const { run, isEligible } = eligible;
+    /** A queued run is logged when a worker takes it up, not when it is accepted. */
+    const queued = getBackgroundResponseWorkerRecord(req) == null && req.body?.background === true;
+    const source = await signIn.source(
+      run,
+      toBackgroundSignInPrincipal(user),
+      queued ? null : 'used',
+    );
+    if (!source || !isEligible) return source;
+    let started = false;
+    return async (options) => {
+      if (started && !(await isEligible())) throw new BackgroundSignInRequiredError('not_eligible');
+      const tokens = await source(options);
+      started = true;
+      return tokens;
+    };
+  }
+
   return {
     status: authenticated(async (user, _req, res) => {
       res.json(await signIn.status(user));
@@ -165,7 +212,7 @@ export function createBackgroundSignInHttp({
       res.set('Cache-Control', 'no-store');
       const target = new URL(`${clientBase}${isReturnPath(returnTo) ? returnTo : '/'}`);
       /** The registered address with the provider's answer, whatever path a proxy removed. */
-      const answer = new URL(redirectUri);
+      const answer = new URL(getLogin().redirectUri);
       answer.search = new URL(req.originalUrl, NO_ORIGIN).search;
       try {
         await signIn.complete(flow, answer);
@@ -179,25 +226,23 @@ export function createBackgroundSignInHttp({
     async attach(req, res, next) {
       try {
         const { user } = req;
-        const worker = getBackgroundResponseWorkerRecord(req);
-        const eligible = user ? await runOf(req, user) : null;
-        if (!user || !eligible) return next();
-        const { run, isEligible } = eligible;
-        const principal = toBackgroundSignInPrincipal(user);
-        /** A queued run is logged when a worker takes it up, not when it is accepted. */
-        const queued = worker == null && req.body?.background === true;
-        const source = await signIn.source(run, principal, queued ? null : 'used');
-        if (!source) return next();
+        const source = user ? await sourceOf(req, user) : null;
+        if (!user || !source) return next();
+        const tokens = await source();
+        if (!tokens) return next();
         /** Also kept on the user, where the headers of a model endpoint read it. */
-        const provide = async (options?: Parameters<typeof source>[0]) =>
-          (user.federatedTokens = await source(options));
-        await provide();
-        bindUpstreamTokens(req, principal.id, async (options) => {
-          if (isEligible && !(await isEligible())) {
-            user.federatedTokens = undefined;
-            throw new BackgroundSignInRequiredError('not_eligible');
+        user.federatedTokens = tokens;
+        bindUpstreamTokens(req, toBackgroundSignInPrincipal(user).id, async (options) => {
+          try {
+            const renewed = await source(options);
+            if (!renewed) throw new BackgroundSignInRequiredError('not_eligible');
+            user.federatedTokens = renewed;
+            return renewed;
+          } catch (error) {
+            const { reason } = error instanceof BackgroundSignInRequiredError ? error : {};
+            if (reason === 'not_eligible') user.federatedTokens = undefined;
+            throw error;
           }
-          return provide(options);
         });
       } catch (error) {
         if (error instanceof BackgroundSignInRequiredError) {

@@ -137,7 +137,7 @@ export type GenerationProtocolVersion = 1 | 2;
 /** Read-only durable evidence, without attaching a runtime or recovering a slow save. */
 export type GenerationSettlementState = Pick<
   SerializableJobData,
-  'createdAt' | 'status' | 'terminalPersistencePending'
+  'createdAt' | 'completedAt' | 'status' | 'terminalPersistencePending'
 >;
 
 /** Serializable job data without object references, suitable for external storage. */
@@ -170,6 +170,8 @@ export interface SerializableJobData {
   previewTasks?: ChannelRunLiveTask[];
   /** See `GenerationJobMetadata.a2aAnswers`. */
   a2aAnswers?: string;
+  /** See `GenerationJobMetadata.runTicketId`. */
+  runTicketId?: string;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -631,6 +633,7 @@ export type JobMetadataPatch = Partial<
     | 'previewActivity'
     | 'previewTasks'
     | 'a2aAnswers'
+    | 'runTicketId'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

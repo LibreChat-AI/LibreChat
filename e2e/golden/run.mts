@@ -29,6 +29,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'events.test.mts': 35,
   'background.test.mts': 30,
   'standalone.test.mts': 30,
+  'signin.test.mts': 30,
   'files.test.mts': 25,
   'scope.test.mts': 20,
   'schedules.test.mts': 18,

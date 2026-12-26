@@ -10,7 +10,7 @@ import {
 } from '../triggers/service';
 import { createRunQueueClient, createRunQueueRouter } from './queue';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
-import { withRunTicket } from './intake';
+import { withRunTicket } from './context';
 import { mintRunTicket } from './ticket';
 
 const token = 'service-token-'.repeat(4);
@@ -75,12 +75,19 @@ beforeEach(() => {
 });
 
 const ticket = (claims = { runId: 'run-1', userId: user, tenantId: 'tenant-1' }) =>
-  mintRunTicket(claims, secret);
+  mintRunTicket(claims, secret).ticket;
 
 describe('work a run queues from another process', () => {
   it('is not taken while runs execute in the web process', async () => {
     await expect(client.wake({ deliveryKeys: ['key-1'] })).rejects.toThrow('404');
-    configured = { tokens: [token], host: target, web: target, queueTimeoutMs: 5000 };
+    configured = {
+      tokens: [token],
+      host: target,
+      web: target,
+      queueTimeoutMs: 5000,
+      tokenTimeoutMs: 5000,
+      ticketGraceMs: 1000,
+    };
     await client.wake({ deliveryKeys: ['key-1'] });
     expect(expediteCompletionWakeups).toHaveBeenCalledTimes(1);
   });
@@ -110,7 +117,7 @@ describe('work a run queues from another process', () => {
   it.each([
     ['another user', () => ticket({ runId: 'run-1', userId: 'other', tenantId: 'tenant-1' })],
     ['another tenant', () => ticket({ runId: 'run-1', userId: user, tenantId: 'tenant-2' })],
-    ['a forged ticket', () => mintRunTicket({ runId: 'run-1', userId: user }, 'guess')],
+    ['a forged ticket', () => mintRunTicket({ runId: 'run-1', userId: user }, 'guess').ticket],
   ])('is refused for %s', async (_name, issue) => {
     await expect(withRunTicket(issue(), () => client.enqueue(envelope))).rejects.toThrow('403');
     expect(enqueue).not.toHaveBeenCalled();

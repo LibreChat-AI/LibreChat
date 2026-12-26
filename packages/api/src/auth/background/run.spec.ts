@@ -54,7 +54,7 @@ async function run(
     },
     runOfKey: async () => null,
     runOfChannelMessage: async () => null,
-    redirectUri: 'https://chat.example.test/oauth/openid/callback',
+    getLogin: () => ({ redirectUri: 'https://chat.example.test/oauth/openid/callback' }),
     clientUrl: 'https://chat.example.test',
   });
   const app = express();

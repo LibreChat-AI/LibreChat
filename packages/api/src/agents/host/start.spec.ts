@@ -11,7 +11,14 @@ import { startRunHost } from './start';
 const token = 'service-token-'.repeat(4);
 const config = { endpoints: {} } as AppConfig;
 const target = { url: 'http://127.0.0.1:1', token };
-const settings = { tokens: [token], host: target, web: target, queueTimeoutMs: 1000 };
+const settings = {
+  tokens: [token],
+  host: target,
+  web: target,
+  queueTimeoutMs: 1000,
+  tokenTimeoutMs: 1000,
+  ticketGraceMs: 1000,
+};
 
 let steps: string[];
 let server: Server | undefined;
@@ -60,6 +67,18 @@ afterEach(async () => {
 });
 
 describe('startRunHost', () => {
+  it('does nothing at all with a secret of the web process, and names it without its value', async () => {
+    deps.env = { ...deps.env, JWT_SECRET: 'the-value', OPENID_CLIENT_SECRET: ' ' };
+    const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const failure = await startRunHost(deps).catch((error: Error) => error);
+    expect(steps).toEqual([]);
+    if (failure instanceof Error) {
+      expect(failure.message).toContain('JWT_SECRET');
+      expect(failure.message).not.toContain('the-value');
+      expect(failure.message).not.toContain('OPENID_CLIENT_SECRET');
+    } else expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it('is alive, but not ready, until everything a run uses is connected', async () => {
     const during: number[] = [];
     deps.open = async () => {

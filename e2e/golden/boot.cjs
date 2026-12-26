@@ -5,6 +5,10 @@
 const fs = require('fs');
 const path = require('path');
 
+/* As `agent-host.js` does first of all: importing the app's packages reads the `.env` here. */
+const isHost = process.env.GOLDEN_ENTRY === 'agent-host';
+if (isHost) require('@librechat/api/credentials').reserveWebSecrets();
+
 const paths = require('../../api/config/paths');
 if (process.env.GOLDEN_CLIENT !== 'true') {
   paths.dist = path.join(process.env.GOLDEN_HOME, 'dist');
@@ -31,7 +35,7 @@ if (drainMs > 0) {
   };
 }
 
-if (process.env.GOLDEN_ENTRY === 'agent-host') {
+if (isHost) {
   require('./reads.cjs').noteMissing(path.join(process.cwd(), 'missing'));
   require('../../api/server/agent-host');
 } else require('../setup/start-server').startServer();

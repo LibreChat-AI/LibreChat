@@ -33,6 +33,13 @@ jest.mock('@librechat/api', () => ({
     '../../../packages/api/src/agents/responses/interactive',
   ).createInteractiveResponsesHost,
   createRunIngress: mockActualApi.createRunIngress,
+  createTurnSignInReader: () => jest.fn(),
+  createQueuedSessionReader: () => jest.fn(),
+  createRunSignInSwitch: () => ({
+    use: jest.fn(),
+    client: jest.fn(),
+    exchangeVia: (local) => local,
+  }),
   createAgentTriggerProducerBinding: mockActualApi.createAgentTriggerProducerBinding,
   getRemoteAgentPermissions: jest.requireActual('../../../packages/api/src/apiKeys/service')
     .getRemoteAgentPermissions,

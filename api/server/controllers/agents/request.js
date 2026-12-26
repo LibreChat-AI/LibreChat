@@ -124,6 +124,7 @@ const {
   isManualFire,
   readEventBinding,
   readChatTurnState,
+  announceTurn,
   updateChatTurnState,
   isConcurrencyExempt,
   bindViolationReporter,
@@ -2086,7 +2087,7 @@ async function continueRequest({
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
-    updateChatTurnState(req, { streamId });
+    announceTurn(req, res, { streamId, createdAt: jobCreatedAt });
     getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
     let recoveredSteerCommitted = false;
     const commitRecoveredSteer = async () => {

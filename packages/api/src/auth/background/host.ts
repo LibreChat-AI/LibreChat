@@ -15,10 +15,11 @@ import type {
   BackgroundSignInRevocation,
   BackgroundSignInSettings,
   BackgroundSignInSource,
+  BackgroundSignInTokens,
 } from './service';
+import type { EligibleRun, BackgroundSignInHttp, BackgroundSignInHttpDependencies } from './http';
 import type { SlackProfileReader } from '~/channels/slackProfile';
 import type { GetAppConfigOptions } from '~/app/service';
-import type { BackgroundSignInHttp } from './http';
 import { createBackgroundSignInHttp, toBackgroundSignInPrincipal } from './http';
 import { BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignIn } from './service';
@@ -64,9 +65,18 @@ export interface BackgroundSignInHostDependencies {
   provider: BackgroundSignInDependencies['provider'];
   flowSecret: BackgroundSignInDependencies['flowSecret'];
   getAppConfig(options: GetAppConfigOptions): Promise<AppConfig>;
-  redirectUri: string;
+  getLogin: BackgroundSignInHttpDependencies['getLogin'];
   clientUrl: string;
+  /** Asks the process that signs people in, where this one only executes runs. */
+  remote?: BackgroundSignInHttpDependencies['remote'];
 }
+
+/** What a run was started by, where its user was not there to start it. */
+type UnattendedSignIn =
+  | { kind: 'apiKey' }
+  | { kind: 'key'; keyId: string }
+  | { kind: 'automations' }
+  | { kind: 'channels' };
 
 export interface BackgroundSignInHost extends BackgroundSignInHttp {
   /** Throws {@link BackgroundSignInRequiredError} when this run needs a sign-in and has none. */
@@ -75,6 +85,12 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
   requireInChannel(channel: Channel, externalUserId: string, userId: string): Promise<void>;
   /** Whether the user must sign in first. Throws when that cannot be told right now. */
   isBlocked(run: BackgroundSignInRun, userId: string): Promise<boolean>;
+  /** The tokens of a run that executes in another process, or null when it carries none. */
+  issue(
+    signIn: UnattendedSignIn,
+    user: IUser,
+    options: { issued?: string; renew?: boolean },
+  ): Promise<BackgroundSignInTokens | null>;
   /** The tokens a schedule or event would run with, for the check made before it starts. */
   getUpstreamTokens(user: IUser): Promise<BackgroundSignInSource | null>;
   /** Removes the sign-in of a user who may no longer start any of these runs. */
@@ -98,8 +114,9 @@ export function createBackgroundSignInHost({
   provider,
   flowSecret,
   getAppConfig,
-  redirectUri,
+  getLogin,
   clientUrl,
+  remote,
 }: BackgroundSignInHostDependencies): BackgroundSignInHost {
   /** The operator's file only: an override must never turn on a credential store. */
   async function getSettings(): Promise<BackgroundSignInSettings & { requireEmailMatch: boolean }> {
@@ -180,35 +197,46 @@ export function createBackgroundSignInHost({
     );
   }
 
+  /** Only Discord messages come this way, and Discord tells the app no confirmed email. */
+  const runOfChannelMessage = async (): Promise<EligibleRun | null> =>
+    (await getSettings()).requireEmailMatch ? null : { run: 'channels' };
+
+  /** Looked up again for each question, because what a key or a channel allows can change. */
+  async function runOf(signIn: UnattendedSignIn, userId: string): Promise<EligibleRun | null> {
+    if (signIn.kind === 'key') return runOfKey(signIn.keyId, userId);
+    if (signIn.kind === 'channels') return runOfChannelMessage();
+    return { run: signIn.kind === 'apiKey' ? 'apiKeys' : signIn.kind };
+  }
+
   const revoke: BackgroundSignInHost['revoke'] = async (user, reason) => {
     if (user.provider !== 'openid') return;
     await remove(() => signIn.revoke(toBackgroundSignInPrincipal(user), reason));
   };
 
+  const runOfKey: BackgroundSignInHttpDependencies['runOfKey'] = async (keyId, userId) => {
+    const key = await methods.getAgentApiKeyById(keyId, userId);
+    /** A key that is gone by now starts nothing. One that ends later stops nothing. */
+    if (!key) return null;
+    if (!key.binding) return { run: 'apiKeys' };
+    if (key.binding.kind !== 'channel_run') return null;
+    const [channelId, runId] = key.binding.id.split('/');
+    const actorOf = async ({ tenantId }: Channel) => {
+      const run = await readChannelRun(tenantId || '_', channelId, runId);
+      return run?.principal.userId === userId ? run.admission.actor.externalUserId : undefined;
+    };
+    const check = async () =>
+      isEligible(await methods.getAgentChannelMetadata(channelId), actorOf, userId);
+    return (await check()) ? { run: 'channels', isEligible: check } : null;
+  };
+
   return {
     ...createBackgroundSignInHttp({
       signIn,
+      remote,
+      runOfKey,
       clientUrl,
-      redirectUri,
-      async runOfKey(keyId, userId) {
-        const key = await methods.getAgentApiKeyById(keyId, userId);
-        /** A key that is gone by now starts nothing. One that ends later stops nothing. */
-        if (!key) return null;
-        if (!key.binding) return { run: 'apiKeys' };
-        if (key.binding.kind !== 'channel_run') return null;
-        const [channelId, runId] = key.binding.id.split('/');
-        const actorOf = async ({ tenantId }: Channel) => {
-          const run = await readChannelRun(tenantId || '_', channelId, runId);
-          return run?.principal.userId === userId ? run.admission.actor.externalUserId : undefined;
-        };
-        const check = async () =>
-          isEligible(await methods.getAgentChannelMetadata(channelId), actorOf, userId);
-        return (await check()) ? { run: 'channels', isEligible: check } : null;
-      },
-      /** Only Discord messages come this way, and Discord tells the app no confirmed email. */
-      async runOfChannelMessage() {
-        return (await getSettings()).requireEmailMatch ? null : { run: 'channels' };
-      },
+      getLogin,
+      runOfChannelMessage,
     }),
     require,
     async requireInChannel(channel, externalUserId, userId) {
@@ -216,6 +244,19 @@ export function createBackgroundSignInHost({
       if (!enabled || !runs.includes('channels')) return;
       if (await isEligible(channel, () => externalUserId, userId))
         await require('channels', userId);
+    },
+    async issue(from, user, { issued, renew }) {
+      const principal = toBackgroundSignInPrincipal(user);
+      if (!(await signIn.isEnabled())) return null;
+      const eligible = await runOf(from, principal.id);
+      if (!eligible) {
+        if (issued) throw new BackgroundSignInRequiredError('not_eligible');
+        return null;
+      }
+      /** A run asks again while it works; the audit log names it once. */
+      const use = issued ? null : 'used';
+      const source = await signIn.source(eligible.run, principal, use, issued);
+      return source ? source({ forceRefresh: renew }) : null;
     },
     getUpstreamTokens: (user) =>
       signIn.source('automations', toBackgroundSignInPrincipal(user), 'checked'),

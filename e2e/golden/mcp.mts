@@ -16,7 +16,7 @@ export interface Call {
 }
 
 const PREFIX = 'x-golden-';
-const SERVERS = new Set(['plain', 'bound', 'parented', 'locked']);
+const SERVERS = new Set(['plain', 'bound', 'parented', 'locked', 'exchanged']);
 /** What `/token` hands out and `/locked` then accepts. */
 const ACCESS = 'golden-access';
 /** One red pixel. */
@@ -28,6 +28,7 @@ const PICTURE =
  * - `/plain`: no values from the run in its headers
  * - `/bound` and `/parented`: headers made from the request (see `config.mts`)
  * - `/locked`: answers 401 without the token that `/token` gives for a sign-in
+ * - `/exchanged`: takes any token and notes it in `bearers`
  */
 export class Mcp {
   calls: Call[] = [];
@@ -41,6 +42,8 @@ export class Mcp {
   private waiting: { key: string; answer: () => void }[] = [];
   /** While set, every tool call waits here, after it was noted. */
   holdTool: Gate | undefined;
+  /** What `/exchanged` was sent as authorization. */
+  bearers: string[] = [];
   /** Servers that answer as if they were gone. */
   down = new Set<string>();
   private sessions = new Map<
@@ -73,6 +76,7 @@ export class Mcp {
 
   clear(): void {
     this.calls = [];
+    this.bearers = [];
     this.hold = undefined;
     this.together = 0;
     this.waiting = [];
@@ -100,6 +104,7 @@ export class Mcp {
       return;
     }
 
+    if (name === 'exchanged') this.bearers.push(req.headers.authorization ?? '');
     const body = req.method === 'POST' ? await readJson(req) : undefined;
     this.note(name, req, body);
     if (this.hold) await this.hold.opened;

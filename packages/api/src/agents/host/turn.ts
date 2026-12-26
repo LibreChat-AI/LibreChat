@@ -3,10 +3,11 @@ import type { Request } from 'express';
 import type { ChatTurnEventBinding, ChatTurnOrigin, ChatTurnSchedule } from '../chat/origin';
 import type { SealedPrivateText } from '~/protection/private/submission';
 import type { ConfirmedHandoff } from '~/conversations/handoff';
+import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
 import type { FixedDispatch } from '~/schedules/dispatch';
-import type { RunTicketClaims } from './ticket';
 import { readConfirmedHandoff, restoreConfirmedHandoff } from '~/conversations/handoffHttp';
 import { readSealedPrivateText, restorePrivateText } from '~/protection/private/submission';
+import { bindUpstreamTokens, refuseUpstreamTokens } from '~/auth/openid/upstream';
 import { readAgentStartupArrival, restoreAgentStartupArrival } from '../startup';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
 import { readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
@@ -33,8 +34,10 @@ export interface ChatTurnRecord {
    */
   protocolVersion?: string;
   origin: ChatTurnOrigin;
-  /** How the person signed in, which decides whose tokens the run may use. */
+  /** How the person signed in, as `req.authStrategy` names it. */
   authStrategy?: string;
+  /** The web process has the person's own tokens for this turn, and gives them when it asks. */
+  hasTokens?: true;
   /** When the web process took the request, in milliseconds since 1970. */
   arrivedAt?: number;
   /** The occurrence whose signed dispatch was checked. */
@@ -107,6 +110,7 @@ export const turnSchema: z.ZodType<ChatTurnRecord> = z.object({
   protocolVersion: z.string().optional(),
   origin: originSchema,
   authStrategy: z.string().optional(),
+  hasTokens: z.literal(true).optional(),
   arrivedAt: z.number().optional(),
   dispatch: dispatchSchema.optional(),
   privateText: privateTextSchema.optional(),
@@ -116,7 +120,7 @@ export const turnSchema: z.ZodType<ChatTurnRecord> = z.object({
 export type TurnRequest = Request & { authStrategy?: string };
 
 /** Fails for a request whose sender nobody has established, rather than taking it for a person. */
-export function createTurnRecord(req: TurnRequest): ChatTurnRecord {
+export function createTurnRecord(req: TurnRequest, hasTokens?: boolean): ChatTurnRecord {
   const origin = readChatTurnOrigin(req);
   if (!origin) throw new Error('A chat turn needs its origin to be handed over');
   const { authStrategy } = req;
@@ -131,6 +135,7 @@ export function createTurnRecord(req: TurnRequest): ChatTurnRecord {
     ...(version == null ? {} : { protocolVersion: typeof version === 'string' ? version : '' }),
     origin,
     ...(authStrategy ? { authStrategy } : {}),
+    ...(hasTokens ? { hasTokens } : {}),
     ...(arrivedAt == null ? {} : { arrivedAt }),
     ...(dispatch ? { dispatch } : {}),
     ...(privateText ? { privateText } : {}),
@@ -138,30 +143,23 @@ export function createTurnRecord(req: TurnRequest): ChatTurnRecord {
   };
 }
 
-/** Whose sign-in a tool of this turn may use. Goes on its ticket, for the web process alone. */
-export function readSignIn({
-  authStrategy,
-  sessionID,
-}: TurnRequest): Pick<RunTicketClaims, 'authStrategy' | 'sessionId'> {
-  return {
-    ...(authStrategy ? { authStrategy } : {}),
-    ...(authStrategy === 'openidJwt' && sessionID ? { sessionId: sessionID } : {}),
-  };
-}
-
 export interface TurnDependencies {
   /** The key private text is sealed with. */
   getTextKey: () => string;
+  /** Asks the web process for the person's tokens. */
+  signIn: () => { source: () => UpstreamTokenProvider } | undefined;
 }
 
 /** Makes a handed-over request the chat turn it was where it arrived. */
 export function restoreTurn(
   req: TurnRequest,
   turn: ChatTurnRecord,
-  { getTextKey }: TurnDependencies,
+  { getTextKey, signIn }: TurnDependencies,
   protocol: TurnProtocol,
+  userId: string,
 ): void {
-  const { path, protocolVersion, origin, authStrategy, arrivedAt, dispatch, privateText } = turn;
+  const { path, protocolVersion, origin, authStrategy, hasTokens } = turn;
+  const { arrivedAt, dispatch, privateText } = turn;
   const base = ROUTES[protocol];
   const query =
     protocolVersion == null ? '' : `?${new URLSearchParams({ [VERSION_QUERY]: protocolVersion })}`;
@@ -170,6 +168,10 @@ export function restoreTurn(
   req.originalUrl = (path === '/' ? base : base + path) + query;
   restoreChatTurnOrigin(req, origin);
   if (authStrategy) req.authStrategy = authStrategy;
+  if (hasTokens || authStrategy === 'openidJwt') {
+    const tokens = hasTokens ? signIn()?.source() : undefined;
+    bindUpstreamTokens(req, userId, tokens ?? refuseUpstreamTokens);
+  }
   if (arrivedAt != null) restoreAgentStartupArrival(req, arrivedAt);
   if (dispatch) restoreFixedDispatch(req, dispatch);
   if (privateText) restorePrivateText(req, privateText, getTextKey());

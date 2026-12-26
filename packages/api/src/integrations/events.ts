@@ -15,7 +15,7 @@ type Env = Readonly<Record<string, string | undefined>>;
  * account each time so it follows the account's own grant.
  */
 export function createIntegrationEventTokens(deps: {
-  service: Pick<IntegrationService, 'token'> | null;
+  service: Pick<IntegrationService, 'token'>;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
   env: Env;
 }): {
@@ -39,7 +39,7 @@ export function createIntegrationEventTokens(deps: {
 
   const token: IntegrationEventToken = async (user, accountId, host) => {
     const gh = await client(getTenantId() ?? user.tenantId, host);
-    if (gh == null || deps.service == null) return { ok: false, error: { code: 'unusable' } };
+    if (gh == null) return { ok: false, error: { code: 'unusable' } };
     const result = await deps.service.token(user.id, accountId, gh);
     if (!result.ok || !result.account.features.events) {
       return { ok: false, error: { code: 'unusable' } };
@@ -49,7 +49,7 @@ export function createIntegrationEventTokens(deps: {
 
   async function read(connection: Connection, host: string): Promise<string | null> {
     const gh = await client(connection.tenantId, host, connection.removing);
-    if (gh == null || deps.service == null || connection.integration == null) return null;
+    if (gh == null || connection.integration == null) return null;
     const result = await deps.service.token(connection.createdBy, connection.integration, gh);
     if (result.ok) return result.account.features.events ? result.token : null;
     if (result.error.code === 'pending') {

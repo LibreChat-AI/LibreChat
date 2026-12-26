@@ -2,6 +2,7 @@ const { logger } = require('@librechat/data-schemas');
 const { createContentAggregator } = require('@librechat/agents');
 const {
   createMarketplaceAwareAgentLoader,
+  agentSigningKeys,
   createSessionReadTools,
   createSessionSend,
   createSessionStart,
@@ -459,7 +460,12 @@ const initializeClientWithProvider = async ({
     subagentAggregatorsByToolCallId,
     subagentTasks,
     runFiles: runFiles.session,
-    sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
+    sessionReads: createSessionReadTools(
+      req,
+      primaryConfig.id,
+      agentSigningKeys(process.env, 'session-cursor')[0],
+      db,
+    ),
     sessionStart: await createSessionStart(
       req,
       {

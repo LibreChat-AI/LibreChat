@@ -12,6 +12,7 @@ import { COUNTED, createConfig } from './config.mts';
 import { createFolder, stopMongo } from '../setup/mongo.js';
 import { Link } from './link.mts';
 import { at, parse } from './json.mts';
+import { CLIENT } from './idp.mts';
 
 const STARTUP_MS = 180_000;
 /** Ports tried for one server or database before its start fails. */
@@ -41,7 +42,7 @@ export const REDIS_KEY_PREFIX = REDIS.REDIS_KEY_PREFIX;
 /** Runs of the agents API execute in a second process, in every file (`npm run e2e:golden:host`). */
 export const HOSTED = process.env.GOLDEN_HOST === 'true';
 
-/** What a handed-over run may look for on its request and not find. */
+/** What a handed-over run may look for on its request, or in its settings, and not find. */
 const UNSET = new Set<string>([
   /* Sent along when the web process has them (`RunCaller`); a queued run has a stored key. */
   'field tenantId',
@@ -70,6 +71,8 @@ const UNSET = new Set<string>([
   /* Kept for one request, and filled again on the other side. */
   'field __librechatRequestRoleCache',
   'field __librechatRequestPermissionCache',
+  /* A browser's session stays in the web process, which is asked for its tokens. */
+  'field session',
   /* Nothing sets it; the id of a request is `requestId`. */
   'field id',
   /* Set only where a person calls a tool without a run. */
@@ -77,6 +80,11 @@ const UNSET = new Set<string>([
   /* Node asks every stream whether it can be written to, and a request cannot. */
   'field writable',
   'field _writableState',
+  /* Looked at as the process starts, which it does not do with one of them. */
+  'setting OPENID_CLIENT_SECRET',
+  'setting OPENID_SESSION_SECRET',
+  /* Read as the service that renews a session is loaded. Its use would read OPENID_REUSE_TOKENS. */
+  'setting OPENID_REFRESH_BRIDGE_GRACE_MS',
 ]);
 
 const secret = (bytes: number) => randomBytes(bytes).toString('hex');
@@ -87,6 +95,14 @@ const SECRETS = {
   JWT_SECRET: secret(32),
   JWT_REFRESH_SECRET: secret(32),
 };
+/** What signs people in, which the process that executes API runs refuses to start with. */
+const LOGIN = {
+  JWT_SECRET: undefined,
+  JWT_REFRESH_SECRET: undefined,
+};
+/** The settings of the OpenID sign-in, which is the web process's as well. */
+const signsIn = (name: string) => name.startsWith('OPENID_') || name.startsWith('ALLOW_SOCIAL_');
+const SIGNING = { AGENT_SIGNING_KEY: secret(32), RAG_JWT_SECRET: secret(32) };
 
 export async function freePort(): Promise<number> {
   for (let tries = 1; ; tries++) {
@@ -118,6 +134,16 @@ export async function startDatabase<T>(create: () => Promise<T>): Promise<T> {
 const portTaken = (error: unknown): boolean =>
   error instanceof Error &&
   /^Port "\d+" already in use$|^Instance closed unexpectedly with code "48"/.test(error.message);
+
+/** What the server talks to. */
+export interface Urls {
+  provider: string;
+  mcp: string;
+  code?: string;
+  search?: string;
+  /** Its OpenID provider, and the certificate that one shows. */
+  identity?: { issuer: string; ca: string };
+}
 
 /** How a file's server differs from the plain one. */
 export interface Setup {
@@ -167,6 +193,8 @@ export interface Setup {
   search?: boolean;
   /** Model specs are enforced, and only one names an agent: `OFFERED` in `config.mts`. */
   enforced?: boolean;
+  /** People can sign in with OpenID (`idp.mts`), and an MCP server wants their token exchanged. */
+  signIn?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -185,6 +213,8 @@ export class Server {
   tick = '';
   /** The environment the server was started with, and the configuration it read. */
   env: Record<string, string | undefined> = {};
+  /** What the process that executes runs was started with, when there is one. */
+  hostEnv: Record<string, string | undefined> = {};
   config: unknown;
   private home = '';
   private child: ChildProcess | undefined;
@@ -199,10 +229,7 @@ export class Server {
   }
 
   /** With `first`, it is another server of the same installation: same database, same secrets. */
-  async start(
-    urls: { provider: string; mcp: string; code?: string; search?: string },
-    first?: Server,
-  ): Promise<void> {
+  async start(urls: Urls, first?: Server): Promise<void> {
     this.home = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-'));
     const dist = path.join(this.home, 'dist');
     fs.mkdirSync(dist);
@@ -210,7 +237,13 @@ export class Server {
       path.join(dist, 'index.html'),
       '<!doctype html><html lang="en-US"><head><base href="/" /></head><body></body></html>',
     );
-    if (this.setup.host) fs.writeFileSync(this.tokenFile, secret(32));
+    if (this.setup.host) {
+      fs.writeFileSync(this.tokenFile, secret(32));
+      /* The web process's own file, which the other process must not read. */
+      const { JWT_SECRET, JWT_REFRESH_SECRET } = SECRETS;
+      const file = `JWT_SECRET=${JWT_SECRET}\nJWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}\n`;
+      fs.writeFileSync(path.join(this.home, '.env'), file);
+    }
     if (this.setup.linked) {
       this.link = new Link(() => this.host);
       await this.link.start();
@@ -227,10 +260,7 @@ export class Server {
   }
 
   /** False when another process holds a port. Any other failure to start throws. */
-  private async launch(
-    port: number,
-    urls: { provider: string; mcp: string; code?: string; search?: string },
-  ): Promise<boolean> {
+  private async launch(port: number, urls: Urls): Promise<boolean> {
     this.origin = `http://127.0.0.1:${port}`;
     if (this.setup.host) this.host = `http://127.0.0.1:${await freePort()}`;
     /* `boot.cjs` makes this link, and fails on one that an earlier try left. */
@@ -240,7 +270,9 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile } : undefined,
+      host
+        ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs: 0 }
+        : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -260,11 +292,24 @@ export class Server {
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && REDIS),
+      ...(this.setup.host && SIGNING),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
       }),
       ...(urls.search && { RAG_API_URL: urls.search }),
+      ...(urls.identity && {
+        NODE_EXTRA_CA_CERTS: urls.identity.ca,
+        ALLOW_SOCIAL_LOGIN: 'true',
+        ALLOW_SOCIAL_REGISTRATION: 'true',
+        OPENID_ISSUER: urls.identity.issuer,
+        OPENID_CLIENT_ID: CLIENT.id,
+        OPENID_CLIENT_SECRET: CLIENT.secret,
+        OPENID_SESSION_SECRET: SECRETS.JWT_REFRESH_SECRET,
+        OPENID_SCOPE: 'openid profile email',
+        OPENID_REUSE_TOKENS: 'true',
+        OPENID_CALLBACK_URL: '/oauth/openid/callback',
+      }),
       ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
       ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
       ...(this.setup.drainMs && { GOLDEN_DRAIN_MS: String(this.setup.drainMs) }),
@@ -294,7 +339,10 @@ export class Server {
   /** Starts the process that executes API runs, at the address the server knows. */
   private launchHost(): Promise<boolean> {
     const { port } = new URL(this.host);
-    this.runner = this.run({ ...this.env, PORT: port, GOLDEN_ENTRY: 'agent-host' });
+    const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
+    const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
+    this.hostEnv = { ...Object.fromEntries(shared), ...own };
+    this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
 

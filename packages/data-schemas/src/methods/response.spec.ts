@@ -78,6 +78,16 @@ it('creates correctness indexes with autoIndex disabled and deduplicates concurr
     expect(results.filter((result) => result.ok && !result.replayed)).toHaveLength(1);
   }));
 
+it('tells how far a response is to its owner only', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const state = await storage.readState(owner, 'resp_one');
+    expect(state).toMatchObject({ status: 'queued', updatedAt: expect.any(Date) });
+    expect(state).not.toHaveProperty('requestJSON');
+    expect(await storage.readState({ ...owner, userId: 'other' }, 'resp_one')).toBeNull();
+    expect(await storage.readState(owner, 'resp_two')).toBeNull();
+  }));
+
 it('expires private reads and mutations immediately while retaining only cleanup identity', () =>
   scoped(async () => {
     const expiredAt = new Date(Date.now() + 60_000);

@@ -28,8 +28,9 @@ export interface MCPAppBindingCodec {
   /**
    * Tells whether a server is still the same one for this person. Opens nothing, unlike a binding,
    * so it can be stored and shown. Changes with the server's configuration, its address included.
+   * One value for each secret: the first is for storing, a stored one may be any of them.
    */
-  identify(subject: MCPAppBindingSubject): string;
+  identify(subject: MCPAppBindingSubject): readonly string[];
   /** The scope a binding carries, or undefined when it carries none. Trust it only after `verify`. */
   readScope(binding: string): MCPAppScopeCheck | undefined;
 }
@@ -48,9 +49,36 @@ export function projectMCPAppRuntimeTarget(config: MCPOptions): MCPAppRuntimeTar
   return { type: config.type, url: config.url };
 }
 
-export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
+/**
+ * Bindings are stored in chats and identities in people's consents, so one that an earlier secret
+ * made stays valid: the first secret makes new ones, all of them are accepted.
+ */
+export function createMCPAppBindingCodec(...secrets: string[]): MCPAppBindingCodec {
+  const codecs = secrets.map(createCodec);
+  const [current] = codecs;
+  if (!current) {
+    throw new Error('AGENT_SIGNING_KEY or JWT_SECRET is required to bind persisted MCP Apps');
+  }
+  if (codecs.length === 1) return current;
+  return {
+    create: current.create,
+    identify: (subject) => codecs.flatMap((codec) => codec.identify(subject)),
+    verify: (binding, subject) => codecs.some((codec) => codec.verify(binding, subject)),
+    readScope(binding) {
+      const checks = codecs.flatMap((codec) => codec.readScope(binding) ?? []);
+      if (checks.length === 0) return undefined;
+      return {
+        isAgent: (agentId) => checks.some((check) => check.isAgent(agentId)),
+        isResource: (uri) => checks.some((check) => check.isResource(uri)),
+        hasTool: (name) => checks.some((check) => check.hasTool(name)),
+      };
+    },
+  };
+}
+
+function createCodec(secret: string): MCPAppBindingCodec {
   if (!secret) {
-    throw new Error('JWT_SECRET is required to bind persisted MCP Apps');
+    throw new Error('A binding of persisted MCP Apps needs a secret');
   }
   const key = createHmac('sha256', secret).update(BINDING_KEY_DOMAIN).digest();
   /** Hides what the viewer may not otherwise see, such as the names of the agent's other tools. */
@@ -95,10 +123,11 @@ export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
       const expected = Buffer.from(seal(subject, getScope(binding)));
       return actual.length === expected.length && timingSafeEqual(actual, expected);
     },
-    identify: (subject) =>
+    identify: (subject) => [
       createHmac('sha256', key)
         .update(JSON.stringify(['identity', digest(subject)]))
         .digest('base64url'),
+    ],
     readScope(binding) {
       const scope = getScope(binding);
       if (scope === undefined) {
