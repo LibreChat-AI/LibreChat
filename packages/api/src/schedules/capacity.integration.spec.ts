@@ -241,10 +241,8 @@ describe('schedule places while event runs are going', () => {
     });
   });
 
-  it.each([
-    ['puts the occurrence that fell due while an earlier one waited on record as skipped', false],
-    ['leaves out one that would have been past the end of its schedule', true],
-  ])('%s', async (_name, ends) => {
+  /** An hourly schedule whose late occurrence starts now, with a newer one behind it. */
+  const behind = async (ends = false) => {
     await due('hourly', { late: 58, hourly: true });
     await database.models.Schedule.updateOne(
       { id: 'hourly' },
@@ -255,19 +253,57 @@ describe('schedule places while event runs are going', () => {
         },
       },
     );
+  };
+  /** What servers that kept finding every place taken over that stretch leave behind. */
+  const waited = (from: number, to: number) =>
+    database.models.Schedule.updateOne(
+      { id: 'hourly' },
+      {
+        $set: {
+          capacityFullSince: new Date(Date.now() - from * MINUTE),
+          capacityFullAt: new Date(Date.now() - to * MINUTE),
+        },
+      },
+    );
+  const outcomes = async () => {
     const engine = server();
     try {
       await engine.runTick();
     } finally {
       engine.stop();
     }
-
     const rows = await database.models.ScheduleRun.find({ scheduleId: 'hourly' })
       .sort({ scheduledFor: 1 })
       .lean<Array<{ status: string; error?: string }>>();
-    expect(rows.map(({ status, error }) => [status, error])).toEqual([
+    return rows.map(({ status, error }) => [status, error]);
+  };
+
+  it('puts the occurrence that fell due while an earlier one waited on record as skipped', async () => {
+    await behind();
+    await waited(30, 0);
+
+    expect(await outcomes()).toEqual([
       ['started', undefined],
-      ...(ends ? [] : [['skipped_overlap', 'previous_waiting']]),
+      ['skipped_overlap', 'previous_waiting'],
     ]);
+  });
+
+  it.each([
+    ['nothing was running', undefined],
+    ['the server stopped while the run before it was waiting', [30, 20] as const],
+  ])('puts it on record as missed when %s', async (_name, stretch) => {
+    await behind();
+    if (stretch) await waited(...stretch);
+
+    expect(await outcomes()).toEqual([
+      ['started', undefined],
+      ['missed', 'not_started'],
+    ]);
+  });
+
+  it('leaves out one that would have been past the end of its schedule', async () => {
+    await behind(true);
+
+    expect(await outcomes()).toEqual([['started', undefined]]);
   });
 });

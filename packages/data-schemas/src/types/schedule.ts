@@ -122,6 +122,7 @@ export interface ISchedule {
   eraseAttemptedAt?: Date;
   pendingMissed?: PendingMissedRun[];
   capacityFullAt?: Date;
+  capacityFullSince?: Date;
   /** The due run waits for a server until then, and is not claimed before. */
   retryAt?: Date;
   /** What the run due at `scheduledFor` waits for, and what its owner decided meanwhile. */
@@ -153,6 +154,13 @@ export type PendingMissedRun = {
   scheduledFor: Date;
   reason: RunMissedReason;
   revision?: number;
+};
+
+/** An occurrence passed over when a late one started, and why: the run before it was still
+ *  waiting for a place, or nothing started it in time. */
+export type PassedOccurrence = {
+  scheduledFor: Date;
+  reason: 'previous_waiting' | 'not_started';
 };
 
 export interface IScheduleDocument extends Omit<ISchedule, 'id' | '_id'>, Document {

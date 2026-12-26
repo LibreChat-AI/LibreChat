@@ -298,6 +298,10 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     capacityFullAt: {
       type: Date,
     },
+    /** Since when it has been finding them taken, up to `capacityFullAt`. */
+    capacityFullSince: {
+      type: Date,
+    },
     /** The due occurrence waits for a server that could not be reached; not claimed before. */
     retryAt: {
       type: Date,

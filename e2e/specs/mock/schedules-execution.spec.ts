@@ -31,6 +31,7 @@ type Schedule = {
 };
 type ScheduleList = { schedules: Schedule[] };
 type RunNowResult = { scheduleId: string; conversationId?: string; status?: string };
+type RunHistory = { runs: Array<{ scheduleId: string; status: string; reason?: string }> };
 
 async function ensureAgent(page: Page, token: string, tools: string[] = []): Promise<AgentSummary> {
   const agent = await requestJson<AgentSummary>(page, {
@@ -564,6 +565,52 @@ test.describe('scheduled chat execution', () => {
       } finally {
         await restoreRuntimeFilters(request, admin);
       }
+    }
+  });
+
+  /**
+   * A schedule left overdue, as a server finds it after being off: the late occurrence starts,
+   * and the ones that fell due since were waiting behind nothing.
+   */
+  test('runs passed over while no server ran read as missed @scenario:passed-runs-read-as-missed', async ({
+    page,
+    request,
+  }) => {
+    await page.goto('/c/new', { timeout: 15_000 });
+    const token = await getAccessToken(page);
+    const agent = await ensureAgent(page, token);
+    const schedule = await createSchedule(
+      page,
+      token,
+      scheduleBody(agent.id, {
+        prompt: replyPrompt(`passed-${Date.now()}`),
+        cadence: { frequency: 'cron', expression: '* * * * *' },
+      }),
+    );
+    try {
+      await withMongo((db) =>
+        db
+          .collection('schedules')
+          .updateOne({ id: schedule.id }, { $set: { nextRunAt: new Date(Date.now() - 600_000) } }),
+      );
+      await tickSchedules(request);
+      const passed = async () => {
+        const { runs } = await requestJson<RunHistory>(page, {
+          path: '/api/schedules/runs',
+          token,
+        });
+        return runs.filter((run) => run.scheduleId === schedule.id && run.status === 'missed');
+      };
+      await expect
+        .poll(async () => (await passed()).length, { timeout: 30_000 })
+        .toBeGreaterThan(1);
+      expect(new Set((await passed()).map((run) => run.reason))).toEqual(new Set(['not_started']));
+
+      await page.goto('/workspace/automations/activity', { timeout: 15_000 });
+      await expect(page.getByText('Not started in time').first()).toBeVisible();
+      await expect(page.getByText('The run before it was still waiting')).toHaveCount(0);
+    } finally {
+      await requestJson(page, { path: `/api/schedules/${schedule.id}`, token, method: 'DELETE' });
     }
   });
 

@@ -26,6 +26,7 @@ import type {
   IScheduleRun,
   IScheduleRunDocument,
   PendingMissedRun,
+  PassedOccurrence,
   ScheduleMCPWait,
 } from '~/types/schedule';
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
@@ -377,12 +378,12 @@ export type ScheduleMethods = {
     expectedClaimToken?: string,
     missed?: PendingMissedRun,
   ) => Promise<boolean>;
-  markCapacityFull: (at: Date, ids?: string[]) => Promise<void>;
+  markCapacityFull: (at: Date, continuing: Date, ids?: string[]) => Promise<void>;
   recordPendingMissed: (id: string) => Promise<void>;
-  /** Puts on record the occurrences that fell due while an earlier one waited for a place. */
+  /** Puts on record the occurrences passed over when a late one started. */
   recordPassedOver: (
     schedule: Pick<ISchedule, 'id' | 'user' | 'tenantId' | 'configRevision'>,
-    occurrences: readonly Date[],
+    occurrences: readonly PassedOccurrence[],
   ) => Promise<void>;
   getSchedulesWithPendingMissed: (limit: number) => Promise<string[]>;
   disableSchedule: (
@@ -2105,13 +2106,22 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return (result.matchedCount ?? 0) > 0;
   }
 
-  /** Notes that due occurrences found no free run place: every due one, or those named. */
-  async function markCapacityFull(at: Date, ids?: string[]): Promise<void> {
+  /**
+   * Notes that due occurrences found no free run place: every due one, or those named. One last
+   * seen so before `continuing`, or never, begins a new stretch of waiting.
+   */
+  async function markCapacityFull(at: Date, continuing: Date, ids?: string[]): Promise<void> {
+    const due = { enabled: true, nextRunAt: { $lte: at }, ...(ids && { id: { $in: ids } }) };
+    // Both fields in one write, so a second server cannot restart a stretch this one just began.
     await Schedule().updateMany(
-      { enabled: true, nextRunAt: { $lte: at }, ...(ids && { id: { $in: ids } }) },
-      { $set: { capacityFullAt: at } },
+      {
+        ...due,
+        $or: [{ capacityFullSince: { $exists: false } }, { capacityFullAt: { $lt: continuing } }],
+      },
+      { $set: { capacityFullSince: at, capacityFullAt: at } },
       { timestamps: false },
     );
+    await Schedule().updateMany(due, { $max: { capacityFullAt: at } }, { timestamps: false });
   }
 
   /**
@@ -2167,21 +2177,22 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
-   * Written settled, and past the schedule's card and streaks: the occurrence that waited is
-   * the one whose result those show, and it ends after these fell due.
+   * Written settled, and past the schedule's card and streaks: the late occurrence that started
+   * is the one whose result those show, and it ends after these fell due. One that nothing
+   * started in time is a missed run; one behind a waiting run is a skipped one.
    */
   async function recordPassedOver(
     { id, user, tenantId, configRevision }: Parameters<ScheduleMethods['recordPassedOver']>[0],
-    occurrences: readonly Date[],
+    occurrences: readonly PassedOccurrence[],
   ): Promise<void> {
-    for (const scheduledFor of occurrences) {
+    for (const { scheduledFor, reason } of occurrences) {
       await insertScheduleRun({
         scheduleId: id,
         scheduledFor,
         user,
         tenantId,
-        status: 'skipped_overlap',
-        error: 'previous_waiting',
+        status: reason === 'previous_waiting' ? 'skipped_overlap' : 'missed',
+        error: reason,
         firedAt: scheduledFor,
         settledAt: new Date(),
         bookkept: true,
@@ -2191,8 +2202,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     if ((await Schedule().exists({ id, deleting: { $ne: true } })) == null) {
       await ScheduleRun().deleteMany({
         scheduleId: id,
-        scheduledFor: { $in: [...occurrences] },
-        status: 'skipped_overlap',
+        scheduledFor: { $in: occurrences.map(({ scheduledFor }) => scheduledFor) },
+        status: { $in: ['skipped_overlap', 'missed'] },
       });
     }
   }
