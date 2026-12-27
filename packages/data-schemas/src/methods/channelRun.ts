@@ -156,6 +156,7 @@ export interface ChannelRunStorage {
     fence: ChannelRunFence,
     now: number,
     refusal?: ChannelRunRefusal,
+    reason?: string,
   ): Promise<ChannelRunRecord>;
   recordInboundFile(
     tenantId: string,
@@ -1074,7 +1075,7 @@ export function createChannelRunStorage(
         };
       });
     },
-    async finishUnstartedResponse(tenantId, fence, now, refusal) {
+    async finishUnstartedResponse(tenantId, fence, now, refusal, reason) {
       return mutate(tenantId, fence, now, async (run) => {
         const execution = run.execution;
         if (
@@ -1097,7 +1098,11 @@ export function createChannelRunStorage(
           snapshot: {
             ...(run.cancellationRequested
               ? { status: 'cancelled' as const }
-              : { status: 'failed' as const, failureCode: refusal }),
+              : {
+                  status: 'failed' as const,
+                  failureCode: refusal,
+                  ...(reason && { failureReason: reason }),
+                }),
             text: '',
             elapsedMs: Math.max(0, now - run.receivedAt),
           },

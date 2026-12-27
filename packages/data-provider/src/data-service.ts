@@ -1943,13 +1943,14 @@ export const listMessages = (params?: q.MessagesListParams): Promise<q.MessagesL
 };
 
 export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown> {
-  const { conversationId, messageId, text } = payload;
+  const { conversationId, messageId, text, sendUnchecked } = payload;
   if (!conversationId) {
     throw new Error('conversationId is required');
   }
 
   return request.put(endpoints.messages({ conversationId, messageId }), {
     text,
+    ...(sendUnchecked === true && { sendUnchecked }),
   });
 }
 

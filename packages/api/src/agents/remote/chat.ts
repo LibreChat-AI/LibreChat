@@ -70,6 +70,7 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
+import { admitRemoteMessage } from './message';
 import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -363,6 +364,14 @@ export async function runRemoteChat(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const asked = await admitRemoteMessage(
+        { messages: request.messages, userId: principal.userId, sessionId: conversationId },
+        { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
+      );
+      if (!asked.ok) {
+        const { message, code } = asked.body;
+        return output.error(asked.status, message, 'invalid_request_error', code);
+      }
       const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;
@@ -462,6 +471,7 @@ export async function runRemoteChat(
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
+            pluginContext: asked.pluginContext,
             replaysReasoning,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,

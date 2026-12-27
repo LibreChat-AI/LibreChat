@@ -265,6 +265,8 @@ export type SteerContentPart = {
    *  typed text (mirroring `TMessage.quotes`) so the UI renders them as
    *  reference blocks; merged into the model-bound user turn on every replay. */
   quotes?: string[];
+  /** What plugins told the model along with the message. */
+  pluginContext?: Array<{ plugin: string; text: string }>;
 };
 
 export type TMessageContentParts =

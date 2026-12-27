@@ -421,6 +421,7 @@ type ServerRecords =
   | 'trigger'
   | 'providerItems'
   | 'imageEdit'
+  | 'pluginContext'
   | 'langfuseSampled'
   | 'langfuseRunId'
   | 'langfuseDestinationIds'
@@ -440,11 +441,13 @@ export function withoutServerRecords<T extends object>(
     trigger: _trigger,
     providerItems: _items,
     imageEdit: _area,
+    pluginContext: _notes,
     ...rest
   } = message as T & {
     trigger?: unknown;
     providerItems?: unknown;
     imageEdit?: unknown;
+    pluginContext?: unknown;
     content?: unknown;
   };
   if (Array.isArray(rest.content)) {

@@ -1,5 +1,7 @@
 const {
   createRunIngress,
+  setSubmissionHost,
+  createSubmissionAsker,
   buildRunHostStorage,
   readRunHostSettings,
   GenerationJobManager,
@@ -45,7 +47,9 @@ const readHostSettings = (appConfig) =>
 
 /** Hands runs to the configured process from now on. */
 const configureRunHost = (appConfig) => {
-  ingress.configure(readHostSettings(appConfig)?.host);
+  const settings = readHostSettings(appConfig);
+  ingress.configure(settings?.host);
+  setSubmissionHost(settings && createSubmissionAsker(settings));
   void buildRunHostStorage(db, appConfig);
 };
 

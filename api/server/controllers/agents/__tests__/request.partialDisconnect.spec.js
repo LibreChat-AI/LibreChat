@@ -62,6 +62,8 @@ jest.mock('@librechat/api', () => ({
   readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
   announceTurn: jest.requireActual('@librechat/api').announceTurn,
   updateChatTurnState: jest.requireActual('@librechat/api').updateChatTurnState,
+  admitChatTurn: jest.requireActual('@librechat/api').admitChatTurn,
+  SubmissionRefusedError: jest.requireActual('@librechat/api').SubmissionRefusedError,
   isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
   createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,

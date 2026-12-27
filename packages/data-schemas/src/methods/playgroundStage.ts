@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PluginNote } from 'librechat-data-provider';
 import type { Connection, Types } from 'mongoose';
 import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createOptionalIndexGate } from '~/utils/gate';
@@ -15,6 +16,7 @@ export type StagedTurn = {
   rowId: Types.ObjectId;
   role: 'user' | 'assistant';
   text: string;
+  pluginContext?: PluginNote[];
   tokenCount: number;
   endpoint?: string;
   model?: string;

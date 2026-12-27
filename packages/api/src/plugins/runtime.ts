@@ -1,21 +1,27 @@
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { matchesQuery } from '@librechat/agents';
-import type { HookRegistry, HookOutput } from '@librechat/agents';
+import { executeHooks, HookRegistry, matchesQuery } from '@librechat/agents';
+import type { HookEvent, HookOutput } from '@librechat/agents';
 import type {
   PluginHookExecutionRequest,
   PluginHookRuntimeContext,
   PluginHookCapabilities,
   PluginHookExecutor,
   PluginHookHandler,
+  SubmissionChecker,
+  SubmissionPlugins,
+  PluginAnswer,
+  GuardFailure,
 } from '~/agents/hooks';
 import type { LoadedPlugin } from './types';
 import {
   commandExecutorCapabilities,
   createGuardFailureRule,
   createCommandExecutor,
+  getHookLimitMs,
   getCommandShellIssue,
   registerPluginHooks,
+  judgeSubmission,
 } from '~/agents/hooks';
 import { getDeploymentPluginRegistry } from './deployment';
 import { DEPLOYMENT_PLUGIN_HOOKS_ENV } from './constants';
@@ -69,6 +75,7 @@ function withOnceDedup(
   pluginId: string,
   userId: string | undefined,
   executor: PluginHookExecutor,
+  onMark?: (scope: string, key: string) => void,
 ): PluginHookExecutor {
   return {
     capabilities: executor.capabilities,
@@ -79,15 +86,22 @@ function withOnceDedup(
         return true;
       }
       const scope = onceScope(userId, request.payload.session_id);
-      const first = getPluginHookOnceStore().markOnce(scope, onceKey(pluginId, request));
+      const key = onceKey(pluginId, request);
+      const settle = (isFirst: boolean): boolean => {
+        if (isFirst) {
+          onMark?.(scope, key);
+        }
+        return isFirst;
+      };
+      const first = getPluginHookOnceStore().markOnce(scope, key);
       if (first instanceof Promise) {
-        return first.catch((error) => {
+        return first.then(settle).catch((error) => {
           /** A failed store lookup fails open — over-firing is the store's documented direction. */
           logger.warn(`[pluginHooks] Once-store lookup failed for plugin "${pluginId}"`, error);
           return true;
         });
       }
-      return first;
+      return settle(first);
     },
     execute(request, signal): HookOutput | Promise<HookOutput> {
       return executor.execute(request, signal);
@@ -113,10 +127,20 @@ export function getDeploymentPluginHookCapabilities(
   return commandExecutorCapabilities;
 }
 
-function getExecutableHookPlugins(): LoadedPlugin[] {
+const isSubmission = (event: HookEvent | undefined): boolean => event === 'UserPromptSubmit';
+/** Messages are checked where they come in, before a run exists. */
+const isRunEvent = (event: HookEvent | undefined): boolean => !isSubmission(event);
+
+function getExecutableHookPlugins(
+  handles: (event: HookEvent | undefined) => boolean = isRunEvent,
+): LoadedPlugin[] {
   return getDeploymentPluginRegistry()
     .list()
-    .filter((plugin) => (plugin.hooks?.plan.summary.ready ?? 0) > 0);
+    .filter((plugin) =>
+      plugin.hooks?.plan.entries.some(
+        ({ status, targetEvent }) => status === 'ready' && handles(targetEvent),
+      ),
+    );
 }
 
 export function hasDeploymentPluginHooks(): boolean {
@@ -207,6 +231,7 @@ export function registerDeploymentPluginHooks(
          */
         context: options.context,
         onGuardFailure,
+        handles: isRunEvent,
       });
       registered += registration.registered;
     } catch (error) {
@@ -215,3 +240,89 @@ export function registerDeploymentPluginHooks(
   }
   return registered;
 }
+
+/** What people read. */
+const shownName = ({ manifest }: LoadedPlugin): string => manifest.displayName || manifest.name;
+
+/** Beside the limits of the hooks themselves: for starting them and for the way there and back. */
+const SUBMISSION_GRACE_MS = 10_000;
+
+export function getSubmissionPlugins(): SubmissionPlugins | undefined {
+  const plugins = getExecutableHookPlugins(isSubmission);
+  if (plugins.length === 0) {
+    return undefined;
+  }
+  let limitMs = 0;
+  const unanswered = plugins.map((plugin): PluginAnswer => {
+    const failures = (plugin.hooks?.plan.entries ?? []).flatMap((entry) => {
+      if (entry.status !== 'ready' || !isSubmission(entry.targetEvent)) {
+        return [];
+      }
+      limitMs = Math.max(limitMs, getHookLimitMs(entry));
+      return [{ demand: entry.handler.onFailure }];
+    });
+    return { plugin: shownName(plugin), failures, notes: [] };
+  });
+  return {
+    unanswered,
+    limitMs: limitMs + SUBMISSION_GRACE_MS,
+    onGuardFailure: getDeploymentPluginRegistry().onGuardFailure,
+  };
+}
+
+/** Asks every plugin that reads messages, all at once, and folds their answers. */
+export const checkPluginSubmission: SubmissionChecker = async (check, signal) => {
+  const { prompt, sessionId, userId, canAsk, sendUnchecked } = check;
+  const marks: Array<[scope: string, key: string]> = [];
+  const ask = async (plugin: LoadedPlugin): Promise<PluginAnswer> => {
+    const { hooks, dataDirectory, root } = plugin;
+    const name = plugin.manifest.name;
+    if (hooks === undefined || dataDirectory === undefined) {
+      return { plugin: shownName(plugin), failures: [], notes: [] };
+    }
+    const failures: GuardFailure[] = [];
+    const registry = new HookRegistry();
+    registerPluginHooks({
+      registry,
+      pluginId: name,
+      document: hooks.document,
+      plan: hooks.plan,
+      handles: isSubmission,
+      context: { sessionId, userId },
+      onGuardFailure: (failure) => {
+        failures.push(failure);
+        return {};
+      },
+      executor: withOnceDedup(
+        name,
+        userId,
+        createCommandExecutor({ pluginRoot: root, pluginData: dataDirectory }),
+        (scope, key) => marks.push([scope, key]),
+      ),
+    });
+    const { decision, reason, preventContinuation, stopReason, additionalContexts } =
+      await executeHooks({
+        signal,
+        registry,
+        sessionId,
+        input: { hook_event_name: 'UserPromptSubmit', runId: sessionId, prompt },
+      });
+    const refused = decision === 'deny' || preventContinuation === true;
+    return {
+      plugin: shownName(plugin),
+      failures,
+      notes: additionalContexts,
+      ...(refused && { refusal: reason ?? stopReason ?? '' }),
+    };
+  };
+  const answers = await Promise.all(getExecutableHookPlugins(isSubmission).map(ask));
+  signal.throwIfAborted();
+  const { onGuardFailure } = getDeploymentPluginRegistry();
+  const verdict = judgeSubmission(answers, { canAsk, sendUnchecked, onGuardFailure });
+  if (!verdict.ok) {
+    /** The message comes again, and a hook that runs once has to be asked about that one too. */
+    const store = getPluginHookOnceStore();
+    await Promise.all(marks.map(async ([scope, key]) => store.release?.(scope, key)));
+  }
+  return verdict;
+};

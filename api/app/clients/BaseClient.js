@@ -626,6 +626,10 @@ class BaseClient {
       if (referencedQuotes != null) {
         userMessage.quotes = referencedQuotes;
       }
+      const { pluginContext } = readChatTurnState(this.options.req);
+      if (pluginContext != null) {
+        userMessage.pluginContext = pluginContext;
+      }
     }
 
     Object.assign(

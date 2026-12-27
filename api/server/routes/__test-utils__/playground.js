@@ -11,6 +11,10 @@ module.exports = {
   requirePlayground: unavailable,
   handleMessageEdit: jest.requireActual('../../../../packages/api/src/messages/edit')
     .handleMessageEdit,
+  handleMessageSave: jest.requireActual('../../../../packages/api/src/messages/save')
+    .handleMessageSave,
+  /** No plugin asks to see a message. */
+  admitSubmission: async () => ({ ok: true }),
   playgroundHandler: () => unavailable,
   sendHistoryReadError,
   createPlaygroundAuthor: () => unavailable,

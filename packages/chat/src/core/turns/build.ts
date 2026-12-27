@@ -170,6 +170,8 @@ export function buildTurn({
     overrideExpectedPredecessorCreatedAt,
     overrideQueuedMessageOrigin,
     overrideImageEdit,
+    sendUnchecked,
+    editOf,
   } = options;
   const regenerateShaped = isRegenerate || compact;
   const isEditOrContinue = isEdited || isContinued;
@@ -469,6 +471,8 @@ export function buildTurn({
     recoverySteerId: overrideRecoverySteerId,
     expectedPredecessorCreatedAt: overrideExpectedPredecessorCreatedAt,
     queuedMessageOrigin: overrideQueuedMessageOrigin,
+    ...(sendUnchecked === true && { sendUnchecked }),
+    ...(editOf != null && { editOf }),
   };
 
   return {

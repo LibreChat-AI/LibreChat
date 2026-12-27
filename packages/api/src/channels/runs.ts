@@ -10,6 +10,7 @@ import {
   BACKGROUND_SIGN_IN_PATH,
   CHANNEL_SIGN_IN_REQUIRED,
   CHANNEL_RUN_REFUSALS,
+  CHANNEL_REFUSAL_REASON_MAX_CHARS,
   CHANNEL_INBOUND_MAX_FILES,
   CHANNEL_INBOUND_MAX_FILE_BYTES,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
@@ -189,6 +190,7 @@ const prepareResponseBody = z
     /** States that `threadContext` holds only what the asking person wrote. */
     ownThreadText: z.literal(true).optional(),
     refused: z.enum(CHANNEL_RUN_REFUSALS).optional(),
+    refusedReason: z.string().max(CHANNEL_REFUSAL_REASON_MAX_CHARS).optional(),
   })
   .strict();
 /** Fixed wire safety bound, not a provider's rendering limit. Content remains opaque to Agents. */
@@ -1347,7 +1349,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         } satisfies ChannelResponsePreparation);
         return;
       }
-      const { refused } = parsed.data;
+      const { refused, refusedReason } = parsed.data;
       const ending = run.cancellationRequested || refused != null;
       let unstarted = ending && !run.execution.apiKeyId;
       if (ending && run.execution.apiKeyId && !run.execution.responseId) {
@@ -1368,6 +1370,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           binding.fence,
           now(),
           refused,
+          refusedReason,
         );
         res.json({
           settled: await presentRun(channel, settled),

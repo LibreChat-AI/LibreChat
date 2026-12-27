@@ -86,6 +86,7 @@ const DELIVERY_FIELDS = [
   'agentCompletion',
   'agentContinuationAdmission',
   'newConversationId',
+  'pluginContext',
   'sessionRunBudget',
   'sessionRecipient',
   'fixedDispatchVersion',

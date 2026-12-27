@@ -1,0 +1,54 @@
+import { pluginNoteSchema } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import {
+  admitSubmission,
+  filterPluginNotes,
+  SubmissionRefusedError,
+} from '~/agents/hooks/submission';
+import { readChatTurnOrigin } from './origin';
+import { updateChatTurnState } from './state';
+
+interface TurnRequest {
+  body?: { sendUnchecked?: unknown };
+  config?: Pick<AppConfig, 'filters' | 'messageFilter'>;
+  user?: { id?: string };
+}
+
+/**
+ * Lets plugins read the message of a chat turn before anything of the turn is stored, and keeps
+ * what they add for the run. Throws `SubmissionRefusedError` when the message may not go on.
+ * A message queued earlier was read when it was queued. What the server starts by itself, such as
+ * the report of a background task or another try of a schedule, is nobody's message.
+ */
+export async function admitChatTurn(
+  req: TurnRequest,
+  { text, conversationId }: { text: string; conversationId: string },
+): Promise<void> {
+  const origin = readChatTurnOrigin(req);
+  const { delivery, schedule, kind = 'user' } = origin ?? {};
+  if (delivery?.agentCompletion != null || schedule?.retryConversationId != null) {
+    return;
+  }
+  if (kind === 'queued' && delivery?.pluginContext !== undefined) {
+    const notes = pluginNoteSchema.array().parse(delivery.pluginContext);
+    updateChatTurnState(req, { pluginContext: filterPluginNotes(notes, req.config) });
+    return;
+  }
+  const canAsk = kind === 'user';
+  const admission = await admitSubmission(
+    {
+      text,
+      canAsk,
+      userId: req.user?.id,
+      sessionId: conversationId,
+      sendUnchecked: canAsk && req.body?.sendUnchecked === true,
+    },
+    req.config,
+  );
+  if (!admission.ok) {
+    throw new SubmissionRefusedError(admission.body);
+  }
+  if (admission.pluginContext?.length) {
+    updateChatTurnState(req, { pluginContext: admission.pluginContext });
+  }
+}

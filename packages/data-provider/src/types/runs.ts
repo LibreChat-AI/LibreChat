@@ -254,6 +254,7 @@ export type TSteerAppliedEvent = {
     /** Quoted excerpts steered with the message (mirrors `SteerContentPart`,
      *  which cannot be imported here without a module cycle). */
     quotes?: string[];
+    pluginContext?: Array<{ plugin: string; text: string }>;
   };
   responseMessageId?: string;
   conversationId?: string;

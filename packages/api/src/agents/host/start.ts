@@ -15,10 +15,12 @@ import {
   setupGracefulShutdown,
 } from '~/app/shutdown';
 import { assertNoWebSecrets, readWorkerTokenNames } from './secrets';
+import { checkSubmissionHere } from '../hooks/submission';
 import { createReadinessHandler } from '~/app/readiness';
 import { configureServerTimeouts } from '~/app/server';
 import { createAzureReplacer } from '~/cdn/response';
 import { abstainFromLeadership } from '~/cluster';
+import { createSubmissionRouter } from './check';
 import { RUN_HANDOVER_PATHS } from './handover';
 import { requireServiceToken } from './intake';
 import { createMetrics } from '~/app/metrics';
@@ -86,6 +88,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   registerShutdownTask('MCP programs', programs.stop, { phase: 'pre-drain' });
   app.use(programs.router);
   app.use(express.json({ limit: '4mb' }));
+  app.use(createSubmissionRouter(checkSubmissionHere));
   /* The web process does not ask `/readyz` before it sends a run. */
   app.use((req, res, next) => {
     if (ready) return next();

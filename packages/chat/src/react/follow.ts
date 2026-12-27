@@ -15,6 +15,7 @@ import type {
   EventApplierEffect,
   GenerationProtocolVersion,
 } from '../core';
+import type { PluginRefusal } from '../core/errors/plugin';
 import {
   Chat,
   MAX_RETRIES,
@@ -40,6 +41,7 @@ import {
   supportsGenerationProtocolV2,
   getPredecessorMismatchStartResponse,
 } from '../core';
+import { readPluginRefusalError } from '../core/errors/plugin';
 import { stopUnanswered } from '../core/transport/stop';
 import { ReactQueryChatState } from './state';
 import { useSnapshot } from './snapshot';
@@ -86,6 +88,8 @@ export type FollowChatOptions = {
    * from the list; its words were the reader's and can be offered back to them.
    */
   onWithdrawn?: (turn: SubmittedTurn) => void;
+  /** A plugin did not let a turn sent from here in. Its rows are gone from the list. */
+  onRefused?: (turn: SubmittedTurn, refusal: PluginRefusal) => void;
   /**
    * The generation under the conversation as its stream names it, and `null` once it is over
    * or lost. What addresses it for everything done to a run in flight: a stop, a steer.
@@ -313,9 +317,12 @@ type Attachment = {
   /**
    * For a turn sent from here that was never admitted, so nothing of it stays in the list:
    * `behind` when another generation had taken the place it was queued for, which is then the
-   * one to follow; `held` when it would have replayed a steer the reader had already dealt with.
+   * one to follow; `held` when it would have replayed a steer the reader had already dealt with;
+   * `refused` when a plugin did not let it in.
    */
-  displaced?: 'behind' | 'held';
+  displaced?: 'behind' | 'held' | 'refused';
+  /** What the plugin that did not let it in answered. */
+  refusal?: PluginRefusal;
   /** For a turn sent from here: its start failed in a way that may still have started it. */
   unanswered?: boolean;
 };
@@ -369,6 +376,7 @@ export function useFollowChat({
   onEvent,
   onFinish,
   onWithdrawn,
+  onRefused,
   onGeneration,
   onRunEnd,
   settlesLost = false,
@@ -387,6 +395,7 @@ export function useFollowChat({
     onEvent,
     onFinish,
     onWithdrawn,
+    onRefused,
     onGeneration,
     onRunEnd,
     settlesLost,
@@ -404,6 +413,7 @@ export function useFollowChat({
     onEvent,
     onFinish,
     onWithdrawn,
+    onRefused,
     onGeneration,
     onRunEnd,
     settlesLost,
@@ -673,6 +683,11 @@ export function useFollowChat({
       error: unknown,
     ): void => {
       const steers = host.current.beside?.steers;
+      const refusal = readPluginRefusalError(error);
+      if (refusal != null && current != null) {
+        current.displaced = 'refused';
+        current.refusal = refusal;
+      }
       if (turn == null || steers == null) {
         return;
       }
@@ -1248,6 +1263,9 @@ export function useFollowChat({
           }
           if (current.withdrawn === true) {
             host.current.onWithdrawn?.(turn);
+          }
+          if (current.refusal != null) {
+            host.current.onRefused?.(turn, current.refusal);
           }
           /**
            * However the turn ended, it may not leave its empty reply behind as one still on its

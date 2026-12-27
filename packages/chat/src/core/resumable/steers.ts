@@ -9,6 +9,7 @@ import type { ResumableSteers, StreamStatusResponse } from './host';
 import type { GenerationProtocolVersion } from '../protocol';
 import type { StartGenerationError } from './start';
 import { supportsGenerationProtocolV2, getGenerationProtocolVersion } from '../protocol';
+import { readPluginRefusal } from '../errors/plugin';
 import { dedupeSteersById } from '../steer/steer';
 import { getRecoverySteerId } from './start';
 
@@ -165,6 +166,11 @@ export function restoreRefusedStart(
       errorData.code === 'INVALID_RECOVERY_REQUEST');
   if (recoveryRejected && recoverySteerId != null && conversationId) {
     steers.blockRecovery(conversationId, recoverySteerId);
+  }
+  const refusal = readPluginRefusal(errorData);
+  if (refusal != null) {
+    steers.restoreQueued(submission, undefined, refusal);
+    return true;
   }
   steers.restoreQueued(submission);
   return true;

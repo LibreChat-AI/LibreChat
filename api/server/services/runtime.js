@@ -21,6 +21,8 @@ const {
   initializeDeploymentPlugins,
   createExpiryReasonWriter,
   registerDeploymentPluginHooks,
+  getSubmissionPlugins,
+  checkPluginSubmission,
   registerBackgroundTaskShutdown,
   warnOnUnreachableDeliveryPaths,
   createAgentEventTerminalHandler,
@@ -124,6 +126,8 @@ const startRuntime = async (app, appConfig) => {
     hasHooks: hasDeploymentPluginHooks,
     hasToolApprovalHooks: hasDeploymentPluginToolApprovalHooks,
     register: registerDeploymentPluginHooks,
+    submissionPlugins: getSubmissionPlugins,
+    checkSubmission: checkPluginSubmission,
   });
   await initializeDeploymentSkills({
     projectRoot,

@@ -564,7 +564,11 @@ function parseCompletion(
       throw new PluginHookFailure('wrote output that is not valid JSON');
     }
     const output = sanitizeOutput(normalizeOutput(parsed, request), request, options);
-    if (request.targetEvent === 'PreToolUse' && !('decision' in output) && namesDecision(parsed)) {
+    if (
+      EVENT_TRAITS[request.targetEvent].exitTwo === 'deny' &&
+      !('decision' in output) &&
+      namesDecision(parsed)
+    ) {
       throw new PluginHookFailure('gave a decision this event does not know');
     }
     return output;

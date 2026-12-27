@@ -126,6 +126,8 @@ const {
   readChatTurnState,
   announceTurn,
   updateChatTurnState,
+  admitChatTurn,
+  SubmissionRefusedError,
   isConcurrencyExempt,
   bindViolationReporter,
   imageAreaMessageFields,
@@ -208,6 +210,10 @@ function getInitializationFailure(error) {
   const projectFailure = getChatProjectTurnFailure(error);
   if (projectFailure) {
     return projectFailure;
+  }
+
+  if (error instanceof SubmissionRefusedError) {
+    return { status: error.status, ...error.body, error: error.message };
   }
 
   const metadata = getAgentErrorMetadata(error);
@@ -329,6 +335,7 @@ function getPreliminaryUserMessage(
     manualSkills,
     alwaysAppliedSkills,
     reasoningOverride,
+    pluginContext,
   },
   conversationId,
   subagentTriggerProjection,
@@ -352,6 +359,7 @@ function getPreliminaryUserMessage(
     conversationId,
     text,
     ...(referencedQuotes != null && { quotes: referencedQuotes }),
+    ...(pluginContext != null && { pluginContext }),
     ...areaFields,
     // Persist the turn's uploaded files on this AWAITED preliminary write so they land on
     // job.metadata.userMessage BEFORE the run can reach its first interrupt. onStart's
@@ -1873,6 +1881,9 @@ async function continueRequest({
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
     updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
+    if (!isCompaction && !isContinued && editedContent == null) {
+      await admitChatTurn(req, { text, conversationId: effectiveConversationId });
+    }
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -1880,7 +1891,11 @@ async function continueRequest({
           stampPreliminaryPrivateTextMessage(
             req,
             getPreliminaryUserMessage(
-              { ...req.body, messageId: preallocatedUserMessageId },
+              {
+                ...req.body,
+                messageId: preallocatedUserMessageId,
+                pluginContext: readChatTurnState(req).pluginContext,
+              },
               conversationId,
               readChatTurnState(req).projection,
               imageAreaMessageFields(req),
@@ -2641,6 +2656,7 @@ async function continueRequest({
                 conversationId: userMsg.conversationId,
                 text: userMsg.text,
                 quotes: userMsg.quotes,
+                pluginContext: userMsg.pluginContext,
                 imageEdit: userMsg.imageEdit,
                 privacyRevision: userMsg.privacyRevision,
                 reasoningOverride: userMsg.reasoningOverride,
