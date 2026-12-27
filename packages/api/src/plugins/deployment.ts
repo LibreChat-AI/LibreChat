@@ -186,7 +186,6 @@ export async function loadPluginsFromDirectory(
   }
 
   const dataRoot = resolveDeploymentPluginDataDirectory(options);
-  await fs.promises.mkdir(dataRoot, { recursive: true });
 
   const candidates = entries
     .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())

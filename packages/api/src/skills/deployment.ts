@@ -218,11 +218,29 @@ export type LoadedSkillDirectory = {
   relativeDirectory: string;
 };
 
+/**
+ * How a source treats supporting files it cannot serve as they are. Without a policy one symlink or
+ * one unsupported file name fails the skill; with one, only that path is left out.
+ */
+export type SkillFilePolicy = {
+  /** Resolves a symlink to the path it may stand for, or `null` when it must not be read. */
+  resolveLink: (link: string) => Promise<string | null>;
+  onSkip: (relativePath: string, reason: string) => void;
+};
+
+type SkillFilePath = {
+  /** Path inside the skill, as its instructions refer to it. */
+  relativePath: string;
+  /** Path the content is read from; differs from the former when a symlink was followed. */
+  filePath: string;
+};
+
 export type SkillIdentity = {
   /** Namespace for the deterministic skill id; keeps same-named skills from different sources distinct. */
   idNamespace?: string;
   /** Agent Plugins package that contributed the skill, when it came from one. */
   plugin?: string;
+  filePolicy?: SkillFilePolicy;
 };
 
 export class DeploymentSkillRegistry {
@@ -722,6 +740,7 @@ export async function loadSkillFromDirectory(
     skillName: name,
     skillDirectory: skillDirectory.directory,
     rootDirectory,
+    filePolicy: identity.filePolicy,
   });
   return {
     _id: skillId,
@@ -755,24 +774,29 @@ async function loadDeploymentSkillFiles({
   skillName,
   skillDirectory,
   rootDirectory,
+  filePolicy,
 }: {
   skillId: Types.ObjectId;
   skillName: string;
   skillDirectory: string;
   rootDirectory: string;
+  filePolicy?: SkillFilePolicy;
 }): Promise<DeploymentSkillFile[]> {
-  const files = await collectSkillFiles(skillDirectory, skillDirectory);
+  const collected = await collectSkillFiles(skillDirectory, '', filePolicy);
+  const files = collected.filter(({ relativePath, filePath }) => {
+    const issues = validateRelativePath(relativePath);
+    if (issues.length === 0) {
+      return true;
+    }
+    const reason = issues.map((issue) => `${issue.field}: ${issue.message}`).join('; ');
+    if (filePolicy === undefined) {
+      throw new Error(`${relativeToRoot(rootDirectory, filePath)}: ${reason}`);
+    }
+    filePolicy.onSkip(relativePath, reason);
+    return false;
+  });
   const rows = await Promise.all(
-    files.map(async (filePath) => {
-      const relativePath = normalizePath(path.relative(skillDirectory, filePath));
-      const issues = validateRelativePath(relativePath);
-      if (issues.length > 0) {
-        throw new Error(
-          `${relativeToRoot(rootDirectory, filePath)}: ${issues
-            .map((issue) => `${issue.field}: ${issue.message}`)
-            .join('; ')}`,
-        );
-      }
+    files.map(async ({ relativePath, filePath }) => {
       const stat = await fs.promises.stat(filePath);
       const mimeType = guessMimeType(relativePath);
       const cache = await readCachedFileContent(filePath, stat.size);
@@ -798,28 +822,63 @@ async function loadDeploymentSkillFiles({
   return rows.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 }
 
-async function collectSkillFiles(root: string, directory: string): Promise<string[]> {
+async function collectSkillFiles(
+  directory: string,
+  prefix: string,
+  filePolicy?: SkillFilePolicy,
+  ancestors: readonly string[] = [],
+): Promise<SkillFilePath[]> {
+  const parents = [...ancestors, await fs.promises.realpath(directory)];
   const entries = await fs.promises.readdir(directory, { withFileTypes: true });
   const results = await Promise.all(
     entries.map(async (entry) => {
       const filePath = path.join(directory, entry.name);
-      const relativePath = normalizePath(path.relative(root, filePath));
+      const relativePath = `${prefix}${entry.name}`;
       if (relativePath === SKILL_MD) {
         return [];
       }
       if (entry.isSymbolicLink()) {
-        throw new Error(`${relativePath}: symlinks are not allowed in deployment skills`);
+        if (filePolicy === undefined) {
+          throw new Error(`${relativePath}: symlinks are not allowed in deployment skills`);
+        }
+        return collectLinkedFiles(filePath, relativePath, filePolicy, parents);
       }
       if (entry.isDirectory()) {
-        return collectSkillFiles(root, filePath);
+        return collectSkillFiles(filePath, `${relativePath}/`, filePolicy, parents);
       }
-      if (!entry.isFile()) {
-        return [];
-      }
-      return [filePath];
+      return entry.isFile() ? [{ relativePath, filePath }] : [];
     }),
   );
   return results.flat();
+}
+
+/** Collects what a symlink stands for, reporting a link that cannot be followed instead of failing. */
+async function collectLinkedFiles(
+  link: string,
+  relativePath: string,
+  filePolicy: SkillFilePolicy,
+  parents: readonly string[],
+): Promise<SkillFilePath[]> {
+  const target = await filePolicy.resolveLink(link);
+  if (target === null) {
+    filePolicy.onSkip(relativePath, 'the symlink leads outside the allowed directory');
+    return [];
+  }
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(target);
+  } catch {
+    filePolicy.onSkip(relativePath, 'the symlink has no readable target');
+    return [];
+  }
+  if (!stat.isDirectory()) {
+    return stat.isFile() ? [{ relativePath, filePath: target }] : [];
+  }
+  if (parents.includes(target)) {
+    filePolicy.onSkip(relativePath, 'the symlink leads back to a directory that contains it');
+    return [];
+  }
+  return collectSkillFiles(target, `${relativePath}/`, filePolicy, parents);
 }
 
 async function readCachedFileContent(

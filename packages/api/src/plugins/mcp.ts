@@ -1,26 +1,45 @@
 import path from 'path';
 import { normalizeServerName } from 'librechat-data-provider';
 import type { PluginDiagnostic, PluginMcpOptions, PluginMcpServer } from './types';
+import type { AgentPluginsVersion } from './constants';
 import {
   PLUGIN_MCP_FILE,
   PLUGIN_DATA_VAR,
   PLUGIN_ROOT_VAR,
-  PLUGIN_MCP_SCHEMA_ID,
+  pluginSchemaVersion,
+  AGENT_PLUGINS_VERSIONS,
 } from './constants';
 import { isPluginRelativePath, isWithinRoot, realpathAllowingMissing } from './paths';
 import { MCP_PLUGIN_SOURCE } from '~/utils/env';
 
 const PLACEHOLDER_PATTERN = /\$\{(PLUGIN_ROOT|PLUGIN_DATA)\}/g;
-const SCHEMA_VERSION_PATTERN = /\/schemas\/(\d+\.\d+\.\d+)\//;
 const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 /** RFC 7230 field-value: visible ASCII, space, horizontal tab, and obs-text. CR, LF, and NUL are rejected. */
 const HTTP_FIELD_VALUE_PATTERN = /^[\t\x20-\x7e\x80-\xff]*$/;
+/** An absolute http(s) URL as written, before the URL parser repairs a sloppy one. */
+const ABSOLUTE_URL_PATTERN = /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i;
 const LOOPBACK_IPV4_PATTERN = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
 const SUPPORTED_TRANSPORTS = new Set(['stdio', 'streamable-http', 'sse']);
 
 const STDIO_FIELDS = new Set(['type', 'command', 'args', 'env', 'cwd']);
 const REMOTE_FIELDS = new Set(['type', 'url', 'headers']);
+
+/**
+ * §7.2.1: headers the client generates to implement HTTP or MCP take precedence over configured
+ * ones. The transports merge configured headers last, so these are left out here instead.
+ */
+const CLIENT_HEADERS = new Set([
+  'accept',
+  'connection',
+  'content-length',
+  'content-type',
+  'host',
+  'last-event-id',
+  'mcp-protocol-version',
+  'mcp-session-id',
+  'transfer-encoding',
+]);
 
 /**
  * Server names become keys on plain configuration objects downstream. These
@@ -32,10 +51,10 @@ const RESERVED_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
 export interface PluginMcpContext {
   /** Filesystem-resolved plugin root. */
   realRoot: string;
-  /** Filesystem-resolved persistent data directory for this plugin instance. */
-  dataDirectory: string;
+  /** Filesystem-resolved persistent data directory for this plugin instance, when it exists. */
+  dataDirectory?: string;
   /** Agent Plugins version declared by `plugin.json`. */
-  declaredVersion: string;
+  declaredVersion: AgentPluginsVersion;
 }
 
 export interface PluginMcpResult {
@@ -56,10 +75,6 @@ export function expandPluginVariables(value: string, root: string, data: string)
   return value.replace(PLACEHOLDER_PATTERN, (_match, name: string) =>
     name === PLUGIN_ROOT_VAR ? root : data,
   );
-}
-
-export function schemaVersion(schemaId: string): string | undefined {
-  return SCHEMA_VERSION_PATTERN.exec(schemaId)?.[1];
 }
 
 function serverLocation(name: string): string {
@@ -138,7 +153,7 @@ async function resolveCommand(
  */
 async function resolveCwd(
   cwd: string,
-  context: PluginMcpContext,
+  context: { realRoot: string; dataDirectory: string },
 ): Promise<{ cwd: string } | { error: string }> {
   const { realRoot, dataDirectory } = context;
   const rootedInData =
@@ -204,10 +219,21 @@ function validateUrl(raw: string): string | null {
   if (url.hash !== '') {
     return '"url" must not contain a fragment';
   }
+  if (!ABSOLUTE_URL_PATTERN.test(raw)) {
+    return `"url" must be written as an absolute URL: ${raw}`;
+  }
   if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
     return '"url" must use https for non-loopback hosts';
   }
   return null;
+}
+
+/**
+ * Windows compares variable names without case and keeps only one spelling, so `Path` has to land on
+ * the `PATH` it replaces. The base environment spells every name in upper case there.
+ */
+function environmentName(name: string): string {
+  return process.platform === 'win32' ? name.toUpperCase() : name;
 }
 
 async function readStdioServer(
@@ -245,22 +271,31 @@ async function readStdioServer(
     return { error: invalidServer(name, resolvedCommand.error) };
   }
 
-  let cwd = context.realRoot;
+  const { realRoot, dataDirectory } = context;
+  if (dataDirectory === undefined) {
+    return {
+      error: invalidServer(
+        name,
+        'stdio servers need the persistent data directory, which is not available for writing',
+      ),
+    };
+  }
+
+  let cwd = realRoot;
   if (server.cwd !== undefined) {
     if (typeof server.cwd !== 'string') {
       return { error: invalidServer(name, '"cwd" must be a string') };
     }
-    const resolvedCwd = await resolveCwd(server.cwd, context);
+    const resolvedCwd = await resolveCwd(server.cwd, { realRoot, dataDirectory });
     if ('error' in resolvedCwd) {
       return { error: invalidServer(name, resolvedCwd.error) };
     }
     cwd = resolvedCwd.cwd;
   }
 
-  const { realRoot, dataDirectory } = context;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(rawEnv)) {
-    env[key] = expandPluginVariables(value, realRoot, dataDirectory);
+    env[environmentName(key)] = expandPluginVariables(value, realRoot, dataDirectory);
   }
   env[PLUGIN_ROOT_VAR] = realRoot;
   env[PLUGIN_DATA_VAR] = dataDirectory;
@@ -277,10 +312,34 @@ async function readStdioServer(
   };
 }
 
+/** Leaves out headers the client owns and gives `Authorization` the spelling a sign-in replaces. */
+function fixedHeaders(
+  name: string,
+  headers: Record<string, string>,
+  diagnostics: PluginDiagnostic[],
+): Record<string, string> {
+  const kept: Record<string, string> = {};
+  for (const [header, value] of Object.entries(headers)) {
+    const lowered = header.toLowerCase();
+    if (CLIENT_HEADERS.has(lowered)) {
+      diagnostics.push({
+        code: 'mcp_header_ignored',
+        severity: 'warning',
+        message: `"${header}" is set by the client and was ignored`,
+        location: serverLocation(name),
+      });
+      continue;
+    }
+    kept[lowered === 'authorization' ? 'Authorization' : header] = value;
+  }
+  return kept;
+}
+
 function readRemoteServer(
   name: string,
   type: 'streamable-http' | 'sse',
   server: Record<string, unknown>,
+  diagnostics: PluginDiagnostic[],
 ): { options: PluginMcpOptions } | { error: PluginDiagnostic } {
   const foreign = hasForeignFields(server, REMOTE_FIELDS);
   if (foreign !== null) {
@@ -304,7 +363,7 @@ function readRemoteServer(
     if (headerError !== null) {
       return { error: invalidServer(name, headerError) };
     }
-    headers = parsed;
+    headers = fixedHeaders(name, parsed, diagnostics);
   }
 
   return {
@@ -317,10 +376,16 @@ function readRemoteServer(
   };
 }
 
+/** §8.1: an object whose member values are objects. Their contents are not looked at. */
+function isExtensionData(value: unknown): boolean {
+  return isPlainObject(value) && Object.values(value).every(isPlainObject);
+}
+
 async function readServer(
   name: string,
   value: unknown,
   context: PluginMcpContext,
+  diagnostics: PluginDiagnostic[],
 ): Promise<{ options: PluginMcpOptions } | { error: PluginDiagnostic }> {
   if (!isPlainObject(value)) {
     return { error: invalidServer(name, 'server configuration must be an object') };
@@ -332,10 +397,18 @@ async function readServer(
   if (!SUPPORTED_TRANSPORTS.has(type)) {
     return { error: invalidServer(name, `"${type}" is not a recognized transport`) };
   }
-  if (type === 'stdio') {
-    return readStdioServer(name, value, context);
+  /** Since 1.1.0 a server may carry extension data; in 1.0.0 it is an unknown field. */
+  const { extensions, ...fields } = value;
+  if (extensions !== undefined && context.declaredVersion === '1.0.0') {
+    return { error: invalidServer(name, `"extensions" is not a valid ${type} server field`) };
   }
-  return readRemoteServer(name, type as 'streamable-http' | 'sse', value);
+  if (extensions !== undefined && !isExtensionData(extensions)) {
+    return { error: invalidServer(name, '"extensions" must be an object of objects') };
+  }
+  if (type === 'stdio') {
+    return readStdioServer(name, fields, context);
+  }
+  return readRemoteServer(name, type as 'streamable-http' | 'sse', fields, diagnostics);
 }
 
 /**
@@ -369,12 +442,12 @@ export async function readMcpConfig(
   if (typeof schemaId !== 'string' || schemaId.length === 0) {
     return disable('mcp.json is missing the required "$schema" field');
   }
-  if (schemaId !== PLUGIN_MCP_SCHEMA_ID) {
+  const declared = pluginSchemaVersion('mcp', schemaId);
+  if (declared === undefined) {
     return disable(
-      `Unsupported Agent Plugins MCP schema "${schemaId}"; this client implements ${PLUGIN_MCP_SCHEMA_ID}`,
+      `Unsupported Agent Plugins MCP schema "${schemaId}"; this client implements versions ${AGENT_PLUGINS_VERSIONS.join(', ')}`,
     );
   }
-  const declared = schemaVersion(schemaId);
   if (declared !== context.declaredVersion) {
     return {
       servers: [],
@@ -415,7 +488,7 @@ export async function readMcpConfig(
       );
       continue;
     }
-    const result = await readServer(name, value, context);
+    const result = await readServer(name, value, context, diagnostics);
     if ('error' in result) {
       diagnostics.push(result.error);
       continue;

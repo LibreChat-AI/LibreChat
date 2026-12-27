@@ -105,6 +105,16 @@ export async function loadPluginSkills(
         {
           idNamespace: `plugin-skill:${pluginName}`,
           plugin: pluginName,
+          filePolicy: {
+            resolveLink: (link) => resolveWithinRoot(realRoot, link),
+            onSkip: (relativePath, reason) =>
+              diagnostics.push({
+                code: 'skill_file_skipped',
+                severity: 'warning',
+                message: `A file of this skill was left out: ${reason}`,
+                location: `${relativeDirectory}/${relativePath}`,
+              }),
+          },
         },
       );
       if (seenNames.has(skill.name)) {
