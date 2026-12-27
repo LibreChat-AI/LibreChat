@@ -241,13 +241,12 @@ describe('documents read by the extraction service', () => {
     answer = () => undefined;
     const controller = new AbortController();
     const file = await upload('sample.docx', DOCX);
-    const pending = parseDocument({ file, signal: controller.signal });
-    const settled = await expect(pending).rejects.toMatchObject({ code: 'DEADLINE' });
+    const failure = parseDocument({ file, signal: controller.signal }).catch((error) => error);
     while (!seen.length) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     controller.abort();
-    await settled;
+    expect(await failure).toMatchObject({ code: 'DEADLINE' });
     while (!dropped) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
