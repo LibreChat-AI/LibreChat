@@ -95,6 +95,18 @@ export function getHttpStatus(error: unknown): number | undefined {
   return error instanceof SseError ? error.code : undefined;
 }
 
+/** `HeaderMismatch` of protocol revision 2026-07-28, which the SDK does not name for clients. */
+const HEADER_MISMATCH = -32020;
+
+const UNANSWERED_QUESTION =
+  'The server needs an answer from the person before it goes on, which LibreChat does not support yet.';
+
+const isQuestion = (data: unknown): boolean =>
+  typeof data === 'object' &&
+  data !== null &&
+  'resultType' in data &&
+  data.resultType === 'input_required';
+
 /**
  * The SDK's errors as the rest of LibreChat knows them: a refused, lost or timed out request is an
  * `McpError` with its JSON-RPC number, and a 403 that asks for more scope keeps its status.
@@ -109,8 +121,26 @@ export function toMCPError(error: unknown): unknown {
   if (error.code === SdkErrorCode.ConnectionClosed) {
     return new McpError(ErrorCode.ConnectionClosed, error.message, error.data);
   }
+  if (error.code === SdkErrorCode.UnsupportedResultType && isQuestion(error.data)) {
+    return new McpError(ErrorCode.InvalidRequest, UNANSWERED_QUESTION, error.data);
+  }
+  if (error.code === SdkErrorCode.EraNegotiationFailed) {
+    const { cause } = error;
+    const isAnswer = cause instanceof SdkError || cause instanceof SyntaxError;
+    return cause instanceof Error && !isAnswer ? cause : error;
+  }
   return error;
 }
+
+/** Whether a server failed at the question for its protocol revision, as an older one may. */
+export function isRevisionUnanswered(error: unknown): boolean {
+  if (error instanceof McpError) return error.code === ErrorCode.RequestTimeout;
+  return error instanceof SdkError && error.code === SdkErrorCode.EraNegotiationFailed;
+}
+
+/** The server refused a request because its headers do not repeat what the body says. */
+export const isHeaderMismatch = (error: unknown): boolean =>
+  error instanceof McpError && error.code === HEADER_MISMATCH;
 
 /** The SDK reports a failed SSE message only in its own prefix, ahead of what the server wrote. */
 const SSE_MESSAGE_STATUS_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\)/;
