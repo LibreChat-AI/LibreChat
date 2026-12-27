@@ -1,3 +1,4 @@
+import { ZodError } from 'zod';
 import {
   ErrorTypes,
   DEFAULT_MAX_PROVIDER_ERROR_CHARS,
@@ -5,6 +6,11 @@ import {
   stripLangChainTroubleshootingUrl,
 } from 'librechat-data-provider';
 import type { ZodIssue } from 'zod';
+import {
+  SdkAgentRuntimeError,
+  getSdkAgentWriteErrorStatus,
+  SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE,
+} from './sdk';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
@@ -12,7 +18,6 @@ import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { isNothingToSendError } from './remote/empty';
 import { getRunRefusal } from '~/stream/admission';
-import { SdkAgentRuntimeError } from './sdk';
 import { A2ARunError } from './a2a/errors';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
@@ -555,6 +560,40 @@ export function getAgentRouteErrorResponse(
 ): { status: 409 | 500; body: { error: string } } {
   if (isApprovedAgentConflictError(error)) {
     return { status: 409, body: { error: error.message } };
+  }
+  return { status: 500, body: { error: fallbackMessage } };
+}
+
+function isApprovedAgentDocumentTooLargeError(error: unknown): error is { message: string } {
+  return (
+    readErrorField(error, 'name') === 'AgentDocumentTooLargeError' &&
+    readErrorField(error, 'statusCode') === 413 &&
+    typeof readErrorField(error, 'message') === 'string'
+  );
+}
+
+/**
+ * Maps an error caught at an agent duplicate/revert HTTP handler boundary to a status and safe
+ * body. Only recognized domain errors keep their status and approved message; every other error
+ * returns 500 with `fallbackMessage` so database or dependency diagnostics never reach the client.
+ */
+export function getSafeAgentHandlerErrorResponse(
+  error: unknown,
+  fallbackMessage: string,
+  options?: { allowDocumentTooLarge?: boolean },
+): { status: 400 | 409 | 413 | 500; body: { error: string } } {
+  if (isApprovedAgentConflictError(error)) {
+    return { status: 409, body: { error: error.message } };
+  }
+  if (options?.allowDocumentTooLarge && isApprovedAgentDocumentTooLargeError(error)) {
+    return { status: 413, body: { error: error.message } };
+  }
+  if (error instanceof ZodError && getSdkAgentWriteErrorStatus(error) === 400) {
+    const message = error.issues.find(
+      (issue) =>
+        issue.path[0] === 'sdk_runtime' && issue.message === SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE,
+    )?.message;
+    return { status: 400, body: { error: message ?? fallbackMessage } };
   }
   return { status: 500, body: { error: fallbackMessage } };
 }

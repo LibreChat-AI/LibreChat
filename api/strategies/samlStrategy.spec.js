@@ -53,6 +53,7 @@ jest.mock('@librechat/api', () => ({
   createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
   findSamlUser: jest.requireActual('@librechat/api').findSamlUser,
   deleteReplacedAvatar: jest.fn(),
+  saveIdentityProviderAvatar: jest.requireActual('@librechat/api').saveIdentityProviderAvatar,
   provisionSamlUser: jest.requireActual('@librechat/api').provisionSamlUser,
   isEmailDomainAllowed: jest.fn(() => true),
   getBalanceConfig: jest.fn(() => ({
@@ -803,6 +804,35 @@ u7wlOSk+oFzDIO/UILIA
     expect(user).toBeTruthy();
     expect(user.avatar).toBeUndefined();
     expect(getStrategyFunctions).not.toHaveBeenCalled();
+  });
+
+  it('continues login and keeps the existing avatar when saving the SAML avatar fails', async () => {
+    const { findUser, updateProviderUser: updateUser, claimSamlIdentity } = require('~/models');
+    const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+    const previousAvatar = '/images/existing-saml/avatar-old.png';
+    const stored = {
+      _id: 'existing-saml',
+      samlId: baseProfile.nameID,
+      email: baseProfile.email,
+      username: 'samluser',
+      name: 'Saml User',
+      provider: 'saml',
+      avatar: previousAvatar,
+    };
+    findUser.mockResolvedValueOnce({ ...stored });
+    claimSamlIdentity.mockResolvedValueOnce({ ...stored });
+    getStrategyFunctions.mockReturnValueOnce({
+      saveBuffer: jest.fn().mockRejectedValue(new Error('Firebase returned no download URL')),
+    });
+
+    const { user } = await validate({ ...baseProfile });
+
+    expect(user).toBeTruthy();
+    expect(user.avatar).toBe(previousAvatar);
+    expect(updateUser).not.toHaveBeenCalledWith(
+      'existing-saml',
+      expect.objectContaining({ avatar: '' }),
+    );
   });
 
   it('uses the configured SAML picture claim for shared avatar processing', async () => {

@@ -4,6 +4,8 @@ const { FileSources } = require('librechat-data-provider');
 
 const mockUploadData = jest.fn();
 const mockUploadBytes = jest.fn();
+const mockGetDownloadURL = jest.fn();
+const mockDeleteObject = jest.fn();
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
@@ -21,6 +23,8 @@ jest.mock('firebase/storage', () => ({
   ...jest.requireActual('firebase/storage'),
   ref: (_storage, path) => ({ path }),
   uploadBytes: (...args) => mockUploadBytes(...args),
+  getDownloadURL: (...args) => mockGetDownloadURL(...args),
+  deleteObject: (...args) => mockDeleteObject(...args),
 }));
 
 jest.mock('~/models', () => ({ updateUser: jest.fn(), updateFile: jest.fn() }));
@@ -113,5 +117,34 @@ describe.each([
     await save('http://8.8.8.8/file');
     expect(upload).toHaveBeenCalledTimes(1);
     expect(upload.mock.calls[0].find(Buffer.isBuffer).toString()).toBe('public');
+  });
+});
+
+describe('firebase processAvatar', () => {
+  const { updateUser } = require('~/models');
+  const pngBuffer = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=',
+    'base64',
+  );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUploadBytes.mockResolvedValue(undefined);
+    mockDeleteObject.mockResolvedValue(undefined);
+  });
+
+  it('rejects without updating the user avatar when Firebase URL lookup fails', async () => {
+    mockGetDownloadURL.mockRejectedValueOnce(new Error('url lookup failed'));
+
+    await expect(
+      getStrategyFunctions(FileSources.firebase).processAvatar({
+        buffer: pngBuffer,
+        userId: 'user-1',
+        manual: 'true',
+      }),
+    ).rejects.toThrow('Firebase returned no download URL');
+
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(mockDeleteObject).not.toHaveBeenCalled();
   });
 });

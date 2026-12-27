@@ -36,6 +36,11 @@ type StoredActionForUpdate = {
   metadata?: ActionMetadata | null;
 };
 
+type SiblingActionForUpdate = {
+  action_id?: string;
+  metadata?: { domain?: string | null; raw_spec?: string | null } | null;
+};
+
 export type PlanAgentActionUpdateParams = {
   agentActions: string[];
   agentTools: string[];
@@ -47,6 +52,7 @@ export type PlanAgentActionUpdateParams = {
   legacyDomain?: string;
   previousLegacyDomain?: string;
   storedAction?: StoredActionForUpdate | null;
+  siblingActions?: ReadonlyArray<SiblingActionForUpdate>;
 };
 
 export type PlannedAgentActionUpdate = {
@@ -134,6 +140,155 @@ export function buildActionOAuthTokenDeleteQueries(
   ];
 }
 
+type ActionOwnership = {
+  actionIds: Set<string>;
+  domainKeys: Set<string>;
+  /** `null` when the action's OpenAPI spec is missing or unreadable. */
+  operations: Set<string> | null;
+};
+
+function compileActionOwnership(action: {
+  actionId?: string;
+  refDomain?: string | null;
+  metadata?: { domain?: string | null; raw_spec?: string | null } | null;
+}): ActionOwnership {
+  const domainKeys = new Set<string>([
+    ...getActionDomainKeys(action.refDomain),
+    ...getActionDomainKeys(action.metadata?.domain),
+  ]);
+  const ops = getSpecOperationNames(action.metadata?.raw_spec ?? undefined);
+  return {
+    actionIds: new Set(action.actionId ? [action.actionId] : []),
+    domainKeys,
+    operations: ops.length > 0 ? new Set(ops) : null,
+  };
+}
+
+function matchesActionIdTool(tool: string, actionIds: ReadonlySet<string>): boolean {
+  for (const id of actionIds) {
+    if (!id) {
+      continue;
+    }
+    if (isActionTool(tool) ? tool.endsWith(`${actionDelimiter}${id}`) : tool.includes(id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether `owner` can own `tool`: the tool carries `owner`'s action ID, or uses one of `owner`'s
+ * domain keys and either `owner` declares the operation or its spec cannot be read.
+ */
+function canActionOwnTool(tool: string, owner: ActionOwnership): boolean {
+  if (!tool) {
+    return false;
+  }
+  if (matchesActionIdTool(tool, owner.actionIds)) {
+    return true;
+  }
+  const op = matchToolOperationForDomains(tool, owner.domainKeys);
+  if (!op) {
+    return false;
+  }
+  return owner.operations === null || owner.operations.has(op);
+}
+
+function isSharedProtocolKey(key: string): boolean {
+  if (Constants.ENCODED_DOMAIN_LENGTH > 10) {
+    return false;
+  }
+  const httpsPrefix = Buffer.from('https://')
+    .toString('base64')
+    .slice(0, Constants.ENCODED_DOMAIN_LENGTH);
+  if (key === httpsPrefix) {
+    return true;
+  }
+  const httpPrefix = Buffer.from('http://')
+    .toString('base64')
+    .slice(0, Math.min(9, Constants.ENCODED_DOMAIN_LENGTH));
+  return key.startsWith(httpPrefix);
+}
+
+function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
+  if (matchesActionIdTool(tool, owner.actionIds)) {
+    return true;
+  }
+  if (!isActionTool(tool)) {
+    return false;
+  }
+  for (const key of owner.domainKeys) {
+    const suffix = `${actionDelimiter}${key}`;
+    if (tool.length <= suffix.length || !tool.endsWith(suffix)) {
+      continue;
+    }
+    if (!isSharedProtocolKey(key)) {
+      return true;
+    }
+    const op = tool.slice(0, tool.length - suffix.length);
+    if (owner.operations === null || owner.operations.has(op)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function compileRemainingOwners(
+  remainingRefs: ReadonlyArray<{ domain: string; actionId: string }>,
+  siblingActions: ReadonlyArray<SiblingActionForUpdate>,
+): ActionOwnership[] {
+  const byId = new Map<string, SiblingActionForUpdate>();
+  for (const action of siblingActions) {
+    if (action.action_id) {
+      byId.set(action.action_id, action);
+    }
+  }
+  return remainingRefs.map((ref) =>
+    compileActionOwnership({
+      actionId: ref.actionId,
+      refDomain: ref.domain,
+      metadata: byId.get(ref.actionId)?.metadata,
+    }),
+  );
+}
+
+function filterActionToolsByOwnership(
+  existingTools: readonly string[],
+  removedOwner: ActionOwnership,
+  remainingOwners: ReadonlyArray<ActionOwnership>,
+): string[] {
+  return existingTools.filter((tool) => {
+    if (!tool) {
+      return false;
+    }
+    if (!toolBelongsToAction(tool, removedOwner)) {
+      return true;
+    }
+    return remainingOwners.some((owner) => canActionOwnTool(tool, owner));
+  });
+}
+
+function appendIncomingActionTools(
+  retainedTools: readonly string[],
+  incomingFunctions: readonly ActionToolLike[],
+  encodedDomain: string,
+): string[] {
+  const seen = new Set(retainedTools);
+  const incomingTools: string[] = [];
+  for (const fn of incomingFunctions) {
+    const name = fn.function?.name;
+    if (typeof name !== 'string' || name.length === 0) {
+      continue;
+    }
+    const tool = `${name}${actionDelimiter}${encodedDomain}`;
+    if (!seen.has(tool)) {
+      seen.add(tool);
+      incomingTools.push(tool);
+    }
+  }
+  return retainedTools.concat(incomingTools);
+}
+
 export function planAgentActionUpdate({
   agentActions,
   agentTools,
@@ -145,6 +300,7 @@ export function planAgentActionUpdate({
   legacyDomain,
   previousLegacyDomain,
   storedAction,
+  siblingActions,
 }: PlanAgentActionUpdateParams): PlannedAgentActionUpdate {
   const metadataUpdate = storedAction
     ? mergeActionMetadataForUpdate({
@@ -164,34 +320,62 @@ export function planAgentActionUpdate({
     encodedDomain,
   });
 
-  const mergedTools = mergeAgentActionTools({
-    existingTools: agentTools,
-    incomingFunctions,
-    encodedDomain,
-    actionId,
-    requestedActionId,
-    legacyDomain,
-    previousEncodedDomain,
-    previousLegacyDomain,
-    previousRawSpec: storedAction?.metadata?.raw_spec,
-  });
+  const remainingSiblingRefs = actions
+    .map(parseActionRef)
+    .filter(
+      (ref): ref is { domain: string; actionId: string } =>
+        ref != null && ref.actionId !== actionId && ref.actionId !== requestedActionId,
+    );
+  const remainingOwners =
+    siblingActions !== undefined && remainingSiblingRefs.length > 0
+      ? compileRemainingOwners(remainingSiblingRefs, siblingActions)
+      : [];
+  const isUpdate = Boolean(requestedActionId || previousEncodedDomain || storedAction);
 
-  /** If this save moved an action off `previousEncodedDomain` and no remaining attached action
-   *  covers that domain, drop any stray tools targeting the abandoned domain so moving an action
-   *  off a domain cannot uncover a detached action on that domain. */
-  const nextAttachedDomains = getAttachedActionDomainKeys(actions);
-  const abandonedDomains = new Set<string>();
-  if (previousEncodedDomain && previousEncodedDomain !== encodedDomain) {
-    for (const key of getActionDomainKeys(previousEncodedDomain)) {
-      if (!nextAttachedDomains.has(key)) {
-        abandonedDomains.add(key);
-      }
-    }
+  let tools: string[];
+  if (isUpdate && (remainingSiblingRefs.length === 0 || siblingActions !== undefined)) {
+    const storedOps = getSpecOperationNames(storedAction?.metadata?.raw_spec ?? undefined);
+    const incomingOps = incomingFunctions
+      .map((fn) => fn.function?.name)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
+    const replacedOwner: ActionOwnership = {
+      actionIds: new Set([actionId, requestedActionId].filter((id): id is string => Boolean(id))),
+      domainKeys: new Set([
+        ...getActionDomainKeys(previousEncodedDomain),
+        ...getActionDomainKeys(previousLegacyDomain),
+        ...getActionDomainKeys(storedAction?.metadata?.domain),
+        ...getActionDomainKeys(encodedDomain),
+        ...getActionDomainKeys(legacyDomain),
+        ...getActionDomainKeys(incomingMetadata.domain),
+      ]),
+      operations:
+        storedOps.length > 0
+          ? new Set([
+              ...storedOps,
+              ...incomingOps,
+              ...getSpecOperationNames(incomingMetadata.raw_spec ?? undefined),
+            ])
+          : null,
+    };
+    const retainedTools = filterActionToolsByOwnership(agentTools, replacedOwner, remainingOwners);
+    tools = appendIncomingActionTools(retainedTools, incomingFunctions, encodedDomain);
+  } else {
+    const preservedTools = new Set(
+      agentTools.filter((tool) => remainingOwners.some((owner) => canActionOwnTool(tool, owner))),
+    );
+    tools = mergeAgentActionTools({
+      existingTools: agentTools,
+      incomingFunctions,
+      encodedDomain,
+      actionId,
+      requestedActionId,
+      legacyDomain,
+      previousEncodedDomain,
+      previousLegacyDomain,
+      previousRawSpec: storedAction?.metadata?.raw_spec,
+      preservedTools,
+    });
   }
-  const tools =
-    abandonedDomains.size > 0
-      ? mergedTools.filter((tool) => !toolMatchesDomainKeys(tool, abandonedDomains))
-      : mergedTools;
 
   return {
     actionId,
@@ -208,6 +392,7 @@ export function planActionSave({
   agentId,
   requestedActionId,
   storedAction,
+  siblingActions,
   agentActions,
   agentTools,
   incomingFunctions,
@@ -240,6 +425,7 @@ export function planActionSave({
     legacyDomain,
     previousLegacyDomain: existing ? previousLegacyDomain : undefined,
     storedAction: existing ? storedAction : undefined,
+    siblingActions,
   });
   if (
     planned.metadata.raw_spec &&
@@ -262,8 +448,33 @@ export async function planActionSaveForRequest(
   params: Parameters<typeof planActionSave>[0],
   config: ActionPolicyConfig | undefined,
   res: Response,
+  deps?: {
+    getActions?: (
+      query: { actionId: string[]; agentId: string },
+      sensitive: boolean,
+      options?: { primary?: boolean },
+    ) => Promise<SiblingActionForUpdate[]>;
+  },
 ): Promise<(PlannedAgentActionUpdate & { isNew: boolean }) | null> {
-  const result = planActionSave(params);
+  let saveParams = params;
+  if (saveParams.siblingActions === undefined && deps?.getActions) {
+    const existingActionId =
+      saveParams.requestedActionId && saveParams.storedAction?.agent_id === saveParams.agentId
+        ? saveParams.requestedActionId
+        : undefined;
+    const siblingIds = extractActionIds(saveParams.agentActions).filter(
+      (id) => id !== existingActionId,
+    );
+    if (siblingIds.length > 0) {
+      const siblingActions = await deps.getActions(
+        { actionId: siblingIds, agentId: saveParams.agentId },
+        true,
+        { primary: true },
+      );
+      saveParams = { ...saveParams, siblingActions };
+    }
+  }
+  const result = planActionSave(saveParams);
   if (!result.ok) {
     res.status(400).json({ message: result.error.message });
     return null;
@@ -294,6 +505,7 @@ export async function deleteActionAndCredentials(
     getActions: (
       query: { actionId: string; agentId: string },
       sensitive: boolean,
+      options?: { primary?: boolean },
     ) => Promise<
       Array<{
         action_id: string;
@@ -301,7 +513,7 @@ export async function deleteActionAndCredentials(
     >;
   },
 ): Promise<boolean> {
-  const actions = await deps.getActions({ actionId, agentId }, true);
+  const actions = await deps.getActions({ actionId, agentId }, true, { primary: true });
   if (!actions.some((action) => action.action_id === actionId)) return false;
   await Promise.all(buildActionOAuthTokenDeleteQueries(actionId).map(deps.deleteTokens));
   return Boolean(await deps.deleteAction({ actionId, agentId }));
@@ -324,8 +536,9 @@ export async function deleteActionForRequest(
     deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
     deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
     getActions: (
-      query: { actionId: string; agentId: string },
+      query: { actionId: string | string[]; agentId: string },
       sensitive: boolean,
+      options?: { primary?: boolean },
     ) => Promise<
       Array<{
         action_id: string;
@@ -337,27 +550,23 @@ export async function deleteActionForRequest(
   const { agentId, actionId, actions, tools, userId } = params;
   const { actions: updated, domain } = removeAgentActionRef(actions, actionId);
   if (domain) {
-    const existingActions = await deps.getActions({ actionId, agentId }, true);
-    const targetAction = existingActions.find((action) => action.action_id === actionId);
-    const legacyDomain = legacyActionDomainEncode(targetAction?.metadata?.domain ?? undefined);
-    const targetOps = getSpecOperationNames(targetAction?.metadata?.raw_spec ?? undefined);
-    const legacyOpTools = new Set<string>();
-    if (legacyDomain && targetOps.length > 0) {
-      for (const op of targetOps) {
-        legacyOpTools.add(`${op}${actionDelimiter}${legacyDomain}`);
-      }
-    }
-    const domainKeys = new Set(getActionDomainKeys(domain));
-    const updatedTools = tools.filter(
-      (tool) =>
-        !(
-          tool &&
-          (tool.includes(domain) ||
-            tool.includes(actionId) ||
-            toolMatchesDomainKeys(tool, domainKeys) ||
-            legacyOpTools.has(tool))
-        ),
-    );
+    const remainingRefs = updated
+      .map(parseActionRef)
+      .filter((ref): ref is { domain: string; actionId: string } => ref != null);
+    const queryActionId =
+      remainingRefs.length > 0 ? [actionId, ...remainingRefs.map((ref) => ref.actionId)] : actionId;
+    const existingActions = await deps.getActions({ actionId: queryActionId, agentId }, true, {
+      primary: true,
+    });
+    const actionById = new Map(existingActions.map((action) => [action.action_id, action]));
+    const targetAction = actionById.get(actionId);
+    const targetOwner = compileActionOwnership({
+      actionId,
+      refDomain: domain,
+      metadata: targetAction?.metadata,
+    });
+    const remainingOwners = compileRemainingOwners(remainingRefs, existingActions);
+    const updatedTools = filterActionToolsByOwnership(tools, targetOwner, remainingOwners);
     await deps.updateAgent(
       { id: agentId },
       { tools: updatedTools, actions: updated },
@@ -405,7 +614,7 @@ export async function loadAttachedAgentActions<T>(
   return result ?? [];
 }
 
-const PROTOCOL_REGEX = /^https?:\/\//;
+const PROTOCOL_REGEX = /^https?:\/\//i;
 const DOMAIN_SEPARATOR_REGEX = new RegExp(actionDomainSeparator, 'g');
 
 /** Encodes a domain the same way `ActionService.domainParser(domain, true)` does. */
@@ -440,9 +649,19 @@ export function getActionDomainKeys(domain?: string | null): string[] {
       keys.add(key.replace(DOMAIN_SEPARATOR_REGEX, '_'));
     }
   };
-  addKey(encodeActionDomainName(domain));
-  addKey(legacyActionDomainEncode(domain));
-  addKey(domain);
+  const addVariants = (value: string): void => {
+    addKey(encodeActionDomainName(value));
+    addKey(legacyActionDomainEncode(value));
+    addKey(value);
+  };
+  addVariants(domain);
+  const lower = domain.toLowerCase();
+  if (
+    lower !== domain &&
+    (domain.includes('.') || PROTOCOL_REGEX.test(domain) || domain.includes(actionDomainSeparator))
+  ) {
+    addVariants(lower);
+  }
   return Array.from(keys);
 }
 

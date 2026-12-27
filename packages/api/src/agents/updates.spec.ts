@@ -1460,3 +1460,41 @@ describe('toUpdatableAgent', () => {
     expect(toUpdatableAgent(null)).toBeNull();
   });
 });
+
+describe('legacy OCR migration on updateAgent', () => {
+  it('respects an explicit empty or changed tools list when migrating stored OCR resources', async () => {
+    const saved = await saveAgent({
+      tools: [EToolResources.ocr, EToolResources.execute_code],
+      tool_resources: {
+        [EToolResources.ocr]: { file_ids: ['ocr-file-1'] },
+      },
+    });
+    const deps = makeDeps();
+
+    const cleared = await updateAgent(await authorize(saved.id), { tools: [] }, makeContext(deps));
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) {
+      expect(cleared.value.tools).toEqual([]);
+      expect(cleared.value.tool_resources?.[EToolResources.ocr]).toBeUndefined();
+      expect(cleared.value.tool_resources?.[EToolResources.context]?.file_ids).toEqual([
+        'ocr-file-1',
+      ]);
+    }
+
+    const savedSecond = await saveAgent({
+      tools: [EToolResources.ocr, EToolResources.execute_code],
+      tool_resources: {
+        [EToolResources.ocr]: { file_ids: ['ocr-file-2'] },
+      },
+    });
+    const replaced = await updateAgent(
+      await authorize(savedSecond.id),
+      { tools: ['web_search'] },
+      makeContext(deps),
+    );
+    expect(replaced.ok).toBe(true);
+    if (replaced.ok) {
+      expect(replaced.value.tools).toEqual(['web_search']);
+    }
+  });
+});

@@ -455,7 +455,7 @@ async function runUpdateAgent(
   if (ocrConversion.tool_resources) {
     updateData.tool_resources = ocrConversion.tool_resources;
   }
-  if (ocrConversion.tools) {
+  if (ocrConversion.tools !== undefined) {
     updateData.tools = ocrConversion.tools;
   }
 

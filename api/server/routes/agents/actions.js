@@ -119,7 +119,9 @@ router.post(
       // Permissions already validated by middleware - load agent directly
       initialPromises.push(db.getAgent({ id: agent_id }));
       if (requestedActionId) {
-        initialPromises.push(db.getActions({ actionId: requestedActionId }, true));
+        initialPromises.push(
+          db.getActions({ actionId: requestedActionId }, true, { primary: true }),
+        );
       }
 
       /** @type {[Agent, [Action|undefined]]} */
@@ -152,6 +154,7 @@ router.post(
         },
         appConfig,
         res,
+        { getActions: db.getActions },
       );
       if (!plannedUpdate) return;
       const action_id = plannedUpdate.actionId;

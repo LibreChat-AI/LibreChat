@@ -2705,25 +2705,63 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(agentInDb.tool_resources.file_search.file_ids).toEqual([orphan]);
       });
 
-      test('prunes incoming file_ids when the file ownership check fails', async () => {
+      test('fails the write and keeps existing file references when the file lookup fails', async () => {
         const db = require('~/models');
+        const keeper = `file_${uuidv4()}`;
+        await createFileDoc(keeper, existingAgentAuthorId);
+        await Agent.updateOne(
+          { id: existingAgentId },
+          { $set: { tool_resources: { file_search: { file_ids: [keeper] } } } },
+        );
+        const before = await Agent.findOne({ id: existingAgentId }).lean();
         jest.spyOn(db, 'getFiles').mockRejectedValueOnce(new Error('transient DB error'));
 
-        const orphan = `file_${uuidv4()}`;
         mockReq.user.id = existingAgentAuthorId.toString();
         mockReq.params.id = existingAgentId;
         mockReq.body = {
-          name: 'Save Succeeds',
-          tool_resources: { file_search: { file_ids: [orphan] } },
+          name: 'Should Not Save',
+          tool_resources: { file_search: { file_ids: [keeper] } },
         };
 
         await updateAgentHandler(mockReq, mockRes);
 
-        expect(mockRes.status).not.toHaveBeenCalledWith(500);
-        expect(mockRes.json).toHaveBeenCalled();
+        expect(mockRes.status).toHaveBeenCalledWith(500);
         const agentInDb = await Agent.findOne({ id: existingAgentId }).lean();
-        expect(agentInDb.name).toBe('Save Succeeds');
-        expect(agentInDb.tool_resources.file_search.file_ids).toEqual([]);
+        expect(agentInDb.name).toBe(before.name);
+        expect(agentInDb.tool_resources.file_search.file_ids).toEqual([keeper]);
+
+        mockRes.status.mockClear();
+        mockRes.json.mockClear();
+        jest.spyOn(db, 'getFiles').mockRejectedValueOnce(new Error('mongo replica secret detail'));
+        mockReq.params = { id: existingAgentId };
+        await duplicateAgentHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to duplicate agent' });
+
+        mockRes.status.mockClear();
+        mockRes.json.mockClear();
+        await Agent.updateOne(
+          { id: existingAgentId },
+          {
+            $set: {
+              versions: [
+                {
+                  name: before.name,
+                  provider: before.provider,
+                  model: before.model,
+                  tools: [],
+                  tool_resources: { file_search: { file_ids: [keeper] } },
+                },
+              ],
+            },
+          },
+        );
+        jest.spyOn(db, 'getFiles').mockRejectedValueOnce(new Error('mongo replica secret detail'));
+        mockReq.params = { id: existingAgentId };
+        mockReq.body = { version_index: 0 };
+        await revertAgentVersionHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to revert agent version' });
       });
 
       test('strips file_ids owned by another user from incoming tool_resources', async () => {
@@ -8248,6 +8286,59 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(mockRes.status).toHaveBeenCalledWith(201);
         const response = mockRes.json.mock.calls[0][0];
         expect(response.instructionsPrompt).toEqual(instructionsPrompt);
+      });
+
+      test('keeps the previous avatar and removes the replacement when persisting the agent fails', async () => {
+        const db = require('~/models');
+        const oldAvatar = {
+          filepath: '/images/user-1/agent-a1-avatar-1000.png?manual=false',
+          source: FileSources.local,
+        };
+        const newAvatarUrl = '/images/user-1/agent-a1-avatar-2000.png?manual=false';
+        const deleteFile = jest.fn().mockResolvedValue(undefined);
+        const processAvatar = jest.fn().mockResolvedValue(newAvatarUrl);
+        getStrategyFunctions.mockReturnValue({ processAvatar, deleteFile });
+
+        const agent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: mockReq.user.id,
+          name: 'Avatar Persist Failure Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          avatar: oldAvatar,
+        });
+        const updateSpy = jest
+          .spyOn(db, 'updateAgent')
+          .mockRejectedValueOnce(new Error('database write failed'));
+        const getAgentSpy = jest.spyOn(db, 'getAgent');
+
+        mockReq.params = { agent_id: agent.id };
+        mockReq.file = { path: createTempAvatarFile(), originalname: 'avatar.png' };
+
+        try {
+          await uploadAgentAvatarHandler(mockReq, mockRes);
+          expect(getAgentSpy).toHaveBeenCalledWith(
+            { id: agent.id },
+            { avatar: 1 },
+            { primary: true },
+          );
+        } finally {
+          updateSpy.mockRestore();
+          getAgentSpy.mockRestore();
+        }
+
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(deleteFile).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ filepath: oldAvatar.filepath }),
+        );
+        expect(deleteFile).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ filepath: newAvatarUrl }),
+        );
+        const persisted = await Agent.findOne({ id: agent.id }).lean();
+        expect(persisted.avatar).toEqual(oldAvatar);
       });
     });
 

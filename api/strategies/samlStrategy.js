@@ -20,6 +20,7 @@ const {
   withSamlRequestCorrelation,
   TRANSIENT_SAML_NAME_ID_FORMAT,
   deleteReplacedAvatar,
+  saveIdentityProviderAvatar,
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -272,23 +273,26 @@ function createSamlCallback(existingUsersOnly = false) {
 
           const fileStrategy = getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER);
           const { saveBuffer } = getStrategyFunctions(fileStrategy);
-          const imagePath = await saveBuffer(
-            getAvatarSaveParams(fileStrategy, {
+          await saveIdentityProviderAvatar({
+            saveBuffer,
+            params: getAvatarSaveParams(fileStrategy, {
               fileName,
               userId,
               buffer: imageBuffer,
               tenantId: user.tenantId,
             }),
-          );
-          const previous = user.avatar;
-          user = await updateUser(user._id, { avatar: imagePath ?? '' });
-          await deleteReplacedAvatar({
-            previous,
-            next: imagePath,
-            user: { id: userId, tenantId: user.tenantId },
-            config: appConfig,
-            strategy: fileStrategy,
-            getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+            save: async (imagePath) => {
+              const previous = user.avatar;
+              user = await updateUser(user._id, { avatar: imagePath });
+              await deleteReplacedAvatar({
+                previous,
+                next: imagePath,
+                user: { id: userId, tenantId: user.tenantId },
+                config: appConfig,
+                strategy: fileStrategy,
+                getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+              });
+            },
           });
         }
       }
