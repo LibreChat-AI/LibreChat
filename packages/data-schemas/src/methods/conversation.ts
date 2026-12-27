@@ -5198,7 +5198,6 @@ export function createConversationMethods(
        */
       const deleteWave = async (wave: DeletionConversation[]) => {
         const groups = new Map<string, { tags: string[]; ids: string[] }>();
-        const rest = new Set(wave.map((conversation) => conversation.conversationId));
         for (const { conversationId, tags } of wave) {
           if (!tags?.length) continue;
           const unique = [...new Set(tags)].sort();
@@ -5209,38 +5208,25 @@ export function createConversationMethods(
         }
         const total = { acknowledged: true, deletedCount: 0 };
         const gone = new Set<string>();
-        const remove = async (filter: QueryFilter<IConversation>): Promise<number> => {
-          const result = await Conversation.deleteMany({ ...filter, user });
+        /* Deleted by id alone, so none of a command's chats is left once it succeeds. */
+        const remove = async (ids: string[]): Promise<number> => {
+          const result = await Conversation.deleteMany({ user, conversationId: { $in: ids } });
           total.acknowledged &&= result.acknowledged;
           total.deletedCount += result.deletedCount;
+          for (const id of ids) gone.add(id);
           return result.deletedCount;
-        };
-        const drop = (ids: string[]) => {
-          for (const id of ids) {
-            rest.delete(id);
-            gone.add(id);
-          }
         };
         try {
           for (const { tags, ids } of groups.values()) {
-            /* A chat that gave up its bookmarks since the read has released them already. */
-            const removed = await remove({ conversationId: { $in: ids }, tags: { $in: tags } });
-            if (removed === ids.length) drop(ids);
+            const removed = await remove(ids);
             await decrementTagCounts(
               mongoose,
               user,
               tags.flatMap((tag) => new Array<string>(removed).fill(tag)),
             );
-            if (removed === ids.length) continue;
-            /* Short of the whole group, only a read says which of them are still there. */
-            const left = new Set<string>(
-              await retryCascadeOperation(() =>
-                Conversation.distinct('conversationId', { user, conversationId: { $in: ids } }),
-              ),
-            );
-            drop(ids.filter((id) => !left.has(id)));
           }
-          if (rest.size > 0) await remove({ conversationId: { $in: [...rest] } });
+          const rest = wave.filter(({ conversationId }) => !gone.has(conversationId));
+          if (rest.length > 0) await remove(rest.map(({ conversationId }) => conversationId));
           return { ...total, removed: wave, failed: false as const };
         } catch (error) {
           const removed = wave.filter(({ conversationId }) => gone.has(conversationId));
@@ -5329,14 +5315,11 @@ export function createConversationMethods(
           seen.add(conversation.conversationId);
           deletedConversations.push(conversation);
         }
-        if (result.failed) {
-          failure = result;
-          break;
-        }
+        if (result.failed) failure ??= result;
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
-            'subagentThread.parentConversationId': { $in: waveIds },
+            'subagentThread.parentConversationId': { $in: removedIds },
           })
             .select('conversationId tenantId chatProjectId tags')
             .lean<DeletionConversation[]>(),

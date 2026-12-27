@@ -5097,6 +5097,20 @@ describe('Conversation Operations', () => {
           chatProjectId: String(projects[index]._id),
         })),
       );
+      await Conversation.create({
+        conversationId: uuidv4(),
+        user: 'user123',
+        endpoint: EModelEndpoint.agents,
+        subagentThread: {
+          rootConversationId: chats[1].conversationId,
+          parentConversationId: chats[1].conversationId,
+          parentMessageId: uuidv4(),
+          parentToolCallId: 'tool-1',
+          subagentType: 'agent-child',
+          subagentKind: 'agent' as const,
+          depth: 1,
+        },
+      });
       const grants = mongoose.models.ToolApprovalGrant.collection;
       await grants.insertMany(
         chats.map(({ conversationId }) => ({ user: 'user123', conversationId })),
@@ -5114,14 +5128,11 @@ describe('Conversation Operations', () => {
       await expect(
         deleteConvos(
           'user123',
-          {},
+          { conversationId: { $in: chats.map(({ conversationId }) => conversationId) } },
           {
-            beforeDelete: async () => {
+            beforeDelete: async (ids) => {
+              if (!ids.includes(chats[0].conversationId)) return;
               await deleteConvos('user123', { conversationId: chats[0].conversationId });
-              /* The read that finds which chats of that command are left fails once. */
-              jest
-                .spyOn(Conversation, 'distinct')
-                .mockRejectedValueOnce(new Error('lookup unavailable'));
             },
           },
         ),
