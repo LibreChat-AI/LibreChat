@@ -11,7 +11,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Constants } from '@librechat/agents';
-import { WORKSPACE_QUARANTINED_NOTICE } from 'librechat-data-provider';
+import { openapiToFunction, WORKSPACE_QUARANTINED_NOTICE } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
@@ -979,6 +979,33 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(capturedArgs).toEqual([{ code: 'echo hi', timeout: 30000 }]);
+    });
+
+    it('gives an action without parameters an object, not the text of one', async () => {
+      const { zodSchemas } = openapiToFunction(
+        {
+          openapi: '3.0.0',
+          info: { title: 'Clock', version: '1.0.0' },
+          servers: [{ url: 'https://api.example.com' }],
+          paths: { '/clock': { get: { operationId: 'getClock', responses: {} } } },
+        },
+        true,
+      );
+      const received: unknown[] = [];
+      const clock = tool(
+        async (input: unknown) => {
+          received.push(input);
+          return '12:00';
+        },
+        { name: 'getClock', description: 'The time', schema: zodSchemas?.getClock },
+      );
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [clock] }),
+      });
+
+      await invokeHandler(handler, [{ id: 'call_clock', name: 'getClock', args: {} }]);
+
+      expect(received).toEqual([{}]);
     });
 
     it('preserves JSON-looking strings for string-schema tools', async () => {

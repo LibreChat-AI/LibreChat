@@ -957,8 +957,11 @@ export function openapiToFunction(
 
       requestBuilders[operationId] = actionRequest;
 
-      if (generateZodSchemas && (fields.length > 0 || bodyPolicy)) {
-        const schema = openAPISchemaToZod(parametersSchema, openapiSpec.components, budget);
+      if (generateZodSchemas) {
+        const schema =
+          fields.length === 0 && !bodyPolicy
+            ? z.object({})
+            : openAPISchemaToZod(parametersSchema, openapiSpec.components, budget);
         if (bodyPolicy) {
           const policy = bodyPolicy;
           const envelope = schema instanceof z.ZodObject ? schema : z.object({});
