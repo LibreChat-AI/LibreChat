@@ -20,6 +20,7 @@ import {
 } from '~/credentials';
 import { configureImageCredentials } from '~/files/credentials';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
+import { checkFilterActions } from '~/protection/startup';
 import { isEnabled, checkEmailConfig } from '~/utils';
 import { configureHashPool } from '~/auth/hashing';
 import { handleRateLimits } from './limits';
@@ -377,6 +378,7 @@ export async function performStartupChecks(appConfig?: AppConfig): Promise<void>
   }
   if (appConfig) {
     checkInterfaceConfig(appConfig);
+    checkFilterActions(appConfig.filters);
   }
   if (appConfig?.config) {
     checkConfig(appConfig.config);
