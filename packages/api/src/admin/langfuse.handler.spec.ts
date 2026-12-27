@@ -1,6 +1,9 @@
 process.env.CREDS_KEY =
   process.env.CREDS_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
+import mongoose from 'mongoose';
+import { PrincipalType } from 'librechat-data-provider';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import type {
   TLangfuseUnavailableReason,
   TLangfuseUnavailableResponse,
@@ -944,64 +947,6 @@ describe('createAdminLangfuseHandlers', () => {
           verification_result: 'skipped',
         }),
       );
-    });
-
-    it('keeps a connection saved while a toggle was in flight', async () => {
-      let stored: Record<string, unknown> = {
-        enabled: false,
-        destination: 'eu',
-        publicKey: 'pk-old',
-        secretKey: encryptV3('sk-old'),
-        projectId: 'project-old',
-      };
-      let holdToggle: (() => Promise<void>) | undefined;
-      const { handlers } = createHandlers({
-        findConfigByPrincipal: jest.fn(async () => {
-          const seen = baseConfigDoc({ ...stored });
-          const hold = holdToggle;
-          holdToggle = undefined;
-          await hold?.();
-          return seen;
-        }),
-        patchConfigFields: jest.fn(async (_pt, _pid, _pm, fields: Record<string, unknown>) => {
-          stored = { ...stored, ...rehydrate(fields) };
-          return baseConfigDoc({ ...stored });
-        }),
-      });
-      global.fetch = jest
-        .fn()
-        .mockResolvedValue(projectResponse('project-new')) as unknown as typeof fetch;
-      const replacement = mockRes();
-      holdToggle = () =>
-        handlers
-          .updateConnection(
-            mockReq({
-              body: {
-                enabled: false,
-                destination: 'us',
-                publicKey: 'pk-new',
-                secretKey: 'sk-new',
-              },
-            }),
-            replacement,
-          )
-          .then(() => undefined);
-      const toggle = mockRes();
-
-      await handlers.updateConnection(
-        mockReq({ body: { enabled: true, destination: 'eu', publicKey: 'pk-old' } }),
-        toggle,
-      );
-
-      expect(replacement.statusCode).toBe(200);
-      expect(toggle.statusCode).toBe(200);
-      expect(stored).toMatchObject({
-        enabled: true,
-        destination: 'us',
-        publicKey: 'pk-new',
-        projectId: 'project-new',
-      });
-      expect(toggle.body).toMatchObject({ destination: 'us', publicKey: 'pk-new' });
     });
 
     it('allows an existing connection to be disabled after its destination is removed', async () => {
@@ -2873,6 +2818,76 @@ describe('createAdminLangfuseHandlers', () => {
         tenantId: undefined,
       });
       delete process.env.LANGFUSE_PROJECT_ID;
+    });
+  });
+});
+
+describe('a Langfuse toggle against the stored config', () => {
+  let mongo: MongoMemoryServer;
+  let dataSchemas: typeof import('@librechat/data-schemas');
+  let methods: ReturnType<typeof import('@librechat/data-schemas').createMethods>;
+
+  beforeAll(async () => {
+    dataSchemas = await import('@librechat/data-schemas');
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    dataSchemas.createModels(mongoose);
+    methods = dataSchemas.createMethods(mongoose);
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo.stop();
+  });
+
+  it('keeps a connection saved while the toggle was in flight', async () => {
+    let holdToggle: (() => Promise<void>) | undefined;
+    const { handlers } = createHandlers({
+      findConfigByPrincipal: async (...args: Parameters<typeof methods.findConfigByPrincipal>) => {
+        const seen = await methods.findConfigByPrincipal(...args);
+        const hold = holdToggle;
+        holdToggle = undefined;
+        await hold?.();
+        return seen;
+      },
+      patchConfigFields: methods.patchConfigFields,
+      toggleConfigActive: methods.toggleConfigActive,
+    });
+    const save = async (body: Record<string, unknown>, project = 'project-1') => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(projectResponse(project)) as unknown as typeof fetch;
+      const res = mockRes();
+      await handlers.updateConnection(mockReq({ body }), res);
+      return res;
+    };
+
+    await dataSchemas.tenantStorage.run({ tenantId: 't1' }, async () => {
+      await save(
+        { enabled: false, destination: 'eu', publicKey: 'pk-old', secretKey: 'sk-old' },
+        'project-old',
+      );
+      let replacement: MockRes | undefined;
+      holdToggle = async () => {
+        replacement = await save(
+          { enabled: false, destination: 'us', publicKey: 'pk-new', secretKey: 'sk-new' },
+          'project-new',
+        );
+      };
+
+      const toggle = await save({ enabled: true, destination: 'eu', publicKey: 'pk-old' });
+
+      expect(replacement?.statusCode).toBe(200);
+      expect(toggle.statusCode).toBe(200);
+      const config = await methods.findConfigByPrincipal(PrincipalType.ROLE, '__base__');
+      expect(config?.overrides).toMatchObject({
+        langfuse: {
+          enabled: true,
+          destination: 'us',
+          publicKey: 'pk-new',
+          projectId: 'project-new',
+        },
+      });
     });
   });
 });
