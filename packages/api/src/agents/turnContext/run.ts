@@ -122,10 +122,15 @@ export async function openRunContext(
 
   const { stored, clock } = params;
   const messages = dateTurnMessages(params.messages, stored, clock);
+  /** A turn may end with an answer or a tool result. One without a message of the person changes
+   *  nothing in the prompt: their next message tells what is new. */
+  let sent = messages.length - 1;
+  while (sent >= stored && messages[sent].role !== 'user') sent--;
   const context = await resolveTurnContext(
     {
       req,
       messages,
+      ...(sent >= stored && { index: sent }),
       conversationId,
       agent: primary,
       agents: handoffs,

@@ -128,6 +128,50 @@ test('three turns read the same whichever way they come in', { timeout }, async 
   }
 });
 
+test('what is new is told wherever a turn ends', { timeout }, async () => {
+  await know('They like green paint');
+  const lookup = { type: 'function', name: 'lookup', parameters: { type: 'object' } };
+  const agent = await begin(
+    REMEMBERS,
+    { text: ['One'] },
+    { tools: [{ name: 'lookup', args: {} }] },
+    { text: ['Three'] },
+    { text: ['Four'] },
+  );
+  const send = async (input: unknown, last?: string) => {
+    const previous = last && { previous_response_id: last };
+    const body = { ...ask('responses', agent, '', { store: true, ...previous }), input };
+    const { status, body: answer } = await remote.post('responses', { ...body, tools: [lookup] });
+    assert.equal(status, 200, JSON.stringify(answer));
+    return answer;
+  };
+  const said = (role: string, content: string) => ({ type: 'message', role, content });
+  const first = await send([said('user', 'Question 1')]);
+  await know('They like blue paint');
+  const asked = [said('user', 'Question 2'), said('assistant', 'Let me see')];
+  const second = await send(asked, text(first, 'id'));
+  await know('They like red paint');
+  const call_id = text(second, 'output', 0, 'call_id');
+  const result = { type: 'function_call_output', call_id, output: 'Found' };
+  const third = await send([result], text(second, 'id'));
+  await send([said('user', 'Question 4')], text(third, 'id'));
+
+  const sent = prompts().map((prompt) => at(prompt, 'messages') as Json[]);
+  assert.equal(sent.length, 4);
+  for (const [i, messages] of sent.entries()) {
+    assert.deepEqual(messages[0], sent[0][0], `the instructions of request ${i + 1}`);
+    if (i > 0) assert.deepEqual(messages.slice(0, sent[i - 1].length), sent[i - 1]);
+  }
+  /** The index of the only message that names a colour. */
+  const where = (messages: Json[], colour: string) =>
+    messages.flatMap((message, i) => (JSON.stringify(message).includes(colour) ? [i] : []));
+  const told = where(sent[1], 'blue paint');
+  assert.equal(told.length, 1);
+  assert.match(JSON.stringify(sent[1][told[0]]), /Question 2/);
+  assert.deepEqual(where(sent[2], 'red paint'), [], 'a tool result goes on with the same prompt');
+  assert.deepEqual(where(sent[3], 'red paint'), [sent[3].length - 1]);
+});
+
 test('a tool that is added later is told and works', { timeout }, async () => {
   const added = async (way: Way) => {
     await know('They like green paint');

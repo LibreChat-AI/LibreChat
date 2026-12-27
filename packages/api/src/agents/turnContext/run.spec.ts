@@ -12,12 +12,14 @@ function setup({
   allowed = true,
   anchor = null,
   earlier = [],
+  sent = [asked],
   paused,
 }: {
   config?: object;
   allowed?: boolean;
   anchor?: object[] | null;
   earlier?: RunHistoryMessage[];
+  sent?: RunHistoryMessage[];
   paused?: RunContextParams['paused'];
 } = {}) {
   const db = {
@@ -55,14 +57,7 @@ function setup({
     configServers: {},
     conversationId: 'chat-1',
     mcpManager: { getInstructions: () => ({}) } as unknown as RunContextParams['mcpManager'],
-    messages: [
-      ...earlier,
-      {
-        messageId: 'asked',
-        role: 'user',
-        content: 'And now?',
-      },
-    ],
+    messages: [...earlier, ...sent],
     stored: earlier.length,
     clock: { config, turnStartedAt: NOW, conversationCreatedAt: new Date(NOW).toISOString() },
   };
@@ -72,6 +67,13 @@ function setup({
   } as unknown as Parameters<typeof openRunContext>[1];
   return { db, req, primary, memories, open: () => openRunContext(params, deps) };
 }
+
+const asked: RunHistoryMessage = { messageId: 'asked', role: 'user', content: 'And now?' };
+const answered: RunHistoryMessage = {
+  messageId: 'answered',
+  role: 'assistant',
+  content: 'Let me see',
+};
 
 const earlier: RunHistoryMessage[] = [
   {
@@ -132,6 +134,26 @@ describe('the turn context of a run outside the web chat', () => {
     expect(JSON.stringify(run.primary)).not.toContain('green paint');
     expect(context?.notes?.get(2)).toContain('green paint');
     expect(run.req.turnContextUpdates).toMatchObject({ messageId: 'asked' });
+  });
+
+  it('tells it beside the last message of the person when the turn ends with another', async () => {
+    const anchor = [{ key: 'memory', value: 'blue paint' }];
+    const run = setup({ earlier, anchor, sent: [asked, answered] });
+    const context = await run.open();
+    expect(context?.notes?.get(2)).toContain('green paint');
+    expect(context?.notes?.has(3)).toBe(false);
+    expect(run.req.turnContextUpdates).toMatchObject({ messageId: 'asked' });
+  });
+
+  it('tells nothing with a turn that has no message of the person', async () => {
+    const anchor = [{ key: 'memory', value: 'blue paint' }];
+    const run = setup({ earlier, anchor, sent: [answered] });
+    const context = await run.open();
+    await context?.complete(run.primary);
+    context?.finish();
+    expect(JSON.stringify(run.primary)).toContain('blue paint');
+    expect(JSON.stringify([...(context?.notes?.values() ?? [])])).not.toContain('green paint');
+    expect(run.req.turnContextUpdates).toBeUndefined();
   });
 
   it('keeps an anchored memory from a caller without the right to it', async () => {
