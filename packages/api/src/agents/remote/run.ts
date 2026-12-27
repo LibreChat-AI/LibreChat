@@ -11,6 +11,7 @@ import type {
   RunStep,
   ToolEndEvent,
   MessageDeltaEvent,
+  ProcessedToolCall,
   RunStepDeltaEvent,
   SubagentUpdateEvent,
   SummarizeCompleteEvent,
@@ -34,6 +35,7 @@ import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
+import type { ForwardedCall, RunSummary } from '../responses/types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { RetainedAnswerSource } from '../hitl/answers';
@@ -41,7 +43,6 @@ import type { AgentExecutionEnrollment } from './lifecycle';
 import type { UsageMeter, UsageRecord } from '../meter';
 import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
-import type { RunSummary } from '../responses/types';
 import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
@@ -320,6 +321,7 @@ export interface RemoteRun {
   readCauses: () => ReadonlyMap<string, ToolCause>;
   /** Whether the results of the answer's calls deliver, by call. */
   readRatings: () => ReadonlyMap<string, ToolRating>;
+  readForwards: () => ReadonlyMap<string, ForwardedCall>;
   /** The signatures Gemini gave with the answer, if it gave any. */
   readSignatures: () => GoogleThoughtSignatures | undefined;
   /** The context and the cost of the run so far, if it has a meter. */
@@ -338,6 +340,10 @@ interface RunHelpers {
 }
 
 type ModelEnd = { output?: ModelOutput & { tool_calls?: ReadonlyArray<{ id?: string }> } };
+
+type CompletedStep = {
+  result: ToolEndEvent & { tool_call?: Partial<Pick<ProcessedToolCall, 'dispatched'>> };
+};
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
@@ -427,11 +433,16 @@ function collectAnswer(
   /** The step whose result an answer keeps for a call: a provider may repeat an id in a later step,
    *  and an answer of the API holds the first result under it. */
   const kept = new Map<string, string>();
+  const forwards = new Map<string, ForwardedCall>();
   const completed = collecting[GraphEvents.ON_RUN_STEP_COMPLETED];
   collecting[GraphEvents.ON_RUN_STEP_COMPLETED] = {
-    handle: (name, data: { result: ToolEndEvent } | undefined, ...rest) => {
+    handle: (name, data: CompletedStep | undefined, ...rest) => {
       const { id, tool_call } = data?.result ?? {};
-      if (id && tool_call?.id && !kept.has(tool_call.id)) kept.set(tool_call.id, id);
+      if (id && tool_call?.id && !kept.has(tool_call.id)) {
+        kept.set(tool_call.id, id);
+        const { args, dispatched } = tool_call;
+        if (dispatched) forwards.set(tool_call.id, { args, dispatched });
+      }
       return completed?.handle(name, data, ...rest);
     },
   };
@@ -531,6 +542,7 @@ function collectAnswer(
     readSummary: () => summary,
     readCauses: () => causes,
     readRatings: () => ratings,
+    readForwards: () => forwards,
     readSignatures: () => (signatures.turns || signatures.calls ? signatures : undefined),
     /** Whether the answer keeps the result of this call. */
     keeps: ({ id, stepId }: RatedCall) => id != null && kept.get(id) === stepId,
@@ -739,6 +751,7 @@ export async function createRemoteRun(
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
     readRatings: answer.readRatings,
+    readForwards: answer.readForwards,
     readSignatures: answer.readSignatures,
     readUsage: () =>
       meter?.read({

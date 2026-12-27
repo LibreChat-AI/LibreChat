@@ -3,6 +3,7 @@ import {
   Constants,
   ContentTypes,
   isFailedToolOutput,
+  TOOL_DISPATCHER_NAME,
   normalizeServerName,
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
@@ -12,6 +13,7 @@ import type { InternalMessage } from './service';
 import {
   responseCauses,
   responseRatings,
+  responseForwards,
   responseSubagents,
   responseSummary,
   responseToolRound,
@@ -29,6 +31,8 @@ export interface StoredResponseOutputLayout {
   textParts?: number;
   citations?: CitationReceipt[];
   pendingClientTool?: boolean;
+  /** The caller saw the tool that ran, while the message keeps the call to the dispatcher tool. */
+  forwarded?: true;
   /** Set on the item that an answer was cut off in. Every other item is complete. */
   status?: 'incomplete';
 }
@@ -63,6 +67,7 @@ export function projectResponseMessage(
         | typeof responseSubagents
         | typeof responseCauses
         | typeof responseRatings
+        | typeof responseForwards
       >
     >,
   mcpServerNames?: Readonly<Record<string, string>>,
@@ -104,6 +109,7 @@ export function projectResponseMessage(
       }
       const cause = response[responseCauses]?.get(item.call_id);
       const rating = response[responseRatings]?.get(item.call_id);
+      const forwarded = response[responseForwards]?.get(item.call_id);
       const rawServerName = !isClientTool ? mcpServerNames?.[item.call_id] : undefined;
       const mcpServerName =
         typeof rawServerName === 'string' && rawServerName.length > 0
@@ -113,8 +119,9 @@ export function projectResponseMessage(
         type: ContentTypes.TOOL_CALL,
         tool_call: {
           id: item.call_id,
-          name: item.name,
+          name: forwarded ? TOOL_DISPATCHER_NAME : item.name,
           args: item.arguments,
+          ...forwarded,
           ...(item[responseToolRound] && { roundId: item[responseToolRound] }),
           ...(mcpServerName ? { mcpServerName } : {}),
           ...(isClientTool && response.status === 'completed'

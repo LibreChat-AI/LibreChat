@@ -19,6 +19,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { AnswerPreview } from '../remote/preview';
@@ -182,6 +183,8 @@ export interface ResponseExecutionRuntime {
       agents: Parameters<typeof createRun>[0]['agents'];
       buildPartial: () => Response;
       visibleOutputTokens: number;
+      /** What the prompts of the run start from, if it pauses. */
+      turnContextPin?: TurnContextPin;
       persistence: {
         saveConversation: () => Promise<void>;
         saveInput: () => Promise<void>;
@@ -1010,6 +1013,7 @@ export function createResponseExecutionRuntime(
           partial,
           visibleOutputTokens: visibleOutputTokens(input.visibleOutputTokens),
           checkpointer: config?.checkpointer,
+          turnContextPin: input.turnContextPin,
         },
         {
           storage: admission.storage,

@@ -56,10 +56,12 @@ import {
 import {
   responseCauses,
   responseRatings,
+  responseForwards,
   responseSummary,
   responseSubagents,
   responseSignatures,
   responseUsageRecord,
+  responseCacheReset,
   responseContextMeta,
 } from '../responses/types';
 import {
@@ -112,6 +114,7 @@ import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
 import { announceReply } from '~/conversations/announce';
+import { isStableContextEnabled } from '../promptCache';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -550,6 +553,7 @@ export async function runRemoteResponse(
               userId: principal.userId,
               previousResponseId: previousMessageId,
               ownBranch,
+              withContext: isStableContextEnabled(appConfig),
             },
             { getMessages: deps.db.getMessages },
           )
@@ -604,7 +608,7 @@ export async function runRemoteResponse(
       );
       const {
         primaryConfig,
-        readMemories,
+        memories,
         accessibleSkillIds,
         modelBoundAgents,
         agentToolContexts,
@@ -657,11 +661,36 @@ export async function runRemoteResponse(
       const configServers: OpenAIRunContextParams['configServers'] =
         await services.getConfigServers();
 
+      const clock = keepsConversation
+        ? {
+            config: appConfig,
+            turnStartedAt: runtime.turnStartedAt,
+            conversationCreatedAt: runtime.conversationCreatedAt,
+            body: runtime.requestBody,
+          }
+        : undefined;
+      /** Without a stored conversation there is no later turn that has to read the same. */
+      const turnContext =
+        clock &&
+        (await services.openTurnContext({
+          clock,
+          memories,
+          mcpManager,
+          configServers,
+          conversationId,
+          primary: primaryConfig,
+          handoffs: handoffAgentConfigs.values(),
+          messages: [...previousMessages, ...inputChain.messages],
+          stored: previousMessages.length,
+          paused: isResume ? { pin: execution.turnContextPin } : undefined,
+        }));
+
       await services.applyContext(
         applyRemoteAgentContext,
         {
+          turnContext,
           runAgents: modelBoundAgents,
-          readMemories,
+          readMemories: memories.read,
           mcpManager,
           configServers,
           user: services.user,
@@ -711,14 +740,8 @@ export async function runRemoteResponse(
           skills: primedSkills.skills,
           input: request.input,
           instructions: request.instructions,
-          ...(keepsConversation && {
-            clock: {
-              config: appConfig,
-              turnStartedAt: runtime.turnStartedAt,
-              conversationCreatedAt: runtime.conversationCreatedAt,
-              body: runtime.requestBody,
-            },
-          }),
+          clock,
+          notes: turnContext?.notes,
           chain: inputChain.messages,
           store: request.store,
           background,
@@ -788,6 +811,7 @@ export async function runRemoteResponse(
         codeEnvironmentDecision,
         messages: inputChainMessages,
         parentMessageId,
+        turnContext,
         ...(primaryConfig.manualSkillPrimes?.length && {
           skillCards: buildSkillPrimeContentParts(primaryConfig.manualSkillPrimes, {
             runId: responseId,
@@ -984,6 +1008,7 @@ export async function runRemoteResponse(
           ending,
           causes: answer.readCauses(),
           ratings: answer.readRatings(),
+          forwards: answer.readForwards(),
           signatures: answer.readSignatures(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),
@@ -996,6 +1021,7 @@ export async function runRemoteResponse(
           run,
           causes,
           ratings,
+          forwards,
           summary,
           signatures,
           contextMeta,
@@ -1014,8 +1040,12 @@ export async function runRemoteResponse(
               ...response,
               ...(causes.size > 0 && { [responseCauses]: causes }),
               ...(ratings.size > 0 && { [responseRatings]: ratings }),
+              ...(forwards.size > 0 && { [responseForwards]: forwards }),
               ...(summary && { [responseSummary]: summary }),
               ...(contextMeta && { [responseContextMeta]: contextMeta }),
+              ...(turnContext?.promptCacheReset && {
+                [responseCacheReset]: turnContext.promptCacheReset,
+              }),
               ...(signatures && { [responseSignatures]: signatures }),
               ...(usageRecord && { [responseUsageRecord]: usageRecord }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),

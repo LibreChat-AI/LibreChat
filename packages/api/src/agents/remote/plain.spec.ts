@@ -402,7 +402,12 @@ function createServices(): RemoteAgentServices {
       getToolContext: () => agentToolContexts.get(primaryConfig.id)!,
     }),
     buildScopedContext: async () => new Map(),
-    openMemories: () => async () => ({ contents: [] }),
+    openMemories: () => ({
+      load: async () => undefined,
+      read: async () => ({ contents: [] }),
+      rights: async () => ({ allowed: false, reader: 'key' }),
+    }),
+    openTurnContext: async () => undefined,
     applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),
     files: (host) => ({ ...host, req: bare }),
   };

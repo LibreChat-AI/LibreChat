@@ -58,7 +58,8 @@ export function projectCanonicalResponseTurn(
       !layout.messageId ||
       !layout.parentMessageId ||
       (index > 0 && layout.parentMessageId !== intent.inputs[index - 1].messageId) ||
-      (layout.mcpServerNames !== undefined && !isServerNameMap(layout.mcpServerNames))
+      (layout.mcpServerNames !== undefined && !isServerNameMap(layout.mcpServerNames)) ||
+      (layout.contextUpdates !== undefined && !Array.isArray(layout.contextUpdates))
     )
       throw new Error('Response input ancestry changed');
     const message: InternalMessage = inputs[index];
@@ -73,6 +74,7 @@ export function projectCanonicalResponseTurn(
     return {
       messageId: layout.messageId,
       ...(layout.sentAt && { createdAt: new Date(layout.sentAt) }),
+      ...(layout.contextUpdates && { contextUpdates: layout.contextUpdates }),
       ...(intent.version === 3 &&
         layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
       parentMessageId: layout.parentMessageId,

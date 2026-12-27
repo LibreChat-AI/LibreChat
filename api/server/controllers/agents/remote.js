@@ -41,7 +41,7 @@ const balance = require('~/server/services/Agents/balance');
 const keyRuns = require('~/server/services/Agents/keyRuns');
 const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
 const { getLogStores } = require('~/cache');
-const { getMCPManager } = require('~/config');
+const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const db = require('~/models');
 
 /** What runs of the remote agent API use of this app, bound to one request at a time. */
@@ -82,6 +82,7 @@ module.exports = createRemoteAgentPorts({
   skillLearningDeps: getSkillLearningDeps,
   getTokenConfigStore: () => getLogStores(CacheKeys.TOKEN_CONFIG),
   getMCPManager,
+  getMCPRegistry: getMCPServersRegistry,
   getStrategyFunctions,
   contextualizeModelUsage,
   agentLogHandler: agentLogHandlerObj,

@@ -425,7 +425,7 @@ export async function runRemoteChat(
       );
       const {
         primaryConfig,
-        readMemories,
+        memories,
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
@@ -502,7 +502,7 @@ export async function runRemoteChat(
         applyContext,
         {
           runAgents,
-          readMemories,
+          readMemories: memories.read,
           mcpManager,
           configServers,
           user: services.user,

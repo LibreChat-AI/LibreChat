@@ -30,6 +30,7 @@ function setup({
   use = true,
   config = remembering,
   value = 'blue',
+  primary = { id: 'first' },
 }: {
   entry?: Entry;
   withheld?: boolean;
@@ -37,6 +38,7 @@ function setup({
   use?: boolean;
   config?: object;
   value?: string;
+  primary?: Parameters<typeof openRemoteMemories>[0]['primary'];
 } = {}) {
   const started = entries[entry];
   jest.mocked(getBackgroundResponseWorkerRecord).mockReturnValue(
@@ -56,16 +58,39 @@ function setup({
     })),
     getAgentApiKeyById: jest.fn(async () => started?.key ?? null),
   };
-  const read = openRemoteMemories(
+  const memories = openRemoteMemories(
     {
       req: { user: { ...user, personalization }, config } as unknown as Req,
-      primary: { id: 'first' },
+      primary,
       withheld,
     },
     db as unknown as RemoteMemoryDb,
   );
-  return { read, db };
+  return { ...memories, db };
 }
+
+describe('the memories that a stable context starts from', () => {
+  it('are those of the first agent, if it may read them', async () => {
+    const { rights, load, db } = setup({
+      primary: { ...agent, memory_access: MemoryAccess.read },
+    });
+    await expect(rights()).resolves.toEqual({ allowed: true, reader: 'key' });
+    await expect(load()).resolves.toMatchObject({ withoutKeys: 'blue' });
+    expect(db.getFormattedMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['an agent that has none', { primary: agent }],
+    ['a request that keeps them out', { withheld: true }],
+    ['a person who turned them off', { personalization: { memories: false } }],
+    ['a role without the right', { use: false }],
+  ])('are not read for %s', async (_name, options) => {
+    const primary = { ...agent, memory_access: MemoryAccess.read };
+    const { load, db } = setup({ primary, ...options });
+    await expect(load()).resolves.toBeUndefined();
+    expect(db.getFormattedMemories).not.toHaveBeenCalled();
+  });
+});
 
 describe('what an agent of an API run is told about the person', () => {
   it.each(Object.keys(entries) as Entry[])(

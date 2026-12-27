@@ -78,7 +78,7 @@ export function createResponseTurn({
         ));
       terminal.open({
         prepare: (response) => keep().prepare(response),
-        afterCommit: (response) => keep().announceCanonical(response),
+        afterCommit: (response) => keep().completeCanonical(response),
         saveFailed: async (error) => {
           const response = runtime.failed(written(), error);
           await keep().saveConversation();
@@ -140,6 +140,7 @@ export async function stageResponseTurn(
       agents,
       buildPartial: () => input.response,
       visibleOutputTokens,
+      turnContextPin: input.turnContext?.pin,
       persistence: {
         saveConversation: persistence.saveConversation,
         saveInput: persistence.saveInput,

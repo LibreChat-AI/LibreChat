@@ -4,6 +4,7 @@ import type { Agents, TCheckpointerConfig } from 'librechat-data-provider';
 import type { RunInterruptResult } from '@librechat/agents';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { GenerationJob } from '~/types/stream';
 import type { Response } from './types';
 import { hasDurableAgentInterruptCheckpoint, resolveCheckpointerConfig } from '../checkpointer';
@@ -33,6 +34,8 @@ export async function pauseResponseForReview(
     partial: Response;
     visibleOutputTokens?: number;
     checkpointer?: TCheckpointerConfig;
+    /** Kept with the paused run, as in web chat, so that it goes on with the same prompt. */
+    turnContextPin?: TurnContextPin;
   },
   deps: ResponsePauseDependencies,
 ): Promise<boolean> {
@@ -95,7 +98,7 @@ export async function pauseResponseForReview(
     !Number.isSafeInteger(expiresAt)
   )
     throw new Error('Response review action identity changed');
-  return execution.pauseForReview(action, async () => {
+  const persist = async () => {
     await deps.persistUnfinished(input.partial, action);
     const stoppedTurnJSON = await deps.prepareStopped?.(
       stoppedResponse(input.partial, stoppedOutput(input.partial.output)),
@@ -144,5 +147,9 @@ export async function pauseResponseForReview(
       published = await deps.storage.publishReview(...publication);
     }
     if (!published.ok) throw new Error('Response pause journal publication failed');
-  });
+  };
+  const { turnContextPin } = input;
+  return turnContextPin
+    ? execution.pauseForReview(action, persist, { turnContextPin })
+    : execution.pauseForReview(action, persist);
 }

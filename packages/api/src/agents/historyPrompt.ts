@@ -49,6 +49,60 @@ function positiveCount(count: number): number {
   return Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+/**
+ * What the model reads before the user messages at `indices`, by index. Rendered once the size of
+ * the history is known, so that a change announced on a message that no longer fits is said again.
+ */
+export function renderHistoryNotes({
+  note,
+  prompt,
+  counts,
+  indices,
+  encoding,
+  countTokens,
+  ...history
+}: HistoryContextInput & {
+  note: NonNullable<ReturnType<typeof createHistoryContextNote>>;
+  prompt: readonly PromptRow[];
+  counts: Readonly<Record<number, number>>;
+  indices: Iterable<number>;
+  encoding: Parameters<typeof countFormattedMessageTokens>[1];
+  countTokens: typeof countFormattedMessageTokens;
+}): Map<number, string> {
+  const { messages, ledger } = history;
+  const shown = [...indices].filter((i) => prompt[i] != null);
+  if (ledger?.setTokenCounts != null) {
+    const estimated: Record<number, number> = { ...counts };
+    const preview =
+      ledger.previewLines &&
+      createHistoryContextNote({
+        ...history,
+        ledger: { segment: ledger.segment, lines: ledger.previewLines },
+      });
+    for (const i of preview ? shown : []) {
+      const context = preview?.(messages[i], i);
+      if (context == null) {
+        continue;
+      }
+      const updated = { ...prompt[i] };
+      prependContextText(updated, context, '\n\n');
+      const added = positiveCount(
+        countTokens(updated, encoding) - countTokens(prompt[i], encoding),
+      );
+      estimated[i] = (estimated[i] ?? 0) + added;
+    }
+    ledger.setTokenCounts(estimated);
+  }
+  const notes = new Map<number, string>();
+  for (const i of shown) {
+    const context = note(messages[i], i);
+    if (context != null) {
+      notes.set(i, context);
+    }
+  }
+  return notes;
+}
+
 /** Assemble provider-only context and keep its token budget separate from stored and memory text. */
 export function createHistoryPrompt({
   req,
@@ -185,45 +239,21 @@ export function createHistoryPrompt({
         return 0;
       }
       activeLedger?.setRetrievedContext?.(rag);
-      if (activeLedger?.setTokenCounts != null) {
-        const estimatedCounts: Record<number, number> = { ...counts };
-        if (activeLedger.previewLines != null) {
-          const previewNote = createHistoryContextNote({
-            req,
-            messages,
-            agents,
-            ledger: { segment: activeLedger.segment, lines: activeLedger.previewLines },
-          });
-          if (previewNote != null) {
-            for (const i of deferredIndices) {
-              const message = prompt[i];
-              if (message == null) {
-                continue;
-              }
-              const context = previewNote(messages[i], i);
-              if (context == null) {
-                continue;
-              }
-              const before = countTokens(message, encoding);
-              const updated = { ...message };
-              prependContextText(updated, context, '\n\n');
-              const added = positiveCount(countTokens(updated, encoding) - before);
-              estimatedCounts[i] = (estimatedCounts[i] ?? 0) + added;
-            }
-          }
-        }
-        activeLedger.setTokenCounts(estimatedCounts);
-      }
+      const notes = renderHistoryNotes({
+        req,
+        messages,
+        agents,
+        ledger: activeLedger,
+        note: activeNote,
+        prompt,
+        counts,
+        indices: deferredIndices,
+        encoding,
+        countTokens,
+      });
       let total = 0;
-      for (const i of deferredIndices) {
+      for (const [i, context] of notes) {
         const message = prompt[i];
-        if (message == null) {
-          continue;
-        }
-        const context = activeNote(messages[i], i);
-        if (context == null) {
-          continue;
-        }
         const before = countTokens(message, encoding);
         const updated = { ...message };
         prependContextText(updated, context, '\n\n');
