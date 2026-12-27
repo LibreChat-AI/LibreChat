@@ -10,7 +10,7 @@ import { withArticle } from '../label';
 /** How many values were replaced in the caller's text. Absent where there was none. */
 export const REDACTIONS_HEADER = 'X-LibreChat-Redactions';
 
-type RemoteRequest = Request & { user?: { id?: string } };
+type RemoteRequest = Request & { user?: { id?: string }; apiKeyBound?: boolean };
 type Fields = Record<string, unknown>;
 
 export interface RemoteTextRedaction {
@@ -83,6 +83,10 @@ function refuse(res: Response, type: string, { finding }: RefusedText): void {
  * the request, hands it over or sends it on. A value has the same marker in every request of the
  * same person: a history that is sent again reads the same, and a repeated request is a repeated
  * one. No original is kept, as the caller has it.
+ *
+ * The key of a Slack connection sends what its message record holds, and the two are compared once
+ * the response is stored. Such a request is left as it is, and the filters behind this step refuse
+ * what they find in it.
  */
 export function createRemoteTextRedaction(
   options: UserTextKeyOptions & {
@@ -95,7 +99,7 @@ export function createRemoteTextRedaction(
   /** Returns how many values were replaced. Throws where one is left that cannot be. */
   async function redact(req: RemoteRequest, holder: Fields, field: string): Promise<number> {
     const policy = { filters: options.getFilters(req), legacyPii: options.getLegacyPii(req) };
-    if (!replacesText(policy)) return 0;
+    if (!replacesText(policy) || req.apiKeyBound) return 0;
     const slots = readTexts(holder, field);
     const texts = slots.map(({ text }) => text);
     try {
