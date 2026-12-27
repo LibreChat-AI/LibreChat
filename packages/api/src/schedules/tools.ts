@@ -337,6 +337,7 @@ async function cancel(
   if (run.scheduleId === id) {
     return refuse('running_now', 'This run belongs to that schedule, so it cannot remove it.');
   }
+  run.signal?.throwIfAborted();
   const outcome = await deps.deleteSchedule(id, userId);
   if (outcome === 'not_found') return refuse('not_found', 'The schedule is gone already.');
   return {
