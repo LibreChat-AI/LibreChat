@@ -2546,7 +2546,9 @@ async function continueRequest({
         return terminalClaim != null;
       }
       terminalPersistenceChecked = true;
-      if (client?.pendingApproval) {
+      /** A bound event agent publishes its pause only after its state is stored, so here its
+       *  approval is still staged. */
+      if (client?.pendingApproval || client?.readEventActorSuspension?.()) {
         // AgentClient installed a durable pause-persistence barrier in the
         // running→requires_action CAS. BaseClient must not start its ordinary
         // `unfinished:false` response write; the HITL branch persists the

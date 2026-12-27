@@ -18,6 +18,7 @@ export * from './client';
 export * from './config';
 export * from './checkpointer';
 export * from './checkpoints/deletion';
+export * from './checkpoints/run';
 export * from './compatibility';
 export * from './compaction';
 export * from './stop';
