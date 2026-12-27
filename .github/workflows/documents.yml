@@ -54,7 +54,7 @@ jobs:
           key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: npm ci --no-audit --no-fund
+        run: npm ci
       - name: Restore or build workspace packages
         uses: ./.github/actions/package-builds
         with:
