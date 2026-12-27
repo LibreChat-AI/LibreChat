@@ -95,7 +95,8 @@ export const useAutoSave = ({
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
   /** By draft id, the words the field held when a run started under them, which that draft holds a
-   * copy of. `left` once another chat was shown: the field was refilled since, maybe without them. */
+   * copy of until its chat is shown without a run. `left` once another chat was shown: the field
+   * was refilled since, maybe without them. */
   const carriedRef = useRef(new Map<string, { text: string; left: boolean }>());
   const readTextToSave = useCallback(
     (id: string, field = textAreaRef?.current) =>
@@ -383,10 +384,10 @@ export const useAutoSave = ({
     const sent = textAreaRef?.current?.value ?? '';
     const copy = carriedRef.current.get(own);
     /* Edited or not, what goes out of a chat that was never left is the carried words. After a
-     * visit elsewhere it has to still hold them, or another unsent draft would be taken. */
+     * visit elsewhere they have to still begin with them, or an unsent draft would be taken. */
     if (
       saved !== '' &&
-      (saved === sent || (saved === copy?.text && (!copy.left || sent.includes(saved))))
+      (saved === sent || (saved === copy?.text && (!copy.left || sent.startsWith(saved))))
     ) {
       setDraft({ id: own, value: '' });
     }
@@ -551,6 +552,8 @@ export const useAutoSave = ({
     if (startsRun) {
       const text = textAreaRef?.current?.value ?? '';
       carriedRef.current.set(conversationDraftId ?? '', { text, left: false });
+    } else if (conversationId) {
+      carriedRef.current.delete(conversationId);
     }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&

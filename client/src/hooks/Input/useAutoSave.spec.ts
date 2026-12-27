@@ -1319,7 +1319,7 @@ describe('useAutoSave — typing as a run finishes', () => {
       rerender({ conversationId: 'convo-1', isSubmitting: true });
     });
     act(() => {
-      textAreaRef.current!.value = 'something else';
+      textAreaRef.current!.value = 'continue with the next step';
       result.current.consumeDraft();
     });
 
@@ -1395,7 +1395,7 @@ describe('useAutoSave — typing as a run finishes', () => {
       rerender({ conversationId: 'convo-1', isSubmitting: true });
     });
     act(() => {
-      textAreaRef.current!.value = 'something else';
+      textAreaRef.current!.value = 'continue with the next step';
       result.current.consumeDraft();
     });
 
