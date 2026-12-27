@@ -12,6 +12,8 @@ import {
   MCP_NOT_READY_MESSAGE,
   MODEL_STREAM_FALLBACK,
   getProviderErrorMessage,
+  isReasoningToolsRefusal,
+  REASONING_TOOLS_MESSAGE,
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
@@ -196,6 +198,7 @@ export function createRemoteRunFailure({
   ): string | undefined => {
     const status = getProviderStatus(upstream);
     if (isProviderRateLimit(upstream)) return RATE_LIMITED_MESSAGE;
+    if (isReasoningToolsRefusal(upstream)) return REASONING_TOOLS_MESSAGE;
     if (status == null || status < 400) {
       const failure = getModelStreamFailure(upstream);
       return failure && MODEL_STREAM_FALLBACK[failure];

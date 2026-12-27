@@ -100,6 +100,20 @@ describe('createRemoteRunFailure', () => {
   });
 
   describe('message for the caller', () => {
+    it.each([false, true])(
+      'names the agent settings that get past a refusal of tools (protected: %s)',
+      (protectionEnabled) => {
+        const { failure, fail } = setup({ protectionEnabled });
+        const said =
+          "400 Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.";
+        const message = failure.describe(fail(refusal(said)), []);
+
+        expect(message).toContain('"Use Responses API"');
+        expect(message).toContain(ID);
+        expect(message).not.toMatch(/gpt-6-luna|\/v1\//);
+      },
+    );
+
     it('gives the reason the provider refused the request for', () => {
       const { failure, fail } = setup();
       expect(failure.describe(fail(refusal('400 messages.0.content is too long')), [])).toBe(

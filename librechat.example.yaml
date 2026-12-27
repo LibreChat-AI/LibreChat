@@ -2039,6 +2039,10 @@ endpoints:
   #   # addParams:
   #   #   prompt_cache_options:
   #   #     ttl: '12h'
+  #   #   # Use the Responses API (`true`) or Chat Completions (`false`) for every
+  #   #   # request. Set `true` when OPENAI_REVERSE_PROXY points to a gateway that
+  #   #   # serves `/responses`: GPT-6 refuses tools on Chat Completions while it reasons.
+  #   #   useResponsesApi: true
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
   #   # so new releases appear without a config change. GOOGLE_MODELS still wins.
