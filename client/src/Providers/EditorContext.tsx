@@ -46,6 +46,10 @@ interface MutationContextType {
  * Ending a session leaves a running save alone: the request is not the
  * session's to cancel, and nothing waits on a flag it could clear.
  *
+ * `typedCode` is the newest text typed for each artifact, the empty string
+ * included. A save's callbacks can outlive their editor and still hold an older
+ * queued edit, which must not replace what was typed or cleared since.
+ *
  * `savedContent` is what this tab knows the server holds for each artifact,
  * read and written synchronously because save callbacks run between renders.
  * It outlives a session: the server's content does not change when the pane
@@ -63,6 +67,7 @@ interface CodeContextType {
   setRejectedCode: (code: string | undefined, artifactId?: string) => void;
   clearCode: (artifactId: string) => void;
   codeSession: { current: number };
+  typedCode: { current: Record<string, string> };
   draftBases: { current: DraftBases };
   endCodeSession: () => void;
   savedContent: SavedContentLedger;
@@ -162,6 +167,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
   const [rejectedCode, setRejectedState] = useState<Record<string, string>>({});
   const draftBases = useRef<DraftBases>({});
   const codeSession = useRef(0);
+  const typedCode = useRef<Record<string, string>>({});
   const savedContent = useRef<Record<string, SavedContent>>({});
 
   const setCurrentCode = useCallback((code: string | undefined, artifactId?: string) => {
@@ -219,6 +225,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
 
   const endCodeSession = useCallback(() => {
     draftBases.current = {};
+    typedCode.current = {};
     codeSession.current += 1;
     setCodeState({ buffer: {}, retained: {} });
     setRejectedState({});
@@ -240,6 +247,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       setRejectedCode,
       clearCode,
       codeSession,
+      typedCode,
       draftBases,
       endCodeSession,
       savedContent,
