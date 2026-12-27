@@ -13,6 +13,7 @@ import type {
   CodeEnvRefContent,
   AgentToolResources,
 } from 'librechat-data-provider';
+import type { CodeEnvFile } from '@librechat/agents';
 import type { AxiosInstance } from 'axios';
 import type { CodeExecutionRoute } from '../provision/service';
 import type { CodeExecutionContext } from '~/agents/execution';
@@ -72,6 +73,19 @@ export function createCodeFileUploadRef({
     provisionedAt: Date.now(),
     ...(content ? { content } : {}),
   };
+}
+
+/** A stored reference as the file entry the Code API mounts at `name`. */
+export function toCodeEnvFile(ref: CodeEnvRef, name: string): CodeEnvFile {
+  const stored = {
+    id: ref.file_id,
+    resource_id: ref.id,
+    storage_session_id: ref.storage_session_id,
+    name,
+  };
+  return ref.kind === 'skill'
+    ? { ...stored, kind: ref.kind, version: ref.version }
+    : { ...stored, kind: ref.kind };
 }
 
 export interface CodeFileInfo extends CodeObjectInfo {

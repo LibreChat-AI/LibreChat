@@ -216,6 +216,8 @@ const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_CHILD_MARKER = 'E2E_SUBAGENT_ACTIVITY_CHILD:';
 const RUN_FILES_MARKER = 'E2E_RUN_FILES:';
 const RUN_FILES_CHILD_MARKER = 'E2E_RUN_FILES_CHILD:';
+const SUBAGENT_CODE_MARKER = 'E2E_SUBAGENT_CODE:';
+const SUBAGENT_CODE_CHILD_MARKER = 'E2E_SUBAGENT_CODE_CHILD:';
 const RUN_FILES_FOLLOWUP_MARKER = 'E2E_RUN_FILES_FOLLOWUP:';
 const RUN_FILE_VERSIONS_MARKER = 'E2E_RUN_FILE_VERSIONS:';
 const RUN_FILE_VERSIONS_CHILD_MARKER = 'E2E_RUN_FILE_VERSIONS_CHILD:';
@@ -2877,6 +2879,46 @@ function runFilesResponses(text) {
   };
 }
 
+/** A subagent that reads one file from its own sandbox. The code service records which files
+ *  that call received, which is what the spec checks. */
+function subagentCodeResponses(text) {
+  const marker = getMarkerValue(text, SUBAGENT_CODE_MARKER);
+  if (!marker) {
+    return null;
+  }
+  const [childId, label, filename] = marker.split(':');
+  const childPrompt = `${SUBAGENT_CODE_CHILD_MARKER}${label}`;
+  const call = (phase, name, args) => ({
+    response: '',
+    toolCalls: [{ id: `call_e2e_subagent_code_${label}_${phase}`, name, args, type: 'tool_call' }],
+  });
+  const answered = (messages, phase) =>
+    findLastToolMessage(messages, `call_e2e_subagent_code_${label}_${phase}`);
+
+  return {
+    responses: [''],
+    overrideSubagentModel: true,
+    resolveInvocation: (messages) => {
+      const isChild = messages.some(
+        (message) =>
+          ['human', 'user'].includes(messageType(message)) &&
+          getContentText(message.content).includes(childPrompt),
+      );
+      if (isChild) {
+        const command = `cat /mnt/data/${filename}\n# ${childPrompt}`;
+        if (!answered(messages, 'read')) return call('read', 'bash_tool', { command });
+        /* A second call: the files have to stay in the session, not only reach the first. */
+        return answered(messages, 'again')
+          ? { response: 'E2E subagent code read done' }
+          : call('again', 'bash_tool', { command: `${command}:again` });
+      }
+      return answered(messages, 'delegate')
+        ? { response: `E2E subagent code complete ${label}` }
+        : call('delegate', 'subagent', { description: childPrompt, subagent_type: childId });
+    },
+  };
+}
+
 /** One turn whose first batch reads an attachment with read_file and whose next batch runs
  *  bash_tool on it: a read_file batch must not take the lazily provisioned file from the
  *  code call after it. The attachment is `<label>.csv`. */
@@ -4592,6 +4634,9 @@ function resolveResponses({ graph, messages, text, toolNames, conversationId }) 
   if (runFileVersions) {
     return runFileVersions;
   }
+
+  const subagentCode = subagentCodeResponses(text);
+  if (subagentCode) return subagentCode;
 
   const runFiles = runFilesResponses(text);
   if (runFiles) {

@@ -17,7 +17,7 @@ import {
   isCodeApiRateLimitError,
   markCodeApiFileTooLarge,
 } from '~/utils';
-import { formatOversizedCodeFilesNote } from '../code/priming';
+import { formatOversizedCodeFilesNote, toCodeEnvFile } from '../code/priming';
 import { planCodeUploadBatches } from '../code/batch';
 import { withFileProvisioning } from '../operations';
 import { planCodeFileUploads } from '../code/queued';
@@ -586,16 +586,10 @@ export function createProvisionFilesCallback({
           addProvisionedFile(file, EToolResources.execute_code);
           const ref = provisioned;
           if (ref?.storage_session_id && ref.file_id) {
-            const codeFile = {
-              id: ref.file_id,
-              resource_id: ref.id,
-              storage_session_id: ref.storage_session_id,
-              /* The name the sandbox stored it under: a converted image is renamed on
-               * upload, and telling the model the record's name sends it to a path that
-               * does not exist. */
-              name: ref.sandboxFilename ?? file.filename,
-              kind: ref.kind,
-            } as CodeEnvFile;
+            /* The name the sandbox stored it under: a converted image is renamed on
+             * upload, and telling the model the record's name sends it to a path that
+             * does not exist. */
+            const codeFile = toCodeEnvFile(ref, ref.sandboxFilename ?? file.filename);
             const existingIndex = provisionedCodeFiles.findIndex(
               (existing) => existing.id === codeFile.id && existing.name === codeFile.name,
             );
