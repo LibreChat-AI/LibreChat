@@ -1,7 +1,12 @@
 import type { AgentKeyChoice } from 'librechat-data-provider';
 import { ToolInputError } from '~/tools/format';
 
-export type AgentCredentialErrorCode = 'key_needed' | 'key_unreadable' | 'keys_disabled';
+export type AgentCredentialErrorCode =
+  | 'key_needed'
+  | 'key_unreadable'
+  | 'keys_disabled'
+  | 'server_changed'
+  | 'server_not_allowed';
 
 const MESSAGES: Record<AgentCredentialErrorCode, Record<AgentKeyChoice, string>> = {
   key_needed: {
@@ -16,6 +21,15 @@ const MESSAGES: Record<AgentCredentialErrorCode, Record<AgentKeyChoice, string>>
   keys_disabled: {
     agent: 'This tool uses a key of the agent, and agent keys are turned off on this server.',
     user: 'This tool uses a key chosen by the agent, and agent keys are turned off on this server.',
+  },
+  server_changed: {
+    agent:
+      "This server's address or headers have changed since the key of the agent was saved. Someone who can edit the agent has to save the key again.",
+    user: 'This server has changed since the key was saved. Save it again.',
+  },
+  server_not_allowed: {
+    agent: 'This server cannot be used with a key of the agent.',
+    user: 'This server cannot be used with a saved key.',
   },
 };
 

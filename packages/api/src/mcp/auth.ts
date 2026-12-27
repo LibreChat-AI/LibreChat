@@ -6,9 +6,13 @@ import type { TUpdateUserPlugins } from 'librechat-data-provider';
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
 import type { RequestHandler } from 'express';
+import type { ServerKeyReader } from '~/agents/credentials/server';
 import type { ParsedServerConfig } from './types';
 import { getMissingCustomUserVars, splitMCPToolKey } from './utils';
+import { AgentCredentialError } from '~/agents/credentials/errors';
+import { bindAgentKey } from '~/agents/credentials/server';
 import { getRunSecrets } from '~/agents/host/context';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getPluginAuthMap } from '~/agents/auth';
 
 /** Reads one server's customUserVars from a `getUserMCPAuthMap` result */
@@ -30,6 +34,113 @@ export function fingerprintUserVars(customUserVars: Record<string, string> = {})
   return createHmac('sha256', fingerprintKey).update(JSON.stringify(entries)).digest('base64');
 }
 
+/** The values of the agent that a configuration is bound to, and never those of the person. */
+export async function loadAgentServerKey({
+  serverName,
+  server,
+  readServerKey,
+}: {
+  serverName: string;
+  server: ParsedServerConfig;
+  readServerKey?: ServerKeyReader;
+}): Promise<Record<string, string>> {
+  const { agentId, allowed } = server.agentKey ?? {};
+  if (!allowed) throw new AgentCredentialError('keys_disabled', 'agent');
+  if (!agentId || !readServerKey) throw new AgentCredentialError('key_needed', 'agent');
+  let values: Record<string, string>;
+  try {
+    values = await readServerKey({ agentId, serverName, server });
+  } catch (error) {
+    if (error instanceof AgentCredentialError) throw error;
+    logger.error('[MCP] The key of an agent could not be read', getSafeErrorMetadata(error));
+    throw new AgentCredentialError('key_unreadable', 'agent');
+  }
+  if (getMissingCustomUserVars(server, values).length > 0) {
+    throw new AgentCredentialError('key_needed', 'agent');
+  }
+  return values;
+}
+
+/**
+ * What `getUserMCPAuthMap` returned, for the servers one agent is about to load. A server that is
+ * bound to the agent has the agent's values in place of the person's, or none where they cannot be
+ * used. The result is for this agent alone: the map of the run is shared by all of its agents.
+ */
+export async function withAgentServerKeys(
+  userMCPAuthMap: Record<string, Record<string, string>> | undefined,
+  servers: ReadonlyArray<{ serverName: string; config: ParsedServerConfig }>,
+  readServerKey: ServerKeyReader,
+): Promise<Record<string, Record<string, string>> | undefined> {
+  const bound = new Map(
+    servers.flatMap(({ serverName, config }) =>
+      config.agentKey ? [[serverName, config] as const] : [],
+    ),
+  );
+  if (bound.size === 0) return userMCPAuthMap;
+  const entries = await Promise.all(
+    [...bound].map(async ([serverName, server]) => {
+      const slot = `${Constants.mcp_prefix}${serverName}`;
+      try {
+        return [slot, await loadAgentServerKey({ serverName, server, readServerKey })] as const;
+      } catch (error) {
+        if (error instanceof AgentCredentialError) return [slot, {}] as const;
+        throw error;
+      }
+    }),
+  );
+  return { ...userMCPAuthMap, ...Object.fromEntries(entries) };
+}
+
+/** One server as an agent uses it while its tools are loaded. */
+export interface AgentServer {
+  /** The agent's copy where it has a key of its own, else the configuration that was passed in. */
+  serverConfig?: ParsedServerConfig;
+  authMap?: Record<string, Record<string, string>>;
+  /** Whether the agent's own key is missing or cannot be used, so that it has no tools of this server. */
+  isRefused: boolean;
+}
+
+/**
+ * Binds the servers of one agent while its tools are loaded, and reads each key once. Without a
+ * configuration it returns what the server was bound to before.
+ */
+export function createAgentServerBinder({
+  agent,
+  config,
+  readServerKey,
+  userMCPAuthMap,
+}: {
+  agent: Parameters<typeof bindAgentKey>[1]['agent'];
+  config: Parameters<typeof bindAgentKey>[1]['config'];
+  readServerKey: ServerKeyReader;
+  userMCPAuthMap?: Record<string, Record<string, string>>;
+}): (serverName: string, server?: ParsedServerConfig) => Promise<AgentServer> {
+  const servers = new Map<string, Promise<AgentServer>>();
+  const shared: AgentServer = { authMap: userMCPAuthMap, isRefused: false };
+
+  async function load(serverName: string, server: ParsedServerConfig): Promise<AgentServer> {
+    try {
+      const values = await loadAgentServerKey({ serverName, server, readServerKey });
+      const authMap = { ...userMCPAuthMap, [`${Constants.mcp_prefix}${serverName}`]: values };
+      return { serverConfig: server, authMap, isRefused: false };
+    } catch (error) {
+      if (!(error instanceof AgentCredentialError)) throw error;
+      return { serverConfig: server, isRefused: true };
+    }
+  }
+
+  return async (serverName, server) => {
+    if (!server) return servers.get(serverName) ?? shared;
+    const known = servers.get(serverName);
+    if (known) return known;
+    const bound = bindAgentKey(server, { serverName, agent, config });
+    if (!bound.agentKey) return { ...shared, serverConfig: server };
+    const loading = load(serverName, bound);
+    servers.set(serverName, loading);
+    return loading;
+  };
+}
+
 /**
  * Reads the values a user has saved for one server right before a tool call. A running turn holds
  * the values it started with, and the user may have changed or deleted them since. Throws when
@@ -39,13 +150,19 @@ export async function loadCurrentUserVars({
   userId,
   serverName,
   serverConfig,
+  readServerKey,
   findPluginAuthsByKeys,
 }: {
   userId: string;
   serverName: string;
   serverConfig: ParsedServerConfig;
+  /** Reads the key of an agent, for a configuration that is bound to one. */
+  readServerKey?: ServerKeyReader;
   findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
 }): Promise<Record<string, string>> {
+  if (serverConfig.agentKey) {
+    return loadAgentServerKey({ serverName, server: serverConfig, readServerKey });
+  }
   let saved: Record<string, string> | undefined;
   try {
     /** A server with variables of its own has values as a rule, so no look at the store first. */

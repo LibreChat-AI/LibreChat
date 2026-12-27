@@ -24,7 +24,7 @@ import { getCredentialChoice, getCredentialSlot, getSlotFields } from './slots';
 import { createAdminAuditEmitter } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { loadOwnWebSearchAuth } from '~/web/own';
-import { allowsToolKeys } from './resolve';
+import { allowsToolKeys } from './allowed';
 import { sealAgentSecret } from './store';
 
 interface StoredAgent {

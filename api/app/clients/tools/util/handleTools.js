@@ -13,7 +13,10 @@ const {
   loadMCPTools,
   getMCPAgentTools,
   createToolCredentials,
+  bindAgentKey,
   createAgentSecretReader,
+  createServerKeyReader,
+  withAgentServerKeys,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
   mcpToolPattern,
@@ -129,6 +132,7 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
 });
 
 const readAgentSecret = createAgentSecretReader({ findAgentSecretValue });
+const readServerKey = createServerKeyReader({ findAgentSecretValue });
 
 const resolveArtifactTool = createArtifactToolResolver({
   ...artifactTools,
@@ -636,6 +640,11 @@ const loadTools = async ({
         );
         continue;
       }
+      serverConfig = bindAgentKey(serverConfig, {
+        agent,
+        serverName,
+        config: options.req?.config,
+      });
       if (toolName === Constants.mcp_all) {
         requestedMCPTools[serverName] = [
           {
@@ -791,7 +800,11 @@ const loadTools = async ({
         mcpPermissionContext,
         signal,
         user: safeUser,
-        userMCPAuthMap,
+        userMCPAuthMap: await withAgentServerKeys(
+          userMCPAuthMap,
+          Object.values(requestedMCPTools).flat(),
+          readServerKey,
+        ),
         mcpApps: admittedMCPAppsPolicy,
         configServers,
         requestBody: options.requestBody ?? options.req?.body,

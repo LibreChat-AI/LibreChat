@@ -55,6 +55,14 @@ export interface RunSecrets {
     agentId: string;
     slot: string;
   }) => Promise<Record<string, string> | null>;
+  /**
+   * The key saved for an MCP server of an agent that the person may run, or nothing where there is
+   * none for the server as the web process knows it.
+   */
+  serverValues: (question: {
+    agentId: string;
+    server: string;
+  }) => Promise<Record<string, string> | null>;
   /** The credentials of an action, which belong to its author. */
   action: (question: { agentId: string; actionId: string }) => Promise<Record<string, string>>;
   /** The person's token for an action, or nothing where they have to sign in. */

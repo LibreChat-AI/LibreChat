@@ -28,6 +28,8 @@ const {
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
+  createServerKeyReader,
+  createAgentServerBinder,
   getCodeApiAuthHeaders,
   openActionMetadata,
   getReplayablePendingMCPOAuthStart,
@@ -139,6 +141,7 @@ const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 const { loadTools } = require('~/app/clients/tools/util');
 const {
   findPluginAuthsByKeys,
+  findAgentSecretValue,
   getRoleByName,
   setConvoLaneGit,
   getConvoLaneContext,
@@ -657,6 +660,13 @@ async function loadToolDefinitionsWrapper({
     });
   }
 
+  const bindServer = createAgentServerBinder({
+    agent,
+    config: appConfig,
+    userMCPAuthMap,
+    readServerKey: createServerKeyReader({ findAgentSecretValue }),
+  });
+
   const flowsCache = getLogStores(CacheKeys.FLOWS);
   const flowManager = getFlowStateManager(flowsCache);
   const pendingOAuthServers = new Set();
@@ -756,6 +766,7 @@ async function loadToolDefinitionsWrapper({
     };
 
     let serverConfig;
+    let server;
     try {
       serverConfig = await getMCPServersRegistry().getServerConfig(
         serverName,
@@ -764,6 +775,10 @@ async function loadToolDefinitionsWrapper({
         req.user?.role,
         { idOnTheSource: req.user?.idOnTheSource },
       );
+      if (serverConfig) {
+        server = await bindServer(serverName, serverConfig);
+        serverConfig = server.serverConfig;
+      }
     } catch (error) {
       logger.warn(
         '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
@@ -780,7 +795,12 @@ async function loadToolDefinitionsWrapper({
       return null;
     }
 
-    const customUserVars = userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
+    if (server.isRefused) {
+      load.incomplete(serverName);
+      return null;
+    }
+
+    const customUserVars = server.authMap?.[`${Constants.mcp_prefix}${serverName}`];
     approvalMetadata.capture({
       serverName,
       config: serverConfig,
@@ -834,7 +854,8 @@ async function loadToolDefinitionsWrapper({
       flowManager,
       serverName,
       configServers,
-      userMCPAuthMap,
+      ...(serverConfig.agentKey && { serverConfig }),
+      userMCPAuthMap: server.authMap,
       requestBody: runtimeRequestBody,
       requestScopedConnections,
       upstreamTokenProvider,
@@ -851,6 +872,10 @@ async function loadToolDefinitionsWrapper({
 
   const refreshMCPServerTools = async (_userId, serverName) => {
     if (oauthDeferral.hasSignInDecision(serverName)) {
+      return null;
+    }
+    const { serverConfig, authMap, isRefused } = await bindServer(serverName);
+    if (isRefused) {
       return null;
     }
 
@@ -871,7 +896,8 @@ async function loadToolDefinitionsWrapper({
       flowManager,
       serverName,
       configServers,
-      userMCPAuthMap,
+      ...(serverConfig?.agentKey && { serverConfig }),
+      userMCPAuthMap: authMap,
       requestBody: runtimeRequestBody,
       requestScopedConnections,
       upstreamTokenProvider,

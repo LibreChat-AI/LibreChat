@@ -1,6 +1,6 @@
+import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
-import { AgentCapabilities, Tools, defaultAgentCapabilities } from 'librechat-data-provider';
 import type { AgentKeyChoice, AgentToolKeys, TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AgentSecretReader, AgentSecretValues } from './store';
@@ -19,15 +19,10 @@ import { getOwnWebSearchFields, loadOwnWebSearchAuth } from '~/web/own';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { AgentCredentialError } from './errors';
+import { allowsToolKeys } from './allowed';
 import { createRedactor } from './redact';
 
 type ToolFactory = () => Promise<unknown>;
-
-/** Whether agents on this server may have keys of their own. */
-export function allowsToolKeys(config?: Pick<AppConfig, 'endpoints'> | null): boolean {
-  const capabilities = config?.endpoints?.agents?.capabilities ?? defaultAgentCapabilities;
-  return capabilities.includes(AgentCapabilities.tool_keys);
-}
 
 export interface ToolCredentialsParams {
   /** The agent that runs the tool, which in a run of several agents is not always the first. */

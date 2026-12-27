@@ -33,6 +33,7 @@ const {
   hasCustomUserVars,
   checkAccessWithRequestCache,
   getMissingCustomUserVars,
+  createServerKeyReader,
   getServerCustomUserVars,
   requiresEphemeralUserConnection,
   requiresOAuthMachinery,
@@ -587,6 +588,7 @@ async function reconnectServer({
       signal,
       serverName,
       configServers,
+      ...(serverConfig?.agentKey && { serverConfig }),
       oauthStart,
       oauthEnd: oauthPrompt.end,
       flowManager,
@@ -1203,6 +1205,7 @@ function createToolInstance({
             config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
           customUserVars,
           findPluginAuthsByKeys: db.findPluginAuthsByKeys,
+          readServerKey: createServerKeyReader(db),
           flowManager,
           tokenMethods: {
             findToken,

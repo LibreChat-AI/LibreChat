@@ -9,11 +9,14 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { WorkerStatusReader } from '~/code/capabilities';
 import type { AgentSecretReader } from '../credentials/store';
+import type { ServerKeyReader } from '../credentials/server';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
+import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
 import { agentSecretValuesSchema } from '../credentials/store';
+import { AgentCredentialError } from '../credentials/errors';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -59,6 +62,11 @@ const secretRequest = runQuestion.extend({
       kind: z.literal('agentValues'),
       agentId: z.string().min(1),
       slot: z.string().min(1),
+    }),
+    z.object({
+      kind: z.literal('serverValues'),
+      agentId: z.string().min(1),
+      server: z.string().min(1),
     }),
     z.object({ kind: z.literal('action'), ...actionQuestion }),
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
@@ -129,6 +137,8 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     value: async (question) => valueSchema.parse(await want({ kind: 'value', ...question })).value,
     agentValues: async (question) =>
       agentValuesSchema.parse(await want({ kind: 'agentValues', ...question })).values,
+    serverValues: async (question) =>
+      agentValuesSchema.parse(await want({ kind: 'serverValues', ...question })).values,
     action: async (question) =>
       credentialsSchema.parse(await want({ kind: 'action', ...question })),
     actionToken: async (question, signal) =>
@@ -157,6 +167,12 @@ export interface RunSecretDependencies {
   db: Pick<AllMethods, 'getActions' | 'getAgent' | 'getChatProjectGrant' | 'getUserKey'>;
   readValue: ToolValueReader;
   readAgentSecret: AgentSecretReader;
+  readServerKey: ServerKeyReader;
+  /** The MCP servers of a person, by name. */
+  resolveServers: (
+    userId: string,
+    user: IUser,
+  ) => Promise<Record<string, ParsedServerConfig | undefined>>;
   hasCapability: AuthorizeAgentDeps<AgentAccessRecord, AgentAccessUser>['hasCapability'];
   getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
   readActionToken: ActionTokenReader;
@@ -266,6 +282,21 @@ export function addRunSecretCalls(
         const { agentId, slot } = want;
         await requireAgent(admitted, agentId);
         return { values: await deps.readAgentSecret({ agentId, slot }) };
+      }
+      case 'serverValues': {
+        const { agentId, server: serverName } = want;
+        const [servers] = await Promise.all([
+          deps.resolveServers(userId, user),
+          requireAgent(admitted, agentId),
+        ]);
+        const { [serverName]: server } = servers;
+        if (!server) throw new RunRefusal('server_not_allowed', runId);
+        try {
+          return { values: await deps.readServerKey({ agentId, serverName, server }) };
+        } catch (error) {
+          if (error instanceof AgentCredentialError) return { values: null };
+          throw error;
+        }
       }
       case 'action': {
         const [{ metadata }, { filters }] = await Promise.all([
