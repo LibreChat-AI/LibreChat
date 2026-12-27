@@ -220,7 +220,7 @@ export default function Editor({
           <FieldMessage
             id={`${id}-value-note`}
             message={messageOf('value')}
-            hint={needsValue ? undefined : localize('com_ui_secret_keep')}
+            hint={localize(needsValue ? 'com_ui_secret_value_hint' : 'com_ui_secret_keep')}
           />
         </div>
       ) : (
@@ -281,6 +281,8 @@ export default function Editor({
             {localize('com_ui_secret_note')}
           </Label>
           <TextareaAutosize
+            variant="field"
+            className="resize-none"
             id={`${id}-note`}
             value={note}
             minRows={2}

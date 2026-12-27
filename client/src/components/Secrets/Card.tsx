@@ -11,9 +11,9 @@ import {
 } from '@librechat/client';
 import type { AgentSecret } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
-import { Glyph } from './parts';
+import { Glyph, Name } from './parts';
+import { Details } from './About';
 import { cn } from '~/utils';
-import About from './About';
 
 /** One secret of the agent. It opens to the list of who may use it. */
 export default function Card({
@@ -46,48 +46,53 @@ export default function Card({
             )}
             aria-hidden="true"
           />
-          <span className="min-w-0 flex-1">
-            <About secret={secret} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start gap-3">
+              <span className="min-w-0 flex-1">
+                <Name>{secret.name}</Name>
+              </span>
+              <span className="-my-1 flex shrink-0 items-center gap-0.5">
+                <Button
+                  variant={secret.saved ? 'quiet' : 'submit'}
+                  size="xs"
+                  className={secret.saved ? undefined : 'me-1'}
+                  aria-label={localize(
+                    secret.saved ? 'com_ui_secret_edit_name' : 'com_ui_secret_add_value_name',
+                    { 0: secret.name },
+                  )}
+                  onClick={(event) => onEdit(event.currentTarget)}
+                >
+                  {localize(secret.saved ? 'com_ui_edit' : 'com_ui_secret_add_value')}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={localize('com_ui_secret_remove_name', { 0: secret.name })}
+                  onClick={(event) => onRemove(event.currentTarget)}
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" />
+                </Button>
+                <CollapsibleTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={localize('com_ui_secret_who_name', { 0: secret.name })}
+                  >
+                    <ChevronDown
+                      className={disclosureChevronVariants({ expanded: open, className: 'size-4' })}
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </CollapsibleTrigger>
+              </span>
+            </div>
+            <Details secret={secret} />
             {!open && coding && (
               <span className="mt-2 flex flex-wrap gap-1.5">
                 <Chip tone="surface">{localize('com_ui_secret_coding')}</Chip>
               </span>
             )}
-          </span>
-          <span className="flex shrink-0 items-center gap-0.5">
-            <Button
-              variant={secret.saved ? 'quiet' : 'submit'}
-              size="xs"
-              className={secret.saved ? undefined : 'me-1'}
-              aria-label={localize(
-                secret.saved ? 'com_ui_secret_edit_name' : 'com_ui_secret_add_value_name',
-                { 0: secret.name },
-              )}
-              onClick={(event) => onEdit(event.currentTarget)}
-            >
-              {localize(secret.saved ? 'com_ui_edit' : 'com_ui_secret_add_value')}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={localize('com_ui_secret_remove_name', { 0: secret.name })}
-              onClick={(event) => onRemove(event.currentTarget)}
-            >
-              <Trash2 className="size-3.5" aria-hidden="true" />
-            </Button>
-          </span>
-          <CollapsibleTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={localize('com_ui_secret_who_name', { 0: secret.name })}
-            >
-              <ChevronDown
-                className={disclosureChevronVariants({ expanded: open, className: 'size-4' })}
-                aria-hidden="true"
-              />
-            </Button>
-          </CollapsibleTrigger>
+          </div>
         </div>
         <CollapsibleContent motion="height">
           <div className="border-border-light border-t px-3 pb-2 sm:ps-10">
