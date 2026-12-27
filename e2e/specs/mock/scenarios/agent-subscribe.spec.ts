@@ -116,8 +116,9 @@ test.describe('subscriptions an agent makes in a chat', () => {
     const followed = editor.getByTestId('event-followed');
     await expect(followed.getByRole('listitem')).toHaveCount(1);
     await expect(followed.getByRole('link', { name: item, exact: true })).toBeVisible();
+    /** The link names the chat, so two follows of one item can be told apart. */
     await expect(
-      followed.getByRole('link', { name: `Open the chat that follows ${item}` }),
+      followed.getByRole('link', { name: new RegExp(`^Open .+, the chat that follows ${item}$`) }),
     ).toHaveAttribute('href', new RegExp(`${chat}$`));
     await followed.getByRole('button', { name: `Stop watching ${item}` }).click();
     await expect(followed).toContainText('Nothing is followed at the moment');

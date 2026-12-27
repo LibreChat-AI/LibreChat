@@ -696,6 +696,7 @@ describe('a batch that continues a watching conversation', () => {
               subscriptions: { get: reads.subscription },
               getMessages: reads.messages,
               getGenerationJob: answering,
+              giveUp: async () => {},
             }),
           ],
         ]),
