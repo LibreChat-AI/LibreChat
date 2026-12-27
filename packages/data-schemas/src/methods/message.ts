@@ -60,6 +60,7 @@ import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { shortenStoredErrors } from '~/utils/requestErrors';
+import { storedAttachmentKey } from '~/utils/attachments';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -369,14 +370,13 @@ function inspectContent(content: IMessage['content']) {
   return { paths, failed };
 }
 
-/** The stored attachments plus each added one they do not hold, by file id, path or name. */
+/** The stored attachments plus each added one they do not hold. */
 function addAttachments(stored: unknown[] | null | undefined, added: unknown[]): unknown[] {
-  const identity = (attachment: unknown) => {
-    const { file_id, filepath, filename } = (attachment ?? {}) as Record<string, unknown>;
-    return file_id ?? filepath ?? filename ?? JSON.stringify(attachment);
-  };
-  const held = new Set((stored ?? []).map(identity));
-  return [...(stored ?? []), ...added.filter((attachment) => !held.has(identity(attachment)))];
+  const held = new Set((stored ?? []).map(storedAttachmentKey));
+  return [
+    ...(stored ?? []),
+    ...added.filter((attachment) => !held.has(storedAttachmentKey(attachment))),
+  ];
 }
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
