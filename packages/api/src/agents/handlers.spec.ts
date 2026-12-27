@@ -7798,6 +7798,117 @@ describe('createToolExecuteHandler', () => {
       expect(saveSkillFileContent).not.toHaveBeenCalled();
     });
 
+    it('does not create a new skill after a Stop', async () => {
+      const controller = new AbortController();
+      const createSkill = jest.fn();
+      const handler = makeAuthoringHandler({
+        runSignal: controller.signal,
+        canCreateSkill: jest.fn(async () => {
+          controller.abort();
+          return true;
+        }),
+        getSkillByName: jest.fn(async () => null),
+        createSkill,
+      });
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'stopped_new_skill',
+          name: 'create_file',
+          args: { path: 'skills/bounded-skill/SKILL.md', content: stoppedSkill.body },
+        },
+      ]);
+      expect(result.status).toBe('error');
+      expect(createSkill).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['applied edit', 'record', '# Existing', '# Revised'],
+      ['suggestion', 'permission', 'Use for notes', 'Use for every request'],
+    ])(
+      'writes no skill %s of an automatic edit after a Stop',
+      async (_write, stopAt, oldText, newText) => {
+        const controller = new AbortController();
+        const author = new Types.ObjectId();
+        const skill = {
+          ...stoppedSkill,
+          author,
+          source: 'inline' as const,
+          learning: 'automatic' as const,
+        };
+        const updateSkill = jest.fn();
+        const createSkillSuggestion = jest.fn();
+        const learningReq = {
+          user: { id: author.toString(), _id: author, role: 'USER' },
+          body: {},
+          config: {
+            endpoints: {
+              agents: { skills: { learning: { enabled: true, maxMode: 'automatic' } } },
+            },
+          },
+        } as unknown as ServerRequest;
+        noteSkillUsed(learningReq, skill);
+        const handler = makeAuthoringHandler(
+          {
+            runSignal: controller.signal,
+            getSkillByName: jest.fn(async () => skill),
+            canEditSkill: jest.fn(async () => {
+              if (stopAt === 'permission') controller.abort();
+              return true;
+            }),
+            updateSkill,
+            skillRevisions: {
+              createPendingSkillRevision: jest.fn(async () => {
+                controller.abort();
+                return { id: '1', attemptId: '1' };
+              }),
+              recoverSkillRevision: jest.fn(async () => false),
+              commitSkillRevision: jest.fn(async () => true),
+              discardSkillRevision: jest.fn(async () => undefined),
+              trimSkillRevisions: jest.fn(async () => 0),
+              countAutomaticSkillRevisions: jest.fn(async () => 0),
+              createSkillSuggestion,
+            },
+          },
+          { req: learningReq, activeSkillNames: new Set(['bounded-skill']) },
+        );
+        const gate = resolveSkillLearningRun({
+          req: learningReq,
+          agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
+          deps: {
+            findSkillsByName: async () => [skill],
+            canEditSkill: async () => true,
+            findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
+          },
+          branch: { messages: [] },
+        });
+        const args = {
+          path: 'skills/bounded-skill/SKILL.md',
+          old_text: oldText,
+          new_text: newText,
+          title: 'Change the skill',
+        };
+        await gate!.hook(true)(
+          {
+            hook_event_name: 'PreToolUse',
+            runId: 'run',
+            toolName: 'edit_file',
+            toolInput: args,
+            toolUseId: 'call_stopped',
+            executingAgentId: 'agent',
+          } as never,
+          new AbortController().signal,
+        );
+
+        const [result] = await invokeHandler(handler, [
+          { id: 'call_stopped', name: 'edit_file', args },
+        ]);
+
+        expect(result.status).toBe('error');
+        expect(updateSkill).not.toHaveBeenCalled();
+        expect(createSkillSuggestion).not.toHaveBeenCalled();
+      },
+    );
+
     it('blocks authoring hidden skills unless they were primed this turn', async () => {
       const updateSkill = jest.fn();
       const handler = makeAuthoringHandler(

@@ -3619,6 +3619,7 @@ async function writeSkillMd({
       return errorResult(tc, 'Authentication required to create a skill.');
     }
     let result: Awaited<ReturnType<NonNullable<ToolExecuteOptions['createSkill']>>>;
+    signal?.throwIfAborted();
     try {
       result = await options.createSkill({
         name: skillName,
@@ -3778,6 +3779,7 @@ async function writeSkillMd({
       return errorResult(tc, 'Skill history is not configured.');
     }
     const proposedFrontmatter = parsedContent.frontmatter ?? skill.frontmatter;
+    signal?.throwIfAborted();
     const stored = await storeSkillSuggestion(
       { createSkillSuggestion: revisions.createSkillSuggestion },
       {
@@ -3855,8 +3857,10 @@ async function writeSkillMd({
     diff = '';
   }
   signal?.throwIfAborted();
-  const write = (revisionAttempt?: string) =>
-    updateSkill({
+  const write = async (revisionAttempt?: string) => {
+    /** Recording the pre-image takes its own writes, and a Stop can land during them. */
+    signal?.throwIfAborted();
+    return updateSkill({
       id: skill._id.toString(),
       expectedVersion: skill.version,
       update: {
@@ -3871,6 +3875,7 @@ async function writeSkillMd({
           : {}),
       },
     });
+  };
   const result =
     reviewed && revisions && userId
       ? await withSkillRevision(
