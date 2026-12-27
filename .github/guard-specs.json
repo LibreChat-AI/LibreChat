@@ -73,6 +73,7 @@
       "package-lock.json"
     ],
     "client/src/utils/__tests__/mcpSandbox.spec.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/documents/worker.test.mts": ["packages/api/src/files/documents/"],
     "packages/api/src/acl/bits.test.ts": [
       "api/",
       "packages/api/src/",
@@ -192,7 +193,9 @@
     ]
   },
   "exempt": {
+    "packages/api/src/mcp/__tests__/revisions.integration.test.ts": "Reads only the logs its test servers write under os.tmpdir(); the repository path is the program it starts.",
     "packages/api/src/code/environment.live.spec.ts": "Skips unless LIBRECHAT_CODE_TEST_PACKAGE is set, and then reads only the temp directory it creates.",
-    "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command."
+    "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command.",
+    "packages/api/src/agents/hooks/portable.spec.ts": "Reads only files it writes under os.tmpdir(); process.cwd() appears inside the handlers it writes there."
   }
 }

@@ -1,6 +1,7 @@
 import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { ToolCause, ToolRating } from 'librechat-data-provider';
 import type { ResponseReasoningReceipt, RunSummary, Response } from './types';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { SubagentBuffer } from '../aggregation';
 import {
   responseCauses,
@@ -8,6 +9,7 @@ import {
   responseSummary,
   responseSubagents,
   responseToolRound,
+  responseSignatures,
   responseContextMeta,
   responsePrivateReasoning,
 } from './types';
@@ -23,6 +25,7 @@ export interface ResponseTurnProjectionState {
   causes?: Array<[callId: string, cause: ToolCause]>;
   ratings?: Array<[callId: string, rating: ToolRating]>;
   contextMeta?: IAgentEventActorContextMeta;
+  signatures?: GoogleThoughtSignatures;
 }
 const maxRounds = 4096;
 const maxIdLength = 512;
@@ -30,6 +33,7 @@ const maxReceiptChars = 1_024_000;
 const maxRoundChars = 512_000;
 /** A pause stores this twice in one database document, which holds at most 16 MB. */
 const maxSubagentChars = 2_000_000;
+const maxSignatureChars = 1_000_000;
 
 /** The children of a run as a response is stored with them. The reply matters more than what they
  *  did: one that no longer fits is named, without its content. */
@@ -43,6 +47,10 @@ function captureSubagents(response: Response): ResponseTurnProjectionState['suba
   });
 }
 
+/** An answer without its signatures still continues: Gemini reads its calls as another model's. */
+const fitsSignatures = (signatures: GoogleThoughtSignatures): boolean =>
+  JSON.stringify(signatures).length <= maxSignatureChars;
+
 export function captureResponseProjectionState(
   response: Response,
 ): ResponseTurnProjectionState | undefined {
@@ -52,12 +60,14 @@ export function captureResponseProjectionState(
   const causes = [...(response[responseCauses] ?? [])];
   const ratings = [...(response[responseRatings] ?? [])];
   const contextMeta = response[responseContextMeta];
+  const signatures = response[responseSignatures];
   const kept = {
     ...(summary && { summary }),
     ...(subagents?.length && { subagents }),
     ...(causes.length && { causes }),
     ...(ratings.length && { ratings }),
     ...(contextMeta && { contextMeta }),
+    ...(signatures && fitsSignatures(signatures) && { signatures }),
   };
   const rounds: NonNullable<ResponseTurnProjectionState['rounds']> = [];
   let roundChars = 0;
@@ -98,6 +108,7 @@ export function readResponseProjectionState(
     subagents = [],
     causes = [],
     ratings = [],
+    signatures,
   } = state;
   const contextMeta = normalizeContextMeta(state.contextMeta);
   if (
@@ -109,6 +120,7 @@ export function readResponseProjectionState(
     (summary !== undefined && !Array.isArray(summary?.part?.content)) ||
     !Array.isArray(causes) ||
     !Array.isArray(ratings) ||
+    (signatures !== undefined && (signatures === null || typeof signatures !== 'object')) ||
     !Array.isArray(subagents) ||
     subagents.some((entry) => !entry?.[0] || !Array.isArray(entry[1]?.contentParts))
   )
@@ -159,6 +171,7 @@ export function readResponseProjectionState(
   if (causes.length) response[responseCauses] = new Map(causes);
   if (ratings.length) response[responseRatings] = new Map(ratings);
   if (contextMeta) response[responseContextMeta] = contextMeta;
+  if (signatures) response[responseSignatures] = signatures;
   return reasoning;
 }
 
@@ -230,4 +243,13 @@ export function composeResponseCalls(
     ...(current[responseRatings] ?? []),
   ]);
   if (ratings.size) result[responseRatings] = ratings;
+  const before = previous[responseSignatures];
+  const after = current[responseSignatures];
+  if (before || after)
+    result[responseSignatures] = {
+      ...((before?.turns || after?.turns) && {
+        turns: [...(before?.turns ?? []), ...(after?.turns ?? [])],
+      }),
+      ...((before?.calls || after?.calls) && { calls: { ...before?.calls, ...after?.calls } }),
+    };
 }

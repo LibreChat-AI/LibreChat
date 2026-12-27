@@ -11,10 +11,15 @@ import type { FlowStateManager } from '~/flow/manager';
 import type { MCPRequestContext } from '~/mcp/request';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
-import { bindAgentKey, createServerKeyReader, sealServerKey } from '~/agents/credentials/server';
+import {
+  bindAgentKey,
+  createServerKeyReader,
+  digestServerTarget,
+} from '~/agents/credentials/server';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { encryptCredential } from '~/crypto/credentials';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
@@ -114,14 +119,18 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-const save = async (agentId: string, KEY: string, server = config) =>
-  db.saveAgentSecret({
+const save = async (agentId: string, KEY: string, server = config) => {
+  const target = digestServerTarget(server);
+  const secret = {
     agentId,
-    slot: `mcp_${serverName}`,
-    fields: ['KEY'],
-    value: await sealServerKey(server, { KEY }),
+    name: 'FILES_KEY',
+    hosts: [],
+    uses: { coding: false, fields: [{ tool: `mcp_${serverName}`, field: 'KEY', target }] },
+    value: await encryptCredential(KEY),
     setBy: 'editor',
-  });
+  };
+  return (await db.replaceAgentSecret(secret)) ?? (await db.createAgentSecret(secret));
+};
 
 function createContext(): MCPRequestContext {
   const context = createMCPRequestContext();
@@ -132,7 +141,7 @@ function createContext(): MCPRequestContext {
 const bind = (agentId: string, server = config) =>
   bindAgentKey(server, {
     serverName,
-    agent: { id: agentId, tool_keys: { [`mcp_${serverName}`]: 'agent' } },
+    agent: { id: agentId, secret_tools: [`mcp_${serverName}`] },
   });
 
 /** Always with the person's own key at hand, which only a call without an agent's key may use. */
@@ -207,7 +216,7 @@ describe('an MCP server that an agent uses with its own key', () => {
     seen.clear();
     await call(bind('agent_1'), context);
     expect(seen).toContain('made-up-key-two');
-    await db.deleteAgentSecret({ agentId: 'agent_1', slot: `mcp_${serverName}` });
+    await db.deleteAgentSecret({ agentId: 'agent_1', name: 'FILES_KEY' });
     seen.clear();
     await expect(call(bind('agent_1'), context)).rejects.toMatchObject({ code: 'key_needed' });
     expect(seen.size).toBe(0);

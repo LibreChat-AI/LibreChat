@@ -1,16 +1,15 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, storedAttachmentKey } from '@librechat/data-schemas';
 import type { MessageMethods } from '@librechat/data-schemas';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type Artifact = { file_id?: string; filepath?: string; filename?: string };
 
-/** De-duplicate a merged attachment list by a stable artifact identity. */
+/** De-duplicate a merged attachment list, keeping one entry per file and tool call. */
 function mergeArtifacts(existing: Artifact[], incoming: Artifact[]): Artifact[] {
   const seen = new Set<string>();
   return [...existing, ...incoming].filter((artifact) => {
     if (!artifact) return false;
-    const key =
-      artifact.file_id ?? artifact.filepath ?? artifact.filename ?? JSON.stringify(artifact);
+    const key = storedAttachmentKey(artifact);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

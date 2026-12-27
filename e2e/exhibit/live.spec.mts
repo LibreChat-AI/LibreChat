@@ -3,6 +3,7 @@ import type { FrameLocator, Locator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import { startExhibitServer } from './server.mts';
 import { liveFixtures } from './live.mts';
+import { reload } from './reload.mts';
 
 const REAL = { tag: '@chrome' };
 let server: ExhibitServer;
@@ -109,7 +110,7 @@ test.describe('in Chrome', REAL, () => {
     await button(tab, 'Access').click();
     const access = tab.getByRole('dialog', { name: 'What this page may read for you' });
     await access.getByRole('checkbox', { name: /run_report/ }).check();
-    await access.getByRole('button', { name: 'Save' }).click();
+    await reload(tab, () => access.getByRole('button', { name: 'Save' }).click());
     await expect(tile(tab, 'sales')).toHaveText(/^\d+$/);
   });
 
@@ -118,7 +119,7 @@ test.describe('in Chrome', REAL, () => {
     await allow(tab);
     await expect(tile(tab, 'sales')).toHaveText(/^\d+$/);
     await button(tab, 'Access').click();
-    await button(tab, 'Take everything back').click();
+    await reload(tab, () => button(tab, 'Take everything back').click());
     await expect(tile(tab, 'sales')).toHaveText('declined');
     await expect(dialog(tab)).toHaveCount(0);
     await tab.reload();

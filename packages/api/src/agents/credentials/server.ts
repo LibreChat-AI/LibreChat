@@ -1,18 +1,17 @@
-import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { Constants } from 'librechat-data-provider';
-import type { AgentToolKeys, AgentSecretField } from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
-import type { CredentialWriteFormat } from '~/crypto/credentials';
+import type { AgentSecretField } from 'librechat-data-provider';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { AgentSecretValues } from './store';
-import { decryptCredential, encryptCredential } from '~/crypto/credentials';
+import type { SecretAgent } from './slots';
+import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from '~/agents/host/context';
 import { getOptionalUserVars } from '~/mcp/optional';
+import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
-import { getCredentialChoice } from './slots';
 import { carriesPerson } from '~/mcp/utils';
-import { allowsToolKeys } from './allowed';
+import { usesSecret } from './slots';
 
 /** The slot of an MCP server, by the name it has in the configuration. */
 export const getServerSlot = (serverName: string): string => `${Constants.mcp_prefix}${serverName}`;
@@ -20,15 +19,13 @@ export const getServerSlot = (serverName: string): string => `${Constants.mcp_pr
 export const isServerSlot = (slot: string): boolean => slot.startsWith(Constants.mcp_prefix);
 export const getServerName = (slot: string): string => slot.slice(Constants.mcp_prefix.length);
 
-/** The servers that an agent uses with a key of its own, wherever they are configured. */
-export const getKeyedServers = (keys: AgentToolKeys = {}): string[] =>
-  Object.entries(keys).flatMap(([slot, choice]) =>
-    choice === 'agent' && isServerSlot(slot) ? [getServerName(slot)] : [],
-  );
+/** The servers that an agent uses with a secret of its own, wherever they are configured. */
+export const getKeyedServers = (agent: SecretAgent): string[] =>
+  (agent.secret_tools ?? []).filter(isServerSlot).map(getServerName);
 
 /**
- * Whether a server can be used with a key of an agent. Not one that signs the person in or is sent
- * something of theirs: an editor's value could then decide where that goes.
+ * Whether a server can be used with a secret of an agent. Not one that signs the person in or is
+ * sent something of theirs: an editor's value could then decide where that goes.
  */
 export function takesAgentKey(server: ParsedServerConfig): boolean {
   return (
@@ -40,12 +37,13 @@ export function takesAgentKey(server: ParsedServerConfig): boolean {
   );
 }
 
-/** What makes up the key of a server, or nothing where it takes none of an agent. */
+/** The fields of a server that a secret can fill, or nothing where it takes none of an agent. */
 export function getServerFields(server: ParsedServerConfig): AgentSecretField[] | undefined {
   if (!takesAgentKey(server)) return undefined;
   const optional = getOptionalUserVars(server);
   return Object.entries(server.customUserVars ?? {}).map(([name, field]) => ({
     name,
+    ...(field?.title && { title: field.title }),
     required: !optional.includes(name),
     sensitive: field?.sensitive !== false,
   }));
@@ -58,7 +56,7 @@ export const getServerSecrets = (server: ParsedServerConfig, values: AgentSecret
   );
 
 /**
- * The agent's own copy of a server's configuration, where the agent uses a key of its own for it.
+ * The agent's own copy of a server's configuration, where the agent uses a secret for it.
  * What is opened with the copy belongs to the run and to this agent, and is never kept for the
  * person. The configuration that was passed in stays as it is.
  */
@@ -70,26 +68,25 @@ export function bindAgentKey<T extends ParsedServerConfig>(
     config,
   }: {
     serverName: string;
-    agent?: { id?: string; tool_keys?: AgentToolKeys } | null;
+    agent?: SecretAgent | null;
     config?: Pick<AppConfig, 'endpoints'> | null;
   },
 ): T {
-  if (getCredentialChoice(agent?.tool_keys, getServerSlot(serverName)) !== 'agent') return server;
+  if (!usesSecret(agent, getServerSlot(serverName))) return server;
   return {
     ...server,
-    agentKey: { agentId: agent?.id ?? '', allowed: allowsToolKeys(config) },
+    agentKey: { agentId: agent?.id ?? '', allowed: allowsSecrets(config ?? undefined) },
   };
 }
 
 /**
- * Where a server's values are sent. A key that was saved for one place is not used for another, so
- * the address and the headers count in full, with their placeholders.
+ * Names where a server sends its values. A secret that was switched on for one place is not used
+ * for another, so the address and the headers count in full, with their placeholders.
  */
-export function getServerTarget(server: ParsedServerConfig): string {
+export function digestServerTarget(server: ParsedServerConfig): string {
   const fields: Record<string, unknown> = { ...server };
   const { source, authorization_type, custom_header } = server.apiKey ?? {};
   const target = {
-    dbId: server.dbId,
     url: server.url,
     proxy: fields.proxy,
     headers: fields.headers,
@@ -99,26 +96,27 @@ export function getServerTarget(server: ParsedServerConfig): string {
     args: fields.args,
     env: fields.env,
   };
-  return JSON.stringify(target, (_key, value: unknown) =>
+  const text = JSON.stringify(target, (_key, value: unknown) =>
     value != null && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
       : value,
   );
+  return createHash('sha256').update(text).digest('hex');
 }
 
-/** Names a target without what is in it, for a process that asks another one for the values. */
-export const digestServerTarget = (server: ParsedServerConfig): string =>
-  createHash('sha256').update(getServerTarget(server)).digest('hex');
+/**
+ * Whether one of the fields decides where the others are sent. The values of the agent and of the
+ * person are then never combined, or one of them could direct the value of the other.
+ */
+export function hasSteeringField(server: ParsedServerConfig): boolean {
+  const { url, proxy, command, args, env }: Record<string, unknown> = { ...server };
+  const text = JSON.stringify([url, proxy, command, args, env]);
+  return Object.keys(server.customUserVars ?? {}).some((name) => text.includes(`{{${name}}}`));
+}
 
-const serverKeySchema = z.object({ target: z.string(), values: z.record(z.string(), z.string()) });
-
-/** The target is sealed with the values, so neither can be exchanged on its own. */
-export const sealServerKey = (
-  server: ParsedServerConfig,
-  values: AgentSecretValues,
-  format?: CredentialWriteFormat,
-): Promise<string> =>
-  encryptCredential(JSON.stringify({ target: getServerTarget(server), values }), format);
+/** Whether a person can still have to add a value where the agent has a secret for another one. */
+export const combinesOwnValues = (server: ParsedServerConfig): boolean =>
+  Object.keys(server.customUserVars ?? {}).length > 1 && !hasSteeringField(server);
 
 export interface ServerKeyQuestion {
   agentId: string;
@@ -129,25 +127,30 @@ export interface ServerKeyQuestion {
 /** Reads the values an agent has for a server, and fails where they are not to be used. */
 export type ServerKeyReader = (question: ServerKeyQuestion) => Promise<AgentSecretValues>;
 
-/** Reads the key that an agent has for a server. The web process does so for a run. */
+/** Reads the secrets that an agent uses for a server. The web process does so for a run. */
 export function createServerKeyReader({
-  findAgentSecretValue,
-}: Pick<AllMethods, 'findAgentSecretValue'>): ServerKeyReader {
+  findToolSecrets,
+}: Pick<AllMethods, 'findToolSecrets'>): ServerKeyReader {
   return async ({ agentId, serverName, server }) => {
-    if (!takesAgentKey(server)) throw new AgentCredentialError('server_not_allowed', 'agent');
+    if (!takesAgentKey(server)) throw new AgentCredentialError('server_not_allowed');
+    const target = digestServerTarget(server);
     const run = getRunSecrets();
     if (run) {
-      const target = digestServerTarget(server);
       const answer = await run.serverValues({ agentId, server: serverName, target });
-      if ('code' in answer) throw new AgentCredentialError(answer.code, 'agent');
+      if ('code' in answer) throw new AgentCredentialError(answer.code);
       return answer.values;
     }
-    const sealed = await findAgentSecretValue({ agentId, slot: getServerSlot(serverName) });
-    if (sealed == null) throw new AgentCredentialError('key_needed', 'agent');
-    const { target, values } = serverKeySchema.parse(JSON.parse(await decryptCredential(sealed)));
-    if (target !== getServerTarget(server)) {
-      throw new AgentCredentialError('server_changed', 'agent');
-    }
-    return values;
+    const rows = await findToolSecrets({ agentId, tool: getServerSlot(serverName) });
+    /** One that the server no longer asks for is left out, and does not count as missing. */
+    const used = rows.filter(({ field }) => server.customUserVars?.[field] != null);
+    if (used.length === 0) throw new AgentCredentialError('key_needed');
+    if (used.some((row) => row.target !== target)) throw new AgentCredentialError('server_changed');
+    const values = await Promise.all(
+      used.map(async ({ field, value }) => {
+        if (value == null) throw new AgentCredentialError('key_needed');
+        return [field, await decryptCredential(value)] as const;
+      }),
+    );
+    return Object.fromEntries(values);
   };
 }

@@ -1,6 +1,12 @@
 /** An address signed now, one signed three hours ago, one nobody answers, or no address. */
 export type Source = 'now' | 'old' | 'away' | 'loading' | 'gone' | 'error';
 
+/** Runs the artifacts that are written into a message, in place of the server LibreChat uses. */
+export const BUNDLER = 'https://bundler.example/';
+
+/** The body of a page that keeps its own field focused and logs its keys. */
+export const FOCUSING = `<input aria-label="Own"><script>addEventListener('keydown', ({ key }) => console.log('page key ' + key), true); setInterval(() => { window.focus(); document.querySelector('input').focus(); }, 50);</script>`;
+
 /** Each state of the panel: the artifact, what LibreChat answers first, and each time after. */
 export const states: Record<string, { label: string; id: string; first: Source; then: Source }> = {
   page: { label: 'Page', id: 'dashboard', first: 'now', then: 'now' },

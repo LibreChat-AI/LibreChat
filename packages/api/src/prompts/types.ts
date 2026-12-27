@@ -244,6 +244,7 @@ export interface PromptStore {
    *  failure; any other failure throws. */
   createSourceGroup(input: ImportSourceGroupInput): Promise<CreateSourceGroupResult>;
   getPrompt(promptId: string): Promise<PromptRecord | null>;
+  getPromptIds(groupId: string): Promise<readonly string[]>;
   getPrompts(groupId: string): Promise<readonly PromptRecord[]>;
   createPromptGroup(input: CreatePromptGroupInput): Promise<PromptCreationResult>;
   savePrompt?(input: AddPromptRevisionInput): Promise<{ readonly prompt: PromptRecord }>;
@@ -259,6 +260,7 @@ export interface PromptStore {
 export interface PromptDatabase {
   getPromptGroup(filter: { _id: string }): Promise<object | null>;
   getPrompt(filter: { _id: string }): Promise<object | null>;
+  getPromptIds(groupId: string): Promise<readonly string[]>;
   getPrompts(filter: { groupId: string }): Promise<readonly object[]>;
   createPromptGroup(input: {
     prompt: Record<string, unknown>;

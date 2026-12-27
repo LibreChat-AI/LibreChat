@@ -71,7 +71,7 @@ afterAll(async () => {
 describe('file storage fence', () => {
   it('exports every storage claim method through the shared factory contract', () => {
     const publicMethods: Pick<AllMethods, keyof FileStorageMethods> = methods;
-    expect(Object.keys(publicMethods)).toHaveLength(5);
+    expect(Object.keys(publicMethods)).toHaveLength(7);
   });
   describe('unfinished snapshot releases', () => {
     async function reserve() {
@@ -606,4 +606,130 @@ describe('deletion release acknowledgement recovery', () => {
     expect((await read())?.storageOperations?.deleting).toBe('new-token');
     expect((await read())?.storageOperations?.deletionPending).toBe(true);
   });
+});
+
+describe('deletion of a file with a stuck search upload', () => {
+  const search = { namespace: 'agent-1' };
+  const past = () => new Date(Date.now() - 1000);
+  const future = () => new Date(Date.now() + 1000);
+
+  it('takes over once the RAG API answered, and names where the vectors went', async () => {
+    await seed();
+    expect(await methods.acquireFileProvision({ ...claim, search })).toBe(true);
+    const request = { ...deletion, token: 'delete', searchSettledBefore: past() };
+    expect(await methods.acquireFileDeletion(request)).toBeNull();
+
+    expect(await methods.settleFileProvision(claim)).toBe(true);
+    const acquired = await methods.acquireFileDeletion(request);
+    expect(acquired).toMatchObject({
+      resumed: false,
+      searchUploads: [{ token: claim.token, namespace: 'agent-1', answered: true }],
+    });
+    // The claim stays until the caller has confirmed that the vectors are gone.
+    expect((await read())?.storageOperations.provisioning).toEqual([claim.token]);
+    expect(await methods.releaseFileProvision(claim)).toBe(true);
+    expect((await read())?.storageOperations).toMatchObject({
+      provisioning: [],
+      searchUploads: [],
+      deleting: 'delete',
+    });
+  });
+
+  it('takes over an unanswered upload only when it started before the cutoff', async () => {
+    await seed();
+    await methods.acquireFileProvision({ ...claim, search });
+    const request = { ...deletion, token: 'delete' };
+    expect(await methods.acquireFileDeletion(request)).toBeNull();
+    expect(
+      await methods.acquireFileDeletion({ ...request, searchSettledBefore: past() }),
+    ).toBeNull();
+    expect(
+      await methods.acquireFileDeletion({ ...request, searchSettledBefore: future() }),
+    ).toMatchObject({ searchUploads: [{ token: claim.token }] });
+  });
+
+  it.each([
+    ['a claim without a description', { provisioning: ['old'] }],
+    [
+      'a code upload next to a finished search upload',
+      {
+        provisioning: ['old', 'search'],
+        searchUploads: [
+          { token: 'search', namespace: 'agent-1', startedAt: new Date(0), answered: true },
+        ],
+      },
+    ],
+    [
+      'a description without a namespace',
+      {
+        provisioning: ['old'],
+        searchUploads: [{ token: 'old', startedAt: new Date(0), answered: true }],
+      },
+    ],
+  ])('never takes over %s', async (_name, storageOperations) => {
+    await seed({ storageOperations });
+    expect(
+      await methods.acquireFileDeletion({
+        ...deletion,
+        token: 'delete',
+        searchSettledBefore: future(),
+      }),
+    ).toBeNull();
+    expect((await read())?.storageOperations).toEqual(storageOperations);
+  });
+
+  it('keeps owner, tenant and content checks for a stuck upload', async () => {
+    await seed();
+    await methods.acquireFileProvision({ ...claim, search });
+    await methods.settleFileProvision(claim);
+    for (const other of [
+      { userId: new mongoose.Types.ObjectId().toString() },
+      { tenantId: 'tenant-b' },
+      { updatedAt: new Date(0) },
+    ]) {
+      expect(await methods.acquireFileDeletion({ ...deletion, ...other })).toBeNull();
+      if (!('updatedAt' in other)) {
+        expect(await methods.settleFileProvision({ ...claim, ...other })).toBe(false);
+      }
+    }
+  });
+
+  it('moves the file to Trash under the same rule', async () => {
+    const { trashFile } = createMethods(mongoose);
+    const target = { userId: claim.userId, tenantId: claim.tenantId, fileId: claim.file_id };
+    const now = new Date();
+    const later = new Date(now.getTime() + 60_000);
+    await seed();
+    await methods.acquireFileProvision({ ...claim, search });
+    expect(await trashFile(target, now, later, past())).toBe(false);
+    await methods.settleFileProvision(claim);
+    expect(await trashFile(target, now, later, past())).toBe(true);
+    expect((await read())?.storageOperations.provisioning).toEqual([claim.token]);
+  });
+
+  it('never moves a file with an undescribed claim to Trash', async () => {
+    const { trashFile } = createMethods(mongoose);
+    const target = { userId: claim.userId, tenantId: claim.tenantId, fileId: claim.file_id };
+    const now = new Date();
+    await seed({ storageOperations: { provisioning: ['old'] } });
+    expect(await trashFile(target, now, new Date(now.getTime() + 60_000), future())).toBe(false);
+  });
+});
+
+it('lists only claimed files of the given owner and tenant', async () => {
+  await seed({ storageOperations: { provisioning: ['old'] } });
+  await seed({ file_id: 'free', storageOperations: { provisioning: [] } });
+  const query = {
+    userId: claim.userId,
+    tenantId: claim.tenantId,
+    fileIds: [claim.file_id, 'free', 'missing'],
+  };
+  expect(await methods.getClaimedFiles(query)).toEqual([
+    { file_id: claim.file_id, storageOperations: { provisioning: ['old'] } },
+  ]);
+  expect(await methods.getClaimedFiles({ ...query, tenantId: 'tenant-b' })).toEqual([]);
+  expect(await methods.getClaimedFiles({ ...query, tenantId: undefined })).toEqual([]);
+  expect(
+    await methods.getClaimedFiles({ ...query, userId: new mongoose.Types.ObjectId().toString() }),
+  ).toEqual([]);
 });

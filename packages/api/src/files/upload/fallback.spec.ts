@@ -211,6 +211,19 @@ describe('resolveUploadFallbackText', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('rejects when the upload is cancelled, instead of going on without the text', async () => {
+    const reason = new Error('cancelled');
+    await expect(
+      resolveUploadFallbackText({
+        ...route,
+        file: csvUpload('people.csv', 'name,mail'),
+        fileId: 'file-1',
+        filters: { files: { pii: { starterPatterns: ['email_address'] } } },
+        signal: AbortSignal.abort(reason),
+      }),
+    ).rejects.toBe(reason);
+  });
+
   it('stores nothing a configured content policy flags, and keeps text it does not', async () => {
     await expect(
       resolveUploadFallbackText({

@@ -66,8 +66,8 @@ const CREDENTIAL_ROUTES = [
   /\/api\/mcp\/[^/]+\/auth-values\/?$/i,
   /\/api\/actions\/[^/]+\/oauth(?:\/|$)/i,
   /\/api\/agents\/actions(?:\/|$)/i,
-  // The keys that editors save for an agent's tools.
-  /\/api\/agents\/[^/]+\/secrets(?:\/|$)/i,
+  // The secrets of an agent, and the values people save for them.
+  /\/api\/agents\/(?:[^/]+\/)?secrets(?:\/|$)/i,
   /\/api\/pull-requests\/oauth(?:\/|$)/i,
   /\/api\/integrations\/(?:oauth|[^/]+\/connect)(?:\/|$)/i,
   /\/api\/code-environments\/pairings\/?$/i,

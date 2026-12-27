@@ -59,7 +59,7 @@ function getUsableKeys(config: WebSearchConfig): Set<string> {
   );
 }
 
-/** What an editor can fill in for web search. The deployment's own choices are not offered. */
+/** What a secret can fill for web search. The services are chosen by the keys that are there. */
 export function getOwnWebSearchFields(
   config: WebSearchConfig,
   env: WebSearchEnv,
@@ -72,45 +72,28 @@ export function getOwnWebSearchFields(
         (webSearchUrlApiKeys.has(key) &&
           (!USER_PROVIDED_OPT_IN_URL_KEYS.has(key) || getOpenVariable(key, config, env) != null))),
   );
-  return [
-    ...getSelections()
-      .filter(({ name }) => !config?.[name])
-      .map(({ name }) => ({
-        name,
-        required: false,
-        sensitive: false,
-      })),
-    ...keys.map((name) => ({ name, required: false, sensitive: isApiKey(name) })),
-  ];
+  return keys.map((name) => ({ name, required: false, sensitive: isApiKey(name) }));
 }
 
 /**
- * Whose values are used: those saved for an agent, by their name in the `webSearch` settings, or
- * those a person saved, by the variable that the settings name.
- */
-export type WebSearchOwner =
-  | { kind: 'agent'; values: Readonly<Record<string, string>> }
-  | { kind: 'user'; read: (variable: string) => Promise<string | null> };
-
-/**
- * Resolves web search from the values of one owner alone. The deployment's keys and addresses are
- * left out, while its choice of services and its options stay. Every address found counts as
- * supplied by someone else, so it passes the same checks as one that a person saved.
+ * Resolves web search from the values of an agent alone, by their name in the `webSearch` settings.
+ * The deployment's keys and addresses are left out, while its choice of services and its options
+ * stay. Every address found counts as supplied by someone else, so it passes the same checks as
+ * one that a person saved.
  */
 export async function loadOwnWebSearchAuth({
-  owner,
+  values,
   userId,
   config,
   env,
 }: {
-  owner: WebSearchOwner;
+  values: Readonly<Record<string, string>>;
   userId: string;
   config: WebSearchConfig;
   env: WebSearchEnv;
 }): Promise<WebSearchAuthResult> {
   const readers = new Map<string, () => Promise<string | null>>();
-  const read = (name: string, variable: string) => async () =>
-    owner.kind === 'agent' ? (owner.values[name] ?? null) : owner.read(variable);
+  const read = (name: string) => async () => values[name] ?? null;
 
   const scoped: WebSearchConfig = Object.assign({}, config);
   for (const key of webSearchKeys) {
@@ -120,17 +103,15 @@ export async function loadOwnWebSearchAuth({
       continue;
     }
     const isOptIn = USER_PROVIDED_OPT_IN_URL_KEYS.has(key);
-    const variable = isOptIn
-      ? getOpenVariable(key, config, env)
-      : extractVariableName(config?.[key] ?? '');
+    const variable = isOptIn ? getOpenVariable(key, config, env) : undefined;
     delete scoped[key];
-    if (variable == null && (isOptIn || owner.kind === 'user')) continue;
-    const field = isOptIn && variable != null ? variable : `${OWN_PREFIX}${key}`;
+    if (variable == null && isOptIn) continue;
+    const field = variable ?? `${OWN_PREFIX}${key}`;
     scoped[key] = `\${${field}}`;
-    readers.set(field, read(key, variable ?? key));
+    readers.set(field, read(key));
   }
   for (const { name, field } of getSelections()) {
-    readers.set(field, read(name, field));
+    readers.set(field, read(name));
   }
 
   const result = await loadWebSearchAuth({
@@ -141,17 +122,17 @@ export async function loadOwnWebSearchAuth({
       const found = await Promise.all(
         authFields.map(async (field) => [field, await readers.get(field)?.()] as const),
       );
-      const values: Record<string, string> = {};
+      const present: Record<string, string> = {};
       for (const [field, value] of found) {
         if (value) {
-          values[field] = value;
+          present[field] = value;
         } else if (!optional?.has(field)) {
           throw Object.assign(new Error(`${field} is not saved`), {
             code: 'PLUGIN_AUTH_NOT_FOUND',
           });
         }
       }
-      return values;
+      return present;
     },
   });
   /** The search library reads the deployment's key for each one it is not given. */

@@ -44,6 +44,7 @@ import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request
 import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys, listedSingles } from './policy';
 import { AgentCredentialError } from '~/agents/credentials/errors';
+import { combinesOwnValues } from '~/agents/credentials/server';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { mcpFailure, PreflightError } from './readiness';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
@@ -413,7 +414,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
     /** The person's values are only read for the servers that are used with them. */
     const personal = new Set(
       units.flatMap(({ server, serverConfig }) =>
-        serverConfig?.agentKey ? [] : [`${Constants.mcp_prefix}${server}`],
+        serverConfig?.agentKey && !combinesOwnValues(serverConfig)
+          ? []
+          : [`${Constants.mcp_prefix}${server}`],
       ),
     );
     const auth: Record<string, Record<string, string>> = personal.size > 0
@@ -602,13 +605,15 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         units.map(async (unit): Promise<ScheduleMCPOutcome[]> => {
           throwIfAborted();
           const { server, serverConfig, owners } = unit;
-          let customUserVars = auth[`${Constants.mcp_prefix}${server}`];
+          const own = auth[`${Constants.mcp_prefix}${server}`];
+          let customUserVars = own;
           if (serverConfig?.agentKey) {
             try {
               customUserVars = await loadAgentServerKey({
                 serverName: server,
                 server: serverConfig,
                 readServerKey: deps.readServerKey,
+                readOwn: async () => own,
               });
             } catch (error) {
               if (!(error instanceof AgentCredentialError)) throw error;

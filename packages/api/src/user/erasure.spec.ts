@@ -40,6 +40,7 @@ import { cleanupMCPServerOAuth } from '~/mcp/oauth/cleanup';
 import { createFavoriteRuntime } from '~/app/persistence';
 import { createVectorFileDeleter } from '../files/rag';
 import { FlowStateManager } from '~/flow/manager';
+import { AccountFilesError } from './files';
 
 /** Stored OAuth credentials are encrypted with a key read when the module loads. */
 jest.mock('@librechat/data-schemas', () => {
@@ -283,7 +284,7 @@ describe('eraseUserData', () => {
       ttl: 60,
     });
     expect(checkpointDeletion.remember).toHaveBeenCalledWith([`convo-${user}`]);
-    expect(order.slice(0, 3)).toEqual(['remember', 'cleanup', 'acknowledge']);
+    expect(order.slice(0, 4)).toEqual(['deleteStoredFiles', 'remember', 'cleanup', 'acknowledge']);
     expect(await count('Conversation', { user })).toBe(0);
     expect(await legacy.findOne({ _id: owned.insertedId })).toBeNull();
     expect(await legacy.findOne({ _id: unrelated.insertedId })).not.toBeNull();
@@ -349,31 +350,172 @@ describe('eraseUserData', () => {
     expect(await count('IntegrationAccount', { user: otherId.toString() })).toBe(1);
   });
 
-  it('keeps new file retry anchors and provider credentials after concurrent provisioning', async () => {
+  it('removes files that uploads already running add while the account is erased', async () => {
     const userId = new mongoose.Types.ObjectId();
     const user = userId.toString();
     await seedUser(userId);
     const { deps } = createDeps();
-    deps.deleteStoredFiles = jest.fn(async (files) => {
-      await model('File').insertOne({
-        user: userId,
-        file_id: 'newly-provisioned',
-        trashedAt: new Date(),
-        metadata: { codeEnvRefs: { default: { file_id: 'remote-copy' } } },
-      });
-      return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
-    });
+    const add = (file_id: string) =>
+      model('File').insertOne({ user: userId, file_id, filepath: '/uploads/c', source: 'local' });
+    const deleteMessages = deps.deleteMessages;
+    const deleteSchedules = deps.deleteSchedulesByUser;
+    const removed: string[][] = [];
+    const keysAt: number[] = [];
     const deleteKeys = jest.spyOn(deps, 'deleteUserKey');
-    const getFiles = jest.spyOn(deps, 'getFiles');
-    await expect(eraseUserData({ userId: user }, deps)).rejects.toThrow(
-      'Stored file deletion incomplete',
+    await eraseUserData(
+      { userId: user },
+      {
+        ...deps,
+        deleteStoredFiles: async (files) => {
+          removed.push(files.map((file) => file.file_id));
+          keysAt.push(deleteKeys.mock.calls.length);
+          return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
+        },
+        deleteMessages: async (filter) => {
+          await add('during-chats');
+          return deleteMessages(filter);
+        },
+        deleteSchedulesByUser: async (id) => {
+          await add('at-the-end');
+          return deleteSchedules(id);
+        },
+      },
     );
-    expect(await count('File', { user: userId, file_id: 'newly-provisioned' })).toBe(1);
-    expect(deleteKeys).not.toHaveBeenCalled();
-    expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1, {
-      includeTrashed: true,
+    expect(removed).toEqual([
+      [`file-a-${user}`, `file-b-${user}`],
+      ['during-chats'],
+      ['at-the-end'],
+    ]);
+    expect(keysAt).toEqual([0, 0, 1]);
+    expect(await count('File', { user: userId })).toBe(0);
+  });
+
+  describe('files that cannot be removed', () => {
+    const startedAt = new Date();
+    const uploads = {
+      unanswered: {
+        provisioning: ['a'],
+        searchUploads: [{ token: 'a', namespace: 'agent', startedAt }],
+      },
+      legacy: { provisioning: ['old'] },
+    };
+
+    it.each(['unanswered', 'legacy'] as const)(
+      'keeps the whole account when an %s upload locks a file',
+      async (kind) => {
+        const userId = new mongoose.Types.ObjectId();
+        const user = userId.toString();
+        await seedUser(userId);
+        await model('File').updateOne(
+          { user: userId, file_id: `file-a-${user}` },
+          { $set: { filename: 'private-name.csv', storageOperations: uploads[kind] } },
+        );
+        const { deps } = createDeps();
+        const params = { userId: user, fileConfig: { vectorUploadSettleHours: 2 } };
+
+        const error = await eraseUserData(params, deps).catch((thrown: unknown) => thrown);
+
+        if (!(error instanceof AccountFilesError)) throw error;
+        expect(error.toOwnerFailure()).toEqual({
+          code: 'ACCOUNT_FILES_LOCKED',
+          count: 1,
+          filenames: ['private-name.csv'],
+          ...(kind === 'unanswered' && {
+            until: new Date(startedAt.getTime() + 2 * 3_600_000).toISOString(),
+          }),
+        });
+        expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
+        expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
+        expect(await count('File', { user: userId })).toBe(2);
+        expect(await count('Conversation', { user })).toBe(1);
+
+        await model('File').updateMany({ user: userId }, { $unset: { storageOperations: '' } });
+        await eraseUserData(params, deps);
+        expect(await count('File', { user: userId })).toBe(0);
+        expect(await count('Conversation', { user })).toBe(0);
+      },
+    );
+
+    it('keeps the chats when an upload locks a file after the first look', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const user = userId.toString();
+      await seedUser(userId);
+      const { deps } = createDeps();
+      const until = '2026-12-28T10:00:00.000Z';
+      (deps.deleteStoredFiles as jest.Mock).mockResolvedValueOnce({
+        deletedFileIds: [`file-b-${user}`],
+        failedFileIds: [`file-a-${user}`],
+        lockedFiles: [{ file_id: `file-a-${user}`, until }],
+      });
+      await expect(eraseUserData({ userId: user }, deps)).rejects.toMatchObject({
+        code: 'ACCOUNT_FILES_LOCKED',
+        fileIds: [`file-a-${user}`],
+        until,
+      });
+      expect(await count('Conversation', { user })).toBe(1);
     });
   });
+
+  it('finishes on a second attempt after stopping behind any single step', async () => {
+    const collections = ['File', 'Conversation', 'Transaction', 'ChatProject', 'MCPServer'];
+    const left = async (userId: mongoose.Types.ObjectId) => {
+      const user = userId.toString();
+      const owner = { $or: [{ user }, { user: userId }, { author: userId }] };
+      return Promise.all(collections.map((name) => count(name, owner)));
+    };
+    /** Every step that ran, stopping right after step number `stopAfter` took effect. */
+    const run = async (userId: mongoose.Types.ObjectId, stopAfter = Infinity) => {
+      const steps: string[] = [];
+      const { deps } = createDeps();
+      const counted = new Proxy(deps, {
+        get: (target, key) => {
+          const step: unknown = Reflect.get(target, key);
+          if (typeof step !== 'function') return step;
+          return async (...args: unknown[]) => {
+            steps.push(String(key));
+            const position = steps.length;
+            const result: unknown = await step(...args);
+            if (position === stopAfter) throw new Error('stopped');
+            return result;
+          };
+        },
+      });
+      const error = await eraseUserData({ userId: userId.toString() }, counted).then(
+        () => null,
+        (thrown: unknown) => thrown,
+      );
+      return { steps, error };
+    };
+
+    const first = new mongoose.Types.ObjectId();
+    await seedUser(first);
+    const { steps, error } = await run(first);
+    expect(error).toBeNull();
+    expect(steps.indexOf('deleteStoredFiles')).toBeLessThan(steps.indexOf('deleteConvos'));
+    expect(steps.length).toBeGreaterThan(30);
+
+    for (let stop = 1; stop <= steps.length; stop++) {
+      const userId = new mongoose.Types.ObjectId();
+      await seedUser(userId);
+      const stopped = await run(userId, stop);
+      const context = `${stop}: ${steps[stop - 1]}`;
+      if (stopped.error == null) {
+        /** The cascade treats a few steps as best effort and carries on without them. */
+        expect([context, steps[stop - 1]]).toEqual([
+          context,
+          expect.stringMatching(/^(invalidateMCPServerTools|disconnectMCPServer)$/),
+        ]);
+      }
+      if (stop < steps.indexOf('deleteConvos')) {
+        expect([context, await count('Conversation', { user: userId.toString() })]).toEqual([
+          context,
+          1,
+        ]);
+      }
+      expect([context, (await run(userId)).error]).toEqual([context, null]);
+      expect([context, await left(userId)]).toEqual([context, collections.map(() => 0)]);
+    }
+  }, 120_000);
 
   it('withdraws event connections made with the account token, and no others', async () => {
     const userId = new mongoose.Types.ObjectId();
@@ -631,8 +773,7 @@ describe('eraseUserData', () => {
     await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow('store down');
 
     expect(checkpointDeletion.acknowledge).not.toHaveBeenCalled();
-    expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
-    expect(await count('File', { user: userId })).toBe(2);
+    expect(await count('File', { user: userId })).toBe(0);
     expect(await count('Skill', { author: userId })).toBe(1);
   });
 
@@ -713,7 +854,7 @@ describe('eraseUserData', () => {
           },
           deps,
         ),
-      ).rejects.toThrow('Stored file deletion preflight failed');
+      ).rejects.toMatchObject({ code: 'ACCOUNT_FILES_NOT_DELETED', count: 1 });
       expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
       expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
       expect(await count('Conversation', { user: userId })).toBe(1);
@@ -735,9 +876,10 @@ describe('eraseUserData', () => {
     });
     const { deps } = createDeps();
     const params = { userId };
-    await expect(eraseUserData(params, deps)).rejects.toThrow(
-      'Stored file deletion preflight failed',
-    );
+    await expect(eraseUserData(params, deps)).rejects.toMatchObject({
+      code: 'ACCOUNT_FILES_NOT_DELETED',
+      fileIds: ['legacy'],
+    });
     const recovery = {
       connect: jest.fn(),
       disconnect: jest.fn(),
@@ -896,6 +1038,7 @@ describe('eraseUserData', () => {
 
     await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow();
     expect(await count('File', { user: userId })).toBe(2);
+    expect(await count('Conversation', { user: userId.toString() })).toBe(1);
     expect(removeKeys).not.toHaveBeenCalled();
     expect(await count('MCPServer', { author: userId })).toBe(2);
 
@@ -1324,6 +1467,33 @@ describe('removing a shared MCP server with its owner', () => {
     }
     expect(await count('MCPServer', { _id: mcpServerId })).toBe(1);
   });
+});
+
+describe('createUserDeletionAttempt', () => {
+  it.each([
+    ['ToolApprovalGrant', 'deleteMany', false],
+    ['User', 'findOneAndDelete', true],
+  ] as const)(
+    'holds the deletion fence only when the account may be gone (%s.%s fails)',
+    async (name, operation, held) => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      await model('User').insertOne({ _id: new mongoose.Types.ObjectId(userId) });
+      const startedAt = new Date();
+      const attempt = createUserDeletionAttempt();
+      await methods.beginAgentTriggerUserDeletion(userId, startedAt, attempt.id);
+      const failure = jest.spyOn(mongoose.models[name], operation).mockImplementationOnce(() => {
+        throw new Error('database unavailable');
+      });
+
+      await expect(
+        attempt.commit(() => methods.deleteUserById(userId, { startedAt, attemptId: attempt.id })),
+      ).rejects.toThrow('database unavailable');
+      failure.mockRestore();
+      await attempt.cancel({ userId, startedAt, deletionAttemptId: attempt.id }, methods);
+
+      expect(await methods.isAgentTriggerUserDeletionOwner(userId, startedAt)).toBe(held);
+    },
+  );
 });
 
 const realPostgres = process.env.PG_TEST_URL ? describe : describe.skip;

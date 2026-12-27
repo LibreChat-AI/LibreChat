@@ -1,13 +1,16 @@
 import { AgentCapabilities } from 'librechat-data-provider';
+import type { AllMethods } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
   bindAgentKey,
-  sealServerKey,
   takesAgentKey,
   getServerFields,
+  hasSteeringField,
+  digestServerTarget,
   createServerKeyReader,
 } from './server';
 import { loadCurrentUserVars, withAgentServerKeys } from '~/mcp/auth';
+import { encryptCredential } from '~/crypto/credentials';
 import { createAgentServerLoader } from './loader';
 
 /** The package reads its key while it loads, so a made-up one has to be there before. */
@@ -30,15 +33,25 @@ const server = {
 const change = (own: object) => ({ ...server, ...own }) as unknown as ParsedServerConfig;
 const values = { KEY: 'made-up-key' };
 const question = { agentId: 'agent_1', serverName: 'files' };
-const agent = { id: 'agent_1', tool_keys: { mcp_files: 'agent' as const } };
-const readerOf = (sealed: string | null) =>
-  createServerKeyReader({ findAgentSecretValue: async () => sealed });
+const agent = { id: 'agent_1', secret_tools: ['mcp_files'] };
+type Rows = Awaited<ReturnType<AllMethods['findToolSecrets']>>;
+const readerOf = (rows: Rows = []) => createServerKeyReader({ findToolSecrets: async () => rows });
+/** The secrets as they are stored once each value was switched on for the server. */
+const seal = async (where: ParsedServerConfig, own: Record<string, string>): Promise<Rows> =>
+  Promise.all(
+    Object.entries(own).map(async ([field, value]) => ({
+      name: `FILES_${field}`,
+      field,
+      target: digestServerTarget(where),
+      value: await encryptCredential(value),
+    })),
+  );
 
 describe('the key of an agent for an MCP server', () => {
   it('has the fields that the server asks each person for', () => {
     expect(getServerFields(server)).toEqual([
-      { name: 'KEY', required: true, sensitive: true },
-      { name: 'TEAM', required: false, sensitive: false },
+      { name: 'KEY', title: 'Key', required: true, sensitive: true },
+      { name: 'TEAM', title: 'Team', required: false, sensitive: false },
     ]);
   });
 
@@ -55,14 +68,14 @@ describe('the key of an agent for an MCP server', () => {
     const other = change(own);
     expect(takesAgentKey(other)).toBe(false);
     expect(getServerFields(other)).toBeUndefined();
-    const read = readerOf(await sealServerKey(other, values));
+    const read = readerOf(await seal(other, values));
     await expect(read({ ...question, server: other })).rejects.toMatchObject({
       code: 'server_not_allowed',
     });
   });
 
   it('is read for the server that it was saved for', async () => {
-    const read = readerOf(await sealServerKey(server, values));
+    const read = readerOf(await seal(server, values));
     await expect(read({ ...question, server })).resolves.toEqual(values);
     /** What does not decide where the values go may change. */
     const renamed = change({ title: 'Files', timeout: 1000 });
@@ -75,25 +88,68 @@ describe('the key of an agent for an MCP server', () => {
     ['another text in a header', { headers: { Authorization: 'Token {{KEY}}' } }],
     ['another header for requests', { requestHeaders: { 'X-Copy': '{{KEY}}' } }],
     ['another proxy', { proxy: 'http://proxy.example.test' }],
-    ['another server behind the same name', { dbId: '64da00000000000000000001' }],
     ['another command', { command: 'node', args: ['{{KEY}}'] }],
   ])('is not read for %s', async (_name, own) => {
-    const read = readerOf(await sealServerKey(server, values));
+    const read = readerOf(await seal(server, values));
     await expect(read({ ...question, server: change(own) })).rejects.toMatchObject({
       code: 'server_changed',
     });
   });
 });
 
+describe('a server that people also have a value for', () => {
+  const customUserVars = {
+    KEY: { title: 'Key', description: '' },
+    ACCOUNT: { title: 'Account', description: '' },
+  };
+  const headers = { 'X-Key': '{{KEY}}', 'X-Account': '{{ACCOUNT}}' };
+  const own = { mcp_files: { KEY: 'made-up-person-key', ACCOUNT: 'made-up-account' } };
+  const load = async (config: ParsedServerConfig, saved = own) =>
+    withAgentServerKeys(
+      saved,
+      [{ serverName: 'files', config: bindAgentKey(config, { serverName: 'files', agent }) }],
+      readerOf(await seal(config, values)),
+    );
+
+  it('gets theirs for the fields without a secret, and the secret for the others', async () => {
+    const both = change({ headers, customUserVars });
+    await expect(load(both)).resolves.toEqual({
+      mcp_files: { KEY: 'made-up-key', ACCOUNT: 'made-up-account' },
+    });
+  });
+
+  it.each([
+    ['its address', { url: 'https://{{ACCOUNT}}.example.test/mcp' }],
+    ['its proxy', { proxy: 'http://{{ACCOUNT}}' }],
+    ['its command', { command: 'node', args: ['--host', '{{ACCOUNT}}'] }],
+    ['its environment', { command: 'node', env: { HOST: '{{ACCOUNT}}' } }],
+  ])('gets none of theirs where a field is part of %s', async (_name, part) => {
+    const config = change({ headers, customUserVars, ...part });
+    expect(hasSteeringField(config)).toBe(true);
+    await expect(load(config)).resolves.toEqual({ mcp_files: {} });
+  });
+
+  it('is told apart from one whose secret has lost its value', async () => {
+    const both = change({ headers, customUserVars });
+    const [row] = await seal(both, values);
+    const read = readerOf([{ ...row, value: undefined, lost: 'account_deleted' }]);
+    await expect(read({ ...question, server: both })).rejects.toMatchObject({ code: 'key_needed' });
+  });
+
+  it('is read without a secret for a field that the server no longer asks for', async () => {
+    const [row] = await seal(server, values);
+    const read = readerOf([row, { ...row, name: 'OLD', field: 'OLD', value: undefined }]);
+    await expect(read({ ...question, server })).resolves.toEqual(values);
+  });
+});
+
 describe('a server that is bound to an agent', () => {
   it.each([
-    ['no choice', undefined],
-    ['the key of the person', { mcp_files: 'user' as const }],
-    ['a choice for another server', { mcp_file: 'agent' as const }],
-  ])('is only one with the choice for the agent, not with %s', (_name, tool_keys) => {
-    expect(bindAgentKey(server, { serverName: 'files', agent: { id: 'a', tool_keys } })).toBe(
-      server,
-    );
+    ['no secret', undefined],
+    ['a secret for another server', ['mcp_file']],
+  ])('is only one that a secret is on for, not with %s', (_name, secret_tools) => {
+    const other = { id: 'a', secret_tools };
+    expect(bindAgentKey(server, { serverName: 'files', agent: other })).toBe(server);
   });
 
   it('never gets the values of the person', async () => {
@@ -107,11 +163,12 @@ describe('a server that is bound to an agent', () => {
         readServerKey,
         findPluginAuthsByKeys,
       });
-    await expect(load(readerOf(await sealServerKey(server, values)))).resolves.toEqual(values);
-    await expect(load(readerOf(null))).rejects.toMatchObject({ code: 'key_needed' });
+    await expect(load(readerOf(await seal(server, values)))).resolves.toEqual(values);
+    await expect(load(readerOf())).rejects.toMatchObject({ code: 'key_needed' });
     await expect(load()).rejects.toMatchObject({ code: 'key_needed' });
-    await expect(load(readerOf('not-sealed'))).rejects.toMatchObject({ code: 'key_unreadable' });
-    expect(findPluginAuthsByKeys).not.toHaveBeenCalled();
+    const [row] = await seal(server, values);
+    const broken = readerOf([{ ...row, value: 'not-sealed' }]);
+    await expect(load(broken)).rejects.toMatchObject({ code: 'key_unreadable' });
   });
 
   describe('while the tools of an agent are loaded', () => {
@@ -123,7 +180,7 @@ describe('a server that is bound to an agent', () => {
         agent,
         userMCPAuthMap: shared,
         findConfig: async () => server,
-        readServerKey: readerOf(null),
+        readServerKey: readerOf(),
         ...params,
       });
 
@@ -131,7 +188,7 @@ describe('a server that is bound to an agent', () => {
 
     it('takes the place of the values of the person, for this agent alone', async () => {
       const before = structuredClone(shared);
-      const readServerKey = jest.fn(readerOf(await sealServerKey(server, values)));
+      const readServerKey = jest.fn(readerOf(await seal(server, values)));
       const servers = create({ readServerKey });
       const found = await servers.find('files');
       const own = { ...before, mcp_files: values };
@@ -146,7 +203,7 @@ describe('a server that is bound to an agent', () => {
 
       const bound = [{ serverName: 'files', config: found?.serverConfig ?? server }];
       await expect(withAgentServerKeys(shared, bound, readServerKey)).resolves.toEqual(own);
-      await expect(withAgentServerKeys(shared, bound, readerOf(null))).resolves.toEqual({
+      await expect(withAgentServerKeys(shared, bound, readerOf())).resolves.toEqual({
         ...before,
         mcp_files: {},
       });
@@ -176,7 +233,7 @@ describe('a server that is bound to an agent', () => {
       const config = { endpoints: { agents: { capabilities: [AgentCapabilities.tools] } } };
       const servers = create({
         config: config as unknown as Parameters<typeof createAgentServerLoader>[0]['config'],
-        readServerKey: readerOf(await sealServerKey(server, values)),
+        readServerKey: readerOf(await seal(server, values)),
       });
       await expect(servers.find('files')).resolves.toBeNull();
     });

@@ -1,7 +1,7 @@
 import type { IUser } from '@librechat/data-schemas';
 import type { DurableAuthorizationDeps } from './durable';
 import type { ParsedServerConfig } from '~/mcp/types';
-import { hasDurableMCPAuthorization } from './durable';
+import { hasDurableMCPAuthorization, readDurableMCPAuthorization } from './durable';
 
 const token = '{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}';
 const user = {
@@ -62,5 +62,31 @@ describe('hasDurableMCPAuthorization', () => {
     expect(await ask({}, { loadMCPAllowlists })).toBe(false);
     expect(loadMCPAllowlists).toHaveBeenCalledTimes(1);
     expect(deps.resolveAllowlists).not.toHaveBeenCalled();
+  });
+
+  it('tells an ended sign-in from none, which both read as no', async () => {
+    const config = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+      source: 'yaml',
+      requiresOAuth: true,
+    } as ParsedServerConfig;
+    const read = () =>
+      readDurableMCPAuthorization(
+        user.id,
+        'files',
+        config,
+        { user },
+        {
+          ...deps,
+          findToken: async ({ type }) => (type === 'mcp_oauth_client' ? client : null),
+        },
+      );
+    let client: Awaited<ReturnType<DurableAuthorizationDeps['findToken']>> = null;
+    expect(await read()).toEqual({ authorized: false, signInEnded: false });
+
+    client = { metadata: { credential_set_id: 'earlier' } } as unknown as typeof client;
+    expect(await read()).toEqual({ authorized: false, signInEnded: true });
+    expect(await ask({})).toBe(false);
   });
 });

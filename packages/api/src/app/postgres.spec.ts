@@ -1,7 +1,7 @@
 import pg from 'pg';
 import mongoose from 'mongoose';
-import { resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -337,7 +337,8 @@ mongoose.connect = (uri, options) => {
 mongoose.model = () => { throw new Error('CLI registered a connected model'); };
 process.on('beforeExit', () => {
   assert.deepEqual(mongoose.modelNames(), []);
-  assert.equal(Object.keys(require.cache).some(path => path.endsWith('/api/db/index.js')), false);
+  const connected = ${JSON.stringify(join('/api', 'db', 'index.js'))};
+  assert.equal(Object.keys(require.cache).some(path => path.endsWith(connected)), false);
 });
 `,
         );

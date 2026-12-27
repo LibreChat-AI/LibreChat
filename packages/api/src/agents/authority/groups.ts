@@ -88,20 +88,19 @@ export function createServerToolLister(
 ): ListServerTools {
   const connect: ListServerTools = async (user, serverName, serverConfig, signal) => {
     const key = `${Constants.mcp_prefix}${serverName}`;
+    const readOwn = async (): Promise<Record<string, string> | undefined> => {
+      const auth = await getPluginAuthMap({
+        userId: user.id,
+        pluginKeys: [key],
+        throwError: true,
+        findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
+      });
+      return auth[key];
+    };
+    const { readServerKey } = deps;
     const customUserVars = serverConfig.agentKey
-      ? await loadAgentServerKey({
-          serverName,
-          server: serverConfig,
-          readServerKey: deps.readServerKey,
-        })
-      : (
-          await getPluginAuthMap({
-            userId: user.id,
-            pluginKeys: [key],
-            throwError: true,
-            findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
-          })
-        )[key];
+      ? await loadAgentServerKey({ serverName, server: serverConfig, readServerKey, readOwn })
+      : await readOwn();
     if (getMissingCustomUserVars(serverConfig, customUserVars).length > 0) return null;
     const context = createMCPRequestContext();
     // Nobody is asked to sign in, nor is a sign-in made ready for them.

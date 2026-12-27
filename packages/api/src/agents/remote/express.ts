@@ -62,6 +62,7 @@ import { createRemoteRunFileTurn } from './files';
 import { openRemoteMemories } from './memories';
 import { setupStreamingResponse } from '../sse';
 import { writeSSE } from '../openai/handlers';
+import { forbidRepeat } from '../repeat';
 
 /** A request that has passed the remote agent API's authentication. */
 export type RemoteRequest = ApiKeyAuthRequest &
@@ -367,8 +368,10 @@ function bindChatOutput(
       res.json(body);
     },
     error,
-    executionError: (failure, message) =>
-      handleChatStorageError(failure, res, () => providerError(failure, message)),
+    executionError: (failure, message, spent) => {
+      if (spent) forbidRepeat(res);
+      handleChatStorageError(failure, res, () => providerError(failure, message));
+    },
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     attachments: (options) => wiring.attachments({ ...options, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
@@ -394,7 +397,7 @@ function bindResponsesOutput(
     writer: res,
     beginStream: () => helpers.setupStreamingResponse(res),
     error,
-    executionError: (failure, message, fail) => {
+    executionError: (failure, message, spent, fail) => {
       const { filters, messageFilter } = req.config ?? {};
       const protectionEnabled =
         hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
@@ -403,6 +406,7 @@ function bindResponsesOutput(
         res.end();
         return;
       }
+      if (spent) forbidRepeat(res);
       if (helpers.isContentFilterError(failure)) {
         const { body, statusCode } = failure;
         if (fail) return fail({ type: 'invalid_request', message: body.message, code: body.error });
@@ -464,6 +468,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getUserById: db.getUserById,
       getRoleByName: db.getRoleByName,
       getOwnedFiles: db.getOwnedFiles,
+      getOwnedFileContents: db.getOwnedFileContents,
       getProjectFiles: db.getProjectFiles,
       getChatProjectGrant: db.getChatProjectGrant,
       spendTokens: db.spendTokens,

@@ -337,6 +337,8 @@ export const RESTORE_PROTECTED_FIELDS = [
   'tenantId',
   'favoriteCount',
   'favoriteRaisedAt',
+  /** Follows the secrets, which a version does not contain. */
+  'secret_tools',
 ] as const;
 
 export const RESTORE_UNSET_FIELDS = [
@@ -372,7 +374,6 @@ export const RESTORE_UNSET_FIELDS = [
   'subagents',
   'memory_scope',
   'memory_access',
-  'tool_keys',
 ] as const;
 
 export const RESTORE_DEFAULT_FIELDS = {
@@ -1024,8 +1025,8 @@ export interface AgentGraphNode {
   skills?: IAgent['skills'];
   skills_enabled?: IAgent['skills_enabled'];
   skills_scope?: IAgent['skills_scope'];
-  /** Whose key each tool uses: a server that uses the agent's own is reached with that one. */
-  tool_keys?: IAgent['tool_keys'];
+  /** The tools and servers that use a secret of the agent. */
+  secret_tools?: IAgent['secret_tools'];
 }
 
 export interface AgentGraphAccess {
@@ -1366,6 +1367,7 @@ function toVersionState(agent: Record<string, unknown>): Record<string, unknown>
     versions: _versions,
     author: _author,
     marketplace: _marketplace,
+    secret_tools: _secretTools,
     ...state
   } = agent;
   return state;
@@ -1853,13 +1855,13 @@ export function createAgentMethods(
         model: 1,
         tools: 1,
         mcpServerNames: 1,
-        tool_keys: 1,
         agent_ids: 1,
         edges: 1,
         subagents: 1,
         skills: 1,
         skills_enabled: 1,
         skills_scope: 1,
+        secret_tools: 1,
       },
     ).lean<
       Array<
@@ -1871,13 +1873,13 @@ export function createAgentMethods(
           | 'model'
           | 'tools'
           | 'mcpServerNames'
-          | 'tool_keys'
           | 'agent_ids'
           | 'edges'
           | 'subagents'
           | 'skills'
           | 'skills_enabled'
           | 'skills_scope'
+          | 'secret_tools'
         >
       >
     >();
@@ -1906,6 +1908,7 @@ export function createAgentMethods(
         skills,
         skills_enabled,
         skills_scope,
+        secret_tools,
       }) => ({
         id,
         provider,
@@ -1918,6 +1921,7 @@ export function createAgentMethods(
         ...(skills_enabled != null && { skills_enabled }),
         ...(skills_scope != null && { skills_scope }),
         ...(skills != null && skills.length > 0 && { skills }),
+        ...(secret_tools != null && secret_tools.length > 0 && { secret_tools }),
       }),
     );
   }
@@ -2501,10 +2505,12 @@ export function createAgentMethods(
     await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
   }
 
-  /** The keys saved for agents that are being deleted, in the agents' own tenant. */
+  /** The secrets of agents that are being deleted, in the agents' own tenant. */
   async function removeAgentSecrets(ids: string[], tenantId: string | null): Promise<void> {
     if (!ids.length) return;
-    await mongoose.models.AgentSecret.deleteMany({ agentId: { $in: ids }, tenantId });
+    const { AgentSecret, OwnAgentSecret } = mongoose.models;
+    const query = { agentId: { $in: ids }, tenantId };
+    await Promise.all([AgentSecret.deleteMany(query), OwnAgentSecret.deleteMany(query)]);
   }
 
   /**
@@ -2540,22 +2546,27 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
-      /** A key can be saved up to here. A later save finds no agent and takes its key back. */
+      /** One can be saved up to here. A later save finds no agent and takes it back. */
       await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
-      await Promise.all([
-        removeAllPermissions({
-          resourceType: ResourceType.AGENT,
-          resourceId: agent._id,
-        }),
-        removeAllPermissions({
-          resourceType: ResourceType.REMOTE_AGENT,
-          resourceId: agent._id,
-        }),
-      ]);
+      /* The agent is gone and a repeat cannot find it, so this cannot fail the request. */
+      try {
+        await Promise.all([
+          removeAllPermissions({
+            resourceType: ResourceType.AGENT,
+            resourceId: agent._id,
+          }),
+          removeAllPermissions({
+            resourceType: ResourceType.REMOTE_AGENT,
+            resourceId: agent._id,
+          }),
+        ]);
+      } catch (error) {
+        logger.error('[deleteAgent] Error removing agent permissions', error);
+      }
       try {
         await removeAgentIdsFromEdges(Agent, [deletedAgent.id], deletedAgent.tenantId ?? null);
       } catch (error) {

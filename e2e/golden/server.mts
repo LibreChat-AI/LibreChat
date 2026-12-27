@@ -166,6 +166,8 @@ export interface Setup {
   host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
+  timed?: boolean;
   /** How long a run waits for an approval. */
   approvalSeconds?: number;
   /**
@@ -192,6 +194,8 @@ export interface Setup {
    * `UNWANTED` may not reach a model.
    */
   filtered?: boolean;
+  /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
+  reported?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -221,6 +225,11 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /**
+   * Every tool that changes something of the person's is there, and no rule lets one run unasked.
+   * Actions may reach the provider's address and no other.
+   */
+  bounded?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
@@ -302,12 +311,12 @@ export class Server {
     fs.rmSync(path.join(this.home, 'exhibit'), { force: true });
     fs.writeFileSync(this.log, '');
     const { origin, host, tokenFile } = this;
+    /* As the default: a subagent in the background goes on after its turn. */
+    const ticketGraceMs = this.setup.bounded ? 3_600_000 : 0;
     const settings = createConfig(
       urls,
       this.setup,
-      host
-        ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs: 0 }
-        : undefined,
+      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs } : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));

@@ -2763,7 +2763,7 @@ describe('ToolService - Action Capability Gating', () => {
         customUserVars: { KEY: { title: 'Key', description: 'Key' } },
       };
       const load = async () => {
-        const capabilities = [AgentCapabilities.tools, AgentCapabilities.tool_keys];
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.secrets];
         mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
         mockResolveConfigServers.mockResolvedValue({ [serverName]: server });
         mockGetUserMCPAuthMap.mockResolvedValue({ [slot]: { KEY: 'made-up-person-key' } });
@@ -2775,7 +2775,7 @@ describe('ToolService - Action Capability Gating', () => {
         await loadAgentTools({
           req: createMockReq(capabilities),
           res: {},
-          agent: { id: 'agent_keys', tools: [mcpTool], tool_keys: { [slot]: 'agent' } },
+          agent: { id: 'agent_keys', tools: [mcpTool], secret_tools: [slot] },
           definitionsOnly: true,
         });
         return found;
@@ -2799,7 +2799,7 @@ describe('ToolService - Action Capability Gating', () => {
       });
 
       it('has no tools where the agent has no key, and is not asked for them', async () => {
-        mockReadServerKey.mockResolvedValue({});
+        mockReadServerKey.mockRejectedValue(new Error('made-up'));
         await expect(load()).resolves.toBeNull();
         expect(reinitMCPServer).not.toHaveBeenCalled();
       });
@@ -4830,6 +4830,31 @@ describe('ToolService - Action Capability Gating', () => {
         expect(mockCreateActionTool.mock.calls[0][0].unattended).toBe(unattended);
       },
     );
+
+    it('gives code the action functions that the registry holds for it', async () => {
+      mockLoadActionSets.mockResolvedValue([actionA, actionB]);
+      const capabilities = [
+        AgentCapabilities.tools,
+        AgentCapabilities.actions,
+        AgentCapabilities.programmatic_tools,
+        AgentCapabilities.execute_code,
+      ];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_collision', tools: [Tools.execute_code, toolNameA] },
+        toolNames: [Constants.BASH_PROGRAMMATIC_TOOL_CALLING],
+        toolRegistry: new Map([
+          [toolNameA, { name: toolNameA, allowed_callers: ['code_execution'] }],
+        ]),
+        actionsEnabled: true,
+      });
+
+      expect([...result.configurable.ptcToolMap.keys()]).toEqual([toolNameA]);
+      expect(mockCreateActionTool).toHaveBeenCalledTimes(1);
+    });
 
     it('loadAgentTools resolves legacy-format tool names via the legacy encoding branch', async () => {
       // Agents whose tool names predate the current domain encoding store

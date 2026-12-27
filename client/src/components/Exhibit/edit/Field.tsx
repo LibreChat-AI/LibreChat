@@ -145,11 +145,12 @@ export default function Field({
       dir="ltr"
       className="focus-within:after:ring-focus-control relative flex min-h-0 flex-1 after:pointer-events-none after:absolute after:inset-0 focus-within:after:ring-2 focus-within:after:ring-inset"
     >
-      <div className="bg-surface-code-body flex min-h-0 flex-1 overflow-auto font-mono text-xs">
+      {/** The one place that scrolls: stretched to its height, a long text would scroll by itself. */}
+      <div className="bg-surface-code-body flex min-h-0 flex-1 items-start overflow-auto font-mono text-xs">
         <pre
           ref={gutter}
           aria-hidden="true"
-          className="text-text-secondary sticky left-0 shrink-0 bg-inherit py-4 ps-3 pe-2 text-end leading-5 select-none"
+          className="text-text-secondary sticky left-0 min-h-full shrink-0 bg-inherit py-4 ps-3 pe-2 text-end leading-5 select-none"
         >
           {numbers}
         </pre>
@@ -168,7 +169,7 @@ export default function Field({
           onBlur={() => setLeaving(false)}
           onKeyDown={onKeyDown}
           onChange={(event) => onChange(event.target.value)}
-          className="text-text-primary min-w-0 flex-1 resize-none overflow-x-auto overflow-y-hidden bg-transparent py-4 pe-4 leading-5 [tab-size:2] outline-none focus-visible:outline-none"
+          className="text-text-primary min-h-full min-w-0 flex-1 resize-none overflow-x-auto overflow-y-hidden bg-transparent py-4 pe-4 leading-5 [tab-size:2] outline-none focus-visible:outline-none"
         />
         <span id={hintId} className="sr-only">
           {localize('com_ui_exhibit_editor_tab_hint')}

@@ -18,6 +18,7 @@ import {
   getCredentialRuntimeState,
   getLegacyCredentialNames,
 } from '~/credentials';
+import { checkFilterActions, checkMessageFilterNames } from '~/protection/startup';
 import { configureImageCredentials } from '~/files/credentials';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { isEnabled, checkEmailConfig } from '~/utils';
@@ -377,6 +378,8 @@ export async function performStartupChecks(appConfig?: AppConfig): Promise<void>
   }
   if (appConfig) {
     checkInterfaceConfig(appConfig);
+    checkFilterActions(appConfig.filters);
+    checkMessageFilterNames(appConfig.messageFilter);
   }
   if (appConfig?.config) {
     checkConfig(appConfig.config);

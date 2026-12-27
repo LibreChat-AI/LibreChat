@@ -12,7 +12,13 @@ jest.mock('~/server/services/Config', () => ({
 
 const mongoose = require('mongoose');
 const { actionDelimiter } = require('librechat-data-provider');
-const { agentSchema, actionSchema, fileSchema } = require('@librechat/data-schemas');
+const {
+  agentSchema,
+  agentSecretSchema,
+  actionSchema,
+  fileSchema,
+  ownAgentSecretSchema,
+} = require('@librechat/data-schemas');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { duplicateAgent } = require('../v1');
 
@@ -29,6 +35,10 @@ beforeAll(async () => {
   }
   if (!mongoose.models.File) {
     mongoose.model('File', fileSchema);
+  }
+  if (!mongoose.models.AgentSecret) {
+    mongoose.model('AgentSecret', agentSecretSchema);
+    mongoose.model('OwnAgentSecret', ownAgentSecretSchema);
   }
   await mongoose.connect(mongoUri);
 }, 20000);
@@ -150,6 +160,44 @@ describe('duplicateAgentHandler — action domain extraction', () => {
       mongoose.models.Action.findOne({ action_id: 'act_original', agent_id: originalAgentId }),
     ).resolves.not.toBeNull();
     createAgent.mockRestore();
+  });
+
+  it('fails the copy and leaves no cloned Action behind when one cannot be written', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const originalAgentId = 'agent_partial_clone_source';
+    const domains = ['api.first.com', 'api.second.com'];
+    const agent = await mongoose.models.Agent.create({
+      id: originalAgentId,
+      name: 'Partial clone source',
+      author: userId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+      actions: domains.map((domain, i) => `${domain}${actionDelimiter}act_${i}`),
+      versions: [{ name: 'Partial clone source', createdAt: new Date(), updatedAt: new Date() }],
+    });
+    for (const [i, domain] of domains.entries()) {
+      await mongoose.models.Action.create({
+        user: userId,
+        action_id: `act_${i}`,
+        agent_id: originalAgentId,
+        metadata: { domain },
+      });
+    }
+    /** The first write fails at once, while the second is still in flight. */
+    const write = jest
+      .spyOn(mongoose.models.Action, 'findOneAndUpdate')
+      .mockImplementationOnce(() => ({ lean: () => Promise.reject(new Error('write failed')) }));
+    const req = { params: { id: agent.id }, user: { id: userId.toString() } };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+    await duplicateAgent(req, res);
+    write.mockRestore();
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    await expect(mongoose.models.Agent.countDocuments()).resolves.toBe(1);
+    const actions = await mongoose.models.Action.find({}).lean();
+    expect(actions.map((action) => action.agent_id)).toEqual([originalAgentId, originalAgentId]);
   });
 
   it('strips sensitive metadata fields from duplicated actions', async () => {
@@ -650,5 +698,41 @@ describe('duplicateAgentHandler - tool_resources preservation', () => {
 
     expect(newAgent.tool_resources.execute_code.file_ids).toEqual(['hydrated-code-1']);
     expect(newAgent.tool_resources.execute_code.files).toBeUndefined();
+  });
+});
+
+describe('duplicateAgentHandler — secrets', () => {
+  it('copies which secrets there are, without a value', async () => {
+    const db = require('~/models');
+    const userId = new mongoose.Types.ObjectId();
+    await mongoose.models.Agent.create({
+      id: 'agent_original',
+      name: 'Test Agent',
+      author: userId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+    });
+    const secret = {
+      agentId: 'agent_original',
+      name: 'SHOP_TOKEN',
+      hosts: ['api.example.com'],
+      uses: { coding: true },
+    };
+    await db.createAgentSecret({ ...secret, value: 'sealed', setBy: userId.toString() });
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+    await duplicateAgent(
+      { params: { id: 'agent_original' }, user: { id: userId.toString() } },
+      res,
+    );
+
+    const { agent } = res.json.mock.calls[0][0];
+    const { secrets } = await db.findCodingSecrets({ agentId: agent.id, userId: 'person' });
+    expect(secrets).toEqual([
+      expect.objectContaining({ name: 'SHOP_TOKEN', hosts: ['api.example.com'] }),
+    ]);
+    expect(secrets[0]).not.toHaveProperty('value');
+    expect(secrets[0]).not.toHaveProperty('setBy');
   });
 });

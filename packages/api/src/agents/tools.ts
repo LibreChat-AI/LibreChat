@@ -25,6 +25,7 @@ import type {
   GraphEdge,
 } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { CommandSecretsDescription } from '~/code/command';
 import type { McpIdentityAgent } from './mcpIdentity';
 import type { ReachableAgent } from './traversal';
 import {
@@ -547,6 +548,8 @@ export interface RegisterCodeExecutionToolsParams {
   workspaceNativeSandbox?: boolean;
   /** Background commands are sent detached; tell the model they overlap later commands. */
   workspaceDetachedCommands?: boolean;
+  /** The agent's secrets for commands; tell the model their names and hosts. */
+  workspaceSecrets?: CommandSecretsDescription;
   /**
    * When `true`, the registered `bash_tool` description includes the
    * LLM-facing `{{tool<idx>turn<turn>}}` reference syntax guide so the
@@ -1365,6 +1368,7 @@ function createBashToolDef(
   workspaceCommandTimeoutDefaultMs?: number,
   workspaceNativeSandbox = false,
   workspaceDetachedCommands = false,
+  workspaceSecrets?: CommandSecretsDescription,
 ): LCTool {
   /* Passed as a variable (not an inline literal) so the extra
    * `statefulSessions` key stays assignable against pinned SDK versions
@@ -1379,6 +1383,7 @@ function createBashToolDef(
           workspaceEnvironment,
           workspaceNativeSandbox,
           workspaceDetachedCommands,
+          workspaceSecrets,
         )
       : buildBashExecutionToolDescription(descriptionOpts),
     parameters: (workspaceTools
@@ -1406,6 +1411,7 @@ function buildBashToolDef(opts: {
   workspaceLinkedWorktrees?: boolean;
   workspaceNativeSandbox?: boolean;
   workspaceDetachedCommands?: boolean;
+  workspaceSecrets?: CommandSecretsDescription;
 }): LCTool {
   /* Stateful defs are built on demand: the stateless pair covers the
    * default path, and per-run construction is negligible next to init. */
@@ -1420,6 +1426,7 @@ function buildBashToolDef(opts: {
       opts.workspaceCommandTimeoutDefaultMs,
       opts.workspaceNativeSandbox === true,
       opts.workspaceDetachedCommands === true,
+      opts.workspaceSecrets,
     );
   }
   return opts.enableToolOutputReferences
@@ -1458,6 +1465,7 @@ export function registerCodeExecutionTools(
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
     workspaceDetachedCommands,
+    workspaceSecrets,
     enableToolOutputReferences = false,
     statefulSessions = false,
   } = params;
@@ -1491,6 +1499,7 @@ export function registerCodeExecutionTools(
         workspaceLinkedWorktrees,
         workspaceNativeSandbox,
         workspaceDetachedCommands,
+        workspaceSecrets,
       }),
     );
   }

@@ -1402,7 +1402,7 @@ export const AUDIT_ACTIONS = [
   'audit.read',
   'audit.exported',
   'audit.purged',
-  /** A key saved for or removed from an agent; target `{ type: 'agent_secret', id, name }`. */
+  /** A secret saved for or removed from an agent; target `{ type: 'agent_secret', id, name }`. */
   'agent_secret.set',
   'agent_secret.removed',
 ] as const;

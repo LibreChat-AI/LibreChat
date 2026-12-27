@@ -23,7 +23,7 @@ import type { ChatCompletionRunEnvelope } from '../envelope';
 import type { OpenAIResponseContext } from '../openai/types';
 import type { MessageDeltaData } from '../openai/handlers';
 import type { OpenAIRunContextParams } from './prompt';
-import type { RemoteRunStep } from './run';
+import type { RemoteRun, RemoteRunStep } from './run';
 import {
   inspectContent,
   extractSkillContent,
@@ -58,14 +58,17 @@ import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
+import { showSentReasoning } from '../openai/sentReasoning';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { shouldReplayReasoningContent } from '../run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
 import { prepareRemoteChatPrompt } from './prompt';
 import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
+import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
 import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
@@ -169,7 +172,7 @@ function refuseSubmittedContent(
     return {
       status: 400,
       message: isLegacyFilter
-        ? `Message contains a ${contentFinding.label}. Remove it and try again.`
+        ? `Message contains ${withArticle(contentFinding.label)}. Remove it and try again.`
         : blockResponse.message,
       code: isLegacyFilter ? 'message_filter_pii_block' : blockResponse.error,
     };
@@ -287,6 +290,7 @@ export async function runRemoteChat(
   let hasVideo = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
   let runFileTurn: RemoteRunFileTurn | undefined;
+  let isSpent: RemoteRun['isSpent'] | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -321,7 +325,8 @@ export async function runRemoteChat(
     },
     handleExecutionError: (error, signal) => {
       failure.log(error, signal);
-      return output.executionError(error, failure.describe(error, failureAgents, hasVideo));
+      const told = failure.describe(error, failureAgents, hasVideo);
+      return output.executionError(error, told, isSpent?.() === true);
     },
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -425,11 +430,15 @@ export async function runRemoteChat(
       } = setup;
       failureAgents = modelBoundAgents;
       const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
+      const replaysReasoning = modelBoundAgents.some(shouldReplayReasoningContent);
+      const submittedMessages = replaysReasoning
+        ? showSentReasoning(request.messages)
+        : request.messages;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
         legacyPii,
-        submittedMessages: request.messages,
+        submittedMessages,
         agents: modelBoundAgents,
         skills: [
           ...(primaryConfig.manualSkillPrimes ?? []),
@@ -444,7 +453,7 @@ export async function runRemoteChat(
         user: principal.userId,
         appConfig,
         agent: primaryConfig,
-        prompt: request.messages,
+        prompt: submittedMessages,
       });
 
       sdkFiles = services.openSdkFiles(agent);
@@ -453,6 +462,7 @@ export async function runRemoteChat(
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
+            replaysReasoning,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
             handoffAgents: handoffAgentConfigs.values(),
@@ -649,6 +659,7 @@ export async function runRemoteChat(
         },
         services,
       );
+      isSpent = run.isSpent;
       const ending = await completeOpenAIToolCalls(projection, run.execute);
       /** The protocol has no reason of its own for the steps of an agent. */
       const finish = ending === 'step_limit' ? 'length' : (ending ?? 'stop');

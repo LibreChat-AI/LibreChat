@@ -2,9 +2,9 @@ import type { AgentGraphNode } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
 import { splitByKey } from './units';
 
-const node = (id: string, tool_keys?: AgentGraphNode['tool_keys']): [string, AgentGraphNode] => [
+const node = (id: string, ...secret_tools: string[]): [string, AgentGraphNode] => [
   id,
-  { id, provider: 'test', model: 'test', ...(tool_keys && { tool_keys }) },
+  { id, provider: 'test', model: 'test', secret_tools },
 ];
 const unit = {
   server: 'files',
@@ -18,16 +18,12 @@ const unit = {
 };
 
 it('keeps a server whole where no agent has a key of its own for it', () => {
-  const agents = new Map([node('a'), node('b', { mcp_files: 'user' }), node('c')]);
+  const agents = new Map([node('a'), node('b', 'mcp_other'), node('c')]);
   expect(splitByKey(unit, agents)).toEqual([unit]);
 });
 
 it('checks a server once for each key, with the tools of its agents', () => {
-  const agents = new Map([
-    node('a'),
-    node('b', { mcp_files: 'agent' }),
-    node('c', { mcp_files: 'agent' }),
-  ]);
+  const agents = new Map([node('a'), node('b', 'mcp_files'), node('c', 'mcp_files')]);
   const units = splitByKey(unit, agents);
   expect(
     units.map(({ owners, required, serverConfig }) => [

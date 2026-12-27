@@ -1,7 +1,10 @@
+import { Readable } from 'node:stream';
 import { Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
+import type { WebHistoryHost } from './webHistory';
 import type { RemotePromptAgent } from './prompt';
 import type { FileInputHost } from './documents';
 import type { ServerRequest } from '~/types';
@@ -50,6 +53,8 @@ describe('prepareOpenAIRunPrompt', () => {
       [{ role: 'user', content: 'Hello' }],
       {},
       new Set(['search']),
+      undefined,
+      undefined,
     );
     expect(primaryConfig.instructions).toBe('You are a librarian.');
 
@@ -215,6 +220,83 @@ describe('prepareOpenAIRunPrompt', () => {
     expect(prepared.formattedMessages[0].content).toContain(
       'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
     );
+  });
+});
+
+describe('when the messages of a stored conversation were sent', () => {
+  const agent = (map?: Record<string, unknown>): RemotePromptAgent => ({
+    id: 'agent-1',
+    dynamicToolContextMap: map,
+  });
+  const user = (content: InternalMessage['content'], createdAt?: string) => ({
+    role: 'user' as const,
+    content,
+    isCreatedByUser: true,
+    ...(createdAt && { createdAt }),
+  });
+  const run = (
+    clock: Parameters<typeof prepareResponseRunPrompt>[0]['clock'],
+    primaryConfig = agent(),
+  ) => {
+    const formatResponseMessages = jest.fn().mockReturnValue({ messages: [] });
+    prepareResponseRunPrompt(
+      {
+        clock,
+        primaryConfig,
+        handoffAgents: [],
+        modelBoundAgents: [primaryConfig],
+        previousMessages: [
+          user('First?', '2026-03-01T10:00:00Z'),
+          { role: 'assistant', content: 'Yes' },
+        ],
+        submitted: [
+          { role: 'user', content: [{ type: 'text', text: 'Second?' }] },
+          { role: 'user', content: 'Third?' },
+        ],
+        inputMessages: [],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatResponseMessages: formatResponseMessages as never,
+        collectModelBoundAgentFiles: jest.fn().mockReturnValue([]),
+      },
+    );
+    return formatResponseMessages.mock.calls[0][0].map(
+      ({ content }: InternalMessage) => content,
+    ) as InternalMessage['content'][];
+  };
+  const clock = {
+    turnStartedAt: Date.parse('2026-03-02T09:30:00Z'),
+    conversationCreatedAt: '2026-03-01T10:00:00.000Z',
+    body: { timezone: 'UTC' },
+  };
+
+  it('is told before each message of the person', () => {
+    const [first, reply, second, third] = run({
+      ...clock,
+      config: { endpoints: { agents: { promptMessageTimestamps: true } } },
+    });
+    expect(first).toMatch(/Message sent: 2026-03-01 10:00:00 [\s\S]*\n\nFirst\?$/);
+    expect(reply).toBe('Yes');
+    expect(second).toEqual([
+      { type: 'text', text: expect.stringMatching(/sent: 2026-03-02 09:30:00 [\s\S]*Second\?$/) },
+    ]);
+    expect(third).toMatch(/sent: 2026-03-02 09:30:00 [\s\S]*Third\?$/);
+  });
+
+  it('says once that the date has changed, to an agent that was told a date', () => {
+    const config = { endpoints: { agents: { promptCache: { stableContext: true } } } };
+    const [first, , second, third] = run({ ...clock, config }, agent({ web_search: 'Today' }));
+    expect(first).toBe('First?');
+    expect(JSON.stringify(second)).toContain('Current date changed to: 2026-03-02 (Mon');
+    expect(third).toBe('Third?');
+    expect(run({ ...clock, config })[3]).toBe('Third?');
+  });
+
+  it('is left out when neither setting asks for it, or nothing is stored', () => {
+    const plain = ['First?', 'Yes', [{ type: 'text', text: 'Second?' }], 'Third?'];
+    expect(run({ ...clock, config: {} })).toEqual(plain);
+    expect(run(undefined)).toEqual(plain);
   });
 });
 
@@ -489,7 +571,7 @@ describe('PDF pages in one request', () => {
       'The PDF files in this request have 120 pages together, and the configured model accepts 100.',
   };
 
-  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost {
+  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost & WebHistoryHost {
     const primaryConfig = { id: 'agent', provider, model_parameters: {} };
     /** Pages are counted in a process of its own, which may start slowly on a busy machine. */
     const config = { fileConfig: { pdfPageCount: { timeoutMs: 10_000 } } } as AppConfig;
@@ -499,6 +581,7 @@ describe('PDF pages in one request', () => {
       primaryConfig,
       recipients: [primaryConfig],
       getOwnedFiles: jest.fn(),
+      getOwnedFileContents: jest.fn(),
       getStrategyFunctions: jest.fn(),
     };
   }
@@ -599,6 +682,53 @@ describe('PDF pages in one request', () => {
       note,
       expect.objectContaining({ type: 'file', source_type: 'base64' }),
     ]);
+  });
+
+  it('gives documents of web chat and of the request names of their own for Bedrock', async () => {
+    const small = pdf('report', 1);
+    const files = host(Providers.BEDROCK);
+    const stored = {
+      file_id: 'web',
+      user: 'owner',
+      type: 'application/pdf',
+      bytes: 9,
+      source: 's3',
+    };
+    const bytes = Buffer.from(small.file_data.split(',')[1], 'base64');
+    const input = [asks(small)];
+    const submitted = convertInputToMessages(input);
+    const previousMessages = [
+      { messageId: 'q', role: 'user' as const, content: 'Read it', files: [{ file_id: 'web' }] },
+    ];
+    const agent: RemotePromptAgent = { id: 'agent', provider: Providers.BEDROCK };
+    const { formattedMessages, storedMessages } = await prepareRemoteResponsePrompt(
+      {
+        input,
+        submitted,
+        previousMessages,
+        chain: [],
+        handoffAgents: [],
+        background: false,
+        primaryConfig: agent,
+        inputMessages: submitted,
+        modelBoundAgents: [agent],
+        conversationId: 'conversation',
+      },
+      {
+        files: {
+          ...files,
+          getOwnedFileContents: jest.fn(async () => [
+            { ...stored, filename: small.filename, filepath: '/report.pdf' } as never,
+          ]),
+          getStrategyFunctions: jest.fn(() => ({
+            getDownloadStream: async () => Readable.from([bytes]),
+          })),
+        },
+      },
+    );
+    const names = JSON.stringify(formattedMessages).match(/"name":"report[^"]*"/g);
+    expect(names).toEqual(['"name":"report_pdf"', '"name":"report_pdf (2)"']);
+    expect(storedMessages[0].content).toBe('Read it');
   });
 
   it('refuses a Responses message whose own PDFs pass the limit', async () => {

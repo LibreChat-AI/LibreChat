@@ -245,9 +245,10 @@ describe('expandGroups', () => {
   });
 
   it('gives each agent the tools that its own key lists, also where another key fails', async () => {
-    const nodes = ['reader', 'writer', 'broken', 'person'].map(
-      (id) => ({ id, tool_keys: id === 'person' ? undefined : { mcp_orders: 'agent' } }) as const,
-    );
+    const nodes = ['reader', 'writer', 'broken', 'person'].map((id) => ({
+      id,
+      secret_tools: id === 'person' ? [] : ['mcp_orders'],
+    }));
     const lists: Record<string, string[]> = { reader: ['read'], writer: ['write'], person: ['me'] };
     const { selections, groups } = await expandGroups(
       {

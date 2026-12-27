@@ -1,4 +1,4 @@
-import { useId, useState, useMemo, useCallback } from 'react';
+import { useId, useState, useMemo, useEffect, useCallback } from 'react';
 import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
@@ -9,6 +9,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import {
+  Constants,
   PermissionTypes,
   Permissions,
   SkillsScope,
@@ -19,6 +20,7 @@ import {
 import type { TPlugin } from 'librechat-data-provider';
 import type { CapabilityFileCounts } from './items/capabilities';
 import type { AgentItem, BuiltinItem } from './items/types';
+import type { SecretLine } from '~/components/Secrets/line';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { AgentForm } from '~/common';
 import {
@@ -27,7 +29,11 @@ import {
   useResolvedSkills,
   useUninstallToolCredentials,
 } from './hooks';
-import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
+import {
+  useAgentSecretsQuery,
+  useDeleteAgentAction,
+  useSkillsInfiniteQuery,
+} from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
@@ -36,13 +42,16 @@ import { requiresFileManagerRemoval } from './items/capabilities';
 import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
+import { canHaveSecrets } from '~/components/Secrets/shown';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
+import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
+import { Panel, isEphemeralAgent } from '~/common';
 import ItemDialog from './ItemDialog/ItemDialog';
+import Secrets from '~/components/Secrets/Entry';
 import { LoadError } from '~/components/ui';
-import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
 import ToolRow from './ToolRow';
@@ -64,7 +73,30 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
   const { control, getValues, setValue } = useFormContext<AgentForm>();
-  const { agentsConfig, regularTools, mcpServersMap, catalogFailure } = useAgentPanelContext();
+  const { activePanel, agentsConfig, regularTools, mcpServersMap, catalogFailure } =
+    useAgentPanelContext();
+  const hasSecrets = canHaveSecrets(agentId, agentsConfig);
+  const { data: secretsData } = useAgentSecretsQuery(agentId, hasSecrets);
+  const codingSecrets = secretsData?.secrets.filter(({ uses }) => uses.coding).length ?? 0;
+  const secretLine = useSecretLine(secretsData);
+  const secretsOf = (item: AgentItem): SecretLine | undefined => {
+    if (item.kind === 'mcp') {
+      return secretLine(`${Constants.mcp_prefix}${item.server.serverName}`);
+    }
+    if (item.kind === 'builtin' && item.id === AgentCapabilities.execute_code) {
+      return codingSecrets > 0
+        ? { text: localize('com_ui_secret_count_used', { count: codingSecrets }) }
+        : undefined;
+    }
+    return item.kind === 'tool' || item.kind === 'builtin' ? secretLine(item.id) : undefined;
+  };
+  /** The page of the secrets opens from the dialogs here, which would otherwise stay above it. */
+  const isAway = activePanel === Panel.secrets;
+  useEffect(() => {
+    if (!isAway) return;
+    setOpen(false);
+    setDialogItem(null);
+  }, [isAway]);
   const mcpServerNames = useMemo(() => Array.from(mcpServersMap?.keys() ?? []), [mcpServersMap]);
   const { removeTool: removeMCPTool } = useRemoveMCPTool({ serverNames: mcpServerNames });
   const deleteAgentAction = useDeleteAgentAction({
@@ -321,7 +353,9 @@ export default function ToolsSection({ agentId }: Props) {
         onAdd={() => setOpen(true)}
         onInfo={setDialogItem}
         onRemove={handleQuickRemove}
+        secretsOf={secretsOf}
       />
+      {hasSecrets && <Secrets secrets={secretsData?.secrets} />}
       {showSkills && (
         <SkillsSection
           items={skillItems}
@@ -400,6 +434,8 @@ interface SelectedSectionProps {
   onAdd: () => void;
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
+  /** Which secrets of the agent an item uses, in a few words. */
+  secretsOf: (item: AgentItem) => SecretLine | undefined;
 }
 
 function SelectedSection({
@@ -412,6 +448,7 @@ function SelectedSection({
   onAdd,
   onInfo,
   onRemove,
+  secretsOf,
 }: SelectedSectionProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
@@ -440,6 +477,7 @@ function SelectedSection({
                   item={item}
                   onInfo={onInfo}
                   onRemove={isMemoryItem(item) ? undefined : onRemove}
+                  secrets={secretsOf(item)}
                 />
               </li>
             ))}
@@ -482,6 +520,7 @@ function SelectedSection({
                 item={item}
                 onInfo={onInfo}
                 onRemove={isMemoryItem(item) ? undefined : onRemove}
+                secrets={secretsOf(item)}
               />
             </li>
           ))}

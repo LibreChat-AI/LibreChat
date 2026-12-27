@@ -15,9 +15,14 @@ import type { Response } from 'express';
 import type { UserErasureDeps, UserErasureParams } from '~/user/erasure';
 import type { UserGenerationControl } from '~/user/generations';
 import type { ServerRequest } from '~/types/http';
-import { eraseUserData, createUserDeletionAttempt } from '~/user/erasure';
+import {
+  eraseUserData,
+  createUserDeletionAttempt,
+  purgeDeletedUserDeliveries,
+} from '~/user/erasure';
 import { stopUserGenerations } from '~/user/generations';
 import { invalidatingConfigStore } from './cascade';
+import { AccountFilesError } from '~/user/files';
 import { parsePagination } from './pagination';
 
 const MAX_SEARCH_LENGTH = 200;
@@ -353,15 +358,20 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         codeEnvironmentCleanupSafe = false;
         logger.error('[adminUsers] failed to revoke code environment workers:', id, error);
       }
-      await purgeAgentTriggerDeliveriesForUser(id);
+      /* The account is gone, so nothing from here on fails the request. */
+      await purgeDeletedUserDeliveries(id, purgeAgentTriggerDeliveriesForUser);
 
       if (targetUser?.role === SystemRoles.ADMIN) {
-        const remaining = await countUsers({ role: SystemRoles.ADMIN });
-        if (remaining === 0) {
-          logger.error(
-            `[adminUsers] CRITICAL: last admin deleted via race condition, user: ${id}. ` +
-              'Manual DB intervention required to restore an ADMIN user.',
-          );
+        try {
+          const remaining = await countUsers({ role: SystemRoles.ADMIN });
+          if (remaining === 0) {
+            logger.error(
+              `[adminUsers] CRITICAL: last admin deleted via race condition, user: ${id}. ` +
+                'Manual DB intervention required to restore an ADMIN user.',
+            );
+          }
+        } catch (error) {
+          logger.error('[adminUsers] failed to count the remaining admins:', id, error);
         }
       }
 
@@ -422,6 +432,11 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         }
       }
       logger.error('[adminUsers] deleteUser error:', error);
+      if (error instanceof AccountFilesError) {
+        return res
+          .status(error.status)
+          .json({ error: 'Failed to delete user', ...error.toOperatorFailure() });
+      }
       return res.status(500).json({ error: 'Failed to delete user' });
     }
   }

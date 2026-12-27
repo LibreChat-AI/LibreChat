@@ -1,82 +1,93 @@
 const path = require('path');
 const mongoose = require('mongoose');
-const { User } = require('@librechat/data-schemas').createModels(mongoose);
+const { createModels, createMethods } = require('@librechat/data-schemas');
 const { ViolationTypes } = require('librechat-data-provider');
+createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
-const { askQuestion, silentExit } = require('./helpers');
-const banViolation = require('~/cache/banViolation');
+const { isEnabled, banUserByEmail, parseBanDuration } = require('@librechat/api');
+const getLogStores = require('~/cache/getLogStores');
+const { askQuestion, exitWhenFlushed } = require('./helpers');
 const connect = require('./connect');
 
-(async () => {
+const { findUsers, deleteAllUserSessions } = createMethods(mongoose);
+
+/** @param {string} message */
+const fail = (message) => {
+  console.red(message);
+  process.exitCode = 1;
+};
+
+const banUser = async () => {
   await connect();
 
   console.purple('---------------------');
   console.purple('Ban a user account!');
   console.purple('---------------------');
 
-  let email = '';
-  let duration = '';
-
-  if (process.argv.length >= 4) {
-    // Check if there are enough command-line arguments.
-    email = process.argv[2];
-    duration = parseInt(process.argv[3]); // Parse the duration as an integer.
-  } else {
+  const hasArguments = process.argv.length >= 4;
+  if (!hasArguments) {
     console.orange('Usage: npm run ban-user <email> <duration>');
     console.orange('Note: if you do not pass in the arguments, you will be prompted for them.');
     console.purple('--------------------------');
   }
 
-  if (!email) {
-    email = await askQuestion('Email:');
+  /** `10 min` is two arguments: without this, it would ban for 10 milliseconds. */
+  if (process.argv.length > 4) {
+    return fail('Error: Too many arguments! Use: npm run ban-user <email> <duration>');
   }
 
-  if (!duration) {
-    const durationInMinutes = await askQuestion('Duration (in minutes):');
-    duration = parseInt(durationInMinutes) * 60000;
-  }
+  const email = hasArguments ? process.argv[2] : await askQuestion('Email:');
+  /** The argument is in milliseconds, the answer to the prompt in minutes. */
+  const duration = hasArguments
+    ? parseBanDuration(process.argv[3])
+    : parseBanDuration(await askQuestion('Duration (in minutes):'), 60000);
 
-  if (isNaN(duration) || duration <= 0) {
-    console.red('Error: Invalid duration!');
-    silentExit(1);
+  if (duration === undefined) {
+    return fail('Error: Invalid duration! Enter a whole number above 0.');
   }
 
   if (!email.includes('@')) {
-    console.red('Error: Invalid email address!');
-    silentExit(1);
+    return fail('Error: Invalid email address!');
   }
 
-  const user = await User.findOne({ email }).lean();
-  if (!user) {
-    console.red('Error: No user with that email was found!');
-    silentExit(1);
-  } else {
-    console.purple(`Found user: ${user.email}`);
+  const result = await banUserByEmail({
+    email,
+    duration,
+    enabled: isEnabled(process.env.BAN_VIOLATIONS),
+    store: getLogStores(ViolationTypes.BAN),
+    findAccounts: (address) => findUsers({ email: address }, '_id tenantId'),
+    deleteSessions: (userId) => deleteAllUserSessions({ userId }),
+  });
+
+  if (!result.ok && result.error.code === 'disabled') {
+    return fail(
+      'Error: BAN_VIOLATIONS is not enabled, so the server would ignore a ban. Nothing was changed.',
+    );
+  }
+  if (!result.ok && result.error.code === 'unknown_email') {
+    return fail('Error: No user with that email was found!');
   }
 
-  const req = {};
-  const res = {
-    clearCookie: () => {},
-    status: function () {
-      return this;
-    },
-    json: function () {
-      return this;
-    },
-  };
+  for (const { id, tenantId, expiresAt, signedOut } of result.accounts) {
+    const account = tenantId ? `${id} (tenant ${tenantId})` : id;
+    if (expiresAt === undefined) {
+      fail(`Error: The ban of account ${account} could not be stored.`);
+      continue;
+    }
+    console.green(`Banned account ${account} until ${new Date(expiresAt).toISOString()}.`);
+    if (!signedOut) {
+      fail(`Error: Account ${account} is banned, but its sessions could not be removed.`);
+    }
+  }
 
-  const errorMessage = {
-    type: ViolationTypes.CONCURRENT,
-    violation_count: 20,
-    user_id: user._id,
-    prev_count: 0,
-    duration: duration,
-  };
+  if (result.accounts.some((account) => account.expiresAt !== undefined)) {
+    console.orange('This script does not stop answers that are already being generated.');
+  }
+};
 
-  await banViolation(req, res, errorMessage);
-
-  silentExit(0);
-})();
+banUser()
+  .catch((error) => fail(`Error: The ban could not be completed (${error.name}).`))
+  .then(exitWhenFlushed);
 
 process.on('uncaughtException', (err) => {
   if (!err.message.includes('fetch failed')) {

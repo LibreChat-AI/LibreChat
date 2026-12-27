@@ -8,12 +8,14 @@ import type { TError, TPluginAction } from 'librechat-data-provider';
 import type { ToolItem } from '../../items/types';
 import type { AgentForm } from '~/common';
 import PluginAuthForm from '~/components/Plugins/Store/PluginAuthForm';
+import Choices, { useToolSecrets } from '~/components/Secrets/Choices';
 import { pluginNeedsAuth } from '../../items/auth';
 import Background from '../../../Background';
 import { useLocalize } from '~/hooks';
 
 interface Props {
   item: ToolItem;
+  agentId: string;
 }
 
 /** Client mirror of the server's image-gen background exclusion
@@ -22,7 +24,7 @@ interface Props {
 const isBackgroundEligibleTool = (toolId: string): boolean =>
   !imageGenTools.has(toolId) && toolId !== 'image_gen_oai' && toolId !== 'image_edit_oai';
 
-export default function ToolSection({ item }: Props) {
+export default function ToolSection({ item, agentId }: Props) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { getValues, setValue } = useFormContext<AgentForm>();
@@ -32,7 +34,9 @@ export default function ToolSection({ item }: Props) {
   const [savedAuth, setSavedAuth] = useState(false);
   const [editing, setEditing] = useState(false);
 
-  const showForm = requiresAuth && (!savedAuth || editing);
+  /** With a secret of the agent, nobody's own key is used. */
+  const { isUsed } = useToolSecrets(agentId, item.id);
+  const showForm = requiresAuth && !isUsed && (!savedAuth || editing);
   const showConfigured = requiresAuth && savedAuth && !editing;
 
   /** Add this tool's pluginKey to the agent's tools so it becomes usable. */
@@ -103,6 +107,7 @@ export default function ToolSection({ item }: Props) {
           onSubmit={handleSubmit}
         />
       )}
+      <Choices agentId={agentId} toolKey={item.id} onUse={enableTool} />
       {isBackgroundEligibleTool(item.id) && (
         <Background
           toolIds={[item.id]}

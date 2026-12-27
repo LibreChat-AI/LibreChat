@@ -7,7 +7,7 @@ import type { AxiosInstance } from 'axios';
 import type { ReadStream } from 'node:fs';
 import type { FileStorageUploadObserver } from '../operations';
 import type { RagTokenSigner } from '~/crypto/jwt';
-import { dispatchFileStorageOperation } from '../dispatch';
+import { dispatchFileStorageOperation, isUndispatchedRequestError } from '../dispatch';
 import { isStorageRefusalStatus } from '../operations';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { RagEmbeddingError } from './errors';
@@ -92,6 +92,9 @@ function confirmEmbedding(data: unknown, fileId: string): void {
     ) {
       return;
     }
+    if (data.status === false && data.file_id === fileId) {
+      throw new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN', true);
+    }
   }
   throw new RagEmbeddingError('RAG_EMBEDDING_OUTCOME_UNKNOWN');
 }
@@ -164,7 +167,11 @@ export function createVectorFileUploader({
         } catch (error) {
           logger.error('[uploadVectors] Embedding was not confirmed', getSafeErrorMetadata(error));
           // Upstream errors can contain document text, credentials or SQL, including in causes.
-          throw error instanceof RagEmbeddingError ? error : httpFailure(getResponseStatus(error));
+          if (error instanceof RagEmbeddingError) throw error;
+          if (isUndispatchedRequestError(error)) {
+            throw new RagEmbeddingError('RAG_EMBEDDING_REFUSED');
+          }
+          throw httpFailure(getResponseStatus(error));
         }
       });
     } catch (error) {

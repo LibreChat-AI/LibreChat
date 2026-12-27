@@ -5190,6 +5190,49 @@ export function createConversationMethods(
       let pending = conversations;
       let acknowledged = true;
       let deletedCount = 0;
+      /**
+       * Deletes a wave and releases the bookmarks of the chats this call removed. Another delete
+       * can take some of the wave first, and a single total cannot say which, so chats with the
+       * same bookmarks are deleted together: each bookmark then loses exactly the number removed.
+       * A failure is returned with the chats already gone, so the caller can finish those first.
+       */
+      const deleteWave = async (wave: DeletionConversation[]) => {
+        const groups = new Map<string, { tags: string[]; ids: string[] }>();
+        for (const { conversationId, tags } of wave) {
+          if (!tags?.length) continue;
+          const unique = [...new Set(tags)].sort();
+          const key = JSON.stringify(unique);
+          const group = groups.get(key) ?? { tags: unique, ids: [] };
+          group.ids.push(conversationId);
+          groups.set(key, group);
+        }
+        const total = { acknowledged: true, deletedCount: 0 };
+        const gone = new Set<string>();
+        /* Deleted by id alone, so none of a command's chats is left once it succeeds. */
+        const remove = async (ids: string[]): Promise<number> => {
+          const result = await Conversation.deleteMany({ user, conversationId: { $in: ids } });
+          total.acknowledged &&= result.acknowledged;
+          total.deletedCount += result.deletedCount;
+          for (const id of ids) gone.add(id);
+          return result.deletedCount;
+        };
+        try {
+          for (const { tags, ids } of groups.values()) {
+            const removed = await remove(ids);
+            await decrementTagCounts(
+              mongoose,
+              user,
+              tags.flatMap((tag) => new Array<string>(removed).fill(tag)),
+            );
+          }
+          const rest = wave.filter(({ conversationId }) => !gone.has(conversationId));
+          if (rest.length > 0) await remove(rest.map(({ conversationId }) => conversationId));
+          return { ...total, removed: wave, failed: false as const };
+        } catch (error) {
+          const removed = wave.filter(({ conversationId }) => gone.has(conversationId));
+          return { ...total, removed, failed: true as const, error };
+        }
+      };
       const reconcileDeletedWave = async (
         wave: DeletionConversation[],
         waveDeletedCount: number,
@@ -5201,17 +5244,9 @@ export function createConversationMethods(
         /**
          * Commit derived metadata while the deleted documents are still available in
          * memory. Descendant discovery can fail after this point; deferring the
-         * reconciliation until the whole walk completes would make the root's tags and
-         * project impossible to recover on a later retry.
+         * reconciliation until the whole walk completes would make the root's project
+         * impossible to recover on a later retry.
          */
-        const tagDecrements: string[] = [];
-        for (const conversation of wave) {
-          for (const tag of new Set(conversation.tags ?? [])) {
-            tagDecrements.push(tag);
-          }
-        }
-        await decrementTagCounts(mongoose, user, tagDecrements);
-
         const waveProjectIds = new Set(
           wave
             .map((conversation) => conversation.chatProjectId)
@@ -5225,6 +5260,7 @@ export function createConversationMethods(
           }
         }
       };
+      let failure: { error: unknown } | undefined;
       while (pending.length > 0) {
         const wave = pending.filter((conversation) => !seen.has(conversation.conversationId));
         if (wave.length === 0) {
@@ -5250,14 +5286,15 @@ export function createConversationMethods(
         );
         // Like subagent content, response erasure is an irreversible part of deletion intent.
         await eraseResponses(wave);
-        const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
+        const result = await deleteWave(wave);
+        const removedIds = result.removed.map((conversation) => conversation.conversationId);
         if (result.deletedCount > 0) {
           /** A deleted conversation can be continued by nothing, so its watches end with it. A
            * watch left behind by a failure here refuses its next event and expires on its own. */
           try {
             await mongoose.models.AgentEventWatch?.deleteMany({
               user,
-              conversationId: { $in: waveIds },
+              conversationId: { $in: removedIds },
             });
           } catch (error) {
             logger.error('[deleteConvos] Watch removal deferred to expiry', error);
@@ -5266,22 +5303,23 @@ export function createConversationMethods(
            * pre-delete hook or the conversation delete itself fails, so a
            * retained conversation cannot lose a receipt-only completion. */
           try {
-            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, waveIds);
+            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, removedIds);
           } catch (error) {
             logger.error('[deleteConvos] Receipt erasure deferred to durable cleanup', error);
           }
         }
         acknowledged &&= result.acknowledged;
         deletedCount += result.deletedCount;
-        await reconcileDeletedWave(wave, result.deletedCount);
-        for (const conversation of wave) {
+        await reconcileDeletedWave(result.removed, result.deletedCount);
+        for (const conversation of result.removed) {
           seen.add(conversation.conversationId);
           deletedConversations.push(conversation);
         }
+        if (result.failed) failure ??= result;
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
-            'subagentThread.parentConversationId': { $in: waveIds },
+            'subagentThread.parentConversationId': { $in: removedIds },
           })
             .select('conversationId tenantId chatProjectId tags')
             .lean<DeletionConversation[]>(),
@@ -5346,6 +5384,8 @@ export function createConversationMethods(
       } catch (error) {
         logger.error('[deleteConvos] Artifact drawings deferred to the sweep', error);
       }
+
+      if (failure) throw failure.error;
 
       // conversationIds lets callers run sibling cleanup that lives in higher layers
       // (e.g. pruning the conversations' durable agent checkpoints) without re-querying

@@ -822,6 +822,8 @@ function resolveProviderToolConflicts({
  * Extended agent type with additional fields needed after initialization
  */
 export type InitializedAgent = Agent & {
+  /** The saved agent this was set up from, which a paused team is compared with. */
+  source?: Agent;
   /** Request-resolved Azure identity for self-summarization; never persisted on the agent. */
   azureOptions?: InitializeResultBase['azureOptions'];
   tools: GenericTool[];
@@ -1342,6 +1344,8 @@ export async function initializeAgent(
     useChatProjectContext ?? params.req?.chatProjectContextEnabled === true;
   assertToolOptionsWithinLimits(suppliedAgent.tool_options);
   const inputAgent = restoreAgentInferenceInput(suppliedAgent);
+  /** The agent as it was saved, before anything below changes it. */
+  const source = { ...inputAgent };
   /**
    * Under a schedule's grant an agent has only the tools its owner allowed. Narrowed here, at
    * the one list everything below reads: the loader, and the markers that set up code
@@ -2672,6 +2676,10 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
+  const workspaceSecrets = {
+    names: trustedCodeExecutionContext.commandSecrets,
+    supported: trustedCodeExecutionContext.codeWorkspace?.commandSecrets === true,
+  };
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2757,6 +2765,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
     const names = [...codeExecResult.toolNames];
@@ -2933,7 +2942,7 @@ export async function initializeAgent(
      *  while `mcpConfig` keys the original name, so index the ephemeral
      *  servers by their normalized form. */
     /** One that the agent uses with a key of its own is reached over the run's connection too. */
-    const keyedServerNames = getKeyedServers(agent.tool_keys).map(normalizeServerName);
+    const keyedServerNames = getKeyedServers(agent).map(normalizeServerName);
     const ephemeralServerNames = new Set(keyedServerNames);
     for (const [serverName, serverConfig] of Object.entries(appConfig?.mcpConfig ?? {})) {
       if (serverConfig != null && requiresEphemeralUserConnection(serverConfig)) {
@@ -3171,6 +3180,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
       skillStates: params.skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
       selectedByAgent,
@@ -3487,6 +3497,7 @@ export async function initializeAgent(
 
   const initializedAgent: InitializedAgent = {
     ...agent,
+    source,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities ?? []),
     azureOptions: options.azureOptions,
     resendFiles,

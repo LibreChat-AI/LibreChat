@@ -1,17 +1,11 @@
 import { Tools } from 'librechat-data-provider';
-import type {
-  AgentKeyChoice,
-  AgentToolKeys,
-  AgentSecretField,
-  TCustomConfig,
-  TPlugin,
-} from 'librechat-data-provider';
+import type { AgentSecretField, TCustomConfig, TPlugin } from 'librechat-data-provider';
 import type { WebSearchEnv } from '~/web/web';
 import { toolkitParent } from '~/tools/toolkits/mapping';
 import { getOwnWebSearchFields } from '~/web/own';
 
 /** Slot names come from a request, so one like `constructor` must not find an inherited entry. */
-const own = <T>(record: Readonly<Record<string, T>>, name: string): T | undefined =>
+export const own = <T>(record: Readonly<Record<string, T>>, name: string): T | undefined =>
   Object.prototype.hasOwnProperty.call(record, name) ? record[name] : undefined;
 
 export type ToolManifest = Readonly<Record<string, TPlugin | undefined>>;
@@ -32,24 +26,19 @@ export function getCredentialSlot(tool: string): string {
   return own(toolkitParent, tool) ?? tool;
 }
 
-export function getCredentialChoice(
-  keys: AgentToolKeys | undefined,
-  slot: string,
-): AgentKeyChoice | undefined {
-  return keys && own(keys, slot);
+/** What the secrets of an agent need to know of it. Its own list says which tools use one. */
+export interface SecretAgent {
+  id?: string;
+  secret_tools?: string[];
 }
 
-/** Fields that name a file on the server, which holds the deployment's key and nobody else's. */
-const SERVER_FIELDS: ReadonlySet<string> = new Set(['GOOGLE_SERVICE_KEY_FILE']);
-
-/** The fields of a tool that a person can have saved, by order of use. */
-export const getPersonalFields = (authField: string): string[] =>
-  authField.split('||').filter((field) => !SERVER_FIELDS.has(field));
+export const usesSecret = (agent: SecretAgent | null | undefined, slot: string): boolean =>
+  agent?.secret_tools?.includes(slot) === true;
 
 /** The field a key is saved under, where a tool also reads the deployment's from others. */
 export const getOwnField = (authField: string): string => authField.split('||')[0];
 
-/** What makes up the key of a slot, or nothing where the slot takes none. */
+/** The fields of a tool that a secret can fill, or nothing where it takes no key. */
 export function getSlotFields(
   slot: string,
   {
@@ -61,8 +50,8 @@ export function getSlotFields(
   if (slot === Tools.web_search) return getOwnWebSearchFields(webSearch, env);
   const auth = own(manifest, slot)?.authConfig;
   if (!auth?.length) return undefined;
-  return auth.map(({ authField }) => {
+  return auth.map(({ authField, label }) => {
     const name = getOwnField(authField);
-    return { name, required: true, sensitive: isSecretField(name) };
+    return { name, title: label, required: true, sensitive: isSecretField(name) };
   });
 }

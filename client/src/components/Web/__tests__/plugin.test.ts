@@ -32,6 +32,21 @@ describe('unicodeCitation plugin', () => {
     expect(nodes.map((n) => n.type)).toEqual(['composite-citation', 'citation']);
   });
 
+  it('keeps an earlier standalone and pairs the following span with its adjacent group', () => {
+    const prefix = '\\ue202turn0file1\\ue203claim\\ue204';
+    const group = '\ue200\\ue202turn1news2\ue201';
+    const citationId = `composite-0-${prefix.length}`;
+    expect(run(prefix + group + '\ue202turn2ref3')).toMatchObject([
+      { type: 'citation', data: { hProperties: { citationId: 'standalone-0-0' } } },
+      { type: 'highlighted-text', data: { hProperties: { citationId } } },
+      { type: 'composite-citation', data: { hProperties: { citationId } } },
+      {
+        type: 'citation',
+        data: { hProperties: { citationId: `standalone-1-${prefix.length + group.length}` } },
+      },
+    ]);
+  });
+
   it('handles a standalone marker at the start of the text', () => {
     expect(run('\\ue202turn0search0').map((n) => n.type)).toEqual(['citation']);
   });

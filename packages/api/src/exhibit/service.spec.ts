@@ -59,6 +59,7 @@ let grantPermission: jest.Mock<
 >;
 
 const managers = new Set<string>();
+const linked = new Set<string>();
 /** The program of the Code API, reduced to a script that holds its sources. */
 const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactBuilder['build']>>(
   async (_caller, { files }) => ({
@@ -138,6 +139,10 @@ beforeAll(async () => {
     }),
     check: createArtifactAccess({ db, hasCapability }),
     builder: { build },
+    links: {
+      among: async (_config, asked) =>
+        new Set(asked.map(({ artifactId }) => artifactId).filter((id) => linked.has(id))),
+    },
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
@@ -197,6 +202,7 @@ beforeEach(async () => {
   settings = {};
   filters = undefined;
   managers.clear();
+  linked.clear();
   jest.clearAllMocks();
   await mongoose.connection.dropDatabase();
   await db.seedDefaultRoles();
@@ -444,6 +450,18 @@ describe('lists', () => {
       { ...second.artifact, permissions: 1, everyone: true },
       first.artifact,
     ]);
+  });
+
+  it('says which ones have a public link, only to whoever may share them', async () => {
+    const [owner, reader] = [newUser(), newUser()];
+    const [first, second] = [await create(owner), await create(owner)];
+    await grant(reader, first.artifact._id, AccessRoleIds.ARTIFACT_EDITOR);
+    linked.add(first.artifact.artifactId);
+    const mine = await call(owner, 'get');
+    expect(mine.body.data).toEqual([second.artifact, { ...first.artifact, isLinked: true }]);
+    const shared = await call(reader, 'get', '?scope=all');
+    expect(shared.body.data).toHaveLength(1);
+    expect(JSON.stringify(shared.body)).not.toContain('isLinked');
   });
 
   it('finds part of a title, taken literally, only in what the person may see', async () => {

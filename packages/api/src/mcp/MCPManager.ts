@@ -1,6 +1,6 @@
 import pick from 'lodash/pick';
 import { logger } from '@librechat/data-schemas';
-import { CallToolResultSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import {
   Constants,
   Permissions,
@@ -14,7 +14,7 @@ import type {
   TMCPFileTransferConfig,
 } from 'librechat-data-provider';
 import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-schemas';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import type { RequestOptions } from '@modelcontextprotocol/client';
 import type {
   MCPAppValidationContext,
   MCPAppOperationContext,
@@ -119,6 +119,7 @@ import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
 import { getServerSecrets } from '~/agents/credentials/server';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
+import { RESET_ON_PROGRESS, withDeadline } from './deadline';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { createAuthIdentityContext } from '~/utils/identity';
 import { createRedactor } from '~/agents/credentials/redact';
@@ -1179,7 +1180,7 @@ export class MCPManager extends UserConnectionManager {
             }
           }
         }
-        const liveInstructions = connection.client?.getInstructions();
+        const liveInstructions = connection.getInstructions();
         if (liveInstructions) {
           return liveInstructions;
         }
@@ -2390,21 +2391,17 @@ export class MCPManager extends UserConnectionManager {
             options?.signal,
             (signal) =>
               observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
-                connection!.client.request(
-                  {
-                    method: 'tools/call',
-                    params: {
-                      name: toolName,
-                      arguments: effectiveArguments,
+                withDeadline(connection!.maxTimeout, signal, (limits) =>
+                  connection!.request(
+                    {
+                      method: 'tools/call',
+                      params: {
+                        name: toolName,
+                        arguments: effectiveArguments,
+                      },
                     },
-                  },
-                  CallToolResultSchema,
-                  {
-                    timeout: connection!.timeout,
-                    resetTimeoutOnProgress: true,
-                    ...options,
-                    signal,
-                  },
+                    { timeout: connection!.timeout, ...options, ...limits },
+                  ),
                 ),
               ),
             isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
@@ -2581,8 +2578,8 @@ export class MCPManager extends UserConnectionManager {
                 this.appOperationBudget.run(
                   callerSignal ?? new AbortController().signal,
                   (signal) =>
-                    appConnection.client.readResource(
-                      { uri: resourceUri },
+                    appConnection.request(
+                      { method: 'resources/read', params: { uri: resourceUri } },
                       {
                         timeout: Math.min(
                           appConnection.timeout ?? limits.timeoutMs,
@@ -3153,7 +3150,7 @@ export class MCPManager extends UserConnectionManager {
           `Resource is not available to this App on server "${context.serverName}".`,
         );
       }
-      return connection.client.readResource({ uri }, options);
+      return connection.request({ method: 'resources/read', params: { uri } }, options);
     });
   }
 
@@ -3165,8 +3162,8 @@ export class MCPManager extends UserConnectionManager {
   }): Promise<unknown> {
     return this.runAppOperation(context, async (connection, options) => {
       const scope = this.getAppScope(context);
-      const result = await connection.client.listResources(
-        cursor != null ? { cursor } : {},
+      const result = await connection.request(
+        { method: 'resources/list', params: cursor != null ? { cursor } : {} },
         options,
       );
       if (!scope) {
@@ -3187,7 +3184,10 @@ export class MCPManager extends UserConnectionManager {
       if (this.getAppScope(context)) {
         return { resourceTemplates: [] };
       }
-      return connection.client.listResourceTemplates(cursor != null ? { cursor } : {}, options);
+      return connection.request(
+        { method: 'resources/templates/list', params: cursor != null ? { cursor } : {} },
+        options,
+      );
     });
   }
 
@@ -3345,10 +3345,9 @@ export class MCPManager extends UserConnectionManager {
           }
           return observeToolCall(context.turnUsage, serverName, serverConfig, signal, () => {
             prepare();
-            return connection.client.request(
+            return connection.request(
               { method: 'tools/call', params: { name, arguments: args } },
-              CallToolResultSchema,
-              { ...options, resetTimeoutOnProgress: true },
+              { ...options, ...RESET_ON_PROGRESS },
             );
           });
         };
@@ -3418,13 +3417,12 @@ export class MCPManager extends UserConnectionManager {
         context.connectionTarget.serverConfig,
         context.signal,
         () =>
-          connection.client.request(
+          connection.request(
             {
               method: 'tools/call',
               params: { name: toolName, arguments: toolArguments },
             },
-            CallToolResultSchema,
-            { ...options, resetTimeoutOnProgress: true },
+            { ...options, ...RESET_ON_PROGRESS },
           ),
       );
     });

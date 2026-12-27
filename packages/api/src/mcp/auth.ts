@@ -10,6 +10,7 @@ import type { ServerKeyReader } from '~/agents/credentials/server';
 import type { ParsedServerConfig } from './types';
 import { getMissingCustomUserVars, splitMCPToolKey } from './utils';
 import { AgentCredentialError } from '~/agents/credentials/errors';
+import { hasSteeringField } from '~/agents/credentials/server';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getPluginAuthMap } from '~/agents/auth';
@@ -33,31 +34,42 @@ export function fingerprintUserVars(customUserVars: Record<string, string> = {})
   return createHmac('sha256', fingerprintKey).update(JSON.stringify(entries)).digest('base64');
 }
 
-/** The values of the agent that a configuration is bound to, and never those of the person. */
+/**
+ * The values for a server that is bound to an agent. What the agent has no secret for comes from
+ * the person, unless a field of the server decides where the others go: then all of them have to
+ * be the agent's.
+ */
 export async function loadAgentServerKey({
   serverName,
   server,
   readServerKey,
+  readOwn,
 }: {
   serverName: string;
   server: ParsedServerConfig;
   readServerKey?: ServerKeyReader;
+  /** The values that the person saved for the server. */
+  readOwn?: () => Promise<Record<string, string> | undefined>;
 }): Promise<Record<string, string>> {
   const { agentId, allowed } = server.agentKey ?? {};
-  if (!allowed) throw new AgentCredentialError('keys_disabled', 'agent');
-  if (!agentId || !readServerKey) throw new AgentCredentialError('key_needed', 'agent');
+  if (!allowed) throw new AgentCredentialError('keys_disabled');
+  if (!agentId || !readServerKey) throw new AgentCredentialError('key_needed');
   let values: Record<string, string>;
   try {
     values = await readServerKey({ agentId, serverName, server });
   } catch (error) {
     if (error instanceof AgentCredentialError) throw error;
     logger.error('[MCP] The key of an agent could not be read', getSafeErrorMetadata(error));
-    throw new AgentCredentialError('key_unreadable', 'agent');
+    throw new AgentCredentialError('key_unreadable');
   }
-  if (getMissingCustomUserVars(server, values).length > 0) {
-    throw new AgentCredentialError('key_needed', 'agent');
+  if (hasSteeringField(server)) {
+    if (getMissingCustomUserVars(server, values).length > 0) {
+      throw new AgentCredentialError('key_needed');
+    }
+    return values;
   }
-  return values;
+  const isComplete = Object.keys(server.customUserVars ?? {}).every((name) => name in values);
+  return isComplete ? values : { ...(await readOwn?.()), ...values };
 }
 
 /** The same, or nothing where the agent has no key that can be used. */
@@ -90,7 +102,8 @@ export async function withAgentServerKeys(
   if (bound.size === 0) return userMCPAuthMap;
   const entries = await Promise.all(
     [...bound].map(async ([serverName, server]) => {
-      const values = await findAgentServerKey({ serverName, server, readServerKey });
+      const readOwn = async () => getServerCustomUserVars(userMCPAuthMap, serverName);
+      const values = await findAgentServerKey({ serverName, server, readServerKey, readOwn });
       return [`${Constants.mcp_prefix}${serverName}`, values ?? {}] as const;
     }),
   );
@@ -116,27 +129,28 @@ export async function loadCurrentUserVars({
   readServerKey?: ServerKeyReader;
   findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
 }): Promise<Record<string, string>> {
-  if (serverConfig.agentKey) {
-    return loadAgentServerKey({ serverName, server: serverConfig, readServerKey });
-  }
-  let saved: Record<string, string> | undefined;
-  try {
-    /** A server with variables of its own has values as a rule, so no look at the store first. */
-    const auths =
-      (await getRunSecrets()?.servers.values([`${Constants.mcp_prefix}${serverName}`])) ??
-      (await getUserMCPAuthMap({
-        userId,
-        servers: [serverName],
-        findPluginAuthsByKeys,
-        throwOnError: true,
-      }));
-    saved = getServerCustomUserVars(auths, serverName);
-  } catch {
-    throw new McpError(
-      ErrorCode.InternalError,
-      `The values saved for MCP server "${serverName}" could not be read. Try again.`,
-    );
-  }
+  const readOwn = async (): Promise<Record<string, string> | undefined> => {
+    try {
+      /** A server with variables of its own has values as a rule, so no look at the store first. */
+      const auths =
+        (await getRunSecrets()?.servers.values([`${Constants.mcp_prefix}${serverName}`])) ??
+        (await getUserMCPAuthMap({
+          userId,
+          servers: [serverName],
+          findPluginAuthsByKeys,
+          throwOnError: true,
+        }));
+      return getServerCustomUserVars(auths, serverName);
+    } catch {
+      throw new McpError(
+        ErrorCode.InternalError,
+        `The values saved for MCP server "${serverName}" could not be read. Try again.`,
+      );
+    }
+  };
+  const saved = serverConfig.agentKey
+    ? await loadAgentServerKey({ serverName, server: serverConfig, readServerKey, readOwn })
+    : await readOwn();
   const missing = getMissingCustomUserVars(serverConfig, saved);
   if (missing.length > 0) {
     throw new McpError(

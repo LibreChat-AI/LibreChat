@@ -11,6 +11,8 @@ export type { ProviderImage } from './credentials';
 export * from './deletion';
 export * from './download';
 export * from './finalize';
+export * from './locks';
+export * from './owner';
 export * from './storage';
 export * from './operations';
 export * from './dispatch';

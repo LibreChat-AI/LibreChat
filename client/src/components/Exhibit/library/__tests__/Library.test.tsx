@@ -8,6 +8,7 @@ import type { TArtifactEntry, TArtifactListParams, TStartupConfig } from 'librec
 import type { AxiosResponse } from 'axios';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { PublicLinksContext } from '../../public/offer';
+import Unarchive from '../Unarchive';
 import Library from '../Library';
 import Gate from '../Gate';
 
@@ -201,6 +202,23 @@ it('says whose a shared artifact is, and when it is shared with everyone', async
   expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
 });
 
+it('marks the ones that a public link opens, except while they are archived', async () => {
+  const data = [
+    entry('Plan', { isLinked: true }),
+    entry('Menu', { isLinked: true, everyone: true }),
+    entry('Old', { isLinked: true, archivedAt: '2026-12-02T09:00:00.000Z' }),
+  ];
+  listed.mockResolvedValue({ data, nextCursor: null });
+  open();
+  expect(await screen.findByRole('link', { name: 'Plan' })).toHaveAccessibleDescription(
+    'HTML · Version 2 Public link',
+  );
+  expect(screen.getByRole('link', { name: 'Menu' })).toHaveAccessibleDescription(
+    'HTML · Version 2 All users Public link',
+  );
+  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
+});
+
 it('searches once after typing, keeps the search in the address and can clear it', async () => {
   open();
   await screen.findByRole('link', { name: 'Garden' });
@@ -354,13 +372,17 @@ describe('copies', () => {
       .mockRejectedValueOnce(new AxiosError('offline'))
       .mockRejectedValueOnce(refusal(403, { error: { code: 'artifact_limit' } }))
       .mockRejectedValueOnce(refusal(500, { error: { code: 'server_error' } }))
-      .mockRejectedValueOnce(refusal(400, { error: 'content_filter_block' }));
+      .mockRejectedValueOnce(refusal(400, { error: 'content_filter_block' }))
+      .mockRejectedValueOnce(refusal(404, { error: { code: 'not_found' } }))
+      .mockRejectedValueOnce(refusal(404, { error: { code: 'version_not_found' } }));
     open();
     const messages = [
       'The copy could not be made. Try again.',
       'You have as many artifacts as you may have. Delete one to make room.',
       'The copy could not be made. Try again.',
       "This deployment's content rules do not allow this copy.",
+      'This artifact is not available',
+      'This version is no longer kept',
     ];
     for (const [index, message] of messages.entries()) {
       await choose('Plan', 'Make a copy');
@@ -499,6 +521,74 @@ it('archives without asking and brings back from the archive', async () => {
   await userEvent.click(screen.getByRole('tab', { name: 'Archived' }));
   await choose('Garden', 'Unarchive');
   await waitFor(() => expect(archived).toHaveBeenLastCalledWith('Garden', false));
+});
+
+describe('bringing back an artifact whose public link then works again', () => {
+  const archivedAt = '2026-12-02T09:00:00.000Z';
+  const openArchive = (more: Partial<TArtifactEntry>, isOffered = true) => {
+    listed.mockResolvedValue({
+      data: [entry('Garden', { archivedAt, ...more })],
+      nextCursor: null,
+    });
+    open(
+      '/workspace/artifacts?tab=archived',
+      <PublicLinksContext.Provider value={isOffered}>
+        <Library />
+      </PublicLinksContext.Provider>,
+    );
+  };
+  const question = () =>
+    screen.findByRole('alertdialog', { name: 'Take Garden out of the archive?' });
+
+  it('says so first, and brings it back only after that', async () => {
+    archived.mockRejectedValueOnce(refusal(500));
+    archived.mockResolvedValueOnce(entry('Garden'));
+    openArchive({ isLinked: true });
+    await choose('Garden', 'Unarchive');
+    const asking = await question();
+    expect(asking).toHaveAccessibleDescription(/^Its public link works again\./);
+    expect(archived).not.toHaveBeenCalled();
+    await userEvent.click(within(asking).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(archived).not.toHaveBeenCalled();
+
+    await choose('Garden', 'Unarchive');
+    const again = within(await question()).getByRole('button', { name: 'Unarchive' });
+    await userEvent.click(again);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockToast.mock.lastCall?.[0]).toMatchObject({ status: 'error' });
+    await waitFor(() => expect(again).toBeEnabled());
+    await userEvent.click(again);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(archived).toHaveBeenLastCalledWith('Garden', false);
+  });
+
+  it('does not archive it again when someone else has brought it back meanwhile', async () => {
+    archived.mockResolvedValue(entry('Garden'));
+    open(
+      '/workspace/artifacts',
+      <Unarchive isLinked artifact={entry('Garden')} onClose={jest.fn()} />,
+    );
+    await userEvent.click(within(await question()).getByRole('button', { name: 'Unarchive' }));
+    await waitFor(() => expect(archived).toHaveBeenCalledWith('Garden', false));
+  });
+
+  it('tells a manager who may not share it only that there may be one', async () => {
+    openArchive({ permissions: VIEW, managed: true });
+    await choose('Garden', 'Unarchive');
+    expect(await question()).toHaveAccessibleDescription(/^If it has a public link,/);
+  });
+
+  it.each([
+    ['there is no link', {}, true],
+    ['links are not offered', { isLinked: true as const }, false],
+  ])('asks nothing where %s', async (_case, more, isOffered) => {
+    archived.mockResolvedValue(entry('Garden'));
+    openArchive(more, isOffered);
+    await choose('Garden', 'Unarchive');
+    await waitFor(() => expect(archived).toHaveBeenCalledWith('Garden', false));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
 });
 
 it('deletes only after asking, and stays with the person when that fails', async () => {

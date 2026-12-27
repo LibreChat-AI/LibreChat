@@ -223,9 +223,13 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       enum: ['read', 'none', null],
       default: undefined,
     },
-    /** Whose key each tool uses, by slot: 'agent' or 'user'; a slot without an entry has no choice */
-    tool_keys: {
-      type: Schema.Types.Mixed,
+    /**
+     * The tools and MCP servers that use a secret of this agent. Written only with the secrets
+     * themselves, never from a request. Whoever has the agent knows from it, without a read, that
+     * such a tool must not use another key.
+     */
+    secret_tools: {
+      type: [String],
       default: undefined,
     },
     /**

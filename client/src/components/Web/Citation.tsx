@@ -66,7 +66,8 @@ export function CompositeCitation(props: CompositeCitationProps) {
   const { citations, citationId } = props.node?.properties ?? ({} as CitationProps);
   const { setHoveredCitationId } = useContext(CitationContext);
   const [currentPage, setCurrentPage] = useState(0);
-  const [showPreview, setShowPreview] = useState(false);
+  // Mount on first open and keep the dialog mounted for its exit animation.
+  const [showPreview, setShowPreview] = useState<boolean>();
   const sources = useCompositeCitations(citations || []);
 
   if (!sources || sources.length === 0) {
@@ -276,7 +277,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
           </>
         )}
       </SourceHovercard>
-      {isFileType && fileId && (
+      {showPreview !== undefined && isFileType && fileId && (
         <FilePreviewDialog
           open={showPreview}
           onOpenChange={setShowPreview}
@@ -317,7 +318,7 @@ export function Citation(props: CitationComponentProps) {
   const { isFileType, fileId, fileMeta, fileName, filePages, fileRelevance, filePageRelevance } =
     getFileCitationData(refData);
 
-  const [showPreview, setShowPreview] = useState(false);
+  const [showPreview, setShowPreview] = useState<boolean>();
 
   const handleFileClick = useCallback(
     (e: React.MouseEvent) => {
@@ -355,7 +356,7 @@ export function Citation(props: CitationComponentProps) {
         filePages={filePages}
         fileRelevance={fileRelevance}
       />
-      {isFileType && fileId && (
+      {showPreview !== undefined && isFileType && fileId && (
         <FilePreviewDialog
           open={showPreview}
           onOpenChange={setShowPreview}

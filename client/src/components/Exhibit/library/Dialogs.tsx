@@ -4,6 +4,8 @@ import type { RefObject } from 'react';
 import type { Dialog } from './Menu';
 import { useRefreshSharedArtifact } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import Alone from '../public/Alone';
+import Unarchive from './Unarchive';
 import Sharing from '../Sharing';
 import Details from './Details';
 import Remove from './Remove';
@@ -31,6 +33,16 @@ export default function Dialogs({
   if (dialog === 'delete') {
     return <Remove artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
   }
+  if (dialog === 'unarchive' || dialog === 'unarchive-linked') {
+    return (
+      <Unarchive
+        artifact={artifact}
+        isLinked={dialog === 'unarchive-linked'}
+        onClose={onClose}
+        triggerRef={triggerRef}
+      />
+    );
+  }
   if (dialog === 'unlink') {
     return <Unlink artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
   }
@@ -43,6 +55,7 @@ export default function Dialogs({
       resourceType={ResourceType.ARTIFACT}
       onOpenChange={(open) => !open && onClose()}
       onGrantAccess={refresh}
+      alone={<Alone artifactId={artifact.artifactId} />}
       extra={
         <Sharing
           artifactId={artifact.artifactId}

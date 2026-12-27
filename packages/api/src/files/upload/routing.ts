@@ -8,6 +8,7 @@ import {
   isExplicitMimeConfig,
   isOpenAILikeProvider,
   isResponsesApiUpload,
+  isBedrockDocumentType,
   getEndpointFileConfig,
   isKnownProviderIdentifier,
   getCustomEndpointProvider,
@@ -21,8 +22,8 @@ import type { Response } from 'express';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { CheckUploadCapability } from './code';
 import type { ServerRequest } from '~/types';
+import { UnsupportedProviderAudioError, UnsupportedProviderFileError } from './errors';
 import { resolveUploadCodeInterpreterEnabled } from './code';
-import { UnsupportedProviderAudioError } from './errors';
 import { getAudioFormat } from '~/files/encode/utils';
 
 export { resolveAgentUploadRouting, resolveUploadCodeInterpreterEnabled } from './code';
@@ -199,6 +200,16 @@ export async function resolveEffectiveToolResource({
     !getAudioFormat(file.mimetype, file.originalname ?? '')
   ) {
     throw new UnsupportedProviderAudioError();
+  }
+  /* The person chose the model as the only reader, and Bedrock is sent images and these documents
+   * only. Without a choice a tool may still read the file, so that upload is not refused here. */
+  if (
+    endpointConfig?.legacyFileUploadUX === true &&
+    provider?.toLowerCase() === Providers.BEDROCK &&
+    !file.mimetype.startsWith('image/') &&
+    !isBedrockDocumentType(file.mimetype)
+  ) {
+    throw new UnsupportedProviderFileError();
   }
   return path === 'text' ? EToolResources.context : undefined;
 }

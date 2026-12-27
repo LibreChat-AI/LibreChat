@@ -46,11 +46,15 @@ router.use('/actions', configMiddleware, actions);
 router.use('/tools', configMiddleware, tools);
 router.use('/:agentId/channels', channels);
 /**
- * The keys that editors save for an agent's tools. No answer holds a value.
- * @route GET /agents/:id/secrets
- * @route PUT|DELETE /agents/:id/secrets/:slot
+ * The secrets of agents. No answer holds a value.
+ * @route GET /agents/secrets/mine
+ * @route GET /agents/secrets/mine/:id
+ * @route PUT|DELETE /agents/secrets/mine/:id/:name
+ * @route GET|POST /agents/:id/secrets
+ * @route PUT|DELETE /agents/:id/secrets/:name
  */
-router.use('/:id/secrets', checkAgentCreate, secrets);
+router.use('/secrets/mine', checkAgentAccess, secrets.mine);
+router.use('/:id/secrets', checkAgentCreate, secrets.editors);
 
 /**
  * Get all agent categories with counts

@@ -43,6 +43,7 @@ jest.mock('@librechat/api', () => ({
   denyEvent: jest.requireActual('@librechat/api').denyEvent,
   keyvMongo: {},
   getBanIp: jest.requireActual('@librechat/api').getBanIp,
+  getBanBody: jest.requireActual('@librechat/api').getBanBody,
   redirectToAuthFailure: (res, { clientDomain, authFailedError }) =>
     res.redirect(`${clientDomain}/login?redirect=false&error=${authFailedError}`),
 }));

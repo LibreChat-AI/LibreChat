@@ -6326,7 +6326,7 @@ describe('initializeAgent — run-scoped MCP tool definitions', () => {
     );
   });
 
-  it('never runs a tool in the background that uses a key of the agent on its server', async () => {
+  it('never runs a tool in the background that uses a secret of the agent on its server', async () => {
     const [keyed, open] = ['added', 'open'].map(
       (server) => `search${Constants.mcp_delimiter}${server}`,
     );
@@ -6339,7 +6339,7 @@ describe('initializeAgent — run-scoped MCP tool definitions', () => {
       [open]: { run_in_background: true },
     };
     /** A server that people add in the app is not part of `mcpConfig`. */
-    agent.tool_keys = { [`${Constants.mcp_prefix}added`]: 'agent' };
+    agent.secret_tools = [`${Constants.mcp_prefix}added`];
 
     const result = await initializeAgent(
       {

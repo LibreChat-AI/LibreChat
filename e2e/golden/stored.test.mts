@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { arrived, ask, Remote, ROUTES } from './remote.mts';
+import { addStock, createWays } from './actions.mts';
+import { arrived, Remote } from './remote.mts';
 import { MODELS, OWN, PROVIDER } from './config.mts';
 import { Case, setup } from './harness.mts';
 import { at, isRecord, parse, text } from './json.mts';
-import { STOCK } from './provider.mts';
 import { CLIENT } from './idp.mts';
 import { Chat } from './chat.mts';
 
@@ -18,30 +18,7 @@ const chat = new Chat(harness);
 const remote = new Remote(harness);
 const { client, identity, mcp, provider } = harness;
 
-/** Starts one run of an agent through each of the ways in. */
-const WAYS: Record<string, (agent: string) => Promise<void>> = {
-  'web chat': async (agent) => {
-    await chat.run(chat.turn(agent, 'Hi'));
-    await harness.store.settled(() => chat.idle());
-  },
-  ...Object.fromEntries(
-    ROUTES.map((route) => [
-      route,
-      async (agent: string) => {
-        const reply = await remote.post(route, ask(route, agent, 'Hi'));
-        assert.equal(reply.status, 200, JSON.stringify(reply.body));
-      },
-    ]),
-  ),
-  background: async (agent) => {
-    const reply = await remote.post(
-      'responses',
-      ask('responses', agent, 'Hi', { background: true }),
-    );
-    const done = await remote.poll(text(reply.body, 'id'));
-    assert.equal(at(done.body, 'status'), 'completed', JSON.stringify(done.body));
-  },
-};
+const WAYS = createWays(harness, chat, remote);
 
 /** Creates an agent whose model is called with the key its endpoint has for this person. */
 async function agentOn(endpoint: string, model: string): Promise<string> {
@@ -54,44 +31,6 @@ async function agentOn(endpoint: string, model: string): Promise<string> {
     tools: [],
   };
   return text(await client.expect('/api/agents', { token, body }), 'id');
-}
-
-/** Gives an agent the action that reads the stock. */
-async function addStock(agent: string, signIn: Record<string, unknown>) {
-  const { token } = harness.owner;
-  const { origin } = new URL(text(harness.server.config, 'endpoints', 'custom', 0, 'baseURL'));
-  const operation = {
-    operationId: 'readStock',
-    summary: 'Reads the stock',
-    parameters: [{ name: 'item', in: 'query', required: true, schema: { type: 'string' } }],
-    responses: { 200: { description: 'The stock' } },
-  };
-  const saved = await client.expect(`/api/agents/actions/${agent}`, {
-    token,
-    body: {
-      functions: [
-        {
-          type: 'function',
-          function: {
-            name: 'readStock',
-            description: 'Reads the stock',
-            parameters: { type: 'object', properties: { item: { type: 'string' } } },
-          },
-        },
-      ],
-      metadata: {
-        ...signIn,
-        domain: origin,
-        raw_spec: JSON.stringify({
-          openapi: '3.0.0',
-          info: { title: 'Stock', version: '1' },
-          servers: [{ url: origin }],
-          paths: { [STOCK]: { get: operation } },
-        }),
-      },
-    },
-  });
-  return { tool: text(saved, 0, 'tools', 0), id: text(saved, 1, 'action_id') };
 }
 
 for (const [way, start] of Object.entries(WAYS)) {
@@ -109,7 +48,7 @@ for (const [way, start] of Object.entries(WAYS)) {
 
   test(`${way}: an action is called with the key its author gave it`, async () => {
     const agent = await agentOn(PROVIDER, MODELS.main);
-    const { tool } = await addStock(agent, {
+    const { tools } = await addStock(harness, agent, {
       api_key: 'author-key',
       auth: { type: 'service_http', authorization_type: 'bearer' },
     });
@@ -117,7 +56,7 @@ for (const [way, start] of Object.entries(WAYS)) {
     provider.clear();
     new Case(harness).script(
       'main',
-      { tools: [{ name: tool, args: { item: 'tea' } }] },
+      { tools: [{ name: tools[0], args: { item: 'tea' } }] },
       { text: ['Done'] },
     );
     await start(agent);
@@ -232,7 +171,7 @@ for (const [ending, isRefused] of [
     provider.clear();
     identity.grants = [];
     const agent = await agentOn(PROVIDER, MODELS.main);
-    const { tool, id } = await addStock(agent, {
+    const { tools, id } = await addStock(harness, agent, {
       oauth_client_id: CLIENT.id,
       oauth_client_secret: CLIENT.secret,
       auth: {
@@ -243,7 +182,7 @@ for (const [ending, isRefused] of [
         token_exchange_method: 'default_post',
       },
     });
-    const use = { tools: [{ name: tool, args: { item: 'tea' } }] };
+    const use = { tools: [{ name: tools[0], args: { item: 'tea' } }] };
     new Case(harness).script('main', use, { text: ['Done'] });
     const stream = await chat.follow(await chat.start(chat.turn(agent, 'Use the tool')));
     await arrived(stream, '/authorize');

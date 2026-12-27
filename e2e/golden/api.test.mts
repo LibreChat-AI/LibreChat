@@ -104,6 +104,12 @@ for (const entry of ENTRIES) {
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
   });
 
+  golden(harness, name('no-answer'), async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { finish: 'MALFORMED_FUNCTION_CALL' });
+    return { answer: await remote.run(entry, ask(route, agent, 'Say something')) };
+  });
+
   golden(harness, name('question'), async (run) => {
     const agent = await run.agent('main', { tools: ['ask_user_question'] });
     run.script(

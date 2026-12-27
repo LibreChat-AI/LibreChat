@@ -214,7 +214,7 @@ it('checks a server with the key of each agent that has its own, and with no oth
   Object.assign(servers, { warehouse: asking });
   const nodes = deps.getAgentGraphNodes;
   deps.getAgentGraphNodes = async (...args) =>
-    (await nodes(...args)).map((node) => ({ ...node, tool_keys: { mcp_warehouse: 'agent' } }));
+    (await nodes(...args)).map((node) => ({ ...node, secret_tools: ['mcp_warehouse'] }));
   const check = () => preflight('agent_a', principal, { identity, concurrency: 2 });
   await expect(check()).rejects.toMatchObject({ code: 'mcp_configuration_missing' });
   expect(deps.connect).not.toHaveBeenCalled();
@@ -223,11 +223,11 @@ it('checks a server with the key of each agent that has its own, and with no oth
     KEY: `made-up-${agentId}`,
   }));
   deps.readServerKey = readKey;
-  /** The deployment has not turned keys of agents on. */
+  /** The deployment has turned secrets of agents off. */
   await expect(check()).rejects.toMatchObject({ code: 'mcp_configuration_missing' });
   expect(readKey).not.toHaveBeenCalled();
   const agents = (await deps.getAppConfig({}))?.endpoints?.agents;
-  agents?.capabilities?.push(AgentCapabilities.tool_keys);
+  agents?.capabilities?.push(AgentCapabilities.secrets);
   /** What the person saved is not read, so it cannot get in the way either. */
   deps.findPluginAuthsByKeys = () => Promise.reject(new Error('unreadable'));
   await expect(check()).resolves.toEqual([{ server: 'warehouse', status: 'ready' }]);

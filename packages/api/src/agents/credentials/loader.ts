@@ -1,13 +1,13 @@
 import { logger } from '@librechat/data-schemas';
-import type { AgentToolKeys } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { MCPLoad } from '../authority/readiness';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { ServerKeyReader } from './server';
+import type { SecretAgent } from './slots';
 import { getMissingCustomUserVars } from '~/mcp/utils';
 import { bindAgentKey, getServerSlot } from './server';
 import { findAgentServerKey } from '~/mcp/auth';
-import { getCredentialChoice } from './slots';
+import { usesSecret } from './slots';
 
 type AuthMap = Record<string, Record<string, string>>;
 
@@ -26,7 +26,7 @@ export interface AgentServer {
 }
 
 export interface AgentServerLoaderParams {
-  agent?: { id?: string; tool_keys?: AgentToolKeys } | null;
+  agent?: SecretAgent | null;
   config?: Pick<AppConfig, 'endpoints'> | null;
   /** The values of the person, for all servers of the run. */
   userMCPAuthMap?: AuthMap;
@@ -67,7 +67,12 @@ export function createAgentServerLoader({
   function readKey(serverName: string, server: ParsedServerConfig) {
     const known = keys.get(serverName);
     if (known) return known;
-    const key = findAgentServerKey({ serverName, server, readServerKey });
+    const key = findAgentServerKey({
+      serverName,
+      server,
+      readServerKey,
+      readOwn: async () => userMCPAuthMap?.[getServerSlot(serverName)],
+    });
     keys.set(serverName, key);
     return key;
   }
@@ -124,8 +129,7 @@ export function createAgentServerLoader({
   return {
     find,
     reconnect: async (serverName) => {
-      const choice = getCredentialChoice(agent?.tool_keys, getServerSlot(serverName));
-      if (choice !== 'agent') return { userMCPAuthMap };
+      if (!usesSecret(agent, getServerSlot(serverName))) return { userMCPAuthMap };
       return (await find(serverName))?.connection ?? null;
     },
   };

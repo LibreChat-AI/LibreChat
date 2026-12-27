@@ -1,26 +1,28 @@
 import { isIP } from 'node:net';
 import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
-import { fetch as undiciFetch, Agent } from 'undici';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
-  ResourceListChangedNotificationSchema,
-  ToolListChangedNotificationSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+  Client,
+  SSEClientTransport,
+  StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client';
+import type {
+  Transport,
+  RequestOptions,
+  ClientCapabilities,
+  ServerCapabilities,
+} from '@modelcontextprotocol/client';
 import type {
   RequestInit as UndiciRequestInit,
   RequestInfo as UndiciRequestInfo,
-  Response as UndiciResponse,
   Dispatcher,
 } from 'undici';
-import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
+import type { MCPMethod, MCPRequest, MCPResult } from './requests';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPRequestScopeRunner } from './signal';
 import type { MCPOAuthTokens } from './oauth/types';
@@ -28,6 +30,8 @@ import type { MCPServerProxy } from './proxy';
 import type { CycleState } from './cycles';
 import type * as t from './types';
 import {
+  toMCPError,
+  getHttpStatus,
   extractSSEErrorMessage,
   isOAuthAuthenticationError,
   isMCPTransportAuthenticationError,
@@ -76,6 +80,7 @@ import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
 import { isOAuthServer, isToolAllowed } from './utils';
+import { DEFAULT_MAX_TOOL_TIMEOUT } from './deadline';
 import { normalizeExpiresAt } from '~/flow/manager';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
@@ -89,6 +94,7 @@ import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
+import { RESULTS } from './requests';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
@@ -383,6 +389,22 @@ function getMCPStreamableHTTPResponseLimits(
       DEFAULT_MCP_STREAMABLE_HTTP_MAX_LINE_BYTES,
     ),
   };
+}
+
+/**
+ * Lets go of an answer in which nothing counts but its status and headers. The SDK reads it to its
+ * end, so a server that keeps one open would hold up the connection until a timeout.
+ */
+async function dropUnusedBody(
+  response: UndiciResponse,
+  { method, requestIds }: { method: string; requestIds: JSONRPCRequestId[] },
+): Promise<UndiciResponse> {
+  const isStream = method === 'GET' && response.ok;
+  const isAnswer = method === 'POST' && (!response.ok || requestIds.length > 0);
+  if (!response.body || isStream || isAnswer) return response;
+  await response.body.cancel().catch(() => undefined);
+  const { status, statusText, headers } = response;
+  return new UndiciResponse(null, { status, statusText, headers });
 }
 
 async function guardMCPStreamableHTTPResponse(
@@ -1132,7 +1154,7 @@ interface MCPConnectionParams {
 }
 
 /** Result of an MCP `tools/list` request: one page of tools plus an optional pagination cursor. */
-type MCPListToolsResult = Awaited<ReturnType<Client['listTools']>>;
+type MCPListToolsResult = MCPResult<'tools/list'>;
 
 export interface MCPToolsSnapshot {
   tools: MCPListToolsResult['tools'];
@@ -1159,7 +1181,9 @@ function requireToolsSnapshot(snapshot: MCPToolsSnapshot): MCPToolsSnapshot {
 }
 
 export class MCPConnection extends EventEmitter {
-  public client: Client;
+  private client: Client;
+  /** What the server said of itself. The SDK's client forgets it as soon as it is closed. */
+  private server?: { capabilities?: ServerCapabilities; instructions?: string };
   private options: t.MCPOptions;
   private transport: Transport | null = null; // Make this nullable
   private connectionState: t.ConnectionState = 'disconnected';
@@ -1222,6 +1246,8 @@ export class MCPConnection extends EventEmitter {
   private isDisposed = false;
   iconPath?: string;
   timeout?: number;
+  /** Longest time (ms) of one tool call that reports progress; never below `timeout`. */
+  readonly maxTimeout: number;
   sseReadTimeout?: number;
   url?: string;
 
@@ -1375,6 +1401,10 @@ export class MCPConnection extends EventEmitter {
     this.proxyConfig = getMCPProxyConfig(params.serverConfig);
     this.iconPath = params.serverConfig.iconPath;
     this.timeout = params.serverConfig.timeout;
+    this.maxTimeout = Math.max(
+      params.serverConfig.maxTimeout ?? DEFAULT_MAX_TOOL_TIMEOUT,
+      this.timeout ?? DEFAULT_TIMEOUT,
+    );
     this.sseReadTimeout = params.serverConfig.sseReadTimeout;
     this.createdAt = Date.now(); // Record creation timestamp for staleness detection
     if (params.oauthTokens) {
@@ -1618,22 +1648,18 @@ export class MCPConnection extends EventEmitter {
           operationLimits: appOperationLimits,
         };
 
+        const location = response.headers.get('location');
         // A redirected tool request is another dispatch, not proof the first was inert.
         if (
+          !location ||
           !isMethodPreservingRedirect ||
           redirects >= MAX_REDIRECTS ||
           (reauthorize && containsToolInvocation(currentInit.body))
         ) {
+          const answer = await dropUnusedBody(response, responseContext);
           return guardStreamableHTTPResponses
-            ? guardMCPStreamableHTTPResponse(response, responseContext)
-            : response;
-        }
-
-        const location = response.headers.get('location');
-        if (!location) {
-          return guardStreamableHTTPResponses
-            ? guardMCPStreamableHTTPResponse(response, responseContext)
-            : response;
+            ? guardMCPStreamableHTTPResponse(answer, responseContext)
+            : answer;
         }
 
         const targetUrl = new URL(location, currentUrlString);
@@ -2108,7 +2134,7 @@ export class MCPConnection extends EventEmitter {
         this.shouldStopReconnecting = false;
         this.reconnectAttempts = 0;
         if (isReconnect) {
-          if (this.client.getServerCapabilities()?.tools != null) {
+          if (this.getServerCapabilities()?.tools != null) {
             this.toolListChangeGeneration++;
           } else {
             this.handledToolListChangeGeneration = this.toolListChangeGeneration;
@@ -2222,7 +2248,7 @@ export class MCPConnection extends EventEmitter {
   }
 
   private subscribeToResources(): void {
-    this.client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => {
+    this.client.setNotificationHandler('notifications/resources/list_changed', async () => {
       this.emit('resourcesChanged');
     });
   }
@@ -2235,7 +2261,7 @@ export class MCPConnection extends EventEmitter {
    * server that adds a tool mid-session was invisible until a restart (#7117).
    */
   private subscribeToToolListChanges(): void {
-    this.client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    this.client.setNotificationHandler('notifications/tools/list_changed', async () => {
       logger.debug(`${this.getLogPrefix()} Server reported a changed tool list`);
       // Stamps the MCP Apps per-tool metadata caches (resourceUri, visibility) as stale; createdAt
       // alone cannot see a list change on a still-live connection.
@@ -2319,7 +2345,7 @@ export class MCPConnection extends EventEmitter {
     while (this.handledToolListChangeGeneration < this.toolListChangeGeneration) {
       const targetGeneration = this.toolListChangeGeneration;
       const snapshot: MCPToolsSnapshot =
-        this.client.getServerCapabilities()?.tools == null
+        this.getServerCapabilities()?.tools == null
           ? { tools: [], complete: true, ...(await this.reserveToolsPublicationRevision()) }
           : await this.readToolsSnapshot(undefined, signal);
       if (signal?.aborted) {
@@ -2433,7 +2459,7 @@ export class MCPConnection extends EventEmitter {
         const connectTimeout = this.options.initTimeout ?? DEFAULT_INIT_TIMEOUT;
         await runOutsideTracing(() =>
           withTimeout(
-            this.client.connect(this.transport!),
+            this.openClient(this.transport!),
             connectTimeout,
             `Connection timeout after ${connectTimeout}ms`,
           ),
@@ -2615,13 +2641,25 @@ export class MCPConnection extends EventEmitter {
     return true;
   }
 
+  private async openClient(transport: Transport): Promise<void> {
+    try {
+      await this.client.connect(transport);
+    } catch (error) {
+      throw toMCPError(error);
+    }
+    this.server = {
+      capabilities: this.client.getServerCapabilities(),
+      instructions: this.client.getInstructions(),
+    };
+  }
+
   private patchTransportSend(): void {
     if (!this.transport) {
       return;
     }
 
     const originalSend = this.transport.send.bind(this.transport);
-    this.transport.send = async (msg) => {
+    this.transport.send = async (msg, options) => {
       const method = 'method' in msg ? msg.method : undefined;
       const id = 'id' in msg ? msg.id : undefined;
       if (
@@ -2638,7 +2676,7 @@ export class MCPConnection extends EventEmitter {
         const cancelledId = msg.params.requestId;
         if (typeof cancelledId === 'string' || typeof cancelledId === 'number') {
           const scope = this.sdkRequestScopes.get(cancelledId);
-          if (scope) return scope(() => originalSend(msg));
+          if (scope) return scope(() => originalSend(msg, options));
         }
       }
       if (method === 'tools/call') {
@@ -2649,8 +2687,8 @@ export class MCPConnection extends EventEmitter {
       );
       // Only initialization opens an autonomous stream; cancellation retains its caller cutoff.
       return method === 'notifications/initialized'
-        ? outsideMCPRequestScope(() => originalSend(msg))
-        : originalSend(msg);
+        ? outsideMCPRequestScope(() => originalSend(msg, options))
+        : originalSend(msg, options);
     };
   }
 
@@ -2660,13 +2698,13 @@ export class MCPConnection extends EventEmitter {
     }
 
     const sdkHandler = this.transport.onmessage;
-    this.transport.onmessage = (msg) => {
+    this.transport.onmessage = (msg, extra) => {
       const method = 'method' in msg ? msg.method : undefined;
       const id = 'id' in msg ? (msg as { id: string | number | null }).id : undefined;
       logger.debug(
         `${this.getLogPrefix()} Transport received: method=${method ?? 'response'} id=${id ?? 'none'}`,
       );
-      sdkHandler(msg);
+      sdkHandler(msg, extra);
     };
   }
 
@@ -2703,7 +2741,8 @@ export class MCPConnection extends EventEmitter {
     this.transportCredentialSetId = transportCredentialSetId;
     this.transportApprovalEpoch = this.currentApprovalEpoch;
 
-    transport.onerror = (error) => {
+    transport.onerror = (cause) => {
+      const error = toMCPError(cause);
       if (this.resolveRequestHeaders && isOwnedAbortError(error, getMCPDispatchSignal())) {
         logger.debug(`${this.getLogPrefix()} Request cancelled before dispatch`);
         return;
@@ -2961,7 +3000,7 @@ export class MCPConnection extends EventEmitter {
 
   async fetchResources(): Promise<t.MCPResource[]> {
     try {
-      const { resources } = await this.client.listResources();
+      const { resources } = await this.request({ method: 'resources/list', params: undefined });
       return resources;
     } catch (error) {
       this.emitError(error, 'Failed to fetch resources');
@@ -3140,7 +3179,7 @@ export class MCPConnection extends EventEmitter {
     if (signal?.aborted === true || this.hasListedTools) {
       return false;
     }
-    return this.client.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);
+    return this.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);
   }
 
   /**
@@ -3295,11 +3334,10 @@ export class MCPConnection extends EventEmitter {
   ): Promise<MCPListToolsResult> {
     try {
       return await this.withRequestSignal(signal, (requestSignal) =>
-        this.client.listTools(cursor != null ? { cursor } : undefined, {
-          timeout: timeoutMs,
-          maxTotalTimeout: timeoutMs,
-          signal: requestSignal,
-        }),
+        this.request(
+          { method: 'tools/list', params: cursor != null ? { cursor } : undefined },
+          { timeout: timeoutMs, maxTotalTimeout: timeoutMs, signal: requestSignal },
+        ),
       );
     } catch (error) {
       this.emitError(error, 'Failed to fetch tools');
@@ -3309,12 +3347,38 @@ export class MCPConnection extends EventEmitter {
 
   async fetchPrompts(): Promise<t.MCPPrompt[]> {
     try {
-      const { prompts } = await this.client.listPrompts();
+      const { prompts } = await this.request({ method: 'prompts/list', params: undefined });
       return prompts;
     } catch (error) {
       this.emitError(error, 'Failed to fetch prompts');
       return [];
     }
+  }
+
+  /**
+   * Sends one request to the server and reads its answer. Lists go through here too: the client's
+   * own `listTools()` and its like read every page by themselves, past the limits set here.
+   */
+  async request<M extends MCPMethod>(
+    request: MCPRequest<M>,
+    options?: RequestOptions,
+  ): Promise<MCPResult<M>> {
+    options?.signal?.throwIfAborted();
+    try {
+      return await this.client.request(request, RESULTS[request.method], options);
+    } catch (error) {
+      throw toMCPError(error);
+    }
+  }
+
+  /** What the server said it can do when the connection was last opened. */
+  getServerCapabilities(): ServerCapabilities | undefined {
+    return this.client.getServerCapabilities() ?? this.server?.capabilities;
+  }
+
+  /** The server's own instructions, as given when the connection was last opened. */
+  getInstructions(): string | undefined {
+    return this.client.getInstructions() ?? this.server?.instructions;
   }
 
   /**
@@ -3350,7 +3414,7 @@ export class MCPConnection extends EventEmitter {
     try {
       // Try ping first as it's the lightest check
       await this.withRequestSignal(signal, (requestSignal) =>
-        this.client.ping({ signal: requestSignal }),
+        this.request({ method: 'ping', params: undefined }, { signal: requestSignal }),
       );
       return this.connectionState === 'connected';
     } catch (error) {
@@ -3381,22 +3445,25 @@ export class MCPConnection extends EventEmitter {
       try {
         probeCredentialSetId = this.getOAuthCredentialSetId();
         // Get server capabilities to verify connection is truly active
-        const capabilities = this.client.getServerCapabilities();
+        const capabilities = this.getServerCapabilities();
 
         // If we have capabilities, try calling a supported method to verify connection
         if (capabilities?.tools) {
           await this.withRequestSignal(signal, (requestSignal) =>
-            this.client.listTools(undefined, { signal: requestSignal }),
+            this.request({ method: 'tools/list', params: undefined }, { signal: requestSignal }),
           );
           return this.connectionState === 'connected';
         } else if (capabilities?.resources) {
           await this.withRequestSignal(signal, (requestSignal) =>
-            this.client.listResources(undefined, { signal: requestSignal }),
+            this.request(
+              { method: 'resources/list', params: undefined },
+              { signal: requestSignal },
+            ),
           );
           return this.connectionState === 'connected';
         } else if (capabilities?.prompts) {
           await this.withRequestSignal(signal, (requestSignal) =>
-            this.client.listPrompts(undefined, { signal: requestSignal }),
+            this.request({ method: 'prompts/list', params: undefined }, { signal: requestSignal }),
           );
           return this.connectionState === 'connected';
         } else {
@@ -3482,12 +3549,8 @@ export class MCPConnection extends EventEmitter {
       return false;
     }
 
-    // Check for error code
-    if ('code' in error) {
-      const code = (error as { code?: number }).code;
-      if (code === 429) {
-        return true;
-      }
+    if (getHttpStatus(error) === 429 || ('code' in error && error.code === 429)) {
+      return true;
     }
 
     // Check message for rate limit indicators

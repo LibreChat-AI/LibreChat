@@ -32,7 +32,7 @@ beforeEach(() => {
 
 const ofAgent = (values: Record<string, string>, settings = config) =>
   loadOwnWebSearchAuth({
-    owner: { kind: 'agent', values },
+    values,
     userId: 'user-1',
     config: settings,
     env,
@@ -71,13 +71,6 @@ describe('web search with keys of its own', () => {
       authenticated: true,
       authResult: { firecrawlVersion: 'v1' },
     });
-    const person = await loadOwnWebSearchAuth({
-      owner: { kind: 'user', read: async (name) => (/SERPER|FIRECRAWL/.test(name) ? 'key' : null) },
-      userId: 'user-1',
-      config: { ...settings, firecrawlApiKey: '${FIRECRAWL_API_KEY}' },
-      env,
-    });
-    expect(person.authResult.firecrawlVersion).toBe('v1');
   });
 
   it('keeps the search library from reading a key of the deployment', async () => {
@@ -128,27 +121,6 @@ describe('web search with keys of its own', () => {
       tavilySearchUrl: 'https://search.example.test',
     });
   });
-
-  it('reads what a person saved, and never what the deployment has', async () => {
-    const saved: Record<string, string> = {
-      SERPER_API_KEY: 'made-up-person-serper',
-      KEENABLE_API_KEY: 'made-up-person-keenable',
-      LIBRECHAT_WEB_SEARCH_SCRAPER: 'keenable',
-    };
-    const { authenticated, authResult } = await loadOwnWebSearchAuth({
-      owner: { kind: 'user', read: async (name) => saved[name] ?? null },
-      userId: 'user-1',
-      config,
-      env,
-    });
-    expect(authenticated).toBe(true);
-    expect(authResult).toMatchObject({
-      serperApiKey: 'made-up-person-serper',
-      scraperProvider: 'keenable',
-      keenableApiKey: 'made-up-person-keenable',
-    });
-    expect(JSON.stringify(authResult)).not.toContain(deployment);
-  });
 });
 
 describe('what an editor can fill in', () => {
@@ -156,21 +128,18 @@ describe('what an editor can fill in', () => {
     getOwnWebSearchFields(settings, env).map(({ name }) => name);
 
   it('leaves out what the deployment decides', () => {
-    expect(names(config)).toEqual(
-      expect.arrayContaining(['searchProvider', 'serperApiKey', 'firecrawlApiUrl']),
-    );
+    expect(names(config)).toEqual(expect.arrayContaining(['serperApiKey', 'firecrawlApiUrl']));
     expect(names(config)).not.toContain('tavilySearchUrl');
+    expect(names(config)).not.toContain('searchProvider');
     expect(names(config)).not.toContain('firecrawlVersion');
     const pinned = names({ ...config, searchProvider: 'tavily' } as TCustomConfig['webSearch']);
     expect(pinned).toContain('tavilyApiKey');
-    expect(pinned).not.toContain('searchProvider');
     expect(pinned).not.toContain('searxngInstanceUrl');
   });
 
-  it('marks keys as secret, and addresses and choices as none', () => {
+  it('marks keys as secret, and addresses as none', () => {
     const fields = new Map(getOwnWebSearchFields(config, env).map((field) => [field.name, field]));
     expect(fields.get('serperApiKey')?.sensitive).toBe(true);
     expect(fields.get('firecrawlApiUrl')?.sensitive).toBe(false);
-    expect(fields.get('searchProvider')?.sensitive).toBe(false);
   });
 });

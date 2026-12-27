@@ -962,7 +962,7 @@ it('tears down a real session after a fenced receipt without touching its succes
       name: 'AbortError',
     });
     const terminate = jest.spyOn(transport, 'terminateSession');
-    const close = jest.spyOn(connection.client, 'close');
+    const close = jest.spyOn(connection['client'], 'close');
     await expect(connection.dispose()).rejects.toMatchObject({ name: 'AbortError' });
     expect(terminate).toHaveBeenCalled();
     expect(close).toHaveBeenCalled();
@@ -1636,8 +1636,8 @@ describe.each(['tool', 'App SDK read', 'App budget read'] as const)('%s admissio
         const expired = new Promise<unknown>((resolve) => {
           expire = resolve;
         });
-        const request = connection.client.request.bind(connection.client);
-        jest.spyOn(connection.client, 'request').mockImplementation((...args) => {
+        const request = connection.request.bind(connection);
+        jest.spyOn(connection, 'request').mockImplementation((...args) => {
           if (phase !== 'tool' && args[0].method === 'resources/read') rejectTransport = true;
           return request(...args).catch((error) => {
             expire(error);

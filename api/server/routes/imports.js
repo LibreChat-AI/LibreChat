@@ -2,6 +2,7 @@ const multer = require('multer');
 const { logger } = require('@librechat/data-schemas');
 const {
   createConversationImportHandlers,
+  createOwnedFileWriter,
   prepareConversationExport,
   resolveImportMaxFileSize,
   standardCache,
@@ -23,6 +24,7 @@ const {
   findImportAttachment,
   claimImportRollback,
   prepareConversationImport,
+  isAgentTriggerPrincipalActive,
 } = require('~/models');
 
 module.exports = createConversationImportHandlers({
@@ -41,7 +43,7 @@ module.exports = createConversationImportHandlers({
   prepareConversationImport,
   findImportAttachment,
   claimImportRollback,
-  createFile,
+  createFile: createOwnedFileWriter({ createFile, isOwnerActive: isAgentTriggerPrincipalActive }),
   deleteFileByFilter,
   getStrategyFunctions,
   getFileStrategy,

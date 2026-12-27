@@ -95,6 +95,18 @@ const file: Schema<IMongoFile> = new Schema(
     },
     storageOperations: {
       provisioning: { type: [String], default: undefined },
+      searchUploads: {
+        type: [
+          {
+            _id: false,
+            token: String,
+            namespace: String,
+            startedAt: Date,
+            answered: { type: Boolean, default: undefined },
+          },
+        ],
+        default: undefined,
+      },
       deleting: { type: String, default: undefined },
       deletionPending: { type: Boolean, default: undefined },
       deletionComplete: { type: Boolean, default: undefined },

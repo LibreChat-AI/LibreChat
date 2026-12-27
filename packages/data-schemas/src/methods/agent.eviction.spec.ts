@@ -259,3 +259,41 @@ describe('agent action credential cleanup', () => {
     expect(await mongoose.models.Token.countDocuments({ identifier: /action_owned/ })).toBe(0);
   });
 });
+
+describe('the secrets of an agent', () => {
+  const secret = (agentId: string) => ({
+    agentId,
+    name: 'SHOP_TOKEN',
+    value: 'sealed',
+    hosts: ['api.example.com'],
+  });
+  const save = async (agentId: string) => {
+    await methods.createAgentSecret({
+      ...secret(agentId),
+      uses: { coding: true },
+      setBy: 'editor-1',
+    });
+    await methods.saveOwnAgentSecret({ ...secret(agentId), userId: 'person-1' });
+  };
+  const left = async () => {
+    const { AgentSecret, OwnAgentSecret } = mongoose.models;
+    return [await AgentSecret.distinct('agentId'), await OwnAgentSecret.distinct('agentId')];
+  };
+
+  it.each([
+    ['the agent', () => methods.deleteAgent({ id: 'agent_kept_secrets' })],
+    ['its author', (author: string) => methods.deleteUserAgents(author)],
+  ])('go with %s, also what people saved for themselves', async (_, remove) => {
+    const author = new mongoose.Types.ObjectId();
+    await createAgent('agent_kept_secrets', author);
+    await createAgent('agent_other', new mongoose.Types.ObjectId());
+    await save('agent_kept_secrets');
+    await save('agent_other');
+
+    await remove(author.toString());
+
+    await expect(left()).resolves.toEqual([['agent_other'], ['agent_other']]);
+    await methods.deleteAgent({ id: 'agent_other' });
+    await expect(left()).resolves.toEqual([[], []]);
+  });
+});

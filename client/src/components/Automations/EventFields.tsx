@@ -34,12 +34,12 @@ import {
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
+import { eventLabelOf, followOnlyNote, replyNote } from './eventForm';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { RowHead } from '~/components/Workspace/Page/Section';
 import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
-import { eventLabelOf, replyNote } from './eventForm';
 import { getMessageTimestamp } from '~/utils';
 import { classifyRun } from './activityRows';
 
@@ -262,6 +262,15 @@ export function EventDeliveryFields({
   readOnly: boolean;
 }) {
   const localize = useLocalize();
+  const agentEntry = f.current?.madeBy === 'agent';
+  /** The agent's own entry only ever adds to the chats that follow: nothing to choose. */
+  const follows = agentEntry && f.current?.group?.only === true;
+  const onlyNote = followOnlyNote({
+    followable: f.shape.watch,
+    only: f.only,
+    watch: f.watch,
+    agentEntry,
+  });
   return (
     <div className="flex flex-col gap-4">
       {f.shape.codeWorkspaces === true && f.agentId !== '' && (
@@ -292,11 +301,12 @@ export function EventDeliveryFields({
         </div>
       )}
 
-      {f.groups != null && f.group != null && (
+      {f.groups != null && f.group != null && !follows && (
         <fieldset
           data-testid="event-group"
           className="space-y-2"
-          aria-describedby={`${id}-group-note`}
+          /* While only followed chats get events, what a grouping starts is not true. */
+          aria-describedby={f.group.only === true ? undefined : `${id}-group-note`}
         >
           <legend className="text-text-primary text-xs font-medium">
             {localize('com_ui_events_group')}
@@ -314,7 +324,7 @@ export function EventDeliveryFields({
             }))}
             wrap
           />
-          {f.groups.includes(f.group.by) && (
+          {f.group.only !== true && f.groups.includes(f.group.by) && (
             <p id={`${id}-group-note`} className="text-text-secondary text-xs">
               {localize(groupWords(f.group.by, f.provider).note)}
             </p>
@@ -323,13 +333,20 @@ export function EventDeliveryFields({
             <Checkbox
               id={`${id}-only`}
               checked={f.only}
+              disabled={!f.onlyOffered}
               aria-labelledby={`${id}-only-label`}
+              aria-describedby={onlyNote == null ? undefined : `${id}-only-note`}
               onCheckedChange={(checked) => f.setOnly(checked === true)}
             />
             <Label id={`${id}-only-label`} htmlFor={`${id}-only`} className="text-sm">
               {localize('com_ui_events_group_only')}
             </Label>
           </div>
+          {onlyNote != null && (
+            <p id={`${id}-only-note`} className="text-text-secondary text-xs">
+              {localize(onlyNote)}
+            </p>
+          )}
         </fieldset>
       )}
 

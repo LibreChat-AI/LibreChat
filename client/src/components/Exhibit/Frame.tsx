@@ -9,16 +9,15 @@ import type { Follow, Places } from './follow';
 import type { AnswerCall } from './live/desk';
 import type { NoticeReason } from './Notice';
 import { buildHostStyleVariables, readHostTheme } from '~/hooks/MCP/styles';
+import { Away, useAway } from '~/components/Away';
 import useLocalize from '~/hooks/useLocalize';
 import { connectSlots } from './embed/slots';
 import { connectFrame } from './bridge';
 import { whenSeen } from './live/desk';
 import LinkDialog from './LinkDialog';
-import { useAway } from './focus';
 import useFollow from './follow';
 import Loading from './Loading';
 import Notice from './Notice';
-import Away from './Away';
 
 type Phase = 'loading' | 'shown' | Extract<NoticeReason, 'failed' | 'expired' | 'silent' | 'busy'>;
 
@@ -171,6 +170,7 @@ export default function Frame({
       }
     };
     let look: number | undefined;
+    let paint = 0;
     /** The last link that was asked for is the one that waits. */
     const onLink = (target: string) => {
       window.clearTimeout(look);
@@ -214,9 +214,15 @@ export default function Frame({
       onShown: () => {
         renewed.current = false;
         wasShown.current = true;
-        setPhase('shown');
+        /** The page is there and not painted yet: without the cover, its frame would flash white. */
+        paint = requestAnimationFrame(() => {
+          paint = requestAnimationFrame(() => setPhase('shown'));
+        });
       },
-      onFailed: () => setPhase('failed'),
+      onFailed: () => {
+        cancelAnimationFrame(paint);
+        setPhase('failed');
+      },
       onFindings: (findings) => latest.current.onFindings(findings, renderId),
       onMarked: (answer) => onMarked.current?.(answer),
       onSilent: (isReachable) => {
@@ -251,6 +257,7 @@ export default function Frame({
     };
     return () => {
       window.clearTimeout(look);
+      cancelAnimationFrame(paint);
       link.current?.close();
       link.current = null;
       places.current = null;
@@ -294,7 +301,7 @@ export default function Frame({
         {isAway ? (
           <Away />
         ) : (
-          /* Around the frame: `focus.ts` takes a frame that is `inert` itself for one that loads. */
+          /* Around the frame: `useAway` takes a frame that is `inert` itself for one that loads. */
           <div inert={fit?.isInert ? '' : undefined} className="min-h-0 w-full flex-1">
             <iframe
               key={`${attempt}:${round}:${url}`}

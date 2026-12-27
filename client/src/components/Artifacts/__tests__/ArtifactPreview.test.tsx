@@ -1,7 +1,9 @@
 import { webcrypto } from 'node:crypto';
+import { SecretInput } from '@librechat/client';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { SandpackPreviewRef } from '@codesandbox/sandpack-react/unstyled';
 import { ArtifactPreview } from '../ArtifactPreview';
+import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 
 /** Sandpack starts its client once the frame scrolls into view. */
 class VisibleObserver {
@@ -85,5 +87,32 @@ describe('ArtifactPreview', () => {
     rerender(preview('version two'));
     await act(() => pause());
     expect(compiled).toEqual(['version one', 'version two']);
+  });
+
+  it('is closed from the focus in a field for a secret until that field is gone', async () => {
+    const page = (hasField: boolean) => (
+      <LiveAnnouncer>
+        {preview('version one')}
+        {hasField && <SecretInput aria-label="Key" />}
+      </LiveAnnouncer>
+    );
+    const { rerender } = render(page(true));
+    const frame = () => screen.queryByTitle('Sandpack Preview');
+    startBundler(screen.getByTitle<HTMLIFrameElement>('Sandpack Preview'));
+
+    act(() => screen.getByLabelText('Key').focus());
+    expect(frame()).not.toBeInTheDocument();
+    expect(screen.getByText('The artifact is closed for now')).toBeInTheDocument();
+
+    rerender(page(false));
+    /** In the same step in which the frame appears: Sandpack keeps the window it finds there. */
+    const { compiled, say } = await waitFor(() =>
+      startBundler(screen.getByTitle<HTMLIFrameElement>('Sandpack Preview')),
+    );
+    expect(screen.queryByText('The artifact is closed for now')).not.toBeInTheDocument();
+    await waitFor(() => {
+      say('initialized');
+      expect(compiled).toEqual(['version one']);
+    });
   });
 });

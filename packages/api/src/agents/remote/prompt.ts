@@ -4,19 +4,27 @@ import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider
 import type { Logger } from 'winston';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
+import type { ContextUpdateMessage, HistoryContextInput } from '../contextUpdates';
 import type { FormatTranscriptDeps, TranscriptAgent } from '../transcript';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
+import type { WebMessageExtras } from '../responses/foreground';
+import type { SignedRow } from '~/endpoints/google/signatures';
 import type { buildAgentScopedContext } from '../attachments';
 import type { InternalMessage } from '../responses/service';
 import type { RunInstructions } from '../instructions/run';
 import type { InputItem } from '../responses/types';
+import type { WebHistoryHost } from './webHistory';
 import type { ChatMessage } from '../openai/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
 import type { FileInputHost } from './documents';
 import type { AgentWithTools } from '../context';
 import type { RunToolSetConfig } from '../tools';
+import {
+  getGoogleHistoryFormatOptions,
+  restoreGoogleThoughtSignatures,
+} from '~/endpoints/google/signatures';
 import {
   convertMessages as defaultConvertMessages,
   mergeLeadingSystemMessages,
@@ -30,13 +38,17 @@ import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } f
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { addYouTubeVideos, getYouTubeVideoParts } from '~/endpoints/google/youtube';
 import { collectLoadedAgents, completeInstructions } from '../instructions/run';
+import { createHistoryContextNote, getTurnSentAt } from '../contextUpdates';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
 import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
+import { dedupeDocumentNames } from '~/files/encode/document';
 import { prepareStoredResponseFileTurn } from './fileReplay';
 import { shouldReplayReasoningContent } from '../run';
+import { restoreWebMessages } from './webHistory';
 import { formatTranscript } from '../transcript';
 import { readAgentFiles } from '../attachments';
+import { prependContextText } from '../client';
 
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
 type FileAgents = Parameters<typeof readAgentFiles>[0];
@@ -83,6 +95,8 @@ export interface PrepareOpenAIRunPromptParams {
   messages: ChatMessage[];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
+  /** Whether a model of the run wants the reasoning before earlier tool calls back. */
+  replaysReasoning?: boolean;
   appConfig?: PrepareResponseRunPromptParams['appConfig'];
   logger?: Pick<Logger, 'warn'>;
 }
@@ -231,6 +245,7 @@ export function prepareOpenAIRunPrompt(
     appConfig,
     logger,
     onSkillPrimed,
+    replaysReasoning,
   }: PrepareOpenAIRunPromptParams,
   deps: PrepareOpenAIRunPromptDeps = {},
 ): PreparedOpenAIRunPrompt {
@@ -243,7 +258,7 @@ export function prepareOpenAIRunPrompt(
   const handoffList = [...handoffAgents];
   const allowed = callerMay(primaryConfig, 'instructions');
   const { turns, hasVideo } = attachVideos(
-    replayChatToolHistory(messages, convertMessages(messages)),
+    replayChatToolHistory(messages, convertMessages(messages), { reasoning: replaysReasoning }),
     messages,
     primaryConfig,
     { appConfig, assertModelBoundContent: deps.assertModelBoundContent },
@@ -257,7 +272,7 @@ export function prepareOpenAIRunPrompt(
       primary: primaryConfig as TranscriptAgent,
       others: handoffList as Iterable<RunToolSetConfig>,
       skillAgents: collectLoadedAgents([primaryConfig, ...handoffList]),
-      /** A caller sends neither reasoning nor skill calls, so nothing more is asked for. */
+      /** A caller sends no skill calls, so no skills are asked for. */
       format: ({ tools }) =>
         formatAgentMessages(
           stripUnresolvedToolCallParts(
@@ -265,6 +280,8 @@ export function prepareOpenAIRunPrompt(
           ) as unknown as FormatAgentMessagesPayload,
           {},
           tools,
+          undefined,
+          replaysReasoning ? { preserveReasoningContent: true } : undefined,
         ),
       onSkillPrimed,
       logger,
@@ -301,15 +318,50 @@ export function prepareOpenAIRunPrompt(
   };
 }
 
+type DatedMessage = InternalMessage & Pick<ContextUpdateMessage, 'createdAt' | 'isCreatedByUser'>;
+
+/** Puts before each message of the person what web chat puts there: when it was sent, and that the
+ *  date has changed. Those from `current` on belong to this turn and are not stored yet. */
+function stateSentTimes(
+  messages: DatedMessage[],
+  current: number,
+  agents: readonly RemotePromptAgent[],
+  clock?: HistoryContextInput['req'],
+): InternalMessage[] {
+  if (!clock || getTurnSentAt(clock, 0) == null) return messages;
+  const rows = messages.map((message, i) =>
+    i < current
+      ? message
+      : {
+          ...message,
+          isCreatedByUser: message.role === 'user',
+          createdAt: getTurnSentAt(clock, i - current),
+        },
+  );
+  const note = createHistoryContextNote({ req: clock, messages: rows, agents });
+  if (!note) return messages;
+  return rows.map((row, i) => {
+    const text = note(row, i);
+    if (!text) return messages[i];
+    const message = { ...messages[i] };
+    prependContextText(message, text, '\n\n');
+    return message;
+  });
+}
+
 export interface PrepareResponseRunPromptParams {
   onSkillPrimed?: InjectSkillPrimesParams['onSkillPrimed'];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
   modelBoundAgents: readonly RemotePromptAgent[];
-  previousMessages: InternalMessage[];
+  previousMessages: (InternalMessage & Partial<SignedRow>)[];
+  /** The files of earlier web chat messages that this turn sends again. */
+  earlierFiles?: readonly FileContentInput[];
   requestInput?: string | InputItem[];
   /** The caller's own instructions for this response, added after those of the agent. */
   instructions?: string;
+  /** The turn of a stored conversation, whose messages can state when they were sent. */
+  clock?: HistoryContextInput['req'];
   submitted: InternalMessage[];
   /** The conversation before the contents of its files were put in. */
   written?: InternalMessage[];
@@ -349,8 +401,10 @@ export function prepareResponseRunPrompt(
     onSkillPrimed,
     modelBoundAgents,
     previousMessages,
+    earlierFiles = [],
     requestInput,
     instructions,
+    clock,
     submitted,
     written = [...previousMessages, ...submitted],
     inputMessages,
@@ -380,7 +434,13 @@ export function prepareResponseRunPrompt(
     primaryConfig,
     { appConfig, assertModelBoundContent, onTraversalFailure: reportLocatorTraversalFailure },
   );
-  const rawMessages = allowed ? turns : turns.map(readAsPerson);
+  const dated = stateSentTimes(
+    turns,
+    previousMessages.length,
+    [primaryConfig, ...handoffList],
+    clock,
+  );
+  const rawMessages = allowed ? dated : dated.map(readAsPerson);
   const allMessages = shareMessages(rawMessages, [primaryConfig, ...handoffList]);
 
   const {
@@ -393,16 +453,20 @@ export function prepareResponseRunPrompt(
       primary: primaryConfig as TranscriptAgent,
       others: handoffList as Iterable<RunToolSetConfig>,
       skillAgents: modelBoundAgents,
-      format: ({ tools, fresh }) =>
-        formatResponseMessages(
+      format: ({ tools, fresh }) => {
+        const { preserveTextContent } = getGoogleHistoryFormatOptions(modelBoundAgents);
+        const transcript = formatResponseMessages(
           stripUnresolvedToolCallParts(
             stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
           ),
           tools,
           modelBoundAgents.some(shouldReplayReasoningContent),
-          hasResponseReasoning(previousMessages, requestInput),
+          preserveTextContent || hasResponseReasoning(previousMessages, requestInput),
           { bodies: skills, fresh },
-        ),
+        );
+        restoreGoogleThoughtSignatures(transcript.messages, previousMessages, modelBoundAgents);
+        return transcript;
+      },
       onSkillPrimed,
       logger,
       label: 'Responses API',
@@ -411,9 +475,10 @@ export function prepareResponseRunPrompt(
   );
   const { messages: formattedMessages, summary: initialSummary } = formatted;
 
-  const modelBoundFiles = collectModelBoundAgentFiles(
-    modelBoundAgents as unknown as readonly ModelBoundFilesAgent[],
-  );
+  const modelBoundFiles = [
+    ...collectModelBoundAgentFiles(modelBoundAgents as unknown as readonly ModelBoundFilesAgent[]),
+    ...earlierFiles,
+  ];
   assertModelBoundContent({
     onTraversalFailure: reportLocatorTraversalFailure,
     filters: appConfig?.filters,
@@ -463,7 +528,7 @@ export async function prepareRemoteChatPrompt(
 /** Prepare model and storage histories under one file admission and persistence decision. */
 export async function prepareRemoteResponsePrompt<
   T extends InternalMessage & { messageId: string },
-  H extends InternalMessage & { messageId: string },
+  H extends InternalMessage & WebMessageExtras & { messageId: string },
 >(
   params: Omit<PrepareResponseRunPromptParams, 'previousMessages' | 'requestInput'> & {
     previousMessages: H[];
@@ -473,7 +538,7 @@ export async function prepareRemoteResponsePrompt<
     background: boolean;
     conversationId: string;
   },
-  deps: PrepareResponseRunPromptDeps & { files: FileInputHost },
+  deps: PrepareResponseRunPromptDeps & { files: FileInputHost & WebHistoryHost },
 ): Promise<
   PreparedResponseRunPrompt & {
     storedMessages: Omit<H, 'responseFileReplay'>[];
@@ -489,16 +554,25 @@ export async function prepareRemoteResponsePrompt<
     conversationId: params.conversationId,
     host: deps.files,
   });
+  const history = await restoreWebMessages(turn.previousMessages, deps.files, turn.files);
+  let previousMessages = history.messages;
+  /** Under the ids they are stored with: a summary names the first message it leaves out. */
+  const submitted = turn.submitted.map((message, i) => ({
+    ...message,
+    messageId: params.chain[i]?.messageId,
+  }));
+  /** Those of API callers have names of their own already, but not beside the ones of web chat. */
+  if (history.files.length) {
+    previousMessages = previousMessages.map((message) => ({ ...message }));
+    dedupeDocumentNames([...previousMessages, ...submitted], deps.files.recipients);
+  }
   const prompt = prepareResponseRunPrompt(
     {
       ...params,
       requestInput: params.input,
-      previousMessages: turn.previousMessages,
-      /** Under the ids they are stored with: a summary names the first message it leaves out. */
-      submitted: turn.submitted.map((message, i) => ({
-        ...message,
-        messageId: params.chain[i]?.messageId,
-      })),
+      previousMessages,
+      submitted,
+      earlierFiles: history.files,
       written: [...params.previousMessages, ...params.submitted],
     },
     deps,

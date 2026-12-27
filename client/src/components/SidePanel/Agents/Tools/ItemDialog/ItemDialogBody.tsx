@@ -28,13 +28,13 @@ export default function ItemDialogBody({ item, agentId, onClose }: Props) {
     );
   }
   if (item.kind === 'tool') {
-    return <ToolSection item={item} />;
+    return <ToolSection item={item} agentId={agentId} />;
   }
   if (item.kind === 'skill') {
     return <SkillSection item={item} />;
   }
   if (item.kind === 'mcp') {
-    return <McpSection item={item} />;
+    return <McpSection item={item} agentId={agentId} />;
   }
   return <ActionSection item={item} agentId={agentId} onClose={onClose} />;
 }

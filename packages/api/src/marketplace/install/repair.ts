@@ -160,7 +160,13 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     }
     /** Marketplace access or the kind may have been lost since the request began: the copy is not made, and the row fails. */
     if (!(await deps.canInstall(req, listing.kind))) {
-      await exhaust(row, ListingErrorCodes.FORBIDDEN, held);
+      /** The row says which was lost, the kind right or the marketplace, so the dialog can too. */
+      const kind = await permission(req, listing.kind);
+      await exhaust(
+        row,
+        kind ? ListingErrorCodes.FORBIDDEN : ListingErrorCodes.KIND_FORBIDDEN,
+        held,
+      );
       return;
     }
     await service.settle(

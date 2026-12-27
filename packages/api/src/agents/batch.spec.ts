@@ -1,3 +1,4 @@
+import { actionDelimiter } from 'librechat-data-provider';
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { AgentToolContext, ToolBatchHost } from './batch';
 import { makeAgent } from './chat/__tests__/helpers/agents';
@@ -87,6 +88,21 @@ describe('createBatchLoader', () => {
 
     expect(loaded.refused).toEqual(new Set(['search']));
     expect(host.load).toHaveBeenCalledWith(expect.objectContaining({ toolNames: ['skill'] }));
+  });
+
+  it('loads an action function only for the agent that has it in its list', async () => {
+    const own = `get_stock${actionDelimiter}shop_test`;
+    const other = `set_stock${actionDelimiter}shop_test`;
+    const contexts: Record<string, AgentToolContext> = {
+      reader: { agent: makeAgent('reader'), toolDefinitions: [{ name: own }] },
+      writer: { agent: makeAgent('writer'), toolDefinitions: [{ name: other }] },
+    };
+    const { host, loadTools } = setup({ getContext: jest.fn((id) => contexts[id ?? '']) });
+
+    expect((await loadTools([own, other], 'reader')).refused).toEqual(new Set([other]));
+    expect(host.load).toHaveBeenLastCalledWith(expect.objectContaining({ toolNames: [own] }));
+    expect((await loadTools([own, other], 'writer')).refused).toEqual(new Set([own]));
+    expect(host.load).toHaveBeenLastCalledWith(expect.objectContaining({ toolNames: [other] }));
   });
 
   it('loads nothing for an agent whose context is refused', async () => {

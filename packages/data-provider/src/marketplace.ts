@@ -98,6 +98,8 @@ export const AGENT_PAYLOAD_CEILING = 15 * 1024 * 1024;
 export const ListingErrorCodes = {
   NOT_FOUND: 'LISTING_NOT_FOUND',
   FORBIDDEN: 'LISTING_FORBIDDEN',
+  /** The listing is visible, but the role may not create or delete its kind. */
+  KIND_FORBIDDEN: 'LISTING_KIND_FORBIDDEN',
   NOT_PUBLISHED: 'LISTING_NOT_PUBLISHED',
   DISABLED: 'LISTING_DISABLED',
   SECRET_DETECTED: 'LISTING_SECRET_DETECTED',

@@ -85,7 +85,6 @@ const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSe
 const { createFileSearchTool, primeFiles: primeSearchFiles } = require('./fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
-const { getUserPluginAuthValue } = require('~/server/services/PluginService');
 const {
   checkCapability,
   getMCPServerTools,
@@ -102,7 +101,7 @@ const {
   getFormattedMemories,
   recordItemUsage,
   getListAgentsByAccess,
-  findAgentSecretValue,
+  findToolSecrets,
 } = require('~/models');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { determineFileType } = require('~/server/utils/files');
@@ -131,8 +130,8 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
     agentsController.getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
 });
 
-const readAgentSecret = createAgentSecretReader({ findAgentSecretValue });
-const readServerKey = createServerKeyReader({ findAgentSecretValue });
+const readAgentSecret = createAgentSecretReader({ findToolSecrets });
+const readServerKey = createServerKeyReader({ findToolSecrets });
 
 const resolveArtifactTool = createArtifactToolResolver({
   ...artifactTools,
@@ -214,7 +213,6 @@ const loadTools = async ({
     userId: user,
     config: options.req?.config,
     readAgentSecret,
-    readUserValue: getUserPluginAuthValue,
     env: process.env,
   });
 

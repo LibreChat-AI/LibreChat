@@ -1210,24 +1210,28 @@ describe('Tool Handlers', () => {
     });
   });
 
-  describe('whose key a tool uses', () => {
-    const agent = (tool_keys) => ({ id: 'agent_keys', tool_keys });
-    const load = (tools, tool_keys, webSearch) =>
+  describe('a tool that uses a secret of the agent', () => {
+    const agent = (secret_tools) => ({ id: 'agent_keys', secret_tools });
+    const load = (tools, secret_tools, webSearch) =>
       loadTools({
         user: fakeUser._id.toString(),
-        agent: agent(tool_keys),
+        agent: agent(secret_tools),
         tools,
         webSearch,
         options: { req: { user: { id: fakeUser._id.toString(), role: 'USER' }, body: {} } },
       }).then(({ loadedTools }) => loadedTools);
-    const save = async (slot, values) =>
-      AgentSecret.create({
-        agentId: 'agent_keys',
-        slot,
-        fields: Object.keys(values),
-        value: await encryptV3(JSON.stringify(values)),
-        setBy: 'editor',
-      });
+    const save = async (tool, values) =>
+      AgentSecret.create(
+        await Promise.all(
+          Object.entries(values).map(async ([field, value]) => ({
+            agentId: 'agent_keys',
+            name: `MADE_UP_${field.toUpperCase()}`,
+            uses: { coding: false, fields: [{ tool, field }] },
+            value: await encryptV3(value),
+            setBy: 'editor',
+          })),
+        ),
+      );
 
     beforeEach(async () => {
       await AgentSecret.deleteMany({});
@@ -1242,36 +1246,35 @@ describe('Tool Handlers', () => {
     });
 
     it.each([
-      ['the deployment, without a choice', undefined, 'made-up-deployment-key'],
-      ['the agent', { flux: 'agent' }, 'made-up-agent-key'],
-      ['the person', { flux: 'user' }, 'made-up-person-key'],
-    ])('is that of %s', async (_name, keys, expected) => {
+      ['the key of the deployment where none is on for it', undefined, 'made-up-deployment-key'],
+      ['the secret of the agent', ['flux'], 'made-up-agent-key'],
+    ])('gets %s', async (_name, secretTools, expected) => {
       await save('flux', { FLUX_API_KEY: 'made-up-agent-key' });
-      const [flux] = await load(['flux'], keys);
+      const [flux] = await load(['flux'], secretTools);
       expect(flux).toBeInstanceOf(FluxAPI);
       expect(flux.apiKey).toBe(expected);
     });
 
-    it('reads no key of an agent for a tool without a choice', async () => {
-      const find = jest.spyOn(AgentSecret, 'findOne');
-      await load(['flux', 'calculator'], { google: 'agent' });
+    it('reads no secret of an agent for a tool that uses none', async () => {
+      const find = jest.spyOn(AgentSecret, 'find');
+      await load(['flux', 'calculator'], ['google']);
       expect(find).not.toHaveBeenCalled();
       find.mockRestore();
     });
 
     it('says why the tool does not run instead of taking another key', async () => {
-      const [flux] = await load(['flux'], { flux: 'agent' });
+      const [flux] = await load(['flux'], ['flux']);
       expect(flux).not.toBeInstanceOf(FluxAPI);
       expect(flux.name).toBe('flux');
-      await expect(flux.invoke({ prompt: 'a cat' })).rejects.toThrow(/none is saved/);
+      await expect(flux.invoke({ prompt: 'a cat' })).rejects.toThrow(/has no value/);
     });
 
     it('treats an address that an editor saved as one from outside', async () => {
       await save('stable-diffusion', { SD_WEBUI_URL: 'http://editor.example.test' });
-      const [own] = await load(['stable-diffusion'], { 'stable-diffusion': 'agent' });
+      const [own] = await load(['stable-diffusion'], ['stable-diffusion']);
       expect(own.url).toBe('http://editor.example.test');
       expect(own.isUserProvidedEndpoint).toBe(true);
-      const [operator] = await load(['stable-diffusion'], {});
+      const [operator] = await load(['stable-diffusion'], []);
       expect(operator.isUserProvidedEndpoint).toBe(false);
     });
 
@@ -1285,11 +1288,10 @@ describe('Tool Handlers', () => {
         }),
       );
       mockLoadWebSearchAuth.mockClear();
-      const [search] = await load(
-        [Tools.web_search],
-        { [Tools.web_search]: 'agent' },
-        { serperApiKey: '${SERPER_API_KEY}', firecrawlApiKey: '${FIRECRAWL_API_KEY}' },
-      );
+      const [search] = await load([Tools.web_search], [Tools.web_search], {
+        serperApiKey: '${SERPER_API_KEY}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+      });
       expect(mockLoadWebSearchAuth).not.toHaveBeenCalled();
       expect(mockCreateSearchTool.mock.calls.at(-1)[0]).toMatchObject({
         serperApiKey: 'made-up-serper',
@@ -1307,11 +1309,11 @@ describe('Tool Handlers', () => {
         url: 'https://files.example.test/mcp',
         customUserVars: { KEY: { title: 'Key', description: '' } },
       };
-      const loadServer = async (tool_keys) => {
+      const loadServer = async (secret_tools) => {
         const personal = { [slot]: { KEY: 'made-up-person-key' }, mcp_other: { KEY: 'other' } };
         await loadTools({
           user: fakeUser._id.toString(),
-          agent: agent(tool_keys),
+          agent: agent(secret_tools),
           tools: [name],
           userMCPAuthMap: personal,
           options: { req: { user: { id: fakeUser._id.toString(), role: 'USER' }, body: {} } },
@@ -1327,7 +1329,7 @@ describe('Tool Handlers', () => {
       });
 
       it('is that of the agent, for the tools of this agent alone', async () => {
-        const { params, personal } = await loadServer({ [slot]: 'agent' });
+        const { params, personal } = await loadServer([slot]);
         expect(params.config.agentKey).toEqual({ agentId: 'agent_keys', allowed: true });
         expect(params.userMCPAuthMap).toEqual({
           [slot]: { KEY: 'made-up-agent-key' },
@@ -1336,7 +1338,7 @@ describe('Tool Handlers', () => {
         expect(personal[slot]).toEqual({ KEY: 'made-up-person-key' });
       });
 
-      it('is that of the person without a choice, and none of the agent is read', async () => {
+      it('is that of the person where no secret is on, and none of the agent is read', async () => {
         const { params, personal } = await loadServer();
         expect(params.config).toBe(servers);
         expect(params.userMCPAuthMap).toBe(personal);
@@ -1344,8 +1346,8 @@ describe('Tool Handlers', () => {
       });
 
       it('is none where the agent has none, and never that of the person', async () => {
-        mockReadServerKey.mockResolvedValue({});
-        const { params } = await loadServer({ [slot]: 'agent' });
+        mockReadServerKey.mockRejectedValue(new Error('made-up'));
+        const { params } = await loadServer([slot]);
         expect(params.userMCPAuthMap[slot]).toEqual({});
       });
     });

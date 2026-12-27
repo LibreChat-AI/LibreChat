@@ -587,15 +587,14 @@ export function createExhibitPublishMethods(
     }
   }
 
-  async function hideArtifact(filter: QueryFilter<IArtifact>): Promise<LeanArtifact | null> {
+  async function tombstoneArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    return Artifact.findOneAndUpdate({ ...filter, deletingAt: { $exists: false } }, asTombstone(), {
-      returnDocument: 'after',
-    }).lean<LeanArtifact>();
+    return Artifact.findOneAndUpdate(
+      { artifactId, deletingAt: { $exists: false } },
+      asTombstone(),
+      { returnDocument: 'after' },
+    ).lean<LeanArtifact>();
   }
-
-  const tombstoneArtifact = (artifactId: string): Promise<LeanArtifact | null> =>
-    hideArtifact({ artifactId });
 
   async function hasCreatedArtifact(author: string, callKey: string): Promise<boolean> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
@@ -743,12 +742,11 @@ export function createExhibitPublishMethods(
         result = await (artifact.currentVersion > 0 ? conflict(artifactId) : write(artifact));
       }
     } catch (error) {
-      /** Not once something is live: that is the work of the same call on another server. */
-      const hidden = await hideArtifact({ artifactId, currentVersion: 0 }).catch((cleanupError) => {
-        logger.error('[exhibit] Failed create left a row', getSafeErrorFields(cleanupError));
-        throw error;
-      });
-      const replayed = hidden ? null : await findReplay(artifactId, callKey);
+      /**
+       * The row stays unfinished, which nobody sees: the same call can still finish it, here or on
+       * another server, and the sweep takes it away if none does. It may even be done there.
+       */
+      const replayed = await findReplay(artifactId, callKey).catch(() => null);
       if (!replayed) {
         throw error;
       }

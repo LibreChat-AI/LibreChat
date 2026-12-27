@@ -35,6 +35,7 @@ import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import ApprovalOption from '../../../ApprovalOption';
+import Choices from '~/components/Secrets/Choices';
 import { useAgentPanelContext } from '~/Providers';
 import OptionToggle from '../../../OptionToggle';
 import MCPToolItem from '../../../MCPToolItem';
@@ -85,9 +86,10 @@ function getStatusDisplay(
 
 interface Props {
   item: McpItem;
+  agentId: string;
 }
 
-export default function McpSection({ item }: Props) {
+export default function McpSection({ item, agentId }: Props) {
   const localize = useLocalize();
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const {
@@ -554,6 +556,8 @@ export default function McpSection({ item }: Props) {
           </div>
         </div>
       </div>
+
+      <Choices agentId={agentId} toolKey={`${Constants.mcp_prefix}${serverName}`} />
 
       <div className="flex flex-col gap-2">
         <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1">

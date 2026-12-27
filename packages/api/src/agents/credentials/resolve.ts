@@ -1,60 +1,51 @@
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
-import type { AgentKeyChoice, AgentToolKeys, TCustomConfig } from 'librechat-data-provider';
+import type { TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AgentSecretReader, AgentSecretValues } from './store';
 import type { WebSearchAuthResult, WebSearchEnv } from '~/web/web';
-import type { ToolValueReader } from '~/tools/value';
-import type { WebSearchOwner } from '~/web/own';
+import type { SecretAgent } from './slots';
 import type { Redactor } from './redact';
-import {
-  getOwnField,
-  isSecretField,
-  getCredentialSlot,
-  getPersonalFields,
-  getCredentialChoice,
-} from './slots';
+import { getCredentialSlot, getOwnField, isSecretField, usesSecret } from './slots';
 import { getOwnWebSearchFields, loadOwnWebSearchAuth } from '~/web/own';
-import { ToolValueNotFoundError } from '~/tools/value';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
-import { allowsToolKeys } from './allowed';
 import { createRedactor } from './redact';
 
 type ToolFactory = () => Promise<unknown>;
 
 export interface ToolCredentialsParams {
   /** The agent that runs the tool, which in a run of several agents is not always the first. */
-  agent?: { id?: string; tool_keys?: AgentToolKeys } | null;
+  agent?: SecretAgent | null;
   userId: string;
   config?: Pick<AppConfig, 'endpoints'> | null;
   readAgentSecret: AgentSecretReader;
-  readUserValue: ToolValueReader;
   env: WebSearchEnv;
 }
 
 export interface ToolCredentials {
-  /** Whether the agent says whose key this tool uses. Without that, nothing here changes the tool. */
+  /** Whether the tool uses secrets of the agent. Without that, nothing here changes the tool. */
   has: (toolName: string) => boolean;
-  /** The chosen key for a built-in tool, or nothing where there is no choice. */
+  /** The agent's secrets for a built-in tool, or nothing where it uses none. */
   values: (toolName: string, authFields: string[]) => Promise<AgentSecretValues | undefined>;
-  /** The chosen key for a built-in tool, or what `loadDefault` finds where there is no choice. */
+  /** The same, or what `loadDefault` finds where the tool uses none. */
   load: <T extends object>(
     toolName: string,
     authFields: string[],
     loadDefault: () => Promise<T>,
   ) => Promise<AgentSecretValues | T>;
-  /** Web search with the chosen keys alone. Only for an agent that has a choice for it. */
+  /** Web search with the agent's secrets alone. Only for an agent that uses one for it. */
   webSearch: (config: TCustomConfig['webSearch']) => Promise<WebSearchAuthResult>;
-  /** Removes the agent's key from what a tool hands out while it still runs. */
+  /** Removes the agent's secrets from what a tool hands out while it still runs. */
   redactArguments: <A extends unknown[]>(
     toolName: string,
     callback: ((...args: A) => void) | undefined,
   ) => ((...args: A) => void) | undefined;
   /**
-   * Wraps the factories of the tools with a choice. A tool that has no key becomes one that says
-   * so, and the agent's key is removed from every result and error.
+   * Wraps the factories of the tools that use a secret. One whose value is missing becomes a tool
+   * that says so, and the secrets are removed from every result and error.
    */
   guard: <T extends Record<string, ToolFactory>>(factories: T) => T;
 }
@@ -93,58 +84,40 @@ function redactTool(instance: unknown, redact: Redactor): unknown {
 }
 
 /**
- * Resolves whose key each tool of one agent uses. `agent` takes only what an editor saved for this
- * agent, `user` only what the person who runs it saved. Neither falls back to the other or to the
- * deployment's key.
+ * Resolves the secrets that the tools of one agent use. Such a tool takes every field from the
+ * agent. It never falls back to a key of the person or of the deployment, whose address or key
+ * would otherwise be combined with the agent's.
  */
 export function createToolCredentials({
   agent,
   userId,
   config,
   readAgentSecret,
-  readUserValue,
   env,
 }: ToolCredentialsParams): ToolCredentials {
   const redactors = new Map<string, Redactor>();
-  const chosen = (toolName: string) =>
-    getCredentialChoice(agent?.tool_keys, getCredentialSlot(toolName));
+  const has = (toolName: string) => usesSecret(agent, getCredentialSlot(toolName));
 
-  function requireAllowed(choice: AgentKeyChoice): void {
-    if (!allowsToolKeys(config)) throw new AgentCredentialError('keys_disabled', choice);
-  }
-
-  /** What the store says of a failed read stays in the log, and the tool does not run. */
-  async function read<T>(choice: AgentKeyChoice, load: () => Promise<T>): Promise<T> {
-    try {
-      return await load();
-    } catch (error) {
-      if (error instanceof AgentCredentialError) throw error;
-      logger.error('[agentCredentials] A key could not be read', getSafeErrorMetadata(error));
-      throw new AgentCredentialError('key_unreadable', choice);
-    }
-  }
-
-  async function readUser(field: string): Promise<string | null> {
-    try {
-      return await readUserValue(userId, field, true);
-    } catch (error) {
-      if (error instanceof ToolValueNotFoundError) return null;
-      throw error;
-    }
-  }
-
-  /** The saved key of the agent. Its secret fields are what results are checked for. */
-  async function readAgent(
-    slot: string,
+  /** The values of the agent. The secret ones are what results are checked for. */
+  async function read(
+    tool: string,
     isSensitive: (field: string) => boolean,
   ): Promise<AgentSecretValues> {
+    if (!allowsSecrets(config ?? undefined)) throw new AgentCredentialError('keys_disabled');
     const agentId = agent?.id;
-    const values = agentId ? await read('agent', () => readAgentSecret({ agentId, slot })) : null;
-    if (values == null) throw new AgentCredentialError('key_needed', 'agent');
+    let values: AgentSecretValues | null;
+    try {
+      values = agentId ? await readAgentSecret({ agentId, tool }) : null;
+    } catch (error) {
+      /** What the store says of a failed read stays in the log, and the tool does not run. */
+      logger.error('[agentCredentials] A secret could not be read', getSafeErrorMetadata(error));
+      throw new AgentCredentialError('key_unreadable');
+    }
+    if (values == null) throw new AgentCredentialError('key_needed');
     const secrets = Object.entries(values).flatMap(([field, value]) =>
       isSensitive(field) ? [value] : [],
     );
-    redactors.set(slot, createRedactor(secrets));
+    redactors.set(tool, createRedactor(secrets));
     return values;
   }
 
@@ -152,54 +125,33 @@ export function createToolCredentials({
     toolName: string,
     authFields: string[],
   ): Promise<AgentSecretValues | undefined> {
-    const slot = getCredentialSlot(toolName);
-    const choice = chosen(toolName);
-    if (choice == null || authFields.length === 0) return undefined;
-    requireAllowed(choice);
-    if (choice === 'agent') {
-      const saved = await readAgent(slot, isSecretField);
-      const own = authFields.map((authField) => {
-        const field = getOwnField(authField);
-        return [field, saved[field]] as const;
-      });
-      /** The tool would read the deployment's value for one that is missing. */
-      if (own.some(([, value]) => !value)) throw new AgentCredentialError('key_needed', choice);
-      return Object.fromEntries(own);
-    }
-    const own = await Promise.all(
-      authFields.map(async (authField) => {
-        for (const field of getPersonalFields(authField)) {
-          const value = await read(choice, () => readUser(field));
-          if (value) return [field, value] as const;
-        }
-        throw new AgentCredentialError('key_needed', choice);
-      }),
-    );
+    if (!has(toolName) || authFields.length === 0) return undefined;
+    const saved = await read(getCredentialSlot(toolName), isSecretField);
+    const own = authFields.map((authField) => {
+      const field = getOwnField(authField);
+      return [field, saved[field]] as const;
+    });
+    /** The tool would read the deployment's value for one that is missing. */
+    if (own.some(([, value]) => !value)) throw new AgentCredentialError('key_needed');
     return Object.fromEntries(own);
   }
 
   async function webSearch(settings: TCustomConfig['webSearch']): Promise<WebSearchAuthResult> {
-    const choice = chosen(Tools.web_search);
-    if (choice == null) throw new Error('This agent has no choice for web search');
-    requireAllowed(choice);
-    let owner: WebSearchOwner;
-    if (choice === 'agent') {
-      const plain = new Set(
-        getOwnWebSearchFields(settings, env).flatMap((field) =>
-          field.sensitive ? [] : [field.name],
-        ),
-      );
-      owner = {
-        kind: choice,
-        values: await readAgent(Tools.web_search, (field) => !plain.has(field)),
-      };
-    } else {
-      owner = { kind: choice, read: readUser };
-    }
-    const result = await loadOwnWebSearchAuth({ owner, userId, config: settings, env });
+    if (!has(Tools.web_search)) throw new Error('This agent uses no secret for web search');
+    const plain = new Set(
+      getOwnWebSearchFields(settings, env).flatMap(({ name, sensitive }) =>
+        sensitive ? [] : [name],
+      ),
+    );
+    const result = await loadOwnWebSearchAuth({
+      userId,
+      env,
+      config: settings,
+      values: await read(Tools.web_search, (field) => !plain.has(field)),
+    });
     if (result.authenticated) return result;
     const isUnreadable = result.gaps.some(({ reason }) => reason === 'unavailable');
-    throw new AgentCredentialError(isUnreadable ? 'key_unreadable' : 'key_needed', choice);
+    throw new AgentCredentialError(isUnreadable ? 'key_unreadable' : 'key_needed');
   }
 
   function guardFactory(name: string, load: ToolFactory): ToolFactory {
@@ -219,7 +171,7 @@ export function createToolCredentials({
   }
 
   return {
-    has: (toolName) => chosen(toolName) != null,
+    has,
     values,
     load: async (toolName, authFields, loadDefault) =>
       (await values(toolName, authFields)) ?? loadDefault(),
@@ -234,7 +186,7 @@ export function createToolCredentials({
     },
     guard: (factories) => {
       for (const name of Object.keys(factories)) {
-        if (chosen(name) != null) {
+        if (has(name)) {
           Object.assign(factories, { [name]: guardFactory(name, factories[name]) });
         }
       }

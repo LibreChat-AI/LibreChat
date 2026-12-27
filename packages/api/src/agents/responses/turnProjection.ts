@@ -36,6 +36,7 @@ export function projectCanonicalResponseTurn(
     !Array.isArray(intent.inputs) ||
     typeof intent.parentMessageId !== 'string' ||
     (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames)) ||
+    (intent.skillCards !== undefined && !Array.isArray(intent.skillCards)) ||
     (intent.attachments !== undefined && !Array.isArray(intent.attachments))
   )
     throw new Error('Response turn projection identity changed');
@@ -71,6 +72,7 @@ export function projectCanonicalResponseTurn(
       throw new Error('Response tool ancestry changed');
     return {
       messageId: layout.messageId,
+      ...(layout.sentAt && { createdAt: new Date(layout.sentAt) }),
       ...(intent.version === 3 &&
         layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
       parentMessageId: layout.parentMessageId,
@@ -119,6 +121,7 @@ export function projectCanonicalResponseTurn(
           intent.mcpServerNames,
           privateReasoning,
           record.sourceKeyId,
+          intent.skillCards,
         ),
         ...intent.trace,
         isCreatedByUser: false,

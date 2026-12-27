@@ -88,6 +88,7 @@ const watchContinueAdapter = createWatchContinueResolver({
   },
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   getLast: methods.getLastAgentTriggerLaneDelivery,
+  giveUp: (...args) => require('../Events/subject').giveUp(...args),
 });
 const eventActorAdapter = createAgentEventContinueResolver({
   methods,
@@ -109,6 +110,7 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
     require('~/server/services/Config/app').getAppConfig(options),
   ),
   getGenerationAdmissionEvidence,
+  expedite: (...args) => service.expediteCompletionWakeups(...args),
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
   getDelivery: (...args) => service.getDelivery(...args),

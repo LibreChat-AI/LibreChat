@@ -15,7 +15,7 @@ export interface WebSearchLoaderParams<T> {
   credentials: ToolCredentials;
   config: TCustomConfig['webSearch'];
   callbacks?: SearchCallbacks;
-  /** Finds the keys for an agent that has no choice for web search. */
+  /** Finds the keys for an agent that uses no secret for web search. */
   loadDefault: () => Promise<WebSearchAuthResult>;
   createTool: (
     params: WebSearchAuthResult['authResult'] & WebSearchSSRFAgents & SearchCallbacks,
@@ -23,8 +23,8 @@ export interface WebSearchLoaderParams<T> {
 }
 
 /**
- * Makes the factory of the web search tool with the keys that the agent chose, or with those that
- * `loadDefault` finds where it has no choice. Returns `null` where the latter are incomplete.
+ * Makes the factory of the web search tool with the agent's secrets, or with the keys that
+ * `loadDefault` finds where it uses none. Returns `null` where the latter are incomplete.
  */
 export async function createWebSearchLoader<T>({
   credentials,

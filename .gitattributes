@@ -7,3 +7,4 @@
 .env.test.example text eol=lf
 agent-host.env.example text eol=lf
 /vendor/code/browser-enrollment-protocol.ts text eol=lf
+/vendor/code/secrets-protocol.ts text eol=lf

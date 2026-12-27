@@ -238,6 +238,7 @@ export type DeploymentOnlyConfigReason = 'startup' | 'operator' | 'unused';
 export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnlyConfigReason>> = {
   persistence: 'operator',
   roleCache: 'startup',
+  agentPlugins: 'startup',
   configCache: 'operator',
   authorOrderCache: 'operator',
   'telemetry.stackTraceLimit': 'operator',
@@ -1060,9 +1061,9 @@ export enum AgentCapabilities {
    * in `endpoints.agents.capabilities`. Also needs `endpoints.agents.events`. Limits:
    * `endpoints.agents.subscribe`. */
   subscribe = 'subscribe',
-  /** Lets an agent's editors choose whose key a tool uses and save one for the agent itself.
-   * Without it, a tool with such a choice does not run. Limits: `endpoints.agents.toolKeys`. */
-  tool_keys = 'tool_keys',
+  /** Lets an agent's editors save secrets that its commands use without reading them. Without it,
+   * none is saved or used. Limits: `endpoints.agents.secrets`. */
+  secrets = 'secrets',
 }
 
 /**
@@ -1269,7 +1270,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.ask_user_question,
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
-  AgentCapabilities.tool_keys,
+  AgentCapabilities.secrets,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -2355,6 +2356,9 @@ export const codeEnvironmentUserConfigSchema = z
          * commands, so it stops holding its worktree while it runs. Omission allows it;
          * `false` keeps every command holding its worktree until it ends. */
         detachedCommands: z.boolean().optional(),
+        /** Send the secrets of an agent with its commands when the worker advertises them. Omission
+         * allows it; `false` keeps every secret away from this environment. */
+        commandSecrets: z.boolean().optional(),
         /** Permit explicit per-conversation checkout choices after every API replica supports
          * them. Omission preserves automatic worker isolation and hides the selector. */
         allowCheckoutSelection: z.boolean().optional().default(false),
@@ -2660,17 +2664,17 @@ export const subscribeToolsConfigSchema = automationLimitsSchema
   });
 export type TSubscribeToolsConfig = z.infer<typeof subscribeToolsConfigSchema>;
 
-/** Limits for the keys saved for an agent when the operator sets none. */
-export const TOOL_KEY_LIMITS = { maxValueLength: 8192, maxPerAgent: 50 } as const;
+/** Limits for the secrets of an agent when the operator sets none. */
+export const AGENT_SECRET_LIMITS = { maxPerAgent: 20, maxNoteLength: 300 } as const;
 
-/** `endpoints.agents.toolKeys`: limits for the keys that editors save for an agent. */
-export const toolKeysConfigSchema = z.object({
-  /** Characters in one value. */
-  maxValueLength: z.number().int().min(1).max(65_536).default(TOOL_KEY_LIMITS.maxValueLength),
-  /** Tools of one agent that may have a key of their own. */
-  maxPerAgent: z.number().int().min(1).max(1000).default(TOOL_KEY_LIMITS.maxPerAgent),
+/** `endpoints.agents.secrets`: limits for the secrets that editors save for an agent. */
+export const agentSecretsConfigSchema = z.object({
+  /** Secrets of one agent. A connected computer takes at most 20 for one command. */
+  maxPerAgent: z.number().int().min(1).max(20).default(AGENT_SECRET_LIMITS.maxPerAgent),
+  /** Characters in the note that people see where they enter a value of their own. */
+  maxNoteLength: z.number().int().min(0).max(2000).default(AGENT_SECRET_LIMITS.maxNoteLength),
 });
-export type TToolKeysConfig = z.infer<typeof toolKeysConfigSchema>;
+export type TAgentSecretsConfig = z.infer<typeof agentSecretsConfigSchema>;
 
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
@@ -2904,6 +2908,16 @@ export const agentsEndpointSchema = baseEndpointSchema
           programPingMs: z.number().int().min(1000).max(300000).default(15000),
           /** After how long without a sign of the other side the connection and the program end. */
           programIdleMs: z.number().int().min(2000).max(600000).default(45000),
+          /**
+           * How long the run process goes on trying to record what an answer cost while the web
+           * process does not answer, such as during its restart: 60 seconds to stop, and its start.
+           */
+          chargeAwayMs: z.number().int().min(1000).max(300000).default(180000),
+          /**
+           * How long it goes on once the web process has answered that it could not record it. The
+           * end of the answer waits for this.
+           */
+          chargeFailedMs: z.number().int().min(1000).max(300000).default(30000),
         })
         .strict()
         .optional(),
@@ -3314,7 +3328,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       builder: agentBuilderConfigSchema.optional(),
       schedule: scheduleToolsConfigSchema.optional(),
       subscribe: subscribeToolsConfigSchema.optional(),
-      toolKeys: toolKeysConfigSchema.optional(),
+      secrets: agentSecretsConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z
@@ -7035,6 +7049,16 @@ export const toolCallPreviewsConfigSchema = z.object({
 
 export type TToolCallPreviewsConfig = z.infer<typeof toolCallPreviewsConfigSchema>;
 
+export const DEFAULT_PLUGIN_MAX_LINKED_FILES = 10_000;
+
+/** The Agent Plugins packages an operator installs in `DEPLOYMENT_PLUGINS_DIR`. */
+export const agentPluginsConfigSchema = z
+  .object({
+    /** Files and folders the skills of one plugin may read through symlinks inside the package. */
+    maxLinkedFiles: z.number().int().min(0).max(1_000_000).default(DEFAULT_PLUGIN_MAX_LINKED_FILES),
+  })
+  .strict();
+
 /** Regional role caching. Change streams must be enabled on the roles collection. */
 export const roleCacheConfigSchema = z.object({
   enabled: z.boolean().default(false),
@@ -7164,7 +7188,11 @@ const endpointsSchema = z
     [EModelEndpoint.openAI]: modelListEndpointSchema
       .extend({
         addParams: z
-          .object({ prompt_cache_options: openAICacheOptionsSchema.optional() })
+          .object({
+            prompt_cache_options: openAICacheOptionsSchema.optional(),
+            /** Decides the API for every request, for a reverse proxy LibreChat cannot tell apart. */
+            useResponsesApi: z.boolean().optional(),
+          })
           .optional(),
       })
       .optional(),
@@ -7507,6 +7535,7 @@ export const configSchema = z.object({
     .optional(),
   cache: z.boolean().default(true),
   roleCache: roleCacheConfigSchema.optional(),
+  agentPlugins: agentPluginsConfigSchema.optional(),
   configCache: localCacheLimits.optional(),
   authorOrderCache: localCacheLimits.optional(),
   projects: chatProjectsConfigSchema,
@@ -8529,6 +8558,14 @@ export enum ErrorTypes {
    */
   CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
   /**
+   * The code environment did not take a file that the code of this turn needs.
+   */
+  CODE_FILES_REFUSED = 'code_files_refused',
+  /**
+   * The same, when the only reason was the code environment's rate limit.
+   */
+  CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
+  /**
    * The server that was writing the answer is gone.
    */
   RUN_PROCESS_LOST = 'run_process_lost',
@@ -8692,6 +8729,10 @@ export enum ErrorTypes {
    * Provider accepted the request, then sent nothing for longer than the model response timeout
    */
   MODEL_STREAM_STALLED = 'model_stream_stalled',
+  /**
+   * Provider refuses tools on Chat Completions while the model reasons
+   */
+  REASONING_TOOLS_REFUSED = 'reasoning_tools_refused',
   /**
    * An agent model provider failed and the run could not recover.
    */
