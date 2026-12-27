@@ -6837,7 +6837,7 @@
   "com_ui_secret_there": "Value saved",
   "com_ui_secret_tool_changed": "The server changed. Switch it on again.",
   "com_ui_secret_tool_no_key": "This server doesn't ask for a key.",
-  "com_ui_secret_tool_other": "Uses {{0}} now",
+  "com_ui_secret_tool_uses": "Uses {{0}} now",
   "com_ui_secret_tool_signs_in": "Each person signs in to this server, so it can't use a secret.",
   "com_ui_secret_tool_unavailable": "You can't open this server.",
   "com_ui_secret_tools_off": "MCP servers and built-in tools can't use it until you turn them on in the list.",

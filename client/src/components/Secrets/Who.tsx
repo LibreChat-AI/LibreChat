@@ -158,7 +158,7 @@ function ToolRows({
         );
         let detail: string | undefined;
         if (isChanged) detail = localize('com_ui_secret_tool_changed');
-        else if (isOther) detail = localize('com_ui_secret_tool_other', { 0: other.name });
+        else if (isOther) detail = localize('com_ui_secret_tool_uses', { 0: other.name });
         return (
           <Row
             key={field.name}
