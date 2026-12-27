@@ -4369,6 +4369,29 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it('leaves the question open when the saved subagent activity cannot be read', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockGenerationJobManager.getResumeState.mockResolvedValue({
+        aggregatedContent: [
+          { type: 'tool_call', tool_call: { id: 'call-1', name: 'subagent', args: '' } },
+        ],
+        runSteps: [],
+      });
+      mockGetMessages.mockImplementation(async (_filter, select) => {
+        if (select === 'content') {
+          throw new Error('down');
+        }
+        return [];
+      });
+
+      const res = await post(approveBody());
+      await flush();
+
+      expect(res.status).toBe(500);
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+      expect(mockSaveMessage).not.toHaveBeenCalled();
+    });
+
     it('restores authored skills only from the claimed generation metadata', async () => {
       const authoredSkills = [
         { agentId: 'agent-1', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
