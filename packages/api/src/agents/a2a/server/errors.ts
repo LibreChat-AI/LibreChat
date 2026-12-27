@@ -7,7 +7,7 @@ import {
   UnsupportedOperationError,
 } from '@a2a-js/sdk/errors';
 import type { ErrorDetail } from '@a2a-js/sdk/errors';
-import { RefusedText } from '~/protection';
+import { RefusedText, TextUnavailable } from '~/protection';
 
 /** One answer for a task or context that does not exist and one that belongs to somebody else. */
 export const notFound = (): Error => new TaskNotFoundError('Task or context not found.');
@@ -42,6 +42,7 @@ export interface RpcError {
 export function encodeError(error: unknown): RpcError {
   if (error instanceof A2AError) return toJsonRpcError(error);
   if (error instanceof RefusedText) return encodeError(refused());
+  if (error instanceof TextUnavailable) return encodeError(unavailable());
   if (!(error instanceof ServingError))
     return { code: A2A_ERROR_CODE.INTERNAL_ERROR, message: 'The request failed.' };
   return {
