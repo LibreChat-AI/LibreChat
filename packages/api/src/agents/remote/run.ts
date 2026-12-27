@@ -29,6 +29,7 @@ import type {
   RemoteToolContext,
   RemoteAgentServices,
 } from './ports';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
@@ -55,6 +56,7 @@ import {
   withRetainedAnswerTokenCounter,
 } from '../hitl/answers';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
+import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { captureRunContextMeta, resolveRunSeeds } from '../fading';
@@ -311,6 +313,8 @@ export interface RemoteRun {
   readCauses: () => ReadonlyMap<string, ToolCause>;
   /** Whether the results of the answer's calls deliver, by call. */
   readRatings: () => ReadonlyMap<string, ToolRating>;
+  /** The signatures Gemini gave with the answer, if it gave any. */
+  readSignatures: () => GoogleThoughtSignatures | undefined;
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -324,7 +328,7 @@ interface RunHelpers {
   createCachedTokenCounter: typeof createCachedTokenCounter;
 }
 
-type ModelEnd = { output?: ModelOutput };
+type ModelEnd = { output?: ModelOutput & { tool_calls?: ReadonlyArray<{ id?: string }> } };
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
@@ -390,10 +394,12 @@ function collectAnswer(
       return summarized?.handle(name, data, ...rest);
     },
   };
+  const signatures: GoogleThoughtSignatures = {};
   const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
   collecting[GraphEvents.CHAT_MODEL_END] = {
     handle: (name, data: ModelEnd | undefined, metadata, ...rest) => {
       ending.record(data?.output, metadata);
+      collectGoogleThoughtSignatures(signatures, data?.output);
       return modelEnd?.handle(name, data, metadata, ...rest);
     },
   };
@@ -503,6 +509,7 @@ function collectAnswer(
     readSummary: () => summary,
     readCauses: () => causes,
     readRatings: () => ratings,
+    readSignatures: () => (signatures.turns || signatures.calls ? signatures : undefined),
     /** Whether the answer keeps the result of this call. */
     keeps: ({ id, stepId }: RatedCall) => id != null && kept.get(id) === stepId,
   };
@@ -679,6 +686,8 @@ export async function createRemoteRun(
         execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
       },
     );
+    const failure = signal.aborted ? undefined : ending.failure();
+    if (failure) throw failure;
     return ending.read();
   };
   return {
@@ -687,6 +696,7 @@ export async function createRemoteRun(
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
     readRatings: answer.readRatings,
+    readSignatures: answer.readSignatures,
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

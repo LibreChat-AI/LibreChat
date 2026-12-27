@@ -1705,6 +1705,7 @@ describe('MCPManager', () => {
         isConnected: jest.fn().mockResolvedValue(true),
         setRequestHeaders: jest.fn(),
         timeout: 30000,
+        maxTimeout: 30000,
         client: {
           request: jest.fn(
             (_request: unknown, _schema: unknown, options: { signal?: AbortSignal }) =>
@@ -1761,6 +1762,7 @@ describe('MCPManager', () => {
         isConnected: jest.fn().mockResolvedValue(true),
         setRequestHeaders: jest.fn(),
         timeout: 30000,
+        maxTimeout: 30000,
         client: {
           request: jest.fn(
             (_request: unknown, _schema: unknown, options: { signal?: AbortSignal }) =>

@@ -2114,6 +2114,13 @@ export interface SkillPrimeContentPart {
   };
 }
 
+const SKILL_PRIME_CALL = 'call_manual_skill_';
+
+/** Whether a stored tool call is the card of a skill that the person picked, not a call of the model. */
+export function isSkillPrimeCall(id: string): boolean {
+  return id.startsWith(SKILL_PRIME_CALL);
+}
+
 export interface BuildSkillPrimeContentPartsParams {
   /** Run / response message ID. Used as a stable seed for synthetic tool_call IDs. */
   runId: string;
@@ -2173,7 +2180,7 @@ export function buildSkillPrimeContentParts(
     return {
       type: 'tool_call',
       tool_call: {
-        id: `call_manual_skill_${runId}_${startOffset + i}`,
+        id: `${SKILL_PRIME_CALL}${runId}_${startOffset + i}`,
         name: SkillToolDefinition.name,
         args,
         output: `Skill "${prime.name}" loaded. Follow the instructions below.`,

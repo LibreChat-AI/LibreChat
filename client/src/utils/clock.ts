@@ -66,6 +66,17 @@ export const resolveHour12 = (preference: ClockFormatPreference, locale?: string
   return localeUsesMeridiem(locale);
 };
 
+/** A date with its time, for naming the moment from which something works again. */
+export const formatDateTime = (value: string | number, hour12: boolean): string =>
+  new Date(value).toLocaleString(systemLocale(), {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12,
+  });
+
 /** First day of the week on the same 0-6 Sunday-first scale the schedule cadence
  *  uses (the cron day-of-week field). Deliberately not narrowed to Sunday/Monday:
  *  the setting offers only those two, but its 'system' branch reports whatever the

@@ -1,6 +1,7 @@
 import type { ResponseStageInput, ResponsePersistenceDependencies } from './foreground';
 import type { ResponseExecutionRuntime } from './runtime';
 import type { ResponseFileWrites } from './files';
+import type { Response } from './types';
 import {
   createResponseTerminal,
   createResponsePersistence,
@@ -25,10 +26,13 @@ export interface ResponseTurn {
   > &
     Pick<TurnTerminal, 'beforeSettle' | 'afterSettle' | 'onSettlementError'>;
   beforeSettle: TurnTerminal['beforeSettle'];
-  /** Call before the model runs: a stopped run never gets to `stage`. */
+  /** Call before the model runs: a run that is stopped or fails never gets to `stage`. */
   open(
     input: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'files' | 'onStored'> &
-      TurnSources,
+      TurnSources & {
+        /** The answer as far as it is written. */
+        written: () => Response;
+      },
     deps: ResponsePersistenceDependencies,
   ): void;
   stage(
@@ -57,22 +61,30 @@ export function createResponseTurn({
     },
     beforeSettle: terminal.beforeSettle,
     open(input, deps) {
-      if (!runtime.completion) return;
-      const { fileWrites, agents } = input;
-      const persistence = createResponsePersistence(
-        {
-          ...input,
-          mcpIdentityRoots: input.mcpIdentityRoots ?? agents,
-          ...(fileWrites && {
-            files: async () =>
-              runtime.composeFiles(await savedResponseFiles(fileWrites, { pending: 'skip' })),
-          }),
-        },
-        deps,
-      );
+      const { fileWrites, agents, written, ...turn } = input;
+      let persistence: ReturnType<typeof createResponsePersistence> | undefined;
+      /** Most runs end as they should and never ask for it. */
+      const keep = () =>
+        (persistence ??= createResponsePersistence(
+          {
+            ...turn,
+            mcpIdentityRoots: turn.mcpIdentityRoots ?? agents,
+            ...(fileWrites && {
+              files: async () =>
+                runtime.composeFiles(await savedResponseFiles(fileWrites, { pending: 'skip' })),
+            }),
+          },
+          deps,
+        ));
       terminal.open({
-        prepare: (response) => persistence.prepare(response),
-        afterCommit: persistence.announceCanonical,
+        prepare: (response) => keep().prepare(response),
+        afterCommit: (response) => keep().announceCanonical(response),
+        saveFailed: async (error) => {
+          const response = runtime.failed(written(), error);
+          await keep().saveConversation();
+          await keep().saveInput();
+          await keep().announce(await keep().saveOutput(response));
+        },
       });
     },
     stage(

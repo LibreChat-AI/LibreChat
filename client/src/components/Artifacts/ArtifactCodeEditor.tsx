@@ -258,6 +258,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
     setRejectedCode,
     clearCode,
     codeSession,
+    typedCode,
     draftBases,
     savedContent,
   } = useCodeState();
@@ -297,6 +298,9 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
   const inheritedBufferRef = useRef<string | null>(restoredCode ?? null);
   const drainedBufferRef = useRef<string | null>(null);
   const isStaleSession = () => codeSession.current !== mutationSessionRef.current;
+  /* A queued edit may be older than what is typed by now, here or in a later editor. */
+  const newestCode = (pending: PendingUpdate) =>
+    typedCode.current[pending.artifactId] ?? pending.code;
 
   const editArtifact = useEditArtifact({
     onMutate: (vars) => {
@@ -339,10 +343,11 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
         return;
       }
 
+      const code = newestCode(pending);
       const original = isSameMutationTarget(pending, vars) ? vars.updated : pending.original;
-      if (pending.code.trim() !== original.trim()) {
-        setCurrentCodeRef.current(pending.code, artifactRef.current.id);
-        runMutationRef.current(pending.code, original);
+      if (code.length > 0 && code.trim() !== original.trim()) {
+        setCurrentCodeRef.current(code, artifactRef.current.id);
+        runMutationRef.current(code, original);
       }
     },
     onError: (error) => {
@@ -390,9 +395,10 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
         return;
       }
 
-      if (pending.code.trim() !== pending.original.trim()) {
-        setCurrentCodeRef.current(pending.code, artifactRef.current.id);
-        runMutationRef.current(pending.code, pending.original);
+      const code = newestCode(pending);
+      if (code.length > 0 && code.trim() !== pending.original.trim()) {
+        setCurrentCodeRef.current(code, artifactRef.current.id);
+        runMutationRef.current(code, pending.original);
       }
     },
   });
@@ -591,9 +597,10 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
             artifactRef.current.content,
             artifactRef.current.revision,
           ) ?? queued.original;
-        if (queued.code.trim() !== original.trim()) {
-          setCurrentCodeRef.current(queued.code, artifactRef.current.id);
-          runMutationRef.current(queued.code, original);
+        const code = typedCode.current[queued.artifactId] ?? queued.code;
+        if (code.length > 0 && code.trim() !== original.trim()) {
+          setCurrentCodeRef.current(code, artifactRef.current.id);
+          runMutationRef.current(code, original);
           return;
         }
       }
@@ -640,7 +647,7 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
       return;
     }
     runMutationRef.current(inherited, inheritedOriginal);
-  }, [isMutating, readOnly, savedContent, clearCode, monacoRef, writeModelValue]);
+  }, [isMutating, readOnly, savedContent, typedCode, clearCode, monacoRef, writeModelValue]);
 
   /* The registry reaching this tab's last save ends the lag, so a later
    * change elsewhere (even back to an earlier value) is read as the truth. */
@@ -803,11 +810,20 @@ export const ArtifactCodeEditor = function ArtifactCodeEditor({
         delete draftBases.current[art.id];
       }
       setCurrentCode(value, art.id);
+      /* What is typed is newer than the buffer inherited at mount, so that one
+       * is not to be put back over it. */
+      drainedBufferRef.current = inheritedBufferRef.current;
+      typedCode.current[art.id] = value;
       if (value.length > 0) {
         debouncedMutation(value);
+        return;
       }
+      /* An empty editor is never sent, and it supersedes the text still waiting
+       * to be: left in place, that text would save and refill the editor. */
+      debouncedMutation.cancel();
+      pendingUpdateRef.current = null;
     },
-    [draftBases, readOnly, debouncedMutation, savedContent, setCurrentCode],
+    [typedCode, draftBases, readOnly, debouncedMutation, savedContent, setCurrentCode],
   );
 
   /**

@@ -327,7 +327,17 @@ export const replaceArtifactContent = (
   }
 
   const absoluteIndex = artifact.start + searchStart + relativeIndex;
-  return normalizeBeforeClosingArtifactFence(
-    replaceRange(originalText, absoluteIndex, absoluteIndex + originalTrimmed.length, updated),
+  const replaced = replaceRange(
+    originalText,
+    absoluteIndex,
+    absoluteIndex + originalTrimmed.length,
+    updated,
+  );
+  /* Only the edited artifact is normalized: the rest of the text is not part of the edit. */
+  const end = artifact.end + replaced.length - originalText.length;
+  return (
+    replaced.slice(0, artifact.start) +
+    normalizeBeforeClosingArtifactFence(replaced.slice(artifact.start, end)) +
+    replaced.slice(end)
   );
 };

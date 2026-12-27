@@ -443,6 +443,16 @@ export type TrashedFile = Pick<
   purgeAfter: string;
 };
 
+/** Why an account was kept: some of its files could not be removed. */
+export type AccountFilesFailure = {
+  code: 'ACCOUNT_FILES_LOCKED' | 'ACCOUNT_FILES_NOT_DELETED';
+  /** All affected files; `filenames` lists only the first few. */
+  count: number;
+  filenames: string[];
+  /** Set when every file is locked by an upload that ends on its own. */
+  until?: string;
+};
+
 export type DeleteFilesResponse = {
   message: string;
   result?: Record<string, unknown>;

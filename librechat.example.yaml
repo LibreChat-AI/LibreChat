@@ -43,6 +43,11 @@ cache: true
 #   retryDelayMs: 1000
 #   maxAwaitTimeMs: 1000
 
+# Agent Plugins installed in DEPLOYMENT_PLUGINS_DIR. Read once at start-up.
+# agentPlugins:
+#   maxLinkedFiles: 10000 # Files and folders the skills of one plugin may read through symlinks.
+#                         # A symlink that needs more is left out with a warning.
+
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
 # omitting them preserves the corresponding environment settings.
@@ -1140,6 +1145,9 @@ actions:
 #     # does not apply to it.
 #     # proxy: "${MCP_PROXY_URL}"
 #     timeout: 60000  # 1 minute timeout for this server, this is the default timeout for MCP servers.
+#     # (optional) A tool that reports progress may take longer than `timeout`: each report starts it
+#     # again. This is the longest such a call may take in total, in ms. Default: 600000 (10 minutes).
+#     # maxTimeout: 600000
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.

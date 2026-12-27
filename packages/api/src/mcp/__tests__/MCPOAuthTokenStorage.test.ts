@@ -98,7 +98,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it.each([false, true])(
@@ -137,7 +137,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
         const client = await store.findToken({
           userId: 'u1',
           type: 'mcp_oauth_client',
@@ -193,7 +193,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it('waits for credential persistence before recording rejection', async () => {
@@ -235,7 +235,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
     });
 
     it('accepts an expired access token only when a bound refresh token remains usable', async () => {
@@ -262,7 +262,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it('accepts a bound refresh token after the expired access-token record is removed', async () => {
@@ -282,7 +282,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it('rejects a refresh-only credential from a different client generation', async () => {
@@ -302,7 +302,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
     });
 
     it('rejects an expired access token without a usable refresh token', async () => {
@@ -322,7 +322,142 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+    });
+
+    it('reports an ended sign-in when only the completed client record survives', async () => {
+      await storeClient();
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+      expect(findToken).toHaveBeenCalledTimes(3);
+      expect(findToken.mock.calls.map(([query]) => query.type)).toEqual([
+        'mcp_oauth',
+        'mcp_oauth_client',
+        'mcp_oauth_refresh',
+      ]);
+    });
+
+    it('does not report an ended sign-in for a registration with no completed sign-in', async () => {
+      await storeClient({});
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(3);
+    });
+
+    it('reports an ended sign-in for an expired access token with an expired renewal', async () => {
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth',
+        identifier: 'mcp:srv1',
+        token: 'enc:expired-access-token',
+        expiresIn: -60,
+      });
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth_refresh',
+        identifier: 'mcp:srv1:refresh',
+        token: 'enc:expired-refresh-token',
+        expiresIn: -60,
+      });
+      await storeClient();
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+      expect(findToken).toHaveBeenCalledTimes(3);
+    });
+
+    it('reports an ended sign-in when the provider dropped the client registration', async () => {
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth',
+        identifier: 'mcp:srv1',
+        token: 'enc:expired-access-token',
+        expiresIn: -60,
+      });
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken: store.findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+    });
+
+    it('reports no ended sign-in when reading stored records fails', async () => {
+      const findToken = jest.fn(async () => {
+        throw new Error('database unavailable');
+      });
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports no ended sign-in when decrypting the client record fails', async () => {
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth',
+        identifier: 'mcp:srv1',
+        token: 'enc:access-token',
+        expiresIn: 3600,
+      });
+      await store.createToken({
+        userId: 'u1',
+        type: 'mcp_oauth_client',
+        identifier: 'mcp:srv1:client',
+        token: 'undecryptable',
+        expiresIn: 3600,
+        metadata: storedBindingMetadata,
+      });
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports no ended sign-in when no records exist at all', async () => {
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(3);
     });
 
     it('rejects usable credentials that are bound to an older server configuration', async () => {
@@ -349,7 +484,7 @@ describe('MCPTokenStorage', () => {
             }
           },
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
     });
   });
 
@@ -3600,7 +3735,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding: () => undefined,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
       } finally {
         releaseWrite();
         jest.useRealTimers();
@@ -3649,7 +3784,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding: () => undefined,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
       },
     );
 
@@ -3782,7 +3917,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding: () => undefined,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
       },
     );
 

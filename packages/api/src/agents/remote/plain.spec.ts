@@ -467,6 +467,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
     createRuntime: ({ generateResponseId }) => ({
       background: false,
       responseId: generateResponseId?.() ?? 'resp_plain',
+      failed: (failed) => ({ ...failed, status: 'failed' }),
       hooks: {},
       inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
       graphOptions: async () => ({}),

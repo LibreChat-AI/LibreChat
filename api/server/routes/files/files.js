@@ -29,6 +29,7 @@ const {
   verifyAgentUploadPermission,
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
+  abortOnClose,
   assertUploadContentAllowed,
   refreshUploadSpeechOpenIDToken,
   hasActiveFilePolicy,
@@ -744,6 +745,7 @@ const handleFileUpload = async (req, res) => {
       ocrConfigured: req.config?.ocr != null,
       ragConfigured: !!process.env.RAG_API_URL,
       readFile: fs.readFile,
+      signal: abortOnClose(res),
     });
 
     await refreshUploadSpeechOpenIDToken({

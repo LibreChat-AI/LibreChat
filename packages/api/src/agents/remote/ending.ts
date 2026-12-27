@@ -1,3 +1,4 @@
+import { ErrorTypes } from 'librechat-data-provider';
 import type { ModelCallMetadata, ModelOutputWithFinishReason } from '../truncation';
 import type { ModelOutputWithRefusal } from '../refusal';
 import {
@@ -6,8 +7,8 @@ import {
   getModelCallEnding,
   isOutputTruncationError,
 } from '../truncation';
+import { isStepLimitError, ModelNoAnswerError } from '../errors';
 import { getModelRefusalInfo } from '../refusal';
-import { isStepLimitError } from '../errors';
 
 /** Why a run stopped before it was done, without anything having gone wrong: its agent used up its
  *  steps, the model its output tokens, or the provider withheld the rest. */
@@ -39,17 +40,24 @@ function ranOutOfRoom({ response_metadata: meta }: ModelOutput): boolean {
   ].some((reason) => typeof reason === 'string' && LENGTH_REASONS.has(reason.trim().toLowerCase()));
 }
 
-/** How one model call ended early. A call that asks for a tool is not an answer. */
-function readCall(output: ModelOutput | undefined): EarlyEnding | undefined {
+type CallEnding = 'answered' | 'length' | 'content_filter' | ModelNoAnswerError['code'];
+
+/** How one model call ended. A call that asks for a tool is not an answer. */
+function readCall(output: ModelOutput | undefined): CallEnding | undefined {
   if (!output || hasToolCalls(output)) return undefined;
   const ending = getModelCallEnding(output);
   if (ending === 'filtered' || ending === 'refused' || getModelRefusalInfo(output)) {
     return 'content_filter';
   }
+  if (ending === 'tool_call_failed') return ErrorTypes.MODEL_TOOL_CALL_FAILED;
+  if (ending === 'no_answer') return ErrorTypes.MODEL_NO_ANSWER;
   return ending === 'partial' || ending === 'exhausted' || ranOutOfRoom(output)
     ? 'length'
-    : undefined;
+    : 'answered';
 }
+
+const EARLY_OR_WHOLE = ['answered', 'length', 'content_filter'] as const;
+const SILENT = [ErrorTypes.MODEL_TOOL_CALL_FAILED, ErrorTypes.MODEL_NO_ANSWER] as const;
 
 export interface RunEnding {
   /** Notes how a model call ended. Each agent's latest call counts. */
@@ -57,10 +65,12 @@ export interface RunEnding {
   /** Takes the error of a run that only reached a limit, and returns whether it was one. */
   accept(error: unknown): boolean;
   read(): EarlyEnding | undefined;
+  /** The failure of a run none of whose agents had an answer in the end. */
+  failure(): ModelNoAnswerError | undefined;
 }
 
 export function createRunEnding(): RunEnding {
-  const calls = new Map<unknown, EarlyEnding | undefined>();
+  const calls = new Map<unknown, CallEnding | undefined>();
   let limit: EarlyEnding | undefined;
   return {
     record(output, metadata) {
@@ -73,8 +83,15 @@ export function createRunEnding(): RunEnding {
     },
     read() {
       if (limit) return limit;
-      const endings = [...calls.values()];
-      return endings.find((ending) => ending === 'content_filter') ?? endings.find(Boolean);
+      const endings = new Set(calls.values());
+      if (endings.has('content_filter')) return 'content_filter';
+      return endings.has('length') ? 'length' : undefined;
+    },
+    failure() {
+      const endings = new Set(calls.values());
+      if (limit || EARLY_OR_WHOLE.some((ending) => endings.has(ending))) return undefined;
+      const code = SILENT.find((ending) => endings.has(ending));
+      return code && new ModelNoAnswerError(code);
     },
   };
 }

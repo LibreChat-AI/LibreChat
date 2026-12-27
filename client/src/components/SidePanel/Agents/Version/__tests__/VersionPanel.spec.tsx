@@ -214,6 +214,28 @@ describe('VersionPanel', () => {
     );
   });
 
+  test('restores the chosen snapshot when another shares its name and dates', () => {
+    const snapshot = { name: 'Same name', updatedAt: '2023-01-01T00:00:00Z' };
+    const mutate = jest.fn();
+    jest.requireMock('~/data-provider').useRevertAgentVersionMutation.mockReturnValue({ mutate });
+    mockUseGetAgentVersionsQuery.mockReturnValue({
+      data: [
+        { ...snapshot, instructions: 'first' },
+        { ...snapshot, instructions: 'second' },
+      ],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+
+    render(<VersionPanel />);
+    const [{ onRestore, versionContext }] = (VersionContent as jest.Mock).mock.calls.at(-1);
+    const row = versionContext.versionIds.find(({ version }) => version.instructions === 'second');
+    onRestore(row.id);
+
+    expect(mutate).toHaveBeenCalledWith({ agent_id: 'agent-123', version_index: 1 });
+  });
+
   test('memoizes agent data correctly', () => {
     mockUseGetExpandedAgentByIdQuery.mockReturnValueOnce({
       data: mockAgentData,
