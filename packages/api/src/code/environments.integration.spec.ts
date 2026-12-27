@@ -58,7 +58,11 @@ describe('code environment registry', () => {
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
-    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
+    await mongoose.connect(mongoServer.getUri(), {
+      autoIndex: false,
+      autoCreate: false,
+      monitorCommands: true,
+    });
     createModels(mongoose);
     await createMethods(mongoose).seedDefaultRoles();
   });
@@ -1551,6 +1555,39 @@ describe('code environment registry', () => {
         json: async () => ({ protocolVersion: 1, revoked: true }),
       });
 
+    test('reads only the tail when the environment collection is empty', async () => {
+      const client = mongoose.connection.getClient();
+      const reads: string[] = [];
+      const record = ({ commandName, command }: mongoose.mongo.CommandStartedEvent) => {
+        if (command[commandName] === mongoose.models.CodeEnvironment.collection.name) {
+          reads.push(commandName);
+        }
+      };
+      client.on('commandStarted', record);
+      try {
+        await expect(reconcile()).resolves.toBe(true);
+      } finally {
+        client.off('commandStarted', record);
+      }
+      expect(reads).toEqual(['find']);
+    });
+
+    test('clears a stale cursor even when the last environment disappeared', async () => {
+      const checkpoints = mongoose.connection.db!.collection<{
+        _id: string;
+        lastId: Types.ObjectId | null;
+        upperId?: Types.ObjectId | null;
+      }>('code_environment_reconciliation');
+      const _id = 'agent-reference-cleanup';
+      await checkpoints.insertOne({ _id, lastId: new Types.ObjectId() });
+
+      await expect(reconcile()).resolves.toBe(true);
+      await expect(checkpoints.findOne({ _id })).resolves.toMatchObject({
+        lastId: null,
+        upperId: null,
+      });
+    });
+
     test('is idle while the reference sweep only visits live environments', async () => {
       const owner = await createOwner('idle-live-owner@example.com');
       for (const id of ['live-a', 'live-b', 'live-c']) {
@@ -1633,7 +1670,6 @@ describe('code environment registry', () => {
 
     test('is not idle when another replica moves the sweep checkpoint first', async () => {
       const owner = await createOwner('idle-contention-owner@example.com');
-      await createEnvironment(owner._id, 'contended');
       const db = mongoose.connection.db!;
       const collection = db.collection.bind(db);
       const spy = jest.spyOn(db, 'collection').mockImplementation(((name: string) => {
@@ -1651,6 +1687,8 @@ describe('code environment registry', () => {
         });
       }) as typeof db.collection);
       try {
+        await expect(reconcile()).resolves.toBe(false);
+        await createEnvironment(owner._id, 'contended');
         await expect(reconcile()).resolves.toBe(false);
       } finally {
         spy.mockRestore();
