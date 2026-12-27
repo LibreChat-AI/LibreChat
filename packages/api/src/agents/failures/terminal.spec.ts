@@ -849,6 +849,51 @@ describe('provider errors a reader is shown', () => {
 
   const failure = (message: string, fields: object = {}) =>
     Object.assign(new Error(message), fields);
+
+  describe('tools refused because the model reasons', () => {
+    const type = ErrorTypes.REASONING_TOOLS_REFUSED;
+    const said =
+      "400 Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.";
+    const structured = {
+      status: 400,
+      type: 'invalid_request_error',
+      code: null,
+      param: 'reasoning_effort',
+    };
+
+    it.each([
+      ['with the structured error', failure(said, structured)],
+      [
+        'worded another way',
+        failure('400 Reasoning and tools need /v1/responses for this model.', structured),
+      ],
+      ['through a gateway that keeps only the text', failure(said, { status: 400 })],
+    ])('has a code of its own and none of the provider text, %s', (_case, error) => {
+      for (const protectionEnabled of [false, true]) {
+        const text = show(error, protectionEnabled);
+        expect(payload(text)).toEqual({ type });
+        expect(text).not.toMatch(/gpt-6-luna|\/v1\/|reasoning_effort/);
+      }
+      expect(payload(getUserFacingGenerationError(error, null, 'fallback'))).toEqual({ type });
+    });
+
+    it.each([
+      [
+        'an effort the model does not have',
+        failure("400 Unsupported value: 'minimal' is not supported with this model.", {
+          ...structured,
+          code: 'unsupported_value',
+        }),
+      ],
+      ['another status', failure(said, { ...structured, status: 500 })],
+      [
+        'a refusal about another parameter',
+        failure('400 Invalid tools. See /v1/responses.', { ...structured, param: 'tools' }),
+      ],
+    ])('leaves %s as it was', (_case, error) => {
+      expect(payload(show(error)).type).toBe(ErrorTypes.UPSTREAM_MODEL_ERROR);
+    });
+  });
   const anthropic = (type: string, message: string) =>
     JSON.stringify({ type: 'error', error: { type, message }, request_id: 'req_01' });
 

@@ -7158,7 +7158,11 @@ const endpointsSchema = z
     [EModelEndpoint.openAI]: modelListEndpointSchema
       .extend({
         addParams: z
-          .object({ prompt_cache_options: openAICacheOptionsSchema.optional() })
+          .object({
+            prompt_cache_options: openAICacheOptionsSchema.optional(),
+            /** Decides the API for every request, for a reverse proxy LibreChat cannot tell apart. */
+            useResponsesApi: z.boolean().optional(),
+          })
           .optional(),
       })
       .optional(),
@@ -8687,6 +8691,10 @@ export enum ErrorTypes {
    * Provider accepted the request, then sent nothing for longer than the model response timeout
    */
   MODEL_STREAM_STALLED = 'model_stream_stalled',
+  /**
+   * Provider refuses tools on Chat Completions while the model reasons
+   */
+  REASONING_TOOLS_REFUSED = 'reasoning_tools_refused',
   /**
    * An agent model provider failed and the run could not recover.
    */
