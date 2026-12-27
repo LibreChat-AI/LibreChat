@@ -400,7 +400,19 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       }
 
       if (bulkOps.length > 0) {
-        await tenantSafeBulkWrite(ConversationTag, bulkOps);
+        try {
+          await tenantSafeBulkWrite(ConversationTag, bulkOps);
+        } catch (error) {
+          /* A retry counts only what differs from the chat, so the chat gets its old list back
+           * unless another request has changed it since. */
+          await Conversation.updateOne(
+            { user, conversationId, tags: [...newTags] },
+            { $set: { tags: previous.tags ?? [] } },
+          ).catch((restore) =>
+            logger.error('[updateTagsForConversation] Error restoring tags', restore),
+          );
+          throw error;
+        }
       }
 
       return [...newTags];

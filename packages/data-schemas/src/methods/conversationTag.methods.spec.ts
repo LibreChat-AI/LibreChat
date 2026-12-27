@@ -267,6 +267,18 @@ describe('updateConversationTag', () => {
 describe('updateTagsForConversation', () => {
   const userId = new mongoose.Types.ObjectId().toString();
 
+  it('counts a change on retry when the first count write fails', async () => {
+    await ConversationTag.create({ tag: 'work', user: userId, count: 0, position: 1 });
+    await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
+    jest.spyOn(ConversationTag, 'bulkWrite').mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(updateTagsForConversation(userId, 'conv1', ['work'])).rejects.toThrow();
+    await updateTagsForConversation(userId, 'conv1', ['work']);
+
+    const tag = await ConversationTag.findOne({ user: userId, tag: 'work' }).lean();
+    expect(tag?.count).toBe(1);
+  });
+
   it.each([
     ['adding', [], ['work'], 1],
     ['removing', ['work'], [], 0],
