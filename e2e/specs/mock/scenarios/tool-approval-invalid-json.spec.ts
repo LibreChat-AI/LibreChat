@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import { abortPausedRun, cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -118,6 +118,7 @@ test('an invalid edit is announced and drawn destructive @scenario:tool-approval
     const valid = await destructiveBorder();
     expect(valid.field).not.toBe(valid.role);
   } finally {
+    await abortPausedRun(page);
     await cleanupAgent(page, agentId);
   }
 });

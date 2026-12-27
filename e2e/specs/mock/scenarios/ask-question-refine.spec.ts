@@ -1,12 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Request } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
-import {
-  cleanupAgent,
-  conversationIdFromUrl,
-  openAgentBuilder,
-  uniqueAgentName,
-} from '../agents.helpers';
+import { abortPausedRun, cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -144,31 +139,6 @@ const shadowReach = (boxShadow: string): number =>
       const [, y = 0, blur = 0, spread = 0] = lengths.map(Number);
       return Math.max(reach, y + blur + spread);
     }, 0);
-
-/**
- * Stops any paused `ask_user_question` run before the test ends. A run left waiting stays in
- * `/api/agents/chat/active` after its agent is deleted, leaking `Running` rows into later specs
- * sharing the user and risking 404 console errors once another spec deletes its conversation.
- */
-async function abortPausedRun(page: Page) {
-  if (page.isClosed()) {
-    return;
-  }
-  const conversationId = conversationIdFromUrl(page);
-  if (!conversationId) {
-    return;
-  }
-  try {
-    const token = await getAccessToken(page);
-    await page.request.post('/api/agents/chat/abort', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: { streamId: conversationId, conversationId },
-      failOnStatusCode: false,
-    });
-  } catch {
-    // Best-effort cleanup so a teardown error never masks the test failure.
-  }
-}
 
 test.describe('ask question batch refinements', () => {
   test('Enter in an answer field confirms the step instead of sending the composer @scenario:ask-batch-enter-confirms-answer', async ({

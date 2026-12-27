@@ -230,6 +230,31 @@ export function conversationIdFromUrl(page: Page): string | null {
   return decodeURIComponent(match[1]);
 }
 
+/**
+ * Stops the open chat's run if it still waits on a question or a tool approval. A waiting run stays
+ * in `/api/agents/chat/active` after its agent is deleted, so later specs sharing the user see a run
+ * going on, and their open chats keep polling for it.
+ */
+export async function abortPausedRun(page: Page) {
+  if (page.isClosed()) {
+    return;
+  }
+  const conversationId = conversationIdFromUrl(page);
+  if (!conversationId) {
+    return;
+  }
+  try {
+    const token = await getAccessToken(page);
+    await page.request.post('/api/agents/chat/abort', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { streamId: conversationId, conversationId },
+      failOnStatusCode: false,
+    });
+  } catch {
+    // Best-effort cleanup so a teardown error never masks the test failure.
+  }
+}
+
 /** Waits for the browser URL to settle on `/c/<id>` and returns the decoded conversation id. */
 export async function waitForConversationId(page: Page, timeout = 15_000): Promise<string> {
   await expect(page).toHaveURL(/\/c\/(?!new(?:[/?#]|$))[^/?#]+/, { timeout });
