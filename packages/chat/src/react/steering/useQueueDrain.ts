@@ -18,6 +18,9 @@ import {
   parkRunEnd,
   batchFileIds,
   pickDrainable,
+  isSentAfterStop,
+  isStopPassed,
+  holdBeforeStop,
   isBoundaryAdmitted,
   insertQueuedOrigin,
   matchesInterruptArm,
@@ -46,9 +49,10 @@ import { useSteerHost } from '../steer/host';
  *
  * Consumes the one-shot `runEndByIndex` signal written by the SSE handlers.
  * Rules:
- * - Drains only on a clean completion: a user Stop or an error leaves the
- *   queued chips for manual send, EXCEPT when the one-shot
- *   `drainAfterAbortByIndex` flag was armed by "interrupt & send".
+ * - Drains only on a clean completion: an error leaves the queued chips for
+ *   manual send, and so does a user Stop, EXCEPT for messages sent after that
+ *   Stop (`isSentAfterStop`), or when the one-shot `drainAfterAbortByIndex`
+ *   flag was armed by "interrupt & send".
  * - Waits for `isSubmitting` to be false so `ask()` isn't dropped by its
  *   in-flight guard (`useChatFunctions.ask` early-returns while submitting).
  * - Dequeues ONE message per run end: the new turn's own final event drains
@@ -213,6 +217,18 @@ export default function useQueueDrain(
     }
 
     const shouldMigrate = end.startedAsNewConvo === true && conversationId !== Constants.NEW_CONVO;
+    const drainsAll = end.outcome === 'completed' || interruptArmed;
+    const settledReceipts = jotaiStore.get(settledQueuedTurnReceiptsByConvoId(conversationId));
+    if (!drainsAll) {
+      const owners = [
+        queuedMessagesByConvoId(conversationId),
+        ...(shouldMigrate ? [queuedMessagesByConvoId(Constants.NEW_CONVO)] : []),
+      ];
+      const rows = owners.flatMap((owner) => jotaiStore.get(owner));
+      if (isStopPassed(end, rows, settledReceipts)) {
+        owners.forEach((owner) => jotaiStore.set(owner, (queue) => holdBeforeStop(queue, end)));
+      }
+    }
     const allNewRows = shouldMigrate
       ? jotaiStore.get(queuedMessagesByConvoId(Constants.NEW_CONVO))
       : [];
@@ -224,8 +240,7 @@ export default function useQueueDrain(
      * must still outrank an ordinary follow-up captured under NEW_CONVO. */
     const merged = shouldMigrate ? mergeQueuedMessages(newConvoQueue, ownQueue) : ownQueue;
 
-    const shouldDrain = end.outcome === 'completed' || interruptArmed;
-    const settledReceipts = jotaiStore.get(settledQueuedTurnReceiptsByConvoId(conversationId));
+    const shouldDrain = drainsAll || merged.some((item) => isSentAfterStop(item, end));
     const pendingEnqueueIds = jotaiStore.get(pendingQueuedTurnEnqueueIdsByConvoId(conversationId));
     const consumedByServerAdmission = isBoundaryAdmitted(settledReceipts, end.generationCreatedAt);
     const consumeEnd = () => {
@@ -309,6 +324,7 @@ export default function useQueueDrain(
       ? pickDrainable(
           merged,
           (item) =>
+            (!drainsAll && !isSentAfterStop(item, end)) ||
             hasQueuedIntent(item.id) ||
             item.needsExplicitSend === true ||
             recoveryDisposition(jotaiStore.get(recoveryDispositionsFamily(conversationId)), item) !=

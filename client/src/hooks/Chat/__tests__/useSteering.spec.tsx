@@ -3158,6 +3158,23 @@ describe('useSteering', () => {
       expect(result.current.queue).toEqual([]);
     });
 
+    it('marks what the composer sends after the stop, and only that', () => {
+      const { result } = setupWithState({});
+      act(() => {
+        result.current.steering.queueFromComposer('before the stop');
+      });
+      act(() => {
+        getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 41 });
+      });
+      act(() => {
+        result.current.steering.submitDuringRun('after the stop');
+      });
+      expect(result.current.queue.map((item) => [item.text, item.afterStop])).toEqual([
+        ['before the stop', undefined],
+        ['after the stop', true],
+      ]);
+    });
+
     it('still steers into a newer run than the one that was stopped', () => {
       const { result } = setupWithState({}, () => {
         getDefaultStore().set(stopRequestedByConvoId(CONVO_ID), { generationCreatedAt: 40 });
@@ -3217,6 +3234,36 @@ describe('useSteering', () => {
         [],
         expect.objectContaining({ expectedPredecessorCreatedAt: 41 }),
       );
+    });
+
+    it('sends a row the server held as an ordinary message, whatever ran since', async () => {
+      mockCancelQueuedTurn.mockResolvedValueOnce({ status: 'cancelled' });
+      const { result, sendNow } = setupWithState({ isSubmitting: false });
+      const item: QueuedMessage = {
+        id: 'held-row',
+        text: 'queued before the stop',
+        createdAt: 1,
+        clientRequestId: 'client-held-row',
+        parentMessageId: 'stopped-prompt',
+        expectedPredecessorCreatedAt: 41,
+        server: { id: 'queued-turn-1', status: 'rejected', errorCode: 'PREDECESSOR_ABORTED' },
+      };
+      act(() => {
+        result.current.setQueue([item]);
+      });
+      await act(async () => {
+        result.current.steering.sendQueuedNow(item);
+      });
+      expect(sendNow).toHaveBeenCalledTimes(1);
+      expect(sendNow).toHaveBeenCalledWith(
+        'queued before the stop',
+        [],
+        expect.objectContaining({
+          clientRequestId: 'client-held-row',
+          expectedPredecessorCreatedAt: undefined,
+        }),
+      );
+      expect(result.current.queue).toEqual([]);
     });
 
     it('does not lose a second queued item clicked before submitting state renders', () => {

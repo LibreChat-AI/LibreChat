@@ -106,6 +106,8 @@ export interface AgentQueuedTurnResolverDeps {
   /** Whether a model-only turn's tools are still allowed; without it none runs. */
   authorizeEphemeralRun?: EphemeralRunAccess;
   getSessionRunBudget?: () => Promise<number | undefined>;
+  /** Wakes the conversation's other queued turns, as the end of a run does. */
+  expedite?: (input: { user: string; conversationId: string; settled: true }) => void;
   now?: () => number;
   claimBy?: string;
 }
@@ -170,6 +172,7 @@ export interface AgentQueuedTurnLifecycleDeps {
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   authorizeEphemeralRun?: EphemeralRunAccess;
   getSessionRunBudget?: () => Promise<number | undefined>;
+  expedite?: AgentQueuedTurnResolverDeps['expedite'];
   getGenerationAdmissionEvidence: GetGenerationAdmissionEvidence;
   enqueue: EnqueueAgentQueuedTurnDelivery;
   retireDelivery?: (
@@ -456,6 +459,29 @@ function latestAssistantDescendant(messages: IMessage[], anchorId: string): IMes
   return descendants[descendants.length - 1];
 }
 
+/** Whether the run that stopped is the one this turn was queued behind after its Stop.
+ * That Stop came first, so it says nothing about the turn; a later run's Stop does. The
+ * response stands in for the run once its job is gone. */
+function followsStoppedRun(
+  claim: AgentQueuedTurnClaim,
+  generation: GenerationState | null,
+  response: IMessage,
+): boolean {
+  if (claim.afterStop !== true) {
+    return false;
+  }
+  if (generation != null) {
+    return (
+      claim.expectedPredecessorCreatedAt != null &&
+      generation.createdAt === claim.expectedPredecessorCreatedAt
+    );
+  }
+  return (
+    response.messageId === claim.parentMessageId ||
+    response.parentMessageId === claim.parentMessageId
+  );
+}
+
 function boundedFailureValue(value: string, fallback: string, maxLength: number): string {
   const normalized = value.trim();
   return (normalized.length === 0 ? fallback : normalized).slice(0, maxLength);
@@ -611,6 +637,7 @@ function createAgentQueuedTurnResolver({
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
+  expedite,
   now = Date.now,
   claimBy = PROCESS_CLAIM_OWNER,
 }: AgentQueuedTurnResolverDeps): NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']> {
@@ -676,6 +703,10 @@ function createAgentQueuedTurnResolver({
       claimBy,
       now: claimNow,
       leaseUntil: new Date(claimNow.getTime() + CLAIM_LEASE_MS),
+      ...(generation?.status === 'aborted' &&
+        typeof generation.createdAt === 'number' && {
+          abortedRunCreatedAt: generation.createdAt,
+        }),
     });
     if (claimed.outcome === 'missing') {
       return { status: 'settled' };
@@ -777,6 +808,7 @@ function createAgentQueuedTurnResolver({
     const predecessorFailed = generation?.status === 'error' || parentMessage.error === true;
     const predecessorAborted =
       !predecessorFailed &&
+      !followsStoppedRun(claim, generation, parentMessage) &&
       (generation?.status === 'aborted' ||
         (claim.priority !== true && parentMessage.unfinished === true));
     if (predecessorAborted || predecessorFailed) {
@@ -789,6 +821,14 @@ function createAgentQueuedTurnResolver({
           ? 'The preceding generation was aborted. Review this turn before sending it.'
           : 'The preceding generation failed. Review this turn before sending it.',
       );
+      /** A turn sent after the stop was blocked by this one until now. */
+      if (predecessorAborted) {
+        expedite?.({
+          user: userId,
+          conversationId: envelope.target.conversationId,
+          settled: true,
+        });
+      }
       return { status: 'settled' };
     }
     if (claim.ephemeralRun != null) {
@@ -1396,6 +1436,7 @@ export function createAgentQueuedTurnLifecycle({
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
+  expedite,
   getGenerationAdmissionEvidence,
   enqueue,
   retireDelivery,
@@ -1419,6 +1460,7 @@ export function createAgentQueuedTurnLifecycle({
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
       ...(getSessionRunBudget != null && { getSessionRunBudget }),
+      ...(expedite != null && { expedite }),
       ...(now != null && { now }),
       ...(claimBy != null && { claimBy }),
     }),
