@@ -773,7 +773,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         return fail(ListingErrorCodes.KIND_DISABLED);
       }
       if (!(await deps.canInstall(caller.req, listing.kind))) {
-        return fail(ListingErrorCodes.FORBIDDEN);
+        return fail(ListingErrorCodes.KIND_FORBIDDEN);
       }
       if (reviewed !== undefined && reviewed !== version._id.toString()) {
         return fail(ListingErrorCodes.VERSION_CHANGED);
@@ -852,7 +852,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         return fail(ListingErrorCodes.KIND_DISABLED);
       }
       if (!(await deps.canInstall(caller.req, listing.kind))) {
-        return fail(ListingErrorCodes.FORBIDDEN);
+        return fail(ListingErrorCodes.KIND_FORBIDDEN);
       }
       if (reviewed !== undefined && reviewed !== seen._id.toString()) {
         return fail(ListingErrorCodes.VERSION_CHANGED);
@@ -984,7 +984,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             !installer.sharedTarget &&
             !(await deps.canInstall(caller.req, installer.kind))
           ) {
-            return fail(ListingErrorCodes.FORBIDDEN);
+            return fail(ListingErrorCodes.KIND_FORBIDDEN);
           }
           if (!held()) {
             return fail(ListingErrorCodes.INSTALL_CONFLICT);

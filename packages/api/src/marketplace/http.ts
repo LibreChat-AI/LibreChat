@@ -29,6 +29,7 @@ const STATUS: Record<string, number> = {
   [ListingErrorCodes.DISABLED]: 404,
   [ListingErrorCodes.FORBIDDEN]: 403,
   [ListingErrorCodes.KIND_DISABLED]: 403,
+  [ListingErrorCodes.KIND_FORBIDDEN]: 403,
   [ListingErrorCodes.INVALID]: 400,
   [ListingErrorCodes.NAME_RESERVED]: 400,
   [ListingErrorCodes.FIELD_UNSUPPORTED]: 400,
