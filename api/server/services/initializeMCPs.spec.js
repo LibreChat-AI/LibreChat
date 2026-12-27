@@ -115,6 +115,9 @@ jest.mock('@librechat/api', () => ({
   get getDeploymentPluginMcpServers() {
     return mockGetDeploymentPluginMcpServers;
   },
+  get mergePluginServers() {
+    return jest.requireActual('@librechat/api').mergePluginServers;
+  },
   get setMCPToolsChangedHandler() {
     return mockSetMCPToolsChangedHandler;
   },

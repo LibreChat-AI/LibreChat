@@ -83,9 +83,7 @@ describe('ConnectionsRepository', () => {
     ) as jest.Mock;
 
     mockConnection = {
-      client: {
-        getServerCapabilities: jest.fn().mockReturnValue({ tools: {} }),
-      },
+      getServerCapabilities: jest.fn().mockReturnValue({ tools: {} }),
       isConnected: jest.fn().mockResolvedValue(true),
       disconnect: jest.fn().mockResolvedValue(undefined),
       dispose: jest.fn().mockResolvedValue(undefined),
@@ -289,7 +287,7 @@ describe('ConnectionsRepository', () => {
     });
 
     it('reserves ordering for a server that advertises no tools capability', async () => {
-      (mockConnection.client.getServerCapabilities as jest.Mock).mockReturnValue({});
+      (mockConnection.getServerCapabilities as jest.Mock).mockReturnValue({});
       mockConnection.reserveToolsPublicationRevision = jest
         .fn()
         .mockResolvedValue({ publicationRevision: '9' });
@@ -307,7 +305,7 @@ describe('ConnectionsRepository', () => {
     /** An unordered publication is dropped in silence, so a server left with no way to order
      * its empty catalog has to retry rather than leave the previous one advertised. */
     it('retries an empty catalog it could not reserve ordering for', async () => {
-      (mockConnection.client.getServerCapabilities as jest.Mock).mockReturnValue({});
+      (mockConnection.getServerCapabilities as jest.Mock).mockReturnValue({});
       mockConnection.reserveToolsPublicationRevision = jest
         .fn()
         .mockResolvedValue({ orderingUnavailable: true });
@@ -389,7 +387,7 @@ describe('ConnectionsRepository', () => {
     it('publishes an empty snapshot without listing tools when the server lacks the capability', async () => {
       const handler = jest.fn().mockResolvedValue(undefined);
       setMCPToolsChangedHandler(handler);
-      (mockConnection.client.getServerCapabilities as jest.Mock).mockReturnValue({ resources: {} });
+      (mockConnection.getServerCapabilities as jest.Mock).mockReturnValue({ resources: {} });
 
       await repository.get('server1');
 

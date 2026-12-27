@@ -738,6 +738,7 @@ describe('a run on a host', () => {
     const response = await post(await web({ url: gone, token }, local), {});
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('1');
+    expect(response.headers.get('x-should-retry')).toBeNull();
     expect(await response.json()).toMatchObject({ error: { code: 'agent_host_unavailable' } });
     expect(local).not.toHaveBeenCalled();
   });
@@ -748,6 +749,7 @@ describe('a run on a host', () => {
     });
     const response = await post(await web({ url: await host(run), token }), {});
     expect(response.status).toBe(502);
+    expect(response.headers.get('x-should-retry')).toBe('false');
     expect(await response.json()).toMatchObject({ error: { code: 'agent_run_outcome_unknown' } });
     expect(run).toHaveBeenCalledTimes(1);
   });

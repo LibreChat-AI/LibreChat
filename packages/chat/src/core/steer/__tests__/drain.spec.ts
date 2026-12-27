@@ -4,6 +4,7 @@ import {
   parkRunEnd,
   batchFileIds,
   pickDrainable,
+  isSentAfterStop,
   isBoundaryAdmitted,
   matchesInterruptArm,
   collectQueuedFileIds,
@@ -99,6 +100,41 @@ describe('selectQueuedTurnReveal', () => {
       selectQueuedTurnReveal(end({ outcome: 'aborted', responseMessageId: 'm' }), [server]),
     ).toBe(null);
     expect(selectQueuedTurnReveal(end(), [server])).toBe(null);
+  });
+
+  it('reveals the message sent after the stop, past one queued before it', () => {
+    const later = row('later', {
+      afterStop: true,
+      clientRequestId: 'r2',
+      expectedPredecessorCreatedAt: 5,
+      server: { id: 'q2', status: 'queued' },
+    });
+    const stopped = end({ outcome: 'aborted', responseMessageId: 'm' });
+    expect(selectQueuedTurnReveal(stopped, [server, later])).toBe(later);
+    expect(selectQueuedTurnReveal({ ...stopped, outcome: 'error' }, [server, later])).toBe(null);
+    expect(selectQueuedTurnReveal({ ...stopped, generationCreatedAt: 6 }, [later])).toBe(null);
+  });
+});
+
+describe('isSentAfterStop', () => {
+  const later = row('later', { afterStop: true, expectedPredecessorCreatedAt: 5 });
+
+  it('holds only for the end of the run whose stop came before the message', () => {
+    expect(isSentAfterStop(later, end({ outcome: 'aborted' }))).toBe(true);
+    expect(isSentAfterStop(later, end({ outcome: 'aborted', generationCreatedAt: 6 }))).toBe(false);
+    expect(isSentAfterStop(later, end({ outcome: 'error' }))).toBe(false);
+    expect(
+      isSentAfterStop(
+        row('before', { expectedPredecessorCreatedAt: 5 }),
+        end({ outcome: 'aborted' }),
+      ),
+    ).toBe(false);
+    expect(
+      isSentAfterStop(row('unknown', { afterStop: true }), {
+        ...end({ outcome: 'aborted' }),
+        generationCreatedAt: undefined,
+      }),
+    ).toBe(false);
   });
 });
 

@@ -131,7 +131,8 @@ need recovery or a user decision never hold a wake-up: a reservation, an expired
 indeterminate admission, or a dead head awaiting dismissal. The check reads the active lane first
 and those blockers only afterwards, for a due head, so a blocker that has just cleared (a dismissed
 dead head, for example) cannot let a wake-up past the turn it was blocking; a conversation with no
-due queued turn costs one read. The answer holds for the instant of that last read: a turn that
+due queued turn costs one read. A turn sent after its predecessor was stopped (`afterStop`) goes past
+the turns which that stop holds, and is expedited once the first of them is held. The answer holds for the instant of that last read: a turn that
 becomes admissible later is ordered by the generation predecessor fence, like any later send. A
 failed precedence read is not treated as absence; the wake-up defers on it the same way. Older
 replicas skip the check, so mixed-version fleets keep the earlier first-claim race until every

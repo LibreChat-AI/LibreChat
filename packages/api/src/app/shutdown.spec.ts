@@ -2,6 +2,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import {
+  createExitSignal,
   getShutdownSignal,
   runStartupCleanup,
   runFailureShutdown,
@@ -247,6 +248,21 @@ describe('setupGracefulShutdown', () => {
     await flush();
     expect(closeSpy).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('announces a forced exit five seconds ahead', () => {
+    jest.useFakeTimers();
+    const exiting = createExitSignal();
+    jest.advanceTimersByTime(120_000);
+    expect(exiting.aborted).toBe(false);
+    jest.spyOn(server, 'close').mockImplementation(() => server);
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    jest.advanceTimersByTime(54_999);
+    expect(exiting.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(exiting.aborted).toBe(true);
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('is idempotent — a second signal does not trigger another shutdown', async () => {

@@ -109,6 +109,7 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
     require('~/server/services/Config/app').getAppConfig(options),
   ),
   getGenerationAdmissionEvidence,
+  expedite: (...args) => service.expediteCompletionWakeups(...args),
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
   getDelivery: (...args) => service.getDelivery(...args),

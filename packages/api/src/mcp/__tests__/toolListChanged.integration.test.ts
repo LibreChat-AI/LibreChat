@@ -90,7 +90,7 @@ async function createHarness(initialTools: Tool[]): Promise<TestHarness> {
     serverName: 'dynamic',
     serverConfig: { type: 'streamable-http', url: 'https://mcp.example.com' },
   });
-  await connection.client.connect(clientTransport);
+  await connection['client'].connect(clientTransport);
   connection.emit('connectionChange', 'connected');
 
   return {
@@ -122,7 +122,7 @@ async function createHarness(initialTools: Tool[]): Promise<TestHarness> {
     notifyChanged: () => server.sendToolListChanged(),
     close: async () => {
       connection.removeAllListeners();
-      await connection.client.close().catch(() => undefined);
+      await connection['client'].close().catch(() => undefined);
       await server.close().catch(() => undefined);
     },
   };
@@ -301,7 +301,7 @@ describe('tools/list_changed', () => {
     const snapshots: Tool[][] = [];
     harness.connection.on('toolsChanged', (tools: Tool[]) => snapshots.push(tools));
     await harness.connection.fetchTools();
-    jest.spyOn(harness.connection.client, 'getServerCapabilities').mockReturnValue({});
+    jest.spyOn(harness.connection['client'], 'getServerCapabilities').mockReturnValue({});
 
     harness.connection.emit('connectionChange', 'disconnected');
     harness.connection.emit('connectionChange', 'connected');
@@ -315,7 +315,7 @@ describe('tools/list_changed', () => {
     const snapshots: Tool[][] = [];
     harness.connection.on('toolsChanged', (tools: Tool[]) => snapshots.push(tools));
     await harness.connection.fetchTools();
-    jest.spyOn(harness.connection.client, 'getServerCapabilities').mockReturnValue({});
+    jest.spyOn(harness.connection['client'], 'getServerCapabilities').mockReturnValue({});
 
     await harness.connection.refreshToolList();
 

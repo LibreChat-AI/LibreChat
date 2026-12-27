@@ -86,6 +86,8 @@ beforeAll(async () => {
     ticketGraceMs: 0,
     programPingMs: 15000,
     programIdleMs: 45000,
+    chargeAwayMs: 1000,
+    chargeFailedMs: 1000,
   };
   const app = express();
   app.use(
