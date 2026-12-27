@@ -1,4 +1,4 @@
-import { Constants, LocalStorageKeys } from 'librechat-data-provider';
+import { Constants, LocalStorageKeys, request } from 'librechat-data-provider';
 import {
   settlePendingDraft,
   applyPendingPastesToDraft,
@@ -25,6 +25,7 @@ import {
   removeTabAttachmentPresence,
   migrateFilesDraft,
   migrateTextDraft,
+  keepDraft,
   renewNewConversationDraftToken,
   setDraft,
   setFilesDraft,
@@ -39,6 +40,7 @@ import {
   removePendingTextAttachmentDraft,
   setPendingTextAttachmentDraft,
 } from './drafts';
+import { STORAGE_OWNER_KEY } from './storageOwner';
 import { markPasteSubmitted } from './files';
 
 describe('new-conversation draft tokens', () => {
@@ -993,6 +995,16 @@ describe('migrateTextDraft', () => {
     clearDraft('convo-held');
 
     expect(getDraft('convo-held')).toBe('');
+  });
+
+  it('holds nothing for a tab whose storage another account has claimed', () => {
+    const owner = jest.spyOn(request, 'getAuthStorageOwnerUserId').mockReturnValue('first-user');
+    localStorage.setItem(STORAGE_OWNER_KEY, 'second-user');
+
+    keepDraft({ id: 'convo-claimed', value: 'typed before the switch' });
+
+    expect(getDraft('convo-claimed')).toBe('');
+    owner.mockRestore();
   });
 });
 
