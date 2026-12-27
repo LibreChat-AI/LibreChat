@@ -60,6 +60,8 @@ export interface BotSharingUpdate extends BotManagerUpdate {
   granted?: SlackBotShare[];
   /** The groups, roles and everyone that this save takes away. */
   revoked?: SlackBotShare[];
+  /** Whether a role still exists under this name, so a concurrent rename is noticed. */
+  roleExists?: (name: string) => Promise<boolean>;
   /**
    * Writes the share entries, after what the save takes away is out of effect and before anything
    * new takes effect. `held` is everything out of effect: its entries go unless granted again.
@@ -572,6 +574,28 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
       const active = current ? await shareEntries([current]) : [];
       const effective = new Set(active.map((share) => share.key));
       const revoked = new Set(keys(input.revoked));
+      const grantingRoles = new Set(
+        (input.granted ?? [])
+          .filter(({ type, id }) => type === PrincipalType.ROLE && id != null)
+          .map(({ id }) => String(id)),
+      );
+      const revokingRoles = new Set(
+        (input.revoked ?? [])
+          .filter(({ type, id }) => type === PrincipalType.ROLE && id != null)
+          .map(({ id }) => String(id)),
+      );
+      if (current && input.roleExists) {
+        const missing = [...new Set([...grantingRoles, ...revokingRoles])].filter(
+          (name) => !effective.has(slackShareKey(PrincipalType.ROLE, name)),
+        );
+        if (missing.length) {
+          const present = await Promise.all(missing.map((name) => input.roleExists!(name)));
+          if (!present.every(Boolean)) {
+            await session?.abortTransaction();
+            return { ok: false, code: 'workspace_changed' };
+          }
+        }
+      }
       const named = [
         ...new Set([
           ...left.filter(canRemove),
@@ -580,12 +604,15 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         ]),
       ].map((key) => ({ key, ...shareOf(key) }));
       const roles = named.filter(({ type }) => type === PrincipalType.ROLE);
-      const rolesHeld = roles.length > 0 || current?.revoking?.includes(ROLES_HELD) === true;
-      const kept = new Set(
-        active
-          .filter(({ type, key }) => type === PrincipalType.ROLE && !revoked.has(key))
-          .map(({ id }) => id),
+      const rolesHeld =
+        roles.length > 0 ||
+        grantingRoles.size > 0 ||
+        current?.revoking?.includes(ROLES_HELD) === true;
+      const keptRoles = active.filter(
+        ({ type, key }) => type === PrincipalType.ROLE && !revoked.has(key),
       );
+      const kept = new Set(keptRoles.map(({ id }) => id));
+      const keptRoleNames = new Set(keptRoles.map(({ key }) => shareOf(key).id!));
       const others = named.filter(({ type }) => type !== PrincipalType.ROLE);
       const held = [
         ...others.map(({ key }) => key),
@@ -611,7 +638,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         return { ok: false, code: 'workspace_changed' };
       }
       claimed = true;
-      /* The roles to remove, as their entries name them now. */
+      /* Snapshot held role entries by stable _id so renames before deletion cannot leave them behind. */
       const stored = rolesHeld
         ? await acl
             .find({
@@ -625,12 +652,20 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
             .read('primary')
             .lean()
         : [];
+      const heldRoleEntries = stored.filter((entry) => !kept.has(String(entry._id)));
+      const dropRoleIds = heldRoleEntries
+        .filter((entry) => !grantingRoles.has(String(entry.principalId)))
+        .map((entry) => entry._id);
+      const regrantedRoleIds = heldRoleEntries
+        .filter((entry) => grantingRoles.has(String(entry.principalId)))
+        .map((entry) => entry._id);
       const names = new Set([
-        ...stored
-          .filter((entry) => !kept.has(String(entry._id)))
-          .map((entry) => String(entry.principalId)),
+        ...heldRoleEntries.map((entry) => String(entry.principalId)),
         ...roles.map(({ id }) => String(id)),
       ]);
+      if (regrantedRoleIds.length) {
+        await acl.deleteMany({ _id: { $in: regrantedRoleIds } }, { session });
+      }
       await write(
         [
           ...others.map(({ type, id }) => ({ type, id })),
@@ -639,6 +674,43 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         session,
         (params) => (session ? { ...params, session } : params),
       );
+      if (dropRoleIds.length) {
+        await acl.deleteMany({ _id: { $in: dropRoleIds } }, { session });
+      }
+      if (input.roleExists && grantingRoles.size) {
+        const keptObjectIds = [...kept].map((id) => new Types.ObjectId(id));
+        const written = await acl
+          .find({
+            tenantId: own.tenantId,
+            resourceType: ResourceType.SLACK_BOT,
+            resourceId: shareId(input.workspaceId),
+            principalType: PrincipalType.ROLE,
+            principalId: { $in: [...grantingRoles] },
+            ...(keptObjectIds.length && { _id: { $nin: keptObjectIds } }),
+          })
+          .select('principalId')
+          .session(session ?? null)
+          .read('primary')
+          .lean();
+        const writtenNames = [...new Set(written.map((entry) => String(entry.principalId)))];
+        if (writtenNames.length) {
+          const alive = await Promise.all(writtenNames.map((name) => input.roleExists!(name)));
+          const deadNames = new Set(writtenNames.filter((_, index) => !alive[index]));
+          if (deadNames.size) {
+            const deadIds = written
+              .filter((entry) => deadNames.has(String(entry.principalId)))
+              .map((entry) => entry._id);
+            await acl.deleteMany({ _id: { $in: deadIds } }, { session });
+            if ([...deadNames].some((name) => !keptRoleNames.has(name))) {
+              if (session) {
+                await session.abortTransaction();
+                return { ok: false, code: 'workspace_changed' };
+              }
+              throw new SlackBotSharingError('incomplete');
+            }
+          }
+        }
+      }
       const revision = nanoid();
       const done = await workspaces.updateOne(
         { ...own, revision: claim },
@@ -653,6 +725,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
       saved = { _id: current._id, revision };
     } catch (error) {
       if (session?.inTransaction()) await session.abortTransaction();
+      if (error instanceof SlackBotSharingError) throw error;
       if (error instanceof mongoose.mongo.MongoError) {
         if (error.hasErrorLabel('TransientTransactionError'))
           throw new SlackBotSharingError('workspace_changed', error);

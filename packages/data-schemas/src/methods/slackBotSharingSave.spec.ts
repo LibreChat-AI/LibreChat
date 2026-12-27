@@ -281,6 +281,128 @@ describe.each([
       expect(left.sort()).toEqual(atomic ? ['HELPDESK', 'OPERATIONS'] : ['OPERATIONS']);
     }));
 
+  it('removes a revoked role even when it is renamed between the hold and the delete', () =>
+    scoped(async () => {
+      await rows('Role').insertMany([
+        { tenantId: 'org-a', name: 'SUPPORT' },
+        { tenantId: 'org-a', name: 'AUDIT' },
+      ]);
+      const roleExists = async (name: string) =>
+        Boolean(await rows('Role').findOne({ tenantId: 'org-a', name }));
+      const rename = async (from: string, to: string) => {
+        await rows('Role').updateOne({ tenantId: 'org-a', name: from }, { $set: { name: to } });
+        await createAclEntryMethods(mongoose).moveAclEntriesToPrincipal(
+          PrincipalType.ROLE,
+          from,
+          to,
+        );
+        await rows('User').updateMany({ role: from }, { $set: { role: to } });
+      };
+      const attempt = store.setBotManagers({
+        workspaceId,
+        revision: await revision(),
+        userIds: [chosen],
+        actorId: admin,
+        maxManagers: 5,
+        granted: [role('AUDIT')],
+        revoked: [group, role('SUPPORT')],
+        roleExists,
+        write: async (held, session) => {
+          await rename('SUPPORT', 'HELPDESK');
+          await apply(held, session);
+        },
+      });
+
+      if (atomic) {
+        await expect(attempt).rejects.toMatchObject({ code: 'workspace_changed' });
+        expect(await who()).toEqual([listed, member, holder]);
+        return;
+      }
+      await expect(attempt).resolves.toMatchObject({ ok: true });
+      expect(await who()).toEqual([chosen, auditor]);
+      const left = await rows('AclEntry').distinct('principalId', {
+        resourceId,
+        principalType: PrincipalType.ROLE,
+      });
+      expect(left).toEqual(['AUDIT']);
+    }));
+
+  it('never succeeds with a dead entry when an added role is renamed, and drops a stray write for a kept role', () =>
+    scoped(async () => {
+      await rows('Role').insertMany([
+        { tenantId: 'org-a', name: 'SUPPORT' },
+        { tenantId: 'org-a', name: 'AUDIT' },
+        { tenantId: 'org-a', name: 'OPS' },
+      ]);
+      await rows('User').updateOne(
+        { _id: new mongoose.Types.ObjectId(admin) },
+        { $set: { role: 'OPS' } },
+      );
+      await put(role('OPS'));
+      const roleExists = async (name: string) =>
+        Boolean(await rows('Role').findOne({ tenantId: 'org-a', name }));
+      const rename = async (from: string, to: string) => {
+        await rows('Role').updateOne({ tenantId: 'org-a', name: from }, { $set: { name: to } });
+        await createAclEntryMethods(mongoose).moveAclEntriesToPrincipal(
+          PrincipalType.ROLE,
+          from,
+          to,
+        );
+        await rows('User').updateMany({ role: from }, { $set: { role: to } });
+      };
+
+      /* Kept role re-submitted in granted and renamed mid-save: stray old-name entry is removed. */
+      await expect(
+        store.setBotManagers({
+          workspaceId,
+          revision: await revision(),
+          userIds: [listed],
+          actorId: admin,
+          maxManagers: 5,
+          granted: [role('OPS')],
+          roleExists,
+          write: async (_held, session) => {
+            await rename('OPS', 'OPERATIONS');
+            await put(role('OPS'), session);
+          },
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(await who()).toEqual([admin, listed, member, holder]);
+      const afterKept = await rows('AclEntry').distinct('principalId', {
+        resourceId,
+        principalType: PrincipalType.ROLE,
+      });
+      expect(afterKept.sort()).toEqual(['OPERATIONS', 'SUPPORT']);
+
+      /* Added role renamed between hold and insert: dead old-name entry is removed and save fails. */
+      const adding = store.setBotManagers({
+        workspaceId,
+        revision: await revision(),
+        userIds: [chosen],
+        actorId: admin,
+        maxManagers: 5,
+        granted: [role('AUDIT')],
+        revoked: [group, role('SUPPORT')],
+        roleExists,
+        write: async (held, session) => {
+          await rename('AUDIT', 'REVIEW');
+          await apply(held, session);
+        },
+      });
+      if (atomic) {
+        await expect(adding).resolves.toMatchObject({ ok: false, code: 'workspace_changed' });
+        expect(await who()).toEqual([admin, listed, member, holder]);
+      } else {
+        await expect(adding).rejects.toMatchObject({ code: 'incomplete' });
+        expect(await who()).toEqual([admin]);
+      }
+      const afterAdded = await rows('AclEntry').distinct('principalId', {
+        resourceId,
+        principalType: PrincipalType.ROLE,
+      });
+      expect(afterAdded).not.toContain('AUDIT');
+    }));
+
   it('lets no save build on one that is still writing', () =>
     scoped(async () => {
       let halfway: (() => void) | undefined;

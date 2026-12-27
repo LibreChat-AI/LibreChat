@@ -422,6 +422,7 @@ export function createSlackBotSharing(deps: {
               ...list,
               granted: added.map(share),
               revoked: taken.map(share),
+              roleExists: deps.roleExists,
               write: async (held, _session, join) => {
                 const granting = new Set(added.map(({ type, id }) => slackShareKey(type, id)));
                 const { errors } = await apply(
