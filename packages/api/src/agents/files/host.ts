@@ -1,7 +1,9 @@
-import { EToolResources, getCodeEnvRefs } from 'librechat-data-provider';
+import { EToolResources, getCodeEnvRefs, getCodeEnvRefForProfile } from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { Agent, TFile } from 'librechat-data-provider';
 import type {
+  TLoadCodeApiKey,
+  TCheckSessionsAlive,
   THasEntityEmbeddings,
   TFilterFilesByAgentAccess,
   TAdoptLegacySearchEmbeddings,
@@ -11,13 +13,19 @@ import type { ToolEndCallback, ToolEndCallbackMetadata } from '~/agents/handlers
 import type { RunFileSession, RunFileSessionDeps } from './session';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { ServerRequest } from '~/types';
+import {
+  getCodeFileDestination,
+  sortCodeFilesByDestinationPriority,
+} from '~/files/code/destinations';
 import { isCodeArtifactToolOutput, isCodeFileToolName } from '~/agents/tools';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { addFileToResource, primeResources } from '~/agents/resources';
+import { mergeCodeFilesIntoContext } from '~/agents/codeFilesSession';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { resolveResendToolResources } from '~/agents/initialize';
 import { getMCPFileArtifacts } from '~/mcp/fileTransfer';
+import { toCodeEnvFile } from '~/files/code/priming';
 import { createRunFileSession } from './session';
 
 export interface RunFileToolContext extends ProvisionToolContext {
@@ -119,6 +127,9 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
     /** Lets setup files whose namespace is unrecorded be confirmed instead of embedded again. */
     hasEntityEmbeddings?: THasEntityEmbeddings;
     adoptLegacySearchEmbeddings?: TAdoptLegacySearchEmbeddings;
+    /** Finds an expired reference before a subagent is given it, so the file is uploaded again. */
+    checkSessionsAlive?: TCheckSessionsAlive;
+    loadCodeApiKey?: TLoadCodeApiKey;
   };
 }): RunFileHost<TContext> {
   const user = req.user;
@@ -372,6 +383,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         const loadedSetupIds = previous?.loadedSetupIds ?? new Set<string>();
         const admittedSetupIds = new Set<string>();
         let failed: { error: unknown } | undefined;
+        const ready: TFile[] = [];
         const primed = await primeResources({
           req,
           appConfig: req.config,
@@ -419,6 +431,11 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
           codeRouteKey:
             codeExecutionContext?.executionRouteKey ?? codeExecutionContext?.executionProfile,
           codeBaseUrl: codeExecutionContext?.baseUrl,
+          codeExecutionProfile: codeExecutionContext?.executionProfile,
+          codeBridgeWorkerId: codeExecutionContext?.bridgeWorkerId,
+          checkSessionsAlive: provisioning.checkSessionsAlive,
+          loadCodeApiKey: provisioning.loadCodeApiKey,
+          onReadyCodeFile: (file) => ready.push(file),
           screenPersistentFiles: (candidates) => {
             try {
               const candidateIds = new Set(candidates.map((file) => file.file_id));
@@ -485,6 +502,30 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         context.tool_resources = primed.tool_resources;
         context.provisionState = provisionState;
         context.codeExecutionContext = codeExecutionContext;
+        /* This execution's code session starts empty and lazy provisioning skips a file that
+         * already has a reference, so its first code call has to be given those here. */
+        const routeKey =
+          codeExecutionContext?.executionRouteKey ??
+          codeExecutionContext?.executionProfile ??
+          'default';
+        const stored = sortCodeFilesByDestinationPriority(ready, admittedSetupIds).flatMap(
+          (file) => {
+            if (!file) return [];
+            const ref = getCodeEnvRefForProfile(file.metadata, routeKey);
+            /* The merge below refuses the whole list when its first entry names no session. */
+            return ref?.storage_session_id && ref.file_id
+              ? [toCodeEnvFile(ref, getCodeFileDestination(file, routeKey))]
+              : [];
+          },
+        );
+        if (stored.length > 0) {
+          context.provisionState ??= {
+            codeEnvFiles: [],
+            vectorDBFiles: [],
+            aliveFileIds: new Set(),
+            agentScopedFileIds: admittedSetupIds,
+          };
+        }
         const newChildTooLarge = (primed.provisionState?.tooLargeCodeFiles ?? []).filter(
           (file) => !priorChildTooLargeIds.has(file.file_id),
         );
@@ -509,6 +550,12 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
           context.pendingProvisionedCodeFiles = context.pendingProvisionedCodeFiles.filter((file) =>
             currentCodeIds.has(file.id),
           );
+        }
+        if (stored.length > 0) {
+          context.pendingProvisionedCodeFiles = mergeCodeFilesIntoContext(undefined, [
+            ...(context.pendingProvisionedCodeFiles ?? []),
+            ...stored,
+          ])?.files;
         }
         retainContext(key, actor.agentId, context);
         prepared.set(key, {

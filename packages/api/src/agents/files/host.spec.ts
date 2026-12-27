@@ -1,4 +1,6 @@
+import { z } from 'zod';
 import { Constants } from '@librechat/agents';
+import { tool } from '@librechat/agents/langchain/tools';
 import {
   AgentCapabilities,
   EToolResources,
@@ -6,18 +8,27 @@ import {
   FileSources,
   configSchema,
 } from 'librechat-data-provider';
+import type {
+  CodeEnvFile,
+  ToolExecuteResult,
+  ToolExecuteBatchRequest,
+  SubagentExecutionContext,
+} from '@librechat/agents';
 import type { Agent, AgentSubagentsConfig, CodeEnvRef, TFile } from 'librechat-data-provider';
 import type { FileProvisionCommit } from '@librechat/data-schemas';
-import type { SubagentExecutionContext } from '@librechat/agents';
 import type { ProvisionCallbackDeps } from '~/files/provision/callback';
 import type { RunFileSessionDeps } from './session';
 import type { RunFileToolContext } from './host';
 import type { ServerRequest } from '~/types';
 import { createRunFileHost, resolveRunFileCodeExecutionContext } from './host';
 import { createFileProvisionRecovery } from '../../files/operations';
+import { createToolExecuteHandler } from '../handlers';
 import * as sessionModule from './session';
 
+jest.mock('../prewarm', () => ({ markSandboxReady: jest.fn() }));
+
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() },
 }));
 
@@ -79,6 +90,7 @@ function harness(
     maxFiles?: number;
     hasEntityEmbeddings?: jest.Mock;
     adoptLegacySearchEmbeddings?: jest.Mock;
+    checkSessionsAlive?: jest.Mock;
   } = {},
 ) {
   const input = options.inputs ?? [file('input')];
@@ -212,7 +224,10 @@ function harness(
     contexts,
     createdAt: Date.now(),
     inputFileIds: new Set(input.map((entry) => entry.file_id)),
-    getInputs: () => [...input, file('foreign-history', { user: 'other' })],
+    getInputs: () => [
+      ...input,
+      uploaded('foreign-history', { user: 'other', ref: { id: 'other' } }),
+    ],
     loadFiles,
     filterFiles,
     listPublications,
@@ -248,6 +263,7 @@ function harness(
       addEmbeddedEntity,
       hasEntityEmbeddings: options.hasEntityEmbeddings,
       adoptLegacySearchEmbeddings: options.adoptLegacySearchEmbeddings,
+      checkSessionsAlive: options.checkSessionsAlive,
     },
   });
   const deps = spy.mock.calls[spy.mock.calls.length - 1][0];
@@ -302,8 +318,255 @@ function harness(
   };
 }
 
+/** A file "Upload to Code Environment" stored: the sandbox reference exists before the run. */
+function uploaded(
+  id: string,
+  { ref, ...overrides }: Partial<TFile> & { ref?: Partial<CodeEnvRef> } = {},
+): TFile {
+  const stored = {
+    kind: 'user',
+    id: 'user',
+    file_id: `stored-${id}`,
+    storage_session_id: `upload-${id}`,
+    executionProfile: 'stateful',
+    executionRouteKey: 'managed-worker',
+    provisionedAt: Date.now(),
+    ...ref,
+  } as CodeEnvRef;
+  return file(id, {
+    llmDeliveryPath: undefined,
+    metadata: {
+      destinationChosen: true,
+      codeEnvRef: stored,
+      codeEnvRefs: { [stored.executionRouteKey ?? 'default']: stored },
+    },
+    ...overrides,
+  });
+}
+
+/** The files the sandbox is given on the subagent's code call, as the Code API receives them. */
+async function codeCall(
+  h: ReturnType<typeof harness>,
+  context = identity(),
+): Promise<CodeEnvFile[] | undefined> {
+  let injected: CodeEnvFile[] | undefined;
+  const bash = tool(
+    async (_input, config) => {
+      injected = (config.toolCall as { _injected_files?: CodeEnvFile[] })._injected_files;
+      return 'ok';
+    },
+    { name: 'bash_tool', description: 'Run a command', schema: z.object({ command: z.string() }) },
+  );
+  const handler = createToolExecuteHandler({
+    runFiles: h.host.session,
+    provisionFiles: (names, agentId, signal, executionContext) =>
+      h.host.provisionPrepared(names, agentId!, signal!, executionContext),
+    loadTools: async () => ({
+      loadedTools: [bash],
+      configurable: {
+        codeExecutionContext: h.host.getContext('worker', context)?.codeExecutionContext,
+      },
+    }),
+  });
+  const [result] = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+    void handler.handle('on_tool_execute', {
+      agentId: 'worker',
+      executionContext: context,
+      toolCalls: [{ id: 'call', name: 'bash_tool', args: { command: 'ls /mnt/data' } }],
+      signal: h.signal,
+      resolve,
+      reject,
+    } as ToolExecuteBatchRequest & { executionContext: SubagentExecutionContext });
+  });
+  expect(result.status).toBe('success');
+  return injected;
+}
+
 describe('run file execution host', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  it.each([true, false])(
+    'gives a subagent a file uploaded to the code environment, parent code execution=%s',
+    async (parentCode) => {
+      const h = harness({ inputs: [uploaded('data')], setup: [] });
+      h.contexts.get('parent')!.codeEnvAvailable = parentCode;
+      await h.prepare();
+
+      expect(await codeCall(h)).toEqual([
+        {
+          id: 'stored-data',
+          resource_id: 'user',
+          storage_session_id: 'upload-data',
+          name: 'data.csv',
+          kind: 'user',
+        },
+      ]);
+      expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+    },
+  );
+
+  it('gives each of two subagents running at once its own copy of the reference', async () => {
+    const h = harness({ inputs: [uploaded('data')], setup: [] });
+    const runs = [identity('first'), identity('second')];
+    await Promise.all(runs.map((run) => h.prepare(run)));
+
+    const calls = await Promise.all(runs.map((run) => codeCall(h, run)));
+
+    expect(calls.map((files) => files?.map((entry) => entry.id))).toEqual([
+      ['stored-data'],
+      ['stored-data'],
+    ]);
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+  });
+
+  it('gives a nested subagent the file', async () => {
+    const h = harness({ inputs: [uploaded('data')], setup: [] });
+    h.contexts.get('worker')!.agent!.subagents = {
+      enabled: true,
+      shareFiles: true,
+      allowSelf: false,
+      agent_ids: ['worker'],
+    };
+    await h.prepare();
+    const outer = identity();
+    const nested: SubagentExecutionContext = {
+      ...outer,
+      depth: 2,
+      ancestry: [
+        ...outer.ancestry,
+        {
+          ...outer.ancestry[0],
+          subagentRunId: 'nested',
+          parentRunId: 'child',
+          parentAgentId: 'worker',
+          parentToolCallId: 'spawn-nested',
+        },
+      ],
+    };
+    await h.prepare(nested);
+
+    expect((await codeCall(h, nested))?.map((entry) => entry.id)).toEqual(['stored-data']);
+  });
+
+  it('gives a subagent reconstructed after a pause the file', async () => {
+    const h = harness({ inputs: [uploaded('data')], setup: [] });
+    await h.host.session.prepare({
+      executionContext: identity(),
+      memberAgentIds: ['worker'],
+      signal: h.signal,
+      resumed: true,
+    });
+
+    expect((await codeCall(h))?.map((entry) => entry.id)).toEqual(['stored-data']);
+  });
+
+  it('uploads once to a subagent deployment that did not issue the reference', async () => {
+    const elsewhere = uploaded('data', {
+      ref: { executionProfile: 'default', executionRouteKey: 'default' },
+    });
+    const h = harness({ inputs: [elsewhere], setup: [] });
+    await h.prepare();
+
+    expect((await codeCall(h))?.map((entry) => entry.id)).toEqual(['remote-data']);
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it('uploads an expired file again instead of handing over its old reference', async () => {
+    const checkSessionsAlive = jest.fn(async () => new Set<string>());
+    const h = harness({ inputs: [uploaded('data')], setup: [], checkSessionsAlive });
+    await h.prepare();
+
+    expect((await codeCall(h))?.map((entry) => entry.id)).toEqual(['remote-data']);
+    expect(checkSessionsAlive).toHaveBeenCalledWith(
+      expect.objectContaining({ routeKey: 'managed-worker', baseURL: 'https://code.example' }),
+    );
+  });
+
+  it('hands over the subagent own setup file under the agent that owns it', async () => {
+    const setup = uploaded('manual', {
+      context: FileContext.agents,
+      ref: { kind: 'agent', id: 'worker' },
+    });
+    const h = harness({ inputs: [], setup: [setup] });
+    await h.prepare();
+
+    expect(await codeCall(h)).toEqual([
+      expect.objectContaining({ id: 'stored-manual', kind: 'agent', resource_id: 'worker' }),
+    ]);
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+  });
+
+  it('never hands over a reference filed under another person or agent', async () => {
+    const h = harness({
+      inputs: [
+        uploaded('theirs', { ref: { id: 'other' } }),
+        uploaded('private', { ref: { kind: 'agent', id: 'parent' } }),
+      ],
+      setup: [],
+    });
+    await h.prepare();
+
+    const files = await codeCall(h);
+
+    expect(files?.map((entry) => entry.id).sort()).toEqual(['remote-private', 'remote-theirs']);
+    expect(files?.map((entry) => entry.resource_id)).toEqual(['user', 'user']);
+  });
+
+  it.each([
+    ['sharing is off for the parent', false],
+    ['the only stored file is not one of this run', true],
+  ])('gives a subagent no file when %s', async (_name, shareFiles) => {
+    const h = harness({
+      inputs: shareFiles ? [] : [uploaded('data')],
+      setup: [],
+      parentSubagents: { enabled: true, shareFiles, allowSelf: false, agent_ids: ['worker'] },
+    });
+    await h.prepare();
+
+    expect(
+      await h.host.provisionPrepared([Constants.EXECUTE_CODE], 'worker', h.signal, identity()),
+    ).toEqual(shareFiles ? [] : undefined);
+    expect(h.provisionToCodeEnv).not.toHaveBeenCalled();
+  });
+
+  it('keeps the newest of two uploaded files with one name and renames a queued third', async () => {
+    const name = { filename: 'data.csv' };
+    const h = harness({
+      inputs: [
+        uploaded('older', { ...name, updatedAt: new Date(1) }),
+        uploaded('newer', { ...name, updatedAt: new Date(2) }),
+        file('unrouted', name),
+      ],
+      setup: [],
+    });
+    await h.prepare();
+
+    const files = await codeCall(h);
+
+    expect(files?.map((entry) => entry.id)).toEqual(['stored-newer', 'remote-unrouted']);
+    expect(files?.[0].name).toBe('data.csv');
+    expect(files?.[1].name).not.toBe('data.csv');
+  });
+
+  it('still hands over a stored file when another one is too large to upload', async () => {
+    const h = harness({ inputs: [uploaded('data'), file('huge')], setup: [] });
+    h.provisionToCodeEnv.mockRejectedValue(
+      Object.assign(new Error('413'), { isAxiosError: true, response: { status: 413 } }),
+    );
+    await h.prepare();
+
+    expect((await codeCall(h))?.map((entry) => entry.id)).toEqual(['stored-data']);
+  });
+
+  it('does not lose the other files to a reference that names no session', async () => {
+    const h = harness({
+      inputs: [uploaded('broken', { ref: { storage_session_id: '' } }), uploaded('data')],
+      setup: [],
+    });
+    await h.prepare();
+
+    expect((await codeCall(h))?.map((entry) => entry.id)).toEqual(['stored-data']);
+  });
 
   it.each([
     ['file_search', { file_search: { citations: ['document'] } }],
