@@ -644,6 +644,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:4>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 22618,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 501,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:4>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -705,6 +733,12 @@
               },
               "total_tokens": 2002
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1501,
+            "output": 501
           }
         },
         "model": "<agent native>",
@@ -768,6 +802,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:5>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 22618,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 502,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:5>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -829,6 +891,12 @@
               },
               "total_tokens": 2004
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1502,
+            "output": 502
           }
         },
         "model": "<agent native>",
@@ -892,6 +960,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:2>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 22618,
+              "messageCount": 5,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 503,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:2>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -953,6 +1049,12 @@
               },
               "total_tokens": 2006
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1503,
+            "output": 503
           }
         },
         "model": "<agent native>",
@@ -1037,6 +1139,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 1500,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": "<estimate>",
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 505,
+            "contextBudget": 1425,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": 0,
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -1109,6 +1239,12 @@
               },
               "total_tokens": 4018
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 3009,
+            "output": 1009
           }
         },
         "model": "<agent native>",
@@ -1168,6 +1304,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:3>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 1500,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": "<estimate>",
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 506,
+            "contextBudget": 1425,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": 0,
+            "runId": "<resp:3>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -1223,6 +1387,13 @@
               },
               "total_tokens": 2012
             }
+          },
+          "summaryUsedTokens": 35,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1506,
+            "output": 506
           }
         },
         "model": "<agent native>",

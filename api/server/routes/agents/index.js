@@ -72,7 +72,8 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const { getFiles, getConvoCodeApprovalMode, getScheduledChat } = require('~/models');
+const db = require('~/models');
+const { getFiles, getConvoCodeApprovalMode, getScheduledChat } = db;
 const stop = require('~/server/services/Agents/stop');
 const runIngress = require('~/server/services/Agents/host');
 const responses = require('./responses');
@@ -179,6 +180,7 @@ const privateTextIngress = createPrivateTextIngress({
   getFilters: (req) => req.config?.filters,
   getLegacyPii: (req) => req.config?.messageFilter?.pii,
   getKey: () => process.env.CREDS_KEY ?? '',
+  store: db,
 });
 router.use(
   '/chat',

@@ -65,6 +65,7 @@ import {
   extractInvokedSkillsFromPayload,
 } from '../run';
 import { markNativeCodeToolApprovalRequests, resolveStoredCodeApprovalMode } from '../hitl/byom';
+import { responseContextMeta, responseSubagents, responseUsageRecord } from './types';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { captureAuthoredSkills, restoreAuthoredSkills } from '../authored';
 import { AgentRunBalanceError, getAgentErrorMetadata } from '../errors';
@@ -74,7 +75,6 @@ import { PreflightError, refusedMCP } from '../authority/readiness';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
-import { responseContextMeta, responseSubagents } from './types';
 import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
@@ -696,12 +696,25 @@ export function createResponseExecutionRuntime(
   function written(record: StoredResponseRecord, aggregator: ResponseAggregator) {
     const pending = buildPendingBackgroundResponse(record);
     // What was saved at a pause still has the call that the run paused for.
-    const { output, [responseSubagents]: subagents } = composeResponse({
+    const usage = aggregator.readUsage?.();
+    const {
+      output,
+      [responseSubagents]: subagents,
+      [responseUsageRecord]: usageRecord,
+    } = composeResponse({
       ...pending,
       output: stoppedOutput(buildAggregatedOutput(aggregator), finishedCalls),
       [responseSubagents]: copySubagentBuffers(aggregator.subagents),
+      ...(usage && { [responseUsageRecord]: usage }),
     });
-    return { pending, output: withoutOpenCalls(output), subagents };
+    return {
+      pending,
+      output: withoutOpenCalls(output),
+      kept: {
+        [responseSubagents]: subagents,
+        ...(usageRecord && { [responseUsageRecord]: usageRecord }),
+      },
+    };
   }
   /** The end of a failed run is stored once it has settled. Its turn is composed before that,
    *  while its files are still tracked. */
@@ -710,14 +723,14 @@ export function createResponseExecutionRuntime(
     prepareTurn: (response: Response) => Promise<string>,
   ): Promise<void> {
     if (!admission || !live) return;
-    const { pending, output, subagents } = written(admission.record, live);
+    const { pending, output, kept } = written(admission.record, live);
     const response = {
       ...failedResponse(
         previous() ?? pending,
         output,
         storedFailure(error, continuation.describeFailure),
       ),
-      [responseSubagents]: subagents,
+      ...kept,
     };
     failedTurn = { response, turnJSON: await prepareTurn(response) };
   }
@@ -727,14 +740,14 @@ export function createResponseExecutionRuntime(
    */
   async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
-    const { pending, output, subagents } = written(admission.record, live);
+    const { pending, output, kept } = written(admission.record, live);
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
     const response = {
       ...stoppedResponse(previous() ?? pending, output),
-      [responseSubagents]: subagents,
+      ...kept,
     };
     await prepare(response, await prepareTurn?.(response));
   }

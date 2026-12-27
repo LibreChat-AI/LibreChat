@@ -84,6 +84,11 @@ function createReported() {
   return { messages: { pii }, files: { pii }, toolArguments: { pii } };
 }
 
+/** A person's text reaches the model without the addresses in it. */
+const REDACTED = {
+  messages: { pii: { action: 'redact', starterPatterns: ['email_address'] } },
+} as const;
+
 /** MCP servers that a person signs in to. */
 const SIGNED_IN = new Set(['locked', 'renewed']);
 
@@ -105,6 +110,7 @@ export function createConfig(
     limited,
     filtered,
     reported,
+    redacted,
     delegated,
     exhibits,
     signIn,
@@ -120,6 +126,7 @@ export function createConfig(
     granted,
     rare,
     bounded,
+    priced,
     programs,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
@@ -183,6 +190,7 @@ export function createConfig(
       },
     }),
     ...(reported && { filters: createReported() }),
+    ...(redacted && { filters: REDACTED }),
     interface: {
       remoteAgents: { use: true, create: true },
       schedules: {
@@ -193,6 +201,7 @@ export function createConfig(
       multiConvo: true,
       ...(granted && { agentEvents: { use: true, create: true } }),
       ...(rare && { usageStats: true }),
+      ...(priced && { contextCost: true }),
     },
     ...((stored || bounded) && {
       actions: {
