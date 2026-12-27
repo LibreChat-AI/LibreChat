@@ -152,7 +152,7 @@ test('a chat that fails leaves its status and its request, not what the provider
   const failed = lines.filter((line) => line.includes('[protected] Request error'));
   assert.ok(failed.length > 0, lines.join('\n'));
   assert.ok(
-    failed.some((line) => /\{"status":400\} \{"request_id":"\S+"\}$/.test(line.trim())),
+    failed.some((line) => / · status 400 \{"request_id":"\S+"\}$/.test(line.trim())),
     failed.join('\n'),
   );
 });
