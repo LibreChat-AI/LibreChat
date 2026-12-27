@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { FileContext } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
-import type { ResizeOptions } from 'sharp';
+import type { Metadata, ResizeOptions } from 'sharp';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import type { RemoteFileDownloader } from '~/storage/url';
@@ -74,8 +74,47 @@ const MAX_IMAGE_BYTES = Math.floor((5 * 1024 * 1024) / 4) * 3;
 
 /** Keep original generation bytes for storage and a bounded copy for model input. */
 export async function createImageToolArtifact(input: Buffer): Promise<NonNullable<Artifacts>> {
-  const { format } = await sharp(input).metadata();
-  if (format !== 'png' && format !== 'jpeg' && format !== 'webp' && format !== 'gif') {
+  let described: DescribedImageBuffer | null;
+  if (input.length <= MAX_IMAGE_BYTES) {
+    described = await verifyImageBuffer(input);
+  } else {
+    const metadata = await sharp(input, { limitInputPixels: MAX_VERIFY_PIXELS })
+      .metadata()
+      .catch(() => null);
+    const type = metadata ? resolveImageMimeType(metadata) : undefined;
+    const width = metadata?.autoOrient?.width ?? metadata?.width;
+    const height = metadata?.autoOrient?.height ?? metadata?.height;
+    const pages = metadata?.pages ?? 1;
+    if (
+      !metadata ||
+      !type ||
+      !KEEPABLE_IMAGE_TYPES.has(type) ||
+      !width ||
+      !height ||
+      pages < 1 ||
+      pages > MAX_VERIFY_FRAMES ||
+      width * height * pages > MAX_VERIFY_PIXELS ||
+      (type === 'image/gif' && !hasCompleteGifStream(input, MAX_VERIFY_FRAMES))
+    ) {
+      described = null;
+    } else {
+      if (pages > 1) {
+        try {
+          await sharp(input, {
+            page: 1,
+            pages: pages - 1,
+            sequentialRead: true,
+            limitInputPixels: MAX_VERIFY_PIXELS,
+          }).stats();
+        } catch {
+          described = null;
+          throw new Error('Unsupported generated image format');
+        }
+      }
+      described = { buffer: input, bytes: input.length, width, height, type };
+    }
+  }
+  if (!described) {
     throw new Error('Unsupported generated image format');
   }
   const modelImage = await resizeImageToFit(input, MAX_IMAGE_BYTES);
@@ -85,7 +124,7 @@ export async function createImageToolArtifact(input: Buffer): Promise<NonNullabl
   const content: FormattedContent[] = [
     {
       type: 'image_url',
-      image_url: { url: `data:image/${format};base64,${modelImage.toString('base64')}` },
+      image_url: { url: `data:${described.type};base64,${modelImage.toString('base64')}` },
     },
   ];
   if (modelImage === input) {
@@ -96,7 +135,7 @@ export async function createImageToolArtifact(input: Buffer): Promise<NonNullabl
     imageAttachments: [
       {
         type: 'image_url',
-        image_url: { url: `data:image/${format};base64,${input.toString('base64')}` },
+        image_url: { url: `data:${described.type};base64,${input.toString('base64')}` },
       },
     ],
   };
@@ -225,6 +264,9 @@ export function resolveImageGenerationOutput(
 export async function describeImageBuffer(
   inputBuffer: Buffer,
 ): Promise<DescribedImageBuffer | null> {
+  if (inputBuffer.length === 0) {
+    return null;
+  }
   const metadata = await sharp(inputBuffer).metadata();
   const type = resolveImageMimeType(metadata);
   if (!type || !KEEPABLE_IMAGE_TYPES.has(type)) {
@@ -236,6 +278,229 @@ export async function describeImageBuffer(
     return null;
   }
   return { buffer: inputBuffer, bytes: inputBuffer.length, width, height, type };
+}
+
+/**
+ * Maximum total decoded pixels across all frames (`width * height * pages`). Matches sharp's
+ * built-in `0x3fff * 0x3fff` single-frame limit so no single-frame image that worked before is
+ * newly refused, while multi-frame decompression bombs stay bounded.
+ */
+export const MAX_VERIFY_PIXELS = 268_402_689;
+
+/** Maximum frame count decoded for animated images (GIF/WebP/TIFF) to keep CPU and RAM bounded. */
+export const MAX_VERIFY_FRAMES = 500;
+
+/**
+ * Verifies a GIF87a/89a byte stream terminates cleanly at the `0x3b` trailer with at least one
+ * complete image block and at most `maxFrames` frames. libnsgif otherwise ignores truncated
+ * trailing frames silently instead of failing.
+ */
+function hasCompleteGifStream(buffer: Buffer, maxFrames: number = MAX_VERIFY_FRAMES): boolean {
+  if (buffer.length < 14) {
+    return false;
+  }
+  const signature = buffer.subarray(0, 6).toString('ascii');
+  if (signature !== 'GIF87a' && signature !== 'GIF89a') {
+    return false;
+  }
+  let offset = 13;
+  const packed = buffer[10];
+  if (packed & 0x80) {
+    offset += 3 * (1 << ((packed & 0x07) + 1));
+  }
+  if (offset > buffer.length) {
+    return false;
+  }
+  let frames = 0;
+  const skipSubBlocks = (): boolean => {
+    while (offset < buffer.length) {
+      const length = buffer[offset++];
+      if (length === 0) {
+        return true;
+      }
+      offset += length;
+      if (offset > buffer.length) {
+        return false;
+      }
+    }
+    return false;
+  };
+  while (offset < buffer.length) {
+    const marker = buffer[offset++];
+    if (marker === 0x3b) {
+      return frames > 0;
+    }
+    if (marker === 0x21) {
+      if (offset >= buffer.length) {
+        return false;
+      }
+      offset += 1;
+      if (!skipSubBlocks()) {
+        return false;
+      }
+      continue;
+    }
+    if (marker === 0x2c) {
+      frames += 1;
+      if (frames > maxFrames || offset + 9 > buffer.length) {
+        return false;
+      }
+      const imagePacked = buffer[offset + 8];
+      offset += 9;
+      if (imagePacked & 0x80) {
+        offset += 3 * (1 << ((imagePacked & 0x07) + 1));
+      }
+      if (offset >= buffer.length) {
+        return false;
+      }
+      offset += 1;
+      if (!skipSubBlocks()) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Validates a provider image buffer by checking its header and decoding every frame once before a
+ * tool reports success. Returns `null` for unsupported formats, truncated/corrupt payloads, or
+ * inputs exceeding `MAX_VERIFY_PIXELS` / `MAX_VERIFY_FRAMES`. When `targetFormat` is omitted or
+ * already matches, only keepable raster formats pass and pixels decode via `stats()` with no
+ * re-encode so original bytes stay intact; when `targetFormat` differs, any format sharp can
+ * decode (including AVIF and TIFF) converts in a single decode-and-encode pass.
+ */
+export async function verifyImageBuffer(
+  inputBuffer: Buffer,
+  options?: { targetFormat?: string },
+): Promise<DescribedImageBuffer | null> {
+  if (inputBuffer.length === 0) {
+    return null;
+  }
+  let metadata: Metadata;
+  try {
+    metadata = await sharp(inputBuffer, { limitInputPixels: MAX_VERIFY_PIXELS }).metadata();
+  } catch {
+    return null;
+  }
+  const width = metadata.autoOrient?.width ?? metadata.width;
+  const height = metadata.autoOrient?.height ?? metadata.height;
+  const pages = metadata.pages ?? 1;
+  if (
+    !width ||
+    !height ||
+    pages < 1 ||
+    pages > MAX_VERIFY_FRAMES ||
+    width * height * pages > MAX_VERIFY_PIXELS
+  ) {
+    return null;
+  }
+
+  const rawFormat = metadata.format?.toLowerCase();
+  const currentFormat = rawFormat === 'jpg' ? 'jpeg' : rawFormat;
+  if (currentFormat === 'gif' && !hasCompleteGifStream(inputBuffer, MAX_VERIFY_FRAMES)) {
+    return null;
+  }
+
+  const rawTarget = options?.targetFormat?.trim().toLowerCase();
+  const targetFormat = rawTarget === 'jpg' ? 'jpeg' : rawTarget;
+
+  if (targetFormat && targetFormat !== currentFormat) {
+    if (
+      targetFormat !== 'png' &&
+      targetFormat !== 'jpeg' &&
+      targetFormat !== 'webp' &&
+      targetFormat !== 'gif'
+    ) {
+      return null;
+    }
+    const animatedTarget = targetFormat === 'webp' || targetFormat === 'gif';
+    try {
+      const { data, info } = await sharp(inputBuffer, {
+        animated: pages > 1 && animatedTarget,
+        sequentialRead: true,
+        limitInputPixels: MAX_VERIFY_PIXELS,
+      })
+        .toFormat(targetFormat)
+        .toBuffer({ resolveWithObject: true });
+      if (pages > 1 && !animatedTarget) {
+        await sharp(inputBuffer, {
+          page: 1,
+          pages: pages - 1,
+          sequentialRead: true,
+          limitInputPixels: MAX_VERIFY_PIXELS,
+        }).stats();
+      }
+      return {
+        buffer: data,
+        bytes: data.length,
+        width: info.width,
+        height: info.height,
+        type: `image/${targetFormat}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const type = resolveImageMimeType(metadata);
+  if (!type || !KEEPABLE_IMAGE_TYPES.has(type)) {
+    return null;
+  }
+  try {
+    await sharp(inputBuffer, {
+      animated: pages > 1,
+      sequentialRead: true,
+      limitInputPixels: MAX_VERIFY_PIXELS,
+    }).stats();
+  } catch {
+    return null;
+  }
+  return { buffer: inputBuffer, bytes: inputBuffer.length, width, height, type };
+}
+
+export interface VerifiedBase64Image extends DescribedImageBuffer {
+  /** Decoded provider bytes before any `targetFormat` conversion. */
+  source: Buffer;
+  /** Data URL of `buffer` ready for `image_url.url`. */
+  dataUrl: string;
+}
+
+/**
+ * Decodes a provider's base64 image string (with or without a `data:` prefix) and verifies it
+ * through `verifyImageBuffer`. Returns `null` when the input is missing, empty, not a string, or
+ * fails decoding or verification.
+ */
+export async function verifyBase64Image(
+  input: unknown,
+  options?: { targetFormat?: string },
+): Promise<VerifiedBase64Image | null> {
+  if (typeof input !== 'string') {
+    return null;
+  }
+  const trimmed = input.trim();
+  const comma = trimmed.indexOf(',');
+  const raw = comma >= 0 ? trimmed.slice(comma + 1).trim() : trimmed;
+  if (!raw) {
+    return null;
+  }
+  let source: Buffer;
+  try {
+    source = Buffer.from(raw, 'base64');
+  } catch {
+    return null;
+  }
+  const verified = await verifyImageBuffer(source, options).catch(() => null);
+  if (!verified) {
+    return null;
+  }
+  return {
+    ...verified,
+    source,
+    dataUrl: `data:${verified.type};base64,${verified.buffer.toString('base64')}`,
+  };
 }
 
 /** Like `describeImageBuffer`, for bytes that may turn out not to be an image. */

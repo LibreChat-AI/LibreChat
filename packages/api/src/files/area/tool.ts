@@ -2,10 +2,11 @@ import sharp from 'sharp';
 import { ImageEditErrorCode } from 'librechat-data-provider';
 import type { TImageEdit } from 'librechat-data-provider';
 import type { ImageAreaConfig } from './capability';
+import { MAX_AREA_SOURCE_BYTES, getImageArea, getImageAreaTools } from './turn';
+import { ToolInputError, formatToolError } from '~/tools/format';
 import { imageAreaTools, resolveToolArea } from './capability';
+import { IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
 import { drawArea, drawMask, readAreaImage } from './render';
-import { MAX_AREA_SOURCE_BYTES, getImageArea } from './turn';
-import { ToolInputError } from '~/tools/format';
 import { attachEditSource } from './artifact';
 import { readImageStream } from './stream';
 
@@ -23,17 +24,21 @@ export interface AreaCall {
   ids: string[];
 }
 
+/** Counts wrong image tool calls within one area-editing turn so a repeat stops cleanly. */
+const wrongAreaCalls = new WeakMap<object, number>();
+
 /**
- * The area a call of `toolName` on `ids` must apply. Only a call that names the turn's source
- * gets it, so the area never lands on another image.
+ * The area a call of `toolName` on `ids` must apply. A turn without an area is untouched.
+ * Within a turn that selects an area, only an area-capable edit tool naming the source image
+ * may run; a first wrong call tells the model what to call, and a second stops the attempt.
  */
 export function planAreaEdit(
   req: AreaRequest | undefined,
   toolName: string,
-  ids: string[] | undefined,
+  ids?: string[],
 ): AreaCall | undefined {
   const area = getImageArea(req);
-  if (!area || !ids?.length) {
+  if (!area) {
     return undefined;
   }
   if (!area.ok) {
@@ -42,16 +47,48 @@ export function planAreaEdit(
     );
   }
   const { file_id } = area.edit;
-  if (!ids.includes(file_id)) {
-    return undefined;
-  }
   const mode = resolveToolArea(toolName, req?.config);
-  if (mode === 'none') {
+  if (mode !== 'none' && Array.isArray(ids) && ids.includes(file_id)) {
+    return { edit: area.edit, mode, ids: [file_id, ...ids.filter((id) => id !== file_id)] };
+  }
+  const count = (wrongAreaCalls.get(req!) ?? 0) + 1;
+  wrongAreaCalls.set(req!, count);
+  if (count >= 2) {
     throw new ToolInputError(
-      `The selected image area cannot be applied (${ImageEditErrorCode.notSupported}). Do not edit the image; tell the user.`,
+      'The selected image area could not be edited. Do not call any image tool again; tell the user.',
     );
   }
-  return { edit: area.edit, mode, ids: [file_id, ...ids.filter((id) => id !== file_id)] };
+  const allowed = getImageAreaTools(req)?.length ? getImageAreaTools(req)! : [IMAGE_EDIT_OAI_TOOL];
+  const target = allowed.map((name) => `\`${name}\``).join(' or ');
+  if (mode === 'none') {
+    throw new ToolInputError(
+      `The user selected an area of image ${file_id}, which \`${toolName}\` cannot edit. Call ${target} with "${file_id}" in image_ids instead.`,
+    );
+  }
+  throw new ToolInputError(
+    `The user selected an area of image ${file_id}, which this call leaves out. Call \`${toolName}\` again with "${file_id}" in image_ids.`,
+  );
+}
+
+/** Whether a tool call may run in this turn, with its area plan or plain refusal text. */
+export type AreaGate = { ok: true; plan?: AreaCall } | { ok: false; message: string };
+
+/**
+ * Checks whether `toolName` may run in this turn. Runs `planAreaEdit` and turns any refusal
+ * (including tools without area-edit capability such as Gemini) into approved plain error text
+ * for `service`.
+ */
+export function guardAreaEdit(
+  req: AreaRequest | undefined,
+  toolName: string,
+  service: string,
+  ids?: string[],
+): AreaGate {
+  try {
+    return { ok: true, plan: planAreaEdit(req, toolName, ids) };
+  } catch (error) {
+    return { ok: false, message: formatToolError(error, service) };
+  }
 }
 
 /** Tells the model which image the user selected an area of. It never sees the area itself. */
@@ -132,15 +169,23 @@ export async function prepareAreaInputs(source: Buffer, call: AreaCall): Promise
       note: MARKED_AREA_NOTE,
     };
   }
-  /** A mask must match its image's format, and a mask with alpha is a PNG. */
-  const png = format === 'png' ? buffer : await sharp(buffer).png().toBuffer().catch(unreadable);
+  /** A mask must match its image's format and colour form (non-palette sRGB RGBA PNG). */
+  const png =
+    read.image.normalize === false
+      ? buffer
+      : await sharp(buffer)
+          .toColourspace('srgb')
+          .ensureAlpha()
+          .png({ palette: false })
+          .toBuffer()
+          .catch(unreadable);
   if (png.length > MAX_AREA_SOURCE_BYTES) {
     throw new ToolInputError('The image is too large to edit by area.');
   }
   return {
     images: [{ buffer: png, type: 'image/png', filename: 'image.png' }],
     mask: {
-      buffer: await drawMask(shapes, width, height),
+      buffer: await drawMask(shapes, width, height).catch(unreadable),
       type: 'image/png',
       filename: 'mask.png',
     },
@@ -172,7 +217,17 @@ export async function appendAreaParts(
   stream: AsyncIterable<Buffer | string>,
   call: AreaCall,
 ): Promise<{ note: string; attach: AttachArea }> {
-  const source = await readImageStream(stream, MAX_AREA_SOURCE_BYTES);
+  let source: Buffer;
+  try {
+    source = await readImageStream(stream, MAX_AREA_SOURCE_BYTES);
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === 'ENOENT') {
+      throw new ToolInputError(
+        `The image cannot be edited by area (${ImageEditErrorCode.sourceNotFound}).`,
+      );
+    }
+    throw error;
+  }
   const { images, mask, note } = await prepareAreaInputs(source, call);
   for (const { buffer, filename, type } of images) {
     form.append('image[]', buffer, { filename, contentType: type });
@@ -181,34 +236,4 @@ export async function appendAreaParts(
     form.append('mask', mask.buffer, { filename: mask.filename, contentType: mask.type });
   }
   return { note: note ? `\n\n${note}` : '', attach: attachArea(call, source) };
-}
-
-interface InlinePart {
-  inlineData: { mimeType: string; data: string };
-}
-
-/**
- * The request parts of an area edit for a service that takes no mask: the source upright, its
- * marked copy, then any other requested image. The source is loaded on its own, so no other
- * image can take its place.
- */
-export async function loadAreaParts(
-  call: AreaCall,
-  load: (ids: string[], maxBytes?: number) => Promise<InlinePart[]>,
-): Promise<{ parts: InlinePart[]; note: string; attach: AttachArea }> {
-  const [sourceId, ...otherIds] = call.ids;
-  const [stored] = await load([sourceId], MAX_AREA_SOURCE_BYTES);
-  if (!stored) {
-    throw new ToolInputError('The image of the selected area could not be read.');
-  }
-  const source = Buffer.from(stored.inlineData.data, 'base64');
-  const { images, note = '' } = await prepareAreaInputs(source, { ...call, mode: 'marked' });
-  const parts = images.map(({ buffer, type }) => ({
-    inlineData: { mimeType: type, data: buffer.toString('base64') },
-  }));
-  return {
-    parts: [...parts, ...(await load(otherIds))],
-    note: `\n\n${note}`,
-    attach: attachArea(call, source),
-  };
 }

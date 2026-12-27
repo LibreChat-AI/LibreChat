@@ -6,6 +6,8 @@ const {
   applyAxiosProxyConfig,
   createMinimalRetentionRequest,
   formatToolError,
+  getImageArea,
+  guardAreaEdit,
   readFluxImage,
   resolveFluxResultRequest,
   createImageToolArtifact,
@@ -120,6 +122,7 @@ class FluxAPI extends Tool {
 
     this.userId = fields.userId;
     this.tenantId = fields.req?.user?.tenantId;
+    this.areaReq = getImageArea(fields.req) ? fields.req : undefined;
     this.retentionRequest = createMinimalRetentionRequest(fields.req);
     this.fileStrategy = fields.fileStrategy;
     this.fileStrategies = fields.req?.config?.fileStrategies;
@@ -204,6 +207,11 @@ class FluxAPI extends Tool {
   }
 
   async _call(data) {
+    const gate = guardAreaEdit(this.areaReq, this.name, 'Flux');
+    if (!gate.ok) {
+      return this.returnValue(gate.message);
+    }
+
     const { action = 'generate', ...imageData } = data;
 
     // Use provided API key for this request if available, otherwise use default

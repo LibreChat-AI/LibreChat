@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import FormData from 'form-data';
 import { once } from 'node:events';
 import { Agent, request } from 'undici';
@@ -125,7 +126,8 @@ describe('getImageData', () => {
 
 describe('readImageResult', () => {
   const { readRemoteFileBuffer: read } = createRemoteFileDownloader();
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  let jpeg: Buffer;
+  let webp: Buffer;
   const servers: Server[] = [];
   const elsewhere = jest.fn((_req: IncomingMessage, res: ServerResponse) => {
     res.end(jpeg);
@@ -142,6 +144,12 @@ describe('readImageResult', () => {
   }
 
   beforeAll(async () => {
+    jpeg = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#112233' } })
+      .jpeg()
+      .toBuffer();
+    webp = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#112233' } })
+      .webp()
+      .toBuffer();
     otherUrl = await listen(elsewhere);
     baseUrl = await listen((req, res) => {
       headers = req.headers;
@@ -202,12 +210,49 @@ describe('readImageResult', () => {
     await expect(result).resolves.toEqual({ ok: false, message: IMAGE_DOWNLOAD_MESSAGE });
   });
 
-  it('keeps the requested format for base64 and reports a response without an image', async () => {
+  it('keeps valid base64 images and rejects empty, non-image, or truncated base64 data', async () => {
     const params = { format: 'webp', read, baseUrl };
+    const encoded = webp.toString('base64');
+    const raw = Buffer.alloc(64 * 64 * 3);
+    for (let i = 0; i < raw.length; i++) {
+      raw[i] = (i * 37) & 255;
+    }
+    const png = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .png()
+      .toBuffer();
+    const bigJpeg = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .jpeg()
+      .toBuffer();
+    const cutPng = png.subarray(0, Math.floor(png.length * 0.4));
+    const cutJpeg = bigJpeg.subarray(0, Math.floor(bigJpeg.length * 0.4));
 
     await expect(
-      readImageResult({ ...params, response: { data: [{ b64_json: 'abc', url: otherUrl }] } }),
-    ).resolves.toEqual({ ok: true, url: 'data:image/webp;base64,abc' });
+      readImageResult({ ...params, response: { data: [{ b64_json: encoded, url: otherUrl }] } }),
+    ).resolves.toEqual({ ok: true, url: `data:image/webp;base64,${encoded}` });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: '!!!' }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: Buffer.from('not-an-image').toString('base64') }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: cutPng.toString('base64') }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: cutJpeg.toString('base64') }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
     await expect(readImageResult({ ...params, response: { data: [] } })).resolves.toEqual({
       ok: false,
       message: EMPTY_IMAGE_MESSAGE,

@@ -6,6 +6,8 @@ import { Response as UndiciResponse } from 'undici';
 import {
   resizeImageToFit,
   describeImageBuffer,
+  verifyBase64Image,
+  verifyImageBuffer,
   prepareGeneratedImage,
   createImageToolArtifact,
   writeGeneratedImageFile,
@@ -172,8 +174,21 @@ describe('generated image artifacts', () => {
     expect(isModelOnlyArtifact(undefined)).toBe(false);
   });
 
-  it('rejects invalid generated image bytes before model delivery', async () => {
+  it('rejects invalid or truncated generated image bytes before model delivery', async () => {
     await expect(createImageToolArtifact(Buffer.alloc(6 * 1024 * 1024))).rejects.toThrow();
+    const raw = randomRawBuffer(64, 64, 3);
+    const png = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .png()
+      .toBuffer();
+    const jpeg = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .jpeg()
+      .toBuffer();
+    await expect(
+      createImageToolArtifact(png.subarray(0, Math.floor(png.length * 0.4))),
+    ).rejects.toThrow();
+    await expect(
+      createImageToolArtifact(jpeg.subarray(0, Math.floor(jpeg.length * 0.4))),
+    ).rejects.toThrow();
   });
 });
 
@@ -277,6 +292,118 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
 
     expect(await describeImageBuffer(svg)).toBeNull();
     expect(await describeImageBuffer(tiff)).toBeNull();
+  });
+
+  it('verifyImageBuffer decodes completely once, preserves bytes on matching format, converts once when asked, and rejects truncated PNG/JPEG', async () => {
+    const raw = randomRawBuffer(64, 64, 3);
+    const png = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .png()
+      .toBuffer();
+    const jpeg = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .jpeg()
+      .toBuffer();
+
+    const kept = await verifyImageBuffer(png, { targetFormat: 'png' });
+    expect(kept?.buffer).toBe(png);
+    expect(kept?.type).toBe('image/png');
+
+    const converted = await verifyImageBuffer(png, { targetFormat: 'webp' });
+    expect(converted?.type).toBe('image/webp');
+    expect((await sharp(converted!.buffer).metadata()).format).toBe('webp');
+
+    expect(await verifyImageBuffer(Buffer.alloc(0))).toBeNull();
+    expect(await verifyImageBuffer(Buffer.from('!!!', 'base64'))).toBeNull();
+    expect(await verifyImageBuffer(png.subarray(0, Math.floor(png.length * 0.4)))).toBeNull();
+    expect(await verifyImageBuffer(jpeg.subarray(0, Math.floor(jpeg.length * 0.4)))).toBeNull();
+    expect(
+      await verifyImageBuffer(png.subarray(0, Math.floor(png.length * 0.4)), {
+        targetFormat: 'webp',
+      }),
+    ).toBeNull();
+  });
+
+  it('verifyImageBuffer rejects a cut-off multi-frame GIF and a WebP with an unreadable second frame while accepting valid animations', async () => {
+    const w = 32;
+    const h = 32;
+    const pages = 3;
+    const raw = Buffer.alloc(w * h * pages * 4);
+    for (let i = 0; i < raw.length; i++) {
+      raw[i] = (i * 53 + (i >> 8) * 19) & 255;
+    }
+    const gif = await sharp(raw, {
+      raw: { width: w, height: h * pages, channels: 4, pageHeight: h },
+    })
+      .gif({ delay: [100, 100, 100], loop: 0 })
+      .toBuffer();
+    const webp = await sharp(raw, {
+      raw: { width: w, height: h * pages, channels: 4, pageHeight: h },
+    })
+      .webp({ lossless: true, delay: [100, 100, 100], loop: 0 })
+      .toBuffer();
+
+    const cutGif = gif.subarray(0, Math.floor(gif.length * 0.6));
+    const badWebp = Buffer.from(webp);
+    const firstAnmf = badWebp.indexOf('ANMF');
+    const secondAnmf = badWebp.indexOf('ANMF', firstAnmf + 4);
+    const chunkLen = badWebp.readUInt32LE(secondAnmf + 4);
+    for (let i = secondAnmf + 40; i < secondAnmf + Math.min(chunkLen, 120); i++) {
+      badWebp[i] = 0xff;
+    }
+
+    expect((await verifyImageBuffer(gif))?.type).toBe('image/gif');
+    expect((await verifyImageBuffer(webp))?.type).toBe('image/webp');
+    expect(await verifyImageBuffer(cutGif)).toBeNull();
+    expect(await verifyImageBuffer(badWebp)).toBeNull();
+    expect(await verifyImageBuffer(cutGif, { targetFormat: 'png' })).toBeNull();
+    expect(await verifyImageBuffer(badWebp, { targetFormat: 'png' })).toBeNull();
+  });
+
+  it('verifyImageBuffer converts AVIF and TIFF when targetFormat is set while refusing them without conversion', async () => {
+    const base = sharp({
+      create: { width: 16, height: 16, channels: 3, background: { r: 20, g: 80, b: 140 } },
+    });
+    const avif = await base.clone().avif().toBuffer();
+    const tiff = await base.clone().tiff().toBuffer();
+
+    expect(await verifyImageBuffer(avif)).toBeNull();
+    expect(await verifyImageBuffer(tiff)).toBeNull();
+
+    const fromAvif = await verifyImageBuffer(avif, { targetFormat: 'png' });
+    const fromTiff = await verifyImageBuffer(tiff, { targetFormat: 'png' });
+    expect(fromAvif?.type).toBe('image/png');
+    expect(fromTiff?.type).toBe('image/png');
+    expect((await sharp(fromAvif!.buffer).metadata()).format).toBe('png');
+    expect((await sharp(fromTiff!.buffer).metadata()).format).toBe('png');
+  });
+
+  it('verifyBase64Image accepts raw or data-URL base64 and returns null for missing, empty, non-string, invalid, or throwing inputs', async () => {
+    const png = await createSmallPng();
+    const b64 = png.toString('base64');
+
+    const raw = await verifyBase64Image(b64);
+    expect(raw?.type).toBe('image/png');
+    expect(raw?.dataUrl).toBe(`data:image/png;base64,${b64}`);
+    expect(raw?.source.equals(png)).toBe(true);
+
+    const prefixed = await verifyBase64Image(`data:image/png;base64,${b64}`, {
+      targetFormat: 'webp',
+    });
+    expect(prefixed?.type).toBe('image/webp');
+    expect(prefixed?.dataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(prefixed?.source.equals(png)).toBe(true);
+
+    for (const bad of [undefined, null, 42, {}, '', '   ', 'data:image/png;base64,', '!!!']) {
+      expect(await verifyBase64Image(bad)).toBeNull();
+    }
+
+    const fromSpy = jest.spyOn(Buffer, 'from').mockImplementationOnce(() => {
+      throw new Error('decode boom');
+    });
+    try {
+      expect(await verifyBase64Image(b64)).toBeNull();
+    } finally {
+      fromSpy.mockRestore();
+    }
   });
 
   it('keeps supported rasters when keepOriginal is enabled and falls back to resize for SVG', async () => {

@@ -8,8 +8,9 @@ import {
 import type { NextFunction, Request, Response } from 'express';
 import type { TImageEdit } from 'librechat-data-provider';
 import type { ImageAreaConfig } from './capability';
-import { isImageAreaOff, supportsImageArea } from './capability';
+import { imageAreaTools, isImageAreaOff } from './capability';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { coversPixels } from './draw';
 
 /** Provider limits of the source image, checked before anything decodes it. */
 export const MAX_AREA_SOURCE_BYTES: number = 50 * 1024 * 1024;
@@ -59,6 +60,7 @@ export type ImageArea = { ok: true; edit: TImageEdit } | { ok: false; code: Imag
 
 /** A symbol, so no request body can supply an area that skipped the checks. */
 const IMAGE_AREA: unique symbol = Symbol('imageArea');
+const areaTools = new WeakMap<object, string[]>();
 
 type AreaRequest = object & { [IMAGE_AREA]?: ImageArea };
 
@@ -69,6 +71,10 @@ type TurnAgent = Promise<{ tools?: string[] | null } | null | undefined>;
 
 export function getImageArea(req?: object | null): ImageArea | undefined {
   return (req as AreaRequest | null | undefined)?.[IMAGE_AREA];
+}
+
+export function getImageAreaTools(req?: object | null): string[] | undefined {
+  return req ? areaTools.get(req) : undefined;
 }
 
 /** What the turn's user message stores, so a retry edits the same area. */
@@ -116,6 +122,10 @@ export async function checkImageArea(
   ) {
     return { ok: false, code: ImageEditErrorCode.imageTooLarge };
   }
+  /* A mask with nothing selected would still start a run the person pays for. */
+  if (!(await coversPixels(edit.shapes, file.width, file.height))) {
+    return { ok: false, code: ImageEditErrorCode.invalid };
+  }
   return { ok: true, edit };
 }
 
@@ -138,21 +148,27 @@ export async function decideImageArea(
   if (!agent) {
     return { ok: false, code: ImageEditErrorCode.checkFailed };
   }
-  if (!supportsImageArea(agent.tools, config)) {
+  const tools = imageAreaTools(agent.tools, config);
+  if (!tools.length) {
     return { ok: false, code: ImageEditErrorCode.notSupported };
   }
-  return checkImageArea(value, req.user as ImageAreaOwner, getFiles);
+  const checked = await checkImageArea(value, req.user as ImageAreaOwner, getFiles);
+  if (checked.ok) {
+    areaTools.set(req, tools);
+  }
+  return checked;
 }
 
 /**
- * The area of the message a replayed turn answers again, found the way the client finds that
- * message: an edited or continued reply answers its own parent, a regeneration the named one.
+ * The message a replayed turn answers again, found the way the client finds that message: an
+ * edited or continued reply answers its own parent, a regeneration the named one. `undefined`
+ * when the chat holds no such message, as after a send that failed before it was saved.
  */
-async function findStoredArea(
+async function findReplayed(
   req: Request,
   user: ImageAreaOwner,
   getMessages: ImageAreaDeps['getMessages'],
-): Promise<unknown> {
+): Promise<{ imageEdit?: unknown } | undefined> {
   const { editedContent, responseMessageId, overrideParentMessageId, overrideConvoId } = req.body;
   /* The chat the client class loads, which an override names before its divider. */
   const conversationId =
@@ -167,10 +183,10 @@ async function findStoredArea(
     return (await getMessages(filter, 'imageEdit parentMessageId'))?.[0];
   };
   if (!editedContent) {
-    return (await find(overrideParentMessageId))?.imageEdit;
+    return find(overrideParentMessageId);
   }
   const reply = await find(responseMessageId);
-  return (await find(reply?.parentMessageId))?.imageEdit;
+  return find(reply?.parentMessageId);
 }
 
 function refuse(res: Response, code: ImageEditErrorCode): void {
@@ -182,6 +198,8 @@ function refuse(res: Response, code: ImageEditErrorCode): void {
 /**
  * Admits a chat turn's area before the model runs. A new message brings its own; a replayed one
  * (regenerate, edited or continued reply) uses what was stored on it, whatever the request says.
+ * One that was never saved brings it again, checked like a new one. Nothing tells the server
+ * that such a message had an area when the request leaves it out, so the client sends it.
  */
 export function createImageAreaGate({ getFiles, getMessages }: ImageAreaDeps) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -193,9 +211,10 @@ export function createImageAreaGate({ getFiles, getMessages }: ImageAreaDeps) {
       return;
     }
     try {
-      const value: unknown = isReplay ? await findStoredArea(req, user, getMessages) : imageEdit;
+      const stored = isReplay ? await findReplayed(req, user, getMessages) : undefined;
+      const value: unknown = stored ? stored.imageEdit : imageEdit;
       if (value == null) {
-        /* A replay takes no new area, so one it cannot honor is refused, not dropped. */
+        /* A saved message takes no new area, so one it cannot honor is refused, not dropped. */
         if (imageEdit != null) {
           refuse(res, ImageEditErrorCode.invalid);
           return;

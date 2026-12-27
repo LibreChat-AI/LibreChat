@@ -3,24 +3,29 @@ const axios = require('axios');
 const mockGuardStoredRequest = jest.fn();
 const mockWriteGeneratedImageFile = jest.fn();
 
-jest.mock('axios', () => ({ post: jest.fn() }));
+jest.mock('axios', () => ({
+  ...jest.requireActual('axios'),
+  post: jest.fn(),
+}));
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'sd-file-id') }));
 jest.mock('@librechat/data-schemas', () => ({
-  logger: { error: jest.fn() },
+  logger: { error: jest.fn(), warn: jest.fn() },
 }));
 jest.mock('@librechat/agents/langchain/tools', () => ({
   Tool: class {},
 }));
-jest.mock('librechat-data-provider', () => ({
-  ContentTypes: {},
-  FileContext: {},
-}));
-jest.mock('@librechat/api', () => ({
-  guardStoredRequest: (...args) => mockGuardStoredRequest(...args),
-  configuredRequestBudget: jest.fn(() => ({})),
-  getBasePath: jest.fn(() => ''),
-  writeGeneratedImageFile: (...args) => mockWriteGeneratedImageFile(...args),
-}));
+jest.mock('@librechat/api', () => {
+  const actual = jest.requireActual('@librechat/api');
+  return {
+    verifyBase64Image: jest.fn((...args) => actual.verifyBase64Image(...args)),
+    EMPTY_IMAGE_MESSAGE: actual.EMPTY_IMAGE_MESSAGE,
+    guardStoredRequest: (...args) => mockGuardStoredRequest(...args),
+    configuredRequestBudget: jest.fn(() => ({})),
+    getBasePath: jest.fn(() => ''),
+    guardAreaEdit: jest.fn((...args) => actual.guardAreaEdit(...args)),
+    writeGeneratedImageFile: (...args) => mockWriteGeneratedImageFile(...args),
+  };
+});
 jest.mock('~/config/paths', () => ({
   imageOutput: '/tmp/sd-test/images',
   clientPath: '/tmp/sd-test',
@@ -93,5 +98,33 @@ describe('StableDiffusionAPI', () => {
     } finally {
       existsSpy.mockRestore();
     }
+  });
+
+  it('rejects a truncated PNG answer without saving a broken file', async () => {
+    const sharp = require('sharp');
+    const raw = Buffer.alloc(64 * 64 * 3);
+    for (let i = 0; i < raw.length; i++) {
+      raw[i] = (i * 37) & 255;
+    }
+    const png = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .png()
+      .toBuffer();
+    const cutPng = png.subarray(0, Math.floor(png.length * 0.4));
+    axios.post.mockResolvedValue({
+      data: { images: [cutPng.toString('base64')], info: '{}' },
+    });
+
+    const tool = new StableDiffusionAPI({
+      override: true,
+      isAgent: true,
+      userId: 'user-1',
+      SD_WEBUI_URL: 'http://localhost:7860',
+    });
+
+    const [text, artifact] = await tool._call({ prompt: 'a cat', negative_prompt: '' });
+
+    expect(text).toMatch(/^Error: No image was returned/);
+    expect(artifact).toEqual({});
+    expect(mockWriteGeneratedImageFile).not.toHaveBeenCalled();
   });
 });
