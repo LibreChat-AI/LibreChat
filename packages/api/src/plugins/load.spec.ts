@@ -419,12 +419,26 @@ describe('loadPlugin', () => {
       expect(diagnostics.map((issue) => issue.location)).toContain('skills/summarize/chain');
     });
 
+    it('keeps files by the names they came with', async () => {
+      const names = ['100%.md', 'Prüfliste (2).md', 'style guide.md', '資料.md'];
+      for (const name of names) {
+        await write(`skills/summarize/${name}`, name);
+      }
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => file.relativePath).sort()).toEqual([...names, 'notes.md'].sort());
+      expect(diagnostics).toEqual([]);
+    });
+
     it('leaves out only the file whose name LibreChat cannot serve', async () => {
-      await write('skills/summarize/style guide.md', 'style');
+      /** Windows itself refuses such names. */
+      if (process.platform === 'win32') {
+        return;
+      }
+      await write('skills/summarize/a "quoted" name.md', 'style');
       const { files, diagnostics } = await loadSkill();
       expect(files.map((file) => file.relativePath)).toEqual(['notes.md']);
       expect(diagnostics.map((issue) => issue.location)).toEqual([
-        'skills/summarize/style guide.md',
+        'skills/summarize/a "quoted" name.md',
       ]);
     });
   });

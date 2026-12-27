@@ -3,6 +3,7 @@ export * from './types';
 export * from './paths';
 export * from './manifest';
 export * from './mcp';
+export * from './names';
 export * from './skills';
 export * from './hooks';
 export * from './load';
