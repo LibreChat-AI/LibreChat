@@ -7739,6 +7739,42 @@ describe('createToolExecuteHandler', () => {
       expect(saveSkillFileContent).not.toHaveBeenCalled();
     });
 
+    const stoppedSkill = {
+      _id: SKILL_ID,
+      name: 'bounded-skill',
+      body: '---\nname: bounded-skill\ndescription: Use for notes\n---\n# Existing\n',
+      description: 'Use for notes',
+      fileCount: 1,
+      version: 1,
+    };
+
+    it('does not overwrite SKILL.md through create_file after a Stop', async () => {
+      const controller = new AbortController();
+      const updateSkill = jest.fn();
+      const handler = makeAuthoringHandler({
+        runSignal: controller.signal,
+        canEditSkill: jest.fn(async () => {
+          controller.abort();
+          return true;
+        }),
+        getSkillByName: jest.fn(async () => stoppedSkill),
+        updateSkill,
+      });
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'stopped_overwrite',
+          name: 'create_file',
+          args: {
+            path: 'skills/bounded-skill/SKILL.md',
+            content: stoppedSkill.body.replace('# Existing', '# Replaced'),
+            overwrite: true,
+          },
+        },
+      ]);
+      expect(result.status).toBe('error');
+      expect(updateSkill).not.toHaveBeenCalled();
+    });
+
     it('blocks authoring hidden skills unless they were primed this turn', async () => {
       const updateSkill = jest.fn();
       const handler = makeAuthoringHandler(

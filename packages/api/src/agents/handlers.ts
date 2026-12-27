@@ -4663,6 +4663,7 @@ async function handleCreateFileCall(
       skill,
       skillName: parsed.skillName,
       content: args.content,
+      signal,
     });
   }
 
