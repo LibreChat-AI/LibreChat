@@ -201,6 +201,23 @@ it('says whose a shared artifact is, and when it is shared with everyone', async
   expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
 });
 
+it('marks the ones that a public link opens, except while they are archived', async () => {
+  const data = [
+    entry('Plan', { isLinked: true }),
+    entry('Menu', { isLinked: true, everyone: true }),
+    entry('Old', { isLinked: true, archivedAt: '2026-12-02T09:00:00.000Z' }),
+  ];
+  listed.mockResolvedValue({ data, nextCursor: null });
+  open();
+  expect(await screen.findByRole('link', { name: 'Plan' })).toHaveAccessibleDescription(
+    'HTML · Version 2 Public link',
+  );
+  expect(screen.getByRole('link', { name: 'Menu' })).toHaveAccessibleDescription(
+    'HTML · Version 2 All users Public link',
+  );
+  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
+});
+
 it('searches once after typing, keeps the search in the address and can clear it', async () => {
   open();
   await screen.findByRole('link', { name: 'Garden' });

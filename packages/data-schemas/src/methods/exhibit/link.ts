@@ -30,6 +30,8 @@ export interface FoundArtifactLink {
   link: LeanArtifactLink;
 }
 
+export type ArtifactLinkEnd = Pick<LeanArtifactLink, 'artifactId' | 'expiresAt' | 'endChosenAt'>;
+
 export interface ExhibitLinkMethods {
   /**
    * The only read across tenants: whoever opens a link has no session, so its id has to say which
@@ -39,6 +41,8 @@ export interface ExhibitLinkMethods {
   findArtifactLinkTenant: (linkId: string) => Promise<FoundArtifactLink | null>;
   /** The link of an artifact, unless it has ended. */
   getArtifactLink: (artifactId: string) => Promise<LeanArtifactLink | null>;
+  /** When the links of these artifacts end. Without those that have none, or whose link has ended. */
+  listArtifactLinkEnds: (artifactIds: string[]) => Promise<ArtifactLinkEnd[]>;
   /** Makes the link, or changes the one that the person has seen. */
   saveArtifactLink: (
     input: SaveArtifactLinkInput,
@@ -110,6 +114,20 @@ export function createExhibitLinkMethods(
       ...active(),
       artifactId,
     }).lean<LeanArtifactLink>();
+  }
+
+  async function listArtifactLinkEnds(artifactIds: string[]): Promise<ArtifactLinkEnd[]> {
+    if (artifactIds.length === 0) {
+      return [];
+    }
+    const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
+    return ArtifactLink.find({
+      ...tenantPartitionFilter('listArtifactLinkEnds'),
+      ...active(),
+      artifactId: { $in: artifactIds },
+    })
+      .select('artifactId expiresAt endChosenAt -_id')
+      .lean<ArtifactLinkEnd[]>();
   }
 
   /** Keeps a version from being pruned. False if it is gone. */
@@ -207,5 +225,11 @@ export function createExhibitLinkMethods(
     return deletedCount > 0;
   }
 
-  return { findArtifactLinkTenant, getArtifactLink, saveArtifactLink, withdrawArtifactLink };
+  return {
+    getArtifactLink,
+    saveArtifactLink,
+    listArtifactLinkEnds,
+    withdrawArtifactLink,
+    findArtifactLinkTenant,
+  };
 }

@@ -63,8 +63,11 @@ const startArtifactSweep = createArtifactSweeper({
 
 const check = createArtifactAccess({ db, hasCapability });
 
+const publicLinks = createPublicLinks({ db, check, logger, env: process.env });
+
 const artifactService = createArtifactService({
   hasCapability,
+  links: publicLinks,
   db,
   store,
   logger,
@@ -128,7 +131,7 @@ const linkHandlers = createLinkHandlers({
   openLink: openPublicLink,
   findHidden: createHiddenPlaces({ db, check, openLink: openPublicLink }),
   audit: createPublicLinkAuditor(db.recordAuditEntry),
-  links: createPublicLinks({ db, check, logger, env: process.env }),
+  links: publicLinks,
 });
 
 const liveHandlers = createLiveHandlers({

@@ -2,6 +2,7 @@ import { memo, useId } from 'react';
 import type { TArtifactEntry } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import type { FormattedActivity } from '~/components/Projects/format';
+import type { TranslationKeys } from '~/hooks';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
@@ -30,6 +31,14 @@ function Row({
     localize('com_ui_exhibit_version', { 0: entry.currentVersion }),
     ...(entry.owner ? [entry.owner] : []),
   ];
+  /** Who can open it besides the people it was given to. While it is archived, its link is off. */
+  const marks: TranslationKeys[] = [];
+  if (entry.everyone) {
+    marks.push('com_ui_exhibit_everyone');
+  }
+  if (entry.isLinked && entry.archivedAt == null) {
+    marks.push('com_ui_exhibit_public_mark');
+  }
   return (
     <div
       data-artifact={entry.artifactId}
@@ -51,11 +60,14 @@ function Row({
             className="text-text-secondary flex min-w-0 items-center gap-2 text-xs"
           >
             <span className="truncate">{facts.join(' · ')}</span>
-            {entry.everyone && (
-              <span className="bg-surface-tertiary text-text-primary shrink-0 rounded-full px-2">
-                {localize('com_ui_exhibit_everyone')}
+            {marks.map((mark) => (
+              <span
+                key={mark}
+                className="bg-surface-tertiary text-text-primary shrink-0 rounded-full px-2"
+              >
+                {localize(mark)}
               </span>
-            )}
+            ))}
           </span>
         </span>
         {changed && (

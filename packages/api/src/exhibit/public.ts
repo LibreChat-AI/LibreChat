@@ -13,7 +13,7 @@ import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { ServerRequest } from '~/types/http';
-import type { ArtifactCaller } from './service';
+import type { ArtifactCaller } from './outcome';
 import { createAdminAuditEmitter, isAuditFailClosed } from '~/admin/audit';
 import { isSharedLinksEnabled } from '~/shared-links/config';
 import { resolveStrictAppConfig } from '~/app/service';
@@ -336,6 +336,7 @@ export interface PublicLinkDeps {
     | 'getRoleByName'
     | 'getArtifactLink'
     | 'saveArtifactLink'
+    | 'listArtifactLinkEnds'
     | 'withdrawArtifactLink'
   >;
   check: CheckArtifactAccess;
@@ -349,6 +350,11 @@ export interface PublicLinkDeps {
  */
 export interface PublicLinks {
   get: (caller: ArtifactCaller, id: string) => Promise<PublicLinkOutcome<PublicLink | null>>;
+  /**
+   * Which of these artifacts have a link that has not ended. Checks nobody's rights: only whoever
+   * may share an artifact may be told. Looks up nothing while public links are switched off.
+   */
+  among: (config: AppConfig, artifactIds: string[]) => Promise<Set<string>>;
   /** The ends the person may choose from, or nothing for who may not make links. */
   ends: (caller: ArtifactCaller) => Promise<TArtifactLinkEnds | undefined>;
   save: (
@@ -454,6 +460,20 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
     return choicesOf(settingsIn(config));
   }
 
+  async function among(config: AppConfig, artifactIds: string[]): Promise<Set<string>> {
+    if (!arePublicLinksOn(config, env)) {
+      return new Set();
+    }
+    const settings = settingsIn(config);
+    const now = Date.now();
+    const rows = await db.listArtifactLinkEnds(artifactIds);
+    return new Set(
+      rows
+        .filter((row) => (endOf(row, settings)?.getTime() ?? Infinity) > now)
+        .map(({ artifactId }) => artifactId),
+    );
+  }
+
   async function get(
     caller: ArtifactCaller,
     id: string,
@@ -539,5 +559,5 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
     }
   }
 
-  return { get, ends, save, withdraw };
+  return { get, ends, save, among, withdraw };
 }

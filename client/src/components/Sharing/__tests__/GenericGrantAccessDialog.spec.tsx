@@ -407,6 +407,28 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     );
   });
 
+  it('says that a public link opens it, whoever it is shared with', () => {
+    for (const shares of [[me], [me, { ...me, id: 'u-2' }]]) {
+      mockUseResourcePermissionState.mockReturnValue(
+        baseState({
+          permissionsData: { principals: shares, public: false },
+          currentShares: shares,
+        }),
+      );
+      const { unmount } = render(
+        <GenericGrantAccessDialog
+          isLinked
+          resourceDbId="a-1"
+          resourceType={ResourceType.ARTIFACT}
+        />,
+      );
+      expect(
+        screen.getByRole('button', { name: 'com_ui_share_var: com_ui_exhibit_public_mark_info' }),
+      ).toHaveTextContent(/^com_ui_exhibit_public_mark$/);
+      unmount();
+    }
+  });
+
   it('claims no audience until the permissions are there', () => {
     mockUseResourcePermissionState.mockReturnValue(
       baseState({ permissionsData: undefined, isLoadingPermissions: true }),

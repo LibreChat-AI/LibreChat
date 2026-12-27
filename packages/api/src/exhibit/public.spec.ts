@@ -418,6 +418,24 @@ describe('managing a public link', () => {
     expect(events).toEqual([]);
   });
 
+  it('is named among other artifacts until it ends or links are switched off', async () => {
+    const { id, owner } = await share();
+    const plain = await make(owner);
+    const among = () => links.among(configNow(), [id, plain.id]);
+    expect(await among()).toEqual(new Set([id]));
+    /** The deployment shortens links that were made before. */
+    publicLinks = { enabled: true, maxDays: 1 };
+    await mongoose.models.ArtifactLink.updateOne(
+      {},
+      { $set: { endChosenAt: new Date(Date.now() - 2 * 86_400_000) } },
+    );
+    expect(await among()).toEqual(new Set());
+    publicLinks = { enabled: true };
+    expect((await among()).size).toBe(1);
+    publicLinks = { enabled: false };
+    expect((await among()).size).toBe(0);
+  });
+
   it('can be ended by whoever manages artifacts, also while links are switched off', async () => {
     const { id, owner } = await share();
     const manager = await join('manager');

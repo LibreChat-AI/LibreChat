@@ -449,6 +449,8 @@ export type TArtifactEntry = TArtifact & {
   owner?: string;
   /** It is shared with everyone, and not only with this person. */
   everyone?: true;
+  /** It has a public link. Only told to whoever may share it. */
+  isLinked?: true;
 };
 export type TArtifactList = { data: TArtifactEntry[]; nextCursor: string | null };
 

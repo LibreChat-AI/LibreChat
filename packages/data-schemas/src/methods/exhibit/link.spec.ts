@@ -278,6 +278,36 @@ describe('tenants', () => {
   });
 });
 
+describe('the ends of many links', () => {
+  it('are those of the artifacts asked for, without what has ended', async () => {
+    const ids = await Promise.all(
+      [1, 2, 3, 4].map(async () => (await create()).artifact.artifactId),
+    );
+    const [lasting, ending, ended, unasked] = ids;
+    const expiresAt = new Date(Date.now() + DAY_MS);
+    unwrap(await save({ artifactId: lasting, expiresAt: null }));
+    unwrap(await save({ artifactId: ending, expiresAt }));
+    unwrap(await save({ artifactId: ended, expiresAt: new Date(Date.now() - 1) }));
+    unwrap(await save({ artifactId: unasked }));
+    const found = await methods.listArtifactLinkEnds([lasting, ending, ended, 'none']);
+    expect(new Map(found.map((end) => [end.artifactId, end.expiresAt]))).toEqual(
+      new Map([
+        [lasting, undefined],
+        [ending, expiresAt],
+      ]),
+    );
+    expect(JSON.stringify(found)).not.toContain('linkId');
+    expect(await methods.listArtifactLinkEnds([])).toEqual([]);
+  });
+
+  it('are kept apart by tenant', async () => {
+    const artifactId = 'same';
+    await within('a', async () => unwrap(await save({ artifactId })));
+    expect(await within('a', () => methods.listArtifactLinkEnds([artifactId]))).toHaveLength(1);
+    expect(await within('b', () => methods.listArtifactLinkEnds([artifactId]))).toEqual([]);
+  });
+});
+
 describe('removal', () => {
   it('takes the link with the artifact', async () => {
     const { artifact } = await create();
