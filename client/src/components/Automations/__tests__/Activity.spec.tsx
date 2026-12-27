@@ -2,8 +2,8 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { dataService, QueryKeys, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type {
   EventActivityPage,
   Subscription,
@@ -228,12 +228,21 @@ function renderActivity(options?: {
   initialEntry?: string;
   canSchedules?: boolean;
   canEvents?: boolean;
+  rolePending?: boolean;
+  roleFailed?: boolean;
 }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const jotaiStore = createStore();
-  const auth = makeAuth(options);
+  const unread = options?.rolePending === true || options?.roleFailed === true;
+  const auth = { ...makeAuth(options), ...(unread && { roles: {} }) };
+  if (options?.roleFailed) {
+    const query = queryClient
+      .getQueryCache()
+      .build(queryClient, { queryKey: [QueryKeys.roles, 'USER'] });
+    query.setState({ status: 'error', error: new Error('down') });
+  }
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <RecoilRoot>
       <QueryClientProvider client={queryClient}>
@@ -250,6 +259,7 @@ function renderActivity(options?: {
   return render(
     <Routes>
       <Route path="/automations" element={<Activity />} />
+      <Route path="/workspace/automations" element={<p data-testid="automations-section" />} />
       <Route path="/c/chat-fixed" element={<FixedRunReview conversationId="chat-fixed" />} />
     </Routes>,
     { wrapper: Wrapper },
@@ -286,6 +296,28 @@ describe('Automations Activity page', () => {
       ],
       has_more: false,
     } as never);
+  });
+
+  it('sends a person with no right to automations to the section, not to an empty list', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    renderActivity({ canSchedules: false, canEvents: false });
+    expect(await screen.findByTestId('automations-section')).toBeInTheDocument();
+  });
+
+  it('turns nobody away while their rights are still loading', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    renderActivity({ rolePending: true });
+    await waitFor(() => expect(service.getAgentEventSetupAccess).toHaveBeenCalled());
+    expect(screen.queryByTestId('automations-section')).toBeNull();
+    expect(screen.queryByText('No activity yet')).toBeNull();
+  });
+
+  it('says a failed role read, not that there is no activity', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    renderActivity({ roleFailed: true });
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No activity yet')).toBeNull();
+    expect(screen.queryByTestId('automations-section')).toBeNull();
   });
 
   it('links the selected fixed occurrence and reissues on a fresh chat load', async () => {

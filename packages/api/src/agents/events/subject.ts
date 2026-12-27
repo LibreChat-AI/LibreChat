@@ -32,6 +32,7 @@ import type {
   Connection,
   ScheduleRunStatus,
   SubscriptionGrantStates,
+  WatchHold,
 } from 'librechat-data-provider';
 import type {
   RunGrantExecution,
@@ -188,7 +189,7 @@ const UNNAMED_REFUSALS: readonly string[] = ['FIRE_REJECTED', 'CONTINUE_REJECTED
 type StartFailure = Pick<AgentTriggerDeliveryFailure, 'code' | 'status'>;
 interface Unrun {
   status: 'refused' | 'missed';
-  error: RunRefusalCode | 'not_started' | 'no_capacity';
+  error: RunRefusalCode | WatchHold | 'not_started' | 'no_capacity';
 }
 
 /** What the row says of an event whose delivery failed for good, by the delivery's code. */
@@ -201,6 +202,10 @@ const UNRUN: Readonly<Record<string, Unrun>> = {
   WATCH_GONE: { status: 'refused', error: 'binding_mismatch' },
   WATCH_STALE: { status: 'refused', error: 'changed' },
   WATCH_NOT_ALLOWED: { status: 'refused', error: 'binding_mismatch' },
+  WATCH_ACCESS_LOST: { status: 'refused', error: 'access_lost' },
+  WATCH_ACCOUNT_UNLINKED: { status: 'refused', error: 'account_unlinked' },
+  WATCH_ACCOUNT_UNSET: { status: 'refused', error: 'account_unset' },
+  WATCH_STOPPED: { status: 'refused', error: 'stopped' },
 };
 
 /** What a row says of an event that got no run. */
@@ -1288,7 +1293,9 @@ export function createSubscriptionHost(deps: {
     };
     const manual = envelope.event.type === MANUAL_SUBSCRIPTION_EVENT;
     const outcome = unrunOf(failure);
-    const unrun = await recordUnrun(ref, subscription, manual ? undefined : payload, outcome);
+    // Neither a manual start nor what a Stop covers has anyone waiting for an answer.
+    const unheard = manual || outcome.error === 'stopped';
+    const unrun = await recordUnrun(ref, subscription, unheard ? undefined : payload, outcome);
     const conversationId = envelope.mode === 'fire' ? envelope.run?.conversationId : undefined;
     if (conversationId == null) return;
     // A row from before may say so as well, as for an event over its trigger's hourly limit.

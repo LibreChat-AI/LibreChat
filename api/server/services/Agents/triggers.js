@@ -88,6 +88,7 @@ const watchContinueAdapter = createWatchContinueResolver({
   },
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   getLast: methods.getLastAgentTriggerLaneDelivery,
+  giveUp: (...args) => require('../Events/subject').giveUp(...args),
 });
 const eventActorAdapter = createAgentEventContinueResolver({
   methods,

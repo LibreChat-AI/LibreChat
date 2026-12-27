@@ -41,11 +41,7 @@ const {
   createDetachedSubagentUsageRecorder,
   sendEvent,
   computeUsageCostUSD,
-  aggregateEmittedUsage,
-  buildPersistedContextUsage,
-  resolveRetainedToolTokens,
-  computeSummaryUsedTokens,
-  priorRunOutputTokens,
+  buildUsageRecord,
   createSubagentUsageSink,
   anyAgentReplaysReasoningContent,
   GenerationJobManager,
@@ -3195,67 +3191,18 @@ class AgentClient extends BaseClient {
     if (signatures && Object.keys(signatures).length > 0) {
       metadata.thoughtSignatures = signatures;
     }
-    const usageEvents = this.usageEmitSink ?? [];
-    /** Persist the breakdown only when the latest snapshot's OWN run completed —
-     *  i.e. a PRIMARY usage event (usage_type == null) from that run's id arrived
-     *  AFTER the snapshot. Matching by run id keeps `completedOutputTokens` a real
-     *  post-snapshot delta even when parallel/direct runs interleave (A snapshot →
-     *  B snapshot → A usage must NOT persist B's snapshot with A's output); an
-     *  interrupted final call that emits no usage falls back to the per-message
-     *  estimate. It still keeps the post-summary snapshot: the summarization detour
-     *  emits an extra snapshot whose following primary usage shares that run's id,
-     *  which the old snapshot-count guard miscounted and wrongly dropped. Events
-     *  without a run id (older lib / resume) match any snapshot for back-compat. */
-    const latestSnapshot = this.contextUsageSink?.latest;
-    const latestSnapshotUsageIndex = this.contextUsageSink?.latestUsageIndex ?? 0;
-    const latestSnapshotRunId = latestSnapshot?.runId;
-    const hasPrimaryAfterSnapshot = usageEvents
-      .slice(latestSnapshotUsageIndex)
-      .some(
-        (event) =>
-          event.usage_type == null &&
-          (latestSnapshotRunId == null ||
-            event.runId == null ||
-            event.runId === latestSnapshotRunId),
-      );
-    if (latestSnapshot && hasPrimaryAfterSnapshot) {
-      /** The counted tool results this turn keeps past that snapshot — only a
-       *  tool-call-limit stop has any; see `resolveRetainedToolTokens`. */
-      metadata.contextUsage = buildPersistedContextUsage(latestSnapshot, usageEvents, {
-        retainedToolTokens: resolveRetainedToolTokens({
-          stoppedAtToolLimit: this.stepLimitReached === true,
-          contentParts: this.contentParts,
-          priorToolCallIds: this.contextUsageSink?.latestToolCallIds,
-          encoding: this.getEncoding(),
-          maxCountChars:
-            this.options?.req?.config?.endpoints?.[EModelEndpoint.agents]
-              ?.maxRetainedToolCountChars,
-        }),
-      });
-    }
-    /** Lightweight summarization marker — persisted whenever this turn compacted
-     *  the context, INDEPENDENT of the snapshot guard above. When the client has
-     *  no usable snapshot on the branch and falls back to the per-message
-     *  estimate, it caps the discarded pre-summary history at this baseline
-     *  instead of re-summing it (the gauge otherwise reads 100% forever). Shared
-     *  with the abort save path via `computeSummaryUsedTokens`. Subtract the
-     *  response's earlier tool-loop outputs (the primaries that preceded the
-     *  latest snapshot, same run): those tokens are inside the snapshot baseline
-     *  AND in the response `tokenCount` the client estimate adds on top, so
-     *  leaving them in the marker double-counts them on a multi-call turn. */
-    const priorOutputTokens = priorRunOutputTokens(
-      usageEvents,
-      latestSnapshotUsageIndex,
-      latestSnapshotRunId,
+    Object.assign(
+      metadata,
+      buildUsageRecord({
+        sink: this.contextUsageSink,
+        events: this.usageEmitSink ?? [],
+        encoding: this.getEncoding(),
+        contentParts: this.contentParts,
+        maxCountChars:
+          this.options?.req?.config?.endpoints?.[EModelEndpoint.agents]?.maxRetainedToolCountChars,
+        stoppedAtToolLimit: this.stepLimitReached === true,
+      }),
     );
-    const summaryUsedTokens = computeSummaryUsedTokens(latestSnapshot, priorOutputTokens);
-    if (summaryUsedTokens != null) {
-      metadata.summaryUsedTokens = summaryUsedTokens;
-    }
-    const usage = aggregateEmittedUsage(usageEvents);
-    if (usage) {
-      metadata.usage = usage;
-    }
     Object.assign(metadata, this.turnContextMetadata);
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
