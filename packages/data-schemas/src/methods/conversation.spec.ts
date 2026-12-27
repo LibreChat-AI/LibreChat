@@ -5077,10 +5077,11 @@ describe('Conversation Operations', () => {
     });
 
     it('finishes the chats already removed when a later delete command fails', async () => {
+      /* Chats without a bookmark are deleted after the bookmarked ones, in any read order. */
       const chats = [
         { conversationId: uuidv4(), tags: ['work'] },
         { conversationId: uuidv4(), tags: ['work'] },
-        { conversationId: uuidv4(), tags: ['urgent'] },
+        { conversationId: uuidv4(), tags: [] },
       ];
       const projects = await ChatProject.create(
         chats.map(({ conversationId }) => ({
