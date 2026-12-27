@@ -1,6 +1,6 @@
 import { extractEnvVariable } from 'librechat-data-provider';
-import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
+import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { MCPOptions, ProgramValues, StdioOptions } from './types';
 import type { RequestBody } from '~/types';
 import { ALLOWED_BODY_FIELDS, isPluginSourced, processMCPEnv } from '~/utils/env';

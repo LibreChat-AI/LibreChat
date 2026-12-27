@@ -3,6 +3,7 @@ import type { MessageContentComplex } from '@librechat/agents';
 import type { TMessage } from 'librechat-data-provider';
 import type { HistoryContextInput, HistoryLedger } from './contextUpdates';
 import type { countFormattedMessageTokens } from './client';
+import type { EventTrigger } from './events/turn';
 import {
   appendEvent,
   prependQuotes,
@@ -24,12 +25,25 @@ type HistoryRow = Parameters<typeof formatMessage>[0]['message'] &
     createdAt?: Date | string;
   };
 
-type PromptRow = {
+export type PromptRow = {
   role: string;
   content: string | MessageContentComplex[];
   name?: string;
   messageId?: string;
 };
+
+/** Adds what the model reads with a message's text: its files, quotes and event. */
+export function addMessageExtras(
+  message: PromptRow,
+  row: Pick<HistoryRow, 'fileContext' | 'quotes'> & { trigger?: EventTrigger },
+  files: TMessage['files'],
+): ReturnType<typeof appendEvent> {
+  if (row.fileContext) prependFileContext(message, row.fileContext);
+  if (Array.isArray(row.quotes) && row.quotes.length > 0) prependQuotes(message, row.quotes);
+  const event = appendEvent(message, row.trigger);
+  applyAttachmentOnlyText(message, files);
+  return event;
+}
 
 function positiveCount(count: number): number {
   return Number.isFinite(count) && count > 0 ? count : 0;
@@ -100,11 +114,8 @@ export function createHistoryPrompt({
     format(row, i, files) {
       const message = base(row);
       const hasFile = Boolean(row.fileContext);
-      if (hasFile) prependFileContext(message, row.fileContext);
       const hasQuotes = Array.isArray(row.quotes) && row.quotes.length > 0;
-      if (hasQuotes) prependQuotes(message, row.quotes);
-      const event = appendEvent(message, row.trigger);
-      applyAttachmentOnlyText(message, files);
+      const event = addMessageExtras(message, row, files);
 
       const isDeferred = deferAll ? row.isCreatedByUser === true : i === deferred;
       if (isDeferred) {

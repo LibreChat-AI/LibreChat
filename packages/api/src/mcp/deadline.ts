@@ -1,5 +1,5 @@
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
+import type { RequestOptions } from '@modelcontextprotocol/client';
 
 /** How long one tool call may take while the server reports progress, unless `maxTimeout` says so. */
 export const DEFAULT_MAX_TOOL_TIMEOUT = 10 * 60_000;
@@ -27,7 +27,7 @@ export async function withDeadline<T>(
   const timer = setTimeout(
     () =>
       deadline.abort(
-        new McpError(ErrorCode.RequestTimeout, 'Maximum total timeout exceeded', {
+        new SdkError(SdkErrorCode.RequestTimeout, 'Maximum total timeout exceeded', {
           maxTotalTimeout: limit,
         }),
       ),

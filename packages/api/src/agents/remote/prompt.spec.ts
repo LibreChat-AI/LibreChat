@@ -1,8 +1,10 @@
+import { Readable } from 'node:stream';
 import { Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
+import type { WebHistoryHost } from './webHistory';
 import type { RemotePromptAgent } from './prompt';
 import type { FileInputHost } from './documents';
 import type { ServerRequest } from '~/types';
@@ -567,7 +569,7 @@ describe('PDF pages in one request', () => {
       'The PDF files in this request have 120 pages together, and the configured model accepts 100.',
   };
 
-  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost {
+  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost & WebHistoryHost {
     const primaryConfig = { id: 'agent', provider, model_parameters: {} };
     /** Pages are counted in a process of its own, which may start slowly on a busy machine. */
     const config = { fileConfig: { pdfPageCount: { timeoutMs: 10_000 } } } as AppConfig;
@@ -577,6 +579,7 @@ describe('PDF pages in one request', () => {
       primaryConfig,
       recipients: [primaryConfig],
       getOwnedFiles: jest.fn(),
+      getOwnedFileContents: jest.fn(),
       getStrategyFunctions: jest.fn(),
     };
   }
@@ -677,6 +680,53 @@ describe('PDF pages in one request', () => {
       note,
       expect.objectContaining({ type: 'file', source_type: 'base64' }),
     ]);
+  });
+
+  it('gives documents of web chat and of the request names of their own for Bedrock', async () => {
+    const small = pdf('report', 1);
+    const files = host(Providers.BEDROCK);
+    const stored = {
+      file_id: 'web',
+      user: 'owner',
+      type: 'application/pdf',
+      bytes: 9,
+      source: 's3',
+    };
+    const bytes = Buffer.from(small.file_data.split(',')[1], 'base64');
+    const input = [asks(small)];
+    const submitted = convertInputToMessages(input);
+    const previousMessages = [
+      { messageId: 'q', role: 'user' as const, content: 'Read it', files: [{ file_id: 'web' }] },
+    ];
+    const agent: RemotePromptAgent = { id: 'agent', provider: Providers.BEDROCK };
+    const { formattedMessages, storedMessages } = await prepareRemoteResponsePrompt(
+      {
+        input,
+        submitted,
+        previousMessages,
+        chain: [],
+        handoffAgents: [],
+        background: false,
+        primaryConfig: agent,
+        inputMessages: submitted,
+        modelBoundAgents: [agent],
+        conversationId: 'conversation',
+      },
+      {
+        files: {
+          ...files,
+          getOwnedFileContents: jest.fn(async () => [
+            { ...stored, filename: small.filename, filepath: '/report.pdf' } as never,
+          ]),
+          getStrategyFunctions: jest.fn(() => ({
+            getDownloadStream: async () => Readable.from([bytes]),
+          })),
+        },
+      },
+    );
+    const names = JSON.stringify(formattedMessages).match(/"name":"report[^"]*"/g);
+    expect(names).toEqual(['"name":"report_pdf"', '"name":"report_pdf (2)"']);
+    expect(storedMessages[0].content).toBe('Read it');
   });
 
   it('refuses a Responses message whose own PDFs pass the limit', async () => {

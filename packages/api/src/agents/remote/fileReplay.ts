@@ -3,8 +3,8 @@ import type {
   InternalMessage,
   InternalToolCallPart,
 } from '../responses/service';
+import type { AdmittedFileSize, FileInputHost, ResolvedInputMediaBlock } from './documents';
 import type { InputFileContent, InputImageContent, InputItem } from '../responses/types';
-import type { FileInputHost, ResolvedInputMediaBlock } from './documents';
 import type { ResponseFileCipherFactory } from './fileCipher';
 import { FileInputError, hasNonPersistableDocumentUrl } from './documentUrl';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
@@ -200,6 +200,8 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   submitted: InternalMessage[];
   previousMessages: Omit<H, 'responseFileReplay'>[];
   messages: (T & { responseFileReplay?: string })[];
+  /** The sizes of the files that API callers sent, now and earlier. */
+  files: AdmittedFileSize[];
 }> {
   const { input, submitted, chain, history, host, conversationId } = params;
   const replay = history.some((row) => row.responseFileReplay)
@@ -210,6 +212,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   if (priorFiles.length) assertInspectableFileInput(host.req.config?.filters, priorFiles);
   const digests = new Map<object, string>();
   const leftOut = new Set<object>();
+  const files: AdmittedFileSize[] = [];
   const combined: string | InputItem[] = priorFiles.length
     ? [
         { role: 'user', content: filesOf(prior, false) },
@@ -221,6 +224,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     ...host,
     documentDigests: digests,
     leftOut,
+    admittedFiles: files,
     replayedParts: priorFiles.length ? new Set(priorFiles) : undefined,
   });
   const current = resolved
@@ -235,6 +239,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     ? requireResponseFileCipher(host.getFileCipher)
     : undefined;
   return {
+    files,
     submitted: current,
     previousMessages: priorFiles.length
       ? history.map((row, i) => {

@@ -1046,7 +1046,9 @@ describe('reinitMCPServer — runtime BODY placeholder pre-check (issue #14074)'
 });
 
 describe('reinitMCPServer — refused saved credentials', () => {
-  const { StreamableHTTPError } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const { SdkErrorCode, SdkHttpError } = require('@modelcontextprotocol/client');
+  const httpError = (status, message) =>
+    new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, message, { status });
   const user = { id: 'user-123' };
   const serverName = 'Thingy';
   const serverConfig = {
@@ -1064,7 +1066,7 @@ describe('reinitMCPServer — refused saved credentials', () => {
 
   it('reports them without starting a sign-in or returning what the server wrote', async () => {
     mockGetConnection.mockRejectedValue(
-      new StreamableHTTPError(401, 'Error POSTing to endpoint: authentication failed, OAuth only'),
+      httpError(401, 'Error POSTing to endpoint: authentication failed, OAuth only'),
     );
 
     const result = await reinitMCPServer({ user, serverName, serverConfig, userMCPAuthMap });
@@ -1081,8 +1083,8 @@ describe('reinitMCPServer — refused saved credentials', () => {
   });
 
   it.each([
-    [new StreamableHTTPError(403, 'SERVER-TEXT'), 'credentials_rejected'],
-    [new StreamableHTTPError(500, 'SERVER-TEXT HTTP 401'), 'initialization_failed'],
+    [httpError(403, 'SERVER-TEXT'), 'credentials_rejected'],
+    [httpError(500, 'SERVER-TEXT HTTP 401'), 'initialization_failed'],
   ])('does not report a server that gave no tool list as connected: %s', async (error, reason) => {
     mockGetConnection.mockResolvedValue({
       fetchOrderedToolsSnapshot: jest
