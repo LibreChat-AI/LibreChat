@@ -806,6 +806,7 @@ const ChatForm = memo(function ChatForm({
             onStartNewChat={startQueuedInNewChat}
           />
           <SignIn
+            index={index}
             conversation={conversation}
             chosen={chosenServers}
             showTools={showTools}

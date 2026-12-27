@@ -1,5 +1,6 @@
 import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
+import { isSubmittingFamily } from '@librechat/chat/react';
 import { act, render, screen } from '@testing-library/react';
 import type { MCPServerStatus, MCPServersListResponse } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
@@ -14,13 +15,17 @@ let mockViews: Record<string, MCPConnectionView> = {};
 let mockServers: MCPServersListResponse = {};
 const mockConnect = jest.fn();
 const mockStatusQuery = jest.fn();
+const mockRefetch = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: undefined }),
   useGetAgentByIdQuery: (_id: unknown, config: { enabled: boolean }) => ({
     data: config.enabled ? mockAgent : undefined,
   }),
-  useMCPConnectionStatusQuery: (config: { enabled: boolean }) => mockStatusQuery(config.enabled),
+  useMCPConnectionStatusQuery: (config: { enabled: boolean }) => {
+    mockStatusQuery(config.enabled);
+    return { refetch: mockRefetch };
+  },
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
@@ -83,6 +88,7 @@ function show({
   const tree = () => (
     <Provider store={session}>
       <SignIn
+        index={0}
         conversation={{ ...conversation } as TConversation}
         chosen={mcp}
         showTools={showTools}
@@ -100,6 +106,7 @@ const signIn = (name: string) =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRefetch.mockReset();
   session = createStore();
   mockAgent = undefined;
   mockReady = true;
@@ -155,6 +162,35 @@ describe('SignIn', () => {
     mockReady = true;
     show({ agentId: 'agent_1' });
     expect(mockStatusQuery).toHaveBeenLastCalledWith(true);
+  });
+
+  it('reads the status once more when an answer ends, and shows a sign-in that ended meanwhile', () => {
+    mockAgent = { mcpServerNames: ['linear'] };
+    mockViews = { linear: signedIn() };
+    const update = show({ agentId: 'agent_1' });
+    expect(line()).toBeEmptyDOMElement();
+
+    act(() => session.set(isSubmittingFamily(0), true));
+    update();
+    expect(mockRefetch).not.toHaveBeenCalled();
+
+    mockRefetch.mockImplementation(() => (mockViews = { linear: ended() }));
+    act(() => session.set(isSubmittingFamily(0), false));
+    update();
+    update();
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(line()).toHaveTextContent('com_ui_mcp_sign_in_ended:Linear');
+  });
+
+  it.each([
+    ['whose agent has no servers', 0, []],
+    ['when the answer was in another pane', 1, ['linear']],
+  ])('does not read the status again in a chat %s', (_name, pane, mcpServerNames) => {
+    mockAgent = { mcpServerNames };
+    show({ agentId: 'agent_1' });
+    act(() => session.set(isSubmittingFamily(pane), true));
+    act(() => session.set(isSubmittingFamily(pane), false));
+    expect(mockRefetch).not.toHaveBeenCalled();
   });
 
   it('reads the servers of the agent, not those chosen for other chats', () => {

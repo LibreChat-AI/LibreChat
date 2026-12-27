@@ -1,9 +1,10 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Constants } from 'librechat-data-provider';
 import { Button, IconButton } from '@librechat/client';
+import { useIsSubmitting } from '@librechat/chat/react';
 import type { TConversation } from 'librechat-data-provider';
 import {
   useGetAgentByIdQuery,
@@ -20,11 +21,13 @@ const none: string[] = [];
 
 /** One line above the message box while a sign-in to an MCP server that this chat uses has ended. */
 function SignIn({
+  index,
   conversation,
   chosen,
   showTools,
   onDone,
 }: {
+  index: number;
   conversation: TConversation | null;
   /** The servers of a chat without an agent, chosen in the message box or set by its model spec. */
   chosen?: string[];
@@ -51,7 +54,9 @@ function SignIn({
 
   /** Fills the cache that the manager reads. The tools of the message box do so elsewhere. */
   const ready = useCatalogReady('mcpServers');
-  useMCPConnectionStatusQuery({ enabled: ready && !showTools && used.length > 0 });
+  const { refetch } = useMCPConnectionStatusQuery({
+    enabled: ready && !showTools && used.length > 0,
+  });
   const { connectServer, connectionViews, availableMCPServersMap } = useMCPServerManager({
     conversationId,
     storageContextKey,
@@ -77,6 +82,17 @@ function SignIn({
       setClosed(closed.filter((name) => !connectionViews[name]?.canUse));
     }
   }, [closed, connectionViews, setClosed]);
+
+  /** A sign-in can end while the chat stays open, so each finished answer reads the status once. */
+  const answering = useIsSubmitting(index);
+  const wasAnswering = useRef(answering);
+  useEffect(() => {
+    const finished = wasAnswering.current && !answering;
+    wasAnswering.current = answering;
+    if (finished && ready && used.length > 0) {
+      void refetch({ cancelRefetch: false });
+    }
+  }, [answering, ready, used, refetch]);
 
   const signedIn = server != null && connectionViews[server]?.canUse === true;
   useEffect(() => {
