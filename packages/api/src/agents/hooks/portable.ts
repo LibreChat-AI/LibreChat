@@ -259,6 +259,8 @@ export function registerPortableToolHooks(options: RegisterPortableHooksOptions)
     for (const handler of hooks.PreToolUse ?? []) {
       registry.register('PreToolUse', {
         timeout,
+        /** §7.3.6: a guard judges the arguments the tool will get, after every rewrite. */
+        final: true,
         hooks: [
           async (input, signal) => {
             const fields = { ...common, ...toolFields(input) };

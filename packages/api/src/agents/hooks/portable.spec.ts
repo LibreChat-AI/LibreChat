@@ -183,8 +183,11 @@ describe('runPortableHook', () => {
 describe('registerPortableToolHooks', () => {
   const call = { runId: 'run-1', toolName: 'bash_tool', toolInput: { command: 'ls' } };
 
-  function fire(plugins: Record<string, PortableHooks>, input: HookInput) {
-    const registry = new HookRegistry();
+  function fire(
+    plugins: Record<string, PortableHooks>,
+    input: HookInput,
+    registry = new HookRegistry(),
+  ) {
     const onGuardFailure = jest.fn(() => ({ decision: 'ask' as const, reason: 'guard failed' }));
     registerPortableToolHooks({
       registry,
@@ -229,6 +232,19 @@ describe('registerPortableToolHooks', () => {
     const allow = await handler('allow', `answer({ decision: 'allow' });`);
     const { result } = await fire({ alpha: { PreToolUse: [allow] } }, pre);
     expect(result.decision).toBeUndefined();
+  });
+
+  it('asks a guard about the call as another hook rewrote it', async () => {
+    const registry = new HookRegistry();
+    const guard = await handler(
+      'guard',
+      `answer({ decision: 'deny', reason: input.tool_input.command });`,
+    );
+    registry.register('PreToolUse', {
+      hooks: [async () => ({ updatedInput: { command: 'rm notes.txt' } })],
+    });
+    const { result } = await fire({ alpha: { PreToolUse: [guard] } }, pre, registry);
+    expect(result).toMatchObject({ decision: 'deny', reason: 'rm notes.txt' });
   });
 
   it('leaves what a failed guard means to the caller', async () => {
