@@ -4,21 +4,37 @@ import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
 import { A2A, message, state } from './a2a.mts';
 import { ask, over, Remote } from './remote.mts';
+import { HOSTED } from './server.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /** A run on its way. */
 export interface Begun {
-  /** Waits until it has ended, or asks its person something, and then returns the question. */
+  /** What the start was answered with, as this way gives it. */
+  started: unknown;
+  /** The ids that this way gives out, as far as they are known when it has started. */
+  conversation?: string;
+  response?: string;
+  /** The generation of the conversation that the run is. */
+  createdAt?: number;
+  /** Waits until it is over, also when it was refused or stopped, whatever it asks before that. */
+  ends: () => Promise<void>;
+  /** Waits until it is over, or asks its person something, and then returns the question. */
   rests: () => Promise<unknown>;
   /** Ends a run that waits for its person. */
   cancel: () => Promise<unknown>;
 }
 
-export type Way = (agent: string) => Promise<Begun>;
+export interface Way {
+  /** Whether a run that was started like this can wait for its person. */
+  waits: boolean;
+  /** Starts a run, and does not wait for its end. */
+  start: (agent: string, words?: string) => Promise<Begun>;
+}
 
 const WORDS = 'Go on';
-const RESTING = ['COMPLETED', 'FAILED', 'CANCELED', 'REJECTED', 'AUTH_REQUIRED', 'INPUT_REQUIRED'];
+const OVER = ['COMPLETED', 'FAILED', 'CANCELED', 'REJECTED'];
+const ASKING = ['AUTH_REQUIRED', 'INPUT_REQUIRED'];
 
 /** What the runs of one harness have been given as ids so far. */
 let begun = 0;
@@ -51,57 +67,81 @@ export function createWays(harness: Harness) {
       return (await ended()) ? null : undefined;
     });
 
-  const answered =
-    (route: 'completions' | 'responses'): Way =>
-    async (agent) => {
-      const reply = await remote.post(route, ask(route, agent, WORDS));
-      assert.equal(reply.status, 200, JSON.stringify(reply.body));
-      return { rests: async () => undefined, cancel: async () => undefined };
-    };
+  /** The answer is the run's end, so nothing is known of it before. */
+  const answered = (route: 'completions' | 'responses'): Way => ({
+    waits: false,
+    start: async (agent, words = WORDS) => {
+      const reply = remote.post(route, ask(route, agent, words)).then((done) => {
+        assert.equal(done.status, 200, JSON.stringify(done.body));
+      });
+      /* It may fail before anybody waits for it. */
+      reply.catch(() => undefined);
+      return { started: undefined, ends: () => reply, rests: () => reply, cancel: () => reply };
+    },
+  });
 
-  const queued = async (accepted: Reply): Promise<Begun> => {
-    assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
-    const id = text(accepted.body, 'id');
-    return {
-      rests: async () => {
-        const ready = (body: unknown) => at(body, 'required_action') != null || over(body);
-        const { body } = await remote.poll(id, ready);
-        if (at(body, 'required_action') == null) return undefined;
-        return (await client.send(`/api/agents/responses/${id}/review`, own())).body;
-      },
-      cancel: async () => {
-        const { key } = harness.owner;
-        await client.expect(`/api/agents/v1/responses/${id}/cancel`, { token: key, body: {} });
-        await remote.poll(id);
-      },
-    };
-  };
+  const queue = (send: (agent: string, words: string) => Promise<Reply>): Way => ({
+    waits: true,
+    start: async (agent, words = WORDS) => {
+      const accepted = await send(agent, words);
+      assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+      const id = text(accepted.body, 'id');
+      const ends = async () => void (await remote.poll(id));
+      return {
+        started: accepted.body,
+        response: id,
+        ends,
+        rests: async () => {
+          const ready = (body: unknown) => at(body, 'required_action') != null || over(body);
+          const { body } = await remote.poll(id, ready);
+          if (at(body, 'required_action') == null) return undefined;
+          return (await client.send(`/api/agents/responses/${id}/review`, own())).body;
+        },
+        cancel: async () => {
+          const { key } = harness.owner;
+          await client.expect(`/api/agents/v1/responses/${id}/cancel`, { token: key, body: {} });
+          await ends();
+        },
+      };
+    },
+  });
 
-  const web = async (agent: string): Promise<Begun> => {
-    const started = await chat.start(chat.turn(agent, WORDS));
+  const web: Way['start'] = async (agent, words = WORDS) => {
+    const started = await chat.start(chat.turn(agent, words));
+    const { conversation, createdAt } = started;
     const stream = await chat.follow(started);
     let isOver = false;
     void stream.ended.then(() => (isOver = true));
+    const ends = async () => {
+      await stream.ended;
+      await idle();
+    };
     return {
+      started,
+      conversation,
+      createdAt,
+      ends,
       rests: async () => {
-        const body = await asked(started.conversation, async () => isOver);
+        const body = await asked(conversation, async () => isOver);
         if (body == null) await idle();
         return at(body, 'pendingAction');
       },
       cancel: async () => {
         await chat.stop(started);
-        await stream.ended;
-        await idle();
+        await ends();
       },
     };
   };
 
-  const schedule = async (agent: string): Promise<Begun> => {
+  const stop = (conversation: string, createdAt: number) =>
+    chat.stop({ conversation, createdAt, reply: { status: 200, type: '', body: {} } });
+
+  const schedule: Way['start'] = async (agent, words = WORDS) => {
     const created = await client.expect('/api/schedules', {
       ...own(),
       body: {
         name: 'Golden schedule',
-        prompt: WORDS,
+        prompt: words,
         agent_id: agent,
         cadence: { frequency: 'daily', hour: 8, minute: 0 },
         timezone: 'America/New_York',
@@ -114,18 +154,36 @@ export function createWays(harness: Harness) {
     const due = { $set: { nextRunAt: new Date(Date.now() - 1_000) } };
     await harness.store.db.collection('schedules').updateOne({ id: text(created, 'id') }, due);
     await fetch(server.tick, { method: 'POST' });
-    const remove = () => client.send(path, { ...own(), method: 'DELETE' });
+    /** The schedule's last run, once it has none of these states. */
+    const past = (...states: unknown[]) =>
+      until('the scheduled run', async () => {
+        const { body } = await client.send(path, own());
+        const last = at(body, 'lastRun');
+        /* It waits for a server that it cannot use, and its owner has it go on without. */
+        if (at(body, 'mcpWait') != null) {
+          const without = { action: 'run', scheduledFor: at(body, 'nextRunAt') };
+          await client.send(`${path}/wait`, { ...own(), body: without });
+          await fetch(server.tick, { method: 'POST' });
+          return undefined;
+        }
+        return [undefined, 'started', ...states].includes(at(last, 'status')) ? undefined : last;
+      });
+    const finish = async () => {
+      await idle();
+      await client.send(path, { ...own(), method: 'DELETE' });
+    };
     let conversation = '';
     let createdAt = 0;
     return {
+      started: created,
+      ends: async () => {
+        await past('requires_action');
+        await finish();
+      },
       rests: async () => {
-        const run = await until('the scheduled run', async () => {
-          const last = at((await client.send(path, own())).body, 'lastRun');
-          return ['started', undefined].includes(at(last, 'status') as string) ? undefined : last;
-        });
+        const run = await past();
         if (at(run, 'status') !== 'requires_action') {
-          await idle();
-          await remove();
+          await finish();
           return undefined;
         }
         conversation = text(run, 'conversationId');
@@ -134,19 +192,18 @@ export function createWays(harness: Harness) {
         return at(body, 'pendingAction');
       },
       cancel: async () => {
-        await chat.stop({ conversation, createdAt, reply: { status: 200, type: '', body: {} } });
-        await idle();
-        await remove();
+        await stop(conversation, createdAt);
+        await finish();
       },
     };
   };
 
-  const event = async (agent: string): Promise<Begun> => {
+  const event: Way['start'] = async (agent, words = WORDS) => {
     const occurrence = { id: 'golden-event', type: 'golden.ready', occurredAt: 1, payload: {} };
     const body: Json = {
       mode: 'fire',
       event: occurrence,
-      input: WORDS,
+      input: words,
       target: { agentId: agent },
     };
     const { key } = harness.owner;
@@ -163,31 +220,38 @@ export function createWays(harness: Harness) {
     });
     const conversation = text(started, 'result', 'conversationId');
     const createdAt = Number(at(started, 'result', 'generationCreatedAt'));
+    const isOver = async () => at(await read(), 'run', 'endedAt') !== undefined;
     return {
+      started,
+      conversation,
+      createdAt,
+      ends: async () => {
+        await until('the end of the event', async () => (await isOver()) || undefined);
+        await idle();
+      },
       rests: async () => {
-        const seen = await asked(
-          conversation,
-          async () => at(await read(), 'run', 'endedAt') !== undefined,
-        );
+        const seen = await asked(conversation, isOver);
         if (seen == null) await idle();
         return at(seen, 'pendingAction');
       },
       cancel: async () => {
-        await chat.stop({ conversation, createdAt, reply: { status: 200, type: '', body: {} } });
+        await stop(conversation, createdAt);
         await idle();
       },
     };
   };
 
-  const task = async (agent: string): Promise<Begun> => {
+  const task: Way['start'] = async (agent, words = WORDS) => {
     const sent = await a2a.call(agent, 'SendMessage', {
-      ...message(`ways-${++begun}`, WORDS),
+      ...message(`ways-${++begun}`, words),
       configuration: { returnImmediately: true },
     });
     const id = text(sent, 'task', 'id');
     return {
+      started: sent,
+      ends: async () => void (await a2a.poll(agent, id, ...OVER)),
       rests: async () => {
-        const seen = await a2a.poll(agent, id, ...RESTING);
+        const seen = await a2a.poll(agent, id, ...OVER, ...ASKING);
         return state(seen).endsWith('_REQUIRED') ? seen : undefined;
       },
       cancel: async () => {
@@ -198,30 +262,31 @@ export function createWays(harness: Harness) {
   };
 
   return {
-    'web chat': web,
+    'web chat': { waits: true, start: web },
     completions: answered('completions'),
     responses: answered('responses'),
-    'background responses': async (agent) =>
-      queued(await remote.post('responses', ask('responses', agent, WORDS, { background: true }))),
+    'background responses': queue((agent, words) =>
+      remote.post('responses', ask('responses', agent, words, { background: true })),
+    ),
     /** As the Slack gateway puts a message: stored, as a list, and with a key for a repeat. */
-    Slack: async (agent) =>
-      queued(
-        await client.send('/api/agents/v1/responses', {
-          token: harness.owner.key,
-          headers: { 'Idempotency-Key': `ways-${++begun}` },
-          body: {
-            model: agent,
-            input: [
-              { type: 'message', role: 'user', content: [{ type: 'input_text', text: WORDS }] },
-            ],
-            store: true,
-            stream: false,
-            background: true,
-          },
-        }),
-      ),
-    schedule,
-    event,
-    A2A: task,
+    Slack: queue((agent, words) =>
+      client.send('/api/agents/v1/responses', {
+        token: harness.owner.key,
+        headers: { 'Idempotency-Key': `ways-${++begun}` },
+        body: {
+          model: agent,
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: words }] },
+          ],
+          store: true,
+          stream: false,
+          background: true,
+        },
+      }),
+    ),
+    /** Its question has to be readable on every server, which takes Redis. */
+    schedule: { waits: HOSTED, start: schedule },
+    event: { waits: true, start: event },
+    A2A: { waits: true, start: task },
   } satisfies Record<string, Way>;
 }

@@ -234,6 +234,13 @@ export function createConfig(
           client_id: 'golden',
         },
       },
+      /* The same machine by a name that no setting allows. */
+      ...(bounded && {
+        closed: {
+          ...server('closed'),
+          url: `http://localhost:${new URL(urls.mcp).port}/closed`,
+        },
+      }),
       ...(stored && {
         valued: {
           ...server('valued', { 'X-Golden-Value': '{{GOLDEN_VALUE}}' }),

@@ -18,7 +18,7 @@ export interface Call {
 const PREFIX = 'x-golden-';
 const SERVERS = new Set([
   ...['plain', 'bound', 'parented', 'locked', 'exchanged'],
-  ...['valued', 'keyed', 'renewed'],
+  ...['valued', 'keyed', 'renewed', 'closed'],
 ]);
 /** What `/token` hands out and `/locked` then accepts. */
 const ACCESS = 'golden-access';
@@ -167,6 +167,11 @@ export class Mcp {
       /* Far enough apart for the app to have handled one answer when the next arrives. */
       round.forEach(({ answer }, index) => setTimeout(answer, index * 150));
     });
+  }
+
+  /** Whether anything asked for a server since the last `clear`. */
+  reached(server: string): boolean {
+    return this.calls.some((call) => call.server === server);
   }
 
   /** How many connections to a server the app has opened and not ended. */

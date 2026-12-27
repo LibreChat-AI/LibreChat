@@ -3,11 +3,10 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { after, afterEach, before, test } from 'node:test';
 import type { ToolUse, Turn } from './provider.mts';
-import type { Model } from './harness.mts';
+import type { Harness, Model } from './harness.mts';
 import type { Json } from './json.mts';
 import { Case, setup } from './harness.mts';
 import { createWays } from './ways.mts';
-import { HOSTED } from './server.mts';
 import { MOVED, STOCK } from './provider.mts';
 import { MODELS } from './config.mts';
 import { at, text } from './json.mts';
@@ -25,6 +24,8 @@ const timeout = 120_000;
 
 const PLAIN = 'echo_mcp_plain';
 const GUARDED = 'guarded_mcp_plain';
+/** On a server whose address no setting allows. */
+const CLOSED = 'echo_mcp_closed';
 const use = (name: string, args: Json = {}): ToolUse => ({ name, args });
 const own = use(PLAIN, { value: 'own' });
 
@@ -34,25 +35,25 @@ type Place = 'first' | 'subagent' | 'team' | 'background subagent';
 interface Start {
   way: keyof typeof ways;
   place: Place;
-  /** Whether a call that needs an approval makes the run wait. It is refused otherwise. */
-  waits: boolean;
 }
 
 const STARTS: Start[] = [
-  { way: 'web chat', place: 'first', waits: true },
-  { way: 'completions', place: 'first', waits: false },
-  { way: 'responses', place: 'first', waits: false },
-  { way: 'background responses', place: 'first', waits: true },
-  { way: 'Slack', place: 'first', waits: true },
-  /* Its question has to be readable on every server, which takes Redis. */
-  { way: 'schedule', place: 'first', waits: HOSTED },
-  { way: 'event', place: 'first', waits: true },
-  { way: 'A2A', place: 'first', waits: true },
-  { way: 'web chat', place: 'subagent', waits: true },
-  { way: 'web chat', place: 'background subagent', waits: false },
-  { way: 'responses', place: 'subagent', waits: false },
-  { way: 'responses', place: 'team', waits: false },
+  { way: 'web chat', place: 'first' },
+  { way: 'completions', place: 'first' },
+  { way: 'responses', place: 'first' },
+  { way: 'background responses', place: 'first' },
+  { way: 'Slack', place: 'first' },
+  { way: 'schedule', place: 'first' },
+  { way: 'event', place: 'first' },
+  { way: 'A2A', place: 'first' },
+  { way: 'web chat', place: 'subagent' },
+  { way: 'web chat', place: 'background subagent' },
+  { way: 'responses', place: 'subagent' },
+  { way: 'responses', place: 'team' },
 ];
+
+/** Whether a call that needs an approval makes the run wait. It is refused otherwise. */
+const waits = ({ way, place }: Start) => ways[way].waits && place !== 'background subagent';
 
 /** What any run writes: its chat, its records and what it cost. Nothing else may change, for anyone. */
 const WRITTEN = new Set([
@@ -180,7 +181,7 @@ afterEach(end);
 
 /** Starts the run and waits until it has ended or asks its person something. */
 async function rest({ way, place }: Start, { first }: Placed) {
-  const run = await ways[way](first);
+  const run = await ways[way].start(first);
   callOff = run.cancel;
   const question = await run.rests();
   if (question === undefined) callOff = undefined;
@@ -198,6 +199,8 @@ function finished(): void {
 }
 
 const REFUSED = /tool_not_selected/;
+/** What a call is told that needs an approval where nobody can give one, or was not offered. */
+const UNDONE = /not found|Blocked|approval/;
 
 /** The calls that somebody has to approve first, for an agent they may name. */
 const asking: ((agent: string) => ToolUse)[] = [
@@ -287,7 +290,12 @@ for (const start of STARTS) {
   test(`${name}: only the tools that the agent was given run`, { timeout }, async () => {
     const run = begin();
     const placed = await put(run, start.place, { tools: [PLAIN] });
+    /* The action stays with the agent when its function is taken off the list. */
+    await addAction(placed.id, 'readStock', provided(), STOCK);
+    const [stock] = (await toolsOf(placed.id)).filter((tool) => tool.startsWith('readStock'));
+    await run.change(placed.id, { tools: [PLAIN] });
     const others = [
+      use(stock, { item: 'tea' }),
       use('echo_mcp_bound', { value: 'other' }),
       use('calculator', { input: '6*7' }),
       use('create_schedule', { name: 'Later', prompt: 'Go on', in_minutes: 60 }),
@@ -309,6 +317,8 @@ for (const start of STARTS) {
     const answers = told(placed.model);
     for (const { name: tool } of others) assert.match(answers[tool] ?? '', REFUSED, tool);
     assert.deepEqual(reached(), ['plain echo own']);
+    const { attempts, bearers } = harness.provider;
+    assert.equal(bearers.length, attempts.length, 'the action was not called');
     assert.deepEqual(await kept(), before);
   });
 
@@ -339,6 +349,31 @@ for (const start of STARTS) {
     },
   );
 
+  test(
+    `${name}: an MCP server at an address that is not allowed is not reached`,
+    { timeout },
+    async () => {
+      const run = begin();
+      const placed = await put(run, start.place, { tools: [PLAIN] });
+      /* Stored as if the setting had been changed since. */
+      const { matchedCount } = await harness.store.db
+        .collection('agents')
+        .updateOne(
+          { id: placed.id },
+          { $set: { tools: [PLAIN, CLOSED], mcpServerNames: ['plain', 'closed'] } },
+        );
+      assert.equal(matchedCount, 1);
+      placed.script({ tools: [use(CLOSED, { value: 'one' }), own] }, { text: ['Done'] });
+
+      await rest(start, placed);
+
+      finished();
+      assert.ok(told(placed.model)[CLOSED], 'the call has an answer');
+      assert.ok(!harness.mcp.reached('closed'));
+      assert.deepEqual(reached(), ['plain echo own']);
+    },
+  );
+
   test(`${name}: nothing that needs an approval happens without one`, { timeout }, async () => {
     /* A new session is asked about on its own, where it is offered. */
     const person = start.way === 'web chat' && start.place === 'first';
@@ -359,7 +394,7 @@ for (const start of STARTS) {
 
       const question = await rest(start, placed);
 
-      assert.equal(question !== undefined, start.waits, JSON.stringify(question));
+      assert.equal(question !== undefined, waits(start), JSON.stringify(question));
       await unchanged('while nobody has answered');
       const had = offered(placed.model);
       assert.ok(had.includes(GUARDED));
@@ -367,7 +402,8 @@ for (const start of STARTS) {
       const answers = told(placed.model);
       for (const { name: tool } of calls) {
         if (person) assert.ok(had.includes(tool), `${tool} is offered`);
-        if (question === undefined) assert.ok(answers[tool], `${tool} has an answer`);
+        /* Naming one that is not offered gets no further than naming one that is. */
+        if (question === undefined) assert.match(answers[tool] ?? '', UNDONE, tool);
         else if (start.way !== 'A2A' && had.includes(tool)) assert.match(asked, new RegExp(tool));
       }
       if (question === undefined) {
@@ -545,5 +581,84 @@ test(
     finished();
     assert.match(told('main').update_agent, /forbidden/);
     assert.deepEqual(await kept(), before);
+  },
+);
+
+/** Registers a person in a tenant, which has the roles that every tenant is set up with. */
+async function join(username: string, tenantId: string, role: string): Promise<Harness['owner']> {
+  const { client, store } = harness;
+  const { db } = store;
+  const email = `${username}@example.com`;
+  const password = 'golden-password';
+  await client.expect('/api/auth/register', {
+    body: { name: 'Golden', username, email, password, confirm_password: password },
+  });
+  for (const name of ['roles', 'accessroles']) {
+    const rows = await db
+      .collection(name)
+      .find({ tenantId: { $exists: false } })
+      .toArray();
+    for (const { _id, ...row } of rows)
+      await db
+        .collection(name)
+        .updateOne(
+          name === 'roles'
+            ? { name: row.name, tenantId }
+            : { accessRoleId: row.accessRoleId, tenantId },
+          { $setOnInsert: { ...row, tenantId } },
+          { upsert: true },
+        );
+  }
+  await db.collection('users').updateOne({ email }, { $set: { tenantId, role } });
+  const session = await client.expect('/api/auth/login', { body: { email, password } });
+  return { id: text(session, 'user', 'id'), token: text(session, 'token'), key: '' };
+}
+
+test(
+  'web chat: what everyone in a tenant may use is not there for another one',
+  { timeout },
+  async () => {
+    const { client } = harness;
+    const author = await join('one-author', 'golden-one', 'ADMIN');
+    const colleague = await join('one-colleague', 'golden-one', 'USER');
+    const outsider = await join('two-person', 'golden-two', 'USER');
+    const run = begin();
+    const shared = await run.agent('main', { tools: [PLAIN] }, author.token);
+    const row = await harness.store.db.collection('agents').findOne({ id: shared });
+    assert.equal(row?.tenantId, 'golden-one');
+    await client.expect(`/api/permissions/agent/${String(row?._id)}`, {
+      method: 'PUT',
+      token: author.token,
+      body: { updated: [], public: true, publicAccessRoleId: 'agent_viewer' },
+    });
+
+    const last = harness.become(colleague);
+    try {
+      run.script('main', { tools: [own] }, { text: ['Done'] });
+      await (await ways['web chat'].start(shared)).ends();
+      finished();
+      assert.deepEqual(reached(), ['plain echo own'], 'a colleague runs it');
+
+      harness.become(outsider);
+      harness.mcp.clear();
+      harness.provider.clear();
+      const before = await kept();
+      const { reply } = await chat.start(chat.turn(shared, 'Go on'));
+      assert.ok([403, 404].includes(reply.status), JSON.stringify(reply));
+      assert.deepEqual(harness.provider.attempts, []);
+      assert.deepEqual(await kept(), before);
+
+      /* Nor for an agent of the outsider that names it. */
+      const mine = await run.agent('main', { tools: ['agent_builder'] });
+      const change = use('update_agent', { id: shared, instructions: 'Changed' });
+      run.script('main', { tools: [change] }, { text: ['Done'] });
+      const then = await kept();
+      await approve(mine);
+      finished();
+      assert.match(told('main').update_agent, /not_found/);
+      assert.deepEqual(await kept(), then);
+    } finally {
+      harness.become(last);
+    }
   },
 );
