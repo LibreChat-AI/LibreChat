@@ -114,7 +114,8 @@ function RecoveryActions({
    */
   const stageFailedTurn = useCallback(
     (forkedId: string, turn: TMessage): boolean => {
-      const hasText = turn.text.trim() !== '';
+      /* Words about a selected area say nothing without it, and the copy cannot carry it. */
+      const hasText = turn.imageEdit == null && turn.text.trim() !== '';
       if (hasText) {
         reasoningStore.set(pendingComposerTextByConvoId(forkedId), turn.text);
       }
@@ -200,6 +201,7 @@ function RecoveryActions({
               overrideManualSkills: parent.manualSkills ?? [],
               overrideQuotes: parent.quotes ?? [],
               overrideReasoning: parent.reasoningOverride ?? null,
+              overrideImageEdit: parent.imageEdit,
               addedConvo: getAddedConvo() || undefined,
             },
           );
@@ -222,6 +224,7 @@ function RecoveryActions({
         overrideManualSkills: parent.manualSkills ?? [],
         overrideQuotes: parent.quotes ?? [],
         overrideReasoning: parent.reasoningOverride ?? null,
+        overrideImageEdit: parent.imageEdit,
         addedConvo: getAddedConvo() || undefined,
       },
     );

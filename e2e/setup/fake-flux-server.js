@@ -122,12 +122,16 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && url.pathname.startsWith('/oai/v1/images/')) {
-    const [, mode, label] = /oai-e2e:(url|foreign):([A-Za-z0-9]+)/.exec(await readBody(req)) ?? [];
+    const body = await readBody(req);
+    const [, mode, label] = /oai-e2e:(url|foreign):([A-Za-z0-9]+)/.exec(body) ?? [];
     if (!label) {
       return send(res, 422, { error: { message: 'unknown prompt' } });
     }
     requests[requests.length - 1].label = label;
     const kind = url.pathname.endsWith('/edits') ? 'edit' : 'gen';
+    if (kind === 'edit') {
+      requests[requests.length - 1].hasMask = body.includes('name="mask"');
+    }
     const origin = mode === 'foreign' ? FOREIGN_ORIGIN : ORIGIN;
     return send(res, 200, { data: [{ url: `${origin}/oai-images/${kind}-${label}.png` }] });
   }
