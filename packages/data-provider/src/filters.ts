@@ -6,6 +6,42 @@ export const FILTER_PII_STARTER_PATTERNS = [
   'api_key_header',
 ] as const;
 
+/** Ready-made patterns that work only where a filter names them. Omitting the list leaves them off. */
+export const FILTER_PII_READY_PATTERNS = [
+  'email_address',
+  'phone_international',
+  'phone_north_america',
+  'payment_card',
+  'iban',
+  'us_ssn',
+  'private_key',
+  'aws_access_key',
+  'github_token',
+  'slack_token',
+  'json_web_token',
+] as const;
+
+export type FilterPiiReadyPattern = (typeof FILTER_PII_READY_PATTERNS)[number];
+
+export const FILTER_PII_CATEGORIES = [
+  'email',
+  'phone',
+  'name',
+  'payment_card',
+  'bank_account',
+  'government_id',
+  'credential',
+  'custom',
+] as const;
+
+/** The types a redaction marker can have, such as `EMAIL` in `[EMAIL_1]`, as a regex alternation. */
+export const PII_MARKER_TYPES: string = FILTER_PII_CATEGORIES.map((category) =>
+  category.toUpperCase(),
+).join('|');
+
+/** Source of a regex for a stored redaction marker. Its one group is the message's revision. */
+export const PRIVATE_TEXT_MARKER = `\\[(?:${PII_MARKER_TYPES})_\\d+_([a-f0-9]{32})\\]`;
+
 export const MAX_PII_PATTERNS_PER_SOURCE = 256;
 export const MAX_PII_PATTERN_LENGTH = 512;
 export const MAX_PII_PATTERN_ID_LENGTH = 256;
@@ -166,9 +202,12 @@ export const memoryFilterFieldSchema = z.enum(MEMORY_FILTER_FIELDS);
 export const fileFilterFieldSchema = z.enum(FILE_FILTER_FIELDS);
 export const toolArgumentFilterFieldSchema = z.enum(TOOL_ARGUMENT_FILTER_FIELDS);
 export const modelParameterFilterFieldSchema = z.enum(MODEL_PARAMETER_FILTER_FIELDS);
-export const filterPiiStarterPatternSchema = z.enum(FILTER_PII_STARTER_PATTERNS);
+export const filterPiiStarterPatternSchema = z.enum([
+  ...FILTER_PII_STARTER_PATTERNS,
+  ...FILTER_PII_READY_PATTERNS,
+]);
 export const filterPiiActionSchema = z.enum(['block', 'audit', 'redact']);
-export const filterPiiCategorySchema = z.enum(['email', 'phone', 'name', 'credential', 'custom']);
+export const filterPiiCategorySchema = z.enum(FILTER_PII_CATEGORIES);
 export const DEFAULT_PII_REDACTION_MAX_CHARACTERS = 65_536;
 export const DEFAULT_PII_REDACTION_MAX_MATCHES = 256;
 export const actionMetadataFilterFieldSchema = z.enum(ACTION_METADATA_FILTER_FIELDS);
@@ -215,7 +254,7 @@ const UNINSPECTABLE_FILE_FIELDS = new Set<FileFilterField>([
 ]);
 
 /**
- * An omitted starter selection enables the built-in catalog. An explicit
+ * An omitted starter selection enables the starter patterns. An explicit
  * empty selection disables it, so a source is active only when custom rules
  * remain. This mirrors the documented filter semantics without compiling
  * regular expressions.
@@ -313,10 +352,16 @@ function createPiiFilterSchema<Field extends z.ZodTypeAny>(fieldSchema: Field) {
     .strict();
 }
 
+const outputStarterPatternsSchema = z
+  .array(z.enum(FILTER_PII_STARTER_PATTERNS))
+  .max(MAX_PII_PATTERNS_PER_SOURCE)
+  .optional();
+
 /** First output pilot only supports blocking native assistant text. */
 export const assistantTextProtectionSchema = createPiiFilterSchema(messageFilterFieldSchema)
   .omit({ fields: true })
   .extend({
+    starterPatterns: outputStarterPatternsSchema,
     action: z.literal('block').optional(),
     timeoutMs: z.number().int().positive().max(300_000),
     batching: z
@@ -332,6 +377,7 @@ export const assistantTextProtectionSchema = createPiiFilterSchema(messageFilter
 export const toolTextProtectionSchema = createPiiFilterSchema(toolArgumentFilterFieldSchema)
   .omit({ fields: true })
   .extend({
+    starterPatterns: outputStarterPatternsSchema,
     action: z.literal('block').optional(),
     timeoutMs: z.number().int().positive().max(300_000),
   })

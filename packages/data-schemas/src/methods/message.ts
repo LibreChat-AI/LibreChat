@@ -2,14 +2,15 @@ import {
   Constants,
   ContentTypes,
   A2A_STEP_TOOL,
+  RetentionMode,
   isFailurePart,
+  isRetiredEndpoint,
   isFailedToolOutput,
+  PRIVATE_TEXT_MARKER,
+  coveredByCompaction,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
-  coveredByCompaction,
-  isRetiredEndpoint,
   isForcedTemporaryRetention,
-  RetentionMode,
 } from 'librechat-data-provider';
 import type {
   ClientSession,
@@ -75,6 +76,7 @@ import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 const HISTORY_BATCH_SIZE = 10_000;
 const MAX_STORED_USER_SUBMITTED_PATHS = 256;
 const MAX_NORMALIZED_USER_SUBMITTED_PATHS = MAX_STORED_USER_SUBMITTED_PATHS + 1;
@@ -2163,9 +2165,7 @@ export function createMessageMethods(
           typeof text === 'string'
         ) {
           normalizedMessage.privateTextTokens = tokens.filter(
-            (token) =>
-              /^\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_[a-f0-9]{32}\]$/.test(token) &&
-              text.includes(token),
+            (token) => wholeMarker.test(token) && text.includes(token),
           );
         }
         const submittedProvenance = capNormalizedProvenance(
