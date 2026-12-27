@@ -793,7 +793,6 @@ export function createUserMethods(
         });
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
-      await mongoose.models.UserTextKey?.deleteMany({ userId });
       /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
       sent = true;
       const deleted = await User.findOneAndDelete(
@@ -811,8 +810,17 @@ export function createUserMethods(
       if (deleted == null) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
-      await invalidateAuthUserDocCache(userId);
       /* The user is gone and a repeat cannot find it, so this cannot fail the request. */
+      try {
+        await mongoose.models.UserTextKey?.deleteMany({ userId });
+      } catch {
+        logger.error(
+          '[deleteUserById] The text keys of a deleted user stayed in `usertextkeys`. They open nothing without the messages and can be deleted by hand.',
+          { userId },
+        );
+      }
+      await invalidateAuthUserDocCache(userId);
+      /* Nor can this. */
       try {
         await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
           before: favoritedAgentIds(deleted.favorites),

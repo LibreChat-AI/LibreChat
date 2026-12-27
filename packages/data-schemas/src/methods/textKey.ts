@@ -1,11 +1,15 @@
 import type { UserTextKeyRecord } from '~/models/textKey';
+import { runAsSystem } from '~/config/tenantContext';
 import { isDuplicateKeyError } from '~/utils/seed';
 import { createIndexGate } from '~/utils/gate';
 
 export interface UserTextKeyMethods {
   /** The user's sealed key, or `null` where none was made under this deployment key. */
   getUserTextKey(userId: string, sealedWith: string): Promise<string | null>;
-  /** Stores a key where the user has none, and returns the stored one: the first to arrive stays. */
+  /**
+   * Stores a key where the user has none, and returns the stored one: the first to arrive stays.
+   * Throws, and leaves none, where the user was deleted in the meantime.
+   */
   addUserTextKey(record: UserTextKeyRecord): Promise<string>;
 }
 
@@ -38,6 +42,16 @@ export function createUserTextKeyMethods(mongoose: typeof import('mongoose')): U
       return add();
     });
     if (!stored) throw new Error('A text key was not stored');
+    /**
+     * `deleteUserById` deletes the user first and then the keys, so one of the two sees the other.
+     * Where this look fails, the message is refused and the key stays: another message may use it
+     * already, and it has sealed nothing that a deleted user could leave behind.
+     */
+    const user = await runAsSystem(async () => await mongoose.models.User.exists({ _id: userId }));
+    if (!user) {
+      await mongoose.models.UserTextKey.deleteMany({ userId });
+      throw new Error('The user of a text key does not exist');
+    }
     return stored.sealedKey;
   }
 
