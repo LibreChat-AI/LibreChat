@@ -705,9 +705,13 @@ describe('Code Process', () => {
       getStrategyFunctions.mockReturnValue({ saveBuffer });
       mockIsOwnerActive.mockResolvedValueOnce(false);
 
-      await expect(
-        processCodeOutput({ ...baseParams, preparedBuffer: Buffer.from('late output') }),
-      ).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_IN_PROGRESS' });
+      const { file } = await processCodeOutput({
+        ...baseParams,
+        preparedBuffer: Buffer.from('late output'),
+      });
+
+      /** Only the link to the sandbox copy, as after any other storage failure. */
+      expect(file).not.toHaveProperty('file_id');
 
       const [claim] = mockClaimCodeFile.mock.calls[0];
       expect(mockDeleteFile).toHaveBeenCalledWith(claim.file_id);
