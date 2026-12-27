@@ -12,7 +12,6 @@
   "bugs": {
     "url": "https://github.com/LibreChat-AI/LibreChat/issues"
   },
-  "bin": "dist/worker.cjs",
   "exports": {
     "./worker": "./dist/worker.cjs",
     "./package.json": "./package.json"
