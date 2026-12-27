@@ -304,8 +304,8 @@ agent runs only the tools it was given, MCP and built-in alike, at each way of s
 `boundary.test.mts` has no recordings. Its model asks for whatever it likes, as if something it read
 had told it to, and the run stays within what the agent was given and what the person it runs for may
 do: no other tool, no address that is not allowed, no change without an approval, nothing of the
-agent's author, and nothing of another tenant. `ways.mts` starts the same run in every way there is, so a new way in is one more
-entry there and one more line in `STARTS`.
+agent's author, and nothing of another tenant. `ways.mts` starts the same run in every way there is,
+so a new way in is one more entry there and one more line in `STARTS`.
 
 For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
