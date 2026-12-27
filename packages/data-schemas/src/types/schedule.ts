@@ -122,7 +122,8 @@ export interface ISchedule {
   eraseAttemptedAt?: Date;
   pendingMissed?: PendingMissedRun[];
   capacityFullAt?: Date;
-  capacityFullSince?: Date;
+  /** The latest stretches over which passes kept finding every run place taken. */
+  capacityWaits?: CapacityWait[];
   /** The due run waits for a server until then, and is not claimed before. */
   retryAt?: Date;
   /** What the run due at `scheduledFor` waits for, and what its owner decided meanwhile. */
@@ -155,6 +156,8 @@ export type PendingMissedRun = {
   reason: RunMissedReason;
   revision?: number;
 };
+
+export type CapacityWait = { from: Date; to: Date };
 
 /** An occurrence passed over when a late one started, and why: the run before it was still
  *  waiting for a place, or nothing started it in time. */

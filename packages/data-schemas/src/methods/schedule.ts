@@ -69,6 +69,8 @@ const LEASE_SKEW_MARGIN_MS = 30_000;
 const COUNTED_FOR_WINDOW = 64;
 /** Missed occurrences a schedule holds while their run rows cannot be written. */
 const PENDING_MISSED_WINDOW = 20;
+/** Stretches of waiting a schedule keeps: each one after the first took a server being away. */
+const CAPACITY_WAIT_WINDOW = 4;
 
 /** Card statuses that represent a SETTLED occurrence — everything except the pause. */
 const TERMINAL_CARD_STATUSES = [
@@ -2107,21 +2109,26 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   /**
-   * Notes that due occurrences found no free run place: every due one, or those named. One last
-   * seen so before `continuing`, or never, begins a new stretch of waiting.
+   * Notes that due occurrences found no free run place: every due one, or those named. A sighting
+   * extends the stretch of waiting that reached `continuing`, and without one begins another.
    */
   async function markCapacityFull(at: Date, continuing: Date, ids?: string[]): Promise<void> {
     const due = { enabled: true, nextRunAt: { $lte: at }, ...(ids && { id: { $in: ids } }) };
-    // Both fields in one write, so a second server cannot restart a stretch this one just began.
+    const going = { $elemMatch: { to: { $gte: continuing } } };
+    // Looking for the stretch and beginning it are one write, so a second server cannot begin it again.
     await Schedule().updateMany(
+      { ...due, capacityWaits: { $not: going } },
       {
-        ...due,
-        $or: [{ capacityFullSince: { $exists: false } }, { capacityFullAt: { $lt: continuing } }],
+        $max: { capacityFullAt: at },
+        $push: { capacityWaits: { $each: [{ from: at, to: at }], $slice: -CAPACITY_WAIT_WINDOW } },
       },
-      { $set: { capacityFullSince: at, capacityFullAt: at } },
       { timestamps: false },
     );
-    await Schedule().updateMany(due, { $max: { capacityFullAt: at } }, { timestamps: false });
+    await Schedule().updateMany(
+      { ...due, capacityWaits: going },
+      { $max: { capacityFullAt: at, 'capacityWaits.$.to': at } },
+      { timestamps: false },
+    );
   }
 
   /**

@@ -69,17 +69,16 @@ function missedReason(
  * server leaves no sighting, so anything else was simply not started in time.
  */
 function passedReason(
-  { capacityFullSince, capacityFullAt }: ISchedule,
+  { capacityWaits }: ISchedule,
   scheduledFor: Date,
   at: Date,
 ): PassedOccurrence['reason'] {
-  const since = capacityFullSince?.getTime();
-  const seen = capacityFullAt?.getTime() ?? 0;
-  const waited =
-    since != null &&
-    seen >= scheduledFor.getTime() &&
-    at.getTime() >= since &&
-    at.getTime() <= seen + WAIT_SIGHTING_MS;
+  const waited = capacityWaits?.some(
+    ({ from, to }) =>
+      to.getTime() >= scheduledFor.getTime() &&
+      at.getTime() >= from.getTime() &&
+      at.getTime() <= to.getTime() + WAIT_SIGHTING_MS,
+  );
   return waited ? 'previous_waiting' : 'not_started';
 }
 

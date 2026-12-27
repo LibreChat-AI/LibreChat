@@ -182,29 +182,28 @@ describe('markCapacityFull', () => {
     expect(await noted()).toEqual(['sched-1', 'sched-2']);
   });
 
-  it('keeps the start of a stretch of waiting until a sighting is too old to continue it', async () => {
+  it('extends a stretch of waiting until a sighting is too old, then keeps it and begins another', async () => {
     await seed();
     const after = (ms: number) => new Date(at.getTime() + ms);
     const note = (ms: number) => methods.markCapacityFull(after(ms), after(ms - 90_000));
+    const first = { from: at, to: after(60_000) };
+    const second = { from: after(600_000), to: after(600_000) };
 
     await note(0);
     await note(60_000);
-    expect(await stored()).toMatchObject({
-      capacityFullSince: at,
-      capacityFullAt: after(60_000),
-    });
+    expect(await stored()).toMatchObject({ capacityWaits: [first], capacityFullAt: first.to });
 
     await note(600_000);
     expect(await stored()).toMatchObject({
-      capacityFullSince: after(600_000),
-      capacityFullAt: after(600_000),
+      capacityWaits: [first, second],
+      capacityFullAt: second.to,
     });
 
     // A slower server reports an earlier sighting.
     await note(590_000);
     expect(await stored()).toMatchObject({
-      capacityFullSince: after(600_000),
-      capacityFullAt: after(600_000),
+      capacityWaits: [first, second],
+      capacityFullAt: second.to,
     });
   });
 });
