@@ -1538,11 +1538,15 @@ const placeDraft = (key: string, encoded: string): void => {
   }
 };
 
-/** `setDraft` for words that are only in a composer about to be refilled from their key. */
+/** `setDraft` for words with no other stored copy: a refused write holds them in memory. */
 export const keepDraft = ({ id, value }: { id: string; value: string }): void => {
-  if (mayWriteComposerText(id)) {
-    placeDraft(`${LocalStorageKeys.TEXT_DRAFT}${id}`, encodeBase64(value));
+  if (!mayWriteComposerText(id)) {
+    return;
   }
+  if (isSharedComposerDraftId(id)) {
+    claimComposerDraftTab(id);
+  }
+  placeDraft(`${LocalStorageKeys.TEXT_DRAFT}${id}`, encodeBase64(value));
 };
 
 /** Whether a key's words are only in memory, where a reload would lose them. */

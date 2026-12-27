@@ -264,7 +264,8 @@ export const useAutoSave = ({
       const draftText = applyPendingPastesToDraft(getDraft(id) ?? '', pendingPastes);
 
       if (pendingPastes.length > 0) {
-        setDraft({ id, value: draftText });
+        /* The paste records these words came from are already gone. */
+        keepDraft({ id, value: draftText });
       }
       setValue('text', draftText);
     },
@@ -613,12 +614,13 @@ export const useAutoSave = ({
            * it would roll the user's last keystrokes back mid-sentence. An empty composer defers
            * to the record instead: a steer consumes the text and clears the composer
            * programmatically, and run end must not undo that. */
-          const liveText = fromPending ? (textAreaRef?.current?.value ?? '') : '';
+          const liveText = fromPending ? readTextToSave(pendingDraftId) : '';
           migrateTextDraft(pendingDraftId, conversationId, liveText);
           filesDraftId = migrateFilesDraft(pendingDraftId, conversationId);
         } else if (fromPending) {
-          if (textAreaRef?.current?.value) {
-            keepDraft({ id: conversationId, value: textAreaRef.current.value });
+          const words = readTextToSave(pendingDraftId);
+          if (words) {
+            keepDraft({ id: conversationId, value: words });
           }
           /** Nothing is taken from the record, but this tab's own queued attachments still have
            * to survive the switch. The map is cleared at the top of this effect, so persist them
@@ -714,6 +716,7 @@ export const useAutoSave = ({
     saveText,
     setFiles,
     setValue,
+    readTextToSave,
   ]);
 
   useEffect(() => {

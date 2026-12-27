@@ -5,7 +5,12 @@ import { MemoryRouter } from 'react-router-dom';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { render, act, fireEvent, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { APPROVAL_EXPIRED_ERROR, ContentTypes, QueryKeys } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  ContentTypes,
+  LocalStorageKeys,
+  APPROVAL_EXPIRED_ERROR,
+} from 'librechat-data-provider';
 import {
   AskAnswerHostProvider,
   approvalTextAtom,
@@ -164,6 +169,28 @@ describe('useKeptPauseText', () => {
     expect(getDraft('chat-1')).toBe('my own draft\n\na ripe mango');
     await settle(() => store.set(submittingAtom, false));
     expect(composer).toHaveValue('my own draft\n\na ripe mango');
+  });
+
+  it('keeps the unsent answer when storage has no room to move it to the chat', async () => {
+    setDraft({ id: getAskAnswerDraftId('a1'), value: 'a ripe mango' });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}chat-1`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    mount();
+
+    await expire();
+
+    expect(getDraft('chat-1')).toBe('a ripe mango');
+    setDraft({ id: 'chat-1', value: '' });
+    setItem.mockRestore();
   });
 
   it('reads the pause off the reply where none is kept beside the list, as in a side chat', async () => {

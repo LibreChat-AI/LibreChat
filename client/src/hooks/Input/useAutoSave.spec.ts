@@ -394,10 +394,9 @@ describe('useAutoSave — conversation switching', () => {
     );
 
     expect(mockSetValue).toHaveBeenLastCalledWith('text', 'before recovered pasted text after');
-    expect(mockSetDraft).toHaveBeenCalledWith({
-      id: 'convo-1',
-      value: 'before recovered pasted text after',
-    });
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+      encodeBase64('before recovered pasted text after'),
+    );
     expect(getFilesDraft('convo-1')).toEqual({ fileIds: [], pendingPastes: {} });
   });
 
@@ -453,10 +452,9 @@ describe('useAutoSave — conversation switching', () => {
     );
 
     expect(mockSetValue).toHaveBeenLastCalledWith('text', 'before recovered pasted text after');
-    expect(mockSetDraft).toHaveBeenCalledWith({
-      id: 'convo-1',
-      value: 'before recovered pasted text after',
-    });
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+      encodeBase64('before recovered pasted text after'),
+    );
   });
 
   it('rebases two pending replacements so the earlier paste is not restored stale', () => {
@@ -1115,6 +1113,64 @@ describe('useAutoSave — typing as a run finishes', () => {
     (clearAllDrafts as jest.Mock).mockReset();
   });
 
+  /** After a reload, recovering a paste moves its text from the attachment record to the draft. */
+  it('keeps recovered pasted text when storage has no room for it in the draft', () => {
+    const textAreaRef = makeTextAreaRef();
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textAreaRef.current!.value = value;
+    });
+    actualUtils.setDraft({ id: 'convo-paste', value: 'see ' });
+    setFilesDraft('convo-paste', {
+      fileIds: ['paste-file'],
+      pendingPastes: { 'paste-file': { text: 'the log', selectionStart: 4 } },
+    });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-paste` && value.length > 8) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+
+    const { rerender } = renderHook(
+      ({ conversationId }: { conversationId: string }) =>
+        useAutoSave({ conversationId, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-paste' } },
+    );
+    expect(textAreaRef.current!.value).toBe('see the log');
+    act(() => rerender({ conversationId: 'convo-2' }));
+    act(() => rerender({ conversationId: 'convo-paste' }));
+    expect(textAreaRef.current!.value).toBe('see the log');
+
+    actualUtils.clearDraft('convo-paste');
+    setItem.mockRestore();
+    mockSetValue.mockReset();
+  });
+
+  /** A URL prompt takes the field for a moment, and the reader's words are only in the draft. */
+  it('keeps the words a URL prompt replaced when the run ends', () => {
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      (props: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({ ...props, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-url', isSubmitting: true } },
+    );
+    act(() => {
+      type(textAreaRef, 'my own words');
+      jest.advanceTimersByTime(30);
+    });
+    act(() => result.current.preserveText());
+    textAreaRef.current!.value = 'URL prompt';
+
+    act(() => rerender({ conversationId: 'convo-url', isSubmitting: false }));
+
+    expect(actualUtils.getDraft('convo-url')).toBe('my own words');
+  });
+
   /** A send empties the composer before its run starts. Words still in it when a run starts were
    * not sent: the reader reran a reply from its row, or a run started somewhere else reached this
    * conversation. Restoring the (empty) pending record over them took them out of the field, and
@@ -1522,7 +1578,11 @@ describe('useAutoSave — side-by-side pending drafts', () => {
     expect(getFilesDraft(Constants.NEW_CONVO).pendingPastes['pane-0-file']?.text).toBe(
       'pane 0 paste',
     );
-    expect(getFilesDraft(`${Constants.NEW_CONVO}:1`)).toEqual({ fileIds: [], pendingPastes: {} });
+    /** Writing the recovered text also claims a new chat's record for this tab. */
+    expect(getFilesDraft(`${Constants.NEW_CONVO}:1`)).toMatchObject({
+      fileIds: [],
+      pendingPastes: {},
+    });
   });
 });
 
