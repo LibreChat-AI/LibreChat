@@ -12,11 +12,11 @@ const MESSAGES: Record<AgentCredentialErrorCode, Record<AgentKeyChoice, string>>
   key_needed: {
     agent:
       'This tool uses a key of the agent, and none is saved. Someone who can edit the agent has to add it in the Agent Builder.',
-    user: 'This tool uses the own key of the person who runs the agent, and they have saved none.',
+    user: "This tool uses the key of the person who runs the agent, and they haven't saved one.",
   },
   key_unreadable: {
     agent: "The agent's key for this tool could not be read. Try again later.",
-    user: 'The saved key for this tool could not be read. Try again later.',
+    user: 'The key this person saved for the tool could not be read. Try again later.',
   },
   keys_disabled: {
     agent: 'This tool uses a key of the agent, and agent keys are turned off on this server.',
