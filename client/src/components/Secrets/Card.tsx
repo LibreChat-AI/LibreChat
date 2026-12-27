@@ -55,11 +55,12 @@ export default function Card({
             aria-hidden="true"
           />
           <div className="min-w-0 flex-1">
-            <div className="flex items-start gap-3">
+            {/* Buttons are taller where they are touched, so there they get a line of their own. */}
+            <div className="flex gap-3 max-sm:-mt-2 max-sm:items-center sm:items-start">
               <span className="min-w-0 flex-1">
                 <Name>{secret.name}</Name>
               </span>
-              <span className="-my-1 flex shrink-0 items-center gap-0.5">
+              <span className="flex shrink-0 items-center gap-0.5 sm:-my-1">
                 <Button
                   variant={secret.saved ? 'quiet' : 'submit'}
                   size="xs"

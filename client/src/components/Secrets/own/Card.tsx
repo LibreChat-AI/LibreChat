@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Trans } from 'react-i18next';
 import { KeyRound } from 'lucide-react';
 import { Button } from '@librechat/client';
 import type { OwnAgentSecret } from 'librechat-data-provider';
 import type { Needed } from './find';
 import { useOwnAgentSecretsQuery } from '~/data-provider';
+import { mainTextareaId } from '~/common';
 import { useLocalize } from '~/hooks';
 import Dialog from './Dialog';
 
@@ -16,10 +17,23 @@ export default function Card({ agentId, names }: Needed) {
   const localize = useLocalize();
   const { data } = useOwnAgentSecretsQuery(agentId);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const openedRef = useRef(false);
   const [asked, setAsked] = useState<OwnAgentSecret | null>(null);
   const missing = data?.secrets.find(
     ({ name, setAt, newHosts }) => names.includes(name) && (setAt == null || newHosts != null),
   );
+  const isAnswered = data != null && missing == null;
+  useEffect(() => {
+    if (!isAnswered || !openedRef.current) return;
+    openedRef.current = false;
+    /** The card goes with its button, so the person goes on in the message box. */
+    const timer = setTimeout(() => {
+      if (document.activeElement === document.body) {
+        document.getElementById(mainTextareaId)?.focus();
+      }
+    });
+    return () => clearTimeout(timer);
+  }, [isAnswered]);
   if (missing == null) return null;
   return (
     <div
@@ -40,7 +54,15 @@ export default function Card({ agentId, names }: Needed) {
           />
         </span>
       </span>
-      <Button ref={buttonRef} variant="submit" size="sm" onClick={() => setAsked(missing)}>
+      <Button
+        ref={buttonRef}
+        variant="submit"
+        size="sm"
+        onClick={() => {
+          openedRef.current = true;
+          setAsked(missing);
+        }}
+      >
         {localize('com_ui_own_secret_add_mine')}
       </Button>
       {asked != null && (

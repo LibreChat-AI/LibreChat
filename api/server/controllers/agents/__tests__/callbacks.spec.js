@@ -49,7 +49,8 @@ jest.mock('@librechat/api', () => ({
   isCodeArtifactToolOutput: jest.requireActual('@librechat/api').isCodeArtifactToolOutput,
   omitReasoningReplayFromDelta: jest.requireActual('@librechat/api').omitReasoningReplayFromDelta,
   isCodeSessionToolName: jest.requireActual('@librechat/api').isCodeSessionToolName,
-  collectToolCallIds: jest.requireActual('@librechat/api').collectToolCallIds,
+  priceUsageEvent: jest.requireActual('@librechat/api').priceUsageEvent,
+  recordContextUsage: jest.requireActual('@librechat/api').recordContextUsage,
   getProviderImage: jest.requireActual('@librechat/api').getProviderImage,
   getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
   enqueueMCPFileArtifacts: (...args) =>

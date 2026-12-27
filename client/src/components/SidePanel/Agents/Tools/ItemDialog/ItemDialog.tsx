@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { OGDialog, OGDialogContent } from '@librechat/client';
 import type { AgentItem } from '../items/types';
 import { AgentPickerPortalContext } from '../../Advanced/AgentList';
+import { HEADING_ID } from '~/components/Secrets/shown';
 import ItemDialogHeader from './ItemDialogHeader';
 import ItemDialogBody from './ItemDialogBody';
 import { cn } from '~/utils';
@@ -69,9 +70,10 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
   };
 
   /** Radix returns focus to a `DialogTrigger`, and this dialog has none: rows, cards and menus
-   *  open it, so without this a close leaves the focus on the page body. */
+   *  open it, so without this a close leaves the focus on the page body. The page of the secrets
+   *  opens from here in place of the opener. */
   const handleCloseAutoFocus = (event: Event) => {
-    const target = returnTarget(openedFrom.current);
+    const target = document.getElementById(HEADING_ID) ?? returnTarget(openedFrom.current);
     if (target == null) {
       return;
     }

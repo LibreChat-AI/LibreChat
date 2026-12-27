@@ -4,6 +4,7 @@ import { AgentSecretError, ContentTypes, dataService } from 'librechat-data-prov
 import type { OwnAgentSecret, StoredContentPart } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import { render as renderInApp, screen, waitFor, within } from 'test/layout-test-utils';
+import { mainTextareaId } from '~/common';
 import { findNeeded } from '../own/find';
 import Settings from '../own/Settings';
 import Card from '../own/Card';
@@ -89,7 +90,12 @@ describe('the card under a reply', () => {
   it('takes a value, and goes away once it is there', async () => {
     list.mockResolvedValueOnce({ secrets: [missing] }).mockResolvedValue({ secrets: [saved] });
     const user = userEvent.setup();
-    render(<Card agentId="agent_1" names={['SHOP_TOKEN']} />);
+    render(
+      <>
+        <Card agentId="agent_1" names={['SHOP_TOKEN']} />
+        <textarea id={mainTextareaId} aria-label="Message" />
+      </>,
+    );
     await user.click(await screen.findByRole('button', { name: 'Add my value' }));
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText('For Harbor Guide on your own computer')).toBeInTheDocument();
@@ -97,6 +103,7 @@ describe('the card under a reply', () => {
     await user.type(dialog.getByLabelText('SHOP_TOKEN'), 'made-up-value');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByText('Your own value is needed')).toBeNull());
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveFocus());
     expect(save).toHaveBeenCalledWith({
       agentId: 'agent_1',
       name: 'SHOP_TOKEN',

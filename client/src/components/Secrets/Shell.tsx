@@ -16,6 +16,7 @@ export default function Shell({
   detail,
   saving,
   canSave,
+  firstRef,
   triggerRef,
   children,
   onClose,
@@ -25,6 +26,8 @@ export default function Shell({
   detail: string;
   saving: boolean;
   canSave: boolean;
+  /** The field to start in; without one in the form, the dialog itself has the focus. */
+  firstRef?: RefObject<HTMLElement | null>;
   triggerRef: RefObject<HTMLElement | null>;
   children: ReactNode;
   onClose: () => void;
@@ -40,6 +43,13 @@ export default function Shell({
     <OGDialog open onOpenChange={(open) => !open && !saving && onClose()}>
       <OGDialogContent
         className="w-11/12 max-w-xl gap-0"
+        focusOutline="hidden"
+        onOpenAutoFocus={(event) => {
+          if (firstRef == null) return;
+          event.preventDefault();
+          const dialog = event.currentTarget;
+          (firstRef.current ?? (dialog instanceof HTMLElement ? dialog : null))?.focus();
+        }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           triggerRef.current?.focus();

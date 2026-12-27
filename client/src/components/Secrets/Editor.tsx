@@ -170,6 +170,7 @@ export default function Editor({
       detail={localize('com_ui_secret_unseen')}
       saving={save.isLoading}
       canSave={name !== '' && (!needsValue || value !== '')}
+      firstRef={secret == null ? nameRef : valueRef}
       triggerRef={triggerRef}
       onClose={onClose}
       onSave={submit}
