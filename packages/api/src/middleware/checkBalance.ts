@@ -260,6 +260,8 @@ export async function checkBalance(
     model,
     endpoint,
     endpointTokenConfig,
+    /** A long prompt is charged at its tier's price, so that is the price to hold it at. */
+    inputTokenCount: tokenType === 'prompt' ? amount : undefined,
   });
   const tokenCost = amount * multiplier;
   const reservationId = handoverId ?? randomUUID();
