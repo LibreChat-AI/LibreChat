@@ -296,7 +296,6 @@ holds the chat cases to the recordings made in memory, and `unattended.test.mts`
 scheduled runs that wait for their owner. `forged.test.mts` repeats chat cases with the fields only
 the server may send, and holds them to the same recordings. The `standalone*.test.mts` files hold the
 background cases to the recordings made on a replica set.
-For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
 `files.test.mts` has no recordings. It checks which files of earlier turns an agent's code gets, with
 `setup/fake-code-server.js` as the code service. `scope.test.mts` has none either: it checks that an
@@ -304,9 +303,11 @@ agent runs only the tools it was given, MCP and built-in alike, at each way of s
 
 `boundary.test.mts` has no recordings. Its model asks for whatever it likes, as if something it read
 had told it to, and the run stays within what the agent was given and what the person it runs for may
-do: no other tool, no address that is not allowed, no change without an approval, and nothing of the
-agent's author. `ways.mts` starts the same run in every way there is, so a new way in is one more
+do: no other tool, no address that is not allowed, no change without an approval, nothing of the
+agent's author, and nothing of another tenant. `ways.mts` starts the same run in every way there is, so a new way in is one more
 entry there and one more line in `STARTS`.
+
+For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
 - what the caller got: the status and the body, or every event in order;
 - what the provider was asked, and which headers each MCP tool call carried;
