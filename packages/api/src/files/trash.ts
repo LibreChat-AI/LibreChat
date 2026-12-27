@@ -9,12 +9,14 @@ import type { AppConfig, ListTrashedFilesOptions } from '@librechat/data-schemas
 import type { FileListSortOrder, TrashPage } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { FileSweepHandle } from './sweep';
+import type { FileLockDeps } from './locks';
 import {
   createExpiredFileSweepRequest,
   resolveExpiredFileSweepConfig,
   startExpiredFileSweep,
 } from './sweep';
 import { parseStrictLimit, resolveMaxLimit, resolveMaxSearchLength } from './list';
+import { findFileLocks, getSearchSettledBefore } from './locks';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getBasePath } from '~/utils/path';
 
@@ -72,8 +74,14 @@ async function removeClaimedFile(
 
 interface TrashDependencies extends PurgeDependencies {
   listTrashedFiles: (scope: ListTrashedFilesOptions) => Promise<TrashPage>;
-  trashFile: (target: Target, now: Date, purgeAfter: Date) => Promise<boolean>;
+  trashFile: (
+    target: Target,
+    now: Date,
+    purgeAfter: Date,
+    settledBefore?: Date,
+  ) => Promise<boolean>;
   restoreFile: (target: Target, now: Date) => Promise<boolean>;
+  getClaimedFiles?: FileLockDeps['getClaimedFiles'];
 }
 
 /** Moves each file to Trash under the configured retention and write concurrency. */
@@ -85,9 +93,12 @@ export function trashFiles(
   now: Date = new Date(),
 ): Promise<PromiseSettledResult<boolean>[]> {
   const deadline = new Date(now.getTime() + (config?.fileTrashRetentionDays ?? 30) * 86_400_000);
+  const settledBefore = getSearchSettledBefore(config?.fileConfig?.vectorUploadSettleHours, now);
   const limit = createConcurrencyLimiter(config?.fileTrashWriteConcurrency ?? 4);
   return Promise.allSettled(
-    fileIds.map((fileId) => limit(() => trashFile({ ...scope, fileId }, now, deadline))),
+    fileIds.map((fileId) =>
+      limit(() => trashFile({ ...scope, fileId }, now, deadline, settledBefore)),
+    ),
   );
 }
 
@@ -163,7 +174,23 @@ export function createTrashHandlers(
           (result.status === 'fulfilled' && result.value ? changed : failed).push(ids[index]);
         }
         if (single) return void res.sendStatus(changed.length ? 204 : 404);
-        return void res.json({ changed, failed });
+        const lockedFiles =
+          restore || !deps.getClaimedFiles
+            ? []
+            : await findFileLocks(
+                {
+                  ...scope,
+                  fileIds: failed,
+                  settleHours: req.config?.fileConfig?.vectorUploadSettleHours,
+                },
+                { getClaimedFiles: deps.getClaimedFiles, logger },
+                now,
+              );
+        return void res.json({
+          changed,
+          failed,
+          ...(lockedFiles.length > 0 && { lockedFiles }),
+        });
       } catch {
         logger.error('[files/trash] Could not change file trash state');
         return void res.sendStatus(500);

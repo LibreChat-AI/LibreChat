@@ -7,7 +7,8 @@ export const CODE_UPLOAD_RECOVERY_USAGE: string = [
   'Usage: node config/recover-code-uploads.js [options]',
   '',
   'Inspects and releases File.storageOperations.provisioning claims stuck as "outcome unknown"',
-  'after an interrupted Code API upload so deletion, trashing, and account erasure can proceed.',
+  'after an interrupted Code API or file search upload so deletion, trashing, and account erasure',
+  'can proceed.',
   '',
   'Preview (dry-run) is the default. Before running --apply --writers-paused:',
   '  1. Stop all LibreChat writer processes (or drain and restart every writer process before resuming',
@@ -30,6 +31,12 @@ export const CODE_UPLOAD_RECOVERY_USAGE: string = [
   '  --batch-size <n>         Cursor batch size (1..10000, default 100).',
   '  --limit <n>              Max listed records in output (0..10000, default 500).',
   '  -h, --help               Show this help message.',
+  '',
+  'All locked files of one account, whatever locked them:',
+  '  1. List them:    node config/recover-code-uploads.js --user <objectId>',
+  '  2. Release them: node config/recover-code-uploads.js --user <objectId> --apply --writers-paused \\',
+  '                     --include-unclassified --include-search',
+  'Releasing does not remove vectors. Check the vector store for each file_id first.',
 ].join('\n');
 
 export interface ParsedCodeUploadRecoveryArgs {

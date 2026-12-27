@@ -2,8 +2,10 @@ import { FileContext } from 'librechat-data-provider';
 import type { QueryFilter, Model } from 'mongoose';
 import type {
   FileStorageClaim,
-  FileStorageDeleteClaim,
+  FileSearchUpload,
+  FileProvisionClaim,
   FileProvisionCommit,
+  FileStorageDeleteClaim,
   IMongoFile,
 } from '~/types/file';
 
@@ -29,18 +31,44 @@ function claimFilter(data: FileStorageClaim): QueryFilter<IMongoFile> {
   };
 }
 
-type DeleteState = { resumed: boolean; complete?: true };
+/**
+ * The search uploads behind a file's provisioning claims, or null unless every claim belongs to
+ * a search upload that has finished. A claim that says nothing about itself, such as a code
+ * upload's or one written by an older version, is never treated as finished.
+ */
+export function getSettledSearchUploads(
+  operations: IMongoFile['storageOperations'],
+  settledBefore?: Date,
+): FileSearchUpload[] | null {
+  const uploads: FileSearchUpload[] = [];
+  for (const token of operations?.provisioning ?? []) {
+    const upload = operations?.searchUploads?.find((entry) => entry.token === token);
+    if (!upload?.namespace) return null;
+    const expired = settledBefore != null && upload.startedAt <= settledBefore;
+    if (upload.answered !== true && !expired) return null;
+    uploads.push(upload);
+  }
+  return uploads;
+}
+
+export type FileClaimsQuery = { userId: string; tenantId?: string | null; fileIds: string[] };
+export type FileClaims = Pick<IMongoFile, 'file_id' | 'storageOperations'>;
+
+type DeleteState = { resumed: boolean; complete?: true; searchUploads?: FileSearchUpload[] };
 type DeleteRelease = FileStorageClaim & { retainDeletion: boolean; complete?: true };
 
 /** Claims never expire: elapsed time cannot fence an external storage operation. */
 export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
-  acquireFileProvision: (data: FileStorageClaim) => Promise<boolean>;
+  acquireFileProvision: (data: FileProvisionClaim) => Promise<boolean>;
+  settleFileProvision: (data: FileStorageClaim) => Promise<boolean>;
   releaseFileProvision: (data: FileStorageClaim) => Promise<boolean>;
   commitFileProvision: (data: FileProvisionCommit) => Promise<boolean>;
   acquireFileDeletion: (data: FileStorageDeleteClaim) => Promise<DeleteState | null>;
   releaseFileDeletion: (data: DeleteRelease) => Promise<boolean>;
+  /** The files among these, all of one owner, that an upload still holds. */
+  getClaimedFiles: (data: FileClaimsQuery) => Promise<FileClaims[]>;
 } {
-  async function acquireFileProvision(data: FileStorageClaim): Promise<boolean> {
+  async function acquireFileProvision(data: FileProvisionClaim): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const result = await File.updateOne(
       {
@@ -48,7 +76,30 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
         'storageOperations.deletionPending': { $ne: true },
         'storageOperations.deleting': { $exists: false },
       },
-      { $addToSet: { 'storageOperations.provisioning': data.token }, $unset: { expiresAt: '' } },
+      {
+        $addToSet: { 'storageOperations.provisioning': data.token },
+        ...(data.search && {
+          $push: {
+            'storageOperations.searchUploads': {
+              token: data.token,
+              namespace: data.search.namespace,
+              startedAt: new Date(),
+            },
+          },
+        }),
+        $unset: { expiresAt: '' },
+      },
+      { timestamps: false },
+    );
+    return result.matchedCount === 1;
+  }
+
+  /** Records that a search upload was answered, although what it stored is unknown. */
+  async function settleFileProvision(data: FileStorageClaim): Promise<boolean> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const result = await File.updateOne(
+      { ...claimFilter(data), 'storageOperations.searchUploads.token': data.token },
+      { $set: { 'storageOperations.searchUploads.$.answered': true } },
       { timestamps: false },
     );
     return result.matchedCount === 1;
@@ -73,7 +124,12 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       const result = await File.updateOne(
         // A concurrent release can leave us as the last claimant after the delete missed.
         { ...scope, $nor: [disposable] },
-        { $pull: { 'storageOperations.provisioning': data.token } },
+        {
+          $pull: {
+            'storageOperations.provisioning': data.token,
+            'storageOperations.searchUploads': { token: data.token },
+          },
+        },
         { timestamps: false },
       );
       if (result.matchedCount === 1) return true;
@@ -147,33 +203,47 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
 
   async function acquireFileDeletion(data: FileStorageDeleteClaim): Promise<DeleteState | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    const previous = await File.findOneAndUpdate(
-      {
-        ...claimFilter(data),
-        updatedAt: data.updatedAt ?? { $exists: false },
-        // An expiry-driven delete only goes ahead while the file is still dated as the deleter saw
-        // it and no holder has marked it since, so a hold that landed first keeps the file.
-        ...(data.expiredAt != null
-          ? { expiredAt: new Date(data.expiredAt), retentionHold: null }
-          : {}),
-        'storageOperations.deleting': { $exists: false },
-        'storageOperations.provisioning.0': { $exists: false },
-      },
-      {
-        $set: {
-          'storageOperations.deleting': data.token,
-          'storageOperations.deletionPending': true,
+    const snapshot: QueryFilter<IMongoFile> = {
+      ...claimFilter(data),
+      updatedAt: data.updatedAt ?? { $exists: false },
+      // An expiry-driven delete only goes ahead while the file is still dated as the deleter saw
+      // it and no holder has marked it since, so a hold that landed first keeps the file.
+      ...(data.expiredAt != null
+        ? { expiredAt: new Date(data.expiredAt), retentionHold: null }
+        : {}),
+      'storageOperations.deleting': { $exists: false },
+    };
+    const claim = (provisioning: QueryFilter<IMongoFile>) =>
+      File.findOneAndUpdate(
+        { ...snapshot, ...provisioning },
+        {
+          $set: {
+            'storageOperations.deleting': data.token,
+            'storageOperations.deletionPending': true,
+          },
+          $unset: { expiresAt: '' },
         },
-        $unset: { expiresAt: '' },
-      },
-      { returnDocument: 'before', timestamps: false },
-    )
-      .select({ 'storageOperations.deletionPending': 1, 'storageOperations.deletionComplete': 1 })
-      .lean();
+        { returnDocument: 'before', timestamps: false },
+      )
+        .select({ 'storageOperations.deletionPending': 1, 'storageOperations.deletionComplete': 1 })
+        .lean();
+    let searchUploads: FileSearchUpload[] = [];
+    let previous = await claim({ 'storageOperations.provisioning.0': { $exists: false } });
+    if (previous == null) {
+      const held = await File.findOne(snapshot).select({ storageOperations: 1 }).lean();
+      searchUploads =
+        getSettledSearchUploads(held?.storageOperations, data.searchSettledBefore) ?? [];
+      if (searchUploads.length === 0) return null;
+      // Matching the exact claims keeps out an upload that started after they were read.
+      previous = await claim({
+        'storageOperations.provisioning': { $eq: searchUploads.map(({ token }) => token) },
+      });
+    }
     if (previous == null) return null;
     const resumed = previous.storageOperations?.deletionPending === true;
     return {
       resumed,
+      ...(searchUploads.length > 0 && { searchUploads }),
       ...(resumed && previous.storageOperations?.deletionComplete === true
         ? { complete: true }
         : {}),
@@ -208,12 +278,26 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     );
   }
 
+  async function getClaimedFiles(data: FileClaimsQuery): Promise<FileClaims[]> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    return File.find({
+      file_id: { $in: data.fileIds },
+      user: data.userId,
+      tenantId: data.tenantId ?? null,
+      'storageOperations.provisioning.0': { $exists: true },
+    })
+      .select({ _id: 0, file_id: 1, storageOperations: 1 })
+      .lean<FileClaims[]>();
+  }
+
   return {
     acquireFileProvision,
+    settleFileProvision,
     releaseFileProvision,
     commitFileProvision,
     acquireFileDeletion,
     releaseFileDeletion,
+    getClaimedFiles,
   };
 }
 

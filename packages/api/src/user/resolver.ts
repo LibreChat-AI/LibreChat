@@ -7,7 +7,7 @@ import type {
   UserErasureParams,
 } from './erasure';
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
-import type { FileDeletionOutcome } from '../files/deletion';
+import type { FinalizedDeletion } from '../files/finalize';
 import type { MCPServerLookupOptions } from '~/mcp/types';
 import { getAvatarFileStrategy } from '~/storage/avatar';
 import { deleteStoredAvatar } from '~/storage/replaced';
@@ -68,7 +68,7 @@ export interface ErasureResolverDeps {
   processDeleteRequest: (params: {
     req: Record<string, unknown>;
     files: ErasureFile[];
-  }) => Promise<Required<FileDeletionOutcome>>;
+  }) => Promise<FinalizedDeletion>;
   invalidateCachedTools: (params: { userId: string; serverName: string }) => Promise<unknown>;
   /** The storage strategy when the config names none, usually `CDN_PROVIDER`. */
   fallbackFileStrategy?: string;

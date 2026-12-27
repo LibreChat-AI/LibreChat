@@ -10,7 +10,7 @@ import type {
   MCPOAuthTeardownOptions,
 } from '../mcp/oauth/cleanup';
 import type { CheckpointDeletion } from '~/agents/checkpoints/deletion';
-import type { FileDeletionOutcome } from '../files/deletion';
+import type { FinalizedDeletion } from '../files/finalize';
 import {
   cleanupDeletedMCPServerOAuthUsers,
   prepareMCPServerOAuthDeletion,
@@ -82,7 +82,7 @@ export interface UserErasureDeps extends ErasureMethods {
    */
   withdrawTokenConnections: (userId: string) => Promise<unknown>;
   /** Removes stored file objects (local disk, S3, Firebase, vector store) before their metadata. */
-  deleteStoredFiles: (files: IMongoFile[]) => Promise<Required<FileDeletionOutcome>>;
+  deleteStoredFiles: (files: IMongoFile[]) => Promise<FinalizedDeletion>;
   /** Runtime cleanup for a removed MCP server; each hook is best effort. */
   invalidateMCPServerTools?: (serverName: string) => Promise<unknown>;
   disconnectMCPServer?: (serverName: string) => Promise<unknown>;
@@ -147,7 +147,7 @@ interface ErasureCascade<File extends { file_id: string }> {
     limit: 1,
     options: { includeTrashed: true },
   ): Promise<readonly unknown[] | null>;
-  deleteStoredFiles(files: File[]): Promise<Required<FileDeletionOutcome>>;
+  deleteStoredFiles(files: File[]): Promise<FinalizedDeletion>;
   deleteFiles(
     ids: string[],
     user: undefined,

@@ -1690,6 +1690,8 @@
   "com_files_purge_date": "Deletes {{date}}",
   "com_files_purge": "Delete permanently",
   "com_files_purge_confirm": "Permanently delete {{0}}? This cannot be undone.",
+  "com_files_locked_admin": "Some files were kept because an upload is still using them or was interrupted. Try again in a few minutes. If that doesn't help, ask your administrator to release them.",
+  "com_files_locked_until": "Some files were kept because it's not certain that adding them to file search has finished. You can delete them after {{date}} at the latest.",
   "com_files_trash_change_error": "Some files could not be updated. Try again.",
   "com_files_load_error": "Your files could not be loaded",
   "com_files_filters": "Filters",

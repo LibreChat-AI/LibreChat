@@ -663,6 +663,7 @@ export function createProvisionFilesCallback({
                 userId,
                 storage: fileStorage,
                 destination: JSON.stringify(['search', namespaceForFile(file)]),
+                search: { namespace: namespaceForFile(file) },
                 operation: async (_claim, onUploadStart) => {
                   const provisioned = await provisionToVectorDB({
                     req,
