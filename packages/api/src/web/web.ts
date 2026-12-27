@@ -25,7 +25,7 @@ import { REFUSED_ADDRESS } from '~/endpoints/address';
 /**
  * URL keys that require explicit admin opt-in before user-provided values may pass through.
  */
-const USER_PROVIDED_OPT_IN_URL_KEYS = new Set<TWebSearchKeys>([
+export const USER_PROVIDED_OPT_IN_URL_KEYS: ReadonlySet<TWebSearchKeys> = new Set<TWebSearchKeys>([
   'tavilySearchUrl',
   'tavilyExtractUrl',
 ]);
@@ -105,7 +105,7 @@ interface KeylessKey {
   absent: 'unset' | 'user';
 }
 
-function isUserProvidedEnabled(field: string): boolean {
+export function isUserProvidedEnabled(field: string): boolean {
   return process.env[field] === AuthType.USER_PROVIDED;
 }
 

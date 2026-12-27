@@ -37,6 +37,7 @@ const secretsWith = (own: Partial<RunSecrets>): RunSecrets => ({
   automate: jest.fn(),
   key: jest.fn(),
   value: jest.fn(),
+  agentValues: jest.fn(),
   action: jest.fn(),
   actionToken: jest.fn(),
   sandbox: jest.fn(),

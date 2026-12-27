@@ -28,6 +28,7 @@ type ErasureMethods = Pick<
   | 'deleteBalances'
   | 'deletePresets'
   | 'deleteAllUserPluginAuths'
+  | 'loseAgentSecretsOfUser'
   | 'getFiles'
   | 'deleteFiles'
   | 'deleteToolCalls'
@@ -160,6 +161,8 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteTransactions(filter: UserFilter): Promise<unknown>;
   deletePresets: DeleteUserRecords;
   deleteAllUserPluginAuths: DeleteUserRecords;
+  /** Deletes the keys the user saved for agents, also for those that stay with other owners. */
+  loseAgentSecretsOfUser: DeleteUserRecords;
   deleteToolCalls: DeleteUserRecords;
   deleteConversationTags(filter: UserFilter): Promise<unknown>;
   deleteUserToolFavorites(userId: string, deletionAttemptId?: string): Promise<unknown>;
@@ -599,6 +602,7 @@ async function runErasure<File extends ErasureSnapshot>(
     ownership.deleteBalancesForUser(userId),
     deps.deletePresets(userId),
     deps.deleteAllUserPluginAuths(userId),
+    deps.loseAgentSecretsOfUser(userId),
     deps.deleteToolCalls(userId),
     deps.deleteConversationTags({ user: userId }),
     params.deletionAttemptId === undefined

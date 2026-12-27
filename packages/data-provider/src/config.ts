@@ -1060,6 +1060,9 @@ export enum AgentCapabilities {
    * in `endpoints.agents.capabilities`. Also needs `endpoints.agents.events`. Limits:
    * `endpoints.agents.subscribe`. */
   subscribe = 'subscribe',
+  /** Lets an agent's editors choose whose key a tool uses and save one for the agent itself.
+   * Without it, a tool with such a choice does not run. Limits: `endpoints.agents.toolKeys`. */
+  tool_keys = 'tool_keys',
 }
 
 /**
@@ -1266,6 +1269,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.ask_user_question,
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
+  AgentCapabilities.tool_keys,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -2656,6 +2660,18 @@ export const subscribeToolsConfigSchema = automationLimitsSchema
   });
 export type TSubscribeToolsConfig = z.infer<typeof subscribeToolsConfigSchema>;
 
+/** Limits for the keys saved for an agent when the operator sets none. */
+export const TOOL_KEY_LIMITS = { maxValueLength: 8192, maxPerAgent: 50 } as const;
+
+/** `endpoints.agents.toolKeys`: limits for the keys that editors save for an agent. */
+export const toolKeysConfigSchema = z.object({
+  /** Characters in one value. */
+  maxValueLength: z.number().int().min(1).max(65_536).default(TOOL_KEY_LIMITS.maxValueLength),
+  /** Tools of one agent that may have a key of their own. */
+  maxPerAgent: z.number().int().min(1).max(1000).default(TOOL_KEY_LIMITS.maxPerAgent),
+});
+export type TToolKeysConfig = z.infer<typeof toolKeysConfigSchema>;
+
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
   maxValues: z.number().int().min(1).max(100_000).default(50_000),
@@ -3298,6 +3314,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       builder: agentBuilderConfigSchema.optional(),
       schedule: scheduleToolsConfigSchema.optional(),
       subscribe: subscribeToolsConfigSchema.optional(),
+      toolKeys: toolKeysConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z

@@ -1296,9 +1296,73 @@ export type Agent = {
   memory_scope?: MemoryScope;
   /** `read` or `none`; unset leaves it to the entry point. The memory tool adds writing. */
   memory_access?: MemoryAccess | null;
+  /** Whose key each tool uses; see {@link AgentToolKeys}. */
+  tool_keys?: AgentToolKeys;
   /** In lists only: what the agent runs on, when that is not a model set up here. */
   runtime?: AgentRuntimeKind;
 };
+
+/**
+ * Whose key a tool uses: `agent` is the one an editor saved for this agent, `user` is that of the
+ * person who runs it. Neither falls back to another key.
+ */
+export type AgentKeyChoice = 'agent' | 'user';
+
+/**
+ * The choice by slot. A slot is a tool that takes a key, by its plugin key, or `web_search`. A tool
+ * without an entry uses the deployment's key, and the person's where there is none.
+ */
+export type AgentToolKeys = Record<string, AgentKeyChoice>;
+
+/** One field of a slot's key, as an editor fills it in. */
+export interface AgentSecretField {
+  name: string;
+  required: boolean;
+  /** Whether the value is a secret. An address or an index name is not. */
+  sensitive: boolean;
+}
+
+/** What is known of the key saved for a slot. It never holds a value or a part of one. */
+export interface AgentSecretSummary {
+  fields: string[];
+  updatedAt?: string;
+  /** Who saved it, while that account exists. */
+  setBy?: { id: string; name?: string };
+}
+
+export interface AgentSecretStatus {
+  slot: string;
+  /** Whether the agent still has the tool. A key without one stays until it is removed. */
+  attached: boolean;
+  choice?: AgentKeyChoice;
+  fields: AgentSecretField[];
+  secret?: AgentSecretSummary;
+  /** Why a key that was saved is gone. */
+  lost?: 'account_deleted';
+}
+
+/** Who may run the agent, and so spends its keys. */
+export interface AgentSecretAudience {
+  public: boolean;
+  users: number;
+  groups: number;
+  roles: number;
+}
+
+export interface AgentSecretsResponse {
+  slots: AgentSecretStatus[];
+  audience: AgentSecretAudience;
+}
+
+export interface AgentSecretRequest {
+  agentId: string;
+  slot: string;
+}
+
+/** The whole key of a slot. What it leaves out is not kept from the key before it. */
+export interface SaveAgentSecretRequest extends AgentSecretRequest {
+  fields: Record<string, string>;
+}
 
 export type TAgentsMap = Record<string, Agent | undefined>;
 
@@ -1342,6 +1406,7 @@ export type AgentCreateParams = {
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
+  | 'tool_keys'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
@@ -1388,6 +1453,7 @@ export type AgentUpdateParams = {
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
+  | 'tool_keys'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'

@@ -8,10 +8,12 @@ import type { ActionToken, ActionTokenReader } from '~/actions/tokens';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { WorkerStatusReader } from '~/code/capabilities';
+import type { AgentSecretReader } from '../credentials/store';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
+import { agentSecretValuesSchema } from '../credentials/store';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -51,6 +53,13 @@ const secretRequest = runQuestion.extend({
       field: z.string().min(1),
       plugin: z.string().min(1).optional(),
     }),
+    /** A kind of its own: a web process that does not know it refuses the question, where one
+     *  that dropped an unknown field of `value` would answer with the person's value. */
+    z.object({
+      kind: z.literal('agentValues'),
+      agentId: z.string().min(1),
+      slot: z.string().min(1),
+    }),
     z.object({ kind: z.literal('action'), ...actionQuestion }),
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
     z.object({ kind: z.literal('sandbox'), worker: z.string().min(1).optional() }),
@@ -73,6 +82,7 @@ const secretRequest = runQuestion.extend({
 type Want = z.infer<typeof secretRequest>['want'];
 
 const valueSchema = z.object({ value: z.string().nullable() });
+const agentValuesSchema = z.object({ values: agentSecretValuesSchema.nullable() });
 /** By name, or by the stored form for the credentials of the settings. */
 const credentialsSchema = z.record(z.string(), z.string());
 const actionTokenSchema: z.ZodType<ActionToken | null> = z
@@ -117,6 +127,8 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
       return value;
     },
     value: async (question) => valueSchema.parse(await want({ kind: 'value', ...question })).value,
+    agentValues: async (question) =>
+      agentValuesSchema.parse(await want({ kind: 'agentValues', ...question })).values,
     action: async (question) =>
       credentialsSchema.parse(await want({ kind: 'action', ...question })),
     actionToken: async (question, signal) =>
@@ -144,6 +156,7 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
 export interface RunSecretDependencies {
   db: Pick<AllMethods, 'getActions' | 'getAgent' | 'getChatProjectGrant' | 'getUserKey'>;
   readValue: ToolValueReader;
+  readAgentSecret: AgentSecretReader;
   hasCapability: AuthorizeAgentDeps<AgentAccessRecord, AgentAccessUser>['hasCapability'];
   getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
   readActionToken: ActionTokenReader;
@@ -248,6 +261,11 @@ export function addRunSecretCalls(
           if (error instanceof ToolValueNotFoundError) return { value: null };
           throw error;
         }
+      }
+      case 'agentValues': {
+        const { agentId, slot } = want;
+        await requireAgent(admitted, agentId);
+        return { values: await deps.readAgentSecret({ agentId, slot }) };
       }
       case 'action': {
         const [{ metadata }, { filters }] = await Promise.all([

@@ -11,6 +11,7 @@ import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
 import type { RunSecrets } from './context';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
+import { createAgentSecretReader } from '../credentials/store';
 import { encryptSensitiveValue } from '~/actions/crypto';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { openActionMetadata } from '~/actions/tokens';
@@ -50,6 +51,7 @@ const deps = {
     getUserKey: mocked<RunSecretDependencies['db']['getUserKey']>(),
   },
   readValue: mocked<RunSecretDependencies['readValue']>(),
+  readAgentSecret: mocked<RunSecretDependencies['readAgentSecret']>(),
   hasCapability: mocked<RunSecretDependencies['hasCapability']>(),
   getEffectivePermissions: mocked<RunSecretDependencies['getEffectivePermissions']>(),
   readActionToken: mocked<RunSecretDependencies['readActionToken']>(),
@@ -190,6 +192,41 @@ describe('what a run asks the web process to open', () => {
     await expect(run((ask) => ask.value(question))).rejects.toMatchObject({
       code: 'token_unavailable',
     });
+  });
+});
+
+describe('the key of an agent for a tool', () => {
+  const question = { agentId: 'agent-1', slot: 'flux' };
+
+  it('is opened for a user who may run the agent, or there is none', async () => {
+    deps.readAgentSecret.mockResolvedValueOnce({ FLUX_API_KEY: 'made-up' });
+    await expect(run((ask) => ask.agentValues(question))).resolves.toEqual({
+      FLUX_API_KEY: 'made-up',
+    });
+    expect(deps.readAgentSecret).toHaveBeenCalledWith(question);
+    expect(deps.readValue).not.toHaveBeenCalled();
+    deps.readAgentSecret.mockResolvedValueOnce(null);
+    await expect(run((ask) => ask.agentValues(question))).resolves.toBeNull();
+  });
+
+  it.each([
+    ['an API run', api],
+    ['a chat', chat],
+  ])('is refused to %s whose user may not run the agent, before it is read', async (_name, of) => {
+    deps.getEffectivePermissions.mockResolvedValue(0);
+    deps.hasCapability.mockResolvedValue(false);
+    await expect(run((ask) => ask.agentValues(question), of)).rejects.toMatchObject({
+      code: 'agent_not_allowed',
+    });
+    expect(deps.readAgentSecret).not.toHaveBeenCalled();
+  });
+
+  it('is asked for by the tool that runs elsewhere, which reads no store', async () => {
+    const findAgentSecretValue = jest.fn();
+    const read = createAgentSecretReader({ findAgentSecretValue });
+    deps.readAgentSecret.mockResolvedValueOnce({ FLUX_API_KEY: 'made-up' });
+    await expect(run(() => read(question))).resolves.toEqual({ FLUX_API_KEY: 'made-up' });
+    expect(findAgentSecretValue).not.toHaveBeenCalled();
   });
 });
 

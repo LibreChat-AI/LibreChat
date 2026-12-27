@@ -28,6 +28,7 @@ export * from './action';
 export * from './file';
 export * from './share';
 export * from './pluginAuth';
+export * from './agentSecret';
 /* Memories */
 export * from './memory';
 export * from './favorite';

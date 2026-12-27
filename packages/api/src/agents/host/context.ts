@@ -50,6 +50,11 @@ export interface RunSecrets {
   key: (question: { name: string; activeOnly?: boolean }) => Promise<string>;
   /** A value the person saved for a tool, or nothing. */
   value: (question: { field: string; plugin?: string }) => Promise<string | null>;
+  /** The key saved for a tool of an agent that the person may run, or nothing. */
+  agentValues: (question: {
+    agentId: string;
+    slot: string;
+  }) => Promise<Record<string, string> | null>;
   /** The credentials of an action, which belong to its author. */
   action: (question: { agentId: string; actionId: string }) => Promise<Record<string, string>>;
   /** The person's token for an action, or nothing where they have to sign in. */

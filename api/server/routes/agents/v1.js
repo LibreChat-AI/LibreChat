@@ -17,6 +17,7 @@ const { getRoleByName } = require('~/models');
 const actions = require('./actions');
 const tools = require('./tools');
 const channels = require('./channels');
+const secrets = require('./secrets');
 
 const router = express.Router();
 const avatar = express.Router();
@@ -44,6 +45,12 @@ router.use('/actions', configMiddleware, actions);
  */
 router.use('/tools', configMiddleware, tools);
 router.use('/:agentId/channels', channels);
+/**
+ * The keys that editors save for an agent's tools. No answer holds a value.
+ * @route GET /agents/:id/secrets
+ * @route PUT|DELETE /agents/:id/secrets/:slot
+ */
+router.use('/:id/secrets', checkAgentCreate, secrets);
 
 /**
  * Get all agent categories with counts

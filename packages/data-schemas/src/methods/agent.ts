@@ -372,6 +372,7 @@ export const RESTORE_UNSET_FIELDS = [
   'subagents',
   'memory_scope',
   'memory_access',
+  'tool_keys',
 ] as const;
 
 export const RESTORE_DEFAULT_FIELDS = {
@@ -2496,6 +2497,12 @@ export function createAgentMethods(
     await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
   }
 
+  /** The keys saved for agents that are being deleted, in the agents' own tenant. */
+  async function removeAgentSecrets(ids: string[], tenantId: string | null): Promise<void> {
+    if (!ids.length) return;
+    await mongoose.models.AgentSecret.deleteMany({ agentId: { $in: ids }, tenantId });
+  }
+
   /**
    * Deletes an agent based on the provided search parameter.
    */
@@ -2505,6 +2512,7 @@ export function createAgentMethods(
     const agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       /** A marketplace copy lets go of the skills it keeps on before it goes, so a failure keeps it for the retry. */
       let released: boolean | undefined;
       try {
@@ -2640,6 +2648,7 @@ export function createAgentMethods(
 
       for (const [tenant, ids] of idsByTenant) {
         await removeActionCredentials(ids, tenant);
+        await removeAgentSecrets(ids, tenant);
       }
       let released: boolean | undefined;
       try {
