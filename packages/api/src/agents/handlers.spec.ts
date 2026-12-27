@@ -19,7 +19,11 @@ import type {
   ToolExecuteResult,
   ToolCallRequest,
 } from '@librechat/agents';
-import type { CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
+import type {
+  CodeWorkspaceOperation,
+  PtcToolCallEvent,
+  ToolProgressEvent,
+} from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import type { ServerRequest } from '~/types';
 import type { BackgroundToolWakeupRegistration } from './backgroundCompletion';
@@ -1827,6 +1831,62 @@ describe('createToolExecuteHandler', () => {
         tool_call_id: 'call_ptc',
         name: 'custom_tool',
         args: 'path=a.ts',
+      });
+    });
+
+    describe('progress that a tool reports', () => {
+      type Report = (progress: { progress: number; message?: string }) => void;
+      const run = async (
+        options: Partial<ToolExecuteOptions>,
+        work: (report?: Report) => Promise<unknown>,
+      ) => {
+        const reporting = createMockTool('reporting', []);
+        reporting.invoke.mockImplementation(async (_args, config) => {
+          await work((config.toolCall as { onProgress?: Report }).onProgress);
+          return { content: 'done', artifact: { session_id: '', files: [] } };
+        });
+        const pii = {
+          starterPatterns: [],
+          customPatterns: [{ id: 'p', label: 'p', regex: 'PROTECTED-[A-Z]+' }],
+          fields: ['output'],
+        };
+        const handler = createToolExecuteHandler({
+          loadTools: jest.fn(async () => ({
+            loadedTools: [reporting] as never[],
+            configurable: { req: { config: { filters: { toolArguments: { pii } } } } },
+          })),
+          ...options,
+        });
+        return invokeHandler(handler, [{ id: 'call-1', name: 'reporting', args: {} }]);
+      };
+
+      it('sends it while the call runs, and nothing after its result', async () => {
+        const events: ToolProgressEvent[] = [];
+        let late: Report | undefined;
+        const [result] = await run(
+          { emitToolProgress: (event) => events.push(event) },
+          async (report) => {
+            late = report;
+            report?.({ progress: 1, message: 'Reading' });
+          },
+        );
+        late?.({ progress: 2 });
+        expect(result.status).toBe('success');
+        expect(events).toEqual([{ tool_call_id: 'call-1', progress: 1, message: 'Reading' }]);
+      });
+
+      it('leaves out a text that the output filters block', async () => {
+        const events: ToolProgressEvent[] = [];
+        await run({ emitToolProgress: (event) => events.push(event) }, async (report) =>
+          report?.({ progress: 1, message: 'Reading PROTECTED-NAME' }),
+        );
+        expect(events).toEqual([{ tool_call_id: 'call-1', progress: 1 }]);
+      });
+
+      it('gives the tool nothing to report to where nobody can see it', async () => {
+        const seen: unknown[] = [];
+        await run({}, async (report) => seen.push(report));
+        expect(seen).toEqual([undefined]);
       });
     });
 

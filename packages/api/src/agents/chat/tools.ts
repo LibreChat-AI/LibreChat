@@ -100,6 +100,7 @@ export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
     Pick<BackgroundCompletion, 'recoverDeadClaim'>;
   emitAttachment: ToolExecuteOptions['emitAttachment'];
   emitPtcProgress: ToolExecuteOptions['emitPtcProgress'];
+  emitToolProgress: ToolExecuteOptions['emitToolProgress'];
   skillTools: Omit<
     ToolExecuteOptions,
     | 'scheduledMCPExecution'
@@ -117,6 +118,7 @@ export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
     | 'backgroundToolCompletion'
     | 'emitAttachment'
     | 'emitPtcProgress'
+    | 'emitToolProgress'
     | 'onSkillResolved'
     | 'provisionFiles'
   >;
@@ -327,6 +329,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     },
     emitAttachment: deps.emitAttachment,
     emitPtcProgress: deps.emitPtcProgress,
+    emitToolProgress: deps.emitToolProgress,
     onSkillResolved: (skill, { agentId }) => {
       if (agentId === run.primaryConfig().id) {
         invokedSkillIdentities.set(skill.id, skill);

@@ -1,6 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { renderHook, act } from '@testing-library/react';
+import { toolProgressFamily } from '@librechat/chat/react';
 import { resolveAskUserQuestionPart } from '@librechat/chat';
 import { useStepHandler, phaseReceipts } from '@librechat/chat/react';
 import { useStore, useAtomValue, createStore, Provider as JotaiProvider } from 'jotai';
@@ -4355,6 +4356,56 @@ describe('useStepHandler', () => {
       expect(getEntries('call_ptc')).toEqual([]);
       expect(removeSpy).toHaveBeenCalledWith(ptcTraceKey('response-msg-1', 'call_ptc'));
       removeSpy.mockRestore();
+    });
+  });
+
+  describe('progress of a running tool', () => {
+    const setup = () => {
+      const store = createStore();
+      const { result } = renderHook(() => useStepHandler(createHookParams()), {
+        wrapper: ({ children }: { children: React.ReactNode }) =>
+          React.createElement(
+            RecoilRoot,
+            null,
+            React.createElement(JotaiProvider, { store }, children),
+          ),
+      });
+      const send = (event: Parameters<typeof result.current.stepHandler>[0]) =>
+        act(() => result.current.stepHandler(event, createSubmission()));
+      const read = () => store.get(toolProgressFamily(ptcTraceKey('response-msg-1', 'call_0')));
+      const report = (progress: number) =>
+        send({
+          event: StepEvents.ON_TOOL_PROGRESS,
+          data: { tool_call_id: 'call_0', runId: 'response-msg-1', progress, total: 3 },
+        });
+      return { result, send, read, report };
+    };
+
+    it('keeps the latest report until the call has finished', () => {
+      const { send, read, report } = setup();
+      report(1);
+      report(2);
+      expect(read()).toEqual({ progress: 2, total: 3, message: undefined });
+
+      send({
+        event: StepEvents.ON_RUN_STEP_COMPLETED,
+        data: {
+          result: {
+            id: 'step-1',
+            index: 0,
+            type: 'tool_call',
+            tool_call: { id: 'call_0', name: 'import', args: '', output: 'done', progress: 1 },
+          },
+        } as unknown as { result: Agents.ToolEndEvent },
+      });
+      expect(read()).toBeNull();
+    });
+
+    it('drops it when the stream ends without a result', () => {
+      const { result, read, report } = setup();
+      report(1);
+      act(() => result.current.clearStepMaps());
+      expect(read()).toBeNull();
     });
   });
 });
