@@ -92,7 +92,7 @@ export function createSpreadsheetParser(
 let parser: ReturnType<typeof createSpreadsheetParser> | undefined;
 
 export function spreadsheetToText(
-  file: Express.Multer.File,
+  file: Pick<Express.Multer.File, 'path'>,
   configured?: Partial<SpreadsheetParsing>,
 ): Promise<string> {
   parser ??= createSpreadsheetParser(

@@ -41,6 +41,8 @@
     "clean": "rimraf dist",
     "build": "npm run clean && tsdown && npm run openapi:copy",
     "build:dev": "npm run clean && tsdown && npm run openapi:copy",
+    "build:documents": "tsdown --config documents/tsdown.config.mjs",
+    "test:documents": "node --test documents/worker.test.mts",
     "build:watch": "npm run openapi:copy && tsdown --watch",
     "typecheck": "node ../../scripts/typecheck.mts",
     "build:watch:prod": "npm run openapi:copy && tsdown --watch",
