@@ -406,7 +406,7 @@ jest.mock('@librechat/api', () => ({
   foregroundAppendRetry: jest.requireActual('@librechat/api').foregroundAppendRetry,
   isCompletionTurn: jest.requireActual('@librechat/api').isCompletionTurn,
   assertChatProjectInstructions: jest.requireActual('@librechat/api').assertChatProjectInstructions,
-  getChatProjectTurnFailure: jest.requireActual('@librechat/api').getChatProjectTurnFailure,
+  getInitializationFailure: jest.requireActual('@librechat/api').getInitializationFailure,
   GenerationJobManager: mockGenerationJobManager,
   getReferencedQuotes: jest.fn((quotes) => {
     if (!Array.isArray(quotes)) {

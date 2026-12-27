@@ -1126,6 +1126,40 @@ describe('provider errors a reader is shown', () => {
     expect(text).toBe('Rejected key sk-[REDACTED] for this team');
   });
 
+  it.each([
+    ['an unclassified failure', { status: 400 }],
+    ['a classified failure', { status: 429, lc_error_code: 'MODEL_RATE_LIMIT' }],
+  ])('removes keys from the provider sentence on every path of %s', (_name, fields) => {
+    const said =
+      'Rejected {"x-api-key":"MADEUPVALUE0000"} and AIzaMADEUP-0000000000000 (req_01, gpt-4o).';
+    const error = failure(`${fields.status} ${anthropic('invalid_request_error', said)}`, fields);
+
+    for (const text of [
+      show(error),
+      getUserFacingRequestError('Failed', error as Error),
+      getUserFacingGenerationError(error, undefined, 'fallback'),
+    ]) {
+      expect(text).not.toContain('MADEUPVALUE0000');
+      expect(text).not.toContain('AIzaMADEUP');
+      expect(text).toContain('(req_01, gpt-4o).');
+    }
+  });
+
+  it('removes a key before cutting the sentence to its limit', () => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: false,
+      maxProviderErrorChars: 20,
+    });
+    const error = failure('400 Bad key: AIzaMADEUP-0000000000000', { status: 400 });
+    observer.modelCallback.handleLLMError(error);
+
+    const shown = payload(observer.getUserFacingError(error, () => 'fallback'));
+
+    expect(shown.message).toBe('400 Bad key: AIza[RE');
+  });
+
   it('does not call a refusal of its own a provider rate limit', () => {
     const own = failure('Too many shared links', { status: 429 });
     expect(getUserFacingRequestError('Failed', own as Error)).toBe('Failed: Too many shared links');
