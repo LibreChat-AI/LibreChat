@@ -54,8 +54,9 @@ module.exports = {
   transform: {
     '\\.[jt]sx?$': [swcTransformer, { react: true, importMeta: true }],
     /** The chat package's build loads its highlighter and markdown plugins with `import()`, which
-     *  jest cannot run natively in a CommonJS file; SWC turns it into a `require`. */
-    '/packages/chat/dist/.+\\.cjs$': swcTransformer,
+     *  jest cannot run natively in a CommonJS file; SWC turns it into a `require`. Jest matches
+     *  this against the native path, and unlike its ignore patterns leaves the separators as is. */
+    '[/\\\\]packages[/\\\\]chat[/\\\\]dist[/\\\\].+\\.cjs$': swcTransformer,
     '\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$':
       'jest-file-loader',
   },

@@ -3,6 +3,9 @@ import { render, screen, waitFor } from 'test/layout-test-utils';
 import AccountSettings from '../AccountSettings';
 import Settings from '../Settings';
 
+/** The first test loads the whole Settings dialog on demand, and may wait 15 seconds for it. */
+jest.setTimeout(20000);
+
 /** The menu item that opens Settings is gone by the time the dialog closes, so focus has to go to
  *  the account button instead of falling to the page. */
 describe('focus after Settings closes', () => {
