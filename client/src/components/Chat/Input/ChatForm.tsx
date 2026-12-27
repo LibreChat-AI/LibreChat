@@ -93,6 +93,7 @@ import { composerTextareaId } from '~/common';
 import Selection from './Composer/Selection';
 import AutoPlayAudio from './AutoPlayAudio';
 import Actions from './Composer/Actions';
+import SignIn from './Composer/SignIn';
 import Queue from './Composer/Queue';
 import Tray from './Composer/Tray';
 import Bar from './Composer/Bar';
@@ -791,14 +792,17 @@ const ChatForm = memo(function ChatForm({
         )
       }
       queue={
-        <Queue
-          steering={steering}
-          conversationId={conversationId}
-          isSubmitting={isSubmitting}
-          onRestoreToComposer={restoreReclaimedSteer}
-          canRestoreToComposer={canRestoreToComposer}
-          onStartNewChat={startQueuedInNewChat}
-        />
+        <>
+          <Queue
+            steering={steering}
+            conversationId={conversationId}
+            isSubmitting={isSubmitting}
+            onRestoreToComposer={restoreReclaimedSteer}
+            canRestoreToComposer={canRestoreToComposer}
+            onStartNewChat={startQueuedInNewChat}
+          />
+          <SignIn conversation={conversation} showTools={showTools} onDone={focusTextArea} />
+        </>
       }
       contextRail={
         project || composerWorkspace || projectNotice.length > 0 ? (
