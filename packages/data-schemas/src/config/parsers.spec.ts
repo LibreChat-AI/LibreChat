@@ -108,6 +108,22 @@ describe('redactMessage', () => {
   });
 
   it.each([
+    'Bad key sk-MADEUP000000…',
+    'Bad key sk-MADEUP00000000...',
+    'Bad key sk-MADEUP000000000***',
+    'Bad key AIzaMADEUP0000…',
+    'Invalid header: Bearer MADEUP00000000000000000000000000…',
+    'Invalid request: api_key=MADEUP000000000000000000…',
+    'Authorization: Basic MADEUP000000000000000000…',
+    'Incorrect API key provided: MADEUP00000000000000000000000000…',
+    '{"x-api-key":"MADEUP000000000000000000…"}',
+  ])('removes what is left of a key in a cut text: %s', (text) => {
+    for (const redact of [redactKeys, redactMessage]) {
+      expect(redact(text)).not.toContain('MADEUP');
+    }
+  });
+
+  it.each([
     'The model gpt-4o-mini does not exist (request id req_011CMADEUP0000, 429 requests).',
     'Find your key at https://platform.example.test/account/api-keys or ask admin@example.test.',
     'Incorrect API key provided: sk-proj-********************abcd.',

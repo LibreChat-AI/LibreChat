@@ -48,13 +48,17 @@ const AXIOS_ONLY_HEAVY_KEYS = new Set<string>(['config', 'request']);
 const MAX_STRIP_DEPTH = 6;
 const PRESERVED_ERROR_PROPS = ['message', 'stack', 'name', 'code'] as const;
 
+/** An ellipsis stands for part of a key only with more of the key behind it. Alone it is a cut. */
+const ELIDED = String.raw`(?:\.{3}|…)[A-Za-z0-9_-]`;
 /**
- * Follows a key's prefix when the provider already shortened it: a mask soon after the prefix, or
- * asterisks with more of the key behind them. Dots far down a key are punctuation, not a mask.
+ * Follows a key's prefix when the provider already shortened it: a mask soon after the prefix with
+ * the key's end behind it, or asterisks, which no cut writes, after only a little of the key.
  */
-const SHORTENED = String.raw`(?![A-Za-z0-9_-]{0,16}(?:\*{3}|\.{3}|…)|[A-Za-z0-9_-]{0,64}\*{3,256}[A-Za-z0-9])`;
-/** The same for a whole value, which may open with its scheme. */
-const MASKED = String.raw`(?!(?:(?:Bearer|Basic|Token)[ \t]+)?[A-Za-z0-9_.-]{0,32}(?:\*{3}|\.{3}[A-Za-z0-9]|…))`;
+const SHORTENED = String.raw`(?![A-Za-z0-9_-]{0,12}\*{3}|[A-Za-z0-9_-]{0,16}${ELIDED}|[A-Za-z0-9_-]{0,64}\*{3,256}[A-Za-z0-9])`;
+/** The same for a whole value, which may open with its scheme and the key's own prefix. */
+const MASKED = String.raw`(?!(?:(?:Bearer|Basic|Token)[ \t]+)?(?:[A-Za-z0-9_.-]{0,16}\*{3}|[A-Za-z0-9_.-]{0,32}(?:\*{3,256}[A-Za-z0-9]|${ELIDED})))`;
+/** Where a text was cut: an ellipsis with nothing of the key behind it. */
+const CUT = String.raw`(?:\.{3}|…)(?![A-Za-z0-9_-])`;
 
 /** A key prefix, then as much of the key as there is, unless the provider shortened it. */
 function keyShape(prefix: string, key: string): RegExp {
@@ -93,6 +97,15 @@ const credentialPatterns: RegExp[] = [
   keyShape('dapi', '[0-9a-f]{32}'), // Databricks
   keyShape('AKIA|ASIA', String.raw`[0-9A-Z]{16}\b`), // AWS access key id
   keyShape('ABSK', '[A-Za-z0-9+/=]{20,}'), // Bedrock API key
+  /** A key the text was cut in, too short now for its shape. Up to four characters stay. */
+  keyShape(
+    String.raw`sk-|AIza|AQ\.|ya29\.|nvapi-|tgp_v1_|tvly-`,
+    String.raw`[A-Za-z0-9_.-]{5,32}?(?=${CUT})`,
+  ),
+  keyShape(
+    'gsk_|csk-|xai-|pplx-|hf_|fw_|esecret_|sk_(?:live_|test_)?|vck_|jina_|fc-|dapi|AKIA|ASIA|ABSK',
+    String.raw`[A-Za-z0-9]{5,32}?(?=${CUT})`,
+  ),
   /** A short word, or several, is a remark about the field. A long unbroken one is a credential. */
   namedValue(
     String.raw`(?<![A-Za-z0-9])((?:${SECRET_NAMES})${QUOTED})(?![A-Za-z]{0,15}\\*["']|[A-Za-z]{0,32}(?: [A-Za-z]+)+\\*["'])`,
@@ -104,7 +117,7 @@ const credentialPatterns: RegExp[] = [
   ),
   /** A key with no prefix of its own, where the sentence says it is one. */
   new RegExp(
-    String.raw`\b(api[ _-]?key(?: provided)?(?:\s*[:=]\s*|\s+)(?:\\*["'])?)(?=[A-Za-z]*\d)[A-Za-z0-9]{20,}(?![A-Za-z0-9_*…-]|\.{3})`,
+    String.raw`\b(api[ _-]?key(?: provided)?(?:\s*[:=]\s*|\s+)(?:\\*["'])?)(?=[A-Za-z]*\d)[A-Za-z0-9]{20,}(?![A-Za-z0-9_-]|\*{1,256}[A-Za-z0-9]|${ELIDED})`,
     'gi',
   ),
   namedValue(
