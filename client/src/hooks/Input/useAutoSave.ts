@@ -19,6 +19,8 @@ import {
   isFilesDraftOwnedByThisTab,
   isNewConversationDraftId,
   isPendingDraftId,
+  isUnstoredDraft,
+  keepDraft,
   mayWriteComposerText,
   migrateFilesDraft,
   migrateTextDraft,
@@ -349,7 +351,7 @@ export const useAutoSave = ({
       const draft = getFilesDraft(activeStorageId);
       const owned = isFilesDraftOwnedByThisTab(draft);
       return {
-        text: getDraft(activeStorageId) === text,
+        text: getDraft(activeStorageId) === text && !isUnstoredDraft(activeStorageId),
         files: Array.from(attached).every(
           ([id, file]) =>
             owned &&
@@ -605,21 +607,18 @@ export const useAutoSave = ({
         } else if (pendingOwned) {
           pendingDestinationRef.current = null;
           pendingOwnerRef.current = null;
-          /** Move the pending text draft to the new conversationId, then let the composer correct
-           * it when leaving `pendingDraftId` directly. Both describe the same composer and the
-           * record is a debounced copy of it, so when they disagree the record is simply older,
-           * and restoring it would roll the user's last keystrokes back mid-sentence. An empty
-           * composer defers to the record instead: a steer consumes the text and clears the
-           * composer programmatically, and run end must not undo that. */
-          migrateTextDraft(pendingDraftId, conversationId);
+          /** Move the pending text draft to the new conversationId, with the composer's words when
+           * leaving `pendingDraftId` directly. Both describe the same composer and the record is a
+           * debounced copy of it, so when they disagree the record is simply older, and restoring
+           * it would roll the user's last keystrokes back mid-sentence. An empty composer defers
+           * to the record instead: a steer consumes the text and clears the composer
+           * programmatically, and run end must not undo that. */
           const liveText = fromPending ? (textAreaRef?.current?.value ?? '') : '';
-          if (liveText !== '' && getDraft(conversationId) !== liveText) {
-            setDraft({ id: conversationId, value: liveText });
-          }
+          migrateTextDraft(pendingDraftId, conversationId, liveText);
           filesDraftId = migrateFilesDraft(pendingDraftId, conversationId);
         } else if (fromPending) {
           if (textAreaRef?.current?.value) {
-            setDraft({ id: conversationId, value: textAreaRef.current.value });
+            keepDraft({ id: conversationId, value: textAreaRef.current.value });
           }
           /** Nothing is taken from the record, but this tab's own queued attachments still have
            * to survive the switch. The map is cleared at the top of this effect, so persist them

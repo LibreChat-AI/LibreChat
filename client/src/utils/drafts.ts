@@ -5,6 +5,7 @@ import {
   MAX_FILE_TEXT_PREVIEW_LENGTH,
 } from 'librechat-data-provider';
 import { canWriteAccountStorage } from './storageOwner';
+import { unstoredDrafts } from './localStorage';
 import { isPasteSubmitted } from './files';
 
 export type PendingTextAttachmentDraft = {
@@ -307,10 +308,10 @@ export const applyPendingPastesToDraft = (
 
 const getLocalStorageItem = (key: string): string | null => {
   try {
-    return localStorage.getItem(key);
+    return localStorage.getItem(key) ?? unstoredDrafts.get(key) ?? null;
   } catch {
     // Privacy-blocked storage must not abort paste/upload recovery.
-    return null;
+    return unstoredDrafts.get(key) ?? null;
   }
 };
 
@@ -645,13 +646,16 @@ const setLocalStorageItem = (key: string, value: string): void => {
     const changed =
       key.startsWith(LocalStorageKeys.FILES_DRAFT) && localStorage.getItem(key) !== value;
     localStorage.setItem(key, value);
+    unstoredDrafts.delete(key);
     if (changed) notifyOwnershipChange(key);
   } catch {
     // Quota or disabled storage must not abort paste/upload recovery.
+    if (unstoredDrafts.has(key)) unstoredDrafts.set(key, value);
   }
 };
 
 const removeLocalStorageItem = (key: string): void => {
+  unstoredDrafts.delete(key);
   if (!canWriteAccountStorage()) {
     return;
   }
@@ -1524,19 +1528,43 @@ export const releaseComposerDraftTab = (id: string): void => {
   removeLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${id}`);
 };
 
-/** Moves a text draft between keys, reporting whether there was one to move. */
-export const migrateTextDraft = (fromId: string, toId: string): boolean => {
+/** Writes a draft that has nowhere else to stay: storage with no room for it under its key holds
+ * it in memory there. */
+const placeDraft = (key: string, encoded: string): void => {
+  setLocalStorageItem(key, encoded);
+  if (getLocalStorageItem(key) !== encoded) {
+    removeLocalStorageItem(key);
+    unstoredDrafts.set(key, encoded);
+  }
+};
+
+/** `setDraft` for words that are only in a composer about to be refilled from their key. */
+export const keepDraft = ({ id, value }: { id: string; value: string }): void => {
+  if (mayWriteComposerText(id)) {
+    placeDraft(`${LocalStorageKeys.TEXT_DRAFT}${id}`, encodeBase64(value));
+  }
+};
+
+/** Whether a key's words are only in memory, where a reload would lose them. */
+export const isUnstoredDraft = (id: string): boolean =>
+  unstoredDrafts.has(`${LocalStorageKeys.TEXT_DRAFT}${id}`);
+
+/**
+ * Moves a text draft between keys, taking `newer` words over the stored ones when given. Storage
+ * with no room for the destination holds them in memory there, so no reader sees the move fail.
+ */
+export const migrateTextDraft = (fromId: string, toId: string, newer?: string): boolean => {
   if (!canWriteAccountStorage()) {
     return false;
   }
   const key = `${LocalStorageKeys.TEXT_DRAFT}${fromId}`;
-  const draftText = getLocalStorageItem(key);
+  const draftText = newer ? encodeBase64(newer) : getLocalStorageItem(key);
   removeLocalStorageItem(key);
   if (!draftText) {
     return false;
   }
 
-  setLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${toId}`, draftText);
+  placeDraft(`${LocalStorageKeys.TEXT_DRAFT}${toId}`, draftText);
   return true;
 };
 

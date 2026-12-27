@@ -1065,6 +1065,56 @@ describe('useAutoSave — typing as a run finishes', () => {
     mockSetDraft.mockReset();
   });
 
+  /** The conversation's key is longer than the pending one, so storage that is full refuses the
+   * move. The words stay with the conversation, and once sent they do not come back. */
+  it('keeps the words when storage has no room to move them after a run', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textAreaRef.current!.value = value;
+    });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-1`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    const { result, rerender } = renderHook(
+      (props: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({ ...props, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: true } },
+    );
+    act(() => {
+      type(textAreaRef, 'typed while it ran');
+      jest.advanceTimersByTime(30);
+    });
+
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('typed while it ran');
+
+    /** Visiting another conversation and coming back. */
+    act(() => rerender({ conversationId: 'convo-2', isSubmitting: false }));
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('typed while it ran');
+
+    act(() => {
+      textAreaRef.current!.value = '';
+      result.current.consumeDraft();
+    });
+    act(() => rerender({ conversationId: 'convo-2', isSubmitting: false }));
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('');
+
+    setItem.mockRestore();
+    mockSetValue.mockReset();
+    (clearAllDrafts as jest.Mock).mockReset();
+  });
+
   /** A send empties the composer before its run starts. Words still in it when a run starts were
    * not sent: the reader reran a reply from its row, or a run started somewhere else reached this
    * conversation. Restoring the (empty) pending record over them took them out of the field, and
