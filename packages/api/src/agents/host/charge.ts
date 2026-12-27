@@ -12,6 +12,7 @@ import type { Router } from 'express';
 import type { RunHostSettings } from './settings';
 import type { RunTicket } from './ticket';
 import { getBalanceTerms } from '~/middleware/checkBalance';
+import { getRemainingShutdownMs } from '~/app/shutdown';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
@@ -19,16 +20,30 @@ import { readRunTicket } from './ticket';
 /** Where the web process writes what a run costs. */
 export const RUN_CHARGE_PATH = '/api/agents/host/charge';
 
-/** Pauses between tries while the web process cannot be reached, such as during its restart. */
-const RETRY_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000];
+interface ChargeRetry {
+  /** Pauses between tries. The last one repeats. */
+  pauses: readonly number[];
+  /** How long to go on while nothing answers: a web process may take 60 s to stop, and then starts. */
+  awayMs: number;
+  /** How long to go on once it answered that it could not write. The answer waits for this. */
+  failedMs: number;
+}
+
+const RETRY: ChargeRetry = {
+  pauses: [250, 500, 1_000, 2_000, 4_000, 5_000],
+  awayMs: 180_000,
+  failedMs: 30_000,
+};
 
 /** For a debit that arrived in time and waited in the web process. */
 const RETRY_MARGIN_MS = 60_000;
 
+/** Left of a shutdown for the log to be written. */
+const EXIT_MARGIN_MS = 5_000;
+
 /** How long after its first try a charge may arrive again. */
 function retryWindow(queueTimeoutMs: number): number {
-  const pauses = RETRY_MS.reduce((sum, pause) => sum + pause, 0);
-  return (RETRY_MS.length + 1) * queueTimeoutMs + pauses + RETRY_MARGIN_MS;
+  return RETRY.awayMs + queueTimeoutMs + RETRY_MARGIN_MS;
 }
 
 const spent = z.number().nonpositive();
@@ -98,7 +113,7 @@ export class RunChargeError extends Error {
  */
 export function createRunCharges(
   { web, queueTimeoutMs }: Pick<RunHostSettings, 'web' | 'queueTimeoutMs'>,
-  retryMs: readonly number[] = RETRY_MS,
+  retry: ChargeRetry = RETRY,
 ): RemoteCharges {
   async function send(body: string): Promise<unknown> {
     let response: globalThis.Response;
@@ -116,23 +131,30 @@ export function createRunCharges(
     throw new RunChargeError(response.status);
   }
 
-  async function ask(user: string, charge: Charge, pauses = retryMs): Promise<unknown> {
+  async function ask(user: string, charge: Charge, again = true): Promise<unknown> {
     const ticket = getRunTicket();
     if (!ticket) throw new Error('Only a run can be charged from this process');
     const body = JSON.stringify({ ticket, user, charge });
+    const started = Date.now();
+    const { pauses, awayMs, failedMs } = retry;
     for (let tries = 0; ; tries++) {
       try {
         return await send(body);
       } catch (error) {
         if (!(error instanceof RunChargeError)) throw error;
-        const { status = 500 } = error;
-        if (status >= 500 && tries < pauses.length) {
-          await new Promise((resolve) => setTimeout(resolve, pauses[tries]));
+        const { status } = error;
+        const pause = pauses[Math.min(tries, pauses.length - 1)];
+        const left = Math.min(
+          started + (status === 500 ? failedMs : awayMs) - Date.now(),
+          (getRemainingShutdownMs() ?? Infinity) - EXIT_MARGIN_MS,
+        );
+        if (again && (status == null || status >= 500) && pause < left) {
+          await new Promise((resolve) => setTimeout(resolve, pause));
           continue;
         }
         logger.error('[agent host] A charge was not confirmed', {
           user,
-          status: error.status,
+          status,
           charge,
         });
         throw error;
@@ -157,7 +179,7 @@ export function createRunCharges(
       reservedSchema.parse(await ask(user, { kind: 'reserve', ...request })).reservation,
     /** Whoever renews tries again on their own. */
     renew: async ({ user, ...renewal }) => {
-      await ask(user, { kind: 'renew', ...renewal }, []);
+      await ask(user, { kind: 'renew', ...renewal }, false);
     },
     take: async ({ user, ...transfer }) =>
       takenSchema.parse(await ask(user, { kind: 'take', ...transfer })).taken,

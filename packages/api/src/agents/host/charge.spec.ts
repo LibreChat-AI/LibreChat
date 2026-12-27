@@ -16,6 +16,7 @@ import { createRunCharges, RUN_CHARGE_PATH } from './charge';
 import { checkBalance } from '~/middleware/checkBalance';
 import { bulkWriteTransactions } from '../transactions';
 import { createRunQueueRouter } from './queue';
+import * as shutdown from '~/app/shutdown';
 import { withRunTicket } from './context';
 import { mintRunTicket } from './ticket';
 
@@ -85,7 +86,11 @@ beforeAll(async () => {
   );
   await listen();
   settings.web.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  charges = createRunCharges(settings, [100, 200, 400]);
+  charges = createRunCharges(settings, {
+    pauses: [100, 200, 400],
+    awayMs: 20_000,
+    failedMs: 250,
+  });
   host = createMethods(mongoose, { getRemoteCharges: () => charges });
 }, 60_000);
 
@@ -408,17 +413,91 @@ describe('while the web process is away', () => {
     await asRun(() => host.updateBalance({ user: userId, incrementValue: -30 }));
     const row = await mongoose.models.Balance.findOne({ user: userId }).select('+appliedDebits');
     const [{ until }] = row.appliedDebits;
-    /** Eight tries of `queueTimeoutMs`, and the pauses between them. */
-    expect(until.getTime() - sent).toBeGreaterThan(8 * settings.queueTimeoutMs + 30_750);
+    /** Three minutes of tries, and the last one's `queueTimeoutMs`. */
+    expect(until.getTime() - sent).toBeGreaterThan(180_000 + settings.queueTimeoutMs);
+  });
+
+  describe('for as long as a restart takes', () => {
+    const patient = createMethods(mongoose, {
+      getRemoteCharges: () => createRunCharges(settings),
+    });
+    let error: jest.SpyInstance;
+    let web: jest.SpyInstance;
+    /** Tries until the web process answers, in ms from the first one. */
+    const chargeWhile = async (away: () => Promise<globalThis.Response>, forMs: number) => {
+      const started = Date.now();
+      web.mockImplementation(async () =>
+        Date.now() - started < forMs ? away() : globalThis.Response.json({ left: 70 }),
+      );
+      const outcome = asRun(() =>
+        patient.updateBalance({ user: userId, incrementValue: -30 }),
+      ).then(
+        ({ tokenCredits }) => ({ tokenCredits, after: Date.now() - started }),
+        () => ({ tokenCredits: undefined, after: Date.now() - started }),
+      );
+      await jest.advanceTimersByTimeAsync(400_000);
+      return outcome;
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      error = jest.spyOn(appLogger, 'error').mockImplementation();
+      web = jest.spyOn(globalThis, 'fetch');
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      error.mockRestore();
+      web.mockRestore();
+    });
+
+    it('is written within seconds of a web process that was away for two minutes', async () => {
+      const { tokenCredits, after } = await chargeWhile(
+        () => Promise.reject(new TypeError('fetch failed')),
+        120_000,
+      );
+      expect(tokenCredits).toBe(70);
+      expect(after).toBeLessThanOrEqual(125_000);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it('is given up after half a minute of answers that it was not written', async () => {
+      const { tokenCredits, after } = await chargeWhile(
+        async () => new globalThis.Response(null, { status: 500 }),
+        120_000,
+      );
+      expect(tokenCredits).toBeUndefined();
+      expect(after).toBeLessThanOrEqual(30_000);
+      expect(error).toHaveBeenCalledWith(
+        '[agent host] A charge was not confirmed',
+        expect.objectContaining({ status: 500 }),
+      );
+    });
+
+    it('is logged before a run process that stops has to exit', async () => {
+      const remaining = jest.spyOn(shutdown, 'getRemainingShutdownMs');
+      const started = Date.now();
+      remaining.mockImplementation(() => 60_000 - (Date.now() - started));
+      const { after } = await chargeWhile(
+        () => Promise.reject(new TypeError('fetch failed')),
+        300_000,
+      );
+      expect(after).toBeLessThanOrEqual(55_000);
+      expect(error).toHaveBeenCalledWith(
+        '[agent host] A charge was not confirmed',
+        expect.objectContaining({ charge: expect.objectContaining({ kind: 'debit' }) }),
+      );
+      remaining.mockRestore();
+    });
   });
 
   it('is logged with its amounts after the last try', async () => {
     const error = jest.spyOn(appLogger, 'error').mockImplementation();
-    before = () => 502;
+    before = () => 500;
     await expect(
       asRun(() => host.updateBalance({ user: userId, incrementValue: -30 })),
-    ).rejects.toMatchObject({ status: 502 });
-    expect(seen).toEqual(['debit', 'debit', 'debit', 'debit']);
+    ).rejects.toMatchObject({ status: 500 });
+    expect(seen.length).toBeGreaterThan(1);
     expect(error).toHaveBeenCalledWith(
       '[agent host] A charge was not confirmed',
       expect.objectContaining({
