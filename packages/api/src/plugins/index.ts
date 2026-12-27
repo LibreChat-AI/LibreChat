@@ -5,6 +5,7 @@ export * from './manifest';
 export * from './mcp';
 export * from './skills';
 export * from './hooks';
+export * from './portable';
 export * from './load';
 export * from './once';
 export * from './runtime';

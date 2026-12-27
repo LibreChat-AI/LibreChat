@@ -1,6 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
-import { spawn, spawnSync } from 'node:child_process';
 import { BashExecutionToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
 import type { HookEvent, HookOutput, ToolDecision, StopDecision } from '@librechat/agents';
 import type { PluginHookExecutor, PluginHookExecutionRequest } from './runtime';
@@ -8,9 +8,8 @@ import type { PluginHookCapabilities } from './compatibility';
 import type { PluginHookHandler } from './schema';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { windowsCommand } from './windows';
-import { createReaper } from './reaper';
+import { runProcess } from './process';
 
-const MAX_CAPTURED_STREAM_BYTES = 1_048_576;
 const MAX_REASON_LENGTH = 2_000;
 const MAX_ADDITIONAL_CONTEXT_LENGTH = 32_768;
 const KILL_GRACE_MS = 5_000;
@@ -398,77 +397,6 @@ function buildInvocation(
   return { executable: 'bash', argv: ['-c', command, 'bash', ...args] };
 }
 
-interface CapturedStream {
-  chunks: Buffer[];
-  bytes: number;
-}
-
-function appendCapped(stream: CapturedStream, chunk: Buffer): void {
-  const remaining = MAX_CAPTURED_STREAM_BYTES - stream.bytes;
-  if (remaining <= 0) {
-    return;
-  }
-  const kept = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
-  stream.chunks.push(kept);
-  stream.bytes += kept.byteLength;
-}
-
-function capturedText(stream: CapturedStream): string {
-  return Buffer.concat(stream.chunks).toString('utf8');
-}
-
-function runCommand(
-  invocation: ShellInvocation,
-  payload: string,
-  env: NodeJS.ProcessEnv,
-  cwd: string,
-  signal: AbortSignal,
-  killGraceMs: number,
-): Promise<CommandCompletion> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(invocation.executable, invocation.argv, {
-      cwd,
-      env,
-      detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const stdout: CapturedStream = { chunks: [], bytes: 0 };
-    const stderr: CapturedStream = { chunks: [], bytes: 0 };
-    const reaper = createReaper(child, killGraceMs);
-    const onAbort = (): void => reaper.reap();
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      appendCapped(stdout, chunk);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      appendCapped(stderr, chunk);
-    });
-    child.on('error', (error) => {
-      signal.removeEventListener('abort', onAbort);
-      reject(error);
-    });
-    /**
-     * Swept at `exit` as well as `close`: a backgrounded descendant holding
-     * the captured pipes delays `close` until it dies, so the exit-time
-     * sweep is what keeps a successful hook from stalling on its own
-     * unsupported worker.
-     */
-    child.on('exit', () => {
-      reaper.sweep();
-    });
-    child.on('close', (code) => {
-      signal.removeEventListener('abort', onAbort);
-      reaper.sweep();
-      resolve({ code, stdout: capturedText(stdout), stderr: capturedText(stderr) });
-    });
-    child.stdin.on('error', () => {
-      /* A handler that never reads stdin closes the pipe early; EPIPE is not a failure. */
-    });
-    child.stdin.end(payload);
-  });
-}
-
 function truncate(value: string, limit: number): string {
   return value.length > limit ? value.slice(0, limit) : value;
 }
@@ -668,14 +596,20 @@ export function createCommandExecutor(options: CommandExecutorOptions): PluginHo
         return {};
       }
       try {
-        const completion = await runCommand(
-          invocation,
-          payload,
+        const result = await runProcess({
+          command: invocation.executable,
+          args: invocation.argv,
+          cwd: options.pluginRoot,
           env,
-          options.pluginRoot,
+          input: payload,
           signal,
-          options.killGraceMs ?? KILL_GRACE_MS,
-        );
+          killGraceMs: options.killGraceMs ?? KILL_GRACE_MS,
+        });
+        const completion: CommandCompletion = {
+          code: result.code,
+          stdout: result.stdout.toString('utf8'),
+          stderr: result.stderr.toString('utf8'),
+        };
         if (signal.aborted) {
           logger.warn(`[pluginHooks] ${request.pluginId} ${request.sourceEvent}: command aborted`);
           return {};
