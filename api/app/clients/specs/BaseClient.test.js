@@ -115,6 +115,12 @@ const messageHistory = [
   },
 ];
 
+/** The first message of a writer: no key is stored yet, and the new one is kept. */
+const textKeys = {
+  getUserTextKey: async () => null,
+  addUserTextKey: async (key) => key.sealedKey,
+};
+
 describe('BaseClient', () => {
   let TestClient;
   const options = {
@@ -1999,7 +2005,7 @@ describe('BaseClient', () => {
       );
     });
 
-    function protectedClient(history = [], legacyPii) {
+    async function protectedClient(history = [], legacyPii) {
       const filters = {
         messages: {
           pii: {
@@ -2019,7 +2025,8 @@ describe('BaseClient', () => {
         config: { filters, messageFilter: { pii: legacyPii } },
       };
       const next = jest.fn();
-      createPrivateTextIngress({
+      await createPrivateTextIngress({
+        store: textKeys,
         getFilters: () => filters,
         getLegacyPii: () => legacyPii,
         getKey: () => 'ab'.repeat(32),
@@ -2060,7 +2067,7 @@ describe('BaseClient', () => {
     }
 
     test('protected startup remains deferred until exact admission and the atomic write finishes', async () => {
-      const { client, req, provider } = protectedClient();
+      const { client, req, provider } = await protectedClient();
       const committed = deferred();
       let written;
       client.saveMessageToDatabase.mockImplementationOnce((message) => {
@@ -2086,7 +2093,7 @@ describe('BaseClient', () => {
     });
 
     test('protected write failure prevents created and the provider call', async () => {
-      const { client, req, provider } = protectedClient();
+      const { client, req, provider } = await protectedClient();
       client.saveMessageToDatabase.mockResolvedValueOnce({});
       const onStart = jest.fn();
       await expect(client.sendMessage(req.body.text, { onStart })).rejects.toThrow();
@@ -2097,7 +2104,7 @@ describe('BaseClient', () => {
     test.each([false, true])(
       'cancels protected Stop before native admission, pre-aborted: %s',
       async (preAborted) => {
-        const { client, req, provider } = protectedClient();
+        const { client, req, provider } = await protectedClient();
         const controller = new AbortController();
         if (preAborted) {
           controller.abort();
@@ -2126,7 +2133,7 @@ describe('BaseClient', () => {
     test.each(['user-id', 'user-id__1', 'user-id__invalid'])(
       'rejects a protected persistence-skipping override %s before model invocation',
       async (overrideUserMessageId) => {
-        const { client, req, provider } = protectedClient();
+        const { client, req, provider } = await protectedClient();
         req.body.overrideUserMessageId = overrideUserMessageId;
         const onStart = jest.fn();
         await expect(client.sendMessage(req.body.text, { onStart })).rejects.toMatchObject({
@@ -2140,7 +2147,7 @@ describe('BaseClient', () => {
     );
 
     test('retains protected admission for the normal browser override with writer index zero', async () => {
-      const { client, req, provider } = protectedClient();
+      const { client, req, provider } = await protectedClient();
       req.body.overrideUserMessageId = 'normal-user-id__0';
       const onStart = jest.fn();
       await expect(client.sendMessage(req.body.text, { onStart })).resolves.toBeDefined();
@@ -2158,7 +2165,7 @@ describe('BaseClient', () => {
 
     test('a legacy history rejection leaves a transformed turn and conversation unsaved', async () => {
       const history = [{ messageId: 'prior', text: 'LEGACY-SECRET', isCreatedByUser: true }];
-      const { client, req, provider } = protectedClient(history, {
+      const { client, req, provider } = await protectedClient(history, {
         starterPatterns: [],
         customPatterns: [{ id: 'legacy', label: 'Legacy', regex: 'LEGACY-SECRET' }],
       });
@@ -2176,7 +2183,7 @@ describe('BaseClient', () => {
     });
 
     test('an exact model-input rejection cancels the protected deferred write before created', async () => {
-      const { client, req, provider } = protectedClient();
+      const { client, req, provider } = await protectedClient();
       const onStart = jest.fn();
       client.buildMessages.mockResolvedValueOnce({
         prompt: [{ role: 'user', content: 'alice@example.com' }],
@@ -2190,7 +2197,7 @@ describe('BaseClient', () => {
 
     test('checks a missing history leaf before starting or saving a guarded turn', async () => {
       const history = [{ messageId: 'other-leaf', text: 'Another branch', isCreatedByUser: true }];
-      const { client, req, provider } = protectedClient(history);
+      const { client, req, provider } = await protectedClient(history);
       const onStart = jest.fn();
       const beforeTurnStart = jest.fn((_message, _response, leaf) => {
         expect(leaf).toBeUndefined();
