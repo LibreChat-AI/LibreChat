@@ -152,6 +152,7 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'omitEmptyOptionalArgs',
   'serverInstructions',
   'customUserVars',
+  'protocol',
   'timeout',
   'maxTimeout',
   'sseReadTimeout',

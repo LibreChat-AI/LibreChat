@@ -200,6 +200,10 @@ seconds. Both processes have to run the same release. Update them together with
 `docker compose pull` and `up -d`. If `mcpServers` changed, a run process that starts before the
 new web process knows only the old servers until the web process is up.
 
+Some releases change what the web process sends with a run. While only one of the two processes is
+updated, the run process then refuses runs before anything starts. A chat message waits in the
+browser and is sent again by itself for up to two minutes. API requests get a 503 with `Retry-After`.
+
 ## Health and metrics
 
 `/livez` answers as soon as the run process listens. `/readyz` also needs Redis, the indexes that the
