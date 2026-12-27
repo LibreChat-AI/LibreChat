@@ -5,11 +5,13 @@ import { checkFilterActions } from './startup';
 const check = (filters: object) => checkFilterActions(filtersConfigSchema.parse(filters));
 
 describe('checkFilterActions', () => {
-  const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-  const info = jest.spyOn(logger, 'info').mockImplementation(() => logger);
+  let warn: jest.SpyInstance;
+  let info: jest.SpyInstance;
 
-  beforeEach(() => jest.clearAllMocks());
-  afterAll(() => jest.restoreAllMocks());
+  beforeEach(() => {
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    info = jest.spyOn(logger, 'info').mockImplementation(() => logger);
+  });
 
   it('warns once for each source where redact can only block', () => {
     check({
