@@ -26,8 +26,14 @@ import type { AgentSecretValues } from './store';
 import type { ServerKeyReader } from './server';
 import type { WebSearchEnv } from '~/web/web';
 import type { ToolManifest } from './slots';
+import {
+  getServerName,
+  getServerSlot,
+  isServerSlot,
+  getServerFields,
+  sealServerKey,
+} from './server';
 import { getCredentialChoice, getCredentialSlot, getSlotFields } from './slots';
-import { getServerFields, getServerSlot, sealServerKey } from './server';
 import { createAdminAuditEmitter } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { detachOnAbort } from '~/utils/promises';
@@ -119,9 +125,6 @@ class SecretRefusal extends Error {
 
 type Servers = ReadonlyMap<string, ParsedServerConfig | undefined>;
 const NO_SERVERS: Servers = new Map();
-
-const isServerSlot = (slot: string): boolean => slot.startsWith(Constants.mcp_prefix);
-const getServerName = (slot: string): string => slot.slice(Constants.mcp_prefix.length);
 
 /** The slots of an agent's tools. Those of one MCP server share the slot of the server. */
 function getAttachedSlots({ tools = [] }: StoredAgent, servers: Servers): Set<string> {

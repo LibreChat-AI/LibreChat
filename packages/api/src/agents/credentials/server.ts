@@ -16,6 +16,15 @@ import { allowsToolKeys } from './allowed';
 /** The slot of an MCP server, by the name it has in the configuration. */
 export const getServerSlot = (serverName: string): string => `${Constants.mcp_prefix}${serverName}`;
 
+export const isServerSlot = (slot: string): boolean => slot.startsWith(Constants.mcp_prefix);
+export const getServerName = (slot: string): string => slot.slice(Constants.mcp_prefix.length);
+
+/** The servers that an agent uses with a key of its own, wherever they are configured. */
+export const getKeyedServers = (keys: AgentToolKeys = {}): string[] =>
+  Object.entries(keys).flatMap(([slot, choice]) =>
+    choice === 'agent' && isServerSlot(slot) ? [getServerName(slot)] : [],
+  );
+
 /**
  * Whether a server can be used with a key of an agent. Not one that signs the person in or is sent
  * something of theirs: an editor's value could then decide where that goes.

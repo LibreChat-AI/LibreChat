@@ -6326,6 +6326,38 @@ describe('initializeAgent — run-scoped MCP tool definitions', () => {
     );
   });
 
+  it('never runs a tool in the background that uses a key of the agent on its server', async () => {
+    const [keyed, open] = ['added', 'open'].map(
+      (server) => `search${Constants.mcp_delimiter}${server}`,
+    );
+    const { agent, req, res, loadTools, db } = createMocks({
+      loadedToolDefinitions: [{ name: keyed }, { name: open }],
+    });
+    agent.tools = [keyed, open];
+    agent.tool_options = {
+      [keyed]: { run_in_background: true },
+      [open]: { run_in_background: true },
+    };
+    /** A server that people add in the app is not part of `mcpConfig`. */
+    agent.tool_keys = { [`${Constants.mcp_prefix}added`]: 'agent' };
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        backgroundToolsAvailable: true,
+      },
+      db,
+    );
+
+    expect(result.backgroundToolNames).toEqual([open]);
+  });
+
   it('keeps valid authored limits through symbol-only server normalization and chat admission', async () => {
     const { agent, req, res, loadTools, db } = createMocks({
       structuredTools: [{ name: 'web_search' }],

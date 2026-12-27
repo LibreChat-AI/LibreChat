@@ -192,7 +192,6 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { readUpstreamSource } from '~/auth/openid/upstream';
 import { registerSubscribeTools } from './events/subscribe';
 import { getCodeFileLocation } from '~/files/code/priming';
-import { getCredentialChoice } from './credentials/slots';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
 import { registerScheduleTools } from '~/schedules/tools';
@@ -204,8 +203,8 @@ import { admitCurrentFileBudget } from './files/budget';
 import { keepsSkillReferences } from '~/skills/codeEnv';
 import { deferByDefault } from './automations/settings';
 import { allowsFileResource } from '~/files/consumers';
+import { getKeyedServers } from './credentials/server';
 import { applyDeferredToolLoading } from './deferral';
-import { getServerSlot } from './credentials/server';
 import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { markProjectFile } from '~/files/rag/owner';
@@ -2933,19 +2932,21 @@ export async function initializeAgent(
     /** Tool names embed `normalizeServerName(server)` (see MCP.js tool keys)
      *  while `mcpConfig` keys the original name, so index the ephemeral
      *  servers by their normalized form. */
-    const ephemeralServerNames = new Set<string>();
+    /** One that the agent uses with a key of its own is reached over the run's connection too. */
+    const keyedServerNames = getKeyedServers(agent.tool_keys).map(normalizeServerName);
+    const ephemeralServerNames = new Set(keyedServerNames);
     for (const [serverName, serverConfig] of Object.entries(appConfig?.mcpConfig ?? {})) {
-      if (serverConfig == null) continue;
-      /** One that the agent uses with a key of its own is reached over the run's connection too. */
-      const isOwn = getCredentialChoice(agent.tool_keys, getServerSlot(serverName)) === 'agent';
-      if (isOwn || requiresEphemeralUserConnection(serverConfig)) {
+      if (serverConfig != null && requiresEphemeralUserConnection(serverConfig)) {
         ephemeralServerNames.add(normalizeServerName(serverName));
       }
     }
     /** Resolve the boundary against every configured server, not just the
      *  ephemeral subset: a non-ephemeral name ending in an ephemeral one would
      *  otherwise be misread as ephemeral. */
-    const allServerNames = Object.keys(appConfig?.mcpConfig ?? {}).map(normalizeServerName);
+    const allServerNames = [
+      ...Object.keys(appConfig?.mcpConfig ?? {}).map(normalizeServerName),
+      ...keyedServerNames,
+    ];
     const oauthActionNames = new Set(oauthActionToolNames ?? []);
     const backgroundResult = applyBackgroundToolCalls({
       toolDefinitions,
