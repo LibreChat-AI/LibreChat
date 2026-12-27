@@ -60,6 +60,7 @@ import type {
   ResolvedSkillCatalog,
   TListSkillsByAccess,
   TGetSkillByName,
+  SkillScope,
 } from './skills';
 import type {
   ServerRequest,
@@ -959,6 +960,10 @@ export type InitializedAgent = Agent & {
    * that should be routed to the bash fallback) without an extra DB lookup.
    */
   activeSkillNames?: Set<string>;
+  /** Carried to the tool handlers, which decide at each call whether a skill may be used. */
+  skillScope?: SkillScope;
+  /** The skills the catalog showed the model. */
+  shownSkillIds?: import('mongoose').Types.ObjectId[];
   /** Number of skills in the catalog (used to determine if SkillTool should be registered) */
   skillCount?: number;
   /**
@@ -1673,9 +1678,7 @@ export async function initializeAgent(
       [
         ...(manualSkillPrimes ?? []),
         ...(alwaysApplySkillPrimes ?? []),
-        ...(resolvedSkillCatalog?.activeSkills.filter(
-          (skill) => skill.disableModelInvocation !== true,
-        ) ?? []),
+        ...(resolvedSkillCatalog?.listedSkills ?? []),
       ],
       appConfig?.filters,
     );
@@ -3140,6 +3143,7 @@ export async function initializeAgent(
    */
   let executableSkillIds = accessibleSkillIds;
   let activeSkillNames: Set<string> | undefined;
+  let shownSkillIds: typeof accessibleSkillIds;
   /**
    * Authoring runs go through catalog injection even with nothing accessible:
    * `injectSkillCatalog` owns the `skill` tool registration, and a model that
@@ -3180,6 +3184,7 @@ export async function initializeAgent(
     skillCount = skillResult.skillCount;
     executableSkillIds = skillResult.activeSkillIds;
     activeSkillNames = skillResult.activeSkillNames;
+    shownSkillIds = skillResult.shownSkillIds;
     recordCapabilityToolNames(AgentCapabilities.skills, skillResult.toolNames);
   }
 
@@ -3523,6 +3528,8 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
+    skillScope: { ids: [...(accessibleSkillIds ?? [])], selectedByAgent },
+    shownSkillIds,
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(
       tagStoredReferences(tagPrimeLocation(alwaysApplySkillPrimes)),

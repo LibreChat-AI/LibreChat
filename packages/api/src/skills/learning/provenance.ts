@@ -35,9 +35,13 @@ export function createSkillLearningDeps(
   > &
     Partial<Pick<AllMethods, 'getSkillById'>>,
   canEditSkill: SkillLearningDeps['canEditSkill'],
-  options?: Pick<
+  options: Pick<
     SkillLearningDeps,
-    'canCreateSkill' | 'getDeploymentSkillById' | 'historyConfigured' | 'suggestionsConfigured'
+    | 'checkSkillUse'
+    | 'canCreateSkill'
+    | 'getDeploymentSkillIdByName'
+    | 'historyConfigured'
+    | 'suggestionsConfigured'
   > & {
     skillRevisions?: { createSkillSuggestion?: unknown } | null;
   },
@@ -51,6 +55,7 @@ export function createSkillLearningDeps(
     suggestionsConfigured = options.skillRevisions?.createSkillSuggestion != null;
   }
   return {
+    checkSkillUse: options.checkSkillUse,
     findSkillsByName: db.listSkillLearningTargets,
     getSkillsByIds: db.getSkillLearningTargets,
     ...(db.getSkillById ? { getSkillById: (id) => db.getSkillById!(id) } : {}),
@@ -61,8 +66,8 @@ export function createSkillLearningDeps(
       db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
     canEditSkill,
     ...(options?.canCreateSkill ? { canCreateSkill: options.canCreateSkill } : {}),
-    ...(options?.getDeploymentSkillById
-      ? { getDeploymentSkillById: options.getDeploymentSkillById }
+    ...(options?.getDeploymentSkillIdByName
+      ? { getDeploymentSkillIdByName: options.getDeploymentSkillIdByName }
       : {}),
     ...(historyConfigured !== undefined ? { historyConfigured } : {}),
     ...(suggestionsConfigured !== undefined ? { suggestionsConfigured } : {}),
@@ -345,7 +350,7 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
      *  are not database ids are operator deployment skills. */
     const catalog = new Set<string>();
     for (const agent of agents) {
-      for (const id of agent.accessibleSkillIds ?? []) {
+      for (const id of agent.shownSkillIds ?? agent.accessibleSkillIds ?? []) {
         const key = id.toString();
         if (OBJECT_ID.test(key) && !used.has(key)) {
           catalog.add(key);

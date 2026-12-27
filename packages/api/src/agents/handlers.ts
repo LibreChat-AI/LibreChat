@@ -61,6 +61,7 @@ import type {
   BackgroundToolWakeupRegistration,
   PendingBackgroundCompletionControls,
 } from './backgroundCompletion';
+import type { SkillUse, SkillUser, SkillCandidate, SkillUseCheck } from '~/skills/access';
 import type { SkillRevisionDeps, SkillSuggestionDeps } from '~/skills/revisions';
 import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
@@ -82,6 +83,7 @@ import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
 import type { CallTrack } from '~/insights/tools';
 import type { ServerRequest } from '~/types';
+import type { SkillScope } from './skills';
 import type { TextEdit } from './edits';
 import {
   backgroundTaskRegistry,
@@ -207,6 +209,7 @@ import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/primi
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { getDeploymentSkillIdByName } from '~/skills/deployment';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -354,7 +357,19 @@ export function createOwnedToolEndHandler(
   };
 }
 
-export interface ToolExecuteOptions {
+/** A host offering skill lookup or creation must supply the live use check. */
+export type SkillHost =
+  | { checkSkillUse: SkillUseCheck }
+  | {
+      checkSkillUse?: never;
+      getSkillByName?: never;
+      getAuthorSkillByName?: never;
+      createSkill?: never;
+    };
+
+export type ToolExecuteOptions = ToolOptions & SkillHost;
+
+interface ToolOptions {
   turnUsage?: TurnUsage;
   /** Host observer, called only after authoring has bound an authorized identity. */
   onSkillAuthored?: (binding: Pick<AuthoredSkillBinding, 'name' | 'id' | 'primed'>) => void;
@@ -485,7 +500,12 @@ export interface ToolExecuteOptions {
   getSkillByName?: (
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: { preferUserInvocable?: boolean; preferModelInvocable?: boolean },
+    options?: {
+      preferUserInvocable?: boolean;
+      preferModelInvocable?: boolean;
+      /** Only a match the caller may use is returned, see `checkSkillUse`. */
+      accept?: (skill: SkillCandidate) => Promise<boolean>;
+    },
   ) => Promise<{
     body: string;
     name: string;
@@ -586,11 +606,13 @@ export interface ToolExecuteOptions {
     | { status: 'not_found' }
   >;
   /** Checks role-level skill creation permission for the current user. */
-  canCreateSkill?: (params: { req: ServerRequest }) => Promise<boolean>;
+  canCreateSkill?: (params: { req: ServerRequest; user: SkillUser }) => Promise<boolean>;
   /** Checks resource-level edit permission for an existing skill. */
   canEditSkill?: (params: {
     req: ServerRequest;
     skillId: Types.ObjectId | string;
+    /** The user as stored now; left out, the request's is used. */
+    user?: { role?: string; idOnTheSource?: string | null };
   }) => Promise<boolean>;
   /** Grants SKILL_OWNER to the current user after a tool-created skill is inserted. */
   grantSkillOwner?: (params: {
@@ -2936,6 +2958,7 @@ async function resolveSkillForAuthoring(
   skillName: string,
   mergedConfigurable: Record<string, unknown>,
   options: ToolExecuteOptions,
+  use: SkillUse,
 ): Promise<AuthoringSkill | null> {
   const { getSkillByName } = options;
   if (!getSkillByName) {
@@ -2947,7 +2970,9 @@ async function resolveSkillForAuthoring(
   const pinnedIdString =
     getAuthoredSkillId(skillName, mergedConfigurable) ?? skillPrimedIdsByName[skillName];
   if (pinnedIdString) {
-    return await getSkillByName(skillName, [new Types.ObjectId(pinnedIdString)], {});
+    return await getSkillByName(skillName, [new Types.ObjectId(pinnedIdString)], {
+      accept: use.accept,
+    });
   }
 
   const accessibleIds = (mergedConfigurable?.accessibleSkillIds as Types.ObjectId[]) ?? [];
@@ -2955,7 +2980,10 @@ async function resolveSkillForAuthoring(
     return null;
   }
 
-  return await getSkillByName(skillName, accessibleIds, { preferModelInvocable: true });
+  return await getSkillByName(skillName, accessibleIds, {
+    preferModelInvocable: true,
+    accept: use.accept,
+  });
 }
 
 async function resolveAuthorSkillForCurrentUser({
@@ -2964,12 +2992,14 @@ async function resolveAuthorSkillForCurrentUser({
   sourceConfigurable,
   options,
   req,
+  use,
 }: {
   skillName: string;
   mergedConfigurable: Record<string, unknown>;
   sourceConfigurable?: Record<string, unknown>;
   options: ToolExecuteOptions;
   req?: ServerRequest;
+  use: SkillUse;
 }): Promise<AuthoringSkill | null> {
   if (!req || !options.getAuthorSkillByName) {
     return null;
@@ -2980,6 +3010,10 @@ async function resolveAuthorSkillForCurrentUser({
   const skill = await options.getAuthorSkillByName({ req, name: skillName });
   const authoredId = getAuthoredSkillId(skillName, mergedConfigurable);
   if (!skill || (authoredId != null && skill._id.toString() !== authoredId)) {
+    return null;
+  }
+  /* Before it is remembered, so a refused one is bound to nothing. */
+  if (!(await use.accept(skill))) {
     return null;
   }
   rememberAuthoredSkill([mergedConfigurable, sourceConfigurable], skill, { prime: false });
@@ -3057,6 +3091,39 @@ function isSkillKnownToCurrentRun(
   }
   const activeSkillNames = mergedConfigurable.activeSkillNames;
   return activeSkillNames instanceof Set && activeSkillNames.has(skillName);
+}
+
+/**
+ * The skills this run created: bound to a name as authored and primed, which a recovered one
+ * is not.
+ */
+function madeSkillIds(configurable: Record<string, unknown>): Set<string> {
+  const authored = (configurable.authoredSkillIdsByName ?? {}) as Record<string, string>;
+  const primed = new Set(
+    Object.values((configurable.skillPrimedIdsByName ?? {}) as Record<string, string>),
+  );
+  return new Set(Object.values(authored).filter((id) => primed.has(id)));
+}
+
+/** The use check for one tool call. */
+function startSkillUse(
+  configurable: Record<string, unknown>,
+  options: ToolExecuteOptions,
+  req?: ServerRequest,
+): SkillUse {
+  const scope = configurable.skillScope as SkillScope | undefined;
+  return (
+    options.checkSkillUse?.({
+      req,
+      scopes: scope && [scope],
+      made: madeSkillIds(configurable),
+    }) ?? { user: async () => null, accept: async () => false }
+  );
+}
+
+/** One answer for a skill that is not there and one the user may not use. */
+function skillRefusal(name: string): string {
+  return `Skill "${name}" not found or not accessible`;
 }
 
 function hiddenSkillAuthoringDenied(
@@ -3346,6 +3413,7 @@ async function ensureCanEditSkill(
   options: ToolExecuteOptions,
   req: ServerRequest | undefined,
   skillId: Types.ObjectId | string,
+  use: SkillUse,
 ): Promise<ToolExecuteResult | null> {
   if (!req) {
     return errorResult(tc, 'Skill file editing is not configured for this request.');
@@ -3353,7 +3421,8 @@ async function ensureCanEditSkill(
   if (!options.canEditSkill) {
     return errorResult(tc, 'Skill file editing is not configured.');
   }
-  const allowed = await options.canEditSkill({ req, skillId });
+  const user = await use.user();
+  const allowed = user != null && (await options.canEditSkill({ req, skillId, user }));
   return allowed ? null : errorResult(tc, 'Insufficient permissions to edit this skill.');
 }
 
@@ -3361,6 +3430,7 @@ async function ensureCanCreateSkill(
   tc: ToolCallRequest,
   options: ToolExecuteOptions,
   req: ServerRequest | undefined,
+  use: SkillUse,
 ): Promise<ToolExecuteResult | null> {
   if (!req) {
     return errorResult(tc, 'Skill creation is not configured for this request.');
@@ -3368,7 +3438,8 @@ async function ensureCanCreateSkill(
   if (!options.canCreateSkill) {
     return errorResult(tc, 'Skill creation is not configured.');
   }
-  const allowed = await options.canCreateSkill({ req });
+  const user = await use.user();
+  const allowed = user != null && (await options.canCreateSkill({ req, user }));
   return allowed ? null : errorResult(tc, 'Insufficient permissions to create skills.');
 }
 
@@ -3561,7 +3632,7 @@ async function ensureBundledSkillVersionCurrent({
 
   const current = await options.getSkillByName(skill.name, [skill._id], {});
   if (!current) {
-    return errorResult(tc, `Skill "${skill.name}" not found or not accessible.`);
+    return errorResult(tc, skillRefusal(skill.name));
   }
   if (current.version !== skill.version) {
     return errorResult(
@@ -3582,10 +3653,12 @@ async function writeSkillMd({
   skillName,
   content,
   signal,
+  use,
 }: {
   tc: ToolCallRequest;
   options: ToolExecuteOptions;
   req?: ServerRequest;
+  use: SkillUse;
   mergedConfigurable: Record<string, unknown>;
   sourceConfigurable?: Record<string, unknown>;
   skill: AuthoringSkill | null;
@@ -3622,11 +3695,14 @@ async function writeSkillMd({
   }
 
   if (!skill) {
+    if (getDeploymentSkillIdByName(skillName) != null) {
+      return errorResult(tc, skillRefusal(skillName));
+    }
     const created = authorizeSkillWrite({ req, toolCallId: tc.id, name: skillName, skill: null });
     if (!created.ok) {
       return errorResult(tc, created.error);
     }
-    const createDenied = await ensureCanCreateSkill(tc, options, req);
+    const createDenied = await ensureCanCreateSkill(tc, options, req, use);
     if (createDenied) {
       return createDenied;
     }
@@ -3709,7 +3785,7 @@ async function writeSkillMd({
     );
   }
 
-  const editDenied = await ensureCanEditSkill(tc, options, req, skill._id);
+  const editDenied = await ensureCanEditSkill(tc, options, req, skill._id, use);
   if (editDenied) {
     return editDenied;
   }
@@ -3834,7 +3910,7 @@ async function writeSkillMd({
       },
     );
     if ('gone' in stored) {
-      return errorResult(tc, `Skill "${skillName}" not found or not accessible.`);
+      return errorResult(tc, skillRefusal(skillName));
     }
     if ('full' in stored) {
       return errorResult(
@@ -3931,7 +4007,7 @@ async function writeSkillMd({
     );
   }
   if (result.status === 'not_found') {
-    return errorResult(tc, `Skill "${skillName}" not found or not accessible.`);
+    return errorResult(tc, skillRefusal(skillName));
   }
 
   if (reviewed) {
@@ -3976,10 +4052,12 @@ async function writeBundledSkillFile({
   fileId,
   created,
   signal,
+  use,
 }: {
   tc: ToolCallRequest;
   options: ToolExecuteOptions;
   req?: ServerRequest;
+  use: SkillUse;
   skill: AuthoringSkill;
   relativePath: string;
   displayPath: string;
@@ -3989,7 +4067,7 @@ async function writeBundledSkillFile({
   created: boolean;
   signal?: AbortSignal;
 }): AuthoringResult {
-  const editDenied = await ensureCanEditSkill(tc, options, req, skill._id);
+  const editDenied = await ensureCanEditSkill(tc, options, req, skill._id, use);
   if (editDenied) {
     return editDenied;
   }
@@ -4655,7 +4733,8 @@ async function handleCreateFileCall(
     return errorResult(tc, 'Skill file authoring is not available for this agent.');
   }
 
-  let skill = await resolveSkillForAuthoring(parsed.skillName, mergedConfigurable, options);
+  const use = startSkillUse(mergedConfigurable, options, req);
+  let skill = await resolveSkillForAuthoring(parsed.skillName, mergedConfigurable, options, use);
   if (!skill) {
     skill = await resolveAuthorSkillForCurrentUser({
       skillName: parsed.skillName,
@@ -4663,6 +4742,7 @@ async function handleCreateFileCall(
       sourceConfigurable,
       options,
       req,
+      use,
     });
   }
   const hiddenDenied = hiddenSkillAuthoringDenied(tc, skill, parsed.skillName, mergedConfigurable);
@@ -4680,6 +4760,7 @@ async function handleCreateFileCall(
       tc,
       options,
       req,
+      use,
       mergedConfigurable,
       sourceConfigurable,
       skill,
@@ -4690,7 +4771,7 @@ async function handleCreateFileCall(
   }
 
   if (!skill) {
-    return errorResult(tc, `Skill "${parsed.skillName}" not found or not accessible.`);
+    return errorResult(tc, skillRefusal(parsed.skillName));
   }
 
   const current = await inspectBundledSkillFileForCreate({
@@ -4709,6 +4790,7 @@ async function handleCreateFileCall(
     tc,
     options,
     req,
+    use,
     skill,
     relativePath: parsed.relativePath,
     displayPath: parsed.displayPath,
@@ -4775,17 +4857,19 @@ async function handleEditFileCall(
     return errorResult(tc, 'Skill file authoring is not available for this agent.');
   }
 
-  let skill = await resolveSkillForAuthoring(parsed.skillName, mergedConfigurable, options);
+  const use = startSkillUse(mergedConfigurable, options, req);
+  let skill = await resolveSkillForAuthoring(parsed.skillName, mergedConfigurable, options, use);
   if (!skill) {
     skill = await resolveAuthorSkillForCurrentUser({
       skillName: parsed.skillName,
       mergedConfigurable,
       options,
       req,
+      use,
     });
   }
   if (!skill) {
-    return errorResult(tc, `Skill "${parsed.skillName}" not found or not accessible.`);
+    return errorResult(tc, skillRefusal(parsed.skillName));
   }
   const hiddenDenied = hiddenSkillAuthoringDenied(tc, skill, parsed.skillName, mergedConfigurable);
   if (hiddenDenied) {
@@ -4830,6 +4914,7 @@ async function handleEditFileCall(
       tc,
       options,
       req,
+      use,
       mergedConfigurable,
       skill,
       skillName: parsed.skillName,
@@ -4851,6 +4936,7 @@ async function handleEditFileCall(
     tc,
     options,
     req,
+    use,
     skill,
     relativePath: parsed.relativePath,
     displayPath: parsed.displayPath,
@@ -5016,6 +5102,7 @@ async function handleReadFileCall(
     primedIdString = skillPrimedIdsByName[skillName];
     isPrimedThisTurn = isSkillPrimedForAuthoring(skillName, mergedConfigurable);
   };
+  const use = startSkillUse(mergedConfigurable, options, req);
   let recoveredAuthorSkill: AuthoringSkill | null | undefined;
   const recoverAuthorSkill = async () => {
     if (recoveredAuthorSkill !== undefined) {
@@ -5026,6 +5113,7 @@ async function handleReadFileCall(
       mergedConfigurable,
       options,
       req,
+      use,
     });
     refreshSkillReadScope();
     return recoveredAuthorSkill;
@@ -5075,53 +5163,6 @@ async function handleReadFileCall(
     };
   }
 
-  /**
-   * Read the primed-skills map BEFORE the `activeSkillNames` shortcut.
-   *
-   * `activeSkillNames` is the catalog-visible set after the
-   * `SKILL_CATALOG_LIMIT` cap and the active-state filter run in
-   * `injectSkillCatalog`. Manual ($-popover) primes and always-apply
-   * primes are intentionally resolved off the wider `accessibleSkillIds`
-   * ACL set BEFORE catalog injection — see `resolveManualSkills` for
-   * why a skill outside the catalog cap can still be authorized for
-   * direct manual invocation. So a primed skill name may legitimately
-   * be absent from `activeSkillNames`. Treat any name in
-   * `skillPrimedIdsByName` as "known" for the gate below; otherwise the
-   * shortcut would misroute `read_file("primed-skill/references/foo.md")`
-   * to the sandbox even though the primed skill is in scope.
-   */
-  /**
-   * Skills are in scope, but the first segment isn't a name we know.
-   * Use the catalog-derived `activeSkillNames` Set (no DB read) to detect
-   * this and fall through to the sandbox so the model doesn't have to
-   * eat a wasted `read_file` error before retrying with `bash_tool`.
-   * Primed names bypass this shortcut even when absent from the catalog
-   * (see comment on `skillPrimedIdsByName` above).
-   */
-  const activeSkillNames = mergedConfigurable?.activeSkillNames as Set<string> | undefined;
-  if (activeSkillNames && !activeSkillNames.has(skillName) && !isPrimedThisTurn) {
-    const recovered = await recoverAuthorSkill();
-    if (!recovered) {
-      if (codeEnvAvailable && !explicitSkillNamespace) {
-        return handleSandboxFileFallback(
-          tc,
-          args.path,
-          options,
-          req,
-          codeExecutionContext,
-          onSandboxReadSuccess,
-          signal,
-        );
-      }
-      return {
-        toolCallId: tc.id,
-        status: 'error',
-        content: '',
-        errorMessage: `Skill "${skillName}" not found or not accessible`,
-      };
-    }
-  }
-
   if (!getSkillByName) {
     return {
       toolCallId: tc.id,
@@ -5145,17 +5186,30 @@ async function handleReadFileCall(
   const lookupAccessibleIds = pinnedIdString ? [new Types.ObjectId(pinnedIdString)] : accessibleIds;
   const lookupOptions: { preferUserInvocable?: boolean; preferModelInvocable?: boolean } =
     pinnedIdString ? {} : { preferModelInvocable: true };
-  let skill = await getSkillByName(skillName, lookupAccessibleIds, lookupOptions);
+  const skill =
+    (await getSkillByName(skillName, lookupAccessibleIds, {
+      ...lookupOptions,
+      accept: use.accept,
+    })) ?? (await recoverAuthorSkill());
   if (!skill) {
-    skill = await recoverAuthorSkill();
-    if (!skill) {
-      return {
-        toolCallId: tc.id,
-        status: 'error',
-        content: '',
-        errorMessage: `Skill "${skillName}" not found or not accessible`,
-      };
+    /* Not there and not usable read alike: without the prefix it may be a sandbox path. */
+    if (codeEnvAvailable && !explicitSkillNamespace) {
+      return handleSandboxFileFallback(
+        tc,
+        args.path,
+        options,
+        req,
+        codeExecutionContext,
+        onSandboxReadSuccess,
+        signal,
+      );
     }
+    return {
+      toolCallId: tc.id,
+      status: 'error',
+      content: '',
+      errorMessage: skillRefusal(skillName),
+    };
   }
 
   /**
@@ -5512,18 +5566,18 @@ async function handleSkillToolCall(
   const lookupAccessibleIds = authoredIdString
     ? [new Types.ObjectId(authoredIdString)]
     : accessibleIds;
-  const skill = await getSkillByName(
-    args.skillName,
-    lookupAccessibleIds,
-    authoredIdString ? {} : { preferModelInvocable: true },
-  );
+  const use = startSkillUse(mergedConfigurable, options, req);
+  const skill = await getSkillByName(args.skillName, lookupAccessibleIds, {
+    ...(!authoredIdString && { preferModelInvocable: true }),
+    accept: use.accept,
+  });
 
   if (!skill) {
     return {
       toolCallId: tc.id,
       status: 'error',
       content: '',
-      errorMessage: `Skill "${args.skillName}" not found or not accessible`,
+      errorMessage: skillRefusal(args.skillName),
     };
   }
 
@@ -6241,10 +6295,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       (await options.canEditSkill({ req, skillId: skill._id }));
                     if (!allowed || !skill) {
                       for (const tc of requestedSkills.get(binding.name) ?? []) {
-                        preloadedNameBlocks.set(
-                          tc,
-                          errorResult(tc, `Skill "${binding.name}" not found or not accessible.`),
-                        );
+                        preloadedNameBlocks.set(tc, errorResult(tc, skillRefusal(binding.name)));
                       }
                       return;
                     }

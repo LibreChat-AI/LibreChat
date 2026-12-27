@@ -3,6 +3,7 @@ import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
 import type { ServerRequest } from '~/types';
 import { authorizeSkillWrite, resolveSkillLearningRun } from '~/skills/learning';
+import { allowSkillUse } from '~/skills/learning.helper';
 import { createRun } from '~/agents/run';
 
 /**
@@ -64,7 +65,11 @@ describe('createRun with skill learning', () => {
     const skillLearning = resolveSkillLearningRun({
       req,
       agents: [agent],
-      deps: { findSkillsByName: async () => [skill], canEditSkill: async () => true },
+      deps: {
+        checkSkillUse: allowSkillUse,
+        findSkillsByName: async () => [skill],
+        canEditSkill: async () => true,
+      },
     });
     await createRun({
       agents: [agent],

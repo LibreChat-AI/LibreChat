@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { applyTextEdits, HostEditError } from './files/matching';
+import { allowSkillUse } from '~/skills/learning.helper';
 import * as hostEditProcessing from './files/processing';
 import { createTurnUsage } from '~/insights/record';
 jest.mock('./prewarm', () => ({
@@ -29,7 +30,7 @@ import type { ServerRequest } from '~/types';
 import type { BackgroundToolWakeupRegistration } from './backgroundCompletion';
 import {
   createOwnedToolEndHandler,
-  createToolExecuteHandler,
+  createToolExecuteHandler as buildHandler,
   getAttachmentOwnership,
   ToolExecuteOptions,
 } from './handlers';
@@ -46,6 +47,13 @@ import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
 import { noteSkillUsed, resolveSkillLearningRun } from '~/skills/learning';
 import { SteerToolInterrupt } from './steering/tools';
 import type { MCPSignInCall, MCPSignInResult, MCPSignInRunner } from '~/mcp/signin';
+
+function createToolExecuteHandler(options: Omit<ToolExecuteOptions, 'checkSkillUse'>) {
+  return buildHandler({
+    ...options,
+    checkSkillUse: allowSkillUse,
+  });
+}
 
 function createMockTool(
   name: string,
@@ -2730,6 +2738,7 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(getSkillByName).toHaveBeenCalledWith('maybe-disabled', expect.any(Array), {
+        accept: expect.any(Function),
         preferModelInvocable: true,
       });
       const callOptions = (getSkillByName.mock.calls[0] as unknown[])[2] as
@@ -2763,6 +2772,7 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(getSkillByName).toHaveBeenCalledWith('maybe-disabled-read', expect.any(Array), {
+        accept: expect.any(Function),
         preferModelInvocable: true,
       });
       const callOptions = (getSkillByName.mock.calls[0] as unknown[])[2] as
@@ -3117,7 +3127,7 @@ describe('createToolExecuteHandler', () => {
         object,
       ];
       expect(calledName).toBe('manually-primed');
-      expect(calledOpts).toEqual({});
+      expect(calledOpts).not.toHaveProperty('preferModelInvocable');
       expect(calledIds).toHaveLength(1);
       /* Constructed `ObjectId` with the primed hex — `.toString()`
          produces the same hex back. Compare via the canonical form to
@@ -3348,7 +3358,7 @@ describe('createToolExecuteHandler', () => {
       expect(accessibleIdsArg[0].toString()).toBe(primedHex);
       // Primed lookups do NOT pass preferModelInvocable — the _id pin is
       // authoritative.
-      expect(lookupOptions).toEqual({});
+      expect(lookupOptions).not.toHaveProperty('preferModelInvocable');
     });
   });
 
@@ -4191,7 +4201,11 @@ describe('createToolExecuteHandler', () => {
       const gate = resolveSkillLearningRun({
         req: learningReq,
         agents: [{ id: 'agent', skillAuthoringAvailable: true }],
-        deps: { findSkillsByName: async () => [skill], canEditSkill: async () => true },
+        deps: {
+          checkSkillUse: allowSkillUse,
+          findSkillsByName: async () => [skill],
+          canEditSkill: async () => true,
+        },
       });
       const decision = await gate!.hook(true)(
         {
@@ -4291,6 +4305,7 @@ describe('createToolExecuteHandler', () => {
           req: learningReq,
           agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
           deps: {
+            checkSkillUse: allowSkillUse,
             findSkillsByName: async () => [skill],
             canEditSkill: async () => true,
             findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
@@ -4510,6 +4525,7 @@ describe('createToolExecuteHandler', () => {
           req: learningReq,
           agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
           deps: {
+            checkSkillUse: allowSkillUse,
             findSkillsByName: async () => [skill],
             canEditSkill: async () => true,
             findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
@@ -4740,7 +4756,9 @@ describe('createToolExecuteHandler', () => {
       expect(JSON.stringify(invoked.injectedMessages)).toContain('# Fresh skill body');
       /** Same document: the lookup is pinned to the id creation returned, so no
           same-name doc can be resolved in its place. */
-      expect(getSkillByName).toHaveBeenLastCalledWith('fresh-skill', [SKILL_ID], {});
+      expect(getSkillByName).toHaveBeenLastCalledWith('fresh-skill', [SKILL_ID], {
+        accept: expect.any(Function),
+      });
       expect(runConfigurable.accessibleSkillIds).toEqual([SKILL_ID]);
       expect(new Set(loadedConfigurables).size).toBe(3);
     });
@@ -4851,7 +4869,9 @@ describe('createToolExecuteHandler', () => {
       expect(injected).not.toContain('# Deployment instructions');
       /* Pinned to the authored id alone, and without `preferModelInvocable`:
          one candidate leaves no collision to resolve. */
-      expect(getSkillByName).toHaveBeenLastCalledWith('shared-name', [SKILL_ID], {});
+      expect(getSkillByName).toHaveBeenLastCalledWith('shared-name', [SKILL_ID], {
+        accept: expect.any(Function),
+      });
     });
 
     it('keeps authored files usable when each batch gets a fresh configurable', async () => {
@@ -4942,7 +4962,11 @@ describe('createToolExecuteHandler', () => {
         });
         expect(result).toMatchObject({ toolCallId: call.id, status: 'success' });
         if (call.id !== 'create-skill') {
-          expect(getSkillByName).toHaveBeenLastCalledWith('cross-batch-skill', [SKILL_ID], {});
+          expect(getSkillByName).toHaveBeenLastCalledWith(
+            'cross-batch-skill',
+            [SKILL_ID],
+            expect.anything(),
+          );
         }
         results.push(result);
       }
@@ -5510,7 +5534,7 @@ describe('createToolExecuteHandler', () => {
       const lookupIds = lastLookup?.[1];
       expect(lastLookup?.[0]).toBe('round-skill');
       expect(lookupIds?.[0].toString()).toBe(SKILL_ID.toString());
-      expect(lastLookup?.[2]).toEqual({});
+      expect(lastLookup?.[2]).not.toHaveProperty('preferModelInvocable');
     });
 
     it('refuses to overwrite an existing SKILL.md without overwrite: true', async () => {
@@ -7999,6 +8023,7 @@ describe('createToolExecuteHandler', () => {
           req: learningReq,
           agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
           deps: {
+            checkSkillUse: allowSkillUse,
             findSkillsByName: async () => [skill],
             canEditSkill: async () => true,
             findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
@@ -12161,6 +12186,7 @@ describe('createToolExecuteHandler', () => {
         codeEnvAvailable: true,
         accessibleSkillIds: skillsInScope(),
         activeSkillNames: new Set(['only-real-skill']),
+        getSkillByName: jest.fn(async () => null),
         readSandboxFile,
       });
 
@@ -12241,7 +12267,9 @@ describe('createToolExecuteHandler', () => {
       // Primed skill resolved through the existing skill path, not the
       // sandbox shortcut.
       expect(readSandboxFile).not.toHaveBeenCalled();
-      expect(getSkillByName).toHaveBeenCalledWith('primed-only-skill', expect.any(Array), {});
+      expect(getSkillByName).toHaveBeenCalledWith('primed-only-skill', expect.any(Array), {
+        accept: expect.any(Function),
+      });
       expect(result.status).toBe('success');
       expect(result.content).toContain('references content');
     });

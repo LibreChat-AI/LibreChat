@@ -1,6 +1,18 @@
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
+import { logger } from '@librechat/data-schemas';
+import {
+  Permissions,
+  ResourceType,
+  PermissionBits,
+  PermissionTypes,
+} from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
 import type { LoadedSkillStates, LoadSkillStatesParams } from './skillStates';
-import { loadSkillStates } from './skillStates';
+import type { ResolveSkillActiveParams, SkillScope } from '~/agents/skills';
+import type { CheckAccessParams } from '~/middleware/access';
+import { loadSkillStates, toSkillStatesRecord, resolveDefaultActiveOnShare } from './skillStates';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { resolveSkillActive } from '~/agents/skills';
+import { checkAccess } from '~/middleware/access';
 
 export interface SkillAccessParams extends Pick<LoadSkillStatesParams, 'appConfig'> {
   /** Whether the skills capability is enabled for the agent endpoint. */
@@ -79,4 +91,159 @@ export async function loadSkillAccess<TId>(
     return none();
   }
   return { ...viewable, editableSkillIds, skillCreateAllowed };
+}
+
+/** A skill a lookup found, as far as the use check reads it. */
+export interface SkillCandidate {
+  _id: ResolveSkillActiveParams['skill']['_id'];
+  author?: { toString(): string };
+  deployment?: boolean;
+  deletingAt?: Date;
+  marketplace?: { disabled?: boolean };
+}
+
+export interface SkillUser {
+  id: string;
+  role?: string;
+  idOnTheSource: string | null;
+  skillStates: LoadedSkillStates['skillStates'];
+}
+
+export interface SkillUseParams {
+  req?: { user?: { id?: string }; config?: LoadSkillStatesParams['appConfig'] };
+  /** The scopes of the agents the skill is for. Missing scope refuses use. */
+  scopes?: ReadonlyArray<SkillScope>;
+  /** The skills made in this run, which no scope has to name. */
+  made?: ReadonlySet<string>;
+}
+
+export interface SkillUse {
+  /** The user as stored now, when they still exist and their role may use skills. */
+  user: () => Promise<SkillUser | null>;
+  /** Whether the user may use this skill now. A check that cannot be made says no. */
+  accept: (skill: SkillCandidate) => Promise<boolean>;
+}
+
+export type SkillUseCheck = (params: SkillUseParams) => SkillUse;
+
+export interface SkillUseDeps {
+  getUserById: (
+    id: string,
+    select: string,
+  ) => Promise<
+    | {
+        role?: string | null;
+        idOnTheSource?: string | null;
+        skillStates?: Map<string, boolean> | Record<string, boolean>;
+      }
+    | null
+    | undefined
+  >;
+  getRoleByName: CheckAccessParams['getRoleByName'];
+  /** Whether the user holds `requiredPermission` on this one resource. */
+  checkPermission: (params: {
+    userId: string;
+    role?: string;
+    idOnTheSource?: string | null;
+    resourceType: ResourceType;
+    resourceId: string;
+    requiredPermission: number;
+  }) => Promise<boolean>;
+}
+
+async function loadSkillUser(
+  userId: string,
+  { getUserById, getRoleByName }: SkillUseDeps,
+): Promise<SkillUser | null> {
+  const user = await getUserById(userId, 'role skillStates idOnTheSource');
+  if (!user) {
+    return null;
+  }
+  const role = user.role ?? undefined;
+  const allowed = await checkAccess({
+    user: { id: userId, role } as IUser,
+    permissionType: PermissionTypes.SKILLS,
+    permissions: [Permissions.USE],
+    getRoleByName,
+  });
+  if (!allowed) {
+    return null;
+  }
+  return {
+    id: userId,
+    role,
+    idOnTheSource: user.idOnTheSource ?? null,
+    skillStates: toSkillStatesRecord(user.skillStates),
+  };
+}
+
+/**
+ * The one check of whether a skill may be used, asked at the moment of use about the skill a
+ * lookup found: the role's grant, the scope of the run, a takedown or deletion, the user's
+ * switch, and their access to it. The user is read once for each use check made, so ask for
+ * one with every call.
+ */
+export function createSkillUseCheck(deps: SkillUseDeps): SkillUseCheck {
+  return ({ req, scopes, made }) => {
+    const userId = req?.user?.id;
+    let loaded: Promise<SkillUser | null> | undefined;
+    const refuse = (error: Error) => {
+      logger.warn('[skillUse] Could not check access to a skill', getSafeErrorMetadata(error));
+    };
+    const load = (): Promise<SkillUser | null> => {
+      loaded ??=
+        userId && scopes?.length
+          ? loadSkillUser(userId, deps).catch((error: Error) => {
+              refuse(error);
+              return null;
+            })
+          : Promise.resolve(null);
+      return loaded;
+    };
+
+    const accept = async (skill: SkillCandidate): Promise<boolean> => {
+      const user = await load();
+      if (!user || skill.deletingAt) {
+        return false;
+      }
+      const id = String(skill._id);
+      const granting = scopes?.filter((scope) => scope.ids.some((other) => String(other) === id));
+      if (granting?.length === 0 && !made?.has(id)) {
+        return false;
+      }
+      const active = resolveSkillActive({
+        skill: {
+          _id: skill._id,
+          author: skill.author?.toString() ?? '',
+          deployment: skill.deployment,
+          marketplace: skill.marketplace,
+        },
+        userId: user.id,
+        skillStates: user.skillStates,
+        defaultActiveOnShare: resolveDefaultActiveOnShare(req?.config?.interfaceConfig?.skills),
+        selectedByAgent: granting?.some((scope) => scope.selectedByAgent) === true,
+      });
+      if (!active) {
+        return false;
+      }
+      if (skill.deployment === true) {
+        return true;
+      }
+      try {
+        return await deps.checkPermission({
+          userId: user.id,
+          role: user.role,
+          idOnTheSource: user.idOnTheSource,
+          resourceType: ResourceType.SKILL,
+          resourceId: id,
+          requiredPermission: PermissionBits.VIEW,
+        });
+      } catch (error) {
+        refuse(error as Error);
+        return false;
+      }
+    };
+
+    return { user: load, accept };
+  };
 }
