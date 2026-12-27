@@ -215,6 +215,18 @@ function getTurnUserMessageCreatedAt(req?: TurnTimestampRequest | null): Date | 
   return new Date(turnStartedAt);
 }
 
+/**
+ * When the message at `index` of an API turn was sent, for a turn whose prompt states it. A caller
+ * can send several at once: they are a millisecond apart, so they are read back in their order.
+ */
+export function getTurnSentAt(
+  req: TurnTimestampRequest | null | undefined,
+  index: number,
+): Date | undefined {
+  const start = getTurnUserMessageCreatedAt(req);
+  return start && new Date(start.getTime() + index);
+}
+
 /** Attribute the persisted input without adding a model to the live turn or replacing a known one. */
 export function withInputModel<T extends { model?: string; isCreatedByUser?: boolean }>(
   message: T,

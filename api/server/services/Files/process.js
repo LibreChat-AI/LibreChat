@@ -241,9 +241,12 @@ const processDeleteRequest = async ({ req, files }) => {
       failedFileIds: [...failedFileIds],
       files,
       userId: req.user.id,
+      tenantId: req.user.tenantId,
+      settleHours: req.config?.fileConfig?.vectorUploadSettleHours,
     },
     {
       deleteFiles: db.deleteFiles,
+      getClaimedFiles: db.getClaimedFiles,
       removeAgentResourceFilesFromAllAgents: db.removeAgentResourceFilesFromAllAgents,
       logger,
     },

@@ -139,6 +139,7 @@ const NO_SEARCH_MARKERS_FILTER: Filter<FileRow> = {
   embedded: { $ne: true },
   'metadata.searchDestination': { $ne: true },
   'metadata.embeddedEntities.0': { $exists: false },
+  'storageOperations.searchUploads.0': { $exists: false },
 };
 
 const CODE_MARKERS_FILTER: Filter<FileRow> = {
@@ -199,8 +200,11 @@ function hasCodeEnvRef(metadata: Record<string, unknown> | undefined): boolean {
 function hasSearchMarkers(
   embedded: unknown,
   metadata: Record<string, unknown> | undefined,
+  storageOperations: unknown,
 ): boolean {
   if (embedded === true) return true;
+  const uploads = isRecord(storageOperations) ? storageOperations.searchUploads : undefined;
+  if (Array.isArray(uploads) && uploads.length > 0) return true;
   if (!metadata) return false;
   if (metadata.searchDestination === true) return true;
   return Array.isArray(metadata.embeddedEntities) && metadata.embeddedEntities.length > 0;
@@ -210,6 +214,7 @@ function classifyFile(
   context: string | null,
   embedded: unknown,
   metadata: Record<string, unknown> | undefined,
+  storageOperations: unknown,
 ): {
   classification: CodeUploadClassification;
   hasCodeRef: boolean;
@@ -219,7 +224,7 @@ function classifyFile(
   const hasCodeRef = hasCodeEnvRef(metadata);
   const codeDestination = metadata?.codeDestination === true;
   const searchDestination = metadata?.searchDestination === true;
-  if (hasSearchMarkers(embedded, metadata)) {
+  if (hasSearchMarkers(embedded, metadata, storageOperations)) {
     return {
       classification: 'search',
       hasCodeRef,
@@ -482,6 +487,7 @@ export async function recoverStuckCodeUploads(
           'metadata.searchDestination': 1,
           'metadata.embeddedEntities': 1,
           'storageOperations.provisioning': 1,
+          'storageOperations.searchUploads': 1,
         },
         maxTimeMS: normalized.maxTimeMS,
       },
@@ -513,6 +519,7 @@ export async function recoverStuckCodeUploads(
         context,
         row.embedded,
         metadata,
+        row.storageOperations,
       );
       const updatedAt =
         row.updatedAt instanceof Date && !Number.isNaN(row.updatedAt.getTime())
@@ -593,7 +600,10 @@ export async function recoverStuckCodeUploads(
 
       const updateResult = await files.updateOne(
         { $and: updateConditions },
-        { $pullAll: { 'storageOperations.provisioning': tokens } },
+        {
+          $pullAll: { 'storageOperations.provisioning': tokens },
+          $pull: { 'storageOperations.searchUploads': { token: { $in: tokens } } },
+        },
         {
           writeConcern: { w: 'majority', wtimeoutMS: normalized.maxTimeMS },
           maxTimeMS: normalized.maxTimeMS,

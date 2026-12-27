@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import React, { memo, useEffect, useMemo, useRef } from 'react';
 import isEqual from 'lodash/isEqual';
 import {
   useSandpack,
@@ -10,9 +10,11 @@ import type {
   SandpackProviderProps,
   SandpackPreviewRef,
 } from '@codesandbox/sandpack-react/unstyled';
+import type { Ref } from 'react';
 import type { SandpackStartupConfig } from '~/utils/artifacts';
 import type { ArtifactFiles } from '~/common';
 import { sharedFiles, buildSandpackOptions } from '~/utils/artifacts';
+import { Away, useAway } from '~/components/Away';
 
 type PreviewClient = SandpackState['clients'][string];
 
@@ -66,10 +68,11 @@ export const ArtifactPreview = memo(function ({
   fileKey: string;
   template: SandpackProviderProps['template'];
   sharedProps: Partial<SandpackProviderProps>;
-  previewRef: MutableRefObject<SandpackPreviewRef>;
+  previewRef?: Ref<SandpackPreviewRef>;
   currentCode?: string;
   startupConfig?: SandpackStartupConfig;
 }) {
+  const isAway = useAway();
   const currentFiles = useMemo(() => {
     if (Object.keys(files).length === 0) {
       return files;
@@ -100,6 +103,14 @@ export const ArtifactPreview = memo(function ({
 
   if (Object.keys(artifactFiles).length === 0) {
     return null;
+  }
+
+  if (isAway) {
+    return (
+      <div className="flex h-full flex-col">
+        <Away />
+      </div>
+    );
   }
 
   return (

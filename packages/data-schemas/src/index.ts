@@ -14,6 +14,7 @@ export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
 export { deriveUsageKey } from './methods/usage';
+export { getSettledSearchUploads } from './methods/fileStorage';
 export { hasLiveEmbed, isSafeArtifactPath, NO_ARTIFACT_CALLS } from './methods/exhibit/manifest';
 export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
 export {
@@ -342,6 +343,7 @@ export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
 export {
   DETACHED_LOG,
+  FINDING_LOG,
   getProtectedTelemetryScope,
   withProtectedTelemetryScope,
 } from './config/protectedLogs';

@@ -17,6 +17,7 @@ import {
 import { importWithRecovery, lazyWithRecovery } from '~/lib/assets/lazy';
 import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
 import { formatUIAction, OVERSIZED_UI_ACTION } from './actions';
+import { Away, useAway } from '~/components/Away';
 import { MCPAppLoading } from './MCPAppFrame';
 import { useLocalize } from '~/hooks';
 
@@ -81,6 +82,7 @@ function LegacyView({
   const localize = useLocalize();
   const proposal = useMemo(() => atom<ReturnType<typeof formatUIAction>>(undefined), []);
   const [pending, setPending] = useAtom(proposal);
+  const isAway = useAway();
 
   const safeResource = { ...resource };
   const safeHtmlProps = { ...htmlProps };
@@ -90,28 +92,33 @@ function LegacyView({
 
   return (
     <>
-      <Suspense
-        fallback={
-          <span className="relative block min-h-16">
-            <MCPAppLoading live={false} />
-          </span>
-        }
-      >
-        <LegacyUIResourceRenderer
-          {...props}
-          resource={safeResource}
-          htmlProps={safeHtmlProps}
-          supportedContentTypes={['rawHtml']}
-          onUIAction={
-            onSubmit
-              ? async (result) => {
-                  const text = formatUIAction(result, limit);
-                  if (text) setPending((current) => (typeof current === 'string' ? current : text));
-                }
-              : undefined
+      {isAway ? (
+        <Away isView />
+      ) : (
+        <Suspense
+          fallback={
+            <span className="relative block min-h-16">
+              <MCPAppLoading live={false} />
+            </span>
           }
-        />
-      </Suspense>
+        >
+          <LegacyUIResourceRenderer
+            {...props}
+            resource={safeResource}
+            htmlProps={safeHtmlProps}
+            supportedContentTypes={['rawHtml']}
+            onUIAction={
+              onSubmit
+                ? async (result) => {
+                    const text = formatUIAction(result, limit);
+                    if (text)
+                      setPending((current) => (typeof current === 'string' ? current : text));
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
+      )}
       {pending === OVERSIZED_UI_ACTION && onSubmit && (
         <span
           role="status"

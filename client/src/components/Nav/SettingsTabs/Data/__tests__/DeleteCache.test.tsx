@@ -1,7 +1,7 @@
 import React from 'react';
 import { ToastContext } from '@librechat/client';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { clearTTSCache, setCachedTTSAudio, getTTSCacheGeneration } from '~/utils';
+import * as ttscache from '~/utils/ttscache';
 import { DeleteCache } from '../DeleteCache';
 
 const deleteButton = () => screen.getByRole('button', { name: 'Delete TTS cache storage' });
@@ -30,7 +30,7 @@ describe('DeleteCache', () => {
       value: { has, delete: del },
       configurable: true,
     });
-    clearTTSCache();
+    ttscache.clearTTSCache();
   });
 
   afterEach(() => {
@@ -44,7 +44,7 @@ describe('DeleteCache', () => {
   });
 
   it('is enabled while audio is cached in this tab', async () => {
-    setCachedTTSAudio('key', new Blob(['audio']), getTTSCacheGeneration());
+    ttscache.setCachedTTSAudio('key', new Blob(['audio']), ttscache.getTTSCacheGeneration());
     renderDeleteCache();
     await waitFor(() => expect(deleteButton()).toBeEnabled());
   });
@@ -97,7 +97,7 @@ describe('DeleteCache', () => {
   });
 
   it('stays available after a delete whose legacy cache could not be removed', async () => {
-    setCachedTTSAudio('key', new Blob(['audio']), getTTSCacheGeneration());
+    ttscache.setCachedTTSAudio('key', new Blob(['audio']), ttscache.getTTSCacheGeneration());
     has.mockImplementation(async (name: string) => name === 'tts-responses');
     renderDeleteCache();
     await waitFor(() => expect(deleteButton()).toBeEnabled());
@@ -112,7 +112,7 @@ describe('DeleteCache', () => {
   });
 
   it('recovers with an error toast and restored focus if Cache Storage access throws', async () => {
-    setCachedTTSAudio('key', new Blob(['audio']), getTTSCacheGeneration());
+    ttscache.setCachedTTSAudio('key', new Blob(['audio']), ttscache.getTTSCacheGeneration());
     has.mockResolvedValueOnce(false);
     const { showToast } = renderDeleteCache();
     await waitFor(() => expect(deleteButton()).toBeEnabled());
@@ -120,11 +120,8 @@ describe('DeleteCache', () => {
     fireEvent.click(deleteButton());
     const confirm = await screen.findByRole('button', { name: 'Delete' });
 
-    Object.defineProperty(globalThis, 'caches', {
-      get() {
-        throw new Error('SecurityError');
-      },
-      configurable: true,
+    const clearSpy = jest.spyOn(ttscache, 'clearTTSCache').mockImplementationOnce(() => {
+      throw new Error('SecurityError');
     });
 
     fireEvent.click(confirm);
@@ -134,6 +131,7 @@ describe('DeleteCache', () => {
         expect.objectContaining({ message: 'Failed to clear cache', status: 'error' }),
       ),
     );
+    expect(clearSpy).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     await waitFor(() => expect(confirm).toBeEnabled());
     expect(confirm).toHaveFocus();

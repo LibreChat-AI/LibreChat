@@ -346,25 +346,23 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
       if (inspectedText.size < MAX_INSPECTION_DEDUPE_ENTRIES_PER_RULE) {
         inspectedText.add(fragment.text);
       }
-      const finding = rule.inspector.inspectFragment(fragment);
-      if (finding != null) {
-        const configuredFinding = {
-          ...finding,
-          detectorId: rule.detectorId,
-        };
-        if (rule.action === 'audit') {
+      if (rule.action === 'audit') {
+        for (const finding of rule.inspector.inspectAll(fragment)) {
           recordAuditFinding({
             action: rule.action,
-            detectorId: configuredFinding.detectorId,
-            ruleId: configuredFinding.ruleId,
-            label: configuredFinding.label,
-            source: configuredFinding.source,
-            field: configuredFinding.field,
-            provenance: configuredFinding.provenance,
+            detectorId: rule.detectorId,
+            ruleId: finding.ruleId,
+            label: finding.label,
+            source: finding.source,
+            field: finding.field,
+            provenance: finding.provenance,
           });
-          continue;
         }
-        firstBlockingFinding ??= configuredFinding;
+        continue;
+      }
+      const finding = rule.inspector.inspectFragment(fragment);
+      if (finding != null) {
+        firstBlockingFinding ??= { ...finding, detectorId: rule.detectorId };
         if (!hasAuditRules) {
           return firstBlockingFinding;
         }

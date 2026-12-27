@@ -2837,11 +2837,13 @@ endpoints:
 # under any source so each input surface can use a different policy. Starter
 # ids are closed to the catalog below. Custom regexes use bounded,
 # linear-time syntax; unsupported constructs are rejected at config load.
-# `action` defaults to `block`. Set it to `audit` for a shadow rollout that
-# records raw-free findings without rejecting or modifying content. Redaction
-# is intentionally not an action yet because safe replacement requires a
-# mutation-aware boundary and match spans; configuring an unsupported action
-# is rejected rather than silently treated as enforcement.
+# `action` says what happens with content that matches:
+#   block   (default) refuse it; the sender is told which kind of value it holds
+#   audit   accept it and write a report to the server log: rule, label, source, field,
+#           number of occurrences and request id, never the content. Use it to try a policy.
+#   redact  replace each match by a marker such as [EMAIL_1], in one place only: the text of
+#           a new chat message that is only text. Everywhere else `redact` blocks, and the
+#           server says so at start-up for each source where it can only block.
 # Omit `starterPatterns` to enable the full starter catalog; set it to `[]`
 # to disable starters while retaining any configured custom patterns.
 # Enabling or changing this policy does not rewrite or delete stored records.
@@ -2866,16 +2868,21 @@ endpoints:
 #     unattributedAssistantContent: model_output # `model_output` (default) or `inspect`
 #     pii:
 #       action: audit # `block` (default), `audit`, or opt-in `redact`
-#       # `redact` transforms fresh, text-only interactive Agent chat submissions with a clientRequestId.
-#       # Edits, resumes, files, quotes, other endpoints, and other fields still use blocking checks.
-#       # Requires a valid CREDS_KEY. Preserve that key for owner-original recovery; changing it
-#       # makes existing originals unavailable. Text remains canonical/filtered in ordinary exports.
-#       # Originals are an encrypted, unindexed sidecar field, deleted/expired with the message.
+#       # `redact` needs the field `text` and a valid CREDS_KEY. A match in an edit, a file, a quote,
+#       # an API request, a scheduled run or another field is blocked. The sender keeps seeing the
+#       # original, which is stored encrypted with CREDS_KEY and deleted with the message; changing
+#       # that key makes stored originals unreadable. The model, shares and exports get the marker.
 #       # maxCharacters: 65536 # bounded total inspected text per transformation session
 #       # maxMatches: 256 # bounded matches per transformation session
-#       # Custom patterns may set category: email, phone, name, credential, or custom.
+#       # Custom patterns may set category: email, phone, name, payment_card, bank_account,
+#       # government_id, credential, or custom.
 #       fields: [name, text, summary, quote, answer, decision_response, decision_reason, content_part, attachment_reference, assembled_context]
-#       starterPatterns: [sk_prefix, bearer_header, api_key_header]
+#       # Without this list, the three starter patterns are on: sk_prefix, bearer_header, api_key_header.
+#       # Ready-made patterns are on only when named here:
+#       #   email_address, phone_international (+49 170 1234567), phone_north_america (212-555-0123),
+#       #   payment_card (check digit), iban (check digits), us_ssn, private_key, aws_access_key,
+#       #   github_token, slack_token, json_web_token
+#       starterPatterns: [sk_prefix, bearer_header, api_key_header, email_address, payment_card]
 #       customPatterns:
 #         - id: organization_identifier
 #           label: Organization identifier
@@ -2917,6 +2924,23 @@ endpoints:
 #     pii:
 #       fields: [raw_spec, domain, privacy_policy_url, authorization_type, custom_auth_header, authorization_content_type, authorization_url, client_url, scope, token_exchange_method, api_key, oauth_client_id, oauth_client_secret]
 
+# EXPERIMENTAL. Checks what a model or a tool returns before it is shown or stored. This is a
+# narrow pilot, not a filter for a normal deployment: while it is set, every chat it cannot
+# check is refused.
+#   assistantText  works only for a new text message to one agent without tools, files or
+#                  subagents, on OpenAI Chat Completions with a GPT-4o or GPT-4.1 model. The
+#                  answer must be plain prose: code, JSON and SQL are withheld.
+#   toolText       checks the result of the calculator. Works only for the first message of a
+#                  conversation with an OpenAI Chat Completions agent whose only tool it is.
+# Regenerating, editing, resuming, scheduled runs and the agents API are refused under both.
+# Set exactly one of the two. Only `block` and the three starter patterns or custom patterns
+# are supported. To protect what people send, use `filters` above instead.
+# outputProtection:
+#   version: 1
+#   assistantText:
+#     timeoutMs: 30000 # how long a check may take; required
+#     starterPatterns: [sk_prefix, bearer_header, api_key_header]
+
 # Legacy message-only filter configuration. Existing deployments can continue
 # using this shape while migrating message policy into `filters.messages`.
 # When both shapes are configured, both policies apply. Prefer
@@ -2925,6 +2949,7 @@ endpoints:
 #   pii:
 #     # (optional) Pick a subset of the starter catalog by id; omit to
 #     # enable all starters (sk_prefix, bearer_header, api_key_header).
+#     # The ready-made patterns listed under `filters` can be named here too.
 #     starterPatterns: [sk_prefix, bearer_header, api_key_header]
 #     # (optional) Operator-defined patterns. Each entry needs id, label,
 #     # and a regex in RE2 syntax and semantics (RE2 is a linear-time engine

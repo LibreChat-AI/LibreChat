@@ -1,6 +1,10 @@
 import { Constants } from '@librechat/agents';
 import { FileSources, FileContext, EToolResources } from 'librechat-data-provider';
-import type { FileProvisionCommit, FileStorageClaim } from '@librechat/data-schemas';
+import type {
+  FileProvisionClaim,
+  FileProvisionCommit,
+  FileStorageClaim,
+} from '@librechat/data-schemas';
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { CodeEnvRef, TFile } from 'librechat-data-provider';
 import type { ProvisionCallbackDeps, ProvisionToolContext } from './callback';
@@ -125,7 +129,7 @@ function buildHarness({
   );
   const fileStorage = {
     recovery: createFileProvisionRecovery(),
-    acquireFileProvision: jest.fn(async (_claim: FileStorageClaim) => true),
+    acquireFileProvision: jest.fn(async (_claim: FileProvisionClaim) => true),
     releaseFileProvision: jest.fn(async (_claim: FileStorageClaim) => true),
     commitFileProvision: jest.fn(
       async ({ claim, code, entityId, embedded }: FileProvisionCommit) => {
@@ -325,14 +329,12 @@ describe('createProvisionFilesCallback', () => {
       finishWrite();
       await pending;
       expect(harness.fileStorage.releaseFileProvision).toHaveBeenCalledTimes(1);
+      const [{ search, ...claim }] = harness.fileStorage.acquireFileProvision.mock.calls[0];
+      expect(search).toEqual(destination === 'code' ? undefined : { namespace: 'user-1' });
       expect(harness.fileStorage.commitFileProvision).toHaveBeenCalledWith(
-        expect.objectContaining({
-          claim: harness.fileStorage.acquireFileProvision.mock.calls[0][0],
-        }),
+        expect.objectContaining({ claim }),
       );
-      expect(harness.fileStorage.releaseFileProvision.mock.calls[0]).toEqual(
-        harness.fileStorage.acquireFileProvision.mock.calls[0],
-      );
+      expect(harness.fileStorage.releaseFileProvision.mock.calls[0]).toEqual([claim]);
       expect(harness.fileStorage.acquireFileProvision).toHaveBeenCalledWith(
         expect.objectContaining({
           file_id: harness.file.file_id,
@@ -381,7 +383,8 @@ describe('createProvisionFilesCallback', () => {
       await expect(harness.provisionFiles(toolNames, 'agent-a')).rejects.toThrow(
         'Failed to provision',
       );
-      const originalClaim = harness.fileStorage.acquireFileProvision.mock.calls[0][0];
+      const [{ search: _search, ...originalClaim }] =
+        harness.fileStorage.acquireFileProvision.mock.calls[0];
       const next = createProvisionFilesCallback({
         req,
         fileStorage: harness.fileStorage,

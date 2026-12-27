@@ -1,6 +1,7 @@
 import { Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
 import type { RemotePromptAgent } from './prompt';
 import type { FileInputHost } from './documents';
@@ -215,6 +216,83 @@ describe('prepareOpenAIRunPrompt', () => {
     expect(prepared.formattedMessages[0].content).toContain(
       'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
     );
+  });
+});
+
+describe('when the messages of a stored conversation were sent', () => {
+  const agent = (map?: Record<string, unknown>): RemotePromptAgent => ({
+    id: 'agent-1',
+    dynamicToolContextMap: map,
+  });
+  const user = (content: InternalMessage['content'], createdAt?: string) => ({
+    role: 'user' as const,
+    content,
+    isCreatedByUser: true,
+    ...(createdAt && { createdAt }),
+  });
+  const run = (
+    clock: Parameters<typeof prepareResponseRunPrompt>[0]['clock'],
+    primaryConfig = agent(),
+  ) => {
+    const formatResponseMessages = jest.fn().mockReturnValue({ messages: [] });
+    prepareResponseRunPrompt(
+      {
+        clock,
+        primaryConfig,
+        handoffAgents: [],
+        modelBoundAgents: [primaryConfig],
+        previousMessages: [
+          user('First?', '2026-03-01T10:00:00Z'),
+          { role: 'assistant', content: 'Yes' },
+        ],
+        submitted: [
+          { role: 'user', content: [{ type: 'text', text: 'Second?' }] },
+          { role: 'user', content: 'Third?' },
+        ],
+        inputMessages: [],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatResponseMessages: formatResponseMessages as never,
+        collectModelBoundAgentFiles: jest.fn().mockReturnValue([]),
+      },
+    );
+    return formatResponseMessages.mock.calls[0][0].map(
+      ({ content }: InternalMessage) => content,
+    ) as InternalMessage['content'][];
+  };
+  const clock = {
+    turnStartedAt: Date.parse('2026-03-02T09:30:00Z'),
+    conversationCreatedAt: '2026-03-01T10:00:00.000Z',
+    body: { timezone: 'UTC' },
+  };
+
+  it('is told before each message of the person', () => {
+    const [first, reply, second, third] = run({
+      ...clock,
+      config: { endpoints: { agents: { promptMessageTimestamps: true } } },
+    });
+    expect(first).toMatch(/Message sent: 2026-03-01 10:00:00 [\s\S]*\n\nFirst\?$/);
+    expect(reply).toBe('Yes');
+    expect(second).toEqual([
+      { type: 'text', text: expect.stringMatching(/sent: 2026-03-02 09:30:00 [\s\S]*Second\?$/) },
+    ]);
+    expect(third).toMatch(/sent: 2026-03-02 09:30:00 [\s\S]*Third\?$/);
+  });
+
+  it('says once that the date has changed, to an agent that was told a date', () => {
+    const config = { endpoints: { agents: { promptCache: { stableContext: true } } } };
+    const [first, , second, third] = run({ ...clock, config }, agent({ web_search: 'Today' }));
+    expect(first).toBe('First?');
+    expect(JSON.stringify(second)).toContain('Current date changed to: 2026-03-02 (Mon');
+    expect(third).toBe('Third?');
+    expect(run({ ...clock, config })[3]).toBe('Third?');
+  });
+
+  it('is left out when neither setting asks for it, or nothing is stored', () => {
+    const plain = ['First?', 'Yes', [{ type: 'text', text: 'Second?' }], 'Third?'];
+    expect(run({ ...clock, config: {} })).toEqual(plain);
+    expect(run(undefined)).toEqual(plain);
   });
 });
 

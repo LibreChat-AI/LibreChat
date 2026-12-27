@@ -25,6 +25,8 @@ const {
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
   createMessageFilterPii,
+  createContentFilter,
+  extractEventContent,
   createStoredChatReader,
 } = require('@librechat/api');
 const { ListModelsController, GetModelController } = require('~/server/controllers/agents/openai');
@@ -95,6 +97,10 @@ router.post(
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
     getConfig: (req) => req.config?.messageFilter?.pii,
+  }),
+  createContentFilter({
+    getFilters: (req) => req.config?.filters,
+    extract: (req) => extractEventContent(req.body),
   }),
   eventBindingHandlers.resolve,
   checkAgentTriggerPermission,

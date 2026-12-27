@@ -59,10 +59,13 @@ const NOTICES = {
 export default function Section({
   kind,
   shown,
+  isLive,
   artifactId,
 }: {
   kind: TArtifactKind;
   shown: number;
+  /** The page reads live data, which it never does for a visitor. */
+  isLive?: boolean;
   artifactId: string;
 }) {
   const localize = useLocalize();
@@ -288,6 +291,9 @@ export default function Section({
               kind === 'react' ? 'com_ui_exhibit_public_built' : 'com_ui_exhibit_public_files',
             )}
           </p>
+          {isLive && (
+            <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_live')}</p>
+          )}
           {link && (
             <p className="text-text-secondary text-xs">
               {localize('com_ui_exhibit_public_old_versions')}

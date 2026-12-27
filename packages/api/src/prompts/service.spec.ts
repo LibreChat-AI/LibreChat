@@ -936,7 +936,7 @@ describe('createPromptService', () => {
 
     it('deletes the group with no revision ids and logs when reading revisions fails', async () => {
       const logError = jest.spyOn(logger, 'error').mockImplementation(() => logger);
-      jest.spyOn(db, 'getPrompts').mockRejectedValueOnce(new Error('database unavailable'));
+      jest.spyOn(db, 'getPromptIds').mockRejectedValueOnce(new Error('database unavailable'));
 
       const result = await service.deletePromptGroup({
         groupId: group._id,
@@ -1162,6 +1162,13 @@ describe('createPromptService', () => {
           ],
         },
       });
+    });
+
+    it('propagates a failed revision read instead of listing an empty history', async () => {
+      const error = new Error('database unavailable');
+      jest.spyOn(db, 'getPromptIds').mockRejectedValueOnce(error);
+
+      await expect(service.listRevisions({ groupId: group._id })).rejects.toBe(error);
     });
 
     it('reads the group once when none is loaded', async () => {

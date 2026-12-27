@@ -32,27 +32,37 @@ export type Origin = { from?: string };
 
 export const KINDS: Record<
   ListingKind,
-  { section: Section; one: TranslationKeys; many: TranslationKeys }
+  {
+    section: Section;
+    one: TranslationKeys;
+    many: TranslationKeys;
+    /** Said where the role may not create the kind, so it cannot install or update one. */
+    denied: TranslationKeys;
+  }
 > = {
   agent: {
     section: 'agents',
     one: 'com_marketplace_kind_agent',
     many: 'com_marketplace_kind_agents',
+    denied: 'com_marketplace_no_create_agent',
   },
   mcpServer: {
     section: 'mcp',
     one: 'com_marketplace_kind_mcp',
     many: 'com_marketplace_kind_mcps',
+    denied: 'com_marketplace_no_create_mcp',
   },
   skill: {
     section: 'skills',
     one: 'com_marketplace_kind_skill',
     many: 'com_marketplace_kind_skills',
+    denied: 'com_marketplace_no_create_skill',
   },
   prompt: {
     section: 'prompts',
     one: 'com_marketplace_kind_prompt',
     many: 'com_marketplace_kind_prompts',
+    denied: 'com_marketplace_no_create_prompt',
   },
 };
 

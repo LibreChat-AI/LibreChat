@@ -7,6 +7,7 @@ import type {
 import type { QueryFilter, Model, SortOrder } from 'mongoose';
 import type { IMongoFile } from '~/types';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
+import { getSettledSearchUploads } from './fileStorage';
 import { escapeRegExp } from '~/utils/string';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -38,7 +39,8 @@ interface FileTrashMethods {
   /** Takes local paths, and full URLs for images kept in remote storage. */
   isTrashedImagePath(userId: string, paths: string[]): Promise<boolean>;
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
-  trashFile(target: Target, now: Date, purgeAfter: Date): Promise<boolean>;
+  /** Search uploads without an answer count as finished when they started before `settledBefore`. */
+  trashFile(target: Target, now: Date, purgeAfter: Date, settledBefore?: Date): Promise<boolean>;
   restoreFile(target: Target, now: Date): Promise<boolean>;
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   retryTrashedFile(record: TrashRecord): Promise<void>;
@@ -106,10 +108,15 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     );
   }
 
-  async function trashFile(target: Target, now: Date, purgeAfter: Date) {
+  async function trashFile(target: Target, now: Date, purgeAfter: Date, settledBefore?: Date) {
     const scope = { ...owner(target), file_id: target.fileId, trashedAt: null };
-    const source = await files().findOne(scope).select('expiresAt expiredAt').lean();
+    const source = await files()
+      .findOne(scope)
+      .select('expiresAt expiredAt storageOperations')
+      .lean();
     if (!source) return false;
+    const searchUploads = getSettledSearchUploads(source.storageOperations, settledBefore);
+    if (!searchUploads) return false;
     const deadline = new Date(
       Math.min(
         purgeAfter.getTime(),
@@ -126,7 +133,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         expiresAt: source.expiresAt ?? null,
         'storageOperations.deleting': null,
         'storageOperations.deletionPending': { $ne: true },
-        'storageOperations.provisioning.0': { $exists: false },
+        ...(searchUploads.length > 0
+          ? { 'storageOperations.provisioning': { $eq: searchUploads.map(({ token }) => token) } }
+          : { 'storageOperations.provisioning.0': { $exists: false } }),
       },
       {
         $set: { trashedAt: now, purgeAfter: deadline },

@@ -3,8 +3,8 @@ import path from 'node:path';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import { createMethods, createModels } from '@librechat/data-schemas';
 import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { createMethods, createModels, runAsSystem } from '@librechat/data-schemas';
 import type { CodeFileCommitData, FileProvisionCommit, IMongoFile } from '@librechat/data-schemas';
 import type { AxiosInstance } from 'axios';
 import { createFileProvisionRecovery, withFileProvisioning, withFileDeletion } from './operations';
@@ -12,6 +12,8 @@ import { createDeleteFileWithSecondaryStorage } from './storage';
 import { createLocalFileDeleter } from '~/storage/local';
 import { createVectorFileUploader } from './rag/upload';
 import { finalizeFileDeletion } from './finalize';
+import { createVectorFileDeleter } from './rag';
+import { startTrashPurge } from './trash';
 
 let mongo: MongoMemoryServer;
 let directory: string;
@@ -724,4 +726,255 @@ it('preserves a shared legacy image when purging one cache-busted file record', 
   expect(await File.exists({ user: owner, file_id: second.file_id })).toBeTruthy();
   await remove(req, second);
   await expect(readFile(stored)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+describe('deleting a file whose search upload failed without a clear outcome', () => {
+  const namespace = 'agent-1';
+  const failed = { status: false, file_id: file.file_id, known_type: true, message: 'failed' };
+  const stored = () => File.findOne({ file_id: file.file_id }).lean();
+  const absent = Object.assign(new Error('not found'), {
+    response: { status: 404, data: { detail: 'One or more IDs not found' } },
+  });
+
+  async function stick(answer: { data: unknown } | { error: Error }) {
+    const { options, storage, post } = ragProvision('data' in answer ? answer.data : null);
+    if ('error' in answer) post.mockRejectedValueOnce(answer.error);
+    await expect(withFileProvisioning({ ...options, search: { namespace } })).rejects.toThrow(
+      'outcome is unknown',
+    );
+    expect((await stored())?.storageOperations?.provisioning).toHaveLength(1);
+    return storage;
+  }
+
+  type Storage = Parameters<typeof createDeleteFileWithSecondaryStorage>[0]['fileStorage'];
+
+  function createDeleter(storage: Storage, vectors: jest.Mock, baseUrl = 'http://rag') {
+    const primary = jest.fn(async () => ({ deleted: true }));
+    const deleteFile = createDeleteFileWithSecondaryStorage({
+      source: FileSources.local,
+      deleteFile: primary,
+      getDeleteFile: () =>
+        createVectorFileDeleter({
+          baseUrl,
+          httpClient: { delete: vectors, get: jest.fn() },
+          generateToken: (id: string, entity?: string) => `${id}:${entity}`,
+        }) as never,
+      clearFileEmbeddings: methods.clearFileEmbeddings,
+      isFileStorageClean: methods.isFileStorageClean,
+      fileStorage: storage,
+      logger: { warn: jest.fn() },
+    });
+    return { deleteFile, primary };
+  }
+
+  async function remove(
+    storage: Storage,
+    {
+      vectors = jest.fn().mockResolvedValue({ status: 200 }),
+      hours = 24,
+      baseUrl = 'http://rag',
+    } = {},
+  ) {
+    const { deleteFile, primary } = createDeleter(storage, vectors, baseUrl);
+    const req = {
+      user: { id: scope.userId },
+      config: { fileConfig: { vectorUploadSettleHours: hours } },
+    };
+    const record = await stored();
+    const error = await deleteFile(req, record as never).then(
+      () => null,
+      (error: Error) => error,
+    );
+    return { error, primary, vectors };
+  }
+
+  it.each(['same process', 'after a restart'])(
+    'removes the vectors where the upload put them, then the file: %s',
+    async (when) => {
+      const storage = await stick({ data: failed });
+      if (when === 'after a restart') storage.recovery = createFileProvisionRecovery();
+      const { error, primary, vectors } = await remove(storage, {
+        vectors: jest.fn().mockRejectedValue(absent),
+      });
+      expect(error).toBeNull();
+      expect(vectors.mock.calls.map(([, config]) => config.params?.entity_id)).toEqual([
+        namespace,
+        undefined,
+      ]);
+      expect(vectors.mock.calls.every(([, config]) => config.data[0] === file.file_id)).toBe(true);
+      expect(primary).toHaveBeenCalledTimes(1);
+      expect((await stored())?.storageOperations?.provisioning).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['the RAG API fails', { vectors: jest.fn().mockRejectedValue(httpError(500)) }],
+    [
+      'one namespace is not confirmed',
+      { vectors: jest.fn().mockResolvedValueOnce({}).mockRejectedValueOnce(httpError(503)) },
+    ],
+    ['no RAG API is configured', { baseUrl: '' }],
+  ])('keeps the file and its lock when %s, and a later attempt works', async (_name, options) => {
+    const storage = await stick({ data: failed });
+    const first = await remove(storage, options);
+    expect(first.error).not.toBeNull();
+    expect(first.primary).not.toHaveBeenCalled();
+    const kept = await stored();
+    expect(kept?.storageOperations?.provisioning).toHaveLength(1);
+    expect(kept?.storageOperations?.deleting).toBeUndefined();
+
+    const second = await remove(storage);
+    expect(second.error).toBeNull();
+    expect(second.primary).toHaveBeenCalledTimes(1);
+  });
+
+  it('assumes vectors exist when an older RAG API reports a failure without a refusal code', async () => {
+    const storage = await stick({ data: failed });
+    const locks: unknown[] = [];
+    const vectors = jest.fn(async () => {
+      locks.push((await stored())?.storageOperations?.provisioning?.length);
+      return { status: 200 };
+    });
+    const { error, primary } = await remove(storage, { vectors });
+    expect(error).toBeNull();
+    // The lock outlives every vector request, and the file goes only after them.
+    expect(locks).toEqual([1, 1]);
+    expect(vectors.mock.invocationCallOrder[1]).toBeLessThan(primary.mock.invocationCallOrder[0]);
+  });
+
+  it('waits for an upload that was never answered, then deletes it', async () => {
+    const storage = await stick({
+      error: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    });
+    const early = await remove(storage);
+    expect(early.error?.message).toContain('conflicts');
+    expect(early.vectors).not.toHaveBeenCalled();
+    expect(early.primary).not.toHaveBeenCalled();
+
+    await File.collection.updateOne(
+      { file_id: file.file_id },
+      {
+        $set: {
+          'storageOperations.searchUploads.0.startedAt': new Date(Date.now() - 25 * 3_600_000),
+        },
+      },
+    );
+    expect((await remove(storage, { hours: 48 })).error).not.toBeNull();
+    expect((await remove(storage)).error).toBeNull();
+  });
+
+  it('is purged from Trash later without a request, once its vectors are gone', async () => {
+    const storage = await stick({ data: failed });
+    storage.recovery = createFileProvisionRecovery();
+    const trashedAt = new Date(Date.now() - 48 * 3_600_000);
+    await expect(
+      methods.trashFile(
+        { ...scope, fileId: file.file_id },
+        trashedAt,
+        new Date(trashedAt.getTime() + 24 * 3_600_000),
+        trashedAt,
+      ),
+    ).resolves.toBe(true);
+    const vectors = jest.fn().mockRejectedValue(httpError(503));
+    const { deleteFile, primary } = createDeleter(storage, vectors);
+
+    /** One scheduled run, which only knows the record it claimed. */
+    const purge = async () => {
+      let finish: () => void;
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      const handle = startTrashPurge(
+        {},
+        {
+          runAsSystem,
+          claimTrashedFile: methods.claimTrashedFile,
+          retryTrashedFile: methods.retryTrashedFile,
+          processDeleteRequest: async ({ req, files }) => {
+            const [record] = files;
+            const deleted = await deleteFile(req, record as never).then(
+              () => true,
+              () => false,
+            );
+            const outcome = await finalizeFileDeletion(
+              {
+                deletedFileIds: deleted ? [record.file_id] : [],
+                failedFileIds: deleted ? [] : [record.file_id],
+                files,
+                userId: req.user.id,
+                tenantId: req.user.tenantId,
+              },
+              {
+                deleteFiles: methods.deleteFiles,
+                removeAgentResourceFilesFromAllAgents: jest.fn(),
+                logger: { error: jest.fn() },
+              },
+            );
+            finish();
+            return outcome;
+          },
+        },
+      );
+      await finished;
+      await handle.stop();
+    };
+
+    await purge();
+    expect(primary).not.toHaveBeenCalled();
+    expect((await stored())?.storageOperations?.provisioning).toHaveLength(1);
+
+    vectors.mockReset().mockResolvedValue({ status: 200 });
+    await purge();
+    expect(vectors.mock.calls.map(([, config]) => config.params?.entity_id)).toEqual([
+      namespace,
+      undefined,
+    ]);
+    expect(primary).toHaveBeenCalledTimes(1);
+    expect(await stored()).toBeNull();
+  });
+
+  it('never touches vectors or the file for a lock written by an older version', async () => {
+    await File.collection.updateOne(
+      { file_id: file.file_id },
+      { $set: { storageOperations: { provisioning: ['older-version'] } } },
+    );
+    const { error, primary, vectors } = await remove({
+      ...methods,
+      recovery: createFileProvisionRecovery(),
+    });
+    expect(error?.message).toContain('conflicts');
+    expect(vectors).not.toHaveBeenCalled();
+    expect(primary).not.toHaveBeenCalled();
+    expect((await stored())?.storageOperations?.provisioning).toEqual(['older-version']);
+  });
+
+  it('keeps recorded vectors behind their own ownership proof', async () => {
+    const storage = await stick({ data: failed });
+    await File.collection.updateOne(
+      { file_id: file.file_id },
+      { $set: { embedded: true, 'metadata.embeddedEntities': ['agent-2'] } },
+    );
+    const { error, vectors } = await remove(storage);
+    expect(error).not.toBeNull();
+    expect(vectors).not.toHaveBeenCalled();
+  });
+
+  it('lets the file be indexed again when only the primary copy could not be deleted', async () => {
+    const storage = await stick({ data: failed });
+    const record = await stored();
+    await expect(
+      withFileDeletion({
+        file: { ...file, updatedAt: record?.updatedAt },
+        userId: scope.userId,
+        storage,
+        operation: async (_deleted, _unknown, _complete, stuck) => {
+          expect(stuck?.namespaces).toEqual([namespace]);
+          await stuck?.release();
+          throw new Error('disk unavailable');
+        },
+      }),
+    ).rejects.toThrow('disk unavailable');
+    const { options } = ragProvision({ status: true, known_type: true, file_id: file.file_id });
+    await expect(
+      withFileProvisioning({ ...options, storage, search: { namespace } }),
+    ).resolves.toMatchObject({ embedded: true });
+  });
 });

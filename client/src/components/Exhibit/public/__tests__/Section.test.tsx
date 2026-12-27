@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TArtifactKind, TArtifactError, TArtifactLink } from 'librechat-data-provider';
 import { PublicLinksContext } from '../offer';
 import Section from '../Section';
+import Alone from '../Alone';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -50,11 +51,16 @@ const failure = (status: number, error: TArtifactError['error']): AxiosError => 
   return new AxiosError('failed', String(status), config, undefined, response);
 };
 
-function show({ kind = 'html', offered = true }: { kind?: TArtifactKind; offered?: boolean } = {}) {
+function show({
+  kind = 'html',
+  offered = true,
+  isLive,
+}: { kind?: TArtifactKind; offered?: boolean; isLive?: boolean } = {}) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <PublicLinksContext.Provider value={offered}>
-        <Section artifactId="one" kind={kind} shown={3} />
+        <Alone artifactId="one" />
+        <Section artifactId="one" kind={kind} shown={3} isLive={isLive} />
       </PublicLinksContext.Provider>
     </QueryClientProvider>,
   );
@@ -73,7 +79,7 @@ beforeEach(() => {
 it('shows nothing and asks nothing where public links are not offered', async () => {
   const { container } = show({ offered: false });
   mockMayPublish = true;
-  expect(container).toBeEmptyDOMElement();
+  expect(container).toHaveTextContent(/^Only you have access$/);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(read).not.toHaveBeenCalled();
 });
@@ -81,8 +87,8 @@ it('shows nothing and asks nothing where public links are not offered', async ()
 it('shows nothing to a role that may not make links while there is no link', async () => {
   mockMayPublish = false;
   const { container } = show();
-  await waitFor(() => expect(read).toHaveBeenCalledWith('one'));
-  expect(container).toBeEmptyDOMElement();
+  await waitFor(() => expect(container).toHaveTextContent(/^Only you have access$/));
+  expect(read).toHaveBeenCalledWith('one');
 });
 
 it('lets a sharer whose role may not make links see and withdraw one that exists', async () => {
@@ -331,4 +337,35 @@ describe('for a page that shows other artifacts', () => {
     await screen.findByRole('button', { name: 'Make public link' });
     expect(hidden).not.toHaveBeenCalled();
   });
+});
+
+describe('who has access while no person or group is added', () => {
+  it('is only the viewer until there is a public link, and again once it is withdrawn', async () => {
+    const user = userEvent.setup();
+    show();
+    expect(screen.queryByText('Only you have access')).not.toBeInTheDocument();
+    expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Make public link' }));
+    expect(await screen.findByText(/Anyone with the public link can view it/)).toBeInTheDocument();
+    expect(screen.queryByText('Only you have access')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Withdraw link' }));
+    await user.click(screen.getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+  });
+
+  it('is not said to be only the viewer when the link could not be loaded', async () => {
+    read.mockRejectedValue(new Error('down'));
+    show();
+    expect(await screen.findByText('No people or groups are added.')).toBeInTheDocument();
+    expect(screen.queryByText('Only you have access')).not.toBeInTheDocument();
+  });
+});
+
+it('says for a page with live data that visitors do not get it', async () => {
+  const { unmount } = show({ isLive: true });
+  expect(await screen.findByText(/Visitors do not get its live data/)).toBeInTheDocument();
+  unmount();
+  show();
+  await screen.findByRole('button', { name: 'Make public link' });
+  expect(screen.queryByText(/live data/)).not.toBeInTheDocument();
 });
