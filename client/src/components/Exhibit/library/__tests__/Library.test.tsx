@@ -522,6 +522,64 @@ it('archives without asking and brings back from the archive', async () => {
   await waitFor(() => expect(archived).toHaveBeenLastCalledWith('Garden', false));
 });
 
+describe('bringing back an artifact whose public link then works again', () => {
+  const archivedAt = '2026-12-02T09:00:00.000Z';
+  const openArchive = (more: Partial<TArtifactEntry>, isOffered = true) => {
+    listed.mockResolvedValue({
+      data: [entry('Garden', { archivedAt, ...more })],
+      nextCursor: null,
+    });
+    open(
+      '/workspace/artifacts?tab=archived',
+      <PublicLinksContext.Provider value={isOffered}>
+        <Library />
+      </PublicLinksContext.Provider>,
+    );
+  };
+  const question = () =>
+    screen.findByRole('alertdialog', { name: 'Take Garden out of the archive?' });
+
+  it('says so first, and brings it back only after that', async () => {
+    archived.mockRejectedValueOnce(refusal(500));
+    archived.mockResolvedValueOnce(entry('Garden'));
+    openArchive({ isLinked: true });
+    await choose('Garden', 'Unarchive');
+    const asking = await question();
+    expect(asking).toHaveAccessibleDescription(/^Its public link works again\./);
+    expect(archived).not.toHaveBeenCalled();
+    await userEvent.click(within(asking).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(archived).not.toHaveBeenCalled();
+
+    await choose('Garden', 'Unarchive');
+    const again = within(await question()).getByRole('button', { name: 'Unarchive' });
+    await userEvent.click(again);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockToast.mock.lastCall?.[0]).toMatchObject({ status: 'error' });
+    await waitFor(() => expect(again).toBeEnabled());
+    await userEvent.click(again);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(archived).toHaveBeenLastCalledWith('Garden', false);
+  });
+
+  it('tells a manager who may not share it only that there may be one', async () => {
+    openArchive({ permissions: VIEW, managed: true });
+    await choose('Garden', 'Unarchive');
+    expect(await question()).toHaveAccessibleDescription(/^If it has a public link,/);
+  });
+
+  it.each([
+    ['there is no link', {}, true],
+    ['links are not offered', { isLinked: true as const }, false],
+  ])('asks nothing where %s', async (_case, more, isOffered) => {
+    archived.mockResolvedValue(entry('Garden'));
+    openArchive(more, isOffered);
+    await choose('Garden', 'Unarchive');
+    await waitFor(() => expect(archived).toHaveBeenCalledWith('Garden', false));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+});
+
 it('deletes only after asking, and stays with the person when that fails', async () => {
   deleted.mockRejectedValueOnce(refusal(500));
   deleted.mockResolvedValueOnce(undefined);
