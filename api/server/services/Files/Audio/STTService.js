@@ -13,6 +13,7 @@ const {
   resolveConfigSecret,
   getValidatedLanguageCode,
   prepareOpenAISTTRequest,
+  createGoogleSTT,
   getSpeechTransport,
   applySpeechTransport,
   contentFilterBlockResponse,
@@ -28,6 +29,8 @@ const {
   listConfiguredSpeechProviders,
 } = require('librechat-data-provider');
 const { getAppConfig } = require('~/server/services/Config');
+
+const googleSTT = createGoogleSTT({ http: axios, env: process.env });
 
 /**
  * Maps MIME types to their corresponding file extensions for audio files.
@@ -108,8 +111,17 @@ function getFileExtensionFromMime(mimeType) {
 class STTService {
   constructor() {
     this.providerStrategies = {
-      [STTProviders.OPENAI]: this.openAIProvider,
-      [STTProviders.AZURE_OPENAI]: this.azureOpenAIProvider,
+      [STTProviders.OPENAI]: this.multipartRequest.bind(
+        this,
+        STTProviders.OPENAI,
+        this.openAIProvider,
+      ),
+      [STTProviders.AZURE_OPENAI]: this.multipartRequest.bind(
+        this,
+        STTProviders.AZURE_OPENAI,
+        this.azureOpenAIProvider,
+      ),
+      [STTProviders.GOOGLE]: googleSTT,
     };
   }
 
@@ -258,24 +270,29 @@ class STTService {
    * @returns {Promise<string>} A promise that resolves to the transcribed text.
    * @throws {Error} If the provider is invalid, the response status is not 200, or the response data is missing.
    */
-  async sttRequest(
-    provider,
-    sttSchema,
-    { audioBuffer, audioFile, language, user },
-    transport,
-    requestOptions,
-  ) {
+  async sttRequest(provider, sttSchema, requestData, transport, requestOptions) {
     const strategy = this.providerStrategies[provider];
     if (!strategy) {
       throw new Error('Invalid provider');
     }
 
+    return strategy(sttSchema, requestData, transport, requestOptions);
+  }
+
+  async multipartRequest(
+    provider,
+    prepare,
+    sttSchema,
+    { audioBuffer, audioFile, language, user },
+    transport,
+    requestOptions,
+  ) {
     const fileExtension = getFileExtensionFromMime(audioFile.mimetype);
 
     const audioReadStream = Readable.from(audioBuffer);
     audioReadStream.path = `audio.${fileExtension}`;
 
-    const [url, data, headers] = strategy.call(
+    const [url, data, headers] = prepare.call(
       this,
       sttSchema,
       audioReadStream,

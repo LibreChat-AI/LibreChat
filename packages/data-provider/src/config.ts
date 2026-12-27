@@ -204,6 +204,8 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'webSearch.allowedAddresses',
   'speech.tts.allowedAddresses',
   'speech.stt.allowedAddresses',
+  // Only the operator can enable transcription with the deployment's Google credentials.
+  'speech.stt.google',
   'endpoints.allowedAddresses',
   'ocr.allowedAddresses',
 ] as const;
@@ -4507,10 +4509,23 @@ const sttAzureOpenAISchema = z.object({
   apiVersion: z.string(),
 });
 
+/** Google Cloud supports recorded Gemini Transcribe 1 requests in these multi-regions. */
+const sttGoogleSchema = z
+  .object({
+    model: z.literal('gemini-transcribe-1'),
+    location: z.enum(['eu', 'us']).optional(),
+    mode: z.enum(['VERBATIM', 'SMART']).optional(),
+    customVocabulary: z.array(z.string().trim().min(1)).max(1000).optional(),
+  })
+  .strict();
+
+export type GoogleSTTConfig = z.infer<typeof sttGoogleSchema>;
+
 const sttSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
   openai: sttOpenaiSchema.optional(),
   azureOpenAI: sttAzureOpenAISchema.optional(),
+  google: sttGoogleSchema.optional(),
 });
 
 /**
@@ -8822,6 +8837,7 @@ export enum SettingsTabValues {
 }
 
 export enum STTProviders {
+  GOOGLE = 'google',
   /**
    * Provider for OpenAI STT
    */

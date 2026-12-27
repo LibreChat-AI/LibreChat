@@ -192,6 +192,17 @@ describe('config touches', () => {
 });
 
 describe('withBaseOnlyValues', () => {
+  it('prevents stored overrides from enabling or redirecting Google STT with server credentials', () => {
+    const google = { model: 'gemini-transcribe-1' };
+    const raw = {
+      speech: { stt: { google: { ...google, location: 'us' } } },
+    };
+    const yaml = { speech: { stt: { google } } };
+
+    expect(withBaseOnlyValues(raw, {})).toEqual({ speech: { stt: {} } });
+    expect(withBaseOnlyValues(raw, yaml)).toEqual(yaml);
+  });
+
   it("sets librechat.yaml's value at each base-only path, removing what it does not set", () => {
     const raw = {
       endpoints: {
