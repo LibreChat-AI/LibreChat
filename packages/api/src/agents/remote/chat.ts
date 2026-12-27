@@ -58,9 +58,11 @@ import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
+import { showSentReasoning } from '../openai/sentReasoning';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { shouldReplayReasoningContent } from '../run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
 import { prepareRemoteChatPrompt } from './prompt';
@@ -428,11 +430,15 @@ export async function runRemoteChat(
       } = setup;
       failureAgents = modelBoundAgents;
       const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
+      const replaysReasoning = modelBoundAgents.some(shouldReplayReasoningContent);
+      const submittedMessages = replaysReasoning
+        ? showSentReasoning(request.messages)
+        : request.messages;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
         legacyPii,
-        submittedMessages: request.messages,
+        submittedMessages,
         agents: modelBoundAgents,
         skills: [
           ...(primaryConfig.manualSkillPrimes ?? []),
@@ -447,7 +453,7 @@ export async function runRemoteChat(
         user: principal.userId,
         appConfig,
         agent: primaryConfig,
-        prompt: request.messages,
+        prompt: submittedMessages,
       });
 
       sdkFiles = services.openSdkFiles(agent);
@@ -456,6 +462,7 @@ export async function runRemoteChat(
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
+            replaysReasoning,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
             handoffAgents: handoffAgentConfigs.values(),

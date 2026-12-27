@@ -61,6 +61,9 @@ export interface ChatMessage {
   name?: string;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  /** What the model thought before it called tools, sent back by the caller (`sentReasoning.ts`). */
+  reasoning_content?: string | null;
+  reasoning?: string | null;
 }
 
 export interface ConvertedChatMessage {
