@@ -123,6 +123,12 @@ export const isSentAfterStop = (item: QueuedMessage, end: RunEnd): boolean =>
   end.generationCreatedAt != null &&
   item.expectedPredecessorCreatedAt === end.generationCreatedAt;
 
+/** Keeps a message queued before a stop for its sender once a later one goes past it. */
+export const holdBeforeStop = (item: QueuedMessage, end: RunEnd): QueuedMessage =>
+  isSentAfterStop(item, end) || item.needsExplicitSend === true
+    ? item
+    : { ...item, needsExplicitSend: true, heldByUser: true };
+
 /**
  * The server-owned row the backend will admit behind a run that just
  * completed cleanly: the first durably enqueued row that has not settled.

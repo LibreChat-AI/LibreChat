@@ -1048,8 +1048,14 @@ describe('useQueueDrain', () => {
       setters.setRunEnd!(runEnd({ outcome: 'aborted', generationCreatedAt: 41 }));
     });
     await new Promise((resolve) => setTimeout(resolve, 25));
+    act(() => {
+      setters.setRunEnd!(runEnd({ outcome: 'completed', generationCreatedAt: 42 }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(setters.queueRef?.current).toEqual([before]);
+    expect(setters.queueRef?.current).toEqual([
+      { ...before, needsExplicitSend: true, heldByUser: true },
+    ]);
   });
 
   it('keeps a message sent after one stop when a later run is stopped', async () => {

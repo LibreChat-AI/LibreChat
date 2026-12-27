@@ -742,7 +742,8 @@ describe('Agent queued-turn continuation', () => {
         claimBy: 'worker-1',
       });
       const result = await resolve(envelope(), { idempotencyKey: 'trigger-1' });
-      return { result, expedite, release: spies.releaseAgentQueuedTurn };
+      const [[claimed]] = spies.claimNextAgentQueuedTurn.mock.calls;
+      return { result, expedite, claimed, release: spies.releaseAgentQueuedTurn };
     };
     const user = persistedMessage({
       messageId: 'assistant-1',
@@ -755,10 +756,11 @@ describe('Agent queued-turn continuation', () => {
       ['its job is kept', stopped],
       ['its job is gone', null],
     ])('runs behind the stopped response while %s', async (_label, job) => {
-      const { result, release, expedite } = await settle({ afterStop: true }, job, [
+      const { result, release, expedite, claimed } = await settle({ afterStop: true }, job, [
         user,
         response('assistant-1', { unfinished: true }),
       ]);
+      expect(claimed.abortedRunCreatedAt).toBe(job?.createdAt);
       expect(result).toMatchObject({ status: 'ready', parentMessageId: 'response-1' });
       expect(release).not.toHaveBeenCalled();
       expect(expedite).not.toHaveBeenCalled();

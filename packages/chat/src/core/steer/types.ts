@@ -84,7 +84,8 @@ export type QueuedMessage = {
    * the failure surface offers Retry and "Send as new", and auto-sending here
    * would start a turn the user never asked for with text that was refused. */
   needsExplicitSend?: boolean;
-  /** Set when the user chose "Disable Queue" on this row, so only that choice can undo the hold. */
+  /** Set when the user chose "Disable Queue" on this row, or stopped the run it waited for and
+   * sent a newer message past it. Only the user can undo the hold. */
   heldByUser?: boolean;
   /** Held in the new composer after the first turn it was queued behind failed to start: that
    * turn's request, and the reply its failure left on screen. A retry sent from that screen takes

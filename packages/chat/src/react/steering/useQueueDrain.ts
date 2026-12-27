@@ -19,6 +19,7 @@ import {
   batchFileIds,
   pickDrainable,
   isSentAfterStop,
+  holdBeforeStop,
   isBoundaryAdmitted,
   insertQueuedOrigin,
   matchesInterruptArm,
@@ -331,7 +332,10 @@ export default function useQueueDrain(
       jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
     }
     if (remainder.length !== ownQueue.length || shouldMigrate || next != null) {
-      jotaiStore.set(queuedMessagesByConvoId(conversationId), remainder);
+      /** The end of the message sent now must not send what the stop holds. */
+      const kept =
+        next != null && !drainsAll ? remainder.map((item) => holdBeforeStop(item, end)) : remainder;
+      jotaiStore.set(queuedMessagesByConvoId(conversationId), kept);
     }
     return next != null && origin != null
       ? {

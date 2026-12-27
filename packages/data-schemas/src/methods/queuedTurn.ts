@@ -47,6 +47,14 @@ const HELD_BY_STOP = {
   'terminalReceipt.failure.code': 'PREDECESSOR_ABORTED',
 };
 
+/** The turns ahead of one sent after a stop that this same stop holds. A turn held before
+ * the stopped run began belongs to an earlier stop and proves nothing about this one. */
+const heldByStopOf = (runCreatedAt: number, sequence: number | undefined) => ({
+  ...HELD_BY_STOP,
+  sequence: { $lt: sequence ?? Number.MAX_SAFE_INTEGER },
+  'terminalReceipt.settledAt': { $gte: new Date(runCreatedAt) },
+});
+
 interface DuplicateKeyError {
   code?: number;
 }
@@ -333,6 +341,8 @@ export interface AgentQueuedTurnMethods {
       claimBy: string;
       now: Date;
       leaseUntil: Date;
+      /** The conversation's latest run, when it was stopped. */
+      abortedRunCreatedAt?: number;
     },
   ) => Promise<ClaimAgentQueuedTurnResult>;
   /** Whether a queued user turn owns the conversation's next admission. */
@@ -1954,20 +1964,34 @@ export function createAgentQueuedTurnMethods(
     return current?.steerSource?.handoffAt != null;
   }
 
-  /** Settles what was queued before a stop, once that stop has held a turn ahead of `turn`.
-   * Those turns wait for their sender like the held one, so they neither keep back a turn
-   * sent after the stop nor run on their own behind it. */
+  /** Settles what was queued before the stop that `turn` was sent after, once that stop is
+   * known to have ended the run: from the run itself, or from a turn the stop already holds.
+   * Those turns wait for their sender, so they neither keep back a turn sent after the stop
+   * nor run on their own behind it. A stop that failed settles nothing. */
   async function holdTurnsBeforeStop(
     laneScope: QueryFilter<IAgentQueuedTurnDocument>,
     turn: IAgentQueuedTurn,
     settledAt: Date,
+    abortedRunCreatedAt: number | undefined,
   ): Promise<void> {
-    const ahead = { ...laneScope, sequence: { $lt: turn.sequence } };
-    if ((await Turn().exists({ ...ahead, ...HELD_BY_STOP })) == null) {
+    const runCreatedAt = turn.expectedPredecessorCreatedAt;
+    if (runCreatedAt == null) {
+      return;
+    }
+    const isStopped =
+      (abortedRunCreatedAt != null && abortedRunCreatedAt >= runCreatedAt) ||
+      (await Turn().exists({ ...laneScope, ...heldByStopOf(runCreatedAt, turn.sequence) })) != null;
+    if (!isStopped) {
       return;
     }
     await Turn().updateMany(
-      { ...ahead, status: 'queued', afterStop: { $ne: true } },
+      {
+        ...laneScope,
+        status: 'queued',
+        sequence: { $lt: turn.sequence },
+        afterStop: { $ne: true },
+        priority: { $ne: true },
+      },
       {
         $set: {
           status: 'dead',
@@ -1992,6 +2016,8 @@ export function createAgentQueuedTurnMethods(
       claimBy: string;
       now: Date;
       leaseUntil: Date;
+      /** The conversation's latest run, when it was stopped. */
+      abortedRunCreatedAt?: number;
     },
   ): Promise<ClaimAgentQueuedTurnResult> {
     const claimId = requireBoundedString(input.claimId, 128);
@@ -2083,7 +2109,7 @@ export function createAgentQueuedTurnMethods(
     }
     const afterStop = expected.afterStop === true;
     if (afterStop && expected.status === 'queued') {
-      await holdTurnsBeforeStop(laneScope, expected, input.now);
+      await holdTurnsBeforeStop(laneScope, expected, input.now, input.abortedRunCreatedAt);
     }
     const head =
       expected.status === 'claimed'
@@ -2170,6 +2196,8 @@ export function createAgentQueuedTurnMethods(
    * an expired claim, an indeterminate admission, a dead row ahead of the
    * head) block that head and answer false, so callers never wait on them.
    * Turns a stop holds block the ones queued before it, not one sent after it.
+   * Such a turn counts from behind the blocked head only once that stop holds
+   * a turn: until then nothing shows that its claim would go past the head.
    *
    * The reads are ordered so that no blocker is older than the turn it blocks.
    * The active lane is read first, in one query over the capacity index. Its
@@ -2200,12 +2228,20 @@ export function createAgentQueuedTurnMethods(
     });
     type LaneRow = Pick<
       IAgentQueuedTurn,
-      'status' | 'priority' | 'sequence' | 'availableAt' | 'claimUntil' | 'afterStop'
+      | 'status'
+      | 'priority'
+      | 'sequence'
+      | 'availableAt'
+      | 'claimUntil'
+      | 'afterStop'
+      | 'expectedPredecessorCreatedAt'
     >;
     const readActiveLane = () =>
       Turn()
         .find({ ...scope, activeSlot: { $exists: true } })
-        .select('status priority sequence availableAt claimUntil afterStop')
+        .select(
+          'status priority sequence availableAt claimUntil afterStop expectedPredecessorCreatedAt',
+        )
         .lean<LaneRow[]>();
     /** The hint only pins the stable key. When it is refused (the index is
      * not built yet, or an engine rejects the hint), a planner-chosen read
@@ -2257,9 +2293,14 @@ export function createAgentQueuedTurnMethods(
       return true;
     }
     return (
-      afterStop != null &&
+      afterStop?.expectedPredecessorCreatedAt != null &&
       afterStop !== head &&
+      head.priority !== true &&
       afterStop.availableAt.getTime() <= now &&
+      (await Turn().exists({
+        ...scope,
+        ...heldByStopOf(afterStop.expectedPredecessorCreatedAt, afterStop.sequence),
+      })) != null &&
       !(await isBlocked(afterStop))
     );
   }

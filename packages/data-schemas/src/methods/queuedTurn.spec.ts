@@ -212,10 +212,15 @@ describe('agent queued turn methods', () => {
 
   describe('turns sent after a stop', () => {
     const stopped = { code: 'PREDECESSOR_ABORTED', message: 'review this turn' };
-    const enqueue = async (clientRequestId: string, afterStop = false) =>
-      (await methods.enqueueAgentQueuedTurn(enqueueInput({ clientRequestId, afterStop }))).turn
-        .queuedTurnId;
-    const claim = (id: string) => methods.claimNextAgentQueuedTurn(claimInput(id));
+    const RUN = START.getTime() - 5_000;
+    const enqueue = async (clientRequestId: string, afterStop = false, run = RUN) =>
+      (
+        await methods.enqueueAgentQueuedTurn(
+          enqueueInput({ clientRequestId, afterStop, expectedPredecessorCreatedAt: run }),
+        )
+      ).turn.queuedTurnId;
+    const claim = (id: string, abortedRunCreatedAt?: number) =>
+      methods.claimNextAgentQueuedTurn(claimInput(id, { abortedRunCreatedAt }));
     const hold = async (id: string, failure = stopped) => {
       await expect(claim(id)).resolves.toMatchObject({ outcome: 'acquired' });
       await methods.releaseAgentQueuedTurn({
@@ -256,6 +261,38 @@ describe('agent queued turn methods', () => {
         failure: { code: 'PREDECESSOR_ABORTED' },
       });
       expect(held).not.toHaveProperty('activeSlot');
+    });
+
+    it('settle the ones before them as soon as the run is known to be stopped', async () => {
+      const [first, next] = [await enqueue('first'), await enqueue('next', true)];
+      await expect(claim(next, RUN - 1)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      expect(await statuses()).toEqual(['queued', 'queued']);
+
+      await expect(claim(next, RUN)).resolves.toMatchObject({ outcome: 'acquired' });
+      expect(await statuses()).toEqual(['dead', 'claimed']);
+      await expect(claim(first)).resolves.toEqual({ outcome: 'missing', claim: null });
+    });
+
+    it('leave the ones before them alone while only an earlier stop held one', async () => {
+      await hold(await enqueue('old'));
+      const run = START.getTime() + 1;
+      const before = await enqueue('before', false, run);
+      const next = await enqueue('next', true, run);
+      await expect(claim(next)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      await expect(pending()).resolves.toBe(false);
+      expect(await statuses()).toEqual(['dead', 'queued', 'queued']);
+
+      await expect(claim(next, run)).resolves.toMatchObject({ outcome: 'acquired' });
+      expect((await Turn.findById(before).lean())?.status).toBe('dead');
+    });
+
+    it('wait for a turn that was sent to interrupt', async () => {
+      const { turn } = await methods.enqueueAgentQueuedTurn(
+        enqueueInput({ clientRequestId: 'interrupt', priority: true }),
+      );
+      const next = await enqueue('next', true);
+      await expect(claim(next, RUN)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      await expect(claim(turn.queuedTurnId)).resolves.toMatchObject({ outcome: 'acquired' });
     });
 
     it('still wait behind one held for another reason', async () => {

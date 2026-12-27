@@ -703,6 +703,10 @@ function createAgentQueuedTurnResolver({
       claimBy,
       now: claimNow,
       leaseUntil: new Date(claimNow.getTime() + CLAIM_LEASE_MS),
+      ...(generation?.status === 'aborted' &&
+        typeof generation.createdAt === 'number' && {
+          abortedRunCreatedAt: generation.createdAt,
+        }),
     });
     if (claimed.outcome === 'missing') {
       return { status: 'settled' };
