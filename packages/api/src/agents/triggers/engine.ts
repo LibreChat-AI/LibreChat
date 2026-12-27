@@ -307,6 +307,8 @@ export interface AgentTriggerDeliveryEngineDeps {
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
+  /** Gives a run the original of a text that its row keeps sealed. The row stays as it is. */
+  open?: (envelope: unknown) => Promise<unknown>;
   /** Source-owned terminalization must commit before its delivery can become
    * dead, including recovery after a crash that exhausted the attempt budget. */
   settleSourceBeforeDeadLetter?: (
@@ -688,10 +690,14 @@ export function createAgentTriggerDeliveryEngine(
       let result: AgentTriggerExecutionResult;
       try {
         const members = await deps.store.getBatch(delivery);
+        const [root, ...others] = await Promise.all(
+          [delivery, ...members].map(async ({ deliveryKey, envelope }) => ({
+            deliveryKey,
+            envelope: deps.open ? await deps.open(envelope) : envelope,
+          })),
+        );
         const dispatchEnvelope =
-          members.length === 0
-            ? delivery.envelope
-            : createAgentTriggerBatchEnvelope(delivery, members);
+          others.length === 0 ? root.envelope : createAgentTriggerBatchEnvelope(root, others);
         result = await deps.dispatch(dispatchEnvelope, {
           signal: controller.signal,
           attempt,

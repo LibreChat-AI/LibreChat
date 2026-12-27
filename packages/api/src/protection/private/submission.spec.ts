@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import type { MessageMethods, IMessage } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import type { ChatTurnFacts } from '../../agents/chat/origin';
 import {
   createPrivateTextIngress,
   restorePrivateText,
@@ -26,6 +27,7 @@ import {
   createModelBoundChatModelCallback,
   assertModelBoundContent,
 } from '../../middleware/modelBoundContent';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '../../agents/chat/origin';
 import { createMessageFilterPii } from '../../middleware/messageFilterPii';
 import { createPrivateTextCipher, createUserTextCipher } from './crypto';
 import { ContentFilterError } from '../../middleware/contentFilter';
@@ -60,13 +62,18 @@ const store = {
 const keys = createUserTextKeys({ store, getKey: () => key });
 const owner = { userId: 'owner', tenantId: 'tenant-a' };
 
-async function submit(overrides: object = {}, encryptionKey = key) {
+async function submit(
+  overrides: object = {},
+  encryptionKey = key,
+  facts?: Pick<ChatTurnFacts, 'triggered' | 'schedule'>,
+) {
   const req = {
     path: '/',
     user: { id: 'owner', tenantId: 'tenant-a' },
     body: { text: original, clientRequestId: 'request-1', ...overrides },
   } as unknown as Request;
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), setHeader: jest.fn() };
+  if (facts) captureChatTurnOrigin(req, { ...facts, body: req.body });
   const next = jest.fn();
   await createPrivateTextIngress({
     store,
@@ -87,7 +94,11 @@ describe('private text submission boundary', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('limits early processing to interactive POSTs, excluding controls and queued work', () => {
-    for (const path of ['/api/agents/chat', '/api/agents/chat/safe-ephemeral']) {
+    for (const path of [
+      '/api/agents/chat',
+      '/api/agents/chat/safe-ephemeral',
+      '/api/agents/chat/fixed/dispatch',
+    ]) {
       expect(
         isPrivateTextChatSubmission({
           method: 'POST',
@@ -413,6 +424,37 @@ describe('private text submission boundary', () => {
     expect(req.body.text).toBe(original);
     expect(message).not.toHaveProperty('privacyRevision');
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  const occurrence = {
+    triggered: true,
+    schedule: { scheduleId: 'schedule', scheduledFor: '2026-01-01T00:00:00.000Z', manual: false },
+  };
+  const from = (type: string) => ({ source: { type, id: 'source' } });
+  it.each([
+    ['of a scheduled run', {}, occurrence],
+    ['of a subscription', { agentTrigger: { event: from('subscription') } }, { triggered: true }],
+    ['of a subscription, in a chat', { agentEvent: from('subscription') }, { triggered: true }],
+    ['from Discord', { agentTrigger: { event: from('discord') } }, { triggered: true }],
+  ])('replaces the prompt %s, the same on each attempt', async (_name, body, facts) => {
+    const first = await submit(body, key, facts);
+    expect(first.message.text).toMatch(/^Email \[EMAIL_1_[0-9a-f]{32}\]$/);
+    expect(first.message.privacyRevision).toEqual(expect.any(String));
+    expect((await submit(body, key, facts)).message).toEqual(first.message);
+    const { req } = await submit({ ...body, files: [{}] }, key, facts);
+    expect(req.body.text).toBe(original);
+  });
+
+  it.each([
+    ['an event of no source', {}],
+    ['an event of a source not named here', { agentTrigger: { event: from('new') } }],
+    ['an event an API key posted', { agentTrigger: { event: from('remote_api_key') } }],
+    ['work an event began', { agentEventDelivery: { event: from('subscription') } }],
+    ['a queued message', { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } }],
+  ])('leaves %s to the existing blocking inspector', async (_name, body) => {
+    const { req, message } = await submit(body, key, { triggered: true });
+    expect(req.body.text).toBe(original);
+    expect(message).not.toHaveProperty('privacyRevision');
   });
 
   it('looks for a key only when a text has a match, and then once', async () => {
