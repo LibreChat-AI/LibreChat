@@ -1,5 +1,5 @@
 import { Constants } from '@librechat/agents';
-import { FileSources, FileContext, EToolResources } from 'librechat-data-provider';
+import { ErrorTypes, FileSources, FileContext, EToolResources } from 'librechat-data-provider';
 import type {
   FileProvisionClaim,
   FileProvisionCommit,
@@ -1790,6 +1790,7 @@ describe('createProvisionFilesCallback batched code uploads', () => {
     await expect(h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a')).rejects.toMatchObject({
       message:
         'Failed to provision 3 file(s) to the code environment; aborting tool execution rather than running without them. The Code API rate limit turned away 2 of them (retry in 262s)',
+      code: ErrorTypes.CODE_FILES_REFUSED,
       errors: expect.arrayContaining([unknown, rateLimit]),
     });
   });

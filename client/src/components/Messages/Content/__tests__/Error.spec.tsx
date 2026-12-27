@@ -1074,6 +1074,27 @@ describe('Error: model stopped without an answer', () => {
   });
 });
 
+describe('Error: files the code tool did not get', () => {
+  it.each([
+    [EModelEndpoint.bedrock, 'AWS Bedrock'],
+    [EModelEndpoint.openAI, 'OpenAI'],
+  ])('does not say that %s failed', (endpoint, provider) => {
+    for (const [type, copy] of [
+      [ErrorTypes.CODE_FILES_REFUSED, catalog.com_error_code_files_refused],
+      [ErrorTypes.CODE_FILES_RATE_LIMITED, catalog.com_error_code_files_rate_limited],
+    ]) {
+      const { container, unmount } = renderError(JSON.stringify({ type }), {
+        endpoint,
+        model: 'some-model',
+      } as TMessage);
+
+      expect(screen.getByText(copy)).toBeInTheDocument();
+      expect(container).not.toHaveTextContent(provider);
+      unmount();
+    }
+  });
+});
+
 describe('Error — identity of the row an error part belongs to', () => {
   const failedTurn = { endpoint: EModelEndpoint.anthropic, model: 'claude-sonnet-4-5' } as TMessage;
 
