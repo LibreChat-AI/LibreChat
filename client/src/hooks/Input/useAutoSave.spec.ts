@@ -1256,6 +1256,37 @@ describe('useAutoSave — typing as a run finishes', () => {
     },
   );
 
+  it('keeps the draft of another chat that reads like the one a rerun carried', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'looks good');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    actualUtils.setDraft({ id: 'convo-2', value: 'looks good' });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'something else';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-2')).toBe('looks good');
+  });
+
   it('still restores the pending draft when a run starts under an empty composer', () => {
     const textAreaRef = makeTextAreaRef();
     const { rerender } = renderHook(

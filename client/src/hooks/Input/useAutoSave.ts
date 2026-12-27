@@ -94,8 +94,8 @@ export const useAutoSave = ({
   const filesRef = useRef(files);
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
-  /** The words the field held when the current run started under it. */
-  const carriedTextRef = useRef('');
+  /** The words the field held when a run started under it, and whose draft holds that copy. */
+  const carriedRef = useRef({ id: '', text: '' });
   const readTextToSave = useCallback(
     (id: string, field = textAreaRef?.current) =>
       preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
@@ -379,9 +379,10 @@ export const useAutoSave = ({
      * own key, which would bring them back as unsent once the run ends. */
     const own = conversationDraftId ?? '';
     const saved = getDraft(own) ?? '';
+    const carried = carriedRef.current;
     if (
       saved !== '' &&
-      (saved === carriedTextRef.current || saved === textAreaRef?.current?.value)
+      ((carried.id === own && saved === carried.text) || saved === textAreaRef?.current?.value)
     ) {
       setDraft({ id: own, value: '' });
     }
@@ -539,7 +540,10 @@ export const useAutoSave = ({
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
     if (startsRun) {
-      carriedTextRef.current = textAreaRef?.current?.value ?? '';
+      carriedRef.current = {
+        id: conversationDraftId ?? '',
+        text: textAreaRef?.current?.value ?? '',
+      };
     }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&
