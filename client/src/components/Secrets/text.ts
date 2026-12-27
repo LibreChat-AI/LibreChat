@@ -23,7 +23,7 @@ export const REFUSAL_TEXT: Record<AgentSecretRefusal, TranslationKeys> = {
   hosts_needed: 'com_ui_secret_error_host_needed',
   note_too_long: 'com_ui_secret_error_note',
   name_taken: 'com_ui_secret_error_taken',
-  too_many_secrets: 'com_ui_secret_error_many',
+  too_many_secrets: 'com_ui_secret_error_limit',
   value_needed: 'com_ui_secret_error_value_needed',
   internal_error: 'com_ui_secret_error_save',
 };

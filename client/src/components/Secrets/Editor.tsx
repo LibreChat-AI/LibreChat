@@ -110,7 +110,7 @@ export default function Editor({
     const all = [...new Set([...hosts, ...read.flatMap((item) => item ?? [])])];
     const problem = read.includes(null)
       ? localize('com_ui_secret_error_host')
-      : localize('com_ui_secret_error_hosts_many', { 0: MAX_HOSTS });
+      : localize('com_ui_secret_error_hosts_limit', { 0: MAX_HOSTS });
     if (read.includes(null) || all.length > MAX_HOSTS) {
       setError({ field: 'hosts', text: problem });
       hostRef.current?.focus();
