@@ -119,6 +119,6 @@ describe('connecting to the servers of a plugin', () => {
 
     const client = await connect({ type: 'stdio', command: `./${command}`, args: ['two words'] });
     await client.connectClient();
-    expect(client.client.getServerVersion()?.name).toBe('two words');
+    expect(client['client'].getServerVersion()?.name).toBe('two words');
   });
 });
