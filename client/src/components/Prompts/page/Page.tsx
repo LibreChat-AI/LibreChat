@@ -253,6 +253,7 @@ function PromptForm({
       selectionIndex={f.selectionIndex}
       canEdit={permissions.canEdit}
       onSelect={f.onSelect}
+      onDeploy={f.deployByHand}
     />
   );
 

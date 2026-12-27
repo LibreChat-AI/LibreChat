@@ -314,6 +314,7 @@ function PromptEditForm({
                   f.onSelect(index);
                   setView('prompt');
                 }}
+                onDeploy={f.deployByHand}
                 canDelete={canDelete}
                 onDeleted={() => f.setSelectionIndex(0)}
               />
