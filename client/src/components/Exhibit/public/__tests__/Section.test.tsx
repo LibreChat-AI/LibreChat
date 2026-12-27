@@ -157,6 +157,70 @@ it('names the most days a link may last here', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('at most 10 days');
 });
 
+const endChoices = async () => {
+  await userEvent.click(await screen.findByRole('combobox', { name: 'When the link ends' }));
+  return screen.getAllByRole('option').map(({ textContent }) => textContent);
+};
+
+it.each([
+  [
+    'without a limit',
+    { usual: 30, most: 3650, endless: true },
+    ['Default end (30 days)', '7 days', '30 days', '90 days', '365 days', 'No end'],
+  ],
+  [
+    'with a limit',
+    { usual: 30, most: 90, endless: false },
+    ['Default end (30 days)', '7 days', '30 days', '90 days'],
+  ],
+  [
+    'with a limit between two steps',
+    { usual: 60, most: 60, endless: false },
+    ['Default end (60 days)', '7 days', '30 days'],
+  ],
+  [
+    'with a limit below the first step',
+    { usual: 1, most: 1, endless: false },
+    ['Default end (1 day)'],
+  ],
+  [
+    'from a server that does not say',
+    undefined,
+    ['Default end', '7 days', '30 days', '90 days', '365 days', 'No end'],
+  ],
+])('offers the ends the server takes %s', async (_case, ends, offered) => {
+  read.mockResolvedValue({ link: null, ends });
+  show();
+  expect(await endChoices()).toEqual(offered);
+});
+
+it('keeps the end of a link and names no days for that', async () => {
+  read.mockResolvedValue({
+    link: link({ expiresAt: null }),
+    ends: { usual: 5, most: 5, endless: false },
+  });
+  show();
+  expect(await endChoices()).toEqual(['Keep the end']);
+});
+
+it('lets go of a choice that stopped being offered, and keeps saying why it was refused', async () => {
+  read.mockResolvedValue({ link: link(), ends: { usual: 30, most: 3650, endless: true } });
+  save.mockRejectedValueOnce(failure(400, { code: 'invalid_end', maxDays: 90 }));
+  show();
+  await endChoices();
+  await userEvent.click(screen.getByRole('option', { name: '365 days' }));
+  read.mockResolvedValue({ link: link(), ends: { usual: 30, most: 90, endless: false } });
+  screen.getByRole('button', { name: 'Save link' }).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(await screen.findByRole('alert')).toHaveTextContent('at most 90 days');
+  const end = screen.getByRole('combobox', { name: 'When the link ends' });
+  await waitFor(() => expect(end).toHaveTextContent('Keep the end'));
+  expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+  await waitFor(() =>
+    expect(screen.getByRole('textbox', { name: 'Public address' })).toHaveFocus(),
+  );
+});
+
 it('replaces the address', async () => {
   read.mockResolvedValue({ link: link() });
   show();

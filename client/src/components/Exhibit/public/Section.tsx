@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Button, Dropdown, Input, Radio, Spinner, useToastContext } from '@librechat/client';
-import type { TArtifactKind, TArtifactLink } from 'librechat-data-provider';
+import type { TArtifactKind, TArtifactLink, TArtifactLinkEnds } from 'librechat-data-provider';
 import type { MouseEvent, RefObject } from 'react';
 import {
   artifactError,
@@ -29,6 +29,14 @@ type Notice =
   | 'disabled'
   | { code: 'invalid_end'; maxDays: number }
   | null;
+
+/** Without `limits`, from an older server, every end is offered and the server decides. */
+const isOfferedEnd = (end: string, limits?: TArtifactLinkEnds): boolean => {
+  if (end === KEEP || !limits) {
+    return true;
+  }
+  return end === NO_END ? limits.endless : Number(end) <= limits.most;
+};
 
 const choiceOf = (link: TArtifactLink | null, shown: number): string => {
   if (!link) {
@@ -71,6 +79,7 @@ export default function Section({
   const save = useSaveArtifactLinkMutation(artifactId);
   const withdraw = useWithdrawArtifactLinkMutation(artifactId);
   const link = query.data?.link ?? null;
+  const limits = query.data?.ends;
   const [choice, setChoice] = useState(() => choiceOf(link, shown));
   const [end, setEnd] = useState(KEEP);
   const [notice, setNotice] = useState<Notice>(null);
@@ -105,6 +114,15 @@ export default function Section({
     setEnd(KEEP);
   }, [link, shown]);
 
+  /** The limits may change while the dialog is open. A choice that is gone must not come back
+   *  with a later answer, and the button that it had turned on must not take the focus along. */
+  useLayoutEffect(() => {
+    if (!isOfferedEnd(end, limits)) {
+      setEnd(KEEP);
+      setNext({ to: address });
+    }
+  }, [end, limits]);
+
   if (!isOffered || (!mayPublish && !link)) {
     return null;
   }
@@ -119,19 +137,17 @@ export default function Section({
     })),
     { value: NEWEST, label: localize('com_ui_exhibit_public_newest') },
   ];
+  const newEnd = limits
+    ? localize('com_ui_exhibit_public_end_default_days', { count: limits.usual })
+    : localize('com_ui_exhibit_public_end_default');
   const ends = [
-    {
-      value: KEEP,
-      label: localize(
-        link ? 'com_ui_exhibit_public_end_keep' : 'com_ui_exhibit_public_end_default',
-      ),
-    },
+    { value: KEEP, label: link ? localize('com_ui_exhibit_public_end_keep') : newEnd },
     ...DAYS.map((days) => ({
       value: days,
       label: localize('com_ui_exhibit_public_days', { 0: days }),
     })),
     { value: NO_END, label: localize('com_ui_exhibit_public_end_none') },
-  ];
+  ].filter(({ value }) => isOfferedEnd(value, limits));
   const isChanged = !link || choice !== choiceOf(link, shown) || end !== KEEP;
 
   const run = (event: MouseEvent<HTMLButtonElement>, replace = false) => {

@@ -145,7 +145,8 @@ export function createLinkHandlers({
   return {
     get: handle('reading a public link', async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      const outcome = await links.get(callerOf(req), id(req));
+      const caller = callerOf(req);
+      const [outcome, ends] = await Promise.all([links.get(caller, id(req)), links.ends(caller)]);
       if (!outcome.ok) {
         const { status, body } = failure(outcome.error);
         res.status(status).json(body);
@@ -153,6 +154,7 @@ export function createLinkHandlers({
       }
       const state: TArtifactLinkState = {
         link: outcome.value && toWire(outcome.value),
+        ...(ends && { ends }),
         ...(embedSettingsOf(req.config).enabled && { hasEmbeds: true }),
       };
       res.status(200).json(state);

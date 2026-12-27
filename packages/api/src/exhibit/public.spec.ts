@@ -1142,6 +1142,7 @@ describe('the address a visitor loads an artifact from', () => {
           expiresAt: expect.any(String),
           createdAt: expect.any(String),
         },
+        ends: { usual: 30, most: 3_650, endless: true },
       });
       const seen = { linkId: link.linkId, revision: link.revision };
       const changed = await request(app)
@@ -1166,7 +1167,9 @@ describe('the address a visitor loads an artifact from', () => {
       expect((await request(app).delete(`/api/artifacts/${id}/link`)).body).toEqual({
         withdrawn: true,
       });
-      expect((await request(app).get(`/api/artifacts/${id}/link`)).body).toEqual({ link: null });
+      expect((await request(app).get(`/api/artifacts/${id}/link`)).body).toMatchObject({
+        link: null,
+      });
     });
 
     it('refuses an end past the limit of the deployment, and says the limit', async () => {
@@ -1185,6 +1188,36 @@ describe('the address a visitor loads an artifact from', () => {
         400,
         { error: { code: 'invalid_end', maxDays: 10 } },
       ]);
+    });
+
+    it('says which ends to offer to whoever may make links, and takes exactly those', async () => {
+      const { owner, id, link } = await share();
+      publicLinks = { enabled: true, defaultDays: 90, maxDays: 60 };
+      const app = serve(db, owner);
+      const read = async () => (await request(app).get(`/api/artifacts/${id}/link`)).body;
+      let { revision } = link;
+      const choose = async (days: number | null) => {
+        const seen = { linkId: link.linkId, revision };
+        const answer = await request(app)
+          .put(`/api/artifacts/${id}/link`)
+          .send({ seen, version: 1, days });
+        revision = answer.body.revision ?? revision;
+        return answer.status;
+      };
+
+      expect((await read()).ends).toEqual({ usual: 60, most: 60, endless: false });
+      expect([await choose(61), await choose(null), await choose(60)]).toEqual([400, 400, 200]);
+      publicLinks = { enabled: true };
+      expect((await read()).ends).toEqual({ usual: 30, most: 3_650, endless: true });
+      expect([await choose(3_651), await choose(3_650), await choose(null)]).toEqual([
+        400, 200, 200,
+      ]);
+
+      publicLinks = {};
+      expect(await read()).not.toHaveProperty('ends');
+      publicLinks = { enabled: true };
+      await setRole(false);
+      expect(await read()).not.toHaveProperty('ends');
     });
 
     it('limits how many links a person makes in a minute', async () => {
