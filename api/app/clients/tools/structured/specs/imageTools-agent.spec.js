@@ -87,6 +87,33 @@ describe('image tools - agent mode ToolMessage format', () => {
       expect(flux.responseFormat).toBe('content_and_artifact');
     });
 
+    /** The body of the generation request that a tool call with these arguments posts. */
+    const posted = async (args) => {
+      axios.post.mockClear();
+      const flux = new FluxAPI({ readRemoteFileBuffer, isAgent: true });
+      const invokePromise = flux.invoke(makeToolCall('flux', args));
+      await jest.runAllTimersAsync();
+      await invokePromise;
+      return axios.post.mock.calls[0][1];
+    };
+
+    it('posts the strictest safety tolerance (0) as asked, and 6 when none is given', async () => {
+      const strict = await posted({ prompt: 'a box', safety_tolerance: 0 });
+      const unset = await posted({ prompt: 'a box' });
+
+      expect(strict.safety_tolerance).toBe(0);
+      expect(unset.safety_tolerance).toBe(6);
+    });
+
+    it('posts a zero safety tolerance and finetune strength for a finetuned model', async () => {
+      const args = { action: 'generate_finetuned', prompt: 'a box', finetune_id: 'ft-1' };
+      const zero = await posted({ ...args, safety_tolerance: 0, finetune_strength: 0 });
+      const unset = await posted(args);
+
+      expect(zero).toMatchObject({ safety_tolerance: 0, finetune_strength: 0 });
+      expect(unset).toMatchObject({ safety_tolerance: 6, finetune_strength: 1 });
+    });
+
     it('does not set responseFormat when isAgent is false', () => {
       const flux = new FluxAPI({ isAgent: false, processFileURL: jest.fn() });
       expect(flux.responseFormat).not.toBe('content_and_artifact');

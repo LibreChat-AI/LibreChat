@@ -236,7 +236,7 @@ class FluxAPI extends Tool {
     let payload = {
       prompt: imageData.prompt,
       prompt_upsampling: imageData.prompt_upsampling || false,
-      safety_tolerance: imageData.safety_tolerance || 6,
+      safety_tolerance: imageData.safety_tolerance ?? 6,
       output_format: imageData.output_format || 'png',
     };
 
@@ -437,10 +437,10 @@ class FluxAPI extends Tool {
     let payload = {
       prompt: imageData.prompt,
       prompt_upsampling: imageData.prompt_upsampling || false,
-      safety_tolerance: imageData.safety_tolerance || 6,
+      safety_tolerance: imageData.safety_tolerance ?? 6,
       output_format: imageData.output_format || 'png',
       finetune_id: imageData.finetune_id,
-      finetune_strength: imageData.finetune_strength || 1.0,
+      finetune_strength: imageData.finetune_strength ?? 1.0,
       guidance: imageData.guidance || 2.5,
     };
 

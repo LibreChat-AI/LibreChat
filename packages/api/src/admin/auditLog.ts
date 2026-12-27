@@ -32,6 +32,8 @@ const FORMULA_PREFIX = /^[=+\-@\t\r]/;
  * as a Unicode escape so readers can see the constant in editors that hide the
  * zero-width glyph. */
 const CSV_BOM = '﻿';
+/** Last line of an export that broke after its headers went out, when the status can no longer say so. */
+const CSV_INCOMPLETE = '# INCOMPLETE: the export failed before it finished; run it again\r\n';
 
 const VALID_ACTIONS = new Set<string>(AUDIT_ACTIONS);
 const VALID_CATEGORIES = new Set<string>(AUDIT_CATEGORIES);
@@ -546,7 +548,10 @@ export function createAdminAuditLogHandlers(deps: AdminAuditLogDeps): {
       if (!res.headersSent) {
         return res.status(500).json({ error: 'Failed to export audit log' });
       }
-      res.end();
+      /** A client that already left has nobody to tell. */
+      if (!res.writableEnded && !res.destroyed) {
+        res.end(CSV_INCOMPLETE);
+      }
     }
   }
 

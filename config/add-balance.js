@@ -89,7 +89,7 @@ const connect = require('./connect');
   }
 
   // Check the result
-  if (!result?.balance) {
+  if (result?.balance == null) {
     console.red('Error: Something went wrong while updating the balance!');
     console.error(result);
     silentExit(1);
