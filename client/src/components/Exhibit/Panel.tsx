@@ -34,6 +34,7 @@ import { changingAtom } from './state';
 import { artifactUrl } from './links';
 import Leaving from './edit/Leaving';
 import useEdit from './edit/useEdit';
+import Alone from './public/Alone';
 import Versions from './Versions';
 import Outdated from './Outdated';
 import Problems from './Problems';
@@ -482,6 +483,7 @@ export default function Panel({
                   resourceName={known.title}
                   resourceType={ResourceType.ARTIFACT}
                   onGrantAccess={refresh}
+                  alone={<Alone artifactId={artifactId} />}
                   extra={
                     <Sharing
                       artifactId={artifactId}
