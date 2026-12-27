@@ -340,6 +340,15 @@ describe('Delete user CLI', () => {
     );
   });
 
+  it('reports success when removing the queued deliveries fails after the account is deleted', async () => {
+    mockMethods.deleteAgentTriggerDeliveriesByUser.mockRejectedValueOnce(
+      new Error('delivery store down'),
+    );
+
+    expect(await runCli()).toBe(0);
+    expect(mockMethods.cancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+  });
+
   it('preserves code environment records when revocation marking fails', async () => {
     mockRevokeUserCodeEnvironmentWorkers.mockRejectedValueOnce(new Error('mongo unavailable'));
 

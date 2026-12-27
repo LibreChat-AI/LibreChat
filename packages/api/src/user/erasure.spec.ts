@@ -1469,6 +1469,33 @@ describe('removing a shared MCP server with its owner', () => {
   });
 });
 
+describe('createUserDeletionAttempt', () => {
+  it.each([
+    ['ToolApprovalGrant', 'deleteMany', false],
+    ['User', 'findOneAndDelete', true],
+  ] as const)(
+    'holds the deletion fence only when the account may be gone (%s.%s fails)',
+    async (name, operation, held) => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      await model('User').insertOne({ _id: new mongoose.Types.ObjectId(userId) });
+      const startedAt = new Date();
+      const attempt = createUserDeletionAttempt();
+      await methods.beginAgentTriggerUserDeletion(userId, startedAt, attempt.id);
+      const failure = jest.spyOn(mongoose.models[name], operation).mockImplementationOnce(() => {
+        throw new Error('database unavailable');
+      });
+
+      await expect(
+        attempt.commit(() => methods.deleteUserById(userId, { startedAt, attemptId: attempt.id })),
+      ).rejects.toThrow('database unavailable');
+      failure.mockRestore();
+      await attempt.cancel({ userId, startedAt, deletionAttemptId: attempt.id }, methods);
+
+      expect(await methods.isAgentTriggerUserDeletionOwner(userId, startedAt)).toBe(held);
+    },
+  );
+});
+
 const realPostgres = process.env.PG_TEST_URL ? describe : describe.skip;
 realPostgres('attempt-scoped PostgreSQL account erasure', () => {
   const schema = `erasure_${randomUUID().replace(/-/g, '')}`;

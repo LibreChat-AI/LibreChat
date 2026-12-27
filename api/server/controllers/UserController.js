@@ -27,6 +27,7 @@ const {
   getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
+  purgeDeletedUserDeliveries,
   sendAccountDeletionFailure,
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
@@ -491,7 +492,7 @@ const deleteUserController = async (req, res) => {
     await invalidateCodeEnvironmentConfigCache(tenantId).catch((error) => {
       logger.error('[deleteUserController] code environment cache invalidation failed:', error);
     });
-    await purgeAgentTriggerDeliveriesForUser(user.id);
+    await purgeDeletedUserDeliveries(user.id, purgeAgentTriggerDeliveriesForUser);
     logger.info(`User deleted account. ID: ${user.id} Tenant: ${tenantId ?? 'none'}`);
     res.status(200).send({ message: 'User deleted' });
   } catch (err) {

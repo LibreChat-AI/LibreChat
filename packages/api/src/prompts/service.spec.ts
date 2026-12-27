@@ -1047,6 +1047,31 @@ describe('createPromptService', () => {
       await expect(db.getPromptGroup({ _id: group._id })).resolves.not.toBeNull();
     });
 
+    /* Listing detach runs before the group is removed, the install lookup after it. */
+    it.each([
+      ['Listing', 'updateMany'],
+      ['Install', 'find'],
+    ] as const)(
+      'can repeat deleting the last revision after %s.%s fails',
+      async (name, operation) => {
+        const failure = jest.spyOn(mongoose.models[name], operation).mockImplementationOnce(() => {
+          throw new Error('database unavailable');
+        });
+        const input = { groupId: group._id, promptId: production._id };
+
+        await expect(service.deletePrompt(input)).rejects.toThrow('database unavailable');
+        failure.mockRestore();
+        await expect(service.deletePrompt(input)).resolves.toMatchObject({
+          ok: true,
+          value: { promptGroup: { id: group._id } },
+        });
+
+        await expect(db.getPromptGroup({ _id: group._id })).resolves.toBeNull();
+        await expect(db.getPrompt({ _id: production._id })).resolves.toBeNull();
+        await expect(aclCount(group._id)).resolves.toBe(0);
+      },
+    );
+
     it('deletes a revision from its own group and keeps the group', async () => {
       const draft = await addRevision('Draft');
 
