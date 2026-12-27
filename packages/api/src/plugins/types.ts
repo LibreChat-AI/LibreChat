@@ -24,6 +24,7 @@ export type PluginDiagnosticCode =
   | 'mcp_invalid'
   | 'mcp_version_mismatch'
   | 'mcp_server_invalid'
+  | 'mcp_server_renamed'
   | 'mcp_transport_unsupported'
   | 'hooks_invalid'
   | 'hooks_unsupported';

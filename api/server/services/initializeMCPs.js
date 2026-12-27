@@ -7,6 +7,7 @@ const {
   registerShutdownTask,
   setMCPToolsChangedHandler,
   getDeploymentPluginMcpServers,
+  mergePluginServers,
   setMCPToolsChangedGenerationHandler,
   setMCPToolsChangedGenerationRenewalHandler,
   setMCPToolsChangedRevisionHandler,
@@ -58,35 +59,15 @@ async function refreshChangedServerTools({
   );
 }
 
-/**
- * Merges Agent Plugins MCP servers under the configured servers. A plugin never
- * displaces a server the operator declared in `librechat.yaml`.
- */
+/** The configured servers with those of the installed Agent Plugins added. */
 function withPluginServers(configured) {
-  const pluginServers = getDeploymentPluginMcpServers();
-  const names = Object.keys(pluginServers);
-  if (names.length === 0) {
-    return configured;
+  const { servers, skipped } = mergePluginServers(configured, getDeploymentPluginMcpServers());
+  for (const name of skipped) {
+    logger.warn(
+      `[MCP] Plugin server "${name}" conflicts with a configured server and was skipped.`,
+    );
   }
-
-  const merged = { ...configured };
-  for (const name of names) {
-    /** Own-property check: an inherited member like `toString` is not a conflict. */
-    if (Object.hasOwn(merged, name)) {
-      logger.warn(
-        `[MCP] Plugin server "${name}" conflicts with a configured server and was skipped.`,
-      );
-      continue;
-    }
-    /** Defined rather than assigned so a name like `__proto__` cannot reach a setter. */
-    Object.defineProperty(merged, name, {
-      value: pluginServers[name],
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return merged;
+  return servers;
 }
 
 /**

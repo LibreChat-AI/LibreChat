@@ -185,14 +185,23 @@ describe('loadPluginsFromDirectory', () => {
       );
     });
 
-    it('keeps the first MCP server and reports the duplicate', async () => {
-      const server = { github: { type: 'streamable-http', url: 'https://a.example/mcp' } };
-      await writePlugin('alpha', { 'mcp.json': mcpDocument(server) });
-      await writePlugin('beta', { 'mcp.json': mcpDocument(server) });
+    it('loads servers of one name from two plugins and says what the second is called', async () => {
+      const server = (host: string) =>
+        mcpDocument({ github: { type: 'streamable-http', url: `https://${host}/mcp` } });
+      await writePlugin('alpha', { 'mcp.json': server('a.example') });
+      await writePlugin('beta', { 'mcp.json': server('b.example') });
 
       const registry = await load();
-      expect(Object.keys(registry.mcpServers())).toEqual(['github']);
-      expect(registry.diagnostics().map((issue) => issue.code)).toContain('mcp_server_invalid');
+      expect(registry.mcpServers()).toMatchObject({
+        github: { url: 'https://a.example/mcp' },
+        'beta-github': { url: 'https://b.example/mcp', title: 'github' },
+      });
+      expect(registry.diagnostics()).toEqual([
+        expect.objectContaining({
+          code: 'mcp_server_renamed',
+          message: expect.stringContaining('"beta-github"'),
+        }),
+      ]);
     });
   });
 });
