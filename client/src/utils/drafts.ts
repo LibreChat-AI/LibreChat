@@ -308,7 +308,7 @@ export const applyPendingPastesToDraft = (
 
 const getLocalStorageItem = (key: string): string | null => {
   try {
-    return localStorage.getItem(key) ?? unstoredDrafts.get(key) ?? null;
+    return unstoredDrafts.get(key) ?? localStorage.getItem(key);
   } catch {
     // Privacy-blocked storage must not abort paste/upload recovery.
     return unstoredDrafts.get(key) ?? null;
@@ -1531,11 +1531,10 @@ export const releaseComposerDraftTab = (id: string): void => {
 };
 
 /** Writes a draft that has nowhere else to stay: storage with no room for it under its key holds
- * it in memory there. */
+ * it in memory there, ahead of any older record, which is left for a reload to bring back. */
 const placeDraft = (key: string, encoded: string): void => {
   setLocalStorageItem(key, encoded);
   if (getLocalStorageItem(key) !== encoded) {
-    removeLocalStorageItem(key);
     unstoredDrafts.set(key, encoded);
   }
 };

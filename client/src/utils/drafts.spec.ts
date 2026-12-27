@@ -972,6 +972,31 @@ describe('migrateTextDraft', () => {
     expect(getDraft('convo-1')).toBe('');
   });
 
+  it('leaves the saved draft for a reload when its replacement cannot be stored', () => {
+    setDraft({ id: 'pending', value: 'the newer, longer words' });
+    setDraft({ id: 'convo-saved', value: 'saved before' });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-saved`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    migrateTextDraft('pending', 'convo-saved');
+    setItem.mockRestore();
+
+    expect(getDraft('convo-saved')).toBe('the newer, longer words');
+    expect(decodeBase64(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-saved`)!)).toBe(
+      'saved before',
+    );
+    clearDraft('convo-saved');
+    expect(getDraft('convo-saved')).toBe('');
+  });
+
   /** Words storage refused are this tab's alone, so nobody else's claim on the key keeps them. */
   it('lets go of words held in memory once they are sent, while another tab holds the chat', () => {
     setDraft({ id: 'pending', value: 'already sent' });
