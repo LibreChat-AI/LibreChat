@@ -100,6 +100,7 @@ const EditMessage = ({
          *  turn sends the same referenced context the pills still show. */
         overrideQuotes: message.quotes ?? [],
         overrideReasoning: message.reasoningOverride ?? null,
+        overrideImageEdit: message.imageEdit,
         addedConvo: getAddedConvo() || undefined,
       },
     );

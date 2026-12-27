@@ -254,6 +254,7 @@ export default function EditContentParts({
             overrideManualSkills: editedMessage.manualSkills ?? [],
             overrideQuotes: editedMessage.quotes ?? [],
             overrideReasoning: editedMessage.reasoningOverride ?? null,
+            overrideImageEdit: editedMessage.imageEdit,
             addedConvo: getAddedConvo() || undefined,
           },
         ) === false;

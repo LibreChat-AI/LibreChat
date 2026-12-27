@@ -257,6 +257,30 @@ describe('AttachmentRecoveryActions', () => {
     );
   });
 
+  it('hands no words about a selected area to a copy that cannot carry the area', async () => {
+    const messages = branchFixture();
+    messages[2] = {
+      ...messages[2],
+      imageEdit: {
+        file_id: 'screenshot',
+        shapes: [{ type: 'rect', x: 0, y: 0, width: 0.5, height: 0.5 }],
+      },
+    };
+    renderRecovery({ messages });
+    await userEvent.click(
+      screen.getByRole('button', { name: catalog.com_ui_branch_without_files }),
+    );
+
+    const forked = { conversationId: 'forked' } as TConversation;
+    const copied = [user('c1', Constants.NO_PARENT), answer('c2', 'c1')];
+    act(() => mockForkOptions.onSuccess?.({ conversation: forked, messages: copied }));
+
+    expect(composerHandoff?.text).toBeUndefined();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: catalog.com_ui_branch_without_files_done }),
+    );
+  });
+
   describe('when earlier messages carry other files', () => {
     const diagram = { file_id: 'diagram', filename: 'diagram.png', type: 'image/png' };
     const report = { file_id: 'report', filename: 'report.pdf', type: 'application/pdf' };
