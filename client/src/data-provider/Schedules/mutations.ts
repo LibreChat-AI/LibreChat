@@ -10,8 +10,8 @@ import type {
   TScheduleRunNowResponse,
 } from 'librechat-data-provider';
 import type { QueryClient, UseMutationOptions } from '@tanstack/react-query';
-import { refreshScheduledChat } from '../SSE/queries';
 import { trackScheduledRun } from './admission';
+import { announceScheduleChange } from './tabs';
 
 /** The chat a schedule continues, as the list has it: before the change that was just made. */
 const listedTarget = (queryClient: QueryClient, id: string): string | undefined =>
@@ -29,7 +29,7 @@ export const useCreateScheduleMutation = (
     {
       ...options,
       onSuccess: (...args) => {
-        refreshScheduledChat(queryClient, [args[0].targetConversationId]);
+        announceScheduleChange(queryClient, [args[0].targetConversationId]);
         queryClient.invalidateQueries([QueryKeys.schedules]);
         options?.onSuccess?.(...args);
       },
@@ -48,7 +48,7 @@ export const useUpdateScheduleMutation = (
     {
       ...options,
       onSuccess: (...args) => {
-        refreshScheduledChat(queryClient, [
+        announceScheduleChange(queryClient, [
           args[0].targetConversationId,
           listedTarget(queryClient, args[1].id),
         ]);
@@ -74,7 +74,7 @@ export const useDeleteScheduleMutation = (
       // already been disabled, marked deleting, and hidden from list reads.
       // Refresh on either outcome so the card cannot remain actionable in cache.
       onSettled: (...args) => {
-        refreshScheduledChat(queryClient, [listedTarget(queryClient, args[2])]);
+        announceScheduleChange(queryClient, [listedTarget(queryClient, args[2])]);
         queryClient.invalidateQueries([QueryKeys.schedules]);
         queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
         options?.onSettled?.(...args);
@@ -117,7 +117,7 @@ export const useRunScheduleNowMutation = (
       // before returning), so the card must refresh on those errors too rather than
       // wait for the polling interval.
       onSettled: (...args) => {
-        refreshScheduledChat(queryClient, [
+        announceScheduleChange(queryClient, [
           args[0]?.conversationId,
           listedTarget(queryClient, args[2]),
         ]);
