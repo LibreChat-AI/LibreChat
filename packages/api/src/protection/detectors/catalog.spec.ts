@@ -55,6 +55,10 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['Call +49 170 1234567, please', '+49 170 1234567'],
     ['phone=+4917012345678&x=1', '+4917012345678'],
     ['https://wa.example/+4917012345678', '+4917012345678'],
+    ['+1 212 555 0123 123', '+1 212 555 0123'],
+    ['+1 212 555 0123 2026 14', '+1 212 555 0123'],
+    ['+12125550123x123', '+12125550123'],
+    ['Ada,+4917012345678,42', '+4917012345678'],
   ],
   phone_north_america: [
     ['Call (212) 555-0123.', '(212) 555-0123'],
@@ -62,6 +66,10 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['212.555.0123', '212.555.0123'],
     ['1-800-555-0199', '1-800-555-0199'],
     ['1 (212) 555-0123', '1 (212) 555-0123'],
+    ['(212) 555 0123', '(212) 555 0123'],
+    ['212-555-0123 123', '212-555-0123'],
+    ['212-555-0123x123', '212-555-0123'],
+    ['Ada,212-555-0123,42', '212-555-0123'],
     ['phone=212-555-0123', '212-555-0123'],
     ['Room 5 212-555-0123, ask for Ada', '212-555-0123'],
   ],
@@ -102,9 +110,17 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
   aws_access_key: [['id=AKIAIOSFODNN7EXAMPLE', 'AKIAIOSFODNN7EXAMPLE']],
   github_token: [
     [`token ghp_${'a1B2'.repeat(9)}`, `ghp_${'a1B2'.repeat(9)}`],
+    [`token ghs_${'a1B2'.repeat(9)}.`, `ghs_${'a1B2'.repeat(9)}`],
+    [
+      `ghs_1234_eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c-_'.repeat(9)}.`,
+      `ghs_1234_eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c-_'.repeat(9)}`,
+    ],
     [`github_pat_${'a1B2_'.repeat(13)}`, `github_pat_${'a1B2_'.repeat(13)}`],
   ],
-  slack_token: [[`xoxb-${'0'.repeat(12)}-made-up`, `xoxb-${'0'.repeat(12)}-made-up`]],
+  slack_token: ['xoxb', 'xoxp', 'xoxe', 'xapp', 'xwfp', 'xoxe.xoxp', 'xoxe.xapp'].map((prefix) => [
+    `token=${prefix}-1-${'0'.repeat(12)}-made-up`,
+    `${prefix}-1-${'0'.repeat(12)}-made-up`,
+  ]),
   json_web_token: [
     [
       `Cookie: jwt=eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c'.repeat(43)};`,
@@ -202,6 +218,8 @@ describe('ready-made patterns', () => {
     ['letters', 'a'],
     ['country codes', 'DE89 '],
     ['token starts', 'xoxb-eyJaaaaaaaaaaa.'],
+    ['app token starts', 'ghs_a.xoxe.'],
+    ['phone groups', '+1 2 3 4 5 6 7 8 9 '],
     ['key starts', '-----BEGIN RSA PRIVATE KEY '],
     ['open keys', '-----BEGIN PRIVATE KEY-----'],
   ])('takes time in proportion to a long text of %s', (_name, part) => {

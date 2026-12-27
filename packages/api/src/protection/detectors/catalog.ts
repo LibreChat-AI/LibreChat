@@ -99,8 +99,21 @@ function isInternationalPhone(found: string): boolean {
 }
 
 function isNorthAmericanPhone(found: string): boolean {
-  const separators = found.replace(/^1[-. ]|^(?:1[-. ])?\(\d{3}\) ?/, '').match(/[-.]/g);
+  const separators = found.replace(/^(?:1[-. ])?(?:\(\d{3}\) ?)?/, '').match(/[-. ]/g);
   return new Set(separators).size === 1 && northAmerican.test(digitsOf(found).slice(-10));
+}
+
+/** The regex takes a number that follows after a space along, such as an extension. */
+function* findInternationalPhones(text: string): Iterable<TextSpan> {
+  const candidates =
+    /(?<![\w+.@])\+[1-9](?:(?: \/ |\)[ .-]?|[ .-]?\(|[ ./-])?\d){6,14}(?!(?!x\d|ext)\w|[.-]\d)/g;
+  for (const { 0: candidate, index } of text.matchAll(candidates)) {
+    let found = candidate;
+    while (found !== '' && !isInternationalPhone(found)) {
+      found = found.slice(0, Math.max(0, found.lastIndexOf(' ')));
+    }
+    if (found !== '') yield [index, index + found.length];
+  }
 }
 
 /** Visa, Mastercard, Discover, JCB and UnionPay with 16 digits, American Express, Diners Club. */
@@ -184,17 +197,14 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     id: 'phone_international',
     label: 'phone number',
     category: 'phone',
-    find: shape(
-      /(?<![\w+.@])\+[1-9](?:(?: \/ |\)[ .-]?|[ .-]?\(|[ ./-])?\d){6,14}(?!\w|[.,-]\d)/g,
-      isInternationalPhone,
-    ),
+    find: findInternationalPhones,
   },
   {
     id: 'phone_north_america',
     label: 'phone number',
     category: 'phone',
     find: shape(
-      /(?<![\w.+/#-])(?:1[-. ])?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[-.])[2-9]\d{2}[-.]\d{4}(?!\w|[-.]\w)/g,
+      /(?<![\w.+/#-])(?:1[-. ])?(?:\([2-9]\d{2}\) ?[2-9]\d{2}[-. ]|[2-9]\d{2}[-.][2-9]\d{2}[-.])\d{4}(?!(?!x\d|ext)\w|[-.]\w)/g,
       isNorthAmericanPhone,
     ),
   },
@@ -231,13 +241,17 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     id: 'github_token',
     label: 'GitHub token',
     category: 'credential',
-    find: shape(/(?<!\w)(?:gh[pousr]_[A-Za-z\d]{36,255}|github_pat_\w{60,255})/g),
+    /* A token of an app installation can hold a JSON Web Token, with dots. */
+    find: shape(
+      /(?<!\w)(?:gh[pour]_[A-Za-z\d]{36,255}|ghs_[\w.-]{35,8000}[\w-]|github_pat_\w{60,255})/g,
+    ),
   },
   {
     id: 'slack_token',
     label: 'Slack token',
     category: 'credential',
-    find: shape(/(?<![A-Za-z\d])xox[abeoprs]-[A-Za-z\d-]{10,250}/g),
+    /* A token that is rotated has `xoxe.` before its own prefix. */
+    find: shape(/(?<![A-Za-z\d])(?:xoxe\.)?(?:xox[abeoprs]|xapp|xwfp)-[A-Za-z\d-]{10,500}/g),
   },
   {
     id: 'json_web_token',
