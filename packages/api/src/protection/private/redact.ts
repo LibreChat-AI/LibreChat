@@ -81,6 +81,35 @@ export const markerOf =
   ({ type, value }: PiiReplacement): string =>
     `[${type}_1_${toLetters(cipher.revision(['value', type, value]))}]`;
 
+/**
+ * The same data with a marker such as `[EMAIL_1]` in its strings where `redact` finds something:
+ * for what other people wrote, whose original the model never needs. The markers are numbered by
+ * the data alone, so whoever reads it again gets the same ones. Data that cannot be replaced comes
+ * back as it is, for the check of the model's input to refuse.
+ */
+export function markValues<T>(data: T, policy: TextPolicy): T {
+  if (!replacesText(policy)) return data;
+  const texts: string[] = [];
+  JSON.stringify(data, (_key, value) => {
+    if (typeof value === 'string') texts.push(value);
+    return value;
+  });
+  try {
+    const marked = findPrivateTexts(texts, policy)?.write(
+      ({ type, index }) => `[${type}_${index}]`,
+    );
+    if (!marked) return data;
+    const next = marked.values();
+    return JSON.parse(
+      JSON.stringify(data, (_key, value) =>
+        typeof value === 'string' ? next.next().value : value,
+      ),
+    );
+  } catch {
+    return data;
+  }
+}
+
 export interface WriterKey {
   /** In base64, for the process that runs the turn. */
   readonly key: string;

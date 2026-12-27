@@ -19,12 +19,14 @@ import {
 import type { MessageContentComplex, TokenCounter } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Agent, TMessage } from 'librechat-data-provider';
+import type { TextPolicy } from '~/protection/private/redact';
 import type { KeptSideCallOptions } from './sideCall';
 import type { EventTrigger } from './events/turn';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~/utils';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
 import { cacheTokenCounts } from '~/utils/tokenCountCache';
+import { markValues } from '~/protection/private/redact';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
 import { pdfPages } from '~/files/validation';
 import { describeEvent } from './events/turn';
@@ -285,7 +287,8 @@ const EVENT: AddedContext = Object.freeze({ recount: true, memoryCopy: true });
  * subscription started, after the subscription's prompt, as labelled data (`describeEvent`).
  * Applied to that message on every turn that reads it, as quotes are, so the model keeps the
  * event when the run continues or its owner replies later. The stored text stays the prompt,
- * which is what the conversation shows.
+ * which is what the conversation shows. Where `policy` says `redact`, private details in the data
+ * have a marker, the same one on every turn.
  *
  * Returns what the caller must do about it: count the message again, since a count stored
  * from the text leaves the event out, and give the memory agent copies without it, since
@@ -294,8 +297,9 @@ const EVENT: AddedContext = Object.freeze({ recount: true, memoryCopy: true });
 export function appendEvent(
   formattedMessage: FormattedMessageWithContent,
   trigger?: EventTrigger | null,
+  policy: TextPolicy = {},
 ): AddedContext {
-  const block = describeEvent(trigger);
+  const block = describeEvent(trigger, (data) => markValues(data, policy));
   if (block == null) {
     return NONE;
   }
