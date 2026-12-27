@@ -6,6 +6,7 @@ const getFileStorage = () =>
   (storage ??= {
     recovery: createFileProvisionRecovery(),
     acquireFileProvision: db.acquireFileProvision,
+    settleFileProvision: db.settleFileProvision,
     releaseFileProvision: db.releaseFileProvision,
     commitFileProvision: db.commitFileProvision,
     acquireFileDeletion: db.acquireFileDeletion,

@@ -2821,6 +2821,17 @@ describe('vector erasure rollout and concurrency settings', () => {
   );
 });
 
+describe('time until an unanswered search upload counts as finished', () => {
+  it('defaults to a day and accepts an override', () => {
+    expect(mergeFileConfig(undefined).vectorUploadSettleHours).toBe(24);
+    const config = fileConfigSchema.parse({ vectorUploadSettleHours: 0.5 });
+    expect(mergeFileConfig(config).vectorUploadSettleHours).toBe(0.5);
+  });
+  it.each([0, -1, '24'])('rejects %p', (vectorUploadSettleHours) => {
+    expect(fileConfigSchema.safeParse({ vectorUploadSettleHours }).success).toBe(false);
+  });
+});
+
 describe('file deletion retry limit', () => {
   it('defaults to five automatic retries and accepts an override', () => {
     expect(mergeFileConfig(undefined).deletionRetryLimit).toBe(5);
