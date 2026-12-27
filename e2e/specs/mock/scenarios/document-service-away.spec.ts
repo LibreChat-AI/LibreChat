@@ -29,11 +29,22 @@ test('a document whose text could not be read stays attached, with the reason @s
       await route.fallback();
       return;
     }
-    const response = await route.fetch();
-    const json = await response.json();
     await route.fulfill({
-      response,
-      json: { ...json, warning: 'com_ui_files_extraction_unavailable' },
+      status: 200,
+      json: {
+        _id: 'document',
+        user: 'user',
+        file_id: 'document',
+        temp_file_id: 'document',
+        filename: NAME,
+        filepath: `/uploads/${NAME}`,
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        object: 'file',
+        bytes: 1024,
+        usage: 0,
+        embedded: false,
+        warning: 'com_ui_files_extraction_unavailable',
+      },
     });
   });
 
