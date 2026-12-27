@@ -86,6 +86,7 @@ import {
   handleResponseReasoningFailure,
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
+import { injectSkillPrimes, extractManualSkills, buildSkillPrimeContentParts } from '../skills';
 import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
@@ -100,7 +101,6 @@ import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
-import { injectSkillPrimes, extractManualSkills } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createRemoteRunFailure } from '../failures/remote';
@@ -779,6 +779,11 @@ export async function runRemoteResponse(
         codeEnvironmentDecision,
         messages: inputChainMessages,
         parentMessageId,
+        ...(primaryConfig.manualSkillPrimes?.length && {
+          skillCards: buildSkillPrimeContentParts(primaryConfig.manualSkillPrimes, {
+            runId: responseId,
+          }),
+        }),
         fileWrites: artifactPromises,
       };
       const resolveTitle = (candidate: string) =>
