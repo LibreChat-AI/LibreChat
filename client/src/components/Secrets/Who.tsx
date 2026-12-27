@@ -1,6 +1,7 @@
-import { useId } from 'react';
-import { Switch } from '@librechat/client';
-import { Server, SquareTerminal, Wrench } from 'lucide-react';
+import { useId, useState } from 'react';
+import { Tools } from 'librechat-data-provider';
+import { Button, Switch } from '@librechat/client';
+import { Globe, Server, SquareTerminal, Wrench } from 'lucide-react';
 import type { AgentSecret, AgentSecretTool } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { Uses } from './uses';
@@ -9,6 +10,14 @@ import { findSecret, findUse, switchField } from './uses';
 import { useLocalize } from '~/hooks';
 import { Glyph } from './parts';
 import { cn } from '~/utils';
+
+/** A tool with more fields than this shows those that the secret fills, and the others on request. */
+const MAX_FIELDS = 4;
+
+function getIcon({ kind, tool }: AgentSecretTool) {
+  if (kind === 'mcp') return Server;
+  return tool === Tools.web_search ? Globe : Wrench;
+}
 
 /** One switch, with who it is for and what is worth knowing about it. */
 function Row({
@@ -83,8 +92,12 @@ function ToolRows({
   const toolName = useToolName();
   const fieldTitle = useFieldTitle();
   const name = toolName(tool);
-  const glyph = <Glyph icon={tool.kind === 'mcp' ? Server : Wrench} image={tool.icon} />;
+  const glyph = <Glyph icon={getIcon(tool)} image={tool.icon} />;
   const used = (secret.uses.fields ?? []).filter((use) => use.tool === tool.tool);
+  const hasMany = tool.fields.length > MAX_FIELDS;
+  const [isOpen, setIsOpen] = useState(false);
+  /** One that is switched off stays where it is, so that it can be switched on again. */
+  const [first] = useState(used);
   if (tool.blocked != null) {
     return (
       <Row
@@ -108,15 +121,34 @@ function ToolRows({
   }
 
   const isSingle = tool.fields.length === 1;
+  const shown = tool.fields.filter(
+    ({ name: field }) =>
+      !hasMany || isOpen || [...first, ...used].some((use) => use.field === field),
+  );
+  const toggle = isOpen
+    ? localize('com_ui_show_less')
+    : localize('com_ui_secret_fields_all', { 0: tool.fields.length });
   return (
     <>
       {!isSingle && (
         <div className="flex min-h-11 items-center gap-2.5 py-1.5">
           {glyph}
           <span className="min-w-0 flex-1 text-sm font-medium">{name}</span>
+          {hasMany && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-expanded={isOpen}
+              aria-label={`${name}: ${toggle}`}
+              onClick={() => setIsOpen(!isOpen)}
+            >
+              {toggle}
+            </Button>
+          )}
         </div>
       )}
-      {tool.fields.map((field) => {
+      {shown.map((field) => {
         const place = { tool: tool.tool, field: field.name };
         const isChanged = findUse(secret, place)?.changed === true;
         const other = findSecret(secrets, place);

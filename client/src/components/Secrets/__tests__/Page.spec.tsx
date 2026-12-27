@@ -257,6 +257,23 @@ describe('the secrets of an agent', () => {
       expect((await card('FILES_KEY')).getByText('Harbor Files')).toBeInTheDocument();
     });
 
+    it('keeps a tool with many fields short, and shows them all on request', async () => {
+      const fields = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE'].map((name) => key(name, name));
+      const search = { ...tools[3], tool: 'search', name: 'Search', fields };
+      const user = show(
+        [{ ...secret, uses: { coding: true, fields: [{ tool: 'search', field: 'TWO' }] } }],
+        { tools: [search] },
+      );
+      await user.click((await card()).getByRole('button', { name: 'Who may use SHOP_TOKEN' }));
+      const builtin = within(screen.getByRole('region', { name: 'Built-in tools' }));
+      expect(builtin.getAllByRole('switch')).toHaveLength(1);
+      expect(builtin.getByRole('switch', { name: 'Search: TWO' })).toBeChecked();
+      await user.click(builtin.getByRole('button', { name: 'Search: Show all 5' }));
+      expect(builtin.getAllByRole('switch')).toHaveLength(5);
+      await user.click(builtin.getByRole('button', { name: 'Search: Show less' }));
+      expect(builtin.getAllByRole('switch')).toHaveLength(1);
+    });
+
     it('switches one on beside the others, and off', async () => {
       const station = { tool: 'mcp_crane', field: 'STATION' };
       const user = await open([{ ...secret, uses: { coding: true, fields: [files] } }]);

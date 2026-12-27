@@ -1050,6 +1050,8 @@ export interface InitializeAgentParams {
     actions?: string[];
     model: string | null;
     tool_options: AgentToolOptions | undefined;
+    /** The tools and servers that use one of the agent's secrets, and then no other key. */
+    secret_tools: string[] | undefined;
     tool_resources: AgentToolResources | undefined;
     /** The agent's saved preference; `off` lets the loader skip reading the instructions. */
     repositoryInstructions?: RepositoryInstructionMode;
@@ -2545,6 +2547,7 @@ export async function initializeAgent(
       actions: agent.actions,
       model: agent.model,
       tool_options: agent.tool_options,
+      secret_tools: agent.secret_tools,
       tool_resources: runtimeToolResources,
       repositoryInstructions: agent.repositoryInstructions,
       prefetchRepositoryInstructions,

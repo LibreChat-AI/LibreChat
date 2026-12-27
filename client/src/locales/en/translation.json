@@ -6807,6 +6807,7 @@
   "com_ui_secret_error_value_needed": "Enter the value again.",
   "com_ui_secret_field_key": "{{0}} API key",
   "com_ui_secret_field_url": "{{0}} address",
+  "com_ui_secret_fields_all": "Show all {{0}}",
   "com_ui_secret_hidden": "{{0}}. It can't be shown again.",
   "com_ui_secret_host_placeholder": "api.example.com",
   "com_ui_secret_host_remove": "Remove {{0}}",

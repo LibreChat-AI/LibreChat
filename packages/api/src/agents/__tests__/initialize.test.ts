@@ -6356,6 +6356,10 @@ describe('initializeAgent — run-scoped MCP tool definitions', () => {
     );
 
     expect(result.backgroundToolNames).toEqual([open]);
+    /** The loader reads the values that such a server lists its tools for. */
+    expect(loadTools).toHaveBeenCalledWith(
+      expect.objectContaining({ secret_tools: agent.secret_tools }),
+    );
   });
 
   it('keeps valid authored limits through symbol-only server normalization and chat admission', async () => {
