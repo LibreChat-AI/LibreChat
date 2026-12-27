@@ -56,6 +56,7 @@ export function resolveAgentParameterSettings({
   provider,
   startupConfig,
   webSearchAllowed,
+  runCodeAllowed,
   webSearch,
   modelReasoning,
 }: AgentParameterConfig & {
@@ -65,6 +66,8 @@ export function resolveAgentParameterSettings({
    *  Anthropic and Google column sets, so without this the builder offers a
    *  switch the server will refuse. Narrows `visibleParameters` only. */
   webSearchAllowed: boolean;
+  /** `RUN_CODE.USE`, which also gates Google's native `code_execution`. Narrows `visibleParameters` only. */
+  runCodeAllowed?: boolean;
   webSearch?: boolean | null;
   /** Provider-reported efforts for `model` on an OpenRouter endpoint; `undefined` while unknown. */
   modelReasoning?: TModelReasoning | null;
@@ -123,6 +126,7 @@ export function resolveAgentParameterSettings({
   )
     .map(applyOverride)
     .filter((param) => param.key !== 'web_search' || webSearchAllowed)
+    .filter((param) => param.key !== 'code_execution' || runCodeAllowed === true)
     .filter(
       (param) =>
         customParams?.reasoningFormat !== ReasoningParameterFormat.disabled ||

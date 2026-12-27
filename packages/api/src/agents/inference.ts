@@ -139,6 +139,7 @@ const google: Fields = {
   thinkingLevel: flat.thinkingLevel,
   web_search: flat.web_search,
   url_context: flat.url_context,
+  code_execution: flat.code_execution,
 };
 const bedrock: Fields = {
   ...common,

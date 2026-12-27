@@ -54,6 +54,7 @@ export interface IPreset extends Document {
   useResponsesApi?: boolean;
   web_search?: boolean;
   url_context?: boolean;
+  code_execution?: boolean;
   disableStreaming?: boolean;
   fileTokenLimit?: number;
   tenantId?: string;

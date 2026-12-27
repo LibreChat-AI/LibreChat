@@ -875,6 +875,19 @@ const google: Record<string, SettingDefinition> = {
     showDefault: false,
     columnSpan: 2,
   },
+  code_execution: {
+    key: 'code_execution',
+    label: 'com_endpoint_use_code_execution',
+    labelCode: true,
+    description: 'com_endpoint_google_use_code_execution',
+    descriptionCode: true,
+    type: 'boolean',
+    default: false,
+    component: 'switch',
+    optionType: 'model',
+    showDefault: false,
+    columnSpan: 2,
+  },
 };
 
 const googleConfig: SettingsConfiguration = [
@@ -891,6 +904,7 @@ const googleConfig: SettingsConfiguration = [
   google.thinkingLevel,
   google.web_search,
   google.url_context,
+  google.code_execution,
   librechat.fileTokenLimit,
 ];
 
@@ -912,6 +926,7 @@ const googleCol2: SettingsConfiguration = [
   google.thinkingLevel,
   google.web_search,
   google.url_context,
+  google.code_execution,
   librechat.fileTokenLimit,
 ];
 

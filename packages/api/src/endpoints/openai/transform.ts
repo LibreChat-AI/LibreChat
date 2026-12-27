@@ -20,7 +20,8 @@ const googleExcludeParams = new Set([
 ]);
 
 /** Google-specific tool types that have no OpenAI-compatible equivalent */
-const googleToolsToFilter = new Set(['googleSearch', 'urlContext']);
+const googleToolsToFilter = new Set(['googleSearch', 'urlContext', 'codeExecution']);
+const googleToolParams = new Set(['web_search', 'url_context', 'code_execution']);
 
 export type ConfigTools = Array<Record<string, unknown>> | Array<GoogleAIToolType>;
 
@@ -145,8 +146,8 @@ export function transformToOpenAIConfig({
 
   if (addParams && typeof addParams === 'object') {
     for (const [key, value] of Object.entries(addParams)) {
-      /** Skip web_search / url_context - handled separately as native tools */
-      if (key === 'web_search' || key === 'url_context') {
+      /** Skip Google native tool params - handled separately as native tools */
+      if (googleToolParams.has(key)) {
         continue;
       }
 
@@ -178,8 +179,8 @@ export function transformToOpenAIConfig({
 
   if (dropParams && Array.isArray(dropParams)) {
     dropParams.forEach((param) => {
-      /** Skip web_search / url_context - handled separately */
-      if (param === 'web_search' || param === 'url_context') {
+      /** Skip Google native tool params - handled separately */
+      if (googleToolParams.has(param)) {
         return;
       }
 
@@ -213,14 +214,16 @@ export function transformToOpenAIConfig({
 
   /**
    * Filter out provider-specific tools that have no OpenAI equivalent.
-   * Exception: If web_search / url_context was explicitly enabled via addParams
-   * or defaultParams, preserve the matching Google-native tool (pass through in
+   * Exception: If web_search / url_context / code_execution was explicitly enabled via
+   * addParams or defaultParams, preserve the matching Google-native tool (pass through in
    * Google-native format).
    */
   const webSearchExplicitlyEnabled =
     addParams?.web_search === true || defaultParams?.web_search === true;
   const urlContextExplicitlyEnabled =
     addParams?.url_context === true || defaultParams?.url_context === true;
+  const codeExecutionExplicitlyEnabled =
+    addParams?.code_execution === true || defaultParams?.code_execution === true;
 
   const filterGoogleTool = (tool: unknown): boolean => {
     if (!isGoogle) {
@@ -236,6 +239,9 @@ export function transformToOpenAIConfig({
     }
     /** Preserve urlContext if url_context was explicitly enabled */
     if (urlContextExplicitlyEnabled && toolKeys.includes('urlContext')) {
+      return true;
+    }
+    if (codeExecutionExplicitlyEnabled && toolKeys.includes('codeExecution')) {
       return true;
     }
     const isGoogleSpecificTool = toolKeys.some((key) => googleToolsToFilter.has(key));

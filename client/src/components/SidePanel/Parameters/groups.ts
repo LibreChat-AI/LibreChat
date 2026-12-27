@@ -72,6 +72,7 @@ const SECTIONS: ReadonlyArray<{ id: string; label: TranslationKeys; keys: readon
       'promptCacheTtl',
       'web_search',
       'url_context',
+      'code_execution',
     ],
   },
   {
