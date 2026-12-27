@@ -678,6 +678,33 @@ describe('deleting a subscription', () => {
   });
 });
 
+describe("the agent's own entry for followed items", () => {
+  it('cannot be turned into one that starts chats', async () => {
+    const entry = await subscriptions.create(OWNER, {
+      agentId: AGENT,
+      connection: (await bind()).toString(),
+      events: ['github.pull_request.closed'],
+      target: 'new',
+      prompt: 'Go on',
+      actors: 'write',
+      bots: false,
+      enabled: true,
+      watch: true,
+      group: { by: 'item', only: true },
+      madeBy: 'agent',
+    });
+    const patch = (change: Record<string, unknown>) =>
+      request(app).patch(`/subscriptions/${entry.id}`).set('x-user', OWNER).send(change);
+
+    for (const group of [{ by: 'item' }, { by: 'event', only: false }, null]) {
+      const refused = await patch({ group });
+      expect(refused.status).toBe(400);
+    }
+    const edited = await patch({ prompt: 'Fix it', group: { by: 'item', only: true } });
+    expect(edited.body).toMatchObject({ prompt: 'Fix it', group: { by: 'item', only: true } });
+  });
+});
+
 describe('deleting a subscription that chats follow items under', () => {
   const made = async (madeBy?: 'agent') =>
     subscriptions.create(OWNER, {
@@ -994,6 +1021,23 @@ describe('a subscription to a webhook source', () => {
       group: { by: 'event' },
     });
     expect(res.body).not.toHaveProperty('window');
+  });
+
+  it('cannot be limited to chats that follow, and one saved so can still be edited', async () => {
+    const { id } = await source();
+    const only = { group: { by: 'single', only: true } };
+    const refused = await post(id, only);
+    expect([refused.status, refused.body]).toEqual([400, { code: 'subscription_only' }]);
+    expect(await stored()).toBe(0);
+
+    const made = await post(id, { group: { by: 'single' } });
+    expect((await patch(made.body.id, only)).body).toEqual({ code: 'subscription_only' });
+
+    await mongoose.models.AgentEventSubscription.updateOne({ id: made.body.id }, { $set: only });
+    const kept = await patch(made.body.id, { group: { by: 'event', only: true } });
+    expect(kept.status).toBe(200);
+    const freed = await patch(made.body.id, { group: { by: 'event' } });
+    expect(freed.body.group).toEqual({ by: 'event' });
   });
 
   it("holds a source's events to conditions on the sender's type, and on nothing from the body", async () => {

@@ -34,6 +34,7 @@ const {
   getChatProjectGrant,
   recordAuditEntry,
   getManualSubscriptionReceipts,
+  getDeadAgentTriggerDeliveryKeys,
 } = require('~/models');
 
 const router = express.Router();
@@ -68,6 +69,7 @@ const handlers = createSubscriptionHandlers({
   grantStates: (owner) => require('~/server/services/Events/subject').grantStates(owner),
   runs: createTriggerRuns(mongoose),
   receipts: getManualSubscriptionReceipts,
+  dead: getDeadAgentTriggerDeliveryKeys,
   log: createEventLogs(mongoose),
   bounds: () => require('~/server/services/Events/subject').bounds(),
   usable: (connection, user) =>
