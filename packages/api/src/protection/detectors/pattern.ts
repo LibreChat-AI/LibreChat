@@ -16,8 +16,10 @@ import type {
 } from 'librechat-data-provider';
 import type { ProtectionFinding, TextContentFragment } from '../types';
 import type { ReadyPattern } from './catalog';
+import type { Steps } from '../steps';
 import { getPiiRegexProgramSize } from '../programSize';
 import { READY_PATTERNS } from './catalog';
+import { finish } from '../steps';
 
 interface CompiledPattern {
   readonly id: string;
@@ -82,9 +84,16 @@ export interface PatternContentInspector {
   inspectFragment(fragment: TextContentFragment): ProtectionFinding | null;
   /** One finding for each pattern that matches, for reports. A block needs only the first. */
   inspectAll(fragment: TextContentFragment): readonly ProtectionFinding[];
+  /** `inspectFragment` and `inspectAll` in steps, for a caller that pauses in a long text. */
+  readonly steps: InspectionSteps;
   inspect(fragments: Iterable<TextContentFragment>): ProtectionFinding | null;
   /** Internal match locations, never safe to return as public finding metadata. */
   locate(text: string, maxMatches: number): readonly PatternTextMatch[];
+}
+
+export interface InspectionSteps {
+  first(fragment: TextContentFragment): Steps<ProtectionFinding | null>;
+  all(fragment: TextContentFragment): Steps<readonly ProtectionFinding[]>;
 }
 
 export interface PatternContentInspectorConfig {
@@ -125,9 +134,12 @@ const BUILT_IN_BY_ID = new Map<string, BuiltInPattern>(
 );
 const categories = new Set<string>(FILTER_PII_CATEGORIES);
 
-function matchesText(pattern: BuiltInPattern, text: string): boolean {
+function* matchesText(pattern: BuiltInPattern, text: string): Steps<boolean> {
   if ('pattern' in pattern) return pattern.pattern.test(text);
-  for (const _span of pattern.find(text)) return true;
+  for (const span of pattern.search(text)) {
+    if (span != null) return true;
+    yield;
+  }
   return false;
 }
 
@@ -389,34 +401,52 @@ function findingFor(
   };
 }
 
-function createSequentialInspector(patterns: readonly BuiltInPattern[]): PatternContentInspector {
-  const inspectFragment = (fragment: TextContentFragment): ProtectionFinding | null => {
-    for (const pattern of patterns) {
-      if (matchesText(pattern, fragment.text)) {
-        return findingFor(pattern, fragment);
-      }
+function* firstBuiltIn(
+  patterns: readonly BuiltInPattern[],
+  fragment: TextContentFragment,
+): Steps<ProtectionFinding | null> {
+  for (const pattern of patterns) {
+    if (yield* matchesText(pattern, fragment.text)) {
+      return findingFor(pattern, fragment);
     }
-    return null;
-  };
+    yield;
+  }
+  return null;
+}
 
-  const inspectAll = (fragment: TextContentFragment): readonly ProtectionFinding[] =>
-    patterns
-      .filter((pattern) => matchesText(pattern, fragment.text))
-      .map((pattern) => findingFor(pattern, fragment));
+function* allBuiltIn(
+  patterns: readonly BuiltInPattern[],
+  fragment: TextContentFragment,
+): Steps<ProtectionFinding[]> {
+  const findings: ProtectionFinding[] = [];
+  for (const pattern of patterns) {
+    if (yield* matchesText(pattern, fragment.text)) {
+      findings.push(findingFor(pattern, fragment));
+    }
+    yield;
+  }
+  return findings;
+}
 
-  return createInspector(patterns.length > 0, inspectFragment, inspectAll);
+function createSequentialInspector(patterns: readonly BuiltInPattern[]): PatternContentInspector {
+  return createInspector(patterns.length > 0, {
+    first: (fragment) => firstBuiltIn(patterns, fragment),
+    all: (fragment) => allBuiltIn(patterns, fragment),
+  });
 }
 
 function createInspector(
   active: boolean,
-  inspectFragment: (fragment: TextContentFragment) => ProtectionFinding | null,
-  inspectAll: (fragment: TextContentFragment) => readonly ProtectionFinding[],
+  steps: InspectionSteps,
   locate?: (text: string, maxMatches: number) => readonly PatternTextMatch[],
 ): PatternContentInspector {
+  const inspectFragment = (fragment: TextContentFragment): ProtectionFinding | null =>
+    finish(steps.first(fragment));
   return {
     active,
+    steps,
     inspectFragment,
-    inspectAll,
+    inspectAll: (fragment) => finish(steps.all(fragment)),
     locate(text, maxMatches) {
       if (locate == null) {
         throw configurationError('redaction requires a linear-time pattern inspector');
@@ -457,14 +487,10 @@ function createLinearInspector(
     }
   }
 
-  const inspectFragment = (fragment: TextContentFragment): ProtectionFinding | null => {
-    for (const pattern of prepared.starter) {
-      if (matchesText(pattern, fragment.text)) {
-        return findingFor(pattern, fragment);
-      }
-    }
-    if (customSet == null) {
-      return null;
+  function* first(fragment: TextContentFragment): Steps<ProtectionFinding | null> {
+    const builtIn = yield* firstBuiltIn(prepared.starter, fragment);
+    if (builtIn != null || customSet == null) {
+      return builtIn;
     }
     const matches = customSet.match(fragment.text);
     let firstMatch = Number.POSITIVE_INFINITY;
@@ -476,15 +502,10 @@ function createLinearInspector(
     }
     const pattern = prepared.custom[firstMatch];
     return pattern == null ? null : findingFor(pattern, fragment);
-  };
+  }
 
-  const inspectAll = (fragment: TextContentFragment): readonly ProtectionFinding[] => {
-    const findings: ProtectionFinding[] = [];
-    for (const pattern of prepared.starter) {
-      if (matchesText(pattern, fragment.text)) {
-        findings.push(findingFor(pattern, fragment));
-      }
-    }
+  function* all(fragment: TextContentFragment): Steps<readonly ProtectionFinding[]> {
+    const findings = yield* allBuiltIn(prepared.starter, fragment);
     for (const index of customSet?.match(fragment.text) ?? []) {
       const pattern = prepared.custom[index];
       if (pattern != null) {
@@ -492,7 +513,7 @@ function createLinearInspector(
       }
     }
     return findings;
-  };
+  }
 
   const compiled = new Map<string, RE2JS>();
   const locate = (text: string, maxMatches: number): readonly PatternTextMatch[] => {
@@ -535,7 +556,7 @@ function createLinearInspector(
     }
     return matches;
   };
-  return createInspector(prepared.cost.active, inspectFragment, inspectAll, locate);
+  return createInspector(prepared.cost.active, { first, all }, locate);
 }
 
 function cacheLinearInspector(

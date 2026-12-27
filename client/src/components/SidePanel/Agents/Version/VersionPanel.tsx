@@ -77,22 +77,13 @@ export default function VersionPanel() {
 
     const activeVersionId = activeVersion ? versions.indexOf(activeVersion) : -1;
 
-    return versions.map((version, displayIndex) => {
-      const originalIndex =
-        versionRecords.findIndex(
-          (v) =>
-            v.updatedAt === version.updatedAt &&
-            v.createdAt === version.createdAt &&
-            v.name === version.name,
-        ) ?? displayIndex;
-
-      return {
-        id: displayIndex,
-        originalIndex,
-        version,
-        isActive: displayIndex === activeVersionId,
-      };
-    });
+    return versions.map((version, displayIndex) => ({
+      id: displayIndex,
+      /* The server restores by position, and two snapshots can share name and dates. */
+      originalIndex: versionRecords.indexOf(version),
+      version,
+      isActive: displayIndex === activeVersionId,
+    }));
   }, [versions, activeVersion, versionRecords]);
 
   const versionContext: VersionContext = useMemo(

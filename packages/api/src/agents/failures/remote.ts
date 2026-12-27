@@ -4,6 +4,7 @@ import type { ChannelRunFailureCode } from 'librechat-data-provider';
 import type { TerminalRunErrorLogger, TerminalRunErrorObserver } from './terminal';
 import {
   isStepLimitError,
+  ModelNoAnswerError,
   AgentRunBalanceError,
   AgentModelPolicyError,
   getLangChainErrorCode,
@@ -183,6 +184,7 @@ export function createRemoteRunFailure({
     if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
+    if (error instanceof ModelNoAnswerError) return error.message;
     if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
     if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
