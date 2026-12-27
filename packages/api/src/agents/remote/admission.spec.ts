@@ -70,6 +70,15 @@ describe('admitRemoteAgentRun', () => {
     });
   });
 
+  it('keeps the time a run was asked for when it goes on after a decision', async () => {
+    const { admit, services } = createRun();
+
+    const admission = await admit(undefined, new Date(400));
+
+    expect(services.publish).toHaveBeenCalledWith({ turnStartedAt: 400 });
+    expect(admission).toMatchObject({ ok: true, value: { runtime: { turnStartedAt: 400 } } });
+  });
+
   describe('the time the prompts of a conversation are dated by', () => {
     const stable = { endpoints: { agents: { promptCache: { stableContext: true } } } };
     const createdAt = new Date('2026-08-25T10:00:00.123Z');
