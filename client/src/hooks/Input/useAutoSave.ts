@@ -94,9 +94,9 @@ export const useAutoSave = ({
   const filesRef = useRef(files);
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
-  /** By draft id, the words the field held when a run started under them: that draft holds a copy
-   * of them until its chat is next shown without a run. */
-  const carriedRef = useRef(new Map<string, string>());
+  /** By draft id, the words the field held when a run started under them, which that draft holds a
+   * copy of. `left` once another chat was shown: the field was refilled since, maybe without them. */
+  const carriedRef = useRef(new Map<string, { text: string; left: boolean }>());
   const readTextToSave = useCallback(
     (id: string, field = textAreaRef?.current) =>
       preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
@@ -380,9 +380,13 @@ export const useAutoSave = ({
      * own key, which would bring them back as unsent once the run ends. */
     const own = conversationDraftId ?? '';
     const saved = getDraft(own) ?? '';
+    const sent = textAreaRef?.current?.value ?? '';
+    const copy = carriedRef.current.get(own);
+    /* Edited or not, what goes out of a chat that was never left is the carried words. After a
+     * visit elsewhere it has to still hold them, or another unsent draft would be taken. */
     if (
       saved !== '' &&
-      (saved === carriedRef.current.get(own) || saved === textAreaRef?.current?.value)
+      (saved === sent || (saved === copy?.text && (!copy.left || sent.includes(saved))))
     ) {
       setDraft({ id: own, value: '' });
     }
@@ -487,6 +491,11 @@ export const useAutoSave = ({
     // It handles both text and file drafts, ensuring that the user's input is preserved
     // across different conversations.
 
+    carriedRef.current.forEach((copy, id) => {
+      if (id !== conversationDraftId) {
+        copy.left = true;
+      }
+    });
     if (!saveDrafts || conversationId == null || conversationId === '') {
       return;
     }
@@ -540,9 +549,8 @@ export const useAutoSave = ({
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
     if (startsRun) {
-      carriedRef.current.set(conversationDraftId ?? '', textAreaRef?.current?.value ?? '');
-    } else if (conversationId) {
-      carriedRef.current.delete(conversationId);
+      const text = textAreaRef?.current?.value ?? '';
+      carriedRef.current.set(conversationDraftId ?? '', { text, left: false });
     }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&

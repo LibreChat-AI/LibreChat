@@ -1212,49 +1212,50 @@ describe('useAutoSave — typing as a run finishes', () => {
     expect(mockSetValue).not.toHaveBeenCalledWith('text', '');
   });
 
-  it.each(['drafted before the rerun', 'drafted before the rerun, then finished'])(
-    'does not bring back words queued during a rerun: %s',
-    (queued) => {
-      (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
-      const textAreaRef = makeTextAreaRef();
-      const { result, rerender } = renderHook(
-        ({ isSubmitting }: { isSubmitting: boolean }) =>
-          useAutoSave({
-            isSubmitting,
-            conversationId: 'convo-1',
-            textAreaRef,
-            files: new Map(),
-            setFiles: jest.fn(),
-          }),
-        { initialProps: { isSubmitting: false } },
-      );
-      act(() => {
-        type(textAreaRef, 'drafted before the rerun');
-        jest.advanceTimersByTime(50);
-        rerender({ isSubmitting: true });
-      });
-      /** The run re-keyed the composer, so its newest listener is the one still attached. */
-      const [, listen] = (textAreaRef.current!.addEventListener as unknown as jest.Mock).mock.calls
-        .filter(([event]) => event === 'input')
-        .at(-1)!;
-      act(() => {
-        textAreaRef.current!.value = queued;
-        listen({ target: { value: queued } });
-        jest.advanceTimersByTime(50);
-      });
-      expect(actualUtils.getDraft(actualUtils.getPendingDraftId(0))).toBe(queued);
-      act(() => {
-        result.current.consumeDraft();
-        textAreaRef.current!.value = '';
-      });
-      act(() => {
-        rerender({ isSubmitting: false });
-      });
+  it.each([
+    'drafted before the rerun',
+    'drafted before the rerun, then finished',
+    'rewritten before it was queued',
+  ])('does not bring back words queued during a rerun: %s', (queued) => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ isSubmitting }: { isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId: 'convo-1',
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'drafted before the rerun');
+      jest.advanceTimersByTime(50);
+      rerender({ isSubmitting: true });
+    });
+    /** The run re-keyed the composer, so its newest listener is the one still attached. */
+    const [, listen] = (textAreaRef.current!.addEventListener as unknown as jest.Mock).mock.calls
+      .filter(([event]) => event === 'input')
+      .at(-1)!;
+    act(() => {
+      textAreaRef.current!.value = queued;
+      listen({ target: { value: queued } });
+      jest.advanceTimersByTime(50);
+    });
+    expect(actualUtils.getDraft(actualUtils.getPendingDraftId(0))).toBe(queued);
+    act(() => {
+      result.current.consumeDraft();
+      textAreaRef.current!.value = '';
+    });
+    act(() => {
+      rerender({ isSubmitting: false });
+    });
 
-      expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
-      expect(mockSetValue).toHaveBeenLastCalledWith('text', '');
-    },
-  );
+    expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    expect(mockSetValue).toHaveBeenLastCalledWith('text', '');
+  });
 
   it('keeps the draft of another chat that reads like the one a rerun carried', () => {
     (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
@@ -1399,6 +1400,42 @@ describe('useAutoSave — typing as a run finishes', () => {
     });
 
     expect(actualUtils.getDraft('convo-1')).toBe('continue');
+  });
+
+  it('keeps an unsent draft when other words are queued after a visit elsewhere', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'important draft');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: false });
+    });
+    /** A send there consumes the temporary key both chats use. */
+    actualUtils.clearAllDrafts(actualUtils.getPendingDraftId(0));
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'a quick question';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('important draft');
   });
 
   it('still restores the pending draft when a run starts under an empty composer', () => {
