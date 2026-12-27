@@ -93,5 +93,5 @@ export async function publishHeldArtifacts({
   if (!append) return;
   const { conversationId, messageId } = response;
   const held = await readArtifacts(getMessages, { userId, conversationId, messageId });
-  if (held.ok && held.value.length) response.attachments = held.value;
+  if (held.ok) response.attachments = held.value;
 }

@@ -5018,34 +5018,40 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       },
     );
 
-    it('publishes the files the saved answer holds when they could not be read first', async () => {
-      const earlier = { type: 'image', file_id: 'earlier' };
-      const artifact = { type: 'image', file_id: 'new-1' };
-      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
-      let reads = 0;
-      mockGetMessages.mockImplementation(async (_filter, select) => {
-        if (select !== 'attachments') {
-          return [];
-        }
-        reads += 1;
-        if (reads === 1) {
-          throw new Error('down');
-        }
-        return [{ attachments: [earlier, artifact] }];
-      });
-      mockSaveMessage.mockImplementation(async (_ctx, message) => message);
-      mockInitializeClient.mockResolvedValue({
-        client: makeClient({ artifactPromises: [Promise.resolve(artifact)] }),
-        userMCPAuthMap: {},
-      });
+    const earlier = { type: 'image', file_id: 'earlier' };
+    const added = { type: 'image', file_id: 'new-1' };
+    it.each([
+      ['both files', [earlier, added]],
+      ['no file once all are trashed', []],
+    ])(
+      'publishes what the saved answer holds (%s) when it could not be read first',
+      async (_case, held) => {
+        mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+        let reads = 0;
+        mockGetMessages.mockImplementation(async (_filter, select) => {
+          if (select !== 'attachments') {
+            return [];
+          }
+          reads += 1;
+          if (reads === 1) {
+            throw new Error('down');
+          }
+          return [{ attachments: held }];
+        });
+        mockSaveMessage.mockImplementation(async (_ctx, message) => message);
+        mockInitializeClient.mockResolvedValue({
+          client: makeClient({ artifactPromises: [Promise.resolve(added)] }),
+          userMCPAuthMap: {},
+        });
 
-      await post(approveBody());
-      await settled;
-      await flush();
+        await post(approveBody());
+        await settled;
+        await flush();
 
-      const [, finalEvent] = mockGenerationJobManager.publishTerminalClaim.mock.calls[0];
-      expect(finalEvent.responseMessage.attachments).toEqual([earlier, artifact]);
-    });
+        const [, finalEvent] = mockGenerationJobManager.publishTerminalClaim.mock.calls[0];
+        expect(finalEvent.responseMessage.attachments).toEqual(held);
+      },
+    );
 
     it('persists the resumed run context calibration (contextMeta) onto the saved response', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
