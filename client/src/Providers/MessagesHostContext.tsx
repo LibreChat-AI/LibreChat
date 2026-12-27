@@ -104,11 +104,16 @@ function useAppMessageCopy({ message, searchResults, variant }: MessageCopyInput
     searchResults,
     variant: clipboardSource.variant ?? variant,
   });
-  const canCopy = useMemo(
-    () => hasCopyableText({ ...clipboardSource, searchResults }),
-    [clipboardSource, searchResults],
-  );
-  return { copyToClipboard, canCopy };
+  // Streaming rows can unmount without ever showing the copy action.
+  return useMemo(() => {
+    let available: boolean | undefined;
+    return {
+      copyToClipboard,
+      get canCopy() {
+        return (available ??= hasCopyableText({ ...clipboardSource, searchResults }));
+      },
+    };
+  }, [clipboardSource, searchResults, copyToClipboard]);
 }
 
 function useAppGetMessages(): () => TMessage[] | undefined {

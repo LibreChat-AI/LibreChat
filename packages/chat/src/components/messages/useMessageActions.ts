@@ -113,9 +113,9 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     regenerate(message, { addedConvo: getAddedConvo() });
   }, [chatContext, isCreatedByUser, message, regenerate, getAddedConvo]);
 
-  const { copyToClipboard, canCopy } = messagesHost.useMessageCopy({ message, searchResults });
+  const copy = messagesHost.useMessageCopy({ message, searchResults });
 
-  const getCanCopy = useCallback(() => canCopy, [canCopy]);
+  const getCanCopy = useCallback(() => copy.canCopy, [copy]);
 
   const messageLabel = useMemo(() => {
     if (message?.isCreatedByUser === true) {
@@ -180,7 +180,7 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     }),
     handleFeedback: feedbackEnabled ? handleFeedback : undefined,
     handleContinue,
-    copyToClipboard,
+    copyToClipboard: copy.copyToClipboard,
     regenerateMessage,
   };
 }
