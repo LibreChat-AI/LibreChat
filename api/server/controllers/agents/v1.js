@@ -26,10 +26,9 @@ const {
   getAgentUploadTools,
   getAgentChatParameters,
   getAgentListAvatarRefreshKey,
-  collectToolResourceFileIds,
   normalizeToolResourceFiles,
   resolveDuplicateToolResources,
-  stripFileIdsFromToolResources,
+  pruneToolResourceFileIds,
   inspectContent,
   checkActionContent,
   extractFileContent,
@@ -249,51 +248,11 @@ const filterAuthorizedTools = (params) =>
  * @param {string} params.logPrefix
  * @returns {Promise<number>} Count of removed file references.
  */
-const pruneToolResourceFileIdsForAgent = async ({
-  tool_resources,
-  ownerIds,
-  existingToolResources,
-  logPrefix,
-}) => {
-  const referencedFileIds = collectToolResourceFileIds(tool_resources);
-  if (referencedFileIds.length === 0) {
-    return 0;
-  }
-  const ownerIdSet = new Set(
-    (Array.isArray(ownerIds) ? ownerIds : [ownerIds])
-      .filter(Boolean)
-      .map((ownerId) => ownerId.toString()),
-  );
-  const existingFileIds = new Set(collectToolResourceFileIds(existingToolResources ?? {}));
-
-  try {
-    const files = await db.getFiles({ file_id: { $in: referencedFileIds } }, null, {
-      file_id: 1,
-      user: 1,
-    });
-    const allowedIds = new Set(
-      (files ?? [])
-        .filter((file) => {
-          if (!file.user) {
-            return false;
-          }
-          return existingFileIds.has(file.file_id) || ownerIdSet.has(file.user.toString());
-        })
-        .map((file) => file.file_id),
-    );
-    const disallowedIds = referencedFileIds.filter((id) => !allowedIds.has(id));
-    if (disallowedIds.length > 0) {
-      logger.warn(`${logPrefix} Pruning ${disallowedIds.length} invalid file reference(s)`);
-      return stripFileIdsFromToolResources(tool_resources, disallowedIds).removedCount;
-    }
-    return 0;
-  } catch (fileCheckError) {
-    logger.warn(`${logPrefix} File ownership check failed, pruning incoming file references`, {
-      error: fileCheckError?.message,
-    });
-    return stripFileIdsFromToolResources(tool_resources, referencedFileIds).removedCount;
-  }
-};
+const pruneToolResourceFileIdsForAgent = (params) =>
+  pruneToolResourceFileIds({
+    ...params,
+    getFiles: db.getFiles,
+  });
 
 /**
  * The collaborators that decide which tools this request's user may attach.

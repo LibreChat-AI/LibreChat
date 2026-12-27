@@ -2705,25 +2705,30 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(agentInDb.tool_resources.file_search.file_ids).toEqual([orphan]);
       });
 
-      test('prunes incoming file_ids when the file ownership check fails', async () => {
+      test('fails the write and keeps existing file references when the file lookup fails', async () => {
         const db = require('~/models');
+        const keeper = `file_${uuidv4()}`;
+        await createFileDoc(keeper, existingAgentAuthorId);
+        await Agent.updateOne(
+          { id: existingAgentId },
+          { $set: { tool_resources: { file_search: { file_ids: [keeper] } } } },
+        );
+        const before = await Agent.findOne({ id: existingAgentId }).lean();
         jest.spyOn(db, 'getFiles').mockRejectedValueOnce(new Error('transient DB error'));
 
-        const orphan = `file_${uuidv4()}`;
         mockReq.user.id = existingAgentAuthorId.toString();
         mockReq.params.id = existingAgentId;
         mockReq.body = {
-          name: 'Save Succeeds',
-          tool_resources: { file_search: { file_ids: [orphan] } },
+          name: 'Should Not Save',
+          tool_resources: { file_search: { file_ids: [keeper] } },
         };
 
         await updateAgentHandler(mockReq, mockRes);
 
-        expect(mockRes.status).not.toHaveBeenCalledWith(500);
-        expect(mockRes.json).toHaveBeenCalled();
+        expect(mockRes.status).toHaveBeenCalledWith(500);
         const agentInDb = await Agent.findOne({ id: existingAgentId }).lean();
-        expect(agentInDb.name).toBe('Save Succeeds');
-        expect(agentInDb.tool_resources.file_search.file_ids).toEqual([]);
+        expect(agentInDb.name).toBe(before.name);
+        expect(agentInDb.tool_resources.file_search.file_ids).toEqual([keeper]);
       });
 
       test('strips file_ids owned by another user from incoming tool_resources', async () => {
