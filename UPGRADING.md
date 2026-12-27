@@ -1,5 +1,19 @@
 # Upgrading LibreChat
 
+## Agent API calls whose model gives no answer
+
+After v0.9.0-rc1, a Chat Completions or Responses call ends with an error when
+the model stopped without writing anything. It used to return status 200 with an
+empty answer. A plain request now gets status 502, a stream ends with an error,
+and a background response ends as `failed`. The code is `model_no_answer`, or
+`model_tool_call_failed` if the model could not write a valid tool call.
+
+A program that treats an empty answer as success needs to handle these codes.
+The agent may already have used its tools, so sending the request again can
+repeat what they did. The plain error carries `x-should-retry: false`, which
+stops the automatic retries of the official OpenAI clients. If your client
+retries on status 502 and ignores that header, turn its retries off.
+
 ## Slack channels and the `users:read` scope
 
 After v0.9.0-rc1, a Slack channel with its own bot token answers only once Slack
