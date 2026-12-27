@@ -48,6 +48,25 @@ export class AgentRunBalanceError extends Error {
   }
 }
 
+type NoAnswerCode = ErrorTypes.MODEL_NO_ANSWER | ErrorTypes.MODEL_TOOL_CALL_FAILED;
+
+const NO_ANSWER_MESSAGES: Record<NoAnswerCode, string> = {
+  [ErrorTypes.MODEL_NO_ANSWER]:
+    'The model stopped without writing an answer. Try again, or rephrase your message.',
+  [ErrorTypes.MODEL_TOOL_CALL_FAILED]:
+    'The model stopped before answering because it could not make a valid tool call. Try again, or rephrase your message.',
+};
+
+/** An API run whose model stopped without an answer, under the codes web chat shows for it. */
+export class ModelNoAnswerError extends Error {
+  readonly status = 502;
+
+  constructor(readonly code: NoAnswerCode) {
+    super(NO_ANSWER_MESSAGES[code]);
+    this.name = 'ModelNoAnswerError';
+  }
+}
+
 /**
  * The selected agent no longer exists. Thrown where a run first needs it, for requesters whose
  * capability skips the chat route's agent check, so the turn names the same code that check's 404
@@ -484,6 +503,9 @@ export function getAgentErrorMetadata(
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  if (error instanceof ModelNoAnswerError) {
+    return { status: error.status, code: error.code };
   }
   // The request left the model nothing to read, which its sender can put right.
   if (isNothingToSendError(error)) {

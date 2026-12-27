@@ -171,7 +171,8 @@ export function registerDeploymentPluginHooks(
   for (const plugin of getExecutableHookPlugins()) {
     const document = plugin.hooks?.document;
     const plan = plugin.hooks?.plan;
-    if (document === undefined || plan === undefined) {
+    const pluginData = plugin.dataDirectory;
+    if (document === undefined || plan === undefined || pluginData === undefined) {
       continue;
     }
     const pluginId = plugin.manifest.name;
@@ -180,7 +181,7 @@ export function registerDeploymentPluginHooks(
       options.context?.userId,
       createCommandExecutor({
         pluginRoot: plugin.root,
-        pluginData: plugin.dataDirectory,
+        pluginData,
         allowAskDecision: options.askDecisionSupported === true,
       }),
     );

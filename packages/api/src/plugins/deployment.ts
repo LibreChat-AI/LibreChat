@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '@librechat/data-schemas';
-import type { MCPOptions } from 'librechat-data-provider';
+import type { MCPOptions, TCustomConfig } from 'librechat-data-provider';
 import type { LoadedPlugin, PluginDiagnostic } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { DeploymentSkill } from '~/skills';
@@ -11,13 +11,15 @@ import {
   DEPLOYMENT_PLUGIN_DATA_DIR_ENV,
   DEFAULT_DEPLOYMENT_PLUGIN_DATA_DIR,
 } from './constants';
-import { nameServers } from './names';
+import { nameServers, nameSkills } from './names';
 import { loadPlugin } from './load';
 
 export interface DeploymentPluginOptions {
   projectRoot?: string;
   env?: NodeJS.ProcessEnv;
   hookCapabilities?: PluginHookCapabilities;
+  /** `agentPlugins` of librechat.yaml. */
+  config?: TCustomConfig['agentPlugins'];
 }
 
 interface DirectoryResolution {
@@ -58,8 +60,8 @@ export function resolveDeploymentPluginDataDirectory(
 
 /**
  * Holds the plugins installed by the operator. Names are unique across the
- * registry: a later plugin declaring an already-claimed plugin or skill name
- * loses and the conflict is reported. Its MCP servers get a name of their own.
+ * registry: a later plugin declaring an already-claimed plugin name is refused,
+ * while its skills and MCP servers get names of their own.
  */
 export class DeploymentPluginRegistry {
   private readonly plugins: LoadedPlugin[] = [];
@@ -95,17 +97,22 @@ export class DeploymentPluginRegistry {
     }
     this.pluginsByName.set(plugin.manifest.name, plugin);
 
+    const skillNames = nameSkills(
+      plugin.skills.map((skill) => skill.name),
+      plugin.manifest.name,
+      new Set(this.skillsByName.keys()),
+    );
     for (const skill of plugin.skills) {
-      if (this.skillsByName.has(skill.name)) {
+      const name = skillNames.get(skill.name) ?? skill.name;
+      if (name !== skill.name) {
         plugin.diagnostics.push({
-          code: 'skill_invalid',
+          code: 'skill_renamed',
           severity: 'warning',
-          message: `Skill "${skill.name}" is already provided by another plugin and was skipped`,
+          message: `Skill "${skill.name}" is called "${name}" in LibreChat`,
           location: `${plugin.manifest.name}/skills/${skill.name}`,
         });
-        continue;
       }
-      this.skillsByName.set(skill.name, skill);
+      this.skillsByName.set(name, { ...skill, name });
     }
 
     const claimedServers = new Set(this.serversByName.keys());
@@ -187,7 +194,6 @@ export async function loadPluginsFromDirectory(
   }
 
   const dataRoot = resolveDeploymentPluginDataDirectory(options);
-  await fs.promises.mkdir(dataRoot, { recursive: true });
 
   const candidates = entries
     .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
@@ -198,6 +204,7 @@ export async function loadPluginsFromDirectory(
     candidates.map((candidate) =>
       loadPlugin(candidate, {
         dataRoot,
+        maxLinkedFiles: options.config?.maxLinkedFiles,
         ...(options.hookCapabilities !== undefined && {
           hookCapabilities: options.hookCapabilities,
         }),

@@ -1,19 +1,22 @@
 import fs from 'fs';
 import path from 'path';
-import type { PluginDiagnostic, PluginLoadResult, PluginManifest } from './types';
+import type { PluginDiagnostic, PluginLoadResult } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { PluginHooksResult } from './hooks';
+import type { ManifestResult } from './manifest';
+import { loadPluginHooks, reportPortableHooks, reportUnexecutedHooks } from './hooks';
 import { realpathAllowingMissing, resolveWithinRoot } from './paths';
 import { PLUGIN_MANIFEST_FILE, PLUGIN_MCP_FILE } from './constants';
-import { loadPluginHooks, reportUnexecutedHooks } from './hooks';
-import { readMcpConfig, schemaVersion } from './mcp';
 import { validateManifest } from './manifest';
 import { loadPluginSkills } from './skills';
+import { readMcpConfig } from './mcp';
 
 export interface LoadPluginOptions {
   /** Root under which each plugin's persistent `PLUGIN_DATA` directory is created. */
   dataRoot: string;
   hookCapabilities?: PluginHookCapabilities;
+  /** Files and folders the skills of one plugin may read through symlinks. */
+  maxLinkedFiles?: number;
 }
 
 function rejected(root: string, diagnostics: PluginDiagnostic[]): PluginLoadResult {
@@ -88,12 +91,11 @@ async function readMcpDocument(
   }
 }
 
-async function readManifest(
-  realRoot: string,
-): Promise<{ manifest?: PluginManifest; diagnostics: PluginDiagnostic[] }> {
+async function readManifest(realRoot: string): Promise<ManifestResult> {
   const manifestPath = await resolveWithinRoot(realRoot, PLUGIN_MANIFEST_FILE);
   if (manifestPath === null) {
     return {
+      status: 'rejected',
       diagnostics: [
         {
           code: 'path_escape',
@@ -111,6 +113,7 @@ async function readManifest(
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
     return {
+      status: 'rejected',
       diagnostics: [
         {
           code: missing ? 'manifest_missing' : 'manifest_unreadable',
@@ -129,6 +132,7 @@ async function readManifest(
     document = JSON.parse(raw);
   } catch (error) {
     return {
+      status: 'rejected',
       diagnostics: [
         {
           code: 'manifest_invalid_json',
@@ -140,11 +144,43 @@ async function readManifest(
     };
   }
 
-  const result = validateManifest(document);
-  if (result.status === 'rejected') {
-    return { diagnostics: result.diagnostics };
+  return validateManifest(document);
+}
+
+/** Creates a plugin's writable data directory and resolves it, or says why there is none (§9.1). */
+async function openDataDirectory(
+  directory: string,
+): Promise<{ directory?: string; diagnostics: PluginDiagnostic[] }> {
+  try {
+    await fs.promises.mkdir(directory, { recursive: true });
+    await fs.promises.access(directory, fs.constants.W_OK);
+  } catch (error) {
+    return {
+      diagnostics: [
+        {
+          code: 'data_directory_unavailable',
+          severity: 'error',
+          message: `The persistent data directory is not available for writing, so this plugin starts no programs (stdio MCP servers, hooks): ${errorMessage(error)}`,
+          location: directory,
+        },
+      ],
+    };
   }
-  return { manifest: result.manifest, diagnostics: result.diagnostics };
+  return { directory: await realpathAllowingMissing(directory), diagnostics: [] };
+}
+
+/** Hook commands are subprocesses, so they run only for a plugin that has its data directory. */
+async function readHooks(
+  realRoot: string,
+  capabilities: PluginHookCapabilities | undefined,
+  dataDirectory: string | undefined,
+): Promise<PluginHooksResult> {
+  if (capabilities === undefined) {
+    return { diagnostics: await reportUnexecutedHooks(realRoot) };
+  }
+  return dataDirectory === undefined
+    ? { diagnostics: [] }
+    : loadPluginHooks(realRoot, capabilities);
 }
 
 /**
@@ -157,49 +193,38 @@ export async function loadPlugin(
   options: LoadPluginOptions,
 ): Promise<PluginLoadResult> {
   const realRoot = await realpathAllowingMissing(root);
-  const { manifest, diagnostics: manifestDiagnostics } = await readManifest(realRoot);
-  if (manifest === undefined) {
-    return rejected(realRoot, manifestDiagnostics);
+  const result = await readManifest(realRoot);
+  if (result.status === 'rejected') {
+    return rejected(realRoot, result.diagnostics);
   }
 
-  const diagnostics: PluginDiagnostic[] = [...manifestDiagnostics];
-  const dataDirectory = path.join(options.dataRoot, manifest.name);
-  try {
-    await fs.promises.mkdir(dataDirectory, { recursive: true });
-  } catch (error) {
-    return rejected(realRoot, [
-      ...diagnostics,
-      {
-        code: 'data_directory_unavailable',
-        severity: 'error',
-        message: `The persistent data directory could not be created: ${errorMessage(error)}`,
-        location: dataDirectory,
-      },
-    ]);
-  }
-  const realDataDirectory = await realpathAllowingMissing(dataDirectory);
+  const { manifest, version } = result;
+  const data = await openDataDirectory(path.join(options.dataRoot, manifest.name));
+  const dataDirectory = data.directory;
 
-  const [skillsResult, mcpDocument, hooksResult] = await Promise.all([
-    loadPluginSkills(realRoot, manifest.name),
+  const [skillsResult, mcpDocument, hooksResult, portableHooks] = await Promise.all([
+    loadPluginSkills(realRoot, manifest.name, options.maxLinkedFiles),
     readMcpDocument(realRoot),
-    options.hookCapabilities === undefined
-      ? reportUnexecutedHooks(realRoot).then<PluginHooksResult>((diagnostics) => ({ diagnostics }))
-      : loadPluginHooks(realRoot, options.hookCapabilities),
+    readHooks(realRoot, options.hookCapabilities, dataDirectory),
+    reportPortableHooks(realRoot, version),
   ]);
 
-  diagnostics.push(
+  const diagnostics: PluginDiagnostic[] = [
+    ...result.diagnostics,
+    ...data.diagnostics,
     ...skillsResult.diagnostics,
     ...mcpDocument.diagnostics,
     ...hooksResult.diagnostics,
-  );
+    ...portableHooks,
+  ];
 
   const mcpResult =
     mcpDocument.document === undefined
       ? { servers: [], diagnostics: [] }
       : await readMcpConfig(mcpDocument.document, {
           realRoot,
-          dataDirectory: realDataDirectory,
-          declaredVersion: schemaVersion(manifest.$schema) ?? '',
+          dataDirectory,
+          declaredVersion: version,
         });
   diagnostics.push(...mcpResult.diagnostics);
 
@@ -207,7 +232,7 @@ export async function loadPlugin(
     status: 'loaded',
     plugin: {
       root: realRoot,
-      dataDirectory: realDataDirectory,
+      ...(dataDirectory !== undefined && { dataDirectory }),
       manifest,
       skills: skillsResult.skills,
       mcpServers: mcpResult.servers,

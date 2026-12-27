@@ -1,6 +1,6 @@
 import { normalizeServerName } from 'librechat-data-provider';
 import type { PluginMcpServer } from './types';
-import { mergePluginServers, nameServers, nameSkill } from './names';
+import { mergePluginServers, nameServers, nameSkills } from './names';
 import { MCP_PLUGIN_SOURCE } from '~/utils/env';
 
 function server(name: string): PluginMcpServer {
@@ -57,7 +57,7 @@ describe('nameServers', () => {
   });
 });
 
-describe('nameSkill', () => {
+describe('nameSkills', () => {
   const long = 'a'.repeat(64);
 
   it.each([
@@ -70,7 +70,15 @@ describe('nameSkill', () => {
     [long, 'acme', [long], `${'a'.repeat(62)}-2`],
     ['claude', 'acme', ['acme-claude'], 'skill-claude-2'],
   ])('calls %s of %s, with %j taken, %s', (name, plugin, claimed, expected) => {
-    expect(nameSkill(name, plugin, new Set(claimed))).toBe(expected);
+    expect(nameSkills([name], plugin, new Set(claimed)).get(name)).toBe(expected);
+  });
+
+  it('serves the skills first whose own names are free', () => {
+    const names = nameSkills(['review', 'acme-review'], 'acme', new Set(['review']));
+    expect([...names]).toEqual([
+      ['acme-review', 'acme-review'],
+      ['review', 'review-2'],
+    ]);
   });
 });
 

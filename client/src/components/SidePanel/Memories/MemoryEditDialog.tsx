@@ -111,7 +111,7 @@ export default function MemoryEditDialog({
   const showValueError = hasUpdateAccess && (touched.value || value !== '');
 
   const handleSave = () => {
-    if (!hasUpdateAccess || !memory || !memoryAddress) {
+    if (!hasUpdateAccess || !memory || !memoryAddress || isLoading) {
       return;
     }
 
@@ -224,6 +224,7 @@ export default function MemoryEditDialog({
                 placeholder={localize('com_ui_enter_key')}
                 className="w-full"
                 disabled={!hasUpdateAccess}
+                readOnly={isLoading}
                 aria-invalid={showKeyError && keyError != null}
                 aria-describedby="memory-key-message"
               />
@@ -251,6 +252,7 @@ export default function MemoryEditDialog({
                 className="text-text-primary max-h-[45vh] min-h-[11.25rem] w-full resize-y py-2 disabled:cursor-not-allowed disabled:opacity-50"
                 rows={8}
                 disabled={!hasUpdateAccess}
+                readOnly={isLoading}
                 aria-invalid={showValueError && valueError != null}
                 aria-describedby="memory-value-message"
               />

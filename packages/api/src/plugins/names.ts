@@ -69,13 +69,8 @@ function isSkillName(name: string): boolean {
   return validateSkillName(name).length === 0;
 }
 
-/**
- * The name a plugin skill has in LibreChat: its own, unless another plugin has it already or it is
- * a word of the app such as `help`. Then the plugin name goes in front, or, where that makes no
- * valid skill name, a number behind.
- */
-export function nameSkill(name: string, pluginName: string, claimed: ReadonlySet<string>): string {
-  const fits = (candidate: string) => isSkillName(candidate) && !claimed.has(candidate);
+function chooseSkillName(name: string, pluginName: string, taken: ReadonlySet<string>): string {
+  const fits = (candidate: string) => isSkillName(candidate) && !taken.has(candidate);
   if (fits(name)) {
     return name;
   }
@@ -89,10 +84,31 @@ export function nameSkill(name: string, pluginName: string, claimed: ReadonlySet
   };
   const base = isSkillName(number(name, 2)) ? name : `skill-${name}`;
   let count = 2;
-  while (claimed.has(number(base, count))) {
+  while (taken.has(number(base, count))) {
     count += 1;
   }
   return number(base, count);
+}
+
+/**
+ * The names the skills of one plugin have in LibreChat, by the names they declare. A skill keeps
+ * its own, unless another plugin has it already or it is a word of the app such as `help`. Then the
+ * plugin name goes in front, or, where that makes no valid name, a number behind.
+ */
+export function nameSkills(
+  names: readonly string[],
+  pluginName: string,
+  claimed: ReadonlySet<string>,
+): Map<string, string> {
+  const taken = new Set(claimed);
+  const chosen = new Map<string, string>();
+  const fitting = names.filter((name) => isSkillName(name) && !claimed.has(name));
+  for (const name of new Set([...fitting, ...names])) {
+    const result = chooseSkillName(name, pluginName, taken);
+    taken.add(result);
+    chosen.set(name, result);
+  }
+  return chosen;
 }
 
 type ServerRecord = Record<string, MCPOptions>;
