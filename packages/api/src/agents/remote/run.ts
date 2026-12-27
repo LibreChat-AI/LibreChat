@@ -679,6 +679,8 @@ export async function createRemoteRun(
         execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
       },
     );
+    const failure = signal.aborted ? undefined : ending.failure();
+    if (failure) throw failure;
     return ending.read();
   };
   return {

@@ -1,5 +1,25 @@
 import { asTurn } from '~/agents/chat/turn.helper';
-import { getBanIp } from './ban';
+import { getBanIp, getBanBody } from './ban';
+
+describe('getBanBody', () => {
+  const message = 'You are banned';
+
+  it.each(['/api/agents/v1', '/api/agents/v1/responses', '/api/agents/v1/agents'])(
+    'gives a caller of %s an error object',
+    (baseUrl) => {
+      expect(getBanBody({ baseUrl }, message)).toEqual({
+        error: { message, type: 'invalid_request_error', param: null, code: 'auth_banned' },
+      });
+    },
+  );
+
+  it.each(['/api/agents', '/api/agents/v10', '/api/auth', ''])(
+    'keeps the message of %s as it was',
+    (baseUrl) => {
+      expect(getBanBody({ baseUrl }, message)).toEqual({ message });
+    },
+  );
+});
 
 describe('getBanIp', () => {
   it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])(
