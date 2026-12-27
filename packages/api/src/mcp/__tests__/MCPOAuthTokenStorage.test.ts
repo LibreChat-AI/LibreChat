@@ -7,6 +7,8 @@
 
 import { Keyv } from 'keyv';
 import { inspect } from 'util';
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import { logger } from '@librechat/data-schemas';
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
@@ -899,55 +901,6 @@ describe('MCPTokenStorage', () => {
           metadataCredentialSetId: 'credential-set-new',
         }),
       );
-    });
-
-    it('keeps the earlier grant whole when completing a sign-in without a refresh token fails', async () => {
-      const storage = {
-        userId: 'u1',
-        serverName: 'srv1',
-        createToken: store.createToken,
-        updateToken: store.updateToken,
-        deleteTokens: store.deleteTokens,
-        findToken: store.findToken,
-        metadata: storedBindingMetadata,
-      };
-      const readRecords = () =>
-        Object.fromEntries(
-          store.getAll().map(({ type, token, metadata }) => [type, { token, metadata }]),
-        );
-      await MCPTokenStorage.storeTokens({
-        ...storage,
-        tokens: {
-          access_token: 'prior-access',
-          refresh_token: 'prior-refresh',
-          token_type: 'Bearer',
-          credential_set_id: credentialSetId,
-        },
-        clientInfo: { client_id: 'prior-client' },
-      });
-      const prior = readRecords();
-
-      await expect(
-        MCPTokenStorage.storeTokens({
-          ...storage,
-          tokens: {
-            access_token: 'new-access',
-            token_type: 'Bearer',
-            credential_set_id: 'credential-set-new',
-          },
-          clientInfo: { client_id: 'new-client' },
-          onStoreCommitted: async () => {
-            throw new Error('completion rejected');
-          },
-        }),
-      ).rejects.toThrow('completion rejected');
-
-      expect(Object.keys(prior).sort()).toEqual([
-        'mcp_oauth',
-        'mcp_oauth_client',
-        'mcp_oauth_refresh',
-      ]);
-      expect(readRecords()).toEqual(prior);
     });
 
     it('should create new access token with expires_in', async () => {
@@ -4097,5 +4050,75 @@ describe('MCPTokenStorage', () => {
         credential_set_id: result.credential_set_id,
       });
     });
+  });
+});
+
+describe('MCPTokenStorage against the token collection', () => {
+  /** The rest of this file replaces data-schemas; the collection needs the real methods. */
+  const { createModels, createMethods } =
+    jest.requireActual<typeof import('@librechat/data-schemas')>('@librechat/data-schemas');
+  let mongo: MongoMemoryServer;
+  let methods: ReturnType<typeof createMethods>;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    createModels(mongoose);
+    methods = createMethods(mongoose);
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo.stop();
+  });
+
+  it('keeps the earlier grant whole when completing a sign-in without a refresh token fails', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const storage = {
+      userId,
+      serverName: 'srv1',
+      createToken: methods.createToken,
+      updateToken: methods.updateToken,
+      deleteTokens: methods.deleteTokens,
+      findToken: methods.findToken,
+      metadata: storedBindingMetadata,
+    };
+    const readRecords = () =>
+      mongoose.models.Token.find({ userId }, { _id: 0, type: 1, token: 1, metadata: 1 })
+        .sort({ type: 1 })
+        .lean();
+    await MCPTokenStorage.storeTokens({
+      ...storage,
+      tokens: {
+        access_token: 'prior-access',
+        refresh_token: 'prior-refresh',
+        token_type: 'Bearer',
+        credential_set_id: credentialSetId,
+      },
+      clientInfo: { client_id: 'prior-client' },
+    });
+    const prior = await readRecords();
+
+    await expect(
+      MCPTokenStorage.storeTokens({
+        ...storage,
+        tokens: {
+          access_token: 'new-access',
+          token_type: 'Bearer',
+          credential_set_id: 'credential-set-new',
+        },
+        clientInfo: { client_id: 'new-client' },
+        onStoreCommitted: async () => {
+          throw new Error('completion rejected');
+        },
+      }),
+    ).rejects.toThrow('completion rejected');
+
+    expect(prior.map(({ type }) => type)).toEqual([
+      'mcp_oauth',
+      'mcp_oauth_client',
+      'mcp_oauth_refresh',
+    ]);
+    expect(await readRecords()).toEqual(prior);
   });
 });
