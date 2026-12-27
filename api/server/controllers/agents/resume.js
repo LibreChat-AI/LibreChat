@@ -1448,7 +1448,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       let eventActorRejection;
       try {
         const [eventParent, ownerAdmissible] = await Promise.all([
-          getConvo(userId, eventBinding.parentConversationId),
+          getConvo(userId, eventBinding.parentConversationId, { omitMessages: true }),
           isSubagentOwnerAdmissible(userId),
         ]);
         if (!ownerAdmissible) {
