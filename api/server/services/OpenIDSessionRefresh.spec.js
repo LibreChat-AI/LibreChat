@@ -174,7 +174,8 @@ const {
 
 const SECRET = 'test-secret';
 
-const makeJwt = (exp) => jwt.sign({ sub: 'user-123', exp }, SECRET);
+/** Without `iat`, so that a token built again is the same token in the next second too. */
+const makeJwt = (exp) => jwt.sign({ sub: 'user-123', exp }, SECRET, { noTimestamp: true });
 
 const DEFAULT_SESSION_IDENTITY = {
   appUserId: 'local-id-1',

@@ -375,7 +375,8 @@ export function extractSSEErrorMessage(error: unknown): SSEErrorDetails {
   /**
    * `SdkHttpError` and `SseError` carry the status, and their messages do not always repeat it —
    * "Failed to open SSE stream: Conflict" arrives here with no digits to scan, so reading the
-   * message alone classified a 409 as an unrecognized fatal error. Prefer the structured status; keep scanning the message for transports that only stringify it.
+   * message alone classified a 409 as an unrecognized fatal error. Prefer the structured status;
+   * keep scanning the message for transports that only stringify it.
    */
   const statusMatch = rawMessage.match(/\b(4\d{2}|5\d{2})\b/);
   const scannedStatus = statusMatch ? parseInt(statusMatch[1], 10) : undefined;

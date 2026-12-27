@@ -30,6 +30,7 @@ const {
   registerShutdownTask,
   createRunAsker,
   createRunCharges,
+  createExitSignal,
   awaitRunStorage,
   createRunSecrets,
   createProgramRunner,
@@ -158,7 +159,7 @@ const open = async ({ config, settings, address }) => {
   const { agents } = config.endpoints;
   runSignIn.use(createRunSignInClient(settings));
   ask = createRunAsker(settings);
-  db.runCharges.use(createRunCharges(settings));
+  db.runCharges.use(createRunCharges(settings, createExitSignal()));
   await runAsSystem(async () => {
     await initializeMCPs({ sealed: true });
     await initializeOAuthReconnectManager();

@@ -262,7 +262,8 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
   /** Stop hides its button at the click, while the run it stops can still be
    * releasing for a while: until FINAL lands the pane still reads as
    * submitting. That run takes nothing more, so nothing may be steered into
-   * it; a queued row waits for the idle pane and goes out as a new turn. */
+   * it: a message sent now is queued, and goes out as a new turn once the
+   * chat is free. What was queued before the stop stays for a click. */
   const stopping =
     isSubmitting &&
     activeGenerationCreatedAt != null &&
@@ -434,6 +435,7 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     composerDisabledRef,
     filesLoading,
     canSteer,
+    stopping,
     canControlGeneration,
     duringRunActive,
     effectiveAction,

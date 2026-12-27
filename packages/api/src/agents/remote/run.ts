@@ -307,6 +307,8 @@ export interface RemoteRun {
   /** Runs the model and its tools to the end, then settles what the run used. Returns why the run
    *  ended early, for one that reached a limit: what it wrote until then is its answer. */
   execute: () => Promise<EarlyEnding | undefined>;
+  /** Whether a model call has ended, so that a repeat would pay and use the tools once more. */
+  isSpent: () => boolean;
   /** The newest summary the run made of a conversation too long for its model. */
   readSummary: () => RunSummary | undefined;
   /** Why calls of the answer gave no result, by call. */
@@ -383,6 +385,7 @@ function collectAnswer(
       },
     };
   }
+  let spent = false;
   let summary: RunSummary | undefined;
   const summarized = handlers?.[GraphEvents.ON_SUMMARIZE_COMPLETE];
   collecting[GraphEvents.ON_SUMMARIZE_COMPLETE] = {
@@ -398,6 +401,7 @@ function collectAnswer(
   const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
   collecting[GraphEvents.CHAT_MODEL_END] = {
     handle: (name, data: ModelEnd | undefined, metadata, ...rest) => {
+      spent = true;
       ending.record(data?.output, metadata);
       collectGoogleThoughtSignatures(signatures, data?.output);
       return modelEnd?.handle(name, data, metadata, ...rest);
@@ -506,6 +510,7 @@ function collectAnswer(
   return {
     contentParts,
     handlers: collecting,
+    isSpent: () => spent,
     readSummary: () => summary,
     readCauses: () => causes,
     readRatings: () => ratings,
@@ -693,6 +698,7 @@ export async function createRemoteRun(
   return {
     run: loop.run,
     execute,
+    isSpent: answer.isSpent,
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
     readRatings: answer.readRatings,

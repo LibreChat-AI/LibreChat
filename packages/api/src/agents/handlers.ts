@@ -136,6 +136,16 @@ import {
   WORKSPACE_WRITE_MAX_BYTES,
 } from '~/code/workspace';
 import {
+  SKILL_MD,
+  MAX_AUTHORING_BYTES,
+  resolveSkillMdWrite,
+  splitSkillFrontmatter,
+  keepStoredFrontmatter,
+  validateSkillMdLimits,
+  parseSkillReadPath,
+  parseSkillAuthoringPath,
+} from '~/skills/markdown';
+import {
   noteSkillUsed,
   shouldGuideSkill,
   automaticCapSince,
@@ -145,15 +155,6 @@ import {
   logSkillLearningApplied,
   markAutomaticWriteApplied,
 } from '~/skills/learning';
-import {
-  SKILL_MD,
-  MAX_AUTHORING_BYTES,
-  resolveSkillMdWrite,
-  splitSkillFrontmatter,
-  keepStoredFrontmatter,
-  validateSkillMdLimits,
-  parseSkillAuthoringPath,
-} from '~/skills/markdown';
 import {
   createCodeApiRateLimitBudget,
   isAbortError,
@@ -4924,7 +4925,7 @@ async function handleReadFileCall(
   let relativePath: string;
   const explicitSkillNamespace = args.path.startsWith(SKILL_FILE_PREFIX);
   if (explicitSkillNamespace) {
-    const parsed = parseSkillAuthoringPath(args.path);
+    const parsed = parseSkillReadPath(args.path);
     if (typeof parsed === 'string') {
       return {
         toolCallId: tc.id,

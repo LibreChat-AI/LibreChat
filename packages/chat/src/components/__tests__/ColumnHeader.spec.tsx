@@ -133,6 +133,17 @@ describe('ColumnHeader', () => {
     expect(screen.getByText('MyGateway')).toBeInTheDocument();
   });
 
+  it.each([
+    { age: 'recent', createdAt: () => new Date(Date.now() - 180_000), text: '3 minutes ago' },
+    { age: 'older', createdAt: () => new Date('2026-06-12T12:00:00Z'), text: /Jun 12, 2026/ },
+  ])('keeps a $age time on one line, with the full date as its title', ({ createdAt, text }) => {
+    renderHeader({ createdAt: createdAt().toISOString() });
+
+    const time = screen.getByText(text);
+    expect(time).toHaveClass('truncate');
+    expect(time).toHaveAttribute('title', expect.stringMatching(/20\d\d/));
+  });
+
   it('shows an id it cannot place as it is, without its suffix', () => {
     renderHeader({ agentId: 'agent_unknown____2' });
 

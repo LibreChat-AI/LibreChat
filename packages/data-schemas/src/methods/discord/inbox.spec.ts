@@ -360,7 +360,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
 
   it('recovers saturated capacity when expired members outlive their inbox rows', async () => {
     const buckets = createDiscordBuckets(db);
-    const now = new Date();
+    const { now, sample } = pinClock();
     const id = 'inbox-orphan-recovery';
     const quota = {
       id,
@@ -368,21 +368,25 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       deadline: new Date(+now + 30_000),
       expires: new Date(+now + 60_000),
     };
-    await scope(async () => {
-      expect(await buckets.reserve(quota, 'original')).toBe(true);
-      await db.connection
-        .db!.collection<{
-          _id: string;
-          earliest: Date;
-          members: Record<string, Date>;
-        }>('discordbuckets')
-        .updateOne({ _id: id }, { $set: { earliest: now, 'members.original': now } });
-      expect(await buckets.reserve(quota, 'replacement')).toBe(true);
-      await buckets.release([id], 'original');
-      expect(await buckets.reserve(quota, 'another')).toBe(false);
-      await buckets.release([id], 'replacement');
-      expect(await buckets.reserve(quota, 'another')).toBe(true);
-    });
+    try {
+      await scope(async () => {
+        expect(await buckets.reserve(quota, 'original')).toBe(true);
+        await db.connection
+          .db!.collection<{
+            _id: string;
+            earliest: Date;
+            members: Record<string, Date>;
+          }>('discordbuckets')
+          .updateOne({ _id: id }, { $set: { earliest: now, 'members.original': now } });
+        expect(await buckets.reserve(quota, 'replacement')).toBe(true);
+        await buckets.release([id], 'original');
+        expect(await buckets.reserve(quota, 'another')).toBe(false);
+        await buckets.release([id], 'replacement');
+        expect(await buckets.reserve(quota, 'another')).toBe(true);
+      });
+    } finally {
+      sample.mockRestore();
+    }
   });
 
   it('delivers a saved direct response to a legacy gateway at the minute limit', async () => {
@@ -405,10 +409,15 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
           state: 'direct',
           reply: saved,
         });
-        const retries = await Promise.all([
-          store.submit(item, now, true),
-          store.submit(item, now, true),
-        ]);
+        /** The delivery that finds the other one still being admitted waits for it a moment, then
+         * answers `busy`, and the gateway sends it again. */
+        const deliver = async () => {
+          let outcome = await store.submit(item, now, true);
+          while (!outcome.ok && outcome.code === 'busy')
+            outcome = await store.submit(item, now, true);
+          return outcome;
+        };
+        const retries = await Promise.all([deliver(), deliver()]);
         expect(retries).toContainEqual({ ok: true, duplicate: false });
         expect(retries).toContainEqual({ ok: true, duplicate: true });
         const effects = createDiscordEffectStorage(db);

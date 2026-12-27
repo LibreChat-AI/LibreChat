@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   escapeRegExp,
   validateSkillBody,
+  PACKAGE_PATH_CHARS,
+  validateRelativePath,
   validateSkillFrontmatter,
   validateSkillDescription,
   normalizeSkillFrontmatterKeys,
@@ -44,24 +46,7 @@ function isValidSkillName(value: string): boolean {
   return /^[a-z0-9][a-z0-9-]*$/.test(value);
 }
 
-function isValidSkillFileRelativePath(value: string): boolean {
-  if (!value || value.length > 500) {
-    return false;
-  }
-  if (value.startsWith('/') || value.startsWith('\\')) {
-    return false;
-  }
-  if (!/^[a-zA-Z0-9._\-/]+$/.test(value)) {
-    return false;
-  }
-  const segments = value.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return false;
-  }
-  return value !== SKILL_MD && segments[0] !== SKILL_MD;
-}
-
-export function parseSkillAuthoringPath(filePath: string): ParsedSkillAuthoringPath | string {
+function parseSkillPath(filePath: string, chars?: RegExp): ParsedSkillAuthoringPath | string {
   if (!filePath.startsWith(SKILL_FILE_PREFIX)) {
     return `Only skill file paths are supported. Use "skills/{skillName}/SKILL.md" or "skills/{skillName}/{path}".`;
   }
@@ -74,7 +59,7 @@ export function parseSkillAuthoringPath(filePath: string): ParsedSkillAuthoringP
   if (!isValidSkillName(skillName)) {
     return `Invalid skill name "${skillName}". Skill names must be kebab-case.`;
   }
-  if (relativePath !== SKILL_MD && !isValidSkillFileRelativePath(relativePath)) {
+  if (relativePath !== SKILL_MD && validateRelativePath(relativePath, chars).length > 0) {
     return (
       `Invalid skill file path "${relativePath}". ` +
       'Paths must be relative and cannot contain empty, "." or ".." segments.'
@@ -86,6 +71,16 @@ export function parseSkillAuthoringPath(filePath: string): ParsedSkillAuthoringP
     relativePath,
     displayPath: `${SKILL_FILE_PREFIX}${skillName}/${relativePath}`,
   };
+}
+
+/** Parses the path of a skill file to create or edit. */
+export function parseSkillAuthoringPath(filePath: string): ParsedSkillAuthoringPath | string {
+  return parseSkillPath(filePath);
+}
+
+/** Parses the path of a skill file to read, which may come from an installed plugin. */
+export function parseSkillReadPath(filePath: string): ParsedSkillAuthoringPath | string {
+  return parseSkillPath(filePath, PACKAGE_PATH_CHARS);
 }
 
 export function deriveSkillDescription(body: string, skillName: string): string {

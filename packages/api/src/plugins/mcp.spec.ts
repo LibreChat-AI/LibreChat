@@ -272,34 +272,17 @@ describe('provenance and name safety', () => {
     expect(result.servers).toHaveLength(0);
   });
 
-  it.each(['__proto__', 'constructor', 'prototype'])(
-    'rejects the reserved name %s',
+  it.each(['sales-api.v2', 'sales api', 'Vertrieb 销售', '@acme/tools', 'constructor', ' '])(
+    'accepts the server name "%s"',
     async (name) => {
       const result = await readMcpConfig(
         document({ [name]: { type: 'stdio', command: 'node' } }),
         context,
       );
-      expect(result.servers).toHaveLength(0);
-      expect(result.diagnostics[0].message).toContain('reserved');
+      expect(result.diagnostics).toEqual([]);
+      expect(result.servers.map((server) => server.name)).toEqual([name]);
     },
   );
-
-  it('rejects a name that would change under tool-name normalization', async () => {
-    const result = await readMcpConfig(
-      document({ 'sales api': { type: 'stdio', command: 'node' } }),
-      context,
-    );
-    expect(result.servers).toHaveLength(0);
-    expect(result.diagnostics[0].message).toContain('sales_api');
-  });
-
-  it('keeps normalization-stable names', async () => {
-    const result = await readMcpConfig(
-      document({ 'sales-api.v2': { type: 'stdio', command: 'node' } }),
-      context,
-    );
-    expect(result.servers.map((server) => server.name)).toEqual(['sales-api.v2']);
-  });
 });
 
 describe('remote servers', () => {

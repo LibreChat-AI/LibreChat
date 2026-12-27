@@ -1,4 +1,106 @@
-import { persistViolationBan, checkStoredAccountBan, createRefreshUserLookup } from './ban';
+import { Keyv } from 'keyv';
+import { logger } from '@librechat/data-schemas';
+import {
+  persistViolationBan,
+  checkStoredAccountBan,
+  createRefreshUserLookup,
+  parseBanDuration,
+  banUserByEmail,
+} from './ban';
+
+describe('banUserByEmail', () => {
+  const objectId = (value: string) => ({ toString: () => value });
+  const setup = () => ({
+    email: 'shared@example.com',
+    duration: 60_000,
+    enabled: true,
+    store: new Keyv(),
+    findAccounts: jest.fn().mockResolvedValue([
+      { _id: objectId('first'), tenantId: 'a' },
+      { _id: objectId('second'), tenantId: 'b' },
+    ]),
+    deleteSessions: jest.fn().mockResolvedValue(undefined),
+  });
+
+  it('stores a ban the sign-in check reads for every account with the email', async () => {
+    const deps = setup();
+
+    await expect(banUserByEmail(deps)).resolves.toMatchObject({ ok: true });
+
+    for (const id of ['first', 'second']) {
+      await expect(checkStoredAccountBan(id, () => deps.store, true)).resolves.toBe(true);
+      expect(deps.deleteSessions).toHaveBeenCalledWith(id);
+    }
+  });
+
+  it('changes nothing while banning is off', async () => {
+    const deps = setup();
+
+    await expect(banUserByEmail({ ...deps, enabled: false })).resolves.toEqual({
+      ok: false,
+      error: { code: 'disabled' },
+    });
+
+    expect(deps.deleteSessions).not.toHaveBeenCalled();
+    await expect(checkStoredAccountBan('first', () => deps.store, true)).resolves.toBe(false);
+  });
+
+  it('reports an email that no account has', async () => {
+    const deps = setup();
+    deps.findAccounts.mockResolvedValue([]);
+
+    await expect(banUserByEmail(deps)).resolves.toEqual({
+      ok: false,
+      error: { code: 'unknown_email' },
+    });
+  });
+
+  it('keeps the sessions of an account whose ban is not stored, and logs why', async () => {
+    const deps = setup();
+    const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    jest
+      .spyOn(deps.store, 'set')
+      .mockRejectedValue(new TypeError('mongodb://admin:secret@db refused'));
+
+    await expect(banUserByEmail(deps)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'incomplete' },
+      accounts: [{ id: 'first', signedOut: false }, { id: 'second' }],
+    });
+
+    expect(deps.deleteSessions).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('[BAN] Failed to persist the account ban (TypeError)');
+    log.mockRestore();
+  });
+
+  it('reports sessions it could not remove, with the ban stored', async () => {
+    const deps = setup();
+    deps.deleteSessions.mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(banUserByEmail(deps)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'incomplete' },
+      accounts: [
+        { id: 'first', expiresAt: expect.any(Number), signedOut: false },
+        { id: 'second', signedOut: true },
+      ],
+    });
+  });
+});
+
+describe('parseBanDuration', () => {
+  it('reads a whole number in the given unit', () => {
+    expect(parseBanDuration('600000')).toBe(600_000);
+    expect(parseBanDuration(' 10 ', 60_000)).toBe(600_000);
+  });
+
+  it.each(['', '0', '-5', '1.5', '2h', 'abc', '1000*60', '8640000000000000'])(
+    'refuses %j',
+    (value) => {
+      expect(parseBanDuration(value)).toBeUndefined();
+    },
+  );
+});
 
 describe('persistViolationBan generation shutdown', () => {
   const violation = () => ({ user_id: 'owner', type: 'rate', violation_count: 20 });

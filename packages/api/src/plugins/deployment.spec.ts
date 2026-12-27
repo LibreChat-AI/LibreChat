@@ -166,25 +166,55 @@ describe('loadPluginsFromDirectory', () => {
       expect(registry.skills().map((skill) => skill.name)).toEqual(['from-first']);
     });
 
-    it('keeps the first skill and reports the duplicate', async () => {
-      await writePlugin('alpha', { 'skills/shared/SKILL.md': skillDocument('shared') });
-      await writePlugin('beta', { 'skills/shared/SKILL.md': skillDocument('shared') });
+    it('loads the same skill of two plugins under two names and reports it', async () => {
+      const files = {
+        'skills/shared/SKILL.md': skillDocument('shared'),
+        'skills/shared/a.md': 'a',
+      };
+      await writePlugin('alpha', files);
+      await writePlugin('beta', files);
 
       const registry = await load();
-      expect(registry.skills()).toHaveLength(1);
-      expect(registry.diagnostics().map((issue) => issue.message)).toContainEqual(
-        expect.stringContaining('already provided by another plugin'),
+      const skills = registry.skills();
+      expect(skills.map((skill) => skill.name)).toEqual(['shared', 'beta-shared']);
+      expect(new Set(skills.map((skill) => skill._id.toString())).size).toBe(2);
+      expect(new Set(skills.flatMap((skill) => skill.files.map((file) => file.file_id))).size).toBe(
+        2,
       );
+      expect(registry.diagnostics()).toEqual([
+        {
+          code: 'skill_renamed',
+          severity: 'warning',
+          message: 'Skill "shared" is called "beta-shared" in LibreChat',
+          location: 'beta/skills/shared',
+        },
+      ]);
     });
 
-    it('keeps the first MCP server and reports the duplicate', async () => {
-      const server = { github: { type: 'streamable-http', url: 'https://a.example/mcp' } };
-      await writePlugin('alpha', { 'mcp.json': mcpDocument(server) });
-      await writePlugin('beta', { 'mcp.json': mcpDocument(server) });
+    it('gives a skill named like a word of the app another name', async () => {
+      await writePlugin('alpha', { 'skills/help/SKILL.md': skillDocument('help') });
+      const registry = await load();
+      expect(registry.skills().map((skill) => skill.name)).toEqual(['alpha-help']);
+      expect(registry.diagnostics().map((issue) => issue.code)).toEqual(['skill_renamed']);
+    });
+
+    it('loads servers of one name from two plugins and says what the second is called', async () => {
+      const server = (host: string) =>
+        mcpDocument({ github: { type: 'streamable-http', url: `https://${host}/mcp` } });
+      await writePlugin('alpha', { 'mcp.json': server('a.example') });
+      await writePlugin('beta', { 'mcp.json': server('b.example') });
 
       const registry = await load();
-      expect(Object.keys(registry.mcpServers())).toEqual(['github']);
-      expect(registry.diagnostics().map((issue) => issue.code)).toContain('mcp_server_invalid');
+      expect(registry.mcpServers()).toMatchObject({
+        github: { url: 'https://a.example/mcp' },
+        'beta-github': { url: 'https://b.example/mcp', title: 'github' },
+      });
+      expect(registry.diagnostics()).toEqual([
+        expect.objectContaining({
+          code: 'mcp_server_renamed',
+          message: expect.stringContaining('"beta-github"'),
+        }),
+      ]);
     });
   });
 });

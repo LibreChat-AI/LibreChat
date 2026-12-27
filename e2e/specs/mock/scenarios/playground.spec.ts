@@ -366,6 +366,16 @@ async function twoTurns(page: Page) {
   await expect(messagesView(page).locator('[id^="playground-add-"]')).toHaveCount(4);
 }
 
+/** Where an element starts in the thread, however far the thread is scrolled. Shortly after a reply
+ *  the thread still follows its end, and playground mode makes it longer. */
+function topInThread(element: Element) {
+  const thread = element.closest('.scrollbar-gutter-stable');
+  if (!thread) throw new Error('The message is not in a thread');
+  return (
+    element.getBoundingClientRect().top - thread.getBoundingClientRect().top + thread.scrollTop
+  );
+}
+
 /** The Delete action in a turn's hover row, the same one the overflow menu offers outside playground. */
 async function deleteFromRow(page: Page, turn: number) {
   const row = messagesView(page).locator('.message-render').nth(turn);
@@ -396,11 +406,11 @@ test('playground lists Edit, Copy and Delete in the hover row and no overflow me
   // Normal chat keeps hover reveal on non-last turns on hover-capable viewports.
   if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) {
     const firstBody = rows.first().getByTestId('message-body');
-    const topInPlayground = await firstBody.evaluate((el) => el.getBoundingClientRect().top);
+    const topInPlayground = await firstBody.evaluate(topInThread);
     await page.getByRole('button', { name: 'Exit playground' }).click();
     await page.mouse.move(2, 2);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    const topInChat = await firstBody.evaluate((el) => el.getBoundingClientRect().top);
+    const topInChat = await firstBody.evaluate(topInThread);
     expect(Math.abs(topInChat - topInPlayground)).toBeLessThanOrEqual(1);
     await expect(rows.first().getByRole('button', { name: 'Edit', exact: true })).toHaveCSS(
       'opacity',
