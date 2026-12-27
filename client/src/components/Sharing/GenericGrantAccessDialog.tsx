@@ -50,6 +50,7 @@ export default function GenericGrantAccessDialog({
   canSharePublic: sharePublic,
   children,
   notice,
+  alone,
   extra,
   open,
   onOpenChange,
@@ -75,6 +76,8 @@ export default function GenericGrantAccessDialog({
   children?: React.ReactNode;
   /** A note the dialog shows above the people it is shared with. */
   notice?: React.ReactNode;
+  /** Says who has access while no person or group is added, where that is not only the viewer. */
+  alone?: React.ReactNode;
   /** A section of the resource's own below the people, which saves by itself. */
   extra?: React.ReactNode;
   /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
@@ -455,7 +458,7 @@ export default function GenericGrantAccessDialog({
                 {listed.length === 0 ? (
                   !isPublic && (
                     <p className="text-text-secondary py-4 text-center text-sm">
-                      {localize('com_ui_share_only_you')}
+                      {alone ?? localize('com_ui_share_only_you')}
                     </p>
                   )
                 ) : (

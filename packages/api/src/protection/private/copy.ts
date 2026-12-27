@@ -1,3 +1,4 @@
+import { PRIVATE_TEXT_MARKER } from 'librechat-data-provider';
 import type { MessageMethods } from '@librechat/data-schemas';
 import type { ShareContentPreflight } from '../../shared-links/protection';
 import { getPrivateTextInspectionTokens } from './submission';
@@ -9,6 +10,7 @@ type CopyMessage = {
   readonly privacyRevision?: string;
   readonly privateTextTokens?: readonly string[];
 };
+const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
 const copiedTokens = new WeakMap<object, readonly string[]>();
 
 /** Only native callers supply server-loaded source rows. External imports use the default. */
@@ -83,9 +85,7 @@ export function createNativeCopyPreflight(
     for (const message of snapshot.messages) {
       const tokens: string[] = [];
       if (message.isCreatedByUser === true && typeof message.text === 'string') {
-        for (const match of message.text.matchAll(
-          /\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_[a-f0-9]{32}\]/g,
-        )) {
+        for (const match of message.text.matchAll(storedMarker)) {
           if (trusted.has(match[0])) {
             tokens.push(match[0]);
           }

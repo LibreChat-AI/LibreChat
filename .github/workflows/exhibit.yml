@@ -9,6 +9,7 @@ on:
       - 'client/src/components/Exhibit/**'
       - 'client/src/components/Away/**'
       - 'client/src/components/Artifacts/ArtifactPreview.tsx'
+      - 'client/src/components/MCPUIResource/**'
       - 'client/src/data-provider/Exhibits/**'
       - 'client/vite.exhibit.config.ts'
       - 'e2e/exhibit/**'

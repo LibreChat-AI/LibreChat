@@ -1784,18 +1784,32 @@ describe('AuthContextProvider: role request priority', () => {
 });
 
 /** Makes every `localStorage` access throw, as a browser that blocks site data does. */
-const blockStorage = (): (() => void) => {
+const blockStorage = (): { restore: () => void; deny: jest.Mock<never, []> } => {
   const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  const deny = jest.fn((): never => {
+    throw new Error('SecurityError');
+  });
+  const blocked: Storage = {
+    get length(): number {
+      return deny();
+    },
+    key: deny,
+    getItem: deny,
+    setItem: deny,
+    removeItem: deny,
+    clear: deny,
+  };
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
-    get: () => {
-      throw new Error('SecurityError');
-    },
+    value: blocked,
   });
-  return () => {
-    if (descriptor) {
-      Object.defineProperty(window, 'localStorage', descriptor);
-    }
+  return {
+    deny,
+    restore: () => {
+      if (descriptor) {
+        Object.defineProperty(window, 'localStorage', descriptor);
+      }
+    },
   };
 };
 
@@ -1974,10 +1988,11 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
 
   it('refreshes as before when storage is blocked', () => {
     markLogoutPending();
-    const restore = blockStorage();
+    const { restore, deny } = blockStorage();
     try {
       renderProviderLive();
 
+      expect(deny).toHaveBeenCalled();
       expect(logoutRequest).not.toHaveBeenCalled();
       expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     } finally {
