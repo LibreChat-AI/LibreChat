@@ -1,18 +1,15 @@
 #!/usr/bin/env node
 
 const fs = require('node:fs');
-const path = require('node:path');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const z = require('zod/v4');
 const { watchDynamicTool } = require('./dynamic-mcp-tools');
-
-const APPROVAL_AUDIT_DIR = path.join('/tmp', 'librechat-e2e-approval-audit');
+const { getApprovalAuditDir, getApprovalAuditPath } = require('./e2e-temp-paths');
 
 function recordApprovalInvocation(value) {
-  fs.mkdirSync(APPROVAL_AUDIT_DIR, { recursive: true });
-  const filename = Buffer.from(value).toString('base64url');
-  fs.appendFileSync(path.join(APPROVAL_AUDIT_DIR, filename), `${value}\n`);
+  fs.mkdirSync(getApprovalAuditDir(), { recursive: true });
+  fs.appendFileSync(getApprovalAuditPath(value), `${value}\n`);
 }
 
 const server = new McpServer({

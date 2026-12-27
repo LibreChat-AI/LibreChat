@@ -1,12 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const z = require('zod/v4');
+const { getMcpStatePath } = require('./e2e-temp-paths');
 
-const DEFAULT_STATE_PATH = path.join('/tmp', 'librechat-e2e-mcp-tool-state.json');
 const POLL_INTERVAL_MS = 50;
 
 function getStatePath() {
-  return process.env.E2E_MCP_STATE_PATH || DEFAULT_STATE_PATH;
+  return getMcpStatePath();
 }
 
 function emptyState() {
