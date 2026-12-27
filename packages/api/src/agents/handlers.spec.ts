@@ -8008,6 +8008,28 @@ describe('createToolExecuteHandler', () => {
       expect(writeSandboxFile).not.toHaveBeenCalled();
     });
 
+    it('does not create a sandbox file when Stop lands during the existence read', async () => {
+      const controller = new AbortController();
+      const writeSandboxFile = jest.fn();
+      const handler = makeSandboxAuthoringHandler({
+        runSignal: controller.signal,
+        readSandboxFile: jest.fn(async () => {
+          controller.abort();
+          throw new Error('cat: /mnt/data/new.txt: No such file or directory');
+        }),
+        writeSandboxFile,
+      });
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'stopped_sandbox_create',
+          name: 'create_file',
+          args: { path: '/mnt/data/new.txt', content: 'hello' },
+        },
+      ]);
+      expect(result.status).toBe('error');
+      expect(writeSandboxFile).not.toHaveBeenCalled();
+    });
+
     it('does not persist a late non-attached sandbox edit', async () => {
       const writeSandboxFile = jest.fn();
       const handler = makeSandboxAuthoringHandler(

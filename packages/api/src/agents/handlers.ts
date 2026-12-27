@@ -4475,6 +4475,7 @@ async function handleSandboxCreateFileCall({
     created: current.status === 'missing',
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
 }
 
