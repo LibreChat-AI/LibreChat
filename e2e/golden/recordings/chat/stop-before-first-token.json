@@ -52,7 +52,8 @@
         "data": {
           "aborted": true,
           "conversation": {
-            "conversationId": "<id:1>"
+            "conversationId": "<id:1>",
+            "title": "New Chat"
           },
           "earlyAbort": false,
           "final": true,
