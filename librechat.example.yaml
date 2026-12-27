@@ -2873,9 +2873,15 @@ endpoints:
 #       # Originals are an encrypted, unindexed sidecar field, deleted/expired with the message.
 #       # maxCharacters: 65536 # bounded total inspected text per transformation session
 #       # maxMatches: 256 # bounded matches per transformation session
-#       # Custom patterns may set category: email, phone, name, credential, or custom.
+#       # Custom patterns may set category: email, phone, name, payment_card, bank_account,
+#       # government_id, credential, or custom.
 #       fields: [name, text, summary, quote, answer, decision_response, decision_reason, content_part, attachment_reference, assembled_context]
-#       starterPatterns: [sk_prefix, bearer_header, api_key_header]
+#       # Without this list, the three starter patterns are on: sk_prefix, bearer_header, api_key_header.
+#       # Ready-made patterns are on only when named here:
+#       #   email_address, phone_international (+49 170 1234567), phone_north_america (212-555-0123),
+#       #   payment_card (check digit), iban (check digits), us_ssn, private_key, aws_access_key,
+#       #   github_token, slack_token, json_web_token
+#       starterPatterns: [sk_prefix, bearer_header, api_key_header, email_address, payment_card]
 #       customPatterns:
 #         - id: organization_identifier
 #           label: Organization identifier
@@ -2925,6 +2931,7 @@ endpoints:
 #   pii:
 #     # (optional) Pick a subset of the starter catalog by id; omit to
 #     # enable all starters (sk_prefix, bearer_header, api_key_header).
+#     # The ready-made patterns listed under `filters` can be named here too.
 #     starterPatterns: [sk_prefix, bearer_header, api_key_header]
 #     # (optional) Operator-defined patterns. Each entry needs id, label,
 #     # and a regex in RE2 syntax and semantics (RE2 is a linear-time engine
