@@ -4369,6 +4369,29 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it('leaves the question open when the saved subagent activity cannot be read', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockGenerationJobManager.getResumeState.mockResolvedValue({
+        aggregatedContent: [
+          { type: 'tool_call', tool_call: { id: 'call-1', name: 'subagent', args: '' } },
+        ],
+        runSteps: [],
+      });
+      mockGetMessages.mockImplementation(async (_filter, select) => {
+        if (select === 'content') {
+          throw new Error('down');
+        }
+        return [];
+      });
+
+      const res = await post(approveBody());
+      await flush();
+
+      expect(res.status).toBe(500);
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+      expect(mockSaveMessage).not.toHaveBeenCalled();
+    });
+
     it('restores authored skills only from the claimed generation metadata', async () => {
       const authoredSkills = [
         { agentId: 'agent-1', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
@@ -4963,6 +4986,72 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         expect.anything(),
       );
     });
+
+    it.each([
+      ['the finished answer', {}],
+      ['a second pause', { pendingApproval: { actionId: NEXT_ACTION_ID } }],
+    ])(
+      'does not replace the earlier files of %s when they cannot be read',
+      async (_save, overrides) => {
+        const artifact = { type: 'image', file_id: 'new-1' };
+        mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+        mockGetMessages.mockImplementation(async (_filter, select) => {
+          if (select === 'attachments') {
+            throw new Error('down');
+          }
+          return [];
+        });
+        mockInitializeClient.mockResolvedValue({
+          client: makeClient({ ...overrides, artifactPromises: [Promise.resolve(artifact)] }),
+          userMCPAuthMap: {},
+        });
+
+        await post(approveBody());
+        await settled;
+        await flush();
+
+        expect(mockSaveMessage).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ attachments: [artifact] }),
+          expect.objectContaining({ appendAttachments: true }),
+        );
+      },
+    );
+
+    const earlier = { type: 'image', file_id: 'earlier' };
+    const added = { type: 'image', file_id: 'new-1' };
+    it.each([
+      ['both files', [earlier, added]],
+      ['no file once all are trashed', []],
+    ])(
+      'publishes what the saved answer holds (%s) when it could not be read first',
+      async (_case, held) => {
+        mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+        let reads = 0;
+        mockGetMessages.mockImplementation(async (_filter, select) => {
+          if (select !== 'attachments') {
+            return [];
+          }
+          reads += 1;
+          if (reads === 1) {
+            throw new Error('down');
+          }
+          return [{ attachments: held }];
+        });
+        mockSaveMessage.mockImplementation(async (_ctx, message) => message);
+        mockInitializeClient.mockResolvedValue({
+          client: makeClient({ artifactPromises: [Promise.resolve(added)] }),
+          userMCPAuthMap: {},
+        });
+
+        await post(approveBody());
+        await settled;
+        await flush();
+
+        const [, finalEvent] = mockGenerationJobManager.publishTerminalClaim.mock.calls[0];
+        expect(finalEvent.responseMessage.attachments).toEqual(held);
+      },
+    );
 
     it('persists the resumed run context calibration (contextMeta) onto the saved response', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());

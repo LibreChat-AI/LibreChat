@@ -345,7 +345,7 @@ export const createMemoryTool = ({
   usage?: MemoryUsage;
 }): DynamicStructuredTool => {
   return tool(
-    async ({ key, value }) => {
+    async ({ key, value }, config) => {
       const run = async (): Promise<[string, MemoryArtifactRecord?]> => {
         try {
           /** Mirror the REST memory routes' size guards so inline writes can't
@@ -459,6 +459,10 @@ export const createMemoryTool = ({
             },
           };
 
+          /** A Stop rejects the call but leaves this function running. */
+          if (config?.signal?.aborted) {
+            return ['Stopped before the memory was saved.', undefined];
+          }
           const result = await setMemory({ userId, key: trimmedKey, value, tokenCount, agentId });
           if (result.ok) {
             if (tokenLimit) {
@@ -523,7 +527,7 @@ export const createDeleteMemoryTool = ({
   usage?: MemoryUsage;
 }): DynamicStructuredTool => {
   return tool(
-    async ({ key }) => {
+    async ({ key }, config) => {
       const trimmedKey = key.trim();
       const run = async (): Promise<[string, Record<Tools.memory, MemoryArtifact>?]> => {
         try {
@@ -547,6 +551,10 @@ export const createDeleteMemoryTool = ({
             },
           };
 
+          /** A Stop rejects the call but leaves this function running. */
+          if (config?.signal?.aborted) {
+            return ['Stopped before the memory was deleted.', undefined];
+          }
           const result = await deleteMemory({ userId, key: trimmedKey, agentId });
           if (result.ok) {
             const freed = usage.byKey.get(trimmedKey);

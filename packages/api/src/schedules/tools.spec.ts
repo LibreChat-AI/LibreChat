@@ -190,7 +190,11 @@ async function open(setup: Setup = {}) {
   const call = async (
     name: string,
     args: object,
-    { toolCallId = `call-${++calls}`, messageId = 'message-1' } = {},
+    {
+      toolCallId = `call-${++calls}`,
+      messageId = 'message-1',
+      signal,
+    }: { toolCallId?: string; messageId?: string; signal?: AbortSignal } = {},
   ): Promise<Outcome> => {
     const tool = await resolve({ tool: name, req, agent, toolRegistry })?.();
     if (!tool) throw new Error(`${name} was not loaded`);
@@ -198,6 +202,7 @@ async function open(setup: Setup = {}) {
       tool.invoke(
         { id: toolCallId, name, args, type: 'tool_call' },
         {
+          signal,
           configurable: {
             requestBody: { messageId, conversationId: setup.conversationId ?? CHAT },
           },
@@ -605,6 +610,27 @@ describe('list_schedules and cancel_schedule', () => {
     const { created } = await create({ in_minutes: 5 });
     expect((await call(CANCEL_SCHEDULE, { id: created?.id })).cancelled?.id).toBe(created?.id);
     expect(await stored()).toHaveLength(0);
+  });
+
+  it('removes nothing after a Stop landed while the schedule was looked up', async () => {
+    const { create, call, deleteSchedule, stored } = await open();
+    const { created } = await create({ in_minutes: 5 });
+    const controller = new AbortController();
+    const read = methods.getScheduleById;
+    const spy = jest.spyOn(methods, 'getScheduleById').mockImplementation(async (...args) => {
+      const schedule = await read(...args);
+      controller.abort();
+      return schedule;
+    });
+
+    await expect(
+      call(CANCEL_SCHEDULE, { id: created?.id }, { signal: controller.signal }),
+    ).rejects.toThrow();
+    await new Promise(setImmediate);
+    spy.mockRestore();
+
+    expect(deleteSchedule).not.toHaveBeenCalled();
+    expect(await stored()).toHaveLength(1);
   });
 
   it("leaves the person's own, another agent's and another person's alone", async () => {

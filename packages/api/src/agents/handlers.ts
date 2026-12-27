@@ -3619,6 +3619,7 @@ async function writeSkillMd({
       return errorResult(tc, 'Authentication required to create a skill.');
     }
     let result: Awaited<ReturnType<NonNullable<ToolExecuteOptions['createSkill']>>>;
+    signal?.throwIfAborted();
     try {
       result = await options.createSkill({
         name: skillName,
@@ -3778,6 +3779,7 @@ async function writeSkillMd({
       return errorResult(tc, 'Skill history is not configured.');
     }
     const proposedFrontmatter = parsedContent.frontmatter ?? skill.frontmatter;
+    signal?.throwIfAborted();
     const stored = await storeSkillSuggestion(
       { createSkillSuggestion: revisions.createSkillSuggestion },
       {
@@ -3898,6 +3900,7 @@ async function writeSkillMd({
               ...reviewed.origin,
             },
             revisions: reviewed.revisions,
+            signal,
           },
           write,
         )
@@ -4475,6 +4478,7 @@ async function handleSandboxCreateFileCall({
     created: current.status === 'missing',
     sandboxContext,
     codeExecutionContext,
+    signal,
   });
 }
 
@@ -4662,6 +4666,7 @@ async function handleCreateFileCall(
       skill,
       skillName: parsed.skillName,
       content: args.content,
+      signal,
     });
   }
 
@@ -4692,6 +4697,7 @@ async function handleCreateFileCall(
     oldContent: current.status === 'present' ? current.oldContent : undefined,
     fileId: current.status === 'present' ? current.fileId : undefined,
     created: current.status === 'missing',
+    signal,
   });
 }
 

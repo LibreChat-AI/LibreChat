@@ -248,8 +248,14 @@ describe('restoreSubagentContent', () => {
     expect(getMessages).not.toHaveBeenCalled();
   });
 
+  it('fails when the saved answer cannot be read, rather than resume without its activity', async () => {
+    const getMessages = jest.fn().mockRejectedValue(new Error('down'));
+    await expect(
+      restoreSubagentContent({ aggregatedContent: [call('one')] }, answer, getMessages),
+    ).rejects.toThrow('down');
+  });
+
   it.each([
-    ['cannot be read', jest.fn().mockRejectedValue(new Error('down'))],
     ['is gone', jest.fn().mockResolvedValue([])],
     ['has no activity', jest.fn().mockResolvedValue([{ content: [call('one')] }])],
     ['is of another call', jest.fn().mockResolvedValue([{ content: [withChild('x', text('x'))] }])],

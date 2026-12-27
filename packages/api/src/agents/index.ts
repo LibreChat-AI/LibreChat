@@ -2,6 +2,7 @@ export * from './access';
 export * from './avatars';
 export * from './authorizeTools';
 export * from './attachments';
+export * from './artifacts';
 export * from './attachable';
 export * from './chain';
 export * from './chat/context';

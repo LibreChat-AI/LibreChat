@@ -369,6 +369,16 @@ function inspectContent(content: IMessage['content']) {
   return { paths, failed };
 }
 
+/** The stored attachments plus each added one they do not hold, by file id, path or name. */
+function addAttachments(stored: unknown[] | null | undefined, added: unknown[]): unknown[] {
+  const identity = (attachment: unknown) => {
+    const { file_id, filepath, filename } = (attachment ?? {}) as Record<string, unknown>;
+    return file_id ?? filepath ?? filename ?? JSON.stringify(attachment);
+  };
+  const held = new Set((stored ?? []).map(identity));
+  return [...(stored ?? []), ...added.filter((attachment) => !held.has(identity(attachment)))];
+}
+
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
 function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
@@ -481,6 +491,7 @@ async function findOneAndMergeMessageProvenance(
     privateMessagePaths?: string;
     incomingProviderItems?: Record<string, unknown>;
     unsetProviderItems?: boolean;
+    appended?: unknown[];
     onWrite?: (inserted: boolean, id: unknown) => void;
     claimWrite?: () => Promise<void>;
   },
@@ -551,6 +562,9 @@ async function findOneAndMergeMessageProvenance(
       ...safeUpdate,
       ...provenance,
       ...(mergedProviderItems != null && { providerItems: mergedProviderItems }),
+      ...(options.appended && {
+        attachments: addAttachments(current?.attachments, options.appended),
+      }),
     };
     const admittedUpdate = options.prepareAppUpdate
       ? await options.prepareAppUpdate(current, nextUpdate)
@@ -936,6 +950,9 @@ interface MessageSaveMetadata {
   createdAtOnInsert?: Date;
   /** Context changes announced with this user message; the only way to write them. */
   contextUpdates?: IContextEntry[];
+  /** `params.attachments` are added to the stored ones instead of replacing them, for a caller
+   *  that could not read what is stored. */
+  appendAttachments?: boolean;
 }
 
 export interface MessageMethods {
@@ -1452,6 +1469,7 @@ export function createMessageMethods(
       unsetProviderItems?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
+      appended?: unknown[];
       onWrite?: (inserted: boolean, id: unknown) => void;
       claimWrite?: () => Promise<void>;
     },
@@ -1468,6 +1486,7 @@ export function createMessageMethods(
       ? await Message.findOne(identity).session(deps.saveSession).select('attachments').lean()
       : null;
     if (
+      options.appended == null &&
       !hasBoundAppSnapshots(update.attachments) &&
       !hasBoundAppSnapshots(existingApps?.attachments) &&
       options.incomingProviderItems == null &&
@@ -1907,6 +1926,11 @@ export function createMessageMethods(
         identity.unfinished = true;
       }
       const fencedTarget = target && fence ? { generationWriteEpoch: fence.epoch } : {};
+      let appended: unknown[] | undefined;
+      if (metadata?.appendAttachments && Array.isArray(update.attachments)) {
+        appended = update.attachments;
+        delete update.attachments;
+      }
       const write = (filter: QueryFilter<IMessage>, fresh = false) =>
         writeMessage(
           filter,
@@ -1928,6 +1952,7 @@ export function createMessageMethods(
             materializing: fresh,
             unsetExpiry: fresh && unsetExpiry,
             claimWrite,
+            appended,
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,

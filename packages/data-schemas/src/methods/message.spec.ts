@@ -2052,6 +2052,29 @@ describe('Message Operations', () => {
       );
       expect(logger.info).not.toHaveBeenCalled();
     });
+
+    it('adds to the stored attachments without replacing them when asked to append', async () => {
+      const conversationId = uuidv4();
+      const row = { messageId: 'answer', conversationId, user: 'user123', isCreatedByUser: false };
+      const kept = { type: 'image', file_id: 'kept' };
+      const download = { filename: 'report.csv', filepath: '/download/report.csv' };
+      const search = { type: 'web_search', toolCallId: 'call_2' };
+      await saveMessage(mockCtx, { ...row, attachments: [kept, download] });
+
+      await saveMessage(
+        mockCtx,
+        {
+          ...row,
+          text: 'resumed',
+          attachments: [download, { file_id: 'added' }, search],
+        },
+        { appendAttachments: true },
+      );
+
+      const stored = await Message.findOne({ messageId: 'answer' }).lean();
+      expect(stored?.text).toBe('resumed');
+      expect(stored?.attachments).toEqual([kept, download, { file_id: 'added' }, search]);
+    });
   });
 
   describe('bulkSaveMessages', () => {
