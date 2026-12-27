@@ -60,6 +60,15 @@ jest.mock('@librechat/api', () => ({
   refreshAgentS3AvatarUrl: jest.fn(),
 }));
 
+jest.mock('~/server/services/MCP', () => {
+  const actual = jest.requireActual('~/server/services/MCP');
+  return {
+    ...actual,
+    getAccessibleMCPServers: jest.fn(actual.getAccessibleMCPServers),
+    userCanUseMCPServers: jest.fn(actual.userCanUseMCPServers),
+  };
+});
+
 jest.mock('~/server/services/Files/process', () => ({
   filterFile: jest.fn(),
 }));
@@ -1673,7 +1682,10 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(response.conversation_starters).toEqual(starters);
     });
 
-    test('should include the agent MCP servers in the basic VIEW response', async () => {
+    test('should name only the MCP servers the person can use in the basic VIEW response', async () => {
+      const MCP = require('~/server/services/MCP');
+      MCP.userCanUseMCPServers.mockResolvedValueOnce(true);
+      MCP.getAccessibleMCPServers.mockResolvedValueOnce({ linear: {}, other: {} });
       const agent = await Agent.create({
         id: `agent_${uuidv4()}`,
         name: 'MCP Agent',
@@ -1689,7 +1701,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       const response = mockRes.json.mock.calls[0][0];
-      expect(response.mcpServerNames).toEqual(['linear', 'github']);
+      expect(response.mcpServerNames).toEqual(['linear']);
     });
   });
 

@@ -25,6 +25,7 @@ const {
   getAgentListAccess,
   listAgentCategories,
   getAgentUploadTools,
+  getVisibleAgentServers,
   getAgentChatParameters,
   getAgentListAvatarRefreshKey,
   normalizeToolResourceFiles,
@@ -86,6 +87,7 @@ const { filterFile, deleteAgentWithFiles } = require('~/server/services/Files/pr
 const { getCachedTools, getAppConfig } = require('~/server/services/Config');
 const {
   createMCPPermissionContext,
+  getAccessibleMCPServers,
   resolveConfigServers,
   userCanUseMCPServers,
 } = require('~/server/services/MCP');
@@ -348,6 +350,13 @@ const getAgentHandler = async (req, res, expandProperties) => {
       }
     }
 
+    /** Started here so that it runs beside the reads below. It never rejects. */
+    const visibleServers = getVisibleAgentServers(
+      expandProperties ? undefined : agent.mcpServerNames,
+      req.user,
+      { canUseServers: (user) => userCanUseMCPServers(user, req), getAccessibleMCPServers },
+    );
+
     // Check if agent is public
     const isPublic = await hasPublicPermission({
       resourceType: ResourceType.AGENT,
@@ -376,7 +385,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         model: agent.model,
         model_parameters: getAgentChatParameters(agent.model_parameters),
         tools: getAgentUploadTools(agent.tools),
-        mcpServerNames: agent.mcpServerNames,
+        mcpServerNames: await visibleServers,
         allow_parameter_overrides: agent.allow_parameter_overrides,
         allow_caller_instructions: agent.allow_caller_instructions,
         isPublic: agent.isPublic,
