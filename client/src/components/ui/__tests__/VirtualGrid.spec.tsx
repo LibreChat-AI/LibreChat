@@ -114,6 +114,25 @@ describe('VirtualGrid', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(3);
   });
 
+  /** A list reload adds or removes entries above the one a dialog was opened from. */
+  it('keeps what a one-column item holds when entries are added or removed above it', () => {
+    const list = (ids: string[]) => (
+      <VirtualGrid label="things">
+        {ids.map((id) => (
+          <input key={id} aria-label={id} />
+        ))}
+      </VirtualGrid>
+    );
+    const { rerender } = render(list(['a', 'b']));
+    fireEvent.change(screen.getByLabelText('b'), { target: { value: 'typed' } });
+
+    rerender(list(['new', 'a', 'b']));
+    expect(screen.getByLabelText('b')).toHaveValue('typed');
+
+    rerender(list(['b']));
+    expect(screen.getByLabelText('b')).toHaveValue('typed');
+  });
+
   it('requests the next page when the end of the loaded rows is in reach', () => {
     const onLoadMore = jest.fn();
     render(
@@ -438,7 +457,7 @@ describe('VirtualGrid', () => {
         start: index * 80,
         size: 80,
         end: (index + 1) * 80,
-        key: index,
+        key: `.$${index}`,
         lane: 0,
       }));
       const onMeasure = jest.fn();

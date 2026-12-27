@@ -1,10 +1,11 @@
 import {
   Children,
   isValidElement,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
   useRef,
+  useMemo,
+  useEffect,
+  useCallback,
+  useLayoutEffect,
   useState,
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
@@ -241,8 +242,22 @@ export default function VirtualGrid({
     [focusedRow, draggedRow],
   );
 
+  /* In one column a row holds one item and is known by it, so an entry added or removed above
+     moves the row without remounting what it holds, such as an open edit dialog. Tile rows are
+     shared by several items and stay known by position. The function changes only with the
+     keys, which is when the virtualizer has to read them again. */
+  const rowKeys =
+    columns === 1
+      ? rows.map(({ heading, items }) => (heading ?? items[0])?.key).join('\u0000')
+      : '';
+  const getItemKey = useMemo(() => {
+    const keys = rowKeys.split('\u0000');
+    return (index: number) => keys[index] || index;
+  }, [rowKeys]);
+
   const virtualizer = useVirtualizer({
     count: rowCount,
+    getItemKey,
     getScrollElement: () => scroller,
     estimateSize: () => estimateSize,
     overscan: OVERSCAN_ROWS,
