@@ -4988,6 +4988,38 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
 
     it.each([
+      [
+        'notice of an unsaved file',
+        { type: 'a2a_dropped_file', filename: 'report.pdf', droppedReason: 'too_large' },
+      ],
+      ['download link', { filename: 'report.pdf', filepath: '/api/files/code/download/run/file' }],
+    ])(
+      'keeps the %s on both cards when a call after the pause returns it too',
+      async (_kind, attachment) => {
+        const prior = { ...attachment, toolCallId: 'call_1' };
+        const next = { ...attachment, toolCallId: 'call_2' };
+        mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+        mockGetMessages.mockImplementation(async (_filter, select) =>
+          select === 'attachments' ? [{ attachments: [prior] }] : [],
+        );
+        mockInitializeClient.mockResolvedValue({
+          client: makeClient({ artifactPromises: [Promise.resolve(next)] }),
+          userMCPAuthMap: {},
+        });
+
+        await post(approveBody());
+        await settled;
+        await flush();
+
+        expect(mockSaveMessage).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ attachments: [prior, next] }),
+          expect.anything(),
+        );
+      },
+    );
+
+    it.each([
       ['the finished answer', {}],
       ['a second pause', { pendingApproval: { actionId: NEXT_ACTION_ID } }],
     ])(
