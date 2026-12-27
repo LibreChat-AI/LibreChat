@@ -17,6 +17,25 @@ function mergeArtifacts(existing: Artifact[], incoming: Artifact[]): Artifact[] 
   });
 }
 
+type ResponseRow = { userId: string; conversationId: string; messageId: string };
+
+/** The attachments a response row shows, trashed files left out, or `null` if it cannot be read. */
+async function readArtifacts(
+  getMessages: MessageMethods['getMessages'],
+  { userId, conversationId, messageId }: ResponseRow,
+): Promise<Artifact[] | null> {
+  try {
+    const [row] = await getMessages({ conversationId, messageId, user: userId }, 'attachments');
+    return Array.isArray(row?.attachments) ? (row.attachments as Artifact[]) : [];
+  } catch (error) {
+    logger.warn(
+      '[resumedArtifacts] Failed to read the attachments of a response',
+      getSafeErrorMetadata(error),
+    );
+    return null;
+  }
+}
+
 /**
  * Resolves the current segment's tool artifacts and merges them with any already persisted on
  * the response row. A resumed turn can span multiple pause segments; each rebuilt client has
@@ -39,19 +58,30 @@ export async function resolveResumedArtifacts({
 }): Promise<{ attachments: Artifact[]; append: boolean }> {
   const settled = Array.isArray(pending) ? await Promise.all(pending) : [];
   const resolved = settled.filter((artifact): artifact is Artifact => !!artifact);
-  let existing: Artifact[] = [];
-  let append = false;
-  if (messageId) {
-    try {
-      const [row] = await getMessages({ conversationId, messageId, user: userId }, 'attachments');
-      existing = Array.isArray(row?.attachments) ? (row.attachments as Artifact[]) : [];
-    } catch (error) {
-      append = true;
-      logger.warn(
-        '[resolveResumedArtifacts] Failed to read prior attachments for merge',
-        getSafeErrorMetadata(error),
-      );
-    }
-  }
-  return { attachments: mergeArtifacts(existing, resolved), append };
+  const existing = messageId
+    ? await readArtifacts(getMessages, { userId, conversationId, messageId })
+    : [];
+  return { attachments: mergeArtifacts(existing ?? [], resolved), append: existing == null };
+}
+
+/**
+ * Gives the published response the files its row holds, after a save that added to a row it
+ * could not read first. The row is read again because `getMessages` leaves trashed files out,
+ * unlike the row a save returns. If that read fails too, the response keeps this segment's files.
+ */
+export async function publishHeldArtifacts({
+  append,
+  response,
+  getMessages,
+  userId,
+}: {
+  append: boolean;
+  response: { conversationId: string; messageId: string; attachments?: Artifact[] };
+  getMessages: MessageMethods['getMessages'];
+  userId: string;
+}): Promise<void> {
+  if (!append) return;
+  const { conversationId, messageId } = response;
+  const held = await readArtifacts(getMessages, { userId, conversationId, messageId });
+  if (held?.length) response.attachments = held;
 }

@@ -5022,16 +5022,18 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       const earlier = { type: 'image', file_id: 'earlier' };
       const artifact = { type: 'image', file_id: 'new-1' };
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      let reads = 0;
       mockGetMessages.mockImplementation(async (_filter, select) => {
-        if (select === 'attachments') {
+        if (select !== 'attachments') {
+          return [];
+        }
+        reads += 1;
+        if (reads === 1) {
           throw new Error('down');
         }
-        return [];
+        return [{ attachments: [earlier, artifact] }];
       });
-      mockSaveMessage.mockImplementation(async (_ctx, message) => ({
-        ...message,
-        attachments: [earlier, artifact],
-      }));
+      mockSaveMessage.mockImplementation(async (_ctx, message) => message);
       mockInitializeClient.mockResolvedValue({
         client: makeClient({ artifactPromises: [Promise.resolve(artifact)] }),
         userMCPAuthMap: {},

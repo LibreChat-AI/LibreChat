@@ -42,6 +42,7 @@ const {
   preflightResumeContent,
   restoreSubagentContent,
   resolveResumedArtifacts,
+  publishHeldArtifacts,
   reportLocatorTraversalFailure,
   getResumeProvenance,
   stampApprovalDecisions,
@@ -636,10 +637,7 @@ async function finalizeResumedTurn({
     if (!savedResponseMessage) {
       throw new Error('Resumed response could not be persisted before terminal publication');
     }
-    /** The row holds files this request could not read, so publish what it holds. */
-    if (append && savedResponseMessage.attachments) {
-      responseMessage.attachments = savedResponseMessage.attachments;
-    }
+    await publishHeldArtifacts({ append, response: responseMessage, getMessages, userId });
     await applyForcedRetention(
       { stampForcedRetention },
       {
