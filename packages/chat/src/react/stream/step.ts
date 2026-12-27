@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useStore } from 'jotai';
 import type {
   TMessage,
   EventSubmission,
   SubagentUpdateEvent,
   PtcToolCallEvent,
-  ToolProgressEvent,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
 import type { StepEvent, StepEffect, StepContext, StreamState, AnnounceOptions } from '../../core';
@@ -33,7 +32,7 @@ import {
 import { ptcTraceByToolCallId, EMPTY_PTC_TRACE, PTC_TRACE_MAX_ENTRIES, ptcTraceKey } from './ptc';
 import { phaseReceipts, visitPhaseStamps } from './receipt';
 import { sandboxStartingByToolCallId } from './sandbox';
-import { toolProgressFamily } from './progress';
+import { createProgressWriter } from './progress';
 
 type TUseStepHandler = {
   announcePolite: (options: AnnounceOptions) => void;
@@ -166,35 +165,8 @@ export function useStepHandler({
     [sandboxStore],
   );
 
-  /** Where the progress of each running call is, by its id, so that its end can clear it. */
-  const progressKeys = useRef(new Map<string, string>());
   const progressStore = useStore();
-
-  const clearToolProgress = useCallback(
-    (toolCallId?: string | null): void => {
-      const key = toolCallId ? progressKeys.current.get(toolCallId) : undefined;
-      if (!toolCallId || key == null) return;
-      progressKeys.current.delete(toolCallId);
-      progressStore.set(toolProgressFamily(key), null);
-      toolProgressFamily.remove(key);
-    },
-    [progressStore],
-  );
-
-  const applyToolProgress = useCallback(
-    ({ tool_call_id, progress, total, message }: ToolProgressEvent, messageId: string): void => {
-      if (!tool_call_id || !messageId) return;
-      const key = ptcTraceKey(messageId, tool_call_id);
-      if (progressKeys.current.get(tool_call_id) !== key) clearToolProgress(tool_call_id);
-      progressKeys.current.set(tool_call_id, key);
-      progressStore.set(toolProgressFamily(key), { progress, total, message });
-    },
-    [progressStore, clearToolProgress],
-  );
-
-  const resetToolProgress = useCallback((): void => {
-    for (const toolCallId of [...progressKeys.current.keys()]) clearToolProgress(toolCallId);
-  }, [clearToolProgress]);
+  const progress = useMemo(() => createProgressWriter(progressStore), [progressStore]);
 
   const resetSandboxAtoms = useCallback((): void => {
     for (const toolCallId of knownSandboxAtomKeys.current) {
@@ -350,7 +322,7 @@ export function useStepHandler({
             break;
           case 'sandbox-settled':
             clearSandboxStarting(effect.toolCallId);
-            clearToolProgress(effect.toolCallId);
+            progress.apply(effect);
             break;
           case 'skill-authored':
             onSkillAuthoringComplete?.();
@@ -362,7 +334,7 @@ export function useStepHandler({
             applyPtcToolCall(effect.event, effect.parentMessageId);
             break;
           case 'tool-progress':
-            applyToolProgress(effect.event, effect.messageId);
+            progress.apply(effect);
             break;
           case 'subagent':
             applySubagentProgress(effect.invocationKey, effect.events);
@@ -379,8 +351,7 @@ export function useStepHandler({
       clearSandboxStarting,
       onSkillAuthoringComplete,
       applyPtcToolCall,
-      applyToolProgress,
-      clearToolProgress,
+      progress,
       applySubagentProgress,
       onSubagentIndexChange,
       onArtifactVersion,
@@ -463,7 +434,7 @@ export function useStepHandler({
      *  interrupted cold boot can't leak a stale "starting" label onto a
      *  later tool call that reuses the same id (e.g. `call_0`). */
     resetSandboxAtoms();
-    resetToolProgress();
+    progress.reset();
     /** Intentionally NOT calling `resetSubagentAtoms()` here: users need
      *  to be able to reopen the SubagentCall dialog after completion to
      *  audit what the child did. `resetSubagentAtoms` is returned below
@@ -477,7 +448,7 @@ export function useStepHandler({
     clearPhaseReceipts,
     closeParentSubagentStreams,
     resetSandboxAtoms,
-    resetToolProgress,
+    progress,
   ]);
 
   /**
