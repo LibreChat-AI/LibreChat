@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import crossSpawn from 'cross-spawn';
 import { logger } from '@librechat/data-schemas';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type {
@@ -8,7 +9,7 @@ import type {
   PostToolUseHookInput,
   PostToolUseFailureHookInput,
 } from '@librechat/agents';
-import type { ProcessResult, Spawn } from './process';
+import type { ProcessResult } from './process';
 import { runProcess } from './process';
 
 /** The events of Agent Plugins §7.3. A client that supports portable hooks supports all of them. */
@@ -113,7 +114,6 @@ export interface PortableHookRun<E extends PortableHookEvent> {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   signal?: AbortSignal;
-  spawn?: Spawn;
 }
 
 function failure(code: PortableHookFailure, message: string): PortableHookError {
@@ -166,7 +166,7 @@ export function readPortableAnswer<E extends PortableHookEvent>(
 export async function runPortableHook<E extends PortableHookEvent>(
   run: PortableHookRun<E>,
 ): Promise<PortableHookResult<E>> {
-  const { event, input, handler, root, env, timeoutMs, signal, spawn } = run;
+  const { event, input, handler, root, env, timeoutMs, signal } = run;
   if (signal?.aborted) {
     return failure('cancelled', 'was cancelled');
   }
@@ -175,8 +175,9 @@ export async function runPortableHook<E extends PortableHookEvent>(
     const result = await runProcess({
       ...handler,
       env,
-      spawn,
       cwd: root,
+      /** Also starts `.cmd` files and scripts with a `#!` line on Windows. */
+      spawn: crossSpawn,
       killGraceMs: KILL_GRACE_MS,
       input: JSON.stringify({ hook_event_name: event, ...input }),
       signal: signal ? AbortSignal.any([signal, limit]) : limit,
@@ -210,7 +211,6 @@ export interface RegisterPortableHooksOptions {
   timeoutMs: number;
   /** What a `PreToolUse` handler that failed means for the call. The operator's rule, not ours. */
   onGuardFailure: (failure: { plugin: string; message: string }) => PreToolUseHookOutput;
-  spawn?: Spawn;
 }
 
 function toolFields(
@@ -228,7 +228,7 @@ function toolFields(
  * is no opinion here, because every question LibreChat asks comes from a rule or from the person.
  */
 export function registerPortableToolHooks(options: RegisterPortableHooksOptions): void {
-  const { registry, plugins, context, timeoutMs, onGuardFailure, spawn } = options;
+  const { registry, plugins, context, timeoutMs, onGuardFailure } = options;
   const common: CommonInput = { session_id: context.sessionId, cwd: context.cwd };
   /** The runner ends a handler itself, so that a slow one is reported as such. */
   const timeout = timeoutMs + 2 * KILL_GRACE_MS;
@@ -249,7 +249,6 @@ export function registerPortableToolHooks(options: RegisterPortableHooksOptions)
         env,
         timeoutMs,
         signal,
-        spawn,
       });
       if (!result.ok) {
         logger.warn(`[pluginHooks] ${id} ${event}: a handler ${result.error.message}`);

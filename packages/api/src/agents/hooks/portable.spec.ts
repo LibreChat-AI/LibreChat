@@ -125,6 +125,24 @@ describe('runPortableHook', () => {
     });
   });
 
+  it('starts a script by its own name, also on Windows', async () => {
+    const args = ['two words', '%PATH% "x" & echo', 'a^b'];
+    const entry = await handler(
+      'script',
+      `answer({ decision: 'deny', reason: JSON.stringify(process.argv.slice(2)) });`,
+    );
+    const windows = process.platform === 'win32';
+    const command = path.join(root, windows ? 'run.cmd' : 'run');
+    const lines = windows
+      ? `@"${process.execPath}" "${entry.args[0]}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${entry.args[0]}" "$@"\n`;
+    await fs.promises.writeFile(command, lines, { mode: 0o755 });
+    expect(await run({ command, args })).toEqual({
+      ok: true,
+      answer: { decision: 'deny', reason: JSON.stringify(args) },
+    });
+  });
+
   it('is not held up by standard error', async () => {
     const entry = await handler(
       'noisy',

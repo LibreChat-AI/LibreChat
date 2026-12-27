@@ -16,7 +16,7 @@ export interface ProcessRequest {
   signal: AbortSignal;
   /** Time between asking the process tree to end and ending it by force. */
   killGraceMs: number;
-  /** Defaults to Node's own; a caller may bring one that also starts `.cmd` files. */
+  /** Defaults to Node's own. */
   spawn?: Spawn;
 }
 
