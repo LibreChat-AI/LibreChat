@@ -1,14 +1,16 @@
 import { AgentCapabilities } from 'librechat-data-provider';
-import { useAgentPanelContext } from '~/Providers';
+import type { TAgentsEndpoint } from 'librechat-data-provider';
 import { isEphemeralAgent } from '~/common';
 
 /** Whether an agent in the builder can have secrets: it is stored, and the operator allows them. */
-export function useSecretsShown(agentId?: string | null): boolean {
-  const { agentsConfig } = useAgentPanelContext();
+export function canHaveSecrets(
+  agentId?: string | null,
+  config?: Partial<Pick<TAgentsEndpoint, 'capabilities'>> | null,
+): boolean {
   return (
     agentId != null &&
     agentId !== '' &&
     !isEphemeralAgent(agentId) &&
-    agentsConfig?.capabilities?.includes(AgentCapabilities.secrets) === true
+    config?.capabilities?.includes(AgentCapabilities.secrets) === true
   );
 }

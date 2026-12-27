@@ -2,7 +2,7 @@ import { Laptop } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useAgentSecretsQuery } from '~/data-provider';
 import { useAgentPanelContext } from '~/Providers';
-import { useSecretsShown } from './shown';
+import { canHaveSecrets } from './shown';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 import { Note } from './parts';
@@ -11,8 +11,8 @@ import About from './About';
 /** In the settings of the coding tools: the secrets that commands can use. */
 export default function Coding({ agentId }: { agentId: string }) {
   const localize = useLocalize();
-  const { setActivePanel } = useAgentPanelContext();
-  const shown = useSecretsShown(agentId);
+  const { agentsConfig, setActivePanel } = useAgentPanelContext();
+  const shown = canHaveSecrets(agentId, agentsConfig);
   const { data } = useAgentSecretsQuery(agentId, shown);
   if (!shown || data == null) return null;
   const used = data.secrets.filter(({ uses }) => uses.coding);

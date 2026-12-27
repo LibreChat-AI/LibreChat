@@ -40,7 +40,7 @@ import { requiresFileManagerRemoval } from './items/capabilities';
 import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
-import { useSecretsShown } from '~/components/Secrets/shown';
+import { canHaveSecrets } from '~/components/Secrets/shown';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
@@ -72,7 +72,7 @@ export default function ToolsSection({ agentId }: Props) {
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const { activePanel, agentsConfig, regularTools, mcpServersMap, catalogFailure } =
     useAgentPanelContext();
-  const hasSecrets = useSecretsShown(agentId);
+  const hasSecrets = canHaveSecrets(agentId, agentsConfig);
   const { data: secretsData } = useAgentSecretsQuery(agentId, hasSecrets);
   const codingSecrets = secretsData?.secrets.filter(({ uses }) => uses.coding).length ?? 0;
   /** The page of the secrets opens from the dialogs here, which would otherwise stay above it. */

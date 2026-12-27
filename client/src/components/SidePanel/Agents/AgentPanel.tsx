@@ -76,7 +76,7 @@ import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { Section } from '~/components/Workspace/Page/Section';
-import { useSecretsShown } from '~/components/Secrets/shown';
+import { canHaveSecrets } from '~/components/Secrets/shown';
 import BackButton from '~/components/SidePanel/BackButton';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
@@ -1216,7 +1216,7 @@ export default function AgentPanel() {
 
   /** The secrets are a page of their own, for a stored agent and those who edit it. The form
    *  stays as it is behind it, with its edits, so to the form the builder is still open. */
-  const mayOpenSecrets = useSecretsShown(current_agent_id) && hasEditorAccess;
+  const mayOpenSecrets = hasEditorAccess && canHaveSecrets(current_agent_id, agentsConfig);
   const secretsOpen = chosenPanel === Panel.secrets && mayOpenSecrets && selectionReady;
   const activePanel = chosenPanel === Panel.secrets ? Panel.builder : chosenPanel;
   const closeSecrets = () => setActivePanel(Panel.builder);
