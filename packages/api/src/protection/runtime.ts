@@ -17,6 +17,7 @@ import type {
 } from './detectors/pattern';
 import type { ContentSource, ProtectionFinding, TextContentFragment } from './types';
 import type { ContentTraversalLimitError } from './adapters/nested';
+import type { Steps } from './steps';
 import {
   cachePatternContentInspector,
   createPatternContentInspector,
@@ -29,6 +30,7 @@ import {
   isContentTraversalProtected,
 } from './adapters/nested';
 import { getPiiRegexProgramSize } from './programSize';
+import { finish, finishWithPauses } from './steps';
 import { isLegacyPiiFragment } from './legacy';
 import { recordAuditFinding } from './audit';
 
@@ -52,6 +54,8 @@ export interface ConfiguredContentInspector {
   shouldInspect(fragment: TextContentFragment): boolean;
   createSession(): ConfiguredContentInspectionSession;
   inspect(fragments: Iterable<TextContentFragment>): ProtectionFinding | null;
+  /** `inspect` in steps, for a caller that pauses in a long text. */
+  steps(fragments: Iterable<TextContentFragment>): Steps<ProtectionFinding | null>;
 }
 
 export interface ConfiguredContentInspectionSession {
@@ -326,10 +330,10 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
     }
   }
 
-  const inspectFragment = (
+  function* inspectFragment(
     fragment: TextContentFragment,
     inspectedTextByRule: Array<Set<string> | undefined>,
-  ): ProtectionFinding | null => {
+  ): Steps<ProtectionFinding | null> {
     const sourceRules = rulesBySource.get(fragment.source);
     if (sourceRules == null) {
       return null;
@@ -347,7 +351,7 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
         inspectedText.add(fragment.text);
       }
       if (rule.action === 'audit') {
-        for (const finding of rule.inspector.inspectAll(fragment)) {
+        for (const finding of yield* rule.inspector.steps.all(fragment)) {
           recordAuditFinding({
             action: rule.action,
             detectorId: rule.detectorId,
@@ -360,7 +364,7 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
         }
         continue;
       }
-      const finding = rule.inspector.inspectFragment(fragment);
+      const finding = yield* rule.inspector.steps.first(fragment);
       if (finding != null) {
         firstBlockingFinding ??= { ...finding, detectorId: rule.detectorId };
         if (!hasAuditRules) {
@@ -369,30 +373,30 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
       }
     }
     return firstBlockingFinding;
-  };
-  const inspect = (
+  }
+  function* inspect(
     fragments: Iterable<TextContentFragment>,
     inspectedTextByRule: Array<Set<string> | undefined>,
-  ): ProtectionFinding | null => {
+  ): Steps<ProtectionFinding | null> {
     let firstBlockingFinding: ProtectionFinding | null = null;
     for (const fragment of fragments) {
-      const finding = inspectFragment(fragment, inspectedTextByRule);
+      const finding = yield* inspectFragment(fragment, inspectedTextByRule);
       firstBlockingFinding ??= finding;
       if (firstBlockingFinding != null && !hasAuditRules) {
         break;
       }
     }
     return firstBlockingFinding;
-  };
+  }
   const createSession = (): ConfiguredContentInspectionSession => {
     const inspectedTextByRule: Array<Set<string> | undefined> = new Array(rules.length);
     return {
       hasAuditRules,
       inspectFragment(fragment) {
-        return inspectFragment(fragment, inspectedTextByRule);
+        return finish(inspectFragment(fragment, inspectedTextByRule));
       },
       inspect(fragments) {
-        return inspect(fragments, inspectedTextByRule);
+        return finish(inspect(fragments, inspectedTextByRule));
       },
     };
   };
@@ -407,6 +411,9 @@ function createInspector(rules: readonly CompiledFilter[]): ConfiguredContentIns
     },
     createSession,
     inspect(fragments) {
+      return finish(inspect(fragments, new Array(rules.length)));
+    },
+    steps(fragments) {
       return inspect(fragments, new Array(rules.length));
     },
   };
@@ -472,6 +479,20 @@ export function inspectContent(
   config: ContentInspectionConfig,
 ): ProtectionFinding | null {
   return createConfiguredContentInspector(config)?.inspect(fragments) ?? null;
+}
+
+/**
+ * `inspectContent` for a text that can be as large as a file: the same result, but other requests
+ * run in between. Custom regexes check the whole text in one go, because their matches can have any
+ * length. Throws the signal's reason at the next pause once it is aborted.
+ */
+export async function inspectLargeContent(
+  fragments: Iterable<TextContentFragment>,
+  config: ContentInspectionConfig,
+  signal?: AbortSignal,
+): Promise<ProtectionFinding | null> {
+  const inspector = createConfiguredContentInspector(config);
+  return inspector == null ? null : finishWithPauses(inspector.steps(fragments), signal);
 }
 
 /** Inspects bounded extraction fragments before enforcing a protected traversal failure. */

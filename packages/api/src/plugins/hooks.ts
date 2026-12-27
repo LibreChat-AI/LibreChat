@@ -1,13 +1,45 @@
 import fs from 'fs';
+import path from 'path';
 import type { PluginDiagnostic, PluginHookContribution } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
-import { EXTENSION_HOOKS_FILE, LIBRECHAT_EXTENSION_NAMESPACE } from './constants';
+import type { AgentPluginsVersion } from './constants';
+import {
+  PLUGIN_HOOKS_FILE,
+  EXTENSION_HOOKS_FILE,
+  LIBRECHAT_EXTENSION_NAMESPACE,
+} from './constants';
 import { parsePluginHooks, planPluginHooks } from '~/agents/hooks';
 import { resolveWithinRoot } from './paths';
 
 export interface PluginHooksResult {
   hooks?: PluginHookContribution;
   diagnostics: PluginDiagnostic[];
+}
+
+/**
+ * Reports the portable `hooks.json` that 1.1.0 defines (§7.3). LibreChat does not run it, and an
+ * operator who installs a package for its guard has to be told so. In 1.0.0 the file means nothing.
+ */
+export async function reportPortableHooks(
+  realRoot: string,
+  version: AgentPluginsVersion,
+): Promise<PluginDiagnostic[]> {
+  if (version === '1.0.0') {
+    return [];
+  }
+  try {
+    await fs.promises.lstat(path.join(realRoot, PLUGIN_HOOKS_FILE));
+  } catch {
+    return [];
+  }
+  return [
+    {
+      code: 'hooks_unsupported',
+      severity: 'warning',
+      message: `This plugin declares portable hooks, which LibreChat does not run; only ${LIBRECHAT_EXTENSION_NAMESPACE}/${EXTENSION_HOOKS_FILE} is supported. The document was ignored`,
+      location: PLUGIN_HOOKS_FILE,
+    },
+  ];
 }
 
 /**

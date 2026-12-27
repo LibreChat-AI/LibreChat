@@ -11,8 +11,8 @@ import { CODE_OUTPUT_PREFLIGHT_MAX_COUNT, CODE_OUTPUT_PREFLIGHT_MAX_BYTES } from
 import { extractFileContent } from '../../protection/adapters/submissions';
 import { DEFAULT_LOOKUP_CONCURRENCY } from '../../utils/concurrency';
 import { ContentFilterError } from '../../middleware/contentFilter';
+import { inspectLargeContent } from '../../protection/runtime';
 import { releasePreparedCodeOutputBuffer } from './cache';
-import { inspectContent } from '../../protection/runtime';
 
 const GENERATED_FILE_CONTENT_FIELDS = [
   'content',
@@ -82,11 +82,11 @@ export interface PreflightCodeOutputBatchInput {
   readonly onInspectionUnavailable?: (index: number, cause: unknown) => void;
 }
 
-function throwIfContentBlocked(
+async function throwIfContentBlocked(
   filters: FiltersConfig | undefined,
-  fragments: Parameters<typeof inspectContent>[0],
-): void {
-  const finding = inspectContent(fragments, { filters });
+  fragments: Parameters<typeof inspectLargeContent>[0],
+): Promise<void> {
+  const finding = await inspectLargeContent(fragments, { filters });
   if (finding != null) {
     throw new ContentFilterError(finding);
   }
@@ -230,7 +230,7 @@ export async function preflightCodeOutputBatch(
     if (inspectionActive && entries.length >= CODE_OUTPUT_PREFLIGHT_MAX_COUNT) {
       throw new UninspectableFileError(resourceField);
     }
-    throwIfContentBlocked(input.filters, extractFileContent(file));
+    await throwIfContentBlocked(input.filters, extractFileContent(file));
     entries.push({
       file,
       sessionId: file.storage_session_id ?? input.artifact?.session_id,
@@ -354,7 +354,7 @@ export async function preflightCodeOutputBatch(
       throw new UninspectableFileError(incompleteExtractedTextField);
     }
     assertHydratedFileInspectable(input.filters, inspectionFile);
-    throwIfContentBlocked(input.filters, extractFileContent(inspectionFile));
+    await throwIfContentBlocked(input.filters, extractFileContent(inspectionFile));
   }
   return entries;
 }

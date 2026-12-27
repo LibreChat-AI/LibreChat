@@ -7,7 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { OpenAI } from 'openai';
-import type { OpenAIConfiguration, OAIClientOptions } from '~/types';
+import type { OpenAIConfiguration, OpenAIConfigOptions, OAIClientOptions } from '~/types';
 import { prepareTitleClientOptions } from '~/agents/client';
 import { initializeOpenAI } from './initialize';
 import { getOpenAIConfig } from './config';
@@ -248,8 +248,11 @@ describe('First-party GPT-5.6 function tool requests', () => {
     },
   };
 
-  /** Sends one tool request through the real client and returns what OpenAI receives. */
-  async function send(modelOptions: object) {
+  /** Sends one tool request through the real client and returns what the provider receives. */
+  async function send(
+    modelOptions: object,
+    transport: OpenAIConfigOptions = { reverseProxyUrl: 'https://api.openai.com/v1' },
+  ) {
     const requests: { url: URL; body: Record<string, unknown> }[] = [];
     const fetch: NonNullable<NonNullable<OpenAIConfiguration>['fetch']> = async (url, init) => {
       requests.push({ url: new URL(String(url)), body: JSON.parse(String(init?.body)) });
@@ -276,11 +279,12 @@ describe('First-party GPT-5.6 function tool requests', () => {
     };
     const { llmConfig, configOptions } = getOpenAIConfig(
       'test-openai-key',
-      { streaming: false, reverseProxyUrl: 'https://api.openai.com/v1', modelOptions },
-      EModelEndpoint.openAI,
+      { streaming: false, ...transport, modelOptions },
+      transport.azure ? EModelEndpoint.azureOpenAI : EModelEndpoint.openAI,
     );
+    const usesAzureClient = transport.azure && llmConfig.useResponsesApi !== true;
     const model = initializeModel({
-      provider: Providers.OPENAI,
+      provider: usesAzureClient ? Providers.AZURE : Providers.OPENAI,
       clientOptions: {
         ...llmConfig,
         verbosity: undefined,
@@ -327,6 +331,36 @@ describe('First-party GPT-5.6 function tool requests', () => {
     const { path } = await send({ model: 'gpt-5.6', useResponsesApi: false });
 
     expect(path).toBe('https://api.openai.com/v1/chat/completions');
+  });
+
+  describe('on Azure', () => {
+    const azure = {
+      azureOpenAIApiKey: 'test-azure-key',
+      azureOpenAIApiInstanceName: 'test-instance',
+      azureOpenAIApiDeploymentName: 'production-deployment',
+      azureOpenAIApiVersion: '2024-12-01-preview',
+    };
+    const origin = 'https://test-instance.openai.azure.com/openai';
+
+    it('sends a tool request with an effort to the Responses API of the deployment', async () => {
+      const options = { model: 'gpt-5.6-luna', reasoning_effort: ReasoningEffort.high };
+      const { path, body } = await send(options, { azure });
+
+      expect(path).toBe(`${origin}/v1/responses`);
+      expect(body).toMatchObject({
+        model: 'production-deployment',
+        reasoning: { effort: ReasoningEffort.high },
+        tools: [expect.objectContaining({ type: 'function', name: 'calculator' })],
+      });
+      expect(body).not.toHaveProperty('reasoning_effort');
+    });
+
+    it('keeps a tool request without an effort on Chat Completions', async () => {
+      const { path, body } = await send({ model: 'gpt-5.6-luna' }, { azure });
+
+      expect(path).toBe(`${origin}/deployments/production-deployment/chat/completions`);
+      expect(body).not.toHaveProperty('reasoning_effort');
+    });
   });
 });
 

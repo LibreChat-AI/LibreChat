@@ -245,6 +245,14 @@ interface MCPRefreshFlight {
   aborted?: boolean;
 }
 
+/** What storage says about a person's sign-in to a server. */
+export interface StoredAuthorization {
+  /** A usable sign-in is stored. */
+  authorized: boolean;
+  /** An earlier sign-in can no longer be used. Never true together with `authorized`. */
+  signInEnded: boolean;
+}
+
 export class MCPTokenStorage {
   /**
    * Process-local in-flight refresh-token redemptions, keyed by
@@ -429,7 +437,14 @@ export class MCPTokenStorage {
     }
   }
 
-  /** Returns whether storage contains a usable, generation-bound authorization not rejected upstream. */
+  /**
+   * Whether storage contains a usable, generation-bound authorization not rejected upstream.
+   *
+   * `signInEnded` tells a sign-in that can no longer be used from never having signed in. Only a
+   * completed sign-in stores records with a credential generation, and the client record outlives
+   * the token records, which the TTL index removes. It is false while the answer is unknown: a
+   * failed read, or records of two generations, as in the middle of a renewal.
+   */
   static async hasStoredAuthorization({
     userId,
     serverName,
@@ -443,7 +458,7 @@ export class MCPTokenStorage {
       clientInfo: OAuthClientInformation,
       storedMetadata: Partial<OAuthStoredClientMetadata>,
     ) => void;
-  }): Promise<boolean> {
+  }): Promise<StoredAuthorization> {
     const identifier = `mcp:${serverName}`;
     try {
       const [accessTokenData, clientInfoData] = await Promise.all([
@@ -455,13 +470,14 @@ export class MCPTokenStorage {
         clientCredentialSetId &&
         getTokenMetadata(clientInfoData).rejected_credential_set_id === clientCredentialSetId
       ) {
-        return false;
+        return { authorized: false, signInEnded: true };
       }
       const accessCredentialSetId = getCredentialSetId(accessTokenData);
+      let signInEnded = !!clientCredentialSetId;
       let hasUsableAuthorization = false;
       if (accessTokenData) {
         if (!accessCredentialSetId || clientCredentialSetId !== accessCredentialSetId) {
-          return false;
+          return { authorized: false, signInEnded: !!accessCredentialSetId && !clientInfoData };
         }
         if (!accessTokenData.expiresAt || accessTokenData.expiresAt > new Date()) {
           hasUsableAuthorization = true;
@@ -475,6 +491,9 @@ export class MCPTokenStorage {
           identifier: `${identifier}:refresh`,
         });
         const refreshCredentialSetId = getCredentialSetId(refreshTokenData);
+        if (refreshCredentialSetId && refreshCredentialSetId !== clientCredentialSetId) {
+          signInEnded = !clientInfoData;
+        }
         hasUsableAuthorization =
           !!refreshCredentialSetId &&
           refreshCredentialSetId === clientCredentialSetId &&
@@ -483,7 +502,7 @@ export class MCPTokenStorage {
       }
 
       if (!hasUsableAuthorization || !clientInfoData?.token) {
-        return false;
+        return { authorized: false, signInEnded };
       }
 
       const clientInfo = JSON.parse(
@@ -496,9 +515,9 @@ export class MCPTokenStorage {
           `${this.getLogPrefix(userId, serverName)} Stored authorization no longer matches the configured OAuth binding`,
           { error },
         );
-        return false;
+        return { authorized: false, signInEnded: true };
       }
-      return true;
+      return { authorized: true, signInEnded: false };
     } catch (error) {
       logger.warn(
         `${this.getLogPrefix(userId, serverName)} Failed to inspect stored authorization`,
@@ -506,7 +525,7 @@ export class MCPTokenStorage {
           error,
         },
       );
-      return false;
+      return { authorized: false, signInEnded: false };
     }
   }
 

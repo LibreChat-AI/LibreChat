@@ -2,7 +2,14 @@ const { Keyv } = require('keyv');
 const uap = require('ua-parser-js');
 const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
-const { isEnabled, denyEvent, keyvMongo, getBanIp, checkRequestBans } = require('@librechat/api');
+const {
+  isEnabled,
+  denyEvent,
+  keyvMongo,
+  getBanIp,
+  getBanBody,
+  checkRequestBans,
+} = require('@librechat/api');
 const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
@@ -56,12 +63,12 @@ const banResponse = async (req, res) => {
 
   const ua = uap(req.headers['user-agent']);
   if (!ua.browser.name) {
-    return res.status(403).json({ message });
+    return res.status(403).json(getBanBody(req, message));
   } else if (isInteractiveAgentChatRequest(req)) {
     return await denyRequest(req, res, { type: ViolationTypes.BAN });
   }
 
-  return res.status(403).json({ message });
+  return res.status(403).json(getBanBody(req, message));
 };
 
 /**

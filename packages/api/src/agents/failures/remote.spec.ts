@@ -1,6 +1,8 @@
 import { errors } from 'undici';
+import { ErrorTypes } from 'librechat-data-provider';
 import { GraphRecursionError } from '@langchain/langgraph';
 import {
+  ModelNoAnswerError,
   AgentRunBalanceError,
   AgentModelPolicyError,
   TOOL_CALL_TRUNCATED_MESSAGE,
@@ -228,13 +230,15 @@ describe('createRemoteRunFailure', () => {
       },
     );
 
-    it.each([new AgentModelPolicyError(), new AgentRunBalanceError()])(
-      'keeps our own words: %s',
-      (error) => {
-        const { failure } = setup({ protectionEnabled: true });
-        expect(failure.describe(error, [])).toBe(error.message);
-      },
-    );
+    it.each([
+      new AgentModelPolicyError(),
+      new AgentRunBalanceError(),
+      new ModelNoAnswerError(ErrorTypes.MODEL_NO_ANSWER),
+      new ModelNoAnswerError(ErrorTypes.MODEL_TOOL_CALL_FAILED),
+    ])('keeps our own words: %s', (error) => {
+      const { failure } = setup({ protectionEnabled: true });
+      expect(failure.describe(error, [])).toBe(error.message);
+    });
 
     it('names the step limit and a tool call that was cut off', () => {
       const { failure, fail } = setup();

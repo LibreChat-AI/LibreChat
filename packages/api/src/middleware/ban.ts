@@ -1,5 +1,7 @@
+import { ErrorTypes } from 'librechat-data-provider';
 import type { Request } from 'express';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
+import { createErrorResponse } from '~/agents/openai/service';
 import { isTriggered } from '~/agents/chat/origin';
 import { removePorts } from '~/utils/ports';
 
@@ -12,6 +14,16 @@ export function getBanIp(req: Pick<Request, 'ip'>): string | undefined {
   return isTriggered(req) || getBackgroundResponseWorkerRecord(req) != null
     ? undefined
     : removePorts(req);
+}
+
+/** Where the agent APIs are mounted, whose clients read a refusal from `error`. */
+const AGENT_API = /^\/api\/agents\/v1(?:\/|$)/i;
+
+/** The body of a ban's 403, in the shape the caller of the route reads. */
+export function getBanBody(req: Pick<Request, 'baseUrl'>, message: string): object {
+  return AGENT_API.test(req.baseUrl)
+    ? createErrorResponse(message, 'invalid_request_error', ErrorTypes.AUTH_BANNED)
+    : { message };
 }
 
 interface ViolationRequest {
