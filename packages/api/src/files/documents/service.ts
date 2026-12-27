@@ -16,12 +16,12 @@ let resolved = false;
  * parameter on would quietly open the document here.
  *
  * `config` is `fileConfig.extractionService` of librechat.yaml; `EXTRACTION_URL` and
- * `EXTRACTION_TOKEN_FILE` fill in what it leaves out.
+ * `EXTRACTION_TOKEN_FILE` fill in what it leaves out. A choice that is refused changes nothing.
  */
 export function setDocumentService(config?: ExtractionServiceConfig): void {
   const url = config?.url || process.env.EXTRACTION_URL?.trim();
   const tokenFile = config?.tokenFile || process.env.EXTRACTION_TOKEN_FILE?.trim();
-  service = undefined;
+  let next: ExtractionClient | undefined;
   if (config || url) {
     const parsed = extractionServiceSchema.safeParse({
       ...config,
@@ -31,8 +31,9 @@ export function setDocumentService(config?: ExtractionServiceConfig): void {
     if (!parsed.success) {
       throw new Error('Set EXTRACTION_URL to an address such as http://extraction:8000');
     }
-    service = createExtractionClient(parsed.data);
+    next = createExtractionClient(parsed.data);
   }
+  service = next;
   resolved = true;
 }
 

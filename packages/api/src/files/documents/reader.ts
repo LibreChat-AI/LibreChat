@@ -96,12 +96,14 @@ export async function readPdfPageCount(
   if (!client) {
     return parsePdfInProcess(input, limits);
   }
+  const signal = AbortSignal.timeout(limits.timeoutMs + PAGE_COUNT_OVERHEAD_MS);
   try {
-    return await client.pages(
-      input,
-      AbortSignal.timeout(limits.timeoutMs + PAGE_COUNT_OVERHEAD_MS),
-    );
+    return await client.pages(input, signal);
   } catch (error) {
+    /* The time may have gone by while the PDF waited its turn. */
+    if (signal.aborted) {
+      throw new DocumentServiceError('BUSY');
+    }
     const known = toReadError(error, 'application/pdf');
     if (known instanceof DocumentReadError) {
       return null;

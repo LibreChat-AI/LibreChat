@@ -14,8 +14,8 @@ import {
   countPdfPages,
   extractInspectableFileText,
 } from '~/files';
+import { checkDocumentService, getDocumentService, setDocumentService } from './service';
 import { resolveUploadErrorMessage, resolveUploadErrorStatus } from '~/utils/files';
-import { checkDocumentService, setDocumentService } from './service';
 import { parseDocument, renderOfficePreview } from './reader';
 import { getClientFileConfig } from '~/files/credentials';
 
@@ -310,6 +310,15 @@ describe('documents read by the extraction service', () => {
     expect(seen).toHaveLength(3);
   });
 
+  it('asks again for a page count that it gave up waiting for', async () => {
+    const pdf = Buffer.from('%PDF-1.4 waiting');
+    const late = jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+    answer = accept('document.pdf-page-count', { pages: 7 });
+    await expect(countPdfPages(pdf)).resolves.toBeNull();
+    late.mockRestore();
+    await expect(countPdfPages(pdf)).resolves.toBe(7);
+  });
+
   it('keeps an attachment without its text and says why', async () => {
     jest.spyOn(logger, 'error').mockImplementation(() => logger);
     jest.spyOn(logger, 'warn').mockImplementation(() => logger);
@@ -367,7 +376,9 @@ describe('the choice of the service', () => {
     'refuses %s as an address',
     (value) => {
       process.env.EXTRACTION_URL = value;
+      const before = getDocumentService();
       expect(() => setDocumentService()).toThrow('EXTRACTION_URL');
+      expect(getDocumentService()).toBe(before);
     },
   );
 

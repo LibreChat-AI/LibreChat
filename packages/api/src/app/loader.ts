@@ -15,7 +15,6 @@ import type { TCustomConfig, TEndpoint } from 'librechat-data-provider';
 import type { ConfigOverrideIssue } from '@librechat/data-schemas';
 import type { ZodIssue } from 'zod';
 import { getPiiRegexProgramSize } from '~/protection/programSize';
-import { setDocumentService } from '~/files/documents/service';
 import { serviceRequestBudget } from '~/utils/timeouts';
 import { checkConfigPolicyLinks } from './interface';
 import { expandCustomEndpoint } from './params';
@@ -451,8 +450,6 @@ export function createCustomConfigLoader({
         logger.info(`Custom config file loaded (digest: ${digest})`);
       }
 
-      /* Every process loads its config through here, on start and again on a reload. */
-      setDocumentService(customConfig.fileConfig?.extractionService);
       onLoad?.({ config: customConfig, digest });
       loadedSuccessfully = true;
       return customConfig;
