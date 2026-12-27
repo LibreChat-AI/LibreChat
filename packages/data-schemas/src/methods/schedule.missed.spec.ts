@@ -165,6 +165,8 @@ describe('a missed occurrence', () => {
 describe('markCapacityFull', () => {
   const at = new Date(Date.UTC(2026, 11, 1, 9, 1));
 
+  const since = new Date(at.getTime() - 90_000);
+
   it('notes the schedules that are due and on, or only those named', async () => {
     await seed();
     await seed({ id: 'sched-2', slot: 1 });
@@ -173,10 +175,35 @@ describe('markCapacityFull', () => {
     const noted = async () =>
       (await Schedule().find({ capacityFullAt: at }).lean<ISchedule[]>()).map((s) => s.id).sort();
 
-    await methods.markCapacityFull(at, ['sched-2']);
+    await methods.markCapacityFull(at, since, ['sched-2']);
     expect(await noted()).toEqual(['sched-2']);
 
-    await methods.markCapacityFull(at);
+    await methods.markCapacityFull(at, since);
     expect(await noted()).toEqual(['sched-1', 'sched-2']);
+  });
+
+  it('extends a stretch of waiting until a sighting is too old, then keeps it and begins another', async () => {
+    await seed();
+    const after = (ms: number) => new Date(at.getTime() + ms);
+    const note = (ms: number) => methods.markCapacityFull(after(ms), after(ms - 90_000));
+    const first = { from: at, to: after(60_000) };
+    const second = { from: after(600_000), to: after(600_000) };
+
+    await note(0);
+    await note(60_000);
+    expect(await stored()).toMatchObject({ capacityWaits: [first], capacityFullAt: first.to });
+
+    await note(600_000);
+    expect(await stored()).toMatchObject({
+      capacityWaits: [first, second],
+      capacityFullAt: second.to,
+    });
+
+    // A slower server reports an earlier sighting.
+    await note(590_000);
+    expect(await stored()).toMatchObject({
+      capacityWaits: [first, second],
+      capacityFullAt: second.to,
+    });
   });
 });

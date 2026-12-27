@@ -298,6 +298,17 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     capacityFullAt: {
       type: Date,
     },
+    /** The latest stretches over which they were found taken; a server being away splits them. */
+    capacityWaits: {
+      type: [
+        {
+          _id: false,
+          from: { type: Date, required: true },
+          to: { type: Date, required: true },
+        },
+      ],
+      default: undefined,
+    },
     /** The due occurrence waits for a server that could not be reached; not claimed before. */
     retryAt: {
       type: Date,

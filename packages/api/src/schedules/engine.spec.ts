@@ -1446,7 +1446,11 @@ describe('runTick at capacity', () => {
     const methods = held();
     await liveTick(makeDeps(methods, full));
 
-    expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), undefined);
+    expect(methods.markCapacityFull).toHaveBeenCalledWith(
+      expect.any(Date),
+      expect.any(Date),
+      undefined,
+    );
   });
 
   it("notes only the schedule held back by its owner's lower limit", async () => {
@@ -1455,6 +1459,8 @@ describe('runTick at capacity', () => {
       user ? { ...LIMITS, fireConcurrency: 1 } : LIMITS;
     await liveTick(makeDeps(methods, { ...full, getLimits }));
 
-    expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), ['sched-1']);
+    expect(methods.markCapacityFull).toHaveBeenCalledWith(expect.any(Date), expect.any(Date), [
+      'sched-1',
+    ]);
   });
 });

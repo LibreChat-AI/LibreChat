@@ -1,6 +1,11 @@
 import { logger, runAsSystem } from '@librechat/data-schemas';
 import { projectScheduleMCPReceipt, readScheduleMCPReceipts } from 'librechat-data-provider';
-import type { IScheduleRun, ISchedule, PendingMissedRun } from '@librechat/data-schemas';
+import type {
+  ISchedule,
+  IScheduleRun,
+  PendingMissedRun,
+  PassedOccurrence,
+} from '@librechat/data-schemas';
 import type { RunMissedReason } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, JobState } from './types';
 import type { Waiting } from '~/agents/limits/turn';
@@ -28,6 +33,9 @@ const LINE_LIMIT = 1000;
 const SLOW_ADMISSION_MS = 2_000;
 /** The most occurrences put on record as passed over when a late one starts. */
 const PASSED_OVER_LIMIT = 12;
+// How long after a full deployment was seen the waiting is taken to have gone on: passes come
+// every TICK_MS, so a longer silence means that nothing was watching.
+const WAIT_SIGHTING_MS = 3 * TICK_MS;
 // How long after its moment a tick may pick a one-time schedule up without it being late.
 const ON_TIME_MS = 2 * 60_000;
 const MINUTE_MS = 60_000;
@@ -53,6 +61,25 @@ function missedReason(
 ): RunMissedReason {
   const seen = capacityFullAt?.getTime() ?? 0;
   return seen >= scheduledFor.getTime() && now - seen <= LEASE_MS ? 'no_capacity' : 'not_started';
+}
+
+/**
+ * Why `at` was passed over when the occurrence due at `scheduledFor` started late. The run
+ * before it was still waiting only where a server kept finding every place taken; a stopped
+ * server leaves no sighting, so anything else was simply not started in time.
+ */
+function passedReason(
+  { capacityWaits }: ISchedule,
+  scheduledFor: Date,
+  at: Date,
+): PassedOccurrence['reason'] {
+  const waited = capacityWaits?.some(
+    ({ from, to }) =>
+      to.getTime() >= scheduledFor.getTime() &&
+      at.getTime() >= from.getTime() &&
+      at.getTime() <= to.getTime() + WAIT_SIGHTING_MS,
+  );
+  return waited ? 'previous_waiting' : 'not_started';
 }
 
 /**
@@ -533,7 +560,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     scheduledFor: Date,
     until: number,
   ): Promise<void> => {
-    const passed: Date[] = [];
+    const passed: PassedOccurrence[] = [];
     let after = scheduledFor;
     for (;;) {
       const next = computeNextRunAt({
@@ -544,7 +571,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         after,
       });
       if (next == null || next.getTime() > until) break;
-      passed.push(next);
+      passed.push({ scheduledFor: next, reason: passedReason(schedule, scheduledFor, next) });
       after = next;
     }
     if (passed.length === 0) return;
@@ -932,8 +959,10 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     // What a schedule given up later for lateness can honestly say it waited for.
     const full = free <= 0 && fired < due.length;
     if (note && (full || capped.length > 0)) {
+      const at = new Date();
+      const continuing = new Date(at.getTime() - WAIT_SIGHTING_MS);
       await runAsSystem(() =>
-        deps.methods.markCapacityFull(new Date(), full ? undefined : capped),
+        deps.methods.markCapacityFull(at, continuing, full ? undefined : capped),
       ).catch((error) => logger.warn('[schedules] could not note a full deployment:', error));
     }
     return fired;
