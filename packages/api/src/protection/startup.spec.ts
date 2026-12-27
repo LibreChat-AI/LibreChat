@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { filtersConfigSchema } from 'librechat-data-provider';
-import { checkFilterActions } from './startup';
+import { checkFilterActions, checkMessageFilterNames } from './startup';
 
 const check = (filters: object) => checkFilterActions(filtersConfigSchema.parse(filters));
 
@@ -48,5 +48,32 @@ describe('checkFilterActions', () => {
     checkFilterActions(undefined);
     expect(warn).not.toHaveBeenCalled();
     expect(info).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkMessageFilterNames', () => {
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+  });
+
+  it('names unknown patterns and the valid ones', () => {
+    checkMessageFilterNames({ pii: { starterPatterns: ['sk_prefix', 'emial_address'] } });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [message] = warn.mock.calls[0];
+    expect(message).toContain('find nothing: "emial_address". Valid names: sk_prefix,');
+    expect(message).toContain('email_address');
+  });
+
+  it.each([
+    [undefined],
+    [{}],
+    [{ pii: {} }],
+    [{ pii: { starterPatterns: [] } }],
+    [{ pii: { starterPatterns: ['sk_prefix', 'email_address'] } }],
+  ])('says nothing about %j', (filter) => {
+    checkMessageFilterNames(filter);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

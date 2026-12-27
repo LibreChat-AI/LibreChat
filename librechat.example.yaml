@@ -2882,6 +2882,8 @@ endpoints:
 #       #   email_address, phone_international (+49 170 1234567), phone_north_america (212-555-0123),
 #       #   payment_card (check digit), iban (check digits), us_ssn, private_key, aws_access_key,
 #       #   github_token, slack_token, json_web_token
+#       # payment_card, phone_north_america and us_ssn can also match your own order or customer
+#       # numbers if these are written the same way: try them with `action: audit` first.
 #       starterPatterns: [sk_prefix, bearer_header, api_key_header, email_address, payment_card]
 #       customPatterns:
 #         - id: organization_identifier
