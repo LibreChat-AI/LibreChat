@@ -790,6 +790,7 @@ function SchedulePanelBody({
                     </div>
                     {fillsFields && (
                       <Placeholders
+                        placement="bottom-end"
                         onInsert={(placeholder) => {
                           const element = promptRef.current;
                           const value = field.value ?? '';

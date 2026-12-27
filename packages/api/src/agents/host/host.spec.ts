@@ -528,6 +528,92 @@ describe('a chat turn on a host', () => {
     expect(await response.json()).toMatchObject({ code: 'SERVER_NOT_READY' });
   });
 
+  describe('while the two processes are of different releases', () => {
+    const typed: RequestHandler = (req, _res, next) => {
+      restoreChatTurnOrigin(req, { kind: 'user' });
+      next();
+    };
+
+    /** A web process in front of a host that knows another version until `update` is called. */
+    async function apart(run: RequestHandler) {
+      const url = await host(run);
+      let version: number | undefined = 1000;
+      const older = express();
+      older.use(express.json(), async (req, res) => {
+        const answer = await fetch(`${url}${req.originalUrl}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: req.headers.authorization ?? '',
+          },
+          body: JSON.stringify({ ...req.body, ...(version && { version }) }),
+        });
+        res.status(answer.status).set('retry-after', answer.headers.get('retry-after') ?? '');
+        res.type('json').send(await answer.text());
+      });
+      const ended: string[] = [];
+      const tickets = { end: async (id: string) => void ended.push(id), follow: async () => {} };
+      const origin = await chatWeb({ url: await listen(older), token }, typed, { tickets });
+      return {
+        ended,
+        send: () => post(origin, { text: 'Hi', clientRequestId: 'request-1' }, {}, turnPath),
+        update: () => {
+          version = undefined;
+        },
+      };
+    }
+
+    it('asks the browser to wait and send it again, and starts it once', async () => {
+      const run = jest.fn((_req: Request, res: Response) => void res.json({ streamId: 'chat-1' }));
+      const { ended, send, update } = await apart(run);
+      for (let tries = 1; tries <= 2; tries++) {
+        const response = await send();
+        expect(response.status).toBe(503);
+        expect(response.headers.get('retry-after')).toBe('1');
+        expect(await response.json()).toEqual({
+          code: 'SERVER_NOT_READY',
+          error: 'Agent runs are unavailable right now.',
+        });
+        expect(ended).toHaveLength(tries);
+      }
+      expect(run).not.toHaveBeenCalled();
+
+      update();
+      const response = await send();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ streamId: 'chat-1' });
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, number, object | string]>([
+      ['of the turn itself', 503, { error: { code: 'run_admission_unavailable' } }],
+      ['that only mentions it', 503, { error: { message: 'unsupported_run_handover' } }],
+      ['that is no JSON', 503, 'unsupported_run_handover'],
+      ['with another status', 409, { error: { code: 'unsupported_run_handover' } }],
+      ['that is long', 503, { error: { code: 'other', message: 'x'.repeat(5000) } }],
+    ])('passes on a refusal %s as it is', async (_name, status, body) => {
+      const url = await host((_req, res) => void res.status(status).set('x-own', '1').send(body));
+      const response = await post(
+        await chatWeb({ url, token }, typed),
+        { text: 'Hi', clientRequestId: 'request-1' },
+        {},
+        turnPath,
+      );
+      expect(response.status).toBe(status);
+      expect(response.headers.get('x-own')).toBe('1');
+      expect(await response.text()).toBe(typeof body === 'string' ? body : JSON.stringify(body));
+    });
+
+    it('cuts off a refusal whose connection breaks', async () => {
+      const url = await host((_req, res) => {
+        res.writeHead(503, { 'content-length': '200' }).write('{"error":');
+        setTimeout(() => res.destroy(), 20);
+      });
+      const origin = await chatWeb({ url, token }, typed);
+      await expect(post(origin, { text: 'Hi' }, {}, turnPath)).rejects.toThrow();
+    });
+  });
+
   it.each([
     [503, 'SERVER_NOT_READY', { clientRequestId: 'request-1' }],
     [502, 'agent_run_outcome_unknown', {}],

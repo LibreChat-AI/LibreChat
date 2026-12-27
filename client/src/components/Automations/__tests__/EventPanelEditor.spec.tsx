@@ -426,6 +426,60 @@ describe('EventPanelEditor', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  const openDelivery = () =>
+    fireEvent.click(screen.getByRole('button', { name: /Conversation and reply/i }));
+  const onlyBox = () =>
+    screen.getByRole('checkbox', { name: 'Only add to chats that already follow it' });
+  const webhook: ConnectionChoice = {
+    id: 'conn-hook',
+    provider: 'webhook',
+    account: 'Billing alerts',
+    status: 'active',
+    shape: SUBSCRIPTION_SHAPES.webhook,
+  };
+  const hookSub: Subscription = {
+    ...existingSub,
+    connection: 'conn-hook',
+    events: ['webhook.received'],
+    group: { by: 'single' },
+  };
+
+  it('does not offer a follow-only trigger where no chat can follow', () => {
+    renderEditor({ subscription: hookSub, connections: [webhook] });
+    openDelivery();
+    expect(onlyBox()).toBeDisabled();
+    expect(onlyBox()).toHaveAccessibleDescription('com_ui_events_group_only_unavailable');
+  });
+
+  it('says why a saved follow-only webhook starts nothing, and lets it be taken off', async () => {
+    renderEditor({
+      subscription: { ...hookSub, group: { by: 'single', only: true } },
+      connections: [webhook],
+    });
+    openDelivery();
+    expect(onlyBox()).toBeChecked();
+    expect(onlyBox()).toHaveAccessibleDescription('com_ui_events_group_only_stuck');
+    await userEvent.click(onlyBox());
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(
+        'sub-1',
+        expect.objectContaining({ group: { by: 'single' } }),
+      ),
+    );
+  });
+
+  it("offers no grouping choice on the agent's own follow-only entry", () => {
+    renderEditor({
+      subscription: { ...existingSub, madeBy: 'agent', group: { by: 'item', only: true } },
+    });
+    openDelivery();
+    expect(screen.queryByTestId('event-group')).toBeNull();
+    expect(screen.getByLabelText('Instructions')).toHaveAccessibleDescription(
+      'com_ui_events_prompt_note_followed',
+    );
+  });
+
   it('disables Tool access and Delete while an Active toggle is in flight', async () => {
     let finish: (value: Subscription) => void = () => undefined;
     service.updateAgentEventSubscription.mockImplementationOnce(

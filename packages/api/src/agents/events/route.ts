@@ -1,8 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { Constants, typeHolds, failedRule } from 'librechat-data-provider';
+import type { Connection, EventSkipReason, Subscription, Watch } from 'librechat-data-provider';
 import type { EventLogDecision, EventLogSettlement } from '@librechat/data-schemas';
-import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
@@ -53,28 +53,7 @@ import { itemKey } from './item';
  * - `queue_full`: as many runs already wait to start, for the subscription or its owner, as may.
  * - `own`: the event is the deployment's own app acting, which wakes no agent.
  */
-export type Skip =
-  | 'off'
-  | 'event'
-  | 'connection'
-  | 'target'
-  | 'repository'
-  | 'branch'
-  | 'label'
-  | 'type'
-  | 'team'
-  | 'state'
-  | 'condition'
-  | 'bot'
-  | 'linked'
-  | 'actor'
-  | 'unknown'
-  | 'installation'
-  | 'watch'
-  | 'watched'
-  | 'unfollowed'
-  | 'queue_full'
-  | 'own';
+export type Skip = EventSkipReason;
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
 export interface Delivery {

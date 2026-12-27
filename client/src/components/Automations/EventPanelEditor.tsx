@@ -601,7 +601,11 @@ function EventPanelBody({
                 aria-describedby={`${id}-prompt-note`}
               />
               <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
-                {localize('com_ui_events_prompt_note')}
+                {localize(
+                  current?.madeBy === 'agent'
+                    ? 'com_ui_events_prompt_note_followed'
+                    : 'com_ui_events_prompt_note',
+                )}
               </p>
               {placeholders && (
                 <Placeholders

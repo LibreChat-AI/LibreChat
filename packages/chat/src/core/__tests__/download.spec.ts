@@ -123,6 +123,15 @@ describe('getDownloadFilename', () => {
   it('preserves filenames for other storage sources', () => {
     expect(getDownloadFilename('report.pdf', 'file-3', FileSources.local)).toBe('report.pdf');
   });
+
+  it.each([
+    ['chart.png', 'image/webp', 'chart.webp'],
+    ['photo.jpeg', 'image/jpeg', 'photo.jpeg'],
+    ['data.csv', 'text/csv', 'data.csv'],
+    ['chart.png', undefined, 'chart.png'],
+  ])('names %s stored as %s %s', (name, type, expected) => {
+    expect(getDownloadFilename(name, 'file-4', FileSources.local, type)).toBe(expected);
+  });
 });
 
 describe('getCodeBlockFilename', () => {
