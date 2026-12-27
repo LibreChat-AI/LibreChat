@@ -3,6 +3,7 @@ export * from './approval';
 export * from './archive';
 export * from './chatgpt';
 export * from './defaults';
+export * from './deleteAll';
 export * from './exclusion';
 export * from './files';
 export * from './filters';
