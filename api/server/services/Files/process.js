@@ -49,6 +49,7 @@ const {
   createRecordExists,
   createStoredUploadDelete,
   withStoredUploadCleanup,
+  createOwnedFileWriter,
   recordAgentUpload,
   resolveAgentUploadBasePath,
   shouldConvertAgentUploadImage,
@@ -180,6 +181,12 @@ const getDeleteMethod = ({ source, deletionMethods }) => {
   deletionMethods[source] = deleteFile;
   return deleteFile;
 };
+
+const createOwnedFile = createOwnedFileWriter({
+  createFile: (...args) => db.createFile(...args),
+  isOwnerActive: (userId) => db.isAgentTriggerPrincipalActive(userId),
+  removeRecord: (fileId) => db.deleteFile(fileId),
+});
 
 const resolveUploadDeleteFile = (source) =>
   createStoredUploadDelete({
@@ -512,7 +519,9 @@ const processImageFile = async ({ req, res, metadata, returnFile = false, sseStr
     return fileInfo;
   }
 
-  const result = await withStoredUploadCleanup(storedCleanup, () => db.createFile(fileInfo, true));
+  const result = await withStoredUploadCleanup(storedCleanup, () =>
+    createOwnedFile(fileInfo, true),
+  );
   sendUploadSuccess(res, sseStream, 'File uploaded and processed successfully', result);
 };
 
@@ -793,7 +802,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         link: agentFileLink,
         addLink: db.addAgentResourceFile,
         removeLinks: db.removeAgentResourceFiles,
-        createRecord: () => db.createFile(fileInfo, true),
+        createRecord: () => createOwnedFile(fileInfo, true),
       });
       sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
     };
@@ -1162,7 +1171,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     link: agentFileLink,
     addLink: db.addAgentResourceFile,
     removeLinks: db.removeAgentResourceFiles,
-    createRecord: () => db.createFile(fileInfo, true),
+    createRecord: () => createOwnedFile(fileInfo, true),
   });
 
   sendUploadSuccess(

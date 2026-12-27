@@ -27,6 +27,7 @@ const {
   getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
+  sendAccountDeletionFailure,
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
   finalizeMCPAuthorizationMutation,
@@ -544,7 +545,7 @@ const deleteUserController = async (req, res) => {
       }
     }
     logger.error('[deleteUserController]', err);
-    return res.status(500).json({ message: 'Something went wrong.' });
+    return sendAccountDeletionFailure(res, err);
   }
 };
 

@@ -129,6 +129,7 @@ jest.mock('@librechat/api', () => {
     createToolValueReader: () => jest.fn(),
     readChatTurnState: jest.requireActual('../../../../packages/api/src/agents/chat/state')
       .readChatTurnState,
+    ...jest.requireActual('../../../../packages/api/src/files/owner'),
     ...jest.requireActual('../../../../packages/api/src/files/storage'),
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
@@ -230,6 +231,8 @@ jest.mock('~/models', () => ({
   releaseFileDeletion: jest.fn().mockResolvedValue(true),
   clearFileEmbeddings: jest.fn().mockResolvedValue(true),
   findFileById: jest.fn(),
+  deleteFile: jest.fn(),
+  isAgentTriggerPrincipalActive: jest.fn().mockResolvedValue(true),
   getConvo: jest.fn(),
   getExpiredFiles: jest.fn(),
   releaseHeldFiles: jest.fn(),

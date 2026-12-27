@@ -19,6 +19,7 @@ const {
   getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
+  describeAccountDeletionFailure,
   GenerationJobManager,
   createStreamServices,
   createCompactionRetirement,
@@ -387,7 +388,7 @@ async function gracefulExit(code = 0) {
   }
 
   return gracefulExit(0);
-})().catch(async () => {
-  console.error('Account deletion failed; retry before considering the account erased.');
+})().catch(async (error) => {
+  console.error(describeAccountDeletionFailure(error));
   await gracefulExit(1);
 });

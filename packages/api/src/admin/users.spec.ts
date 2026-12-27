@@ -6,6 +6,7 @@ import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminUsersDeps } from './users';
 import { createAdminUsersHandlers } from './users';
+import { AccountFilesError } from '~/user/files';
 import { eraseUserData } from '~/user/erasure';
 
 jest.mock('~/user/erasure', () => ({
@@ -601,6 +602,28 @@ describe('createAdminUsersHandlers', () => {
       expect(jest.mocked(eraseUserData).mock.invocationCallOrder[0]).toBeLessThan(
         jest.mocked(deps.deleteUserById).mock.invocationCallOrder[0],
       );
+    });
+
+    it('gives an admin the ids of the files that keep the account, never their names', async () => {
+      jest
+        .mocked(eraseUserData)
+        .mockRejectedValueOnce(
+          new AccountFilesError([{ file_id: 'file-1', filename: 'private.csv', locked: true }]),
+        );
+      const deps = createDeps();
+      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+
+      await createAdminUsersHandlers(deps).deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({
+        error: 'Failed to delete user',
+        code: 'ACCOUNT_FILES_LOCKED',
+        count: 1,
+        fileIds: ['file-1'],
+      });
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+      expect(deps.cancelAgentTriggerUserDeletion).toHaveBeenCalled();
     });
 
     it('keeps the user, and releases the fence, when the erasure cascade fails', async () => {
