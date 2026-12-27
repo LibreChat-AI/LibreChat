@@ -12,6 +12,7 @@ const db = require('~/models');
 
 module.exports = createSlackWorkspaceRuntime({
   storage: createSlackWorkspaceStorage(mongoose),
+  audit: { ...db, logger },
   browserSessions: createDiscordBrowserSessionStorage(mongoose),
   sessionSecret: process.env.JWT_SECRET,
   readAppConfig: getAppConfig,

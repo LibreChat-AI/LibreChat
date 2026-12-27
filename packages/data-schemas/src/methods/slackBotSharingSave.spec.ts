@@ -1,12 +1,16 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalModel, PrincipalType, ResourceType } from 'librechat-data-provider';
-import type { SlackBotShare, SlackBotShareSession } from './slackBotAccess';
+import type { ClientSession } from 'mongoose';
+import type { SlackBotShare, SlackBotShareJoin } from './slackBotAccess';
 import type { SlackWorkspaceStorage } from './slackWorkspace';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createModels } from '~/models';
+
+const sessionOf = (join: SlackBotShareJoin) =>
+  join({ session: undefined as ClientSession | undefined }).session;
 
 const appId = 'A1';
 const id = (letter: string) => letter.repeat(24);
@@ -41,9 +45,9 @@ describe.each([
     principalModel: type === PrincipalType.GROUP ? PrincipalModel.GROUP : PrincipalModel.ROLE,
     principalId: type === PrincipalType.GROUP ? new mongoose.Types.ObjectId(id!) : id,
   });
-  const put = (share: SlackBotShare, session?: SlackBotShareSession) =>
+  const put = (share: SlackBotShare, session?: ClientSession) =>
     rows('AclEntry').insertOne(entry(share), { session });
-  const drop = (held: SlackBotShare[], session?: SlackBotShareSession) =>
+  const drop = (held: SlackBotShare[], session?: ClientSession) =>
     Promise.all(
       held.map((share) =>
         rows('AclEntry').deleteMany(
@@ -71,7 +75,7 @@ describe.each([
     });
   /** The list becomes `chosen`; the group and the role give way to another role. */
   const replace = async (
-    write: (held: SlackBotShare[], session?: SlackBotShareSession) => Promise<void>,
+    write: (held: SlackBotShare[], session?: ClientSession) => Promise<void>,
     seen?: string,
   ) =>
     store.setBotManagers({
@@ -82,9 +86,10 @@ describe.each([
       maxManagers: 5,
       granted: [role('AUDIT')],
       revoked: [group, role('SUPPORT')],
-      write,
+      write: (held, join) =>
+        write(held, join({ session: undefined as ClientSession | undefined }).session),
     });
-  const apply = async (held: SlackBotShare[], session?: SlackBotShareSession) => {
+  const apply = async (held: SlackBotShare[], session?: ClientSession) => {
     await drop(held, session);
     await put(role('AUDIT'), session);
   };
@@ -168,8 +173,8 @@ describe.each([
     scoped(async () => {
       const seen = await revision();
       const second = jest.fn(
-        async (held: SlackBotShare[], session?: SlackBotShareSession) =>
-          void (await drop(held, session)),
+        async (held: SlackBotShare[], join: SlackBotShareJoin) =>
+          void (await drop(held, sessionOf(join))),
       );
       const results = await Promise.all([
         replace(apply, seen),
@@ -269,7 +274,7 @@ describe.each([
           userIds: [chosen],
           actorId: admin,
           maxManagers: 5,
-          write: async (held, session) => void (await drop(held, session)),
+          write: async (held, join) => void (await drop(held, sessionOf(join))),
         }),
       ).toMatchObject({ ok: true });
 
@@ -307,7 +312,8 @@ describe.each([
         granted: [role('AUDIT')],
         revoked: [group, role('SUPPORT')],
         roleExists,
-        write: async (held, session) => {
+        write: async (held, join) => {
+          const session = sessionOf(join);
           await rename('SUPPORT', 'HELPDESK');
           await apply(held, session);
         },
@@ -361,7 +367,8 @@ describe.each([
           maxManagers: 5,
           granted: [role('OPS')],
           roleExists,
-          write: async (_held, session) => {
+          write: async (_held, join) => {
+            const session = sessionOf(join);
             await rename('OPS', 'OPERATIONS');
             await put(role('OPS'), session);
           },
@@ -384,7 +391,8 @@ describe.each([
         granted: [role('AUDIT')],
         revoked: [group, role('SUPPORT')],
         roleExists,
-        write: async (held, session) => {
+        write: async (held, join) => {
+          const session = sessionOf(join);
           await rename('AUDIT', 'REVIEW');
           await apply(held, session);
         },
@@ -402,6 +410,52 @@ describe.each([
       });
       expect(afterAdded).not.toContain('AUDIT');
     }));
+
+  it('stops an expired standalone save after its successor finishes', async () => {
+    if (atomic) return;
+    await scoped(async () => {
+      let reached!: () => void;
+      let resume!: () => void;
+      const paused = new Promise<void>((resolve) => (reached = resolve));
+      const released = new Promise<void>((resolve) => (resume = resolve));
+      const collection = mongoose.models.SlackWorkspace.collection;
+      const update = collection.updateOne.bind(collection);
+      jest.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args) => {
+        const result = await update(...args);
+        reached();
+        await released;
+        return result;
+      });
+      const first = replace(apply);
+      // Attach rejection handling before resuming the obsolete writer.
+      const stopped = first.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await paused;
+      try {
+        await rows('ResourceLock').updateOne(
+          { key: `slack-bot-managers:${workspaceId}` },
+          { $set: { expiresAt: new Date(0) } },
+        );
+        expect(
+          await store.setBotManagers({
+            workspaceId,
+            revision: await revision(),
+            userIds: [listed],
+            actorId: admin,
+            maxManagers: 5,
+            write: async (held, join) => void (await drop(held, sessionOf(join))),
+          }),
+        ).toMatchObject({ ok: true });
+      } finally {
+        resume();
+      }
+      await expect(stopped).resolves.toMatchObject({ code: 'incomplete' });
+      expect(await who()).toEqual([listed]);
+      expect(await rows('AclEntry').countDocuments({ resourceId })).toBe(0);
+    });
+  });
 
   it('lets no save build on one that is still writing', () =>
     scoped(async () => {

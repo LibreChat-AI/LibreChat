@@ -589,6 +589,7 @@ describe('Slack workspace installation', () => {
       createSlackWorkspaceHandlers({
         service,
         storage,
+        audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
         canManage,
         browserSessions: createDiscordBrowserSessionStorage(db),
         sessionSecret: 'slack-workspace-test-secret',
@@ -644,6 +645,7 @@ describe('Slack workspace installation', () => {
     let reads = false;
     const runtime = createSlackWorkspaceRuntime({
       storage,
+      audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
       publicBaseUrl: 'https://api.example',
       clientBaseUrl: 'https://chat.example',
       readAppConfig: async () => ({
@@ -721,6 +723,7 @@ describe('Slack workspace installation', () => {
     );
     let allowed = true;
     const runtime = createSlackWorkspaceRuntime({
+      audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
       browserSessions: createDiscordBrowserSessionStorage(db),
       sessionSecret: 'slack-workspace-test-secret',
       storage,
@@ -1114,6 +1117,7 @@ describe('Slack workspace installation', () => {
     const isPrincipalActive = jest.fn(async () => true);
     const hasCapability = jest.fn(async () => true);
     const runtime = createSlackWorkspaceRuntime({
+      audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
       browserSessions: createDiscordBrowserSessionStorage(db),
       sessionSecret: 'slack-workspace-test-secret',
       storage,
@@ -1189,6 +1193,7 @@ describe('Slack workspace installation', () => {
           principals.some((entry) => entry.principalId === principal.id),
       });
       const runtime = createSlackWorkspaceRuntime({
+        audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
         browserSessions: createDiscordBrowserSessionStorage(db),
         sessionSecret: 'slack-workspace-test-secret',
         storage,

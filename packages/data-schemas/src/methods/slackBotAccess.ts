@@ -8,7 +8,6 @@ import {
   ResourceType,
 } from 'librechat-data-provider';
 import type { SlackBotManager } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
 import type { IUser } from '~/types';
 import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
@@ -46,9 +45,6 @@ export interface SlackBotShare {
   id: string | null;
 }
 
-/** The transaction a save runs in, where the database has them. */
-export type SlackBotShareSession = ClientSession;
-
 /**
  * Makes the parameters of a write part of the running save, so that the two stand or fall
  * together. For a caller that writes through a service and knows nothing of the database.
@@ -66,11 +62,7 @@ export interface BotSharingUpdate extends BotManagerUpdate {
    * Writes the share entries, after what the save takes away is out of effect and before anything
    * new takes effect. `held` is everything out of effect: its entries go unless granted again.
    */
-  write?: (
-    held: SlackBotShare[],
-    session: SlackBotShareSession | undefined,
-    join: SlackBotShareJoin,
-  ) => Promise<void>;
+  write?: (held: SlackBotShare[], join: SlackBotShareJoin) => Promise<void>;
 }
 
 /**
@@ -97,7 +89,7 @@ export class SlackBotSharingError extends Error {
 const SAVING = 'saving-';
 
 /** One share as a save names it; also how a held group or everyone is named on the workspace. */
-export function slackShareKey(type: string, id?: string | Types.ObjectId | null): string {
+export function slackShareKey(type: string, id?: string | null): string {
   const value = id == null ? '' : String(id);
   return `${type}:${type === PrincipalType.GROUP ? value.toLowerCase() : value}`;
 }
@@ -116,9 +108,9 @@ const isRoleHold = (key: string) => key === ROLES_HELD || key.startsWith(KEPT);
 export function isSlackShareHeld(
   revoking: readonly string[],
   entry: {
-    _id?: string | Types.ObjectId;
+    _id?: string;
     principalType: string;
-    principalId?: string | Types.ObjectId | null;
+    principalId?: string | null;
   },
 ): boolean {
   if (entry.principalType === PrincipalType.ROLE) {
@@ -183,7 +175,7 @@ const SHARED_WITH = [PrincipalType.GROUP, PrincipalType.ROLE, PrincipalType.PUBL
  * disconnect or removal. It is never the row's own id: `settleBotManagers`, also that of an older
  * server, removes every entry under that id which is not a single person on the list.
  */
-function shareId(workspaceId: string): Types.ObjectId {
+export function shareId(workspaceId: string): Types.ObjectId {
   const hash = createHash('sha256').update(`slack-bot-share:${workspaceId}`).digest();
   return new Types.ObjectId(hash.subarray(0, 12));
 }
@@ -393,14 +385,19 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
     return entries.flatMap((entry) => {
       const record = filed.get(String(entry.resourceId));
       const { principalType, principalId } = entry;
-      return !record || isSlackShareHeld(record.revoking ?? [], entry)
+      return !record ||
+        isSlackShareHeld(record.revoking ?? [], {
+          _id: String(entry._id),
+          principalType: entry.principalType,
+          principalId: entry.principalId == null ? null : String(entry.principalId),
+        })
         ? []
         : [
             {
               workspace: String(record._id),
               id: String(entry._id),
               type: principalType,
-              key: slackShareKey(principalType, principalId),
+              key: slackShareKey(principalType, principalId == null ? null : String(principalId)),
             },
           ];
     });
@@ -457,7 +454,9 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
           .read('primary')
           .lean()
       : [];
-    const held = new Set(member.map((group) => slackShareKey(PrincipalType.GROUP, group._id)));
+    const held = new Set(
+      member.map((group) => slackShareKey(PrincipalType.GROUP, String(group._id))),
+    );
     held.add(slackShareKey(PrincipalType.PUBLIC));
     if (user.role) held.add(slackShareKey(PrincipalType.ROLE, user.role));
     for (const share of shares) if (held.has(share.key)) managed.add(share.workspace);
@@ -548,6 +547,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
     input: BotSharingUpdate,
     userIds: string[],
     write: NonNullable<BotSharingUpdate['write']>,
+    fence: () => Promise<void>,
   ): Promise<BotManagerWriteResult> {
     const own = connected(input.workspaceId);
     transactions = await getTransactionSupport(mongoose, transactions);
@@ -619,6 +619,13 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         ...(rolesHeld ? [ROLES_HELD, ...[...kept].map((id) => `${KEPT}${id}`)] : []),
       ];
       const claim = `${SAVING}${nanoid()}`;
+      const check = async () => {
+        if (session) return;
+        await fence();
+        if (claimed && !(await workspaces.exists({ ...own, revision: claim }).read('primary')))
+          throw new SlackBotSharingError('incomplete');
+      };
+      await check();
       const taken =
         current &&
         (await workspaces.updateOne(
@@ -664,17 +671,19 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         ...roles.map(({ id }) => String(id)),
       ]);
       if (regrantedRoleIds.length) {
+        await check();
         await acl.deleteMany({ _id: { $in: regrantedRoleIds } }, { session });
       }
+      await check();
       await write(
         [
           ...others.map(({ type, id }) => ({ type, id })),
           ...[...names].map((id) => ({ type: PrincipalType.ROLE, id })),
         ],
-        session,
         (params) => (session ? { ...params, session } : params),
       );
       if (dropRoleIds.length) {
+        await check();
         await acl.deleteMany({ _id: { $in: dropRoleIds } }, { session });
       }
       if (input.roleExists && grantingRoles.size) {
@@ -700,6 +709,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
             const deadIds = written
               .filter((entry) => deadNames.has(String(entry.principalId)))
               .map((entry) => entry._id);
+            await check();
             await acl.deleteMany({ _id: { $in: deadIds } }, { session });
             if ([...deadNames].some((name) => !keptRoleNames.has(name))) {
               if (session) {
@@ -712,6 +722,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         }
       }
       const revision = nanoid();
+      await check();
       const done = await workspaces.updateOne(
         { ...own, revision: claim },
         {
@@ -823,7 +834,11 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         return await withStoredLease(
           locks,
           `slack-bot-managers:${input.workspaceId}`,
-          () => (write ? replaceSharing(input, ids, write) : replaceList(input, ids)),
+          async (fence) => {
+            if (write) return replaceSharing(input, ids, write, fence);
+            await fence();
+            return replaceList(input, ids);
+          },
           {
             busy: () => busy,
             unavailable: () => {

@@ -89,6 +89,7 @@ export type { SlackRouteStorage } from './methods/slackRoute';
 export type { SlackRouteRecord } from './models/slackRoute';
 export type {
   SlackWorkspaceStorage,
+  SlackInstallerGrant,
   SlackWorkspaceMetadata,
   SlackWorkspaceInstallResult,
 } from './methods/slackWorkspace';
@@ -499,3 +500,5 @@ export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer
 export { createDiscordWebhookPause } from './methods/discord/pause';
 
 export type { DiscordDirectAdmission } from './methods/discord/consent';
+
+export type { SlackBotPermissionEntry } from './methods/aclEntry';

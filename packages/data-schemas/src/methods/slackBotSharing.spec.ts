@@ -10,6 +10,7 @@ import type { SlackWorkspaceStorage } from './slackWorkspace';
 import { settleBotManagers as olderSettle } from './olderSettle.fixture';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { tenantStorage } from '~/config/tenantContext';
+import { createAclEntryMethods } from './aclEntry';
 import { createModels } from '~/models';
 
 const appId = 'A1';
@@ -152,6 +153,41 @@ beforeEach(async () => {
 });
 
 describe('who manages a shared bot', () => {
+  it('returns string entry ids and only group display fields for sharing', () =>
+    scoped(async () => {
+      const workspaceId = await install();
+      await share(workspaceId);
+      await rows('Group').updateOne(
+        { _id: new mongoose.Types.ObjectId(team) },
+        {
+          $set: {
+            name: 'Team',
+            email: 'team@example.test',
+            description: 'Support team',
+            source: 'local',
+            avatar: 'team.png',
+            secret: 'private',
+          },
+        },
+      );
+      const sharing = (await store.botSharing(workspaceId))!;
+      const entries = await createAclEntryMethods(mongoose).findSlackBotPermissionEntries(
+        sharing.resourceId,
+      );
+      const group = entries.find((entry) => entry.principalType === PrincipalType.GROUP)!;
+      expect(typeof group.id).toBe('string');
+      expect(group.principalId).toBe(team);
+      expect(group.groupInfo).toEqual({
+        id: team,
+        name: 'Team',
+        email: 'team@example.test',
+        description: 'Support team',
+        source: 'local',
+        avatar: 'team.png',
+        idOnTheSource: undefined,
+      });
+    }));
+
   it('is the list, the group and the role, as they are at each request', () =>
     scoped(async () => {
       const workspaceId = await install();

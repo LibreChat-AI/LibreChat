@@ -218,6 +218,40 @@ describe.each([
     }
   });
 
+  it.each([false, true])('audits individual grants alongside groups=%s', async (mixed) => {
+    const updated = [to(users.listed), ...(mixed ? [to(group, GROUP)] : [])];
+    expect((await change({ updated })).status).toBe(200);
+    const grants = await mongoose.models.AuditLog.find({
+      action: 'acl.granted',
+      outcome: 'success',
+    }).lean();
+    expect(grants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          metadata: expect.objectContaining({ principalType: USER, principalId: users.listed }),
+        }),
+        ...(mixed
+          ? [
+              expect.objectContaining({
+                metadata: expect.objectContaining({ principalType: GROUP, principalId: group }),
+              }),
+            ]
+          : []),
+      ]),
+    );
+  });
+
+  it('refuses individual grants during an audit outage but still lets administrators revoke them', async () => {
+    expect((await change({ updated: [to(users.listed)] })).status).toBe(200);
+    jest
+      .spyOn(mongoose.models.AuditLog, 'create')
+      .mockRejectedValue(new Error('audit unavailable'));
+    expect((await change({ updated: [to(users.nobody)] })).status).toBe(500);
+    expect(await manages(users.nobody)).toBe(false);
+    expect((await change({ removed: [to(users.listed)] })).status).toBe(200);
+    expect(await manages(users.listed)).toBe(false);
+  });
+
   it('is closed to everyone but a Slack administrator, on every route of the type', async () => {
     await change({ updated: [to(users.listed)] });
     const routes = [

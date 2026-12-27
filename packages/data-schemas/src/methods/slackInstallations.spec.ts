@@ -241,6 +241,49 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     expect(Boolean(hello.setName)).toBe(topology === 'replica set');
   });
 
+  it('audits the installer grant before persisting a workspace', async () => {
+    await scoped(async () => {
+      await configure();
+      await start('denied');
+      const denied = await claim('denied');
+      const input = {
+        appId,
+        teamId: 'T1',
+        teamName: 'Team',
+        botUserId: 'U1',
+        scopes: [],
+        encryptedBotToken: 'token',
+      };
+      await expect(
+        store.completeInstall('denied', denied, input, new Date(), async () => {
+          throw new Error('Audit unavailable');
+        }),
+      ).rejects.toThrow('Audit unavailable');
+      expect(await rows('SlackWorkspace').countDocuments({})).toBe(0);
+      expect(await entries()).toEqual([]);
+
+      await start('allowed');
+      const allowed = await claim('allowed');
+      const audited: Array<{ resourceId: string; userId: string }> = [];
+      const result = await store.completeInstall(
+        'allowed',
+        allowed,
+        input,
+        new Date(),
+        async (resourceId, userId, save) => {
+          audited.push({ resourceId, userId });
+          expect(await rows('SlackWorkspace').countDocuments({})).toBe(0);
+          return save();
+        },
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('Installation failed');
+      const sharing = await store.botSharing(result.workspace.workspaceId);
+      expect(audited).toEqual([{ resourceId: sharing!.resourceId, userId: admin }]);
+      expect(await managers()).toEqual([admin]);
+    });
+  });
+
   /** Every state from which an installation can be completed. */
   const beginnings = {
     'a new workspace': async () => undefined,

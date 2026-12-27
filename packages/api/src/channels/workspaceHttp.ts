@@ -9,11 +9,14 @@ import type {
 import type { SlackWorkspaceStorage, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
+import type { SlackManagerAudit } from './managers';
+import type { ServerRequest } from '~/types/http';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { createOAuthBrowserBinding, oauthBrowserClaimsSchema } from '~/oauth/browser';
 import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
+import { auditSlackManagers } from './managers';
 
 const principalSchema = z.object({ id: z.string().min(1), tenantId: z.string().nullish() });
 const identifier = z
@@ -98,6 +101,7 @@ function appManifest(
 export function createSlackWorkspaceHandlers(deps: {
   service: SlackWorkspaceService;
   storage: SlackWorkspaceStorage;
+  audit: SlackManagerAudit;
   settings: () => Promise<{
     configured: boolean;
     /** The gateway's setting, against which stored installations are checked for missing scopes. */
@@ -239,12 +243,25 @@ export function createSlackWorkspaceHandlers(deps: {
         res.status(400).json({ error: 'too_many_managers' });
         return;
       }
-      const result = await deps.storage.setBotManagers({
-        workspaceId: id.data,
-        revision: input.data.revision,
+      const current = await deps.storage.botSharing(id.data);
+      if (!current || current.revision !== input.data.revision) {
+        res.status(409).json({ error: 'workspace_changed' });
+        return;
+      }
+      const result = await auditSlackManagers({
+        req: req as ServerRequest,
+        resourceId: current.resourceId,
+        previous: current.managers.map(({ id }) => id),
         userIds: input.data.userIds,
-        actorId: principal.id,
-        maxManagers: settings.maxBotManagers,
+        audit: deps.audit,
+        save: () =>
+          deps.storage.setBotManagers({
+            workspaceId: id.data,
+            revision: input.data.revision,
+            userIds: input.data.userIds,
+            actorId: principal.id,
+            maxManagers: settings.maxBotManagers,
+          }),
       });
       if (!result.ok) {
         res.status(409).json({ error: result.code });
@@ -468,7 +485,34 @@ export function createSlackWorkspaceHandlers(deps: {
           try {
             if (req.query.error || typeof code !== 'string')
               return { ok: false, error: { code: 'slack_refused' } } as const;
-            return await deps.service.finish(claimed, code, () => binding.live(req, claims));
+            return await deps.service.finish(
+              claimed,
+              code,
+              () => binding.live(req, claims),
+              async (resourceId, userId, save) => {
+                let installed: Awaited<ReturnType<typeof save>> = null;
+                await auditSlackManagers({
+                  // The browser session owns this claimed flow; the public callback has no JWT user.
+                  req: {
+                    ...req,
+                    headers: req.headers,
+                    ip: req.ip,
+                    user: { id: userId, tenantId: claimed.tenantId },
+                  } as ServerRequest,
+                  resourceId,
+                  previous: [],
+                  userIds: [userId],
+                  audit: deps.audit,
+                  save: async () => {
+                    installed = await save();
+                    return installed?.ok
+                      ? { ok: true, revision: installed.workspace.revision }
+                      : { ok: false, code: 'workspace_changed' };
+                  },
+                });
+                return installed;
+              },
+            );
           } finally {
             await deps.service.retire(claimed);
           }
