@@ -115,6 +115,7 @@ const startRuntime = async (app, appConfig) => {
   // without it, declared hook documents load as parsed-but-inert with a warning.
   await initializeDeploymentPlugins({
     projectRoot,
+    config: appConfig?.config?.agentPlugins,
     hookCapabilities: getDeploymentPluginHookCapabilities(),
   });
   // Hand the run seam its plugin-hook source without a packages/api-internal

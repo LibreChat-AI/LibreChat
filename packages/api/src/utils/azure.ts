@@ -140,6 +140,28 @@ export function getAzureTargetURL(
   );
 }
 
+/**
+ * Whether this address can take a Responses request nobody asked for. Responses is served under
+ * `/openai/v1`, which refuses the dated `api-version` a base URL may carry, and Azure documents it
+ * for its public cloud only. A resource's region or model may still lack it; nothing here shows that.
+ */
+export function canDefaultToAzureResponses(
+  baseURL?: string | null,
+  azureOptions?: false | AzureOptions,
+): boolean {
+  const target = azureOptions ? getAzureTargetURL(baseURL, azureOptions) : baseURL;
+  if (!target) {
+    return false;
+  }
+  try {
+    const url = new URL(target);
+    const version = url.searchParams.get('api-version') ?? '';
+    return /\.azure\.com$/i.test(url.hostname) && !/^\d{4}-/.test(version);
+  } catch {
+    return false;
+  }
+}
+
 export function constructAzureChatBasePath(baseURL: string, azureOptions: AzureOptions): string {
   const resolvedURL = constructAzureURL({ baseURL, azureOptions });
   if (isCanonicalAzureURL(resolvedURL)) {

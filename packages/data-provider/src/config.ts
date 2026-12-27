@@ -238,6 +238,7 @@ export type DeploymentOnlyConfigReason = 'startup' | 'operator' | 'unused';
 export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnlyConfigReason>> = {
   persistence: 'operator',
   roleCache: 'startup',
+  agentPlugins: 'startup',
   configCache: 'operator',
   authorOrderCache: 'operator',
   'telemetry.stackTraceLimit': 'operator',
@@ -7018,6 +7019,16 @@ export const toolCallPreviewsConfigSchema = z.object({
 
 export type TToolCallPreviewsConfig = z.infer<typeof toolCallPreviewsConfigSchema>;
 
+export const DEFAULT_PLUGIN_MAX_LINKED_FILES = 10_000;
+
+/** The Agent Plugins packages an operator installs in `DEPLOYMENT_PLUGINS_DIR`. */
+export const agentPluginsConfigSchema = z
+  .object({
+    /** Files and folders the skills of one plugin may read through symlinks inside the package. */
+    maxLinkedFiles: z.number().int().min(0).max(1_000_000).default(DEFAULT_PLUGIN_MAX_LINKED_FILES),
+  })
+  .strict();
+
 /** Regional role caching. Change streams must be enabled on the roles collection. */
 export const roleCacheConfigSchema = z.object({
   enabled: z.boolean().default(false),
@@ -7490,6 +7501,7 @@ export const configSchema = z.object({
     .optional(),
   cache: z.boolean().default(true),
   roleCache: roleCacheConfigSchema.optional(),
+  agentPlugins: agentPluginsConfigSchema.optional(),
   configCache: localCacheLimits.optional(),
   authorOrderCache: localCacheLimits.optional(),
   projects: chatProjectsConfigSchema,

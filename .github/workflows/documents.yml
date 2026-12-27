@@ -1,0 +1,92 @@
+name: Document Parsers
+
+on:
+  pull_request:
+    paths: &paths
+      - 'packages/api/documents/**'
+      - 'packages/api/src/files/**'
+      - 'packages/api/src/utils/fork.ts'
+      - 'packages/data-provider/src/**'
+      - 'package-lock.json'
+      - 'scripts/documents-release*.mts'
+      - '.github/workflows/documents.yml'
+  push:
+    branches: [dev]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to the pull request cancels this run. Publishing runs one after the other.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      ready: ${{ steps.version.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - run: node --test scripts/documents-release.test.mts
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api
+      - name: Build the package and compare it with the server
+        working-directory: packages/api
+        run: npm run build:documents && npm run test:documents
+      - id: version
+        name: Choose the version
+        if: github.repository == 'LibreChat-AI/LibreChat' && github.ref == 'refs/heads/dev'
+        run: node scripts/documents-release.mts
+      - run: npm pack ./packages/api/documents --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: documents
+          path: ${{ runner.temp }}/*.tgz
+          if-no-files-found: error
+
+  publish-npm:
+    needs: pack
+    if: needs.pack.outputs.ready == 'true' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v7
+        with:
+          name: documents
+      - run: npm publish ./*.tgz --access public --provenance

@@ -290,10 +290,16 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
     expect(
       server.tokenRequests.filter((request) => request.grantType === 'refresh_token'),
     ).toHaveLength(1);
-    await expect(hasStoredAuthorization()).resolves.toBe(false);
+    await expect(hasStoredAuthorization()).resolves.toEqual({
+      authorized: false,
+      signInEnded: true,
+    });
 
     await storeTokens(tokenStore, server, await issueTokens(server));
-    await expect(hasStoredAuthorization()).resolves.toBe(true);
+    await expect(hasStoredAuthorization()).resolves.toEqual({
+      authorized: true,
+      signInEnded: false,
+    });
   });
 
   it('does not cancel finished SDK requests when a shared run signal is aborted', async () => {
@@ -1242,7 +1248,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
         validateClientBinding: (clientInfo, metadata) =>
           MCPOAuthHandler.assertStoredClientBinding(SERVER_NAME, server.url, clientInfo, metadata),
       }),
-    ).resolves.toBe(false);
+    ).resolves.toEqual({ authorized: false, signInEnded: true });
   });
 
   it('does not silently refresh an SDK insufficient_scope challenge before starting OAuth', async () => {

@@ -20,6 +20,8 @@ export interface Turn {
   text?: string[];
   reasoning?: string;
   tools?: ToolUse[];
+  /** End with this finish reason instead of the usual one. */
+  finish?: string;
   /** Answer with an HTTP error and no output. */
   refuse?: { status: number; message: string };
   /** Drop the connection once the text is sent. */
@@ -178,7 +180,7 @@ export class Provider {
       type: 'function',
       function: { name: tool.name, arguments: JSON.stringify(tool.args) },
     }));
-    const finish = calls.length > 0 ? 'tool_calls' : 'stop';
+    const finish = turn.finish ?? (calls.length > 0 ? 'tool_calls' : 'stop');
 
     res.on('close', () => {
       if (!res.writableFinished && attempt.outcome === 'answered') {

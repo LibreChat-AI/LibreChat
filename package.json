@@ -125,7 +125,7 @@
     "test:packages:chat": "npm run build:data-provider && npm run build:client-package && cd packages/chat && npm run test:ci",
     "test:config": "jest --config config/jest.config.js",
     "test:dependencies": "node --test scripts/dependencies.test.mjs",
-    "test:images": "node --test scripts/images.test.mjs",
+    "test:images": "node --test scripts/images.test.mjs scripts/rag.test.mjs",
     "test:eslint-app-urls": "node --test scripts/eslint/app-urls.test.mjs",
     "test:all": "npm run test:client && npm run test:api && npm run test:packages:api && npm run test:packages:data-provider && npm run test:packages:data-schemas && npm run test:packages:chat",
     "test:turbo": "turbo run test:ci --concurrency=2",

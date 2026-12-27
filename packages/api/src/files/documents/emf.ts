@@ -9,6 +9,7 @@ import type {
 } from './metafiles';
 import type { EmfWorkerJob, EmfWorkerMessage } from './emf-worker';
 import { endWorker, forkWorker } from '~/utils/fork';
+import { EMF_HEAP_MB } from './emf-limits';
 
 interface EmfWorkerSlot {
   worker: ChildProcess;
@@ -21,9 +22,6 @@ interface EmfWorkerSlot {
   idleTimer?: ReturnType<typeof setTimeout>;
   ended?: Promise<void>;
 }
-
-/** The converter's JavaScript values. Its pictures are outside the heap: see `emf-guard.ts`. */
-const HEAP_MB = 128;
 
 /**
  * Processes alive at once, those being stopped included. As many as previews are rendered at once
@@ -136,7 +134,7 @@ export function createWorkerMetafileConverter(
     }
     let worker: ChildProcess;
     try {
-      worker = forkWorker(workerPath, HEAP_MB);
+      worker = forkWorker(workerPath, EMF_HEAP_MB);
     } catch {
       return null;
     }
