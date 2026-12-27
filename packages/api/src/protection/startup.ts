@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { hasActivePiiPatterns } from 'librechat-data-provider';
+import { hasActivePiiPatterns, filterPiiStarterPatternSchema } from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
 
 /**
@@ -22,6 +22,22 @@ export function checkFilterActions(filters: FiltersConfig | null | undefined): v
     const where = source === 'messages' ? ' without the field `text`' : '';
     logger.warn(
       `[filters] \`filters.${source}.pii\` has the action \`redact\`${where}, which cannot replace text there: what it finds is blocked. Set \`block\` to keep that, or \`audit\` to only report it.`,
+    );
+  }
+}
+
+/**
+ * Names the patterns of `messageFilter.pii` that do not exist. `filters` refuses such a name when
+ * the configuration loads; here it was always left out, so a server with one keeps starting.
+ */
+export function checkMessageFilterNames(
+  filter: { readonly pii?: { readonly starterPatterns?: readonly string[] } } | null | undefined,
+): void {
+  const valid = new Set<string>(filterPiiStarterPatternSchema.options);
+  const unknown = filter?.pii?.starterPatterns?.filter((id) => !valid.has(id)) ?? [];
+  if (unknown.length > 0) {
+    logger.warn(
+      `[messageFilter.pii] unknown \`starterPatterns\`, which find nothing: ${unknown.map((id) => JSON.stringify(id)).join(', ')}. Valid names: ${[...valid].join(', ')}.`,
     );
   }
 }
