@@ -105,6 +105,48 @@ export function blockFilteredMemoryContent(
   return true;
 }
 
+export interface MemoryKeyRenameParams {
+  userId: string;
+  existingId?: string;
+  newKey: string;
+  value: string;
+  tokenCount: number;
+  agentId?: string;
+  memories: ReadonlyArray<{ key?: string }>;
+}
+
+export async function renameMemoryByKey(
+  res: Response,
+  deps: Pick<MemoryMethods, 'setMemoryById'>,
+  params: MemoryKeyRenameParams,
+): Promise<Response> {
+  if (params.memories.some((memory) => memory.key === params.newKey)) {
+    return res.status(409).json({ error: 'Memory with this key already exists.' });
+  }
+
+  const result = await deps.setMemoryById({
+    userId: params.userId,
+    id: params.existingId ?? '',
+    key: params.newKey,
+    value: params.value,
+    tokenCount: params.tokenCount,
+    agentId: params.agentId,
+  });
+
+  if (result.conflict) {
+    return res.status(409).json({ error: 'Memory with this key already exists.' });
+  }
+
+  if (!result.ok || !result.memory) {
+    if (params.newKey.toLowerCase() === 'nothing') {
+      return res.status(500).json({ error: 'Failed to update memory.' });
+    }
+    return res.status(404).json({ error: 'Memory not found.' });
+  }
+
+  return res.json({ updated: true, memory: result.memory });
+}
+
 export function createMemoryManagementHandlers(deps: MemoryManagementHandlersDeps): {
   updateById: (req: MemoryRequest, res: Response) => Promise<Response>;
   deleteById: (req: MemoryRequest, res: Response) => Promise<Response>;

@@ -166,6 +166,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         return { ok: false };
       }
 
+      let extraCopyIds: Types.ObjectId[] = [];
       if (key != null && key !== existingMemory.key) {
         const duplicate = await MemoryEntry.exists({
           userId,
@@ -176,6 +177,17 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         if (duplicate) {
           return { ok: false, conflict: true };
         }
+
+        const extraCopies = (await MemoryEntry.find(
+          {
+            userId,
+            key: existingMemory.key,
+            ...partitionFilter(agentId),
+            _id: { $ne: existingMemory._id },
+          },
+          { _id: 1 },
+        ).lean()) as Pick<t.IMemoryEntryLean, '_id'>[];
+        extraCopyIds = extraCopies.map(({ _id }) => _id);
       }
 
       const updatedMemory = (await MemoryEntry.findOneAndUpdate(
@@ -188,6 +200,22 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         },
         { returnDocument: 'after', runValidators: true },
       ).lean()) as t.IMemoryEntryLean | null;
+
+      if (updatedMemory && extraCopyIds.length > 0) {
+        try {
+          await MemoryEntry.deleteMany({
+            userId,
+            key: existingMemory.key,
+            ...partitionFilter(agentId),
+            _id: { $in: extraCopyIds },
+          });
+        } catch (cleanupError) {
+          logger.warn(
+            '[setMemoryById] Extra legacy memory copies could not be removed after rename',
+            cleanupError,
+          );
+        }
+      }
 
       return updatedMemory ? { ok: true, memory: updatedMemory } : { ok: false };
     } catch (error) {
