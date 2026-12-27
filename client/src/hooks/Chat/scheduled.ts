@@ -10,6 +10,7 @@ import {
   expireScheduledChats,
 } from '~/data-provider';
 import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import { watchScheduleChanges } from '~/data-provider/Schedules/tabs';
 import { invalidateConversationLists } from '~/utils';
 
 /** The longest delay a timer takes; a later time is reached in steps. */
@@ -66,6 +67,15 @@ export default function useScheduledAnswer(
     }
     void askScheduledChat(queryClient, id);
     return () => expireScheduledChats(queryClient);
+  }, [id, queryClient]);
+
+  /** Another tab changed or started a schedule of this chat: the plan is asked anew, and the
+   *  messages are read once in case the run it started is over already. */
+  useEffect(() => {
+    if (id == null) {
+      return;
+    }
+    return watchScheduleChanges(queryClient, id, () => setStale(id));
   }, [id, queryClient]);
 
   /** The agent may have planned something in the answer that just ended. The next poll asks:

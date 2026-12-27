@@ -482,6 +482,91 @@ test.describe('scheduled chat execution', () => {
     }
   });
 
+  /**
+   * A run started in another tab is one the open chat cannot know of: without word from that
+   * tab the answer waits for the chat list to refresh.
+   */
+  test('an open chat shows a run started by hand in another tab @scenario:other-tab-run-answers-open-chat', async ({
+    page,
+    context,
+    request,
+  }) => {
+    test.setTimeout(90_000);
+    const admin = await loginAdmin(request);
+    let cleanup = async () => {};
+    try {
+      await rewriteRuntimeConfig(request, admin, (config) => ({
+        ...config,
+        interface: Object.assign({}, config.interface, {
+          schedules: { use: true, minIntervalMinutes: 1, fixed: true, fixedDispatch: true },
+        }),
+      }));
+      await page.goto('/c/new', { timeout: 15_000 });
+      const token = await getAccessToken(page);
+      const agent = await ensureAgent(page, token);
+      await page.goto(`/c/new?agent_id=${agent.id}`, { timeout: 15_000 });
+      const label = `other-tab-${Date.now()}`;
+      await sendMessageAndWaitForCompletion(page, replyPrompt(`${label}-first`));
+      await expect(page).toHaveURL(/\/c\/[a-f0-9-]{36}$/);
+      const chat = new URL(page.url()).pathname.split('/').pop()!;
+
+      /** A first reply still to be recorded as read would load the messages again by itself. */
+      await page.reload({ timeout: 15_000 });
+      await expect
+        .poll(
+          async () => {
+            const { lastSeenAt, lastResponseAt } = await requestJson<{
+              lastSeenAt?: string;
+              lastResponseAt?: string;
+            }>(page, { path: `/api/convos/${chat}`, token });
+            return lastSeenAt != null && lastResponseAt != null && lastSeenAt >= lastResponseAt;
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(true);
+      const view = messagesView(page);
+      const input = page.getByRole('textbox', { name: 'Message input' });
+      await input.fill('half a sentence');
+
+      const schedule = await createSchedule(
+        page,
+        token,
+        scheduleBody(agent.id, {
+          prompt: replyPrompt(`${label}-second`),
+          target: 'fixed',
+          targetConversationId: chat,
+        }),
+      );
+      cleanup = () =>
+        requestJson(page, { path: `/api/schedules/${schedule.id}`, token, method: 'DELETE' });
+
+      const other = await context.newPage();
+      await other.goto('/c/new', { timeout: 15_000 });
+      const automations = await openAutomations(other);
+      await automations
+        .locator(`[data-automation-id="${schedule.id}"]`)
+        .getByRole('button', { name: /^More options/ })
+        .click();
+      await other.getByRole('menuitem', { name: 'Run now' }).click();
+      await expect
+        .poll(async () => (await readSchedule(page, token, schedule.id))?.lastRun?.status, {
+          timeout: 30_000,
+        })
+        .toBe('success');
+
+      await page.bringToFront();
+      await expect(view.getByText(replyText(`${label}-second`))).toBeVisible({ timeout: 15_000 });
+      await expect(input).toHaveValue('half a sentence');
+      await other.close();
+    } finally {
+      try {
+        await cleanup();
+      } finally {
+        await restoreRuntimeFilters(request, admin);
+      }
+    }
+  });
+
   test('rejects an invalid timezone before persisting anything', async ({ page }) => {
     await page.goto('/c/new', { timeout: 15000 });
     const token = await getAccessToken(page);
