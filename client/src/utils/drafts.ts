@@ -689,6 +689,7 @@ export function watchDraftDiscard(listener: (id: string | number) => void): () =
 export const clearDraft = (id?: string | null) => {
   const key = id ?? '';
   if (!mayClearComposerDrafts(key)) {
+    dropHeldDraft(key);
     return;
   }
   if (getLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`) != null) {
@@ -707,6 +708,7 @@ export const clearAllDrafts = (conversationId?: string | null) =>
 function clearDraftStorage(conversationId: string | null | undefined, notify: boolean) {
   const key = conversationId || Constants.NEW_CONVO;
   if (!mayClearComposerDrafts(key)) {
+    dropHeldDraft(key);
     return;
   }
   if (notify) draftDiscardListeners.forEach((listener) => listener(key));
@@ -1549,6 +1551,11 @@ export const keepDraft = ({ id, value }: { id: string; value: string }): void =>
   placeDraft(`${LocalStorageKeys.TEXT_DRAFT}${id}`, encodeBase64(value));
 };
 
+/** Held words are this tab's alone: a clear drops them even where the stored record stays. */
+const dropHeldDraft = (id: string): void => {
+  unstoredDrafts.delete(`${LocalStorageKeys.TEXT_DRAFT}${id}`);
+};
+
 /** Whether a key's words are only in memory, where a reload would lose them. */
 export const isUnstoredDraft = (id: string): boolean =>
   unstoredDrafts.has(`${LocalStorageKeys.TEXT_DRAFT}${id}`);
@@ -1726,6 +1733,7 @@ export const setDraft = ({ id, value }: { id: string; value?: string }) => {
   /** Stricter than the write path: an empty composer in this tab must not erase text another open
    * tab is still holding, and a tab that has only typed still holds it. */
   if (!mayClearComposerDrafts(id)) {
+    dropHeldDraft(id);
     return;
   }
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${id}`);
