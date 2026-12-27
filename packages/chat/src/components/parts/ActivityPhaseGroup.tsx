@@ -1,7 +1,7 @@
 import { useId, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
-import { cn, useLocalize } from '@librechat/client';
 import { Lightbulb, ChevronDown } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
+import { cn, useLanguage, useLocalize } from '@librechat/client';
 import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import type { RailHover } from './rail';
@@ -29,6 +29,8 @@ import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { getActivityLabelText } from '../../core/parts/activityLabels';
 import { MessageSurfaceContext } from '../../react/messages/surface';
 import useThrottledValue from '../../react/parts/useThrottledValue';
+import { useToolProgress } from '../../react/stream/progress';
+import { describeProgress } from '../../core/parts/progress';
 import PhaseMarker, { PhaseGlyph } from './phase/Marker';
 import { mapAttachments } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
@@ -133,6 +135,7 @@ function LivePhaseHeader({
   lineId,
   comboId,
   detailId,
+  progressId,
   attachments,
   onAnnounce,
   railHover,
@@ -145,11 +148,13 @@ function LivePhaseHeader({
   lineId: string;
   comboId: string;
   detailId: string;
+  progressId: string;
   attachments?: TAttachment[];
   onAnnounce: (text: string) => void;
   railHover: RailHover;
 }): React.JSX.Element {
   const localize = useLocalize();
+  const language = useLanguage();
   const host = useMessagePartsHost();
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
   const attachmentsById = useMemo(() => mapAttachments(attachments ?? []), [attachments]);
@@ -166,10 +171,17 @@ function LivePhaseHeader({
   /** Startup describes this call, not the repeated tool. Throttle its text
    *  and suppressed count together so neither can paint with the old value. */
   const comboCount = showSandboxStartup ? 1 : activity.comboCount;
-  const { source } = activity;
+  const { source, isBackgroundTaskCheck } = activity;
+  /** The row that shows it is folded away, so the line that stands for it does. */
+  const { messageId } = host.useMessage();
+  const progress = describeProgress(
+    useToolProgress(messageId, activity.toolCallId ?? ''),
+    localize,
+    language,
+  );
   const line = useMemo(
-    () => ({ text, source, comboCount, isBackgroundTaskCheck: activity.isBackgroundTaskCheck }),
-    [text, source, comboCount, activity.isBackgroundTaskCheck],
+    () => ({ text, source, comboCount, isBackgroundTaskCheck, progress }),
+    [text, source, comboCount, isBackgroundTaskCheck, progress],
   );
   /** A thought's line is a finished sentence and holds for a beat; everything
    *  else repaints at the ordinary cadence. */
@@ -228,6 +240,8 @@ function LivePhaseHeader({
       comboId={comboId}
       detailId={detailId}
       combo={combo}
+      progress={painted.progress}
+      progressId={progressId}
       isBackgroundTaskCheck={painted.isBackgroundTaskCheck}
       failedNote={failedNote}
       cancelledNote={cancelledNote}
@@ -369,6 +383,7 @@ export default function ActivityPhaseGroup({
   const lineId = useId();
   const comboId = useId();
   const detailId = useId();
+  const progressId = useId();
   const doubtId = useId();
   /** One polite region for the card's whole life. It sits outside the button,
    *  so it never joins the disclosure's name, and it outlives the live header:
@@ -594,7 +609,9 @@ export default function ActivityPhaseGroup({
             /** Unresolved ids are skipped, so one list covers a row with no
              *  multiplier, no outcome note and no doubt as well as a row with all. */
             aria-labelledby={
-              showLiveHeader ? `${lineId} ${comboId} ${detailId} ${doubtId}` : undefined
+              showLiveHeader
+                ? `${lineId} ${comboId} ${progressId} ${detailId} ${doubtId}`
+                : undefined
             }
           >
             {showLiveHeader ? (
@@ -605,6 +622,7 @@ export default function ActivityPhaseGroup({
                 lineId={lineId}
                 comboId={comboId}
                 detailId={detailId}
+                progressId={progressId}
                 attachments={attachments}
                 onAnnounce={setAnnouncement}
                 railHover={railHover}
