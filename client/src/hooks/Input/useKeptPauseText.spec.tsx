@@ -25,8 +25,24 @@ import {
 } from '~/utils';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { ChatFormProvider, useChatFormContext } from '~/Providers';
+import SideChatSurface from '~/components/Chat/Side/Surface';
 import useKeptPauseText from './useKeptPauseText';
 import { useAutoSave } from './useAutoSave';
+
+/** The side chat's surface draws the app's composer: here, the one below. */
+jest.mock('~/components/Chat/Input/ChatForm', () => ({
+  __esModule: true,
+  default: ({ index }: { index: number }) => mockChatForm(index),
+}));
+jest.mock('~/components/Chat/Input/Files/DragDropWrapper', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+jest.mock('~/hooks/Chat/target', () => ({ __esModule: true, default: () => ({ ready: true }) }));
+
+function mockChatForm(index: number) {
+  return <Composer index={index} />;
+}
 
 const submittingAtom = atom(true);
 const action = { actionId: 'a1', responseMessageId: 'reply' } as Agents.PendingAction;
@@ -438,6 +454,66 @@ describe('useKeptPauseText', () => {
       expect(getDraft(getAskAnswerDraftId('a1'))).toBe('half-typed answer');
     },
   );
+
+  /** A side chat's surface handed `already sent` to send. Its draft prop is the panel's, which
+   *  stays where the test holds it until the test passes another. */
+  const side = (ask: () => boolean) => {
+    const contract = { index: 3, ask, conversation: { conversationId: 'chat-1' } };
+    const tree = (draft: string) => (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <RecoilRoot>
+            <Provider store={store}>
+              <AskAnswerHostProvider saveDrafts={true}>
+                <SideChatSurface
+                  {...({ contract } as unknown as React.ComponentProps<typeof SideChatSurface>)}
+                  ready={true}
+                  handedText="already sent"
+                  handoffKey="handoff"
+                  onHandedTextTaken={() => undefined}
+                  onDraftTaken={() => undefined}
+                  draft={draft}
+                  onDraftChange={() => undefined}
+                  clearsFooter={false}
+                  focusWhenReady={false}
+                />
+              </AskAnswerHostProvider>
+            </Provider>
+          </RecoilRoot>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    store.set(pendingApprovalActionFamily('chat-1'), null);
+    store.set(submittingAtom, false);
+    show([]);
+    const view = render(tree('already sent'));
+    const composer = within(view.container).getByRole<HTMLTextAreaElement>('textbox');
+    return { composer, deliver: (draft: string) => view.rerender(tree(draft)) };
+  };
+
+  it('does not bring back words a side chat sent when its emptied draft arrives late', async () => {
+    const { composer, deliver } = side(() => {
+      store.set(submittingAtom, true);
+      return true;
+    });
+    await settle();
+
+    deliver('');
+    await settle(() => show(asking));
+    store.set(askAnswerTextAtom, { a1: 'the staging one' });
+    await settle(() => store.set(submittingAtom, false));
+    await settle(() => show(ended(APPROVAL_EXPIRED_ERROR)));
+
+    expect(composer).toHaveValue('the staging one');
+  });
+
+  it('keeps the words a side chat refused to send', async () => {
+    const { composer } = side(() => false);
+    await settle();
+
+    expect(composer).toHaveValue('already sent');
+    expect(getDraft('chat-1')).toBe('already sent');
+  });
 
   it.each([
     ['expires', ended(APPROVAL_EXPIRED_ERROR), 'put-aside message\n\nwrong folder'],
