@@ -15,16 +15,11 @@ import type { ChildProcess } from 'child_process';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { MCPOptions } from '~/mcp/types';
 import { MCPConnection } from '~/mcp/connection';
+import { mcpConfig } from '~/mcp/mcpConfig';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-
-/** Every health check asks the server, instead of once a minute. */
-jest.mock('~/mcp/mcpConfig', () => {
-  const { mcpConfig } = jest.requireActual<typeof import('~/mcp/mcpConfig')>('~/mcp/mcpConfig');
-  return { mcpConfig: { ...mcpConfig, CONNECTION_CHECK_TTL: 0, CB_MAX_CYCLES: 1000 } };
-});
 
 type Transport = 'stdio' | 'streamable-http' | 'sse';
 type Revision = 'old' | 'both' | 'new';
@@ -54,6 +49,12 @@ const folder = mkdtempSync(join(tmpdir(), 'mcp-revisions-'));
 const report: Record<string, Record<string, Step>> = {};
 const programs = new Set<ChildProcess>();
 const connections = new Set<MCPConnection>();
+
+/** Every health check asks the server, instead of once a minute, and no reconnect is held back. */
+beforeEach(() => {
+  jest.replaceProperty(mcpConfig, 'CONNECTION_CHECK_TTL', 0);
+  jest.replaceProperty(mcpConfig, 'CB_MAX_CYCLES', 1000);
+});
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
