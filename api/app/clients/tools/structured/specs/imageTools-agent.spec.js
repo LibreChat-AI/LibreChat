@@ -105,6 +105,15 @@ describe('image tools - agent mode ToolMessage format', () => {
       expect(unset.safety_tolerance).toBe(6);
     });
 
+    it('posts a zero safety tolerance and finetune strength for a finetuned model', async () => {
+      const args = { action: 'generate_finetuned', prompt: 'a box', finetune_id: 'ft-1' };
+      const zero = await posted({ ...args, safety_tolerance: 0, finetune_strength: 0 });
+      const unset = await posted(args);
+
+      expect(zero).toMatchObject({ safety_tolerance: 0, finetune_strength: 0 });
+      expect(unset).toMatchObject({ safety_tolerance: 6, finetune_strength: 1 });
+    });
+
     it('does not set responseFormat when isAgent is false', () => {
       const flux = new FluxAPI({ isAgent: false, processFileURL: jest.fn() });
       expect(flux.responseFormat).not.toBe('content_and_artifact');
