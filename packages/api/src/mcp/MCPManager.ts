@@ -116,6 +116,7 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
+import { RESET_ON_PROGRESS, withDeadline } from './deadline';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { createAuthIdentityContext } from '~/utils/identity';
 import { transferMCPToolResources } from './fileTransfer';
@@ -2379,21 +2380,18 @@ export class MCPManager extends UserConnectionManager {
             options?.signal,
             (signal) =>
               observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
-                connection!.client.request(
-                  {
-                    method: 'tools/call',
-                    params: {
-                      name: toolName,
-                      arguments: effectiveArguments,
+                withDeadline(connection!.maxTimeout, signal, (limits) =>
+                  connection!.client.request(
+                    {
+                      method: 'tools/call',
+                      params: {
+                        name: toolName,
+                        arguments: effectiveArguments,
+                      },
                     },
-                  },
-                  CallToolResultSchema,
-                  {
-                    timeout: connection!.timeout,
-                    resetTimeoutOnProgress: true,
-                    ...options,
-                    signal,
-                  },
+                    CallToolResultSchema,
+                    { timeout: connection!.timeout, ...options, ...limits },
+                  ),
                 ),
               ),
             isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
@@ -3334,7 +3332,7 @@ export class MCPManager extends UserConnectionManager {
             return connection.client.request(
               { method: 'tools/call', params: { name, arguments: args } },
               CallToolResultSchema,
-              { ...options, resetTimeoutOnProgress: true },
+              { ...options, ...RESET_ON_PROGRESS },
             );
           });
         };
@@ -3410,7 +3408,7 @@ export class MCPManager extends UserConnectionManager {
               params: { name: toolName, arguments: toolArguments },
             },
             CallToolResultSchema,
-            { ...options, resetTimeoutOnProgress: true },
+            { ...options, ...RESET_ON_PROGRESS },
           ),
       );
     });
