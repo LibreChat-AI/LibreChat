@@ -10,6 +10,7 @@ import type {
   TDeleteSkillResponse,
   TSkillListResponse,
   TSkillCacheEntry,
+  TSkillSummary,
   TUploadSkillFileVariables,
   TDeleteSkillFileVariables,
   TDeleteSkillFileResponse,
@@ -68,6 +69,19 @@ function addSkillToCachedLists(
   });
 }
 
+function mapCachedSkills(
+  data: NonNullable<TSkillCacheEntry>,
+  map: (skill: TSkillSummary) => TSkillSummary,
+): NonNullable<TSkillCacheEntry> {
+  if (isInfiniteSkillData(data)) {
+    return {
+      ...data,
+      pages: data.pages.map((page) => ({ ...page, skills: page.skills.map(map) })),
+    };
+  }
+  return { ...data, skills: data.skills.map(map) };
+}
+
 /** Replace a skill by id in every cached page that contains it. */
 export function replaceSkillInCachedLists(
   queryClient: ReturnType<typeof useQueryClient>,
@@ -75,20 +89,34 @@ export function replaceSkillInCachedLists(
 ): void {
   queryClient.setQueriesData<TSkillCacheEntry>([QueryKeys.skills], (data) => {
     if (!data) return data;
-    if (isInfiniteSkillData(data)) {
-      return {
-        ...data,
-        pages: data.pages.map((page) => ({
-          ...page,
-          skills: page.skills.map((existing) => (existing._id === skill._id ? skill : existing)),
-        })),
-      };
-    }
-    return {
-      ...data,
-      skills: data.skills.map((existing) => (existing._id === skill._id ? skill : existing)),
-    };
+    return mapCachedSkills(data, (existing) => (existing._id === skill._id ? skill : existing));
   });
+}
+
+/**
+ * Put one skill's rows back as they were. A whole list is never restored: a delete or a create
+ * may have changed it since the snapshot. A row that has moved past `version` was saved by a
+ * later write, and stays.
+ */
+function restoreSkillInCachedLists(
+  queryClient: ReturnType<typeof useQueryClient>,
+  snapshots: Array<[QueryKey, TSkillCacheEntry]>,
+  { _id, version }: TSkill,
+): void {
+  for (const [key, snapshot] of snapshots) {
+    if (!snapshot) continue;
+    const rows = isInfiniteSkillData(snapshot)
+      ? snapshot.pages.flatMap((page) => page.skills)
+      : snapshot.skills;
+    const previous = rows.find((skill) => skill._id === _id);
+    if (!previous) continue;
+    queryClient.setQueryData<TSkillCacheEntry>(key, (data) => {
+      if (!data) return data;
+      return mapCachedSkills(data, (skill) =>
+        skill._id === _id && skill.version === version ? previous : skill,
+      );
+    });
+  }
 }
 
 /**
@@ -205,7 +233,7 @@ export const useImportSkillMutation = (
  *   - cancel in-flight queries so a late refetch can't clobber the optimistic state
  *   - snapshot the previous skill + list data in `onMutate`
  *   - apply the patch locally
- *   - roll back on error
+ *   - on error, roll back this skill, drop what no screen is reading and reload the rest
  *   - replace with server state on success (captures the new version)
  */
 export const useUpdateSkillMutation = (
@@ -243,19 +271,28 @@ export const useUpdateSkillMutation = (
       return { previousSkill, previousListSnapshots, userContext };
     },
     onError: (error, variables, context) => {
-      if (context?.previousSkill) {
-        queryClient.setQueryData<TSkill>([QueryKeys.skill, variables.id], context.previousSkill);
+      /* These queries do not refetch on mount, so an unread one is dropped, not invalidated. */
+      queryClient.removeQueries([QueryKeys.skill, variables.id], { type: 'inactive' });
+      queryClient.removeQueries([QueryKeys.skills], { type: 'inactive' });
+      const previous = context?.previousSkill;
+      if (previous) {
+        queryClient.setQueryData<TSkill>([QueryKeys.skill, variables.id], (current) =>
+          current?.version === previous.version ? previous : current,
+        );
+        restoreSkillInCachedLists(queryClient, context.previousListSnapshots, previous);
       }
-      if (context?.previousListSnapshots) {
-        for (const [key, value] of context.previousListSnapshots) {
-          queryClient.setQueryData(key, value);
-        }
-      }
+      void queryClient.invalidateQueries([QueryKeys.skill, variables.id]);
+      void queryClient.invalidateQueries([QueryKeys.skills]);
       if (onError) onError(error, variables, context);
     },
     onSuccess: (skill, variables, context) => {
       queryClient.setQueryData<TSkill>([QueryKeys.skill, skill._id], skill);
       replaceSkillInCachedLists(queryClient, skill);
+      /* A read still running, a reload after an earlier failed save among them, may answer with
+       * the skill from before. It is started over, shown or not. */
+      for (const queryKey of [[QueryKeys.skill, skill._id], [QueryKeys.skills]]) {
+        void queryClient.refetchQueries({ queryKey, fetchStatus: 'fetching' });
+      }
       if (onSuccess) onSuccess(skill, variables, context);
     },
   });
