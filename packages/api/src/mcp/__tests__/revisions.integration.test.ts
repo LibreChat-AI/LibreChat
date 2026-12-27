@@ -9,7 +9,6 @@
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawn } from 'child_process';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import type { ChildProcess } from 'child_process';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
@@ -162,9 +161,8 @@ function connect(serverName: string, serverConfig: MCPOptions, token?: string): 
 }
 
 const callTool = (connection: MCPConnection, name: string, signal?: AbortSignal) =>
-  connection.client.request(
+  connection.request(
     { method: 'tools/call', params: { name, arguments: { text: 'hello' } } },
-    CallToolResultSchema,
     { signal },
   );
 

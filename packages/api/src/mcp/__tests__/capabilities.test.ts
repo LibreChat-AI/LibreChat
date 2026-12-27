@@ -32,7 +32,7 @@ describe('MCP client capability profiles', () => {
   const servers: Server[] = [];
 
   afterEach(async () => {
-    await Promise.all(clients.splice(0).map((connection) => connection.client.close()));
+    await Promise.all(clients.splice(0).map((connection) => connection['client'].close()));
     await Promise.all(servers.splice(0).map((server) => server.close()));
   });
 
@@ -55,7 +55,7 @@ describe('MCP client capability profiles', () => {
       ...(capabilityProfile == null ? {} : { capabilityProfile }),
     });
     clients.push(connection);
-    await connection.client.connect(clientTransport);
+    await connection['client'].connect(clientTransport);
 
     return server.getClientCapabilities();
   }
