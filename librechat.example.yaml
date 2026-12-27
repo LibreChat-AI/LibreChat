@@ -50,6 +50,7 @@ cache: true
 #   onGuardFailure: ask # What happens to a tool call when a plugin's guard crashes, gives no usable
 #                       # answer or takes too long: `ask` the person (refused where nobody can be
 #                       # asked), `deny` or `allow`. A plugin can demand more for its guard, never less.
+#                       # A guard whose shell cannot start is refused under every setting.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;

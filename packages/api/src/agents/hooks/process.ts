@@ -29,6 +29,11 @@ export interface ProcessResult {
   truncated: boolean;
 }
 
+/** How a process ended that did not succeed, for logs and for the person who is asked. */
+export function describeExit(code: number | null): string {
+  return code === null ? 'was ended before it could answer' : `exited with status ${code}`;
+}
+
 interface Captured {
   chunks: Buffer[];
   bytes: number;

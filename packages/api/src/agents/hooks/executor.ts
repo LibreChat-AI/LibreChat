@@ -9,9 +9,9 @@ import type { PluginHookHandler } from './schema';
 import type { ProcessResult } from './process';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { describeExit, runProcess } from './process';
 import { PluginHookFailure } from './guard';
 import { windowsCommand } from './windows';
-import { runProcess } from './process';
 
 const MAX_REASON_LENGTH = 2_000;
 const MAX_ADDITIONAL_CONTEXT_LENGTH = 32_768;
@@ -552,7 +552,7 @@ function parseCompletion(
     return { preventContinuation: true, ...(reason && { stopReason: reason }) };
   }
   if (completion.code !== 0) {
-    throw new PluginHookFailure(`exited with status ${completion.code}`);
+    throw new PluginHookFailure(describeExit(completion.code));
   }
   const stdout = completion.stdout.trim();
   if (!stdout) {

@@ -9,8 +9,8 @@ import type {
 } from '@librechat/agents';
 import type { ProcessResult, Spawn } from './process';
 import type { GuardFailureRule } from './guard';
+import { describeExit, runProcess } from './process';
 import { spawnWindowsProgram } from './windows';
-import { runProcess } from './process';
 
 /** The events of Agent Plugins §7.3. A client that supports portable hooks supports all of them. */
 export const PORTABLE_HOOK_EVENTS = [
@@ -146,7 +146,7 @@ export function readPortableAnswer<E extends PortableHookEvent>(
   result: ProcessResult,
 ): PortableHookResult<E> {
   if (result.code !== 0) {
-    return failure('exit_status', `exited with status ${result.code}`);
+    return failure('exit_status', describeExit(result.code));
   }
   if (result.truncated) {
     return failure('output_too_large', 'wrote more output than allowed');

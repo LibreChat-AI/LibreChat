@@ -700,9 +700,10 @@ exit 2`;
         );
         try {
           let finished = false;
-          void Promise.resolve(pending).then(() => {
+          const finish = () => {
             finished = true;
-          });
+          };
+          void Promise.resolve(pending).then(finish, finish);
           await waitFor(
             () => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0),
             `active pid file ${pidFile}`,
@@ -717,12 +718,15 @@ exit 2`;
           expect(process.kill(pid, 0)).toBe(true);
           if (action === 'abort') {
             controller.abort();
+            await expect(pending).resolves.toEqual({});
           } else {
             // Skip the abort handler so taskkill cannot account for this cleanup.
             const shell: childProcess.ChildProcess = launch.mock.results[0].value;
             expect(shell.kill('SIGKILL')).toBe(true);
+            await expect(pending).rejects.toEqual(
+              new PluginHookFailure('was ended before it could answer'),
+            );
           }
-          await pending;
           await waitFor(() => isGone(pid), `worker process ${pid} to exit`);
           expect(isGone(pid)).toBe(true);
         } finally {

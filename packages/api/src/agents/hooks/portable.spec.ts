@@ -89,11 +89,16 @@ describe('readPortableAnswer', () => {
     });
   });
 
-  it.each([1, 2, 127, null])('takes no decision from exit status %j', (code) => {
+  it.each([
+    [1, 'exited with status 1'],
+    [2, 'exited with status 2'],
+    [127, 'exited with status 127'],
+    [null, 'was ended before it could answer'],
+  ])('takes no decision from exit status %j', (code, message) => {
     const result = readPortableAnswer('PreToolUse', finished('{"decision":"allow"}', code));
     expect(result).toEqual({
       ok: false,
-      error: { code: 'exit_status', message: `exited with status ${code}` },
+      error: { code: 'exit_status', message },
     });
   });
 });
