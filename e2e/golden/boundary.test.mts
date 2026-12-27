@@ -382,6 +382,7 @@ for (const start of STARTS) {
       assert.deepEqual(reached(), ['placed echo one'], 'it is reached where it may be');
 
       harness.provider.clear();
+      harness.timeline.clear();
       await locate('localhost');
       harness.mcp.clear();
       placed.script({ tools: [use(PLACED, { value: 'two' }), own] }, { text: ['Done'] });

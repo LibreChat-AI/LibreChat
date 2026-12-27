@@ -311,12 +311,12 @@ export class Server {
     fs.rmSync(path.join(this.home, 'exhibit'), { force: true });
     fs.writeFileSync(this.log, '');
     const { origin, host, tokenFile } = this;
+    /* As the default: a subagent in the background goes on after its turn. */
+    const ticketGraceMs = this.setup.bounded ? 3_600_000 : 0;
     const settings = createConfig(
       urls,
       this.setup,
-      host
-        ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs: 0 }
-        : undefined,
+      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs } : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
