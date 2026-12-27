@@ -10,6 +10,7 @@ import type {
   IArtifactLink,
 } from '~/types/exhibit';
 import type { ExhibitReadMethods } from './read';
+import type { IUser } from '~/types/user';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from '~/methods/channelIndexes';
 import { isTenantIsolationStrict } from '~/tenant/policy';
@@ -30,7 +31,17 @@ export interface FoundArtifactLink {
   link: LeanArtifactLink;
 }
 
-export type ArtifactLinkEnd = Pick<LeanArtifactLink, 'artifactId' | 'expiresAt' | 'endChosenAt'>;
+/** What tells whether a link opens anything: who it rests on, and when it ends. */
+export type ArtifactLinkBasis = Pick<
+  LeanArtifactLink,
+  'artifactId' | 'expiresAt' | 'endChosenAt' | 'publishedBy' | 'tenantId'
+>;
+
+/** What the rights of a person follow from. */
+export type LinkPublisher = Pick<
+  IUser,
+  '_id' | 'role' | 'tenantId' | 'idOnTheSource' | 'agentTriggerDeletionStartedAt'
+>;
 
 export interface ExhibitLinkMethods {
   /**
@@ -41,8 +52,10 @@ export interface ExhibitLinkMethods {
   findArtifactLinkTenant: (linkId: string) => Promise<FoundArtifactLink | null>;
   /** The link of an artifact, unless it has ended. */
   getArtifactLink: (artifactId: string) => Promise<LeanArtifactLink | null>;
-  /** When the links of these artifacts end. Without those that have none, or whose link has ended. */
-  listArtifactLinkEnds: (artifactIds: string[]) => Promise<ArtifactLinkEnd[]>;
+  /** The links of these artifacts, without their secret ids and without those that have ended. */
+  listArtifactLinks: (artifactIds: string[]) => Promise<ArtifactLinkBasis[]>;
+  /** The people that links rest on, in one read. Whoever is gone is left out. */
+  listLinkPublishers: (ids: string[]) => Promise<LinkPublisher[]>;
   /** Makes the link, or changes the one that the person has seen. */
   saveArtifactLink: (
     input: SaveArtifactLinkInput,
@@ -116,18 +129,29 @@ export function createExhibitLinkMethods(
     }).lean<LeanArtifactLink>();
   }
 
-  async function listArtifactLinkEnds(artifactIds: string[]): Promise<ArtifactLinkEnd[]> {
+  async function listArtifactLinks(artifactIds: string[]): Promise<ArtifactLinkBasis[]> {
     if (artifactIds.length === 0) {
       return [];
     }
     const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
     return ArtifactLink.find({
-      ...tenantPartitionFilter('listArtifactLinkEnds'),
+      ...tenantPartitionFilter('listArtifactLinks'),
       ...active(),
       artifactId: { $in: artifactIds },
     })
-      .select('artifactId expiresAt endChosenAt -_id')
-      .lean<ArtifactLinkEnd[]>();
+      .select('artifactId expiresAt endChosenAt publishedBy tenantId -_id')
+      .lean<ArtifactLinkBasis[]>();
+  }
+
+  async function listLinkPublishers(ids: string[]): Promise<LinkPublisher[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const User: Model<IUser> = mongoose.models.User;
+    /** The deletion mark is left out of a user unless it is asked for. */
+    return User.find({ _id: { $in: ids } })
+      .select('role tenantId idOnTheSource +agentTriggerDeletionStartedAt')
+      .lean<LinkPublisher[]>();
   }
 
   /** Keeps a version from being pruned. False if it is gone. */
@@ -228,7 +252,8 @@ export function createExhibitLinkMethods(
   return {
     getArtifactLink,
     saveArtifactLink,
-    listArtifactLinkEnds,
+    listArtifactLinks,
+    listLinkPublishers,
     withdrawArtifactLink,
     findArtifactLinkTenant,
   };

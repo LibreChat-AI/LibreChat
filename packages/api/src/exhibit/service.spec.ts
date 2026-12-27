@@ -139,7 +139,10 @@ beforeAll(async () => {
     }),
     check: createArtifactAccess({ db, hasCapability }),
     builder: { build },
-    links: { among: async (_config, ids) => new Set(ids.filter((id) => linked.has(id))) },
+    links: {
+      among: async (_config, asked) =>
+        new Set(asked.map(({ artifactId }) => artifactId).filter((id) => linked.has(id))),
+    },
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },

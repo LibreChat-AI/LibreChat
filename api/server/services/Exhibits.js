@@ -63,7 +63,17 @@ const startArtifactSweep = createArtifactSweeper({
 
 const check = createArtifactAccess({ db, hasCapability });
 
-const publicLinks = createPublicLinks({ db, check, logger, env: process.env });
+const filter = createArtifactFilter({ db });
+
+const publicLinks = createPublicLinks({
+  db,
+  check,
+  filter,
+  logger,
+  isBanned,
+  getAppConfig,
+  env: process.env,
+});
 
 const artifactService = createArtifactService({
   hasCapability,
@@ -146,7 +156,7 @@ const liveHandlers = createLiveHandlers({
 const chatArtifacts = createChatArtifacts({
   db,
   check,
-  filter: createArtifactFilter({ db }),
+  filter,
   isBanned,
   getAppConfig,
   env: process.env,

@@ -269,6 +269,8 @@ export type TArtifactLink = {
   /** Null when it has no end. */
   expiresAt: string | null;
   createdAt: string;
+  /** It opens nothing now: whoever chose its present state may not make the artifact public. */
+  isBlocked?: true;
 };
 
 /** What may be chosen as the end of a link, as the server checks it. */

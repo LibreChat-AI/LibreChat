@@ -503,16 +503,20 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...(scope === 'shared' && { excludeAuthor: user.id }),
     });
     const ids = artifacts.map(({ _id }) => _id);
+    const rights = db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids);
+    /** Only for the ones that the person may share, as nobody else may be told. */
+    const findLinked = async () => {
+      const known = await rights;
+      const shareable = artifacts.filter(
+        ({ _id }) => ((known.get(_id.toString()) ?? 0) & PermissionBits.SHARE) !== 0,
+      );
+      return deps.links.among(config, shareable);
+    };
     const [permissions, names, publicIds, linked] = await Promise.all([
-      db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids),
+      rights,
       withOwners ? db.getUserNames(artifacts.map(({ author }) => author.toString())) : null,
       withOwners ? db.findPublicResourceIds(ResourceType.ARTIFACT, PermissionBits.VIEW, ids) : null,
-      withLinks
-        ? deps.links.among(
-            config,
-            artifacts.map(({ artifactId }) => artifactId),
-          )
-        : null,
+      withLinks ? findLinked() : null,
     ]);
     const forEveryone = new Set(publicIds?.map(String));
     const data = artifacts.map((row): TArtifactEntry => {
@@ -521,12 +525,11 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       const isOwn = author === user.id;
       const owner = isOwn ? undefined : names?.get(author);
       const bits = permissions.get(id) ?? 0;
-      const isLinked = (bits & PermissionBits.SHARE) !== 0 && linked?.has(row.artifactId);
       return {
         ...toArtifact(row, bits),
         ...(owner && { owner }),
         ...(!isOwn && forEveryone.has(id) && { everyone: true }),
-        ...(isLinked && { isLinked }),
+        ...(linked?.has(row.artifactId) && { isLinked: true }),
       };
     });
     const isManager =

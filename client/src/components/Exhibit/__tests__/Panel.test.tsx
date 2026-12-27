@@ -267,6 +267,7 @@ describe('the mark of a public link', () => {
 
   it.each([
     ['there is none', { link: null }],
+    ['it opens nothing', { link: { ...linkUntil(null).link, isBlocked: true as const } }],
     ['it has ended', linkUntil(new Date(Date.now() - day).toISOString())],
   ])('is missing when %s', async (_case, state) => {
     link.mockResolvedValue(state);

@@ -18,7 +18,7 @@ export default function useLinked(artifactId: string, artifact?: TArtifact | nul
   const link = useArtifactLinkQuery(artifactId, isAsked).data?.link;
   const end = link?.expiresAt ? Date.parse(link.expiresAt) : Infinity;
   const [checked, setChecked] = useState(0);
-  const isLinked = isAsked && link != null && end > Date.now();
+  const isLinked = isAsked && link != null && !link.isBlocked && end > Date.now();
 
   /** The page can be open when the link ends. */
   useEffect(() => {

@@ -278,7 +278,7 @@ describe('tenants', () => {
   });
 });
 
-describe('the ends of many links', () => {
+describe('many links', () => {
   it('are those of the artifacts asked for, without what has ended', async () => {
     const ids = await Promise.all(
       [1, 2, 3, 4].map(async () => (await create()).artifact.artifactId),
@@ -289,7 +289,7 @@ describe('the ends of many links', () => {
     unwrap(await save({ artifactId: ending, expiresAt }));
     unwrap(await save({ artifactId: ended, expiresAt: new Date(Date.now() - 1) }));
     unwrap(await save({ artifactId: unasked }));
-    const found = await methods.listArtifactLinkEnds([lasting, ending, ended, 'none']);
+    const found = await methods.listArtifactLinks([lasting, ending, ended, 'none']);
     expect(new Map(found.map((end) => [end.artifactId, end.expiresAt]))).toEqual(
       new Map([
         [lasting, undefined],
@@ -297,14 +297,30 @@ describe('the ends of many links', () => {
       ]),
     );
     expect(JSON.stringify(found)).not.toContain('linkId');
-    expect(await methods.listArtifactLinkEnds([])).toEqual([]);
+    expect(await methods.listArtifactLinks([])).toEqual([]);
+  });
+
+  it('come with the people they rest on, who are read without anything else about them', async () => {
+    const leaving = new Date();
+    const made = await mongoose.models.User.create({
+      name: 'Owner',
+      email: 'owner@example.com',
+      provider: 'local',
+      agentTriggerDeletionStartedAt: leaving,
+    });
+    const gone = new mongoose.Types.ObjectId().toString();
+    const people = await methods.listLinkPublishers([made._id.toString(), gone]);
+    expect(people).toEqual([
+      { _id: made._id, role: made.role, agentTriggerDeletionStartedAt: leaving },
+    ]);
+    expect(await methods.listLinkPublishers([])).toEqual([]);
   });
 
   it('are kept apart by tenant', async () => {
     const artifactId = 'same';
     await within('a', async () => unwrap(await save({ artifactId })));
-    expect(await within('a', () => methods.listArtifactLinkEnds([artifactId]))).toHaveLength(1);
-    expect(await within('b', () => methods.listArtifactLinkEnds([artifactId]))).toEqual([]);
+    expect(await within('a', () => methods.listArtifactLinks([artifactId]))).toHaveLength(1);
+    expect(await within('b', () => methods.listArtifactLinks([artifactId]))).toEqual([]);
   });
 });
 
