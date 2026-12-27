@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
+import { logger, UserNotDeletedError } from '@librechat/data-schemas';
 import { FileSources, getCodeEnvRefs, PrincipalType } from 'librechat-data-provider';
 import type { TCheckpointerConfig, TFileConfig, MCPOptions, TFile } from 'librechat-data-provider';
 import type { AllMethods, IMongoFile } from '@librechat/data-schemas';
@@ -273,7 +273,8 @@ export interface UserDeletionAttempt {
   cancel(params: UserDeletionCancellationParams, deps: UserDeletionCancellationDeps): Promise<void>;
 }
 
-/** A started user delete may still commit after an error or a lost acknowledgement. */
+/** A started user delete may still commit after an error or a lost acknowledgement, unless the
+ *  error says the user was not removed. */
 export function createUserDeletionAttempt(): UserDeletionAttempt {
   let commitStarted = false;
   let identityKnown = true;
@@ -291,7 +292,12 @@ export function createUserDeletionAttempt(): UserDeletionAttempt {
     },
     async commit<T>(operation: () => Promise<T>): Promise<T> {
       commitStarted = true;
-      return operation();
+      try {
+        return await operation();
+      } catch (error) {
+        if (error instanceof UserNotDeletedError) commitStarted = false;
+        throw error;
+      }
     },
     async cancel(params, deps) {
       if (!commitStarted && identityKnown) await cancelUserDataDeletion(params, deps);

@@ -33,6 +33,14 @@ import { evictAuthUserDocsForUsers } from '~/utils/eviction';
 import { signPayload } from '~/crypto';
 import logger from '~/config/winston';
 
+/** The user document is still there, so a deletion fence held for it can be released. */
+export class UserNotDeletedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserNotDeletedError';
+  }
+}
+
 /** Default JWT session expiry: 15 minutes in milliseconds */
 export const DEFAULT_SESSION_EXPIRY: number = 1000 * 60 * 15;
 /** Minimum age before an explicitly offline operator may recover an abandoned deletion fence. */
@@ -749,7 +757,8 @@ export function createUserMethods(
   }
 
   /**
-   * Delete a user by their unique ID.
+   * Delete a user by their unique ID. A failure before the removal is sent throws
+   * `UserNotDeletedError`; any other failure may have removed the user.
    */
   async function deleteUserById(
     userId: string,
@@ -761,6 +770,7 @@ export function createUserMethods(
       }
       validateDeletionAttemptId(fence.attemptId);
     }
+    let sent = false;
     try {
       const User = mongoose.models.User;
       const owner = await User.findById(userId).select('tenantId').lean<Pick<IUser, 'tenantId'>>();
@@ -784,6 +794,7 @@ export function createUserMethods(
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
       /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
+      sent = true;
       const deleted = await User.findOneAndDelete(
         {
           _id: userId,
@@ -812,7 +823,8 @@ export function createUserMethods(
       return { deletedCount: 1, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      throw new Error('Error deleting user: ' + errorMessage);
+      const message = 'Error deleting user: ' + errorMessage;
+      throw sent ? new Error(message) : new UserNotDeletedError(message);
     }
   }
 
