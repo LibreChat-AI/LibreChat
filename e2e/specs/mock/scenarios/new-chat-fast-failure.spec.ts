@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 import {
-  requestJson,
   sendMessage,
   messagesView,
+  readRunStatus,
   NEW_CHAT_PATH,
   getAccessToken,
   MOCK_ENDPOINTS,
@@ -36,13 +36,7 @@ test.describe('a first turn that ends before its stream opens', () => {
       held = true;
       const conversationId = new URL(route.request().url()).pathname.split('/').pop() ?? '';
       await expect
-        .poll(async () => {
-          const status = await requestJson<{ active: boolean }>(page, {
-            token,
-            path: `/api/agents/chat/status/${conversationId}`,
-          });
-          return status.active;
-        })
+        .poll(async () => (await readRunStatus(page, conversationId, token))?.active)
         .toBe(false);
       const frame = {
         final: true,

@@ -388,16 +388,15 @@ export async function getAccessToken(page: Page): Promise<string> {
   return body.token;
 }
 
-export async function requestJson<T>(
-  page: Page,
-  params: {
-    path: string;
-    token: string;
-    method?: string;
-    body?: unknown;
-  },
-): Promise<T> {
-  const result = await page.evaluate(
+type JsonRequest = {
+  path: string;
+  token: string;
+  method?: string;
+  body?: unknown;
+};
+
+async function sendJson(page: Page, params: JsonRequest) {
+  return page.evaluate(
     async ({ accessToken, body, method, urlPath }) => {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${accessToken}`,
@@ -428,7 +427,9 @@ export async function requestJson<T>(
       urlPath: params.path,
     },
   );
+}
 
+function jsonBody<T>(params: JsonRequest, result: Awaited<ReturnType<typeof sendJson>>): T {
   if (!result.ok) {
     throw new Error(
       `Expected ${params.method ?? 'GET'} ${params.path} to return 2xx, got ${result.status}: ${result.text}`,
@@ -437,8 +438,31 @@ export async function requestJson<T>(
   return result.json as T;
 }
 
+export async function requestJson<T>(page: Page, params: JsonRequest): Promise<T> {
+  return jsonBody<T>(params, await sendJson(page, params));
+}
+
 export async function fetchJson<T>(page: Page, path: string, token: string): Promise<T> {
   return requestJson<T>(page, { path, token });
+}
+
+/**
+ * A run's status, or `undefined` while the route answers 503 `SERVER_NOT_READY`: it does so, with
+ * `Retry-After`, while the state of an ended or paused run is being saved, and the app asks again.
+ * Any other failure throws. Poll this wherever the run being read may be ending.
+ */
+export async function readRunStatus<T = { active: boolean }>(
+  page: Page,
+  conversationId: string,
+  token: string,
+): Promise<T | undefined> {
+  const params = { path: `/api/agents/chat/status/${encodeURIComponent(conversationId)}`, token };
+  const result = await sendJson(page, params);
+  const code = (result.json as { code?: unknown } | null)?.code;
+  if (result.status === 503 && code === 'SERVER_NOT_READY') {
+    return undefined;
+  }
+  return jsonBody<T>(params, result);
 }
 
 /** Base URLs of the fake code-exec + RAG servers started by playwright.config.mock.ts. */
