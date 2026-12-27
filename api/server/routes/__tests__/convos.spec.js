@@ -1034,6 +1034,38 @@ describe('Convos Routes', () => {
       );
     });
 
+    it('cleans up tool calls and shared links when DELETE / clears all conversations', async () => {
+      const executionOrder = [];
+      deleteConvos.mockImplementation(async () => {
+        executionOrder.push('deleteConvos');
+        return { deletedCount: 2, conversationIds: ['a', 'b'] };
+      });
+      deleteToolCalls.mockImplementation(async () => {
+        executionOrder.push('deleteToolCalls');
+        return { deletedCount: 3 };
+      });
+      deleteAllSharedLinksWithCleanup.mockImplementation(async () => {
+        executionOrder.push('deleteAllSharedLinksWithCleanup');
+        return { deletedCount: 1 };
+      });
+
+      const response = await request(app)
+        .delete('/api/convos')
+        .send({ arg: { source: 'clear' } });
+
+      expect(response.status).toBe(201);
+      expect(deleteToolCalls).toHaveBeenCalledWith('test-user-123');
+      expect(deleteAllSharedLinksWithCleanup).toHaveBeenCalledWith('test-user-123');
+      expect(executionOrder.slice(-2)).toEqual([
+        'deleteToolCalls',
+        'deleteAllSharedLinksWithCleanup',
+      ]);
+      expect(executionOrder.indexOf('deleteConvos')).toBeGreaterThanOrEqual(0);
+      expect(executionOrder.lastIndexOf('deleteConvos')).toBeLessThan(
+        executionOrder.indexOf('deleteToolCalls'),
+      );
+    });
+
     it('drains owner remote runs before the empty-filter deletion snapshot', async () => {
       const createdAt = Date.now();
       generationJobManager.getCleanupBlockingJobIdsForUser.mockResolvedValue(['resp-new']);

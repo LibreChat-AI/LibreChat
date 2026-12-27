@@ -18,6 +18,7 @@ jest.mock('~/models', () => ({
   createMemory: jest.fn(),
   deleteMemory: jest.fn(),
   setMemory: jest.fn(),
+  setMemoryById: jest.fn(),
   getAgents: jest.fn(),
 }));
 
@@ -169,21 +170,29 @@ describe('memories routes', () => {
     });
 
     it('allows renaming to a key containing digits', async () => {
-      const { deleteMemory } = require('~/models');
+      const { setMemoryById } = require('~/models');
       const nextKey = 'pull_request_feature_final_status_v2';
-      getUserMemories
-        .mockResolvedValueOnce([{ key: 'my_key', value: 'old value', tokenCount: 5 }])
-        .mockResolvedValueOnce([{ key: nextKey, value: 'updated value', tokenCount: 5 }]);
-      createMemory.mockResolvedValue({ ok: true });
-      deleteMemory.mockResolvedValue({ ok: true });
+      getUserMemories.mockResolvedValueOnce([
+        { _id: '507f1f77bcf86cd799439011', key: 'my_key', value: 'old value', tokenCount: 5 },
+      ]);
+      setMemoryById.mockResolvedValue({
+        ok: true,
+        memory: {
+          _id: '507f1f77bcf86cd799439011',
+          key: nextKey,
+          value: 'updated value',
+          tokenCount: 5,
+        },
+      });
 
       const response = await request(app)
         .patch('/api/memories/my_key')
         .send({ key: nextKey, value: 'updated value' });
 
       expect(response.status).toBe(200);
-      expect(createMemory).toHaveBeenCalledWith(expect.objectContaining({ key: nextKey }));
-      expect(deleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'my_key' }));
+      expect(setMemoryById).toHaveBeenCalledWith(
+        expect.objectContaining({ id: '507f1f77bcf86cd799439011', key: nextKey }),
+      );
     });
 
     it('allows updating the value of an existing legacy key without renaming it', async () => {
@@ -228,20 +237,28 @@ describe('memories routes', () => {
     });
 
     it('trims the new key before validating and renaming', async () => {
-      const { deleteMemory } = require('~/models');
-      getUserMemories
-        .mockResolvedValueOnce([{ key: 'my_key', value: 'old value', tokenCount: 5 }])
-        .mockResolvedValueOnce([{ key: 'new_key', value: 'updated value', tokenCount: 5 }]);
-      createMemory.mockResolvedValue({ ok: true });
-      deleteMemory.mockResolvedValue({ ok: true });
+      const { setMemoryById } = require('~/models');
+      getUserMemories.mockResolvedValueOnce([
+        { _id: '507f1f77bcf86cd799439011', key: 'my_key', value: 'old value', tokenCount: 5 },
+      ]);
+      setMemoryById.mockResolvedValue({
+        ok: true,
+        memory: {
+          _id: '507f1f77bcf86cd799439011',
+          key: 'new_key',
+          value: 'updated value',
+          tokenCount: 5,
+        },
+      });
 
       const response = await request(app)
         .patch('/api/memories/my_key')
         .send({ key: '  new_key  ', value: 'updated value' });
 
       expect(response.status).toBe(200);
-      expect(createMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'new_key' }));
-      expect(deleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'my_key' }));
+      expect(setMemoryById).toHaveBeenCalledWith(
+        expect.objectContaining({ id: '507f1f77bcf86cd799439011', key: 'new_key' }),
+      );
     });
 
     it('updates the value when the key is unchanged', async () => {
@@ -294,6 +311,110 @@ describe('memories routes', () => {
       expect(setMemory).toHaveBeenCalledWith(
         expect.objectContaining({ userId: 'user-1', key: 'my_key', value: 'short' }),
       );
+    });
+  });
+
+  describe('PATCH /:key rename durability', () => {
+    const mongoose = require('mongoose');
+    const { MongoMemoryServer } = require('mongodb-memory-server');
+    const { createMethods, createModels } = require('@librechat/data-schemas');
+    const models = require('~/models');
+    let mongoServer;
+    let mongoApp;
+    let userId;
+
+    beforeAll(async () => {
+      mongoServer = await MongoMemoryServer.create();
+      await mongoose.connect(mongoServer.getUri());
+      createModels(mongoose);
+      const realMethods = createMethods(mongoose);
+      models.getUserMemories.mockImplementation(realMethods.getUserMemories);
+      models.createMemory.mockImplementation(realMethods.createMemory);
+      models.deleteMemory.mockImplementation(realMethods.deleteMemory);
+      models.setMemory.mockImplementation(realMethods.setMemory);
+      models.setMemoryById.mockImplementation(realMethods.setMemoryById);
+
+      userId = new mongoose.Types.ObjectId().toString();
+      const memoriesRouter = require('../memories');
+      mongoApp = express();
+      mongoApp.use(express.json());
+      mongoApp.use((req, _res, next) => {
+        req.user = { id: userId, role: 'USER' };
+        next();
+      });
+      mongoApp.use('/api/memories', memoriesRouter);
+    });
+
+    afterAll(async () => {
+      models.getUserMemories.mockReset();
+      models.createMemory.mockReset();
+      models.deleteMemory.mockReset();
+      models.setMemory.mockReset();
+      models.setMemoryById.mockReset();
+      await mongoose.disconnect();
+      await mongoServer?.stop();
+    });
+
+    beforeEach(async () => {
+      await mongoose.models.MemoryEntry.deleteMany({});
+    });
+
+    it('renames without leaving duplicate entries or blocking retry when a write fails', async () => {
+      const MemoryEntry = mongoose.models.MemoryEntry;
+      await models.createMemory({ userId, key: 'old_key', value: 'old value', tokenCount: 2 });
+
+      const deleteSpy = jest
+        .spyOn(MemoryEntry, 'deleteMany')
+        .mockRejectedValueOnce(new Error('old key delete failed'));
+      try {
+        const firstAttempt = await request(mongoApp)
+          .patch('/api/memories/old_key')
+          .send({ key: 'new_key', value: 'new value' });
+
+        if (firstAttempt.status === 500) {
+          const afterFailure = await MemoryEntry.find({ userId }).lean();
+          expect(afterFailure.map((m) => m.key)).toEqual(['old_key']);
+
+          const retry = await request(mongoApp)
+            .patch('/api/memories/old_key')
+            .send({ key: 'new_key', value: 'new value' });
+          expect(retry.status).toBe(200);
+        } else {
+          expect(firstAttempt.status).toBe(200);
+        }
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      const afterFirstRename = await MemoryEntry.find({ userId }).lean();
+      expect(afterFirstRename.map((m) => ({ key: m.key, value: m.value }))).toEqual([
+        { key: 'new_key', value: 'new value' },
+      ]);
+
+      const updateSpy = jest.spyOn(MemoryEntry, 'findOneAndUpdate').mockImplementationOnce(() => ({
+        lean: () => Promise.reject(new Error('rename write failed')),
+      }));
+      try {
+        const failedUpdate = await request(mongoApp)
+          .patch('/api/memories/new_key')
+          .send({ key: 'final_key', value: 'final value' });
+        expect(failedUpdate.status).toBe(500);
+
+        const afterUpdateFailure = await MemoryEntry.find({ userId }).lean();
+        expect(afterUpdateFailure.map((m) => m.key)).toEqual(['new_key']);
+      } finally {
+        updateSpy.mockRestore();
+      }
+
+      const retried = await request(mongoApp)
+        .patch('/api/memories/new_key')
+        .send({ key: 'final_key', value: 'final value' });
+      expect(retried.status).toBe(200);
+
+      const stored = await MemoryEntry.find({ userId }).lean();
+      expect(stored.map((m) => ({ key: m.key, value: m.value }))).toEqual([
+        { key: 'final_key', value: 'final value' },
+      ]);
     });
   });
 });

@@ -7,6 +7,7 @@ const {
   createAgentMemoryPartitionMiddleware,
   blockFilteredMemoryContent,
   projectStoredMemories,
+  renameMemoryByKey,
   createMemoryManagementHandlers,
 } = require('@librechat/api');
 const {
@@ -373,27 +374,19 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
     }
 
     if (newKey !== urlKey) {
-      const keyExists = memories.find((m) => m.key === newKey);
-      if (keyExists) {
-        return res.status(409).json({ error: 'Memory with this key already exists.' });
-      }
-
-      const createResult = await createMemory({
-        userId: req.user.id,
-        key: newKey,
-        value,
-        tokenCount,
-        agentId,
-      });
-
-      if (!createResult.ok) {
-        return res.status(500).json({ error: 'Failed to create new memory.' });
-      }
-
-      const deleteResult = await deleteMemory({ userId: req.user.id, key: urlKey, agentId });
-      if (!deleteResult.ok) {
-        return res.status(500).json({ error: 'Failed to delete old memory.' });
-      }
+      return renameMemoryByKey(
+        res,
+        { setMemoryById },
+        {
+          userId: req.user.id,
+          existingId: existingMemory._id?.toString(),
+          newKey,
+          value,
+          tokenCount,
+          agentId,
+          memories,
+        },
+      );
     } else {
       const result = await setMemory({
         userId: req.user.id,
