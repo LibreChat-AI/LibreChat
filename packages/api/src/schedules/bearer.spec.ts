@@ -1480,7 +1480,7 @@ it('disposes a connection credential waiter without cancelling its sibling share
     await sibling;
     await expect(second.fetchToolsSnapshot()).resolves.toMatchObject({ complete: true });
     expect(f.resolveBearer).toHaveBeenCalledTimes(1);
-    await expect(first['client'].listTools()).rejects.toThrow();
+    await expect(first.request({ method: 'tools/list', params: undefined })).rejects.toThrow();
   } finally {
     release(token);
     await failed;

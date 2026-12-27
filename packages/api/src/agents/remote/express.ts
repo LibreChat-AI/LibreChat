@@ -468,6 +468,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getUserById: db.getUserById,
       getRoleByName: db.getRoleByName,
       getOwnedFiles: db.getOwnedFiles,
+      getOwnedFileContents: db.getOwnedFileContents,
       getProjectFiles: db.getProjectFiles,
       getChatProjectGrant: db.getChatProjectGrant,
       spendTokens: db.spendTokens,

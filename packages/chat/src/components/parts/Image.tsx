@@ -1,5 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { ArrowDownToLine, ImageOff } from 'lucide-react';
+import { resolveSandboxFilename } from 'librechat-data-provider';
 import { cn, Button, Skeleton, useLocalize } from '@librechat/client';
 import type { CSSProperties } from 'react';
 import {
@@ -84,7 +85,7 @@ const Image = ({
 
       const link = document.createElement('a');
       link.href = url;
-      link.download = altText || 'image.png';
+      link.download = resolveSandboxFilename(altText || 'image.png', blob.type);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);

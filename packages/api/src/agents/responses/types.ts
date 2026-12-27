@@ -19,6 +19,7 @@ import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librech
 import type { SummaryContentBlock } from '@librechat/agents';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { SubagentBuffer } from '../aggregation';
+import type { UsageRecord } from '../meter';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -558,10 +559,15 @@ export const responseContextMeta: unique symbol = Symbol('responseContextMeta');
  *  serialization: no caller sees them. */
 export const responseSignatures: unique symbol = Symbol('responseSignatures');
 
+/** The context and the cost of the run, which a chat shows with the reply. Omitted by JSON
+ *  serialization: a caller gets its usage in the fields of the protocol. */
+export const responseUsageRecord: unique symbol = Symbol('responseUsageRecord');
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
   [responseContextMeta]?: IAgentEventActorContextMeta;
   [responseSignatures]?: GoogleThoughtSignatures;
+  [responseUsageRecord]?: UsageRecord;
   [responseSummary]?: RunSummary;
   [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
   [responseCauses]?: ReadonlyMap<string, ToolCause>;

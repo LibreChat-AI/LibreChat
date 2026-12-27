@@ -2850,6 +2850,7 @@ function runFilesResponses(text) {
             command: `printf 'source,count\\npdf,1\\n' > /mnt/data/${outputName}\n# E2E_RUN_FILE_ARTIFACT:${label}`,
           });
         }
+        if (code.status === 'error') return failure('child code was refused', code);
         const catalog = resultFor(messages, 'artifacts');
         if (!catalog) return call('artifacts', 'list_run_files');
         const artifact = findRunFile(parseRunFileResult(catalog), outputName);

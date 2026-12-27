@@ -22,9 +22,9 @@ import type {
   UIResource,
   TMCPAppOperationLimits,
 } from 'librechat-data-provider';
-import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TokenMethods, IUser } from '@librechat/data-schemas';
+import type { Transport } from '@modelcontextprotocol/client';
 import type { LCTool } from '@librechat/agents';
 import type {
   OboTokenResolver,

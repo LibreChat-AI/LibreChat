@@ -1,4 +1,4 @@
-import { createPrivateTextCipher } from './crypto';
+import { createPrivateTextCipher, createTextKey, createUserTextCipher, isUserText } from './crypto';
 
 const cipher = createPrivateTextCipher('ab'.repeat(32));
 const binding = ['owner', 'tenant-a', 'message-1'];
@@ -15,6 +15,24 @@ describe('private text cipher', () => {
 
   it('opens existing envelopes with full-length tags', () => {
     expect(cipher.open(legacyEnvelope, binding)).toBe('private message');
+  });
+
+  it('keeps text under the deployment key and under a personal key apart', () => {
+    const key = createTextKey();
+    const own = createUserTextCipher(key);
+    const shared = createPrivateTextCipher(key);
+    const sealed = own.seal('private message', binding);
+    expect(isUserText(sealed)).toBe(true);
+    expect(isUserText(legacyEnvelope)).toBe(false);
+    expect(own.open(sealed, binding)).toBe('private message');
+    expect(own.revision(binding)).not.toBe(shared.revision(binding));
+    for (const envelope of [sealed, sealed.replace('v2:', 'v1:')]) {
+      expect(() => shared.open(envelope, binding)).toThrow('Private message text is unavailable.');
+    }
+    const relabelled = shared.seal('private message', binding).replace('v1:', 'v2:');
+    expect(() => own.open(relabelled, binding)).toThrow('Private message text is unavailable.');
+    expect(() => createUserTextCipher(createTextKey()).open(sealed, binding)).toThrow();
+    expect(() => createUserTextCipher(key.subarray(1))).toThrow();
   });
 
   it.each(Array.from({ length: 16 }, (_, length) => length))(

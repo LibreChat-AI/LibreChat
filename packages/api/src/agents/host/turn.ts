@@ -11,6 +11,7 @@ import { bindUpstreamTokens, refuseUpstreamTokens } from '~/auth/openid/upstream
 import { readAgentStartupArrival, restoreAgentStartupArrival } from '../startup';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
 import { readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
+import { isTextKey } from '~/protection/private/crypto';
 import { readTextKey } from './keys';
 
 /** Where the web process has the routes of each protocol. */
@@ -96,6 +97,10 @@ const privateTextSchema = z.object({
   revision: z.string(),
   text: z.string(),
   envelope: z.string(),
+  key: z
+    .base64()
+    .refine((key) => isTextKey(Buffer.from(key, 'base64')))
+    .optional(),
 } satisfies Fields<SealedPrivateText>);
 
 const handoffSchema = z.object({

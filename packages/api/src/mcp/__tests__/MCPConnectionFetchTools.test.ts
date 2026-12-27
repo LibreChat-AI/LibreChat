@@ -11,6 +11,7 @@
 import { logger } from '@librechat/data-schemas';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
+import { serveTools } from './helpers/serveTools';
 import { MCPConnection } from '~/mcp/connection';
 import { mcpConfig } from '~/mcp/mcpConfig';
 
@@ -60,7 +61,7 @@ function createConnectionWithListTools(
     useSSRFProtection: false,
     directBearerRecoveryEnabled,
   });
-  conn['client'].listTools = listTools;
+  serveTools(conn, listTools);
   return conn;
 }
 
@@ -421,7 +422,7 @@ describe('MCPConnection.fetchTools pagination', () => {
       mutable.toolListChangeGeneration = 1;
       return { tools: [makeTool('a')] };
     });
-    conn['client'].listTools = listTools;
+    serveTools(conn, listTools);
     /** ...and that refresh never settles, standing in for one on the connection's own budget. */
     mutable.toolListRefreshPromise = new Promise<void>(() => {});
     jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
@@ -444,7 +445,7 @@ describe('MCPConnection.fetchTools pagination', () => {
       mutable.toolListChangeGeneration = 1;
       return { tools: [makeTool('a')] };
     });
-    conn['client'].listTools = listTools;
+    serveTools(conn, listTools);
     mutable.toolListRefreshPromise = new Promise<void>(() => {});
     jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
     const controller = new AbortController();

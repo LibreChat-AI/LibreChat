@@ -3,10 +3,16 @@ import { failureFixtures } from '~/agents/authority/failures';
 /**
  * MCP-specific error classes
  */
-import { McpError } from '@modelcontextprotocol/sdk/types.js';
-import { SseError } from '@modelcontextprotocol/sdk/client/sse.js';
-import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  SdkError,
+  SseError,
+  SdkErrorCode,
+  SdkHttpError,
+  ProtocolError,
+  UnauthorizedError,
+  InsufficientScopeError,
+} from '@modelcontextprotocol/client';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
 import { isOwnedAbortError } from '~/utils/errors';
@@ -71,14 +77,8 @@ export function isMCPTransportAuthenticationError(error: unknown): boolean {
     return true;
   }
   const candidate = error as OAuthErrorLike;
-  const status = candidate.status ?? candidate.statusCode;
-  if (status === 401 || status === 403) {
-    return true;
-  }
-  return (
-    (error instanceof StreamableHTTPError || error instanceof SseError) &&
-    (error.code === 401 || error.code === 403)
-  );
+  const status = candidate.status ?? candidate.statusCode ?? getHttpStatus(error);
+  return status === 401 || status === 403;
 }
 
 /** Preserves the actual HTTP status before legacy SSE reduces a failed POST to plain text. */
@@ -89,6 +89,59 @@ export class MCPTransportAuthenticationError extends Error {
   }
 }
 
+/** The HTTP status an error of the SDK's transports carries. A failed SSE message carries none. */
+export function getHttpStatus(error: unknown): number | undefined {
+  if (error instanceof SdkHttpError) return error.status;
+  return error instanceof SseError ? error.code : undefined;
+}
+
+/** `HeaderMismatch` of protocol revision 2026-07-28, which the SDK does not name for clients. */
+const HEADER_MISMATCH = -32020;
+
+const UNANSWERED_QUESTION =
+  'The server needs an answer from the person before it goes on, which LibreChat does not support yet.';
+
+const isQuestion = (data: unknown): boolean =>
+  typeof data === 'object' &&
+  data !== null &&
+  'resultType' in data &&
+  data.resultType === 'input_required';
+
+/**
+ * The SDK's errors as the rest of LibreChat knows them: a refused, lost or timed out request is an
+ * `McpError` with its JSON-RPC number, and a 403 that asks for more scope keeps its status.
+ */
+export function toMCPError(error: unknown): unknown {
+  if (error instanceof InsufficientScopeError) return new MCPTransportAuthenticationError(403);
+  if (error instanceof ProtocolError) return new McpError(error.code, error.message, error.data);
+  if (!(error instanceof SdkError)) return error;
+  if (error.code === SdkErrorCode.RequestTimeout) {
+    return new McpError(ErrorCode.RequestTimeout, error.message, error.data);
+  }
+  if (error.code === SdkErrorCode.ConnectionClosed) {
+    return new McpError(ErrorCode.ConnectionClosed, error.message, error.data);
+  }
+  if (error.code === SdkErrorCode.UnsupportedResultType && isQuestion(error.data)) {
+    return new McpError(ErrorCode.InvalidRequest, UNANSWERED_QUESTION, error.data);
+  }
+  if (error.code === SdkErrorCode.EraNegotiationFailed) {
+    const { cause } = error;
+    const isAnswer = cause instanceof SdkError || cause instanceof SyntaxError;
+    return cause instanceof Error && !isAnswer ? cause : error;
+  }
+  return error;
+}
+
+/** Whether a server failed at the question for its protocol revision, as an older one may. */
+export function isRevisionUnanswered(error: unknown): boolean {
+  if (error instanceof McpError) return error.code === ErrorCode.RequestTimeout;
+  return error instanceof SdkError && error.code === SdkErrorCode.EraNegotiationFailed;
+}
+
+/** The server refused a request because its headers do not repeat what the body says. */
+export const isHeaderMismatch = (error: unknown): boolean =>
+  error instanceof McpError && error.code === HEADER_MISMATCH;
+
 /** The SDK reports a failed SSE message only in its own prefix, ahead of what the server wrote. */
 const SSE_MESSAGE_STATUS_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\)/;
 
@@ -97,9 +150,9 @@ const SSE_MESSAGE_STATUS_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\)/
  * server's text, and unset for LibreChat's own errors that carry a status.
  */
 function getMCPServerStatus(error: unknown): number | undefined {
-  if (error instanceof StreamableHTTPError || error instanceof SseError) {
-    /** The SDK also uses `-1` here, for a reply it could not read. */
-    return error.code != null && error.code >= 400 ? error.code : undefined;
+  if (error instanceof SdkHttpError || error instanceof SseError) {
+    const status = getHttpStatus(error);
+    return status != null && status >= 400 ? status : undefined;
   }
   if (error instanceof MCPTransportAuthenticationError) {
     return error.status;
@@ -209,8 +262,8 @@ const SDK_SSE_OPEN_FAILED = 'Failed to open SSE stream';
  */
 export function isStandaloneSseConflict(error: unknown): boolean {
   return (
-    error instanceof StreamableHTTPError &&
-    error.code === 409 &&
+    error instanceof SdkHttpError &&
+    error.status === 409 &&
     error.message.includes(SDK_SSE_OPEN_FAILED)
   );
 }
@@ -242,7 +295,7 @@ export function isSseOpenFailure(error: unknown): boolean {
   }
   return (
     sseOpenRejections.has(error) ||
-    (error instanceof StreamableHTTPError && error.message.includes(SDK_SSE_OPEN_FAILED))
+    (error instanceof SdkHttpError && error.message.includes(SDK_SSE_OPEN_FAILED))
   );
 }
 
@@ -275,7 +328,7 @@ export function extractSSEErrorMessage(error: unknown): SSEErrorDetails {
 
   const errorObj = error as { message?: string; code?: number; event?: unknown };
   const rawMessage = errorObj.message ?? '';
-  const code = errorObj.code;
+  const code = getHttpStatus(error) ?? errorObj.code;
 
   /**
    * Handle the common "SSE error: undefined" case.
@@ -350,10 +403,10 @@ export function extractSSEErrorMessage(error: unknown): SSEErrorDetails {
   }
 
   /**
-   * `StreamableHTTPError` and `SseError` carry the status on `code`, and their messages do not
-   * always repeat it — "Failed to open SSE stream: Conflict" arrives here with no digits to
-   * scan, so reading the message alone classified a 409 as an unrecognized fatal error. Prefer
-   * the structured status; keep scanning the message for transports that only stringify it.
+   * `SdkHttpError` and `SseError` carry the status, and their messages do not always repeat it —
+   * "Failed to open SSE stream: Conflict" arrives here with no digits to scan, so reading the
+   * message alone classified a 409 as an unrecognized fatal error. Prefer the structured status;
+   * keep scanning the message for transports that only stringify it.
    */
   const statusMatch = rawMessage.match(/\b(4\d{2}|5\d{2})\b/);
   const scannedStatus = statusMatch ? parseInt(statusMatch[1], 10) : undefined;
@@ -635,12 +688,7 @@ export function createScheduledMCPTransportError(
   let forbidden = false;
   if (isMCPTransportAuthenticationError(cause)) {
     const transport = cause as OAuthErrorLike;
-    const status =
-      transport.status ??
-      transport.statusCode ??
-      (cause instanceof StreamableHTTPError || cause instanceof SseError
-        ? transport.code
-        : undefined);
+    const status = transport.status ?? transport.statusCode ?? getHttpStatus(cause);
     forbidden = status === 403;
   }
   return new ScheduledMCPBearerError(

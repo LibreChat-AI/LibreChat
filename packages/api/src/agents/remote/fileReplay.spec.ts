@@ -125,6 +125,11 @@ it('stores only a sealed source on its canonical row and restores ordered inline
   expect(stream).toHaveBeenCalledTimes(2);
   expect(network).toHaveBeenCalledTimes(2);
   expect(follow.messages[0]).not.toHaveProperty('responseFileReplay');
+  // An earlier turn's files count for the size of this one as they did for their own.
+  expect(turn.files).toHaveLength(3);
+  expect(turn.files.every(({ bytes }) => bytes > 0)).toBe(true);
+  expect(follow.files).toEqual(turn.files);
+  expect((await run('no files')).files).toEqual([]);
 });
 it('reads the private sources of the continued branch only', async () => {
   const input = (name: string, parentMessageId: string) => ({

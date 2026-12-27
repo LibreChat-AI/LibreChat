@@ -3,6 +3,7 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Button, Dropdown, Input, Radio, Spinner, useToastContext } from '@librechat/client';
 import type { TArtifactKind, TArtifactLink, TArtifactLinkEnds } from 'librechat-data-provider';
 import type { MouseEvent, RefObject } from 'react';
+import type { TranslationKeys } from '~/hooks';
 import {
   artifactError,
   useArtifactLinkQuery,
@@ -12,6 +13,7 @@ import {
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { usePublicLinksOffered } from './offer';
 import useLocalize from '~/hooks/useLocalize';
+import { hasEnded } from './useLinked';
 import { publicUrl } from '../links';
 import CopyLink from '../CopyLink';
 import Hidden from './Hidden';
@@ -151,7 +153,11 @@ export default function Section({
     })),
     { value: NO_END, label: localize('com_ui_exhibit_public_end_none') },
   ].filter(({ value }) => isOfferedEnd(value, limits));
-  const isChanged = !link || choice !== choiceOf(link, shown) || end !== KEEP;
+  /** Saving a link that opens nothing makes it rest on this person, also if nothing else changes. */
+  const isChanged = !link || link.isBlocked || choice !== choiceOf(link, shown) || end !== KEEP;
+  const isEnded = link !== null && hasEnded(link);
+  /** With the end it has, such a link would still open nothing, also under another address. */
+  const needsEnd = isEnded && end === KEEP;
 
   const run = (event: MouseEvent<HTMLButtonElement>, replace = false) => {
     const from = event.currentTarget;
@@ -192,6 +198,13 @@ export default function Section({
     );
   };
 
+  let info: TranslationKeys = 'com_ui_exhibit_public_info';
+  if (isEnded) {
+    info = mayPublish ? 'com_ui_exhibit_public_ended' : 'com_ui_exhibit_public_ended_withdraw';
+  } else if (link?.isBlocked) {
+    info = mayPublish ? 'com_ui_exhibit_public_blocked' : 'com_ui_exhibit_public_blocked_withdraw';
+  }
+
   const message = (() => {
     if (notice === null) {
       return null;
@@ -218,7 +231,7 @@ export default function Section({
         <h3 id={`${id}-title`} className="text-sm font-semibold">
           {localize('com_ui_exhibit_public_heading')}
         </h3>
-        <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_info')}</p>
+        <p className="text-text-secondary text-xs">{localize(info)}</p>
       </div>
       {query.isLoading && <Spinner className="size-4" aria-label={localize('com_ui_loading')} />}
       {query.isError && (
@@ -246,8 +259,7 @@ export default function Section({
               {link.version === null
                 ? localize('com_ui_exhibit_public_follows')
                 : localize('com_ui_exhibit_public_shows', { 0: String(link.version) })}
-              {' · '}
-              {endText(link)}
+              {!isEnded && ` · ${endText(link)}`}
             </p>
           )}
           {mayPublish && (
@@ -281,7 +293,7 @@ export default function Section({
               />
             </>
           )}
-          {!mayPublish && (
+          {!mayPublish && !link?.isBlocked && !isEnded && (
             <p className="text-text-secondary text-xs">
               {localize('com_ui_exhibit_public_withdraw_only')}
             </p>
@@ -310,7 +322,7 @@ export default function Section({
                 ref={primary}
                 type="button"
                 size="sm"
-                disabled={isBusy || !isChanged}
+                disabled={isBusy || !isChanged || needsEnd}
                 onClick={run}
               >
                 {localize(link ? 'com_ui_exhibit_public_save' : 'com_ui_exhibit_public_make')}
@@ -321,7 +333,7 @@ export default function Section({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={isBusy}
+                disabled={isBusy || needsEnd}
                 onClick={(event) => run(event, true)}
               >
                 {localize('com_ui_exhibit_public_replace')}

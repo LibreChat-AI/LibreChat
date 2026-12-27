@@ -3686,6 +3686,20 @@ describe('File Methods', () => {
       },
     );
 
+    it('reads the text of these files too, for their owner only', async () => {
+      const mine = await save(owner, 'tenant-a');
+      const asked = [mine, await save(owner), await save(owner, 'tenant-b')];
+      await File.updateMany({ file_id: { $in: asked } }, { text: 'What it says' });
+      const read = (userId: string) =>
+        runAsSystem(() =>
+          fileMethods.getOwnedFileContents(asked, { userId, tenantId: 'tenant-a' }),
+        );
+      const files = await read(owner);
+      expect(ids(files)).toEqual([mine]);
+      expect(files[0].text).toBe('What it says');
+      expect(await read(new mongoose.Types.ObjectId().toString())).toEqual([]);
+    });
+
     it('throws when the query fails, so an outage is not read as a missing file', async () => {
       const find = jest.spyOn(File, 'find').mockImplementationOnce(() => {
         throw new Error('down');

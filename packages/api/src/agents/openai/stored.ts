@@ -6,6 +6,7 @@ import type { RequestHandler } from 'express';
 import type { ChatMessage, ChatCompletionResponse, ToolCall, ServerToolResult } from './types';
 import type { ConversationWriteContext } from '~/conversations/save';
 import type { FindKeyAnswer } from '~/apiKeys/chats';
+import type { UsageRecord } from '../meter';
 import { requireResponseStorageWrite } from '../responses/foreground';
 import { getConversationWriteContext } from '~/conversations/save';
 import { buildResponseInputChain } from '../responses/persistence';
@@ -74,6 +75,7 @@ interface MessageRow {
   expiredAt?: Date;
   content?: Part[];
   text?: string;
+  metadata?: UsageRecord;
   chatCompletionReceipt?: unknown;
 }
 type ChatReservation = { target: string; token: string; fresh: boolean; messageRefs: string[] };
@@ -186,6 +188,8 @@ export async function saveStoredChatCompletion(
   deps: WriteDeps,
   signal?: AbortSignal,
   keyId?: string,
+  /** The context and the cost of the run. */
+  record?: UsageRecord,
 ): Promise<void> {
   if (input.length > MAX_STORED_CHAT_INPUTS) throw new ChatStorageError();
   const context = getConversationWriteContext(req);
@@ -281,6 +285,7 @@ export async function saveStoredChatCompletion(
           sender: 'Assistant',
           text: assistant.content ?? '',
           content,
+          ...(record && { metadata: record }),
         },
         {
           ...options,

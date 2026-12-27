@@ -2,13 +2,12 @@ import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { Agent as HttpAgent, request as requestHttp } from 'node:http';
 import { Agent as HttpsAgent, request as requestHttps } from 'node:https';
-import { JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   serializeMessage,
+  parseJSONRPCMessage,
   STDIO_DEFAULT_MAX_BUFFER_SIZE,
-} from '@modelcontextprotocol/sdk/shared/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+} from '@modelcontextprotocol/client';
+import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/client';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import type { ProgramStart, ProgramStarter, ProgramValues } from '~/mcp/types';
 import type { RunHostSettings } from './settings';
@@ -114,6 +113,12 @@ class RemoteProgram implements Transport {
   onclose?: Transport['onclose'];
   onerror?: Transport['onerror'];
   onmessage?: Transport['onmessage'];
+  /**
+   * The SDK knows a program by these two. It then takes silence at its first question for an older
+   * program, and not for a failed request.
+   */
+  readonly stderr = null;
+  readonly pid = null;
 
   private stream?: ClientRequest;
   private program?: string;
@@ -217,12 +222,14 @@ class RemoteProgram implements Transport {
   private take(line: string): void {
     const value: unknown = JSON.parse(line);
     if (!this.program) return this.open(z.object({ program: z.string() }).parse(value).program);
-    const message = JSONRPCMessageSchema.safeParse(value);
-    if (!message.success) {
+    let message: JSONRPCMessage;
+    try {
+      message = parseJSONRPCMessage(value);
+    } catch {
       return this.onerror?.(new Error('The program wrote something that is not a message'));
     }
     try {
-      this.onmessage?.(message.data);
+      this.onmessage?.(message);
     } catch (error) {
       this.onerror?.(error instanceof Error ? error : new Error('A message was not taken'));
     }

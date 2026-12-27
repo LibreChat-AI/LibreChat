@@ -461,6 +461,15 @@ describe('a command without a right', () => {
     });
   });
 
+  it("is every look at the keys of people's private text", async () => {
+    const record = { userId: user, sealedWith: 'one', sealedKey: 'sealed' };
+    await rows('usertextkeys').insertOne({ ...record });
+    await expect(run.getUserTextKey(user, 'one')).rejects.toThrow('not authorized');
+    await expect(
+      mongoose.connection.collection('usertextkeys').insertOne({ ...record, sealedWith: 'two' }),
+    ).rejects.toThrow('not authorized');
+  });
+
   it('is logged once, by name only', async () => {
     const secret = 'someone@example.com';
     const find = () => mongoose.connection.collection('users').findOne({ email: secret });

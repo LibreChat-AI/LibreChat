@@ -4732,8 +4732,13 @@ describe('ResumableAgentController resume metadata', () => {
             },
           },
         };
+        const store = {
+          getUserTextKey: async () => null,
+          addUserTextKey: async (key) => key.sealedKey,
+        };
         const next = jest.fn();
-        api.createPrivateTextIngress({
+        await api.createPrivateTextIngress({
+          store,
           getFilters: () => filters,
           getLegacyPii: () => undefined,
           getKey: () => 'ab'.repeat(32),

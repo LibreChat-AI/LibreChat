@@ -170,6 +170,7 @@ export default function Frame({
       }
     };
     let look: number | undefined;
+    let paint = 0;
     /** The last link that was asked for is the one that waits. */
     const onLink = (target: string) => {
       window.clearTimeout(look);
@@ -213,9 +214,15 @@ export default function Frame({
       onShown: () => {
         renewed.current = false;
         wasShown.current = true;
-        setPhase('shown');
+        /** The page is there and not painted yet: without the cover, its frame would flash white. */
+        paint = requestAnimationFrame(() => {
+          paint = requestAnimationFrame(() => setPhase('shown'));
+        });
       },
-      onFailed: () => setPhase('failed'),
+      onFailed: () => {
+        cancelAnimationFrame(paint);
+        setPhase('failed');
+      },
       onFindings: (findings) => latest.current.onFindings(findings, renderId),
       onMarked: (answer) => onMarked.current?.(answer),
       onSilent: (isReachable) => {
@@ -250,6 +257,7 @@ export default function Frame({
     };
     return () => {
       window.clearTimeout(look);
+      cancelAnimationFrame(paint);
       link.current?.close();
       link.current = null;
       places.current = null;

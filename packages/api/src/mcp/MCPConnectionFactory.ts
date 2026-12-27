@@ -2,10 +2,10 @@ import { createHash } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
-import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TokenMethods, TenantContext } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Transport } from '@modelcontextprotocol/client';
 import type {
   MCPOAuthTokens,
   OAuthMetadata,

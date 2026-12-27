@@ -181,6 +181,8 @@ export interface Setup {
   exhibits?: boolean;
   /** Its artifacts can be opened, which needs the built client. */
   shown?: boolean;
+  /** Chats show what an answer cost (`interface.contextCost`). */
+  priced?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
@@ -196,6 +198,8 @@ export interface Setup {
   filtered?: boolean;
   /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
   reported?: boolean;
+  /** Addresses in a person's own text are replaced before anything reads it. */
+  redacted?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -225,6 +229,11 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /**
+   * Every tool that changes something of the person's is there, and no rule lets one run unasked.
+   * Actions may reach the provider's address and no other.
+   */
+  bounded?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
@@ -306,12 +315,12 @@ export class Server {
     fs.rmSync(path.join(this.home, 'exhibit'), { force: true });
     fs.writeFileSync(this.log, '');
     const { origin, host, tokenFile } = this;
+    /* As the default: a subagent in the background goes on after its turn. */
+    const ticketGraceMs = this.setup.bounded ? 3_600_000 : 0;
     const settings = createConfig(
       urls,
       this.setup,
-      host
-        ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs: 0 }
-        : undefined,
+      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs } : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -383,21 +392,25 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private async launchHost(): Promise<boolean> {
+  private async launchHost(outdated = false): Promise<boolean> {
     if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
     const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
     Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
+    if (outdated) this.hostEnv.GOLDEN_OUTDATED = 'true';
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
 
-  /** Starts it again after `killHost`. The server knows its address, so the port has to be free. */
-  async startHost(): Promise<void> {
+  /**
+   * Starts it again after `killHost`. The server knows its address, so the port has to be free.
+   * `outdated`: as one of another release, which does not know the version of the hand-overs.
+   */
+  async startHost(outdated = false): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
-    if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
+    if (!(await this.launchHost(outdated))) throw new Error(`Its port was taken:\n${this.tail()}`);
   }
 
   /** The process that serves the app, and the one that executes runs where there is one. */

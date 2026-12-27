@@ -15,6 +15,11 @@ import { FIXED_STOP_HEADER } from '~/schedules/private';
 
 /** Raised when a receiver of the previous version could no longer run the record as intended. */
 export const RUN_HANDOVER_VERSION = 1;
+/**
+ * Of a turn whose private text is under its writer's own key, and of no other. A receiver that knows
+ * version 1 only would leave that key out, so it has to refuse the turn before it starts.
+ */
+const OWN_KEY_VERSION = 2;
 
 /** The protocols that can be handed over, each at the address its callers already use. */
 export const RUN_HANDOVER_PATHS = {
@@ -79,7 +84,7 @@ export interface RunCaller extends Pick<ApiKeyAuthRequest, KeyFact> {
 
 /** One run as the web process hands it over. It holds the caller's rights, so it is never logged. */
 export interface RunHandover {
-  version: typeof RUN_HANDOVER_VERSION;
+  version: typeof RUN_HANDOVER_VERSION | typeof OWN_KEY_VERSION;
   protocol: RunHandoverProtocol;
   requestId: string;
   ip?: string;
@@ -138,7 +143,7 @@ const callerSchema: z.ZodType<RunCaller> = keyFacts.extend({
 });
 
 const handoverSchema: z.ZodType<RunHandover> = z.object({
-  version: z.literal(RUN_HANDOVER_VERSION),
+  version: z.literal([RUN_HANDOVER_VERSION, OWN_KEY_VERSION]),
   protocol: z.enum(['chat.completions', 'responses', 'chat', 'handoff']),
   requestId: z.string().min(1),
   ip: z.string().optional(),
@@ -203,6 +208,8 @@ function readCaller(req: RunHandoverRequest, turn: boolean): RunHandover['caller
   };
 }
 
+const hasOwnKey = (turn?: ChatTurnRecord): boolean => turn?.privateText?.key != null;
+
 /** Collects what the rest of the route needs and cannot read again in the other process. */
 export function createRunHandover(
   req: RunHandoverRequest,
@@ -210,9 +217,9 @@ export function createRunHandover(
     Pick<ChatTurnRecord, 'hasTokens'>,
 ): RunHandover {
   const parameters = takeParameters(req);
-  const turn = isTurn(input.protocol);
+  const turn = isTurn(input.protocol) ? createTurnRecord(req, input.hasTokens) : undefined;
   return {
-    version: RUN_HANDOVER_VERSION,
+    version: hasOwnKey(turn) ? OWN_KEY_VERSION : RUN_HANDOVER_VERSION,
     protocol: input.protocol,
     requestId: input.requestId,
     ticket: input.ticket,
@@ -220,8 +227,8 @@ export function createRunHandover(
     body: isObject(req.body) ? req.body : {},
     ...(req.ip ? { ip: req.ip } : {}),
     ...(parameters?.length ? { parameters } : {}),
-    ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn) }),
-    ...(turn ? { turn: createTurnRecord(req, input.hasTokens) } : {}),
+    ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn != null) }),
+    ...(turn ? { turn } : {}),
     grant: input.grant,
   };
 }
@@ -231,14 +238,15 @@ export function parseRunHandover(value: unknown): RunHandoverResult {
   if (!isObject(value) || typeof value.version !== 'number') {
     return { ok: false, error: { code: 'invalid_run_handover' } };
   }
-  if (value.version !== RUN_HANDOVER_VERSION) {
+  if (value.version !== RUN_HANDOVER_VERSION && value.version !== OWN_KEY_VERSION) {
     return { ok: false, error: { code: 'unsupported_run_handover' } };
   }
   const parsed = handoverSchema.safeParse(value);
   if (
     !parsed.success ||
     (parsed.data.caller == null) === (parsed.data.worker == null) ||
-    isTurn(parsed.data.protocol) !== (parsed.data.turn != null)
+    isTurn(parsed.data.protocol) !== (parsed.data.turn != null) ||
+    hasOwnKey(parsed.data.turn) !== (parsed.data.version === OWN_KEY_VERSION)
   ) {
     return { ok: false, error: { code: 'invalid_run_handover' } };
   }

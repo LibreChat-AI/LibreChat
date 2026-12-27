@@ -2,9 +2,9 @@ import express from 'express';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer, request } from 'node:http';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from '@modelcontextprotocol/client';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { MCPOptions } from 'librechat-data-provider';
 import type { IncomingMessage, Server } from 'node:http';
 import type { IUser } from '@librechat/data-schemas';
@@ -26,7 +26,7 @@ import { createInterface } from 'node:readline';
 writeFileSync(process.env.FOLDER + '/' + process.pid + '.pid', '');
 const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
 let calls = 0;
-if (process.argv.includes('noisy')) console.log('starting up');
+if (process.argv.includes('noisy')) console.log('starting up\\n{"level":"info"}');
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') say({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'echo', version: '1' } } });
@@ -267,7 +267,7 @@ describe('a program in the agent host', () => {
     );
   });
 
-  it('reports what is not a message without quoting it, and goes on', async () => {
+  it('skips a line of text, reports what is not a message without quoting it, and goes on', async () => {
     const { call, client, errors } = await connect(await startHost(), 'noisy');
     expect(await call('echo', { given: 'still here' })).toBe('still here');
     expect(errors.map(String)).toEqual([expect.stringContaining('not a message')]);

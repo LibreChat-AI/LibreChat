@@ -1148,6 +1148,10 @@ actions:
 #     # (optional) A tool that reports progress may take longer than `timeout`: each report starts it
 #     # again. This is the longest such a call may take in total, in ms. Default: 600000 (10 minutes).
 #     # maxTimeout: 600000
+#     # (optional) Which revisions of the MCP protocol are used, for `streamable-http` and `stdio`.
+#     # legacy (default): those before 2026-07-28. auto: the server is asked first, and 2026-07-28 is
+#     # used if it speaks that. A `stdio` program may be started twice for the question.
+#     # protocol: auto
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
@@ -2885,8 +2889,9 @@ endpoints:
 #       action: audit # `block` (default), `audit`, or opt-in `redact`
 #       # `redact` needs the field `text` and a valid CREDS_KEY. A match in an edit, a file, a quote,
 #       # an API request, a scheduled run or another field is blocked. The sender keeps seeing the
-#       # original, which is stored encrypted with CREDS_KEY and deleted with the message; changing
-#       # that key makes stored originals unreadable. The model, shares and exports get the marker.
+#       # original, which is stored encrypted and deleted with the message. Every user has a key of
+#       # their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored originals
+#       # unreadable until the old value is back. The model, shares and exports get the marker.
 #       # maxCharacters: 65536 # bounded total inspected text per transformation session
 #       # maxMatches: 256 # bounded matches per transformation session
 #       # Custom patterns may set category: email, phone, name, payment_card, bank_account,
