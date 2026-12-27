@@ -27,22 +27,24 @@ export const TOOL_ROW_CLASSES = 'relative my-1.5 flex h-5 shrink-0 items-center 
  * where a row meets the rail at every width. `@max-[...]` reads the chat
  * column the host declares as a size container, the one the composer's `cqw`
  * reads, so a sidebar or a side panel that narrows the column turns the
- * clearance on.
+ * clearance on. Parallel lanes stand side by side from md up, so only the last
+ * one (`data-fold-column`) meets the rail and the lanes before it keep their
+ * full width.
  */
 export const NAV_CLEARANCE: { readonly pad: string; readonly edge: string } = {
   pad: [
-    'md:max-xl:in-[[data-message-nav]]:@max-[57rem]:pe-17',
-    'xl:in-[[data-message-nav]]:@max-[65rem]:pe-17',
-    'md:max-xl:in-[[data-message-nav]_.nav-lanes]:@max-[67rem]:pe-17',
-    'xl:in-[[data-message-nav]_.nav-lanes]:@max-[79rem]:pe-17',
-    'md:in-[[data-message-nav]_.nav-full]:pe-17',
+    'md:max-xl:in-[[data-message-nav]]:not-in-[[data-fold-column]:not(:last-child)]:@max-[57rem]:pe-17',
+    'xl:in-[[data-message-nav]]:not-in-[[data-fold-column]:not(:last-child)]:@max-[65rem]:pe-17',
+    'md:max-xl:in-[[data-message-nav]_.nav-lanes]:not-in-[[data-fold-column]:not(:last-child)]:@max-[67rem]:pe-17',
+    'xl:in-[[data-message-nav]_.nav-lanes]:not-in-[[data-fold-column]:not(:last-child)]:@max-[79rem]:pe-17',
+    'md:in-[[data-message-nav]_.nav-full]:not-in-[[data-fold-column]:not(:last-child)]:pe-17',
   ].join(' '),
   edge: [
-    'md:max-xl:in-[[data-message-nav]]:@max-[57rem]:me-17',
-    'xl:in-[[data-message-nav]]:@max-[65rem]:me-17',
-    'md:max-xl:in-[[data-message-nav]_.nav-lanes]:@max-[67rem]:me-17',
-    'xl:in-[[data-message-nav]_.nav-lanes]:@max-[79rem]:me-17',
-    'md:in-[[data-message-nav]_.nav-full]:me-17',
+    'md:max-xl:in-[[data-message-nav]]:not-in-[[data-fold-column]:not(:last-child)]:@max-[57rem]:me-17',
+    'xl:in-[[data-message-nav]]:not-in-[[data-fold-column]:not(:last-child)]:@max-[65rem]:me-17',
+    'md:max-xl:in-[[data-message-nav]_.nav-lanes]:not-in-[[data-fold-column]:not(:last-child)]:@max-[67rem]:me-17',
+    'xl:in-[[data-message-nav]_.nav-lanes]:not-in-[[data-fold-column]:not(:last-child)]:@max-[79rem]:me-17',
+    'md:in-[[data-message-nav]_.nav-full]:not-in-[[data-fold-column]:not(:last-child)]:me-17',
   ].join(' '),
 };
 
