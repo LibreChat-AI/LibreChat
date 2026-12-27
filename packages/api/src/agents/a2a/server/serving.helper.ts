@@ -298,7 +298,17 @@ export async function serve(options: Partial<A2AServingConfig> = {}) {
           resolveTitle: () => 'secret-title',
           traceFields: async () => ({ langfuseSampled: false }),
         };
-        turn.open(input, deps);
+        turn.open(
+          {
+            ...input,
+            written: () =>
+              buildAggregatedResponse(
+                createResponseContext(envelope.payload, runtime.responseId),
+                aggregator,
+              ),
+          },
+          deps,
+        );
         state.runs.push(JSON.stringify(envelope.payload));
         const owner = { userId, tenantId };
         const record = (await storage.read(owner, runtime.responseId))!;

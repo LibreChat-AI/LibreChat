@@ -39,6 +39,7 @@ import {
 } from './persistence';
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
+import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -330,8 +331,12 @@ export function projectStoredResponseMessage(
   };
 } {
   const pending = pendingResponseCalls(response);
+  const message = projectResponseMessage(response, mcpServerNames);
+  // The chat says why it ended, as after a failed answer there.
+  if (response.status === 'failed' && response.error)
+    message.content.push({ type: ContentTypes.ERROR, error: response.error.message });
   return {
-    ...projectResponseMessage(response, mcpServerNames),
+    ...message,
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
@@ -483,10 +488,13 @@ interface ForegroundTerminalFrame<Saved> {
 /** What saves a turn and announces its reply, known before the run has any output. */
 export type OpenResponseTurn = Required<
   Pick<ForegroundTerminalFrame<unknown>, 'prepare' | 'afterCommit'>
->;
+> & {
+  /** Stores the turn of a run that failed, in a conversation that is written while it is answered. */
+  saveFailed: (error: unknown) => Promise<void>;
+};
 
 export interface ForegroundResponseTerminal<Saved> {
-  /** Names the turn of a run that starts now, so that its output is kept if it is stopped. */
+  /** Names the turn of a run that starts now, so that it is kept if it is stopped or fails. */
   open: (turn: OpenResponseTurn) => void;
   onSettlementError: (error: unknown) => void;
   beforeSettle: (
@@ -506,6 +514,8 @@ export interface ResponseTerminalCompletion<Execution = AgentExecutionEnrollment
   /** Keeps the output of a run that was stopped, while the provider still owns cleanup, and with
    *  `prepareTurn` its turn in the conversation. */
   prepareStopped: (prepareTurn?: OpenResponseTurn['prepare']) => Promise<void>;
+  /** Keeps the output and the turn of a run that failed, for the end that `afterSettle` stores. */
+  keepFailed: (error: unknown, prepareTurn: OpenResponseTurn['prepare']) => Promise<void>;
   afterSettle: (execution: Execution, error: unknown) => Promise<Response | void>;
 }
 
@@ -550,6 +560,7 @@ export function createResponseTerminal<
   let staged: ForegroundTerminalFrame<Saved> | undefined;
   let opened: OpenResponseTurn | undefined;
   let stopped = false;
+  let keptFailure = false;
   let phase: 'open' | 'staged' | 'prepared' | 'done' = 'open';
   const fail = (cancelled = false): void => {
     const frame = staged;
@@ -633,7 +644,29 @@ export function createResponseTerminal<
         );
         return;
       }
-      if (!staged) return;
+      if (!staged) {
+        if (error == null || execution.signal.aborted || !opened) return;
+        if (!completion && requestedStore !== true) return;
+        // What the content policy refuses is not stored, as in web chat.
+        if (getContentFilterError(error)) return;
+        const kept = completion
+          ? completion.keepFailed(error, opened.prepare)
+          : opened.saveFailed(error);
+        execution.track(
+          kept.then(
+            () => {
+              keptFailure = true;
+            },
+            (saveError) => {
+              logger.error(
+                '[Responses API] Error keeping a failed turn',
+                getSafeErrorMetadata(saveError),
+              );
+            },
+          ),
+        );
+        return;
+      }
       if (phase !== 'staged') throw new Error('Response persistence was already prepared');
       phase = 'prepared';
       context.stored = false;
@@ -653,7 +686,7 @@ export function createResponseTerminal<
         // A run that was stopped before it wrote anything has no reply to announce.
         const afterCommit = stopped
           ? canonical?.output.length && opened?.afterCommit
-          : staged?.afterCommit;
+          : (staged ?? (keptFailure ? opened : undefined))?.afterCommit;
         if (canonical && afterCommit) {
           try {
             await afterCommit(canonical);
