@@ -275,7 +275,12 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
           throw new Error('Tag already exists');
         }
 
-        await Conversation.updateMany({ user, tags: oldTag }, { $set: { 'tags.$': newTag } });
+        /* A chat can list the bookmark more than once; every copy takes the new name. */
+        await Conversation.updateMany(
+          { user, tags: oldTag },
+          { $set: { 'tags.$[name]': newTag } },
+          { arrayFilters: [{ name: oldTag }] },
+        );
       }
 
       const updateData: Record<string, unknown> = {};

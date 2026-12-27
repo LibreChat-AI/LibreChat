@@ -17,6 +17,7 @@ let ConversationTag: mongoose.Model<IConversationTag>;
 let Conversation: mongoose.Model<IConversation>;
 let deleteConversationTag: ReturnType<typeof createConversationTagMethods>['deleteConversationTag'];
 let createConversationTag: ReturnType<typeof createConversationTagMethods>['createConversationTag'];
+let updateConversationTag: ReturnType<typeof createConversationTagMethods>['updateConversationTag'];
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -33,6 +34,7 @@ beforeAll(async () => {
   const methods = createConversationTagMethods(mongoose);
   deleteConversationTag = methods.deleteConversationTag;
   createConversationTag = methods.createConversationTag;
+  updateConversationTag = methods.updateConversationTag;
 
   await mongoose.connect(mongoUri);
 });
@@ -236,5 +238,24 @@ describe('createConversationTag', () => {
 
     expect(created?.count).toBe(0);
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
+  });
+});
+
+describe('updateConversationTag', () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+
+  it('renames every copy of a bookmark that a chat lists twice', async () => {
+    await ConversationTag.create({ tag: 'dup', user: userId, position: 1 });
+    await Conversation.create({
+      conversationId: 'conv-rename',
+      user: userId,
+      endpoint: 'openAI',
+      tags: ['dup', 'other', 'dup'],
+    });
+
+    await updateConversationTag(userId, 'dup', { tag: 'fresh' });
+
+    const updated = await Conversation.findOne({ conversationId: 'conv-rename' }).lean();
+    expect(updated?.tags).toEqual(['fresh', 'other', 'fresh']);
   });
 });
