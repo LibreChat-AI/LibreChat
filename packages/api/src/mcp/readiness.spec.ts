@@ -12,7 +12,7 @@ const dependencies: MCPStatusDependencies = {
   getConfigurationState: async () => undefined,
   isReconnecting: () => false,
   getOAuthFlowStatus: async () => ({ hasActiveFlow: false, hasFailedFlow: false }),
-  hasAuthorization: async () => false,
+  hasAuthorization: async () => ({ authorized: false, signInEnded: false }),
 };
 const connection = (
   connectionState: ReturnType<StatusConnection['getConnectionState']>,
@@ -63,12 +63,53 @@ describe('MCP status observations', () => {
   });
   it('preserves durable OAuth readiness on cold B', async () => {
     expect(
-      await resolve(new Map(), { ...dependencies, hasAuthorization: async () => true }, true),
+      await resolve(
+        new Map(),
+        {
+          ...dependencies,
+          hasAuthorization: async () => ({ authorized: true, signInEnded: false }),
+        },
+        true,
+      ),
     ).toMatchObject({
       connectionState: 'connected',
       authorizationState: 'authorized',
       connectionStateSource: 'authorization',
     });
+  });
+  it('reports an ended sign-in only with needs_authorization', async () => {
+    const ended = await resolve(
+      new Map(),
+      {
+        ...dependencies,
+        hasAuthorization: async () => ({ authorized: false, signInEnded: true }),
+      },
+      true,
+    );
+    expect(ended).toMatchObject({
+      authorizationState: 'needs_authorization',
+      signInEnded: true,
+    });
+    const fresh = await resolve(
+      new Map(),
+      {
+        ...dependencies,
+        hasAuthorization: async () => ({ authorized: false, signInEnded: false }),
+      },
+      true,
+    );
+    expect(fresh).toMatchObject({ authorizationState: 'needs_authorization' });
+    expect(fresh).not.toHaveProperty('signInEnded');
+    const usable = await resolve(
+      new Map(),
+      {
+        ...dependencies,
+        hasAuthorization: async () => ({ authorized: true, signInEnded: false }),
+      },
+      true,
+    );
+    expect(usable).toMatchObject({ authorizationState: 'authorized' });
+    expect(usable).not.toHaveProperty('signInEnded');
   });
   it('asks nobody to sign in while nothing can tell if they are', async () => {
     const status = await resolve(
