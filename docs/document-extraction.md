@@ -10,13 +10,13 @@ inside LibreChat. Text and previews are the same either way.
 
 ## Settings
 
-| Setting                  | Default                                                 | Meaning                                                   |
-| ------------------------ | ------------------------------------------------------- | --------------------------------------------------------- |
-| `EXTRACTION_URL`         | `http://extraction:8000`                                | Address of the service. Empty: LibreChat reads documents  |
-| `EXTRACTION_TOKEN_FILE`  | `/run/extraction/token`                                 | File with the token that LibreChat sends                  |
-| `EXTRACTION_IMAGE`       | `ghcr.io/librechat-ai/code-interpreter-extraction:main` | Image, for example from your own registry                 |
-| `EXTRACTION_CONCURRENCY` | `2`                                                     | Files read at the same time. Further ones wait up to 30 s |
-| `EXTRACTION_DEADLINE_MS` | `60000`                                                 | Time for one file                                         |
+| Setting                  | Default                                                  | Meaning                                                   |
+| ------------------------ | -------------------------------------------------------- | --------------------------------------------------------- |
+| `EXTRACTION_URL`         | `http://extraction:8000`                                 | Address of the service. Empty: LibreChat reads documents  |
+| `EXTRACTION_TOKEN_FILE`  | `/run/extraction/token`                                  | File with the token that LibreChat sends                  |
+| `EXTRACTION_IMAGE`       | `ghcr.io/librechat-ai/code-interpreter-extraction:1.335` | Image, for example from your own registry                 |
+| `EXTRACTION_CONCURRENCY` | `2`                                                      | Files read at the same time. Further ones wait up to 30 s |
+| `EXTRACTION_DEADLINE_MS` | `60000`                                                  | Time for one file                                         |
 
 They are variables in `.env`. The first two can also be set in `librechat.yaml`, which wins:
 
@@ -42,8 +42,15 @@ docker compose pull
 docker compose up -d
 ```
 
+The Compose files and the chart name the version of the service that belongs to them, so a newer one
+comes with newer files. To take another one, set `EXTRACTION_IMAGE`, or `extraction.image.tag` in the
+chart.
+
 - **A Compose file of your own, or an older one:** nothing changes. LibreChat reads documents itself
   until `EXTRACTION_URL` is set.
+- **Helm:** after the upgrade every LibreChat pod has a second container, `extraction`, that requests
+  256 Mi of memory and may use 2.5 Gi, and with `agentHost.enabled` so does the agent host's pod. Count
+  it in node sizes and quotas. `extraction.enabled: false` turns it off.
 - **The new image cannot be pulled:** `docker compose up` stops before it starts anything. Copy the
   image to a registry you can reach and set `EXTRACTION_IMAGE`, or go without the service: set
   `EXTRACTION_URL=` in `.env` and add this to `docker-compose.override.yml`.

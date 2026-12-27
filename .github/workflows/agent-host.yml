@@ -11,6 +11,8 @@ on:
       - 'deploy-compose.langfuse-fanout.yml'
       - 'agent-host.env.example'
       - 'docs/agent-host.md'
+      - 'docs/document-extraction.md'
+      - '.env.example'
       - 'Dockerfile'
       - 'packages/api/src/agents/host/secrets.ts'
       - '.github/scripts/test-agent-host-compose.mjs'

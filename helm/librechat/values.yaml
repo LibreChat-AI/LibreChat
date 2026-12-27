@@ -359,7 +359,8 @@ extraction:
   image:
     registry: ghcr.io
     repository: librechat-ai/code-interpreter-extraction
-    tag: main
+    # The version that belongs to this chart. Keep the quotes: 1.340 is not 1.34.
+    tag: "1.335"
     pullPolicy: IfNotPresent
   # The port on the pod's loopback address.
   port: 8000

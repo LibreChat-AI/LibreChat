@@ -140,4 +140,24 @@ const pinned = render(['deploy-compose.yml'], {
 assert.equal(pinned.services.extraction.image, 'registry.example.com/extraction:v1');
 assert.equal(pinned.services['extraction-init'].image, 'registry.example.com/extraction:v1');
 
+/* One version of the service everywhere, so that a release of LibreChat names it. */
+const image = /code-interpreter-extraction:([^\s}`]+)/g;
+const tag = /code-interpreter-extraction\n(?:\s+#.*\n)?\s+tag: (\S+)/g;
+const places = [
+  ['docker-compose.yml', image, 2],
+  ['deploy-compose.yml', image, 2],
+  ['.env.example', image, 1],
+  ['docs/document-extraction.md', image, 1],
+  ['helm/librechat/values.yaml', tag, 1],
+  ['helm/librechat/readme.md', tag, 1],
+];
+const version = read('docker-compose.yml').match(/code-interpreter-extraction:([^\s}]+)/)[1];
+assert.match(version, /^\d+\.\d+$/, 'a version, not a tag that moves');
+for (const [file, pattern, count] of places) {
+  const found = [...read(file).replaceAll('\r\n', '\n').matchAll(pattern)].map((match) => match[1]);
+  /* YAML reads 1.340 without quotes as 1.34. */
+  const expected = pattern === tag ? `"${version}"` : version;
+  assert.deepEqual(found, Array(count).fill(expected), `the version in ${file}`);
+}
+
 console.log('Extraction Compose files: OK');

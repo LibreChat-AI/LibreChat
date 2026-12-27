@@ -185,7 +185,7 @@ services:
   # Reads uploaded documents for LibreChat, each file in a process of its own. It holds no keys and
   # reaches no other network. To read them inside LibreChat instead, set EXTRACTION_URL= in .env.
   extraction:
-    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:main}
+    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.335}
     restart: always
     depends_on:
       extraction-init:
@@ -209,7 +209,7 @@ services:
       - extraction-verifier:/run/extraction-verifier:ro
   # Creates the token between the two once. LibreChat gets the token, the service only its SHA-256.
   extraction-init:
-    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:main}
+    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.335}
     command: [node, dist/provision.js]
     restart: 'no'
     healthcheck:
