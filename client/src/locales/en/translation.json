@@ -3010,6 +3010,8 @@
   "com_ui_exhibit_public_disabled": "Public links are not available to you.",
   "com_ui_exhibit_public_end": "When the link ends",
   "com_ui_exhibit_public_end_default": "Default end",
+  "com_ui_exhibit_public_end_default_days_one": "Default end ({{count}} day)",
+  "com_ui_exhibit_public_end_default_days_other": "Default end ({{count}} days)",
   "com_ui_exhibit_public_end_keep": "Keep the end",
   "com_ui_exhibit_public_end_none": "No end",
   "com_ui_exhibit_public_ends": "Ends on {{0}}",

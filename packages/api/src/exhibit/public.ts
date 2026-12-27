@@ -7,7 +7,7 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, AuditAction, LeanArtifactLink } from '@librechat/data-schemas';
-import type { TArtifactKind, TExhibitsConfig } from 'librechat-data-provider';
+import type { TArtifactKind, TExhibitsConfig, TArtifactLinkEnds } from 'librechat-data-provider';
 import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { CapabilityUser } from '~/middleware/capabilities';
@@ -82,6 +82,12 @@ function endOf(
   }
   const latest = endChosenAt.getTime() + maxDays * DAY_MS;
   return new Date(Math.min(latest, expiresAt?.getTime() ?? latest));
+}
+
+/** What may be chosen as the end of a link. The menu offers it, and a choice is held to it. */
+function choicesOf({ defaultDays, maxDays }: PublicLinkSettings): TArtifactLinkEnds {
+  const most = maxDays ?? LONGEST_DAYS;
+  return { usual: Math.min(defaultDays, most), most, endless: maxDays === undefined };
 }
 
 /** What a link opens, for someone about whom nothing is known. Nothing here names a person. */
@@ -343,6 +349,8 @@ export interface PublicLinkDeps {
  */
 export interface PublicLinks {
   get: (caller: ArtifactCaller, id: string) => Promise<PublicLinkOutcome<PublicLink | null>>;
+  /** The ends the person may choose from, or nothing for who may not make links. */
+  ends: (caller: ArtifactCaller) => Promise<TArtifactLinkEnds | undefined>;
   save: (
     caller: ArtifactCaller,
     id: string,
@@ -422,21 +430,28 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
   /** Undefined leaves the end of an existing link as it is. */
   function chooseEnd(
     { days, seen }: PublicLinkInput,
-    { defaultDays, maxDays }: PublicLinkSettings,
+    settings: PublicLinkSettings,
   ): PublicLinkOutcome<Date | null | undefined> {
-    const most = maxDays ?? LONGEST_DAYS;
-    const chosen = days === undefined && !seen ? Math.min(defaultDays, most) : days;
+    const { usual, most, endless } = choicesOf(settings);
+    const chosen = days === undefined && !seen ? usual : days;
     if (chosen === undefined) {
       return { ok: true, value: undefined };
     }
     if (chosen === null) {
-      return maxDays === undefined
+      return endless
         ? { ok: true, value: null }
-        : { ok: false, error: { code: 'invalid_end', maxDays } };
+        : { ok: false, error: { code: 'invalid_end', maxDays: most } };
     }
     return Number.isInteger(chosen) && chosen >= 1 && chosen <= most
       ? { ok: true, value: new Date(Date.now() + chosen * DAY_MS) }
       : { ok: false, error: { code: 'invalid_end', maxDays: most } };
+  }
+
+  async function ends({ user, config }: ArtifactCaller): Promise<TArtifactLinkEnds | undefined> {
+    if (!arePublicLinksOn(config, env) || !(await mayMakePublic(db, user.role))) {
+      return undefined;
+    }
+    return choicesOf(settingsIn(config));
   }
 
   async function get(
@@ -524,5 +539,5 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
     }
   }
 
-  return { get, save, withdraw };
+  return { get, ends, save, withdraw };
 }
