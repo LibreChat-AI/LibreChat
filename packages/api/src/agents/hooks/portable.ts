@@ -233,9 +233,12 @@ export function registerPortableToolHooks(options: RegisterPortableHooksOptions)
   const common: CommonInput = { session_id: context.sessionId, cwd: context.cwd };
   /** The runner ends a handler itself, so that a slow one is reported as such. */
   const timeout = timeoutMs + 2 * KILL_GRACE_MS;
+  /** PowerShell needs `PATHEXT` to find and run programs. */
+  const { PATHEXT } = process.env;
+  const inherited = { ...getDefaultEnvironment(), ...(PATHEXT !== undefined && { PATHEXT }) };
 
   for (const { id, root, dataDirectory, hooks } of plugins) {
-    const env = { ...getDefaultEnvironment(), PLUGIN_ROOT: root, PLUGIN_DATA: dataDirectory };
+    const env = { ...inherited, PLUGIN_ROOT: root, PLUGIN_DATA: dataDirectory };
     const run = async <E extends PortableHookEvent>(
       event: E,
       handler: PortableHookHandler,
