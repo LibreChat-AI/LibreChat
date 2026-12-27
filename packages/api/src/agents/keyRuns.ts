@@ -10,6 +10,7 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { NextFunction } from 'express';
 import type { Settle, SettleStatus, SubjectAdapter } from './authority/subject';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ResponseStatus } from './responses/types';
 import type { DeliveryRuns } from './events/outcome';
 import type { JobSource } from './events/subject';
 import {
@@ -130,6 +131,8 @@ export interface KeyRunOutcome {
   /** Read before settlement, which aborts the run's controller as it cleans up. */
   aborted: boolean;
   error: unknown;
+  /** How the stored reply ended, which someone other than the run may have decided. */
+  status?: ResponseStatus;
 }
 
 /** The record of one key's run, opened by the request that runs it. */
@@ -172,11 +175,13 @@ function reasonOf(error: unknown): string {
 }
 
 function stateOf(
-  { paused, aborted, error }: KeyRunOutcome,
+  { paused, aborted, error, status }: KeyRunOutcome,
   reply: Reply,
 ): Pick<AgentKeyRunEnd, 'state' | 'reason'> {
   if (paused) return { state: 'paused' };
-  if (aborted) return { state: 'cancelled' };
+  // A stored reply that failed stands, even where the run's own signal aborted.
+  if (status === 'failed') return { state: 'failed', reason: reasonOf(error) };
+  if (aborted || status === 'cancelled') return { state: 'cancelled' };
   if (error != null) return { state: 'failed', reason: reasonOf(error) };
   // A request the run refused, such as a conversation it may not continue, answers with an
   // error rather than throwing.

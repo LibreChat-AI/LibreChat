@@ -1868,3 +1868,234 @@ describe('background Responses execution handoff', () => {
     },
   );
 });
+
+describe('a response somebody else publishes before its worker does', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /** Runs one background response and holds the worker at the step where it has read its
+   *  prepared result and not yet finished it, until `meanwhile` is done. */
+  async function held(
+    meanwhile: (service: ReturnType<typeof createBackgroundResponseService>) => Promise<void>,
+    trailingWrite?: () => Promise<void>,
+  ) {
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+    });
+    const methods = createMethods(mongoose);
+    const reader = createResponseCompletion({
+      storage,
+      cleanupCheckpoint: async () => {},
+      confirmExecution: createResponseExecutionConfirmation(GenerationJobManager),
+      releaseExecution: createResponseExecutionRelease(GenerationJobManager),
+    });
+    const service = createBackgroundResponseService({
+      storage,
+      authorize: async () => true,
+      resolveContinuation: async () => ({
+        conversationId: record.conversationId,
+        parentMessageId: record.parentMessageId,
+      }),
+      enqueue: async () => {},
+      observe: async () => null,
+      recoverTerminal: reader.finish,
+      cancel: async () => {},
+    });
+    const read = storage.read.bind(storage);
+    let settling = false;
+    let paused = false;
+    jest.spyOn(storage, 'read').mockImplementation(async (...args) => {
+      const found = await read(...args);
+      if (settling && !paused && found?.preparedTerminal) {
+        paused = true;
+        await meanwhile(service);
+      }
+      return found;
+    });
+    const stamps: string[] = [];
+    const settlementErrors: unknown[] = [];
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const { app } = fixture((req, res) =>
+      keyRunContext(req as RemoteRequest, res, async () => {
+        const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
+          getMessage: async () => null,
+          jobs: GenerationJobManager,
+        });
+        const turn = createResponseTurn({
+          runtime,
+          context: createResponseContext(req.body, record.responseId),
+          requestedStore: true,
+          logger: { error: jest.fn() },
+        });
+        try {
+          await executeAgentRun({
+            envelope: createAgentRunEnvelope({
+              protocol: 'responses',
+              requestId: record.responseId,
+              receivedAt: Date.now(),
+              principal: { id: owner.userId, tenantId: owner.tenantId },
+              payload: req.body,
+            }),
+            runId: runtime.responseId,
+            conversationId: record.conversationId,
+            record: createKeyRunRecorder(methods).open(req, {
+              runId: record.responseId,
+              agentId: record.agentId,
+              entry: 'responses',
+              background: true,
+            }),
+            ...turn.hooks,
+            beforeSettle: (execution, error) => {
+              turn.beforeSettle(execution, error);
+              settling = true;
+            },
+            isPrincipalActive: async () => true,
+            onSettlementError: (error) => {
+              settlementErrors.push(error);
+            },
+            execute: async (execution) => {
+              if (trailingWrite) execution.track(trailingWrite());
+              const response: ResponsesBody = {
+                ...buildPendingBackgroundResponse(record),
+                status: 'completed',
+                output: [
+                  {
+                    type: 'message',
+                    role: 'assistant',
+                    status: 'completed',
+                    id: 'message',
+                    content: [
+                      { type: 'output_text', text: 'Answer', annotations: [], logprobs: [] },
+                    ],
+                  },
+                ],
+              };
+              await turn.stage(
+                {
+                  run: { getInterrupt: () => undefined },
+                  execution,
+                  agents: [],
+                  request: { user: { id: owner.userId }, body: {} },
+                  conversationId: record.conversationId,
+                  agentId: record.agentId,
+                  agent: { id: record.agentId },
+                  ...buildResponseInputChain(
+                    convertInputToMessages(JSON.parse(record.requestJSON).input),
+                    record.parentMessageId,
+                  ),
+                  transport: { type: 'json', response: res },
+                  response,
+                },
+                {
+                  saveConvo: methods.saveConvo,
+                  saveMessage: async (...args) => {
+                    const saved = await methods.saveMessage(...args);
+                    return saved
+                      ? { messageId: saved.messageId, conversationId: saved.conversationId }
+                      : null;
+                  },
+                  announceReply: (announcement) =>
+                    helpers.announceReply(
+                      {
+                        stampConvoLastResponse: (userId, conversationId, messageId) => {
+                          stamps.push(messageId);
+                          return methods.stampConvoLastResponse(userId, conversationId, messageId);
+                        },
+                      },
+                      announcement,
+                    ),
+                  resolveTitle: () => null,
+                  traceFields: async () => ({ langfuseSampled: false }),
+                },
+              );
+            },
+          });
+        } catch {
+          /* The run record and the stored response say how it ended. */
+        } finally {
+          done();
+        }
+      }),
+    );
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+      .send({})
+      .expect(202);
+    await finished;
+    const [run] = await runAsSystem(() => mongoose.models.AgentKeyRun.find({}).lean());
+    return {
+      paused,
+      stamps,
+      settlementErrors,
+      run: run as unknown as { state: string; reason?: string },
+      saved: (await scope(() => read(owner, record.responseId)))!,
+      conversation: await scope(() =>
+        mongoose.models.Conversation.findOne({
+          user: owner.userId,
+          conversationId: record.conversationId,
+        }).lean<{ lastResponseMessageId?: string }>(),
+      ),
+    };
+  }
+
+  it('takes the reply a GET has just published as its own success', async () => {
+    let seen: unknown;
+    const result = await held(async (service) => {
+      seen = await service.retrieve(owner, record.responseId);
+    });
+    expect(seen).toMatchObject({ ok: true, response: { status: 'completed' } });
+    expect(result.paused).toBe(true);
+    expect(result.settlementErrors).toEqual([]);
+    expect(result.run).toMatchObject({ state: 'succeeded' });
+    expect(result.stamps).toEqual([record.responseId]);
+    expect(result.conversation?.lastResponseMessageId).toBe(record.responseId);
+    expect(result.saved.status).toBe('completed');
+  });
+
+  it('records a reply that a Stop ended first as cancelled', async () => {
+    const result = await held(async (service) => {
+      await service.cancel(owner, record.responseId);
+    });
+    expect(result.paused).toBe(true);
+    expect(result.saved.status).toBe('cancelled');
+    expect(result.run).toMatchObject({ state: 'cancelled' });
+    expect(result.settlementErrors).toEqual([]);
+    expect(result.stamps).toEqual([record.responseId]);
+  });
+
+  it('records a reply that was published as failed as failed, and still announces it', async () => {
+    const result = await held(
+      async (service) => {
+        await service.retrieve(owner, record.responseId);
+      },
+      async () => {
+        throw new Error('A trailing write failed');
+      },
+    );
+    expect(result.paused).toBe(true);
+    expect(result.saved.status).toBe('failed');
+    expect(result.run).toMatchObject({ state: 'failed' });
+    expect(result.stamps).toEqual([record.responseId]);
+  });
+
+  it('still fails a reply whose job is gone while nobody published it', async () => {
+    const result = await held(async () => {
+      await GenerationJobManager.getJobStore().deleteJob(record.responseId);
+    });
+    expect(result.paused).toBe(true);
+    expect(result.saved.preparedTerminal).toBeDefined();
+    expect(result.run).toMatchObject({ state: 'failed', reason: 'run_failed' });
+    expect(result.settlementErrors).toEqual([
+      expect.objectContaining({ message: 'Background response terminal publication is pending' }),
+    ]);
+    expect(result.stamps).toEqual([]);
+  });
+});
