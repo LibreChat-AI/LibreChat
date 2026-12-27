@@ -34,6 +34,7 @@ import { createChatCompletionOutput, handleChatStorageError } from '../openai/ou
 import { createSkillFilePrimer, primeInvokedSkillsForProfiles } from '../skillFiles';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
+import { getAgentErrorMetadata, ModelNoAnswerError } from '../errors';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
@@ -56,7 +57,6 @@ import { getPluginHookSource } from '../hooks/source';
 import { maybePrewarmCodeSandbox } from '../prewarm';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { isGranted } from '../authority/execution';
-import { getAgentErrorMetadata } from '../errors';
 import { hasEntityEmbeddings } from '~/files/rag';
 import { createRemoteRunFileTurn } from './files';
 import { openRemoteMemories } from './memories';
@@ -367,8 +367,10 @@ function bindChatOutput(
       res.json(body);
     },
     error,
-    executionError: (failure, message) =>
-      handleChatStorageError(failure, res, () => providerError(failure, message)),
+    executionError: (failure, message) => {
+      forbidRepeat(res, failure);
+      handleChatStorageError(failure, res, () => providerError(failure, message));
+    },
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     attachments: (options) => wiring.attachments({ ...options, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
@@ -381,6 +383,16 @@ function bindChatOutput(
         keyId: getRemoteRunKeyId(req),
       }),
   };
+}
+
+/**
+ * OpenAI's clients repeat a request by themselves after any 5xx, unless this header says not to. A
+ * run without an answer has already used its model and its tools, and a repeat would do so again.
+ */
+function forbidRepeat(res: Response, failure: unknown): void {
+  if (!res.headersSent && failure instanceof ModelNoAnswerError) {
+    res.setHeader('x-should-retry', 'false');
+  }
 }
 
 function bindResponsesOutput(
@@ -403,6 +415,7 @@ function bindResponsesOutput(
         res.end();
         return;
       }
+      forbidRepeat(res, failure);
       if (helpers.isContentFilterError(failure)) {
         const { body, statusCode } = failure;
         if (fail) return fail({ type: 'invalid_request', message: body.message, code: body.error });
