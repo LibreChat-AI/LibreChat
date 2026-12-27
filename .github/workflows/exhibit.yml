@@ -7,6 +7,8 @@ on:
       - 'client/public/exhibit/**'
       - 'client/src/exhibit/**'
       - 'client/src/components/Exhibit/**'
+      - 'client/src/components/Away/**'
+      - 'client/src/components/Artifacts/ArtifactPreview.tsx'
       - 'client/src/data-provider/Exhibits/**'
       - 'client/vite.exhibit.config.ts'
       - 'e2e/exhibit/**'
