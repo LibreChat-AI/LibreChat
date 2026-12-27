@@ -273,6 +273,19 @@ export interface UserDeletionAttempt {
   cancel(params: UserDeletionCancellationParams, deps: UserDeletionCancellationDeps): Promise<void>;
 }
 
+/** The account is already gone, so a failed purge is logged rather than answered: the trigger
+ *  service wakes its purge recovery, which finishes what is left. */
+export async function purgeDeletedUserDeliveries(
+  userId: string,
+  purge: (userId: string) => Promise<unknown>,
+): Promise<void> {
+  try {
+    await purge(userId);
+  } catch (error) {
+    logger.error('[purgeDeletedUserDeliveries] Failed to purge trigger deliveries', userId, error);
+  }
+}
+
 /** A started user delete may still commit after an error or a lost acknowledgement, unless the
  *  error says the user was not removed. */
 export function createUserDeletionAttempt(): UserDeletionAttempt {

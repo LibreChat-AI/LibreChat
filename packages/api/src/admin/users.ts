@@ -15,7 +15,11 @@ import type { Response } from 'express';
 import type { UserErasureDeps, UserErasureParams } from '~/user/erasure';
 import type { UserGenerationControl } from '~/user/generations';
 import type { ServerRequest } from '~/types/http';
-import { eraseUserData, createUserDeletionAttempt } from '~/user/erasure';
+import {
+  eraseUserData,
+  createUserDeletionAttempt,
+  purgeDeletedUserDeliveries,
+} from '~/user/erasure';
 import { stopUserGenerations } from '~/user/generations';
 import { invalidatingConfigStore } from './cascade';
 import { parsePagination } from './pagination';
@@ -353,11 +357,8 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         codeEnvironmentCleanupSafe = false;
         logger.error('[adminUsers] failed to revoke code environment workers:', id, error);
       }
-      /* The account is gone, so nothing from here on fails the request. The trigger service
-       * wakes its purge recovery, which finishes what is left. */
-      await purgeAgentTriggerDeliveriesForUser(id).catch((error: unknown) => {
-        logger.error('[adminUsers] failed to purge trigger deliveries:', id, error);
-      });
+      /* The account is gone, so nothing from here on fails the request. */
+      await purgeDeletedUserDeliveries(id, purgeAgentTriggerDeliveriesForUser);
 
       if (targetUser?.role === SystemRoles.ADMIN) {
         try {

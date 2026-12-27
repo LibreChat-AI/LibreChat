@@ -51,6 +51,7 @@ jest.mock('@librechat/data-schemas', () => ({
   webSearchKeys: [],
   createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
+  UserNotDeletedError: class UserNotDeletedError extends Error {},
 }));
 
 jest.mock('librechat-data-provider', () => ({
@@ -66,6 +67,8 @@ jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
   deleteStoredAvatar: jest.fn(),
   getAvatarFileStrategy: jest.fn(() => 'local'),
+  purgeDeletedUserDeliveries: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
+    .purgeDeletedUserDeliveries,
   isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
