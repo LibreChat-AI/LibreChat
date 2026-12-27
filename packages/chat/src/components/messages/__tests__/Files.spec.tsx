@@ -61,6 +61,7 @@ describe('MessageFiles', () => {
       width: image.width,
       height: image.height,
       altText: image.filename,
+      fileId: image.file_id,
     });
   });
 
@@ -109,6 +110,7 @@ describe('MessageFiles', () => {
         width: undefined,
         height: undefined,
         altText: image.filename,
+        fileId: image.file_id,
       });
     },
   );

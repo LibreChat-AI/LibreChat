@@ -23,6 +23,7 @@ import type { CurrencyConfig } from '../core/usage/format';
 import type { ApprovalResumeHost } from './approval';
 import type { AskCardMode } from './parts/ask';
 import type { PtcTrace } from '../core/ptc';
+import type { ImageArea } from './area';
 import {
   liveAppliedSteerIdsAtom,
   liveAppliedSteerFamily,
@@ -215,6 +216,8 @@ export type MessagePartsImageProps = {
   className?: string;
   width?: number;
   height?: number;
+  /** The stored file the picture is, which lets its window offer to edit an area of it. */
+  fileId?: string;
 };
 
 /** A link to a file the run produced, which a markdown `/mnt/data/...` reference resolved to. */
@@ -335,6 +338,12 @@ export interface MessagePartsHost {
   /** Renders an attached image, for a host with a viewer of its own. Without it a part draws the
    *  package's `Image`. */
   renderImage?: (props: MessagePartsImageProps) => ReactNode;
+  /**
+   * A hook: editing a selected area of the stored picture `fileId`, or `null` where that cannot be
+   * offered, such as a shared chat. `sentId` names the message whose answer the caller waits for.
+   * Without it an image window offers no area editing.
+   */
+  useImageArea?: (fileId: string, sentId: string | null) => ImageArea | null;
   /** Renders the app's preview dialog for an attached file. */
   renderFilePreview: (props: MessagePartsFilePreviewProps) => ReactNode;
   /** Whether streamed text fades in word by word: the viewer's setting, unless motion is reduced. */

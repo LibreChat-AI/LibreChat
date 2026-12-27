@@ -59,6 +59,8 @@ export type TOptions = {
    * context even though the references still show on the user bubble.
    */
   overrideQuotes?: string[];
+  /** The area of a picture the turn asks to change, carried again when such a turn is resent. */
+  overrideImageEdit?: TMessage['imageEdit'];
   /** Request-scoped reasoning selection for this exact submission. */
   overrideReasoning?: TReasoningOverride | null;
   /** Added conversation for multi-convo feature - sent to server as part of submission payload */
@@ -84,7 +86,7 @@ export type RegenerateTarget = Partial<
 export type TRegenerateFunction = (
   target: RegenerateTarget,
   options?: { addedConvo?: TConversation | null },
-) => void;
+) => false | void;
 
 /** The body a stream handler receives with a turn's messages. */
 export type TBaseResData = {

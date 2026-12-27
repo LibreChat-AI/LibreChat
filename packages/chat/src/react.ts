@@ -7,6 +7,7 @@ export * from './react/thread';
 export * from './react/recall';
 export * from './react/latest';
 export { useShared } from './react/shared';
+export * from './react/area';
 export * from './react/approval';
 export {
   ArtifactRevisionsContext,
@@ -132,6 +133,7 @@ export {
   showStopButtonByIndex,
   abortScrollFamily,
   launchedConversationFamily,
+  sentMessageFamily,
 } from './react/generation';
 export { SteerHostProvider, useOptionalSteerHost, useSteerHost } from './react/steer/host';
 export type {

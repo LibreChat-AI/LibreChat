@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { brushDiameter } from 'librechat-data-provider';
 import type { TImageEditShape } from 'librechat-data-provider';
 
 /**
@@ -11,7 +12,7 @@ function drawShape(shape: TImageEditShape, width: number, height: number): strin
   if (shape.type === 'rect') {
     return `<rect x="${shape.x * width}" y="${shape.y * height}" width="${shape.width * width}" height="${shape.height * height}" stroke="none"/>`;
   }
-  const size = shape.size * Math.min(width, height);
+  const size = brushDiameter(shape.size, width, height);
   const points = shape.points.map(([x, y]) => [x * width, y * height]);
   if (points.length === 1) {
     return `<circle cx="${points[0][0]}" cy="${points[0][1]}" r="${size / 2}" stroke="none"/>`;

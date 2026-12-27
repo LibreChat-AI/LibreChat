@@ -2,6 +2,7 @@
 import {
   ErrorTypes,
   ViolationTypes,
+  ImageEditErrorCode,
   APPROVAL_EXPIRED_ERROR,
   parseLangChainErrorCode,
 } from 'librechat-data-provider';
@@ -95,6 +96,13 @@ function errorCopy(): Record<string, string> {
     [ViolationTypes.VERIFY_EMAIL_LIMIT]: 'com_error_verify_email_limit',
     [ViolationTypes.NON_BROWSER]: 'com_error_non_browser',
     [ViolationTypes.GENERAL]: 'com_error_request_blocked',
+    [ImageEditErrorCode.invalid]: 'com_error_image_edit_invalid',
+    [ImageEditErrorCode.sourceNotFound]: 'com_error_image_edit_source_not_found',
+    [ImageEditErrorCode.unsupportedImage]: 'com_error_image_edit_unsupported_image',
+    [ImageEditErrorCode.imageTooLarge]: 'com_error_image_edit_image_too_large',
+    [ImageEditErrorCode.checkFailed]: 'com_error_image_edit_check_failed',
+    [ImageEditErrorCode.notQueueable]: 'com_error_image_edit_not_queueable',
+    [ImageEditErrorCode.notSupported]: 'com_error_image_edit_not_supported',
   };
   return copyKeys;
 }
