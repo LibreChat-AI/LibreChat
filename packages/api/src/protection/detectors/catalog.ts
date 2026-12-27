@@ -7,11 +7,70 @@ export type TextSpan = readonly [start: number, end: number];
  * A ready-made pattern: a shape with bounded repetition, so that the time grows with the length of
  * the text, and a check of what it found, such as a check digit.
  */
-export interface ReadyPattern {
+interface PatternDefinition {
   readonly id: FilterPiiReadyPattern;
   readonly label: string;
   readonly category: FilterPiiCategory;
+  /** What it finds, in order, and `null` between two windows of a long text: a place to pause. */
+  search(text: string): Iterable<TextSpan | null>;
+}
+
+export interface ReadyPattern extends PatternDefinition {
+  /** Every match, without the places to pause. */
   find(text: string): Iterable<TextSpan>;
+}
+
+/** So many positions at which a match may start are tried before a search offers to pause. */
+export const SEARCH_WINDOW = 65_536;
+/** The most characters that a `(?<!...)` of a pattern reads. */
+const READ_BEFORE = 2;
+/** At least the longest match and its `(?!...)`, for every pattern that names no other length. */
+const READ_AHEAD = 128;
+
+interface TextMatch {
+  readonly index: number;
+  readonly found: string;
+}
+
+/**
+ * The matches of a global regex, one window of the text after the other. A window reads on for
+ * `ahead` characters, so an attempt at any position sees what it would see in the whole text, and
+ * the next window starts where the regex would go on. The matches are therefore the same.
+ */
+function* searchWindows(
+  source: RegExp,
+  text: string,
+  ahead: number = READ_AHEAD,
+  from = 0,
+): Generator<TextMatch | null, void> {
+  const regex = new RegExp(source);
+  let position = from;
+  while (position < text.length) {
+    const limit = position + SEARCH_WINDOW;
+    const offset = Math.max(0, position - READ_BEFORE);
+    const part = text.slice(offset, limit + ahead);
+    regex.lastIndex = position - offset;
+    for (let match = regex.exec(part); match != null; match = regex.exec(part)) {
+      const index = offset + match.index;
+      if (index >= limit) break;
+      position = offset + regex.lastIndex;
+      yield { index, found: match[0] };
+    }
+    position = Math.max(position, limit);
+    if (position < text.length) yield null;
+  }
+}
+
+function* searchFirst(
+  source: RegExp,
+  text: string,
+  from: number,
+): Generator<null, TextMatch | null> {
+  for (const match of searchWindows(source, text, READ_AHEAD, from)) {
+    if (match != null) return match;
+    yield null;
+  }
+  return null;
 }
 
 function digitsOf(text: string): string {
@@ -21,12 +80,12 @@ function digitsOf(text: string): string {
 function shape(
   source: RegExp,
   accept: (found: string) => boolean = () => true,
-): ReadyPattern['find'] {
-  return function* find(text) {
-    for (const match of text.matchAll(source)) {
-      if (accept(match[0])) {
-        yield [match.index, match.index + match[0].length];
-      }
+  ahead?: number,
+): PatternDefinition['search'] {
+  return function* search(text) {
+    for (const match of searchWindows(source, text, ahead)) {
+      if (match == null) yield null;
+      else if (accept(match.found)) yield [match.index, match.index + match.found.length];
     }
   };
 }
@@ -49,8 +108,13 @@ const notMailDomains = new Set(
 );
 
 /** Looks around each `@`, which is far cheaper than trying an address at every letter. */
-function* findEmails(text: string): Iterable<TextSpan> {
+function* findEmails(text: string): Iterable<TextSpan | null> {
+  let limit = SEARCH_WINDOW;
   for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', at + 1)) {
+    if (at >= limit) {
+      yield null;
+      limit = at + SEARCH_WINDOW;
+    }
     let start = at;
     while (start > 0 && at - start <= MAX_LOCAL_PART && localCharacter.test(text[start - 1])) {
       start--;
@@ -104,15 +168,19 @@ function isNorthAmericanPhone(found: string): boolean {
 }
 
 /** The regex takes a number that follows after a space along, such as an extension. */
-function* findInternationalPhones(text: string): Iterable<TextSpan> {
+function* findInternationalPhones(text: string): Iterable<TextSpan | null> {
   const candidates =
     /(?<![\w+.@])\+[1-9](?:(?: \/ |\)[ .-]?|[ .-]?\(|[ ./-])?\d){6,14}(?!(?!x\d|ext)\w|[.-]\d)/g;
-  for (const { 0: candidate, index } of text.matchAll(candidates)) {
-    let found = candidate;
+  for (const match of searchWindows(candidates, text)) {
+    if (match == null) {
+      yield null;
+      continue;
+    }
+    let { found } = match;
     while (found !== '' && !isInternationalPhone(found)) {
       found = found.slice(0, Math.max(0, found.lastIndexOf(' ')));
     }
-    if (found !== '') yield [index, index + found.length];
+    if (found !== '') yield [match.index, match.index + found.length];
   }
 }
 
@@ -160,8 +228,13 @@ function isIban(compact: string): boolean {
 }
 
 /** Reads as many characters as the country's IBAN has, with a space allowed after every four. */
-function* findIbans(text: string): Iterable<TextSpan> {
-  for (const { 0: head, index } of text.matchAll(/(?<![\w/-])[A-Z]{2}\d{2}(?= ?[A-Z\d]{4})/g)) {
+function* findIbans(text: string): Iterable<TextSpan | null> {
+  for (const match of searchWindows(/(?<![\w/-])[A-Z]{2}\d{2}(?= ?[A-Z\d]{4})/g, text)) {
+    if (match == null) {
+      yield null;
+      continue;
+    }
+    const { index, found: head } = match;
     const length = ibanLengths.get(head.slice(0, 2));
     if (length == null) continue;
     let compact = head;
@@ -179,31 +252,31 @@ function* findIbans(text: string): Iterable<TextSpan> {
 }
 
 /** The whole block, or everything after the first line when the last one is missing. */
-function* findPrivateKeys(text: string): Iterable<TextSpan> {
+function* findPrivateKeys(text: string): Iterable<TextSpan | null> {
   const first = /-----BEGIN (?:[A-Z\d]{1,12} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g;
   const last = /-----END (?:[A-Z\d]{1,12} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g;
-  for (let match = first.exec(text); match != null; match = first.exec(text)) {
-    last.lastIndex = first.lastIndex;
-    const end = last.exec(text) == null ? text.length : last.lastIndex;
-    yield [match.index, end];
-    first.lastIndex = end;
+  for (let position = 0; position < text.length; ) {
+    const start = yield* searchFirst(first, text, position);
+    if (start == null) return;
+    const close = yield* searchFirst(last, text, start.index + start.found.length);
+    position = close == null ? text.length : close.index + close.found.length;
+    yield [start.index, position];
   }
 }
 
-/** Off unless a filter names them. The order decides which one a block names first. */
-export const READY_PATTERNS: readonly ReadyPattern[] = [
-  { id: 'email_address', label: 'email address', category: 'email', find: findEmails },
+const definitions: readonly PatternDefinition[] = [
+  { id: 'email_address', label: 'email address', category: 'email', search: findEmails },
   {
     id: 'phone_international',
     label: 'phone number',
     category: 'phone',
-    find: findInternationalPhones,
+    search: findInternationalPhones,
   },
   {
     id: 'phone_north_america',
     label: 'phone number',
     category: 'phone',
-    find: shape(
+    search: shape(
       /(?<![\w.+/#-])(?:1[-. ])?(?:\([2-9]\d{2}\) ?[2-9]\d{2}[-. ]|[2-9]\d{2}[-.][2-9]\d{2}[-.])\d{4}(?!(?!x\d|ext)\w|[-.]\w)/g,
       isNorthAmericanPhone,
     ),
@@ -213,37 +286,39 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     id: 'payment_card',
     label: 'payment card number',
     category: 'payment_card',
-    find: shape(
+    search: shape(
       /(?<![\w/+#]|\w[.-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?! (?!(?:0[1-9]|1[0-2])\d\d(?!\d))\d{4}(?!\d))|3\d{3}([ -])\d{6}\2\d{4,5}|\d{14,16})(?!\w|[.-]\w)/g,
       isPaymentCard,
     ),
   },
-  { id: 'iban', label: 'IBAN', category: 'bank_account', find: findIbans },
+  { id: 'iban', label: 'IBAN', category: 'bank_account', search: findIbans },
   {
     id: 'us_ssn',
     label: 'US Social Security number',
     category: 'government_id',
-    find: shape(/(?<![\w.+/#-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\w|[-.]\w)/g),
+    search: shape(/(?<![\w.+/#-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\w|[-.]\w)/g),
   },
   {
     id: 'private_key',
     label: 'private key',
     category: 'credential',
-    find: findPrivateKeys,
+    search: findPrivateKeys,
   },
   {
     id: 'aws_access_key',
     label: 'AWS access key ID',
     category: 'credential',
-    find: shape(/(?<![A-Za-z\d])(?:AKIA|ASIA)[A-Z2-7]{16}(?![A-Za-z\d])/g),
+    search: shape(/(?<![A-Za-z\d])(?:AKIA|ASIA)[A-Z2-7]{16}(?![A-Za-z\d])/g),
   },
   {
     id: 'github_token',
     label: 'GitHub token',
     category: 'credential',
     /* A token of an app installation can hold a JSON Web Token, with dots. */
-    find: shape(
+    search: shape(
       /(?<!\w)(?:gh[pour]_[A-Za-z\d]{36,255}|ghs_[\w.-]{35,8000}[\w-]|github_pat_\w{60,255})/g,
+      undefined,
+      8_192,
     ),
   },
   {
@@ -251,12 +326,28 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     label: 'Slack token',
     category: 'credential',
     /* A token that is rotated has `xoxe.` before its own prefix. */
-    find: shape(/(?<![A-Za-z\d])(?:xoxe\.)?(?:xox[abeoprs]|xapp|xwfp)-[A-Za-z\d-]{10,500}/g),
+    search: shape(
+      /(?<![A-Za-z\d])(?:xoxe\.)?(?:xox[abeoprs]|xapp|xwfp)-[A-Za-z\d-]{10,500}/g,
+      undefined,
+      512,
+    ),
   },
   {
     id: 'json_web_token',
     label: 'JSON Web Token',
     category: 'credential',
-    find: shape(/(?<![\w.-])eyJ[\w-]{10,2000}\.eyJ[\w-]{10,8000}\.[\w-]{16,1400}/g),
+    search: shape(
+      /(?<![\w.-])eyJ[\w-]{10,2000}\.eyJ[\w-]{10,8000}\.[\w-]{16,1400}/g,
+      undefined,
+      12_288,
+    ),
   },
 ];
+
+/** Off unless a filter names them. The order decides which one a block names first. */
+export const READY_PATTERNS: readonly ReadyPattern[] = definitions.map((definition) => ({
+  ...definition,
+  *find(text) {
+    for (const span of definition.search(text)) if (span != null) yield span;
+  },
+}));

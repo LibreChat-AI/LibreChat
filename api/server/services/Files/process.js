@@ -39,7 +39,8 @@ const {
   resolveUploadFallback,
   UPLOAD_EXTRACTED_TEXT_PLANS,
   MAX_STORED_EXTRACTED_TEXT_BYTES,
-  inspectContent,
+  abortOnClose,
+  inspectLargeContent,
   extractFileContent,
   hasActiveFileFieldPolicy,
   sendUploadSuccess,
@@ -711,9 +712,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         ])
       ) {
         const content = isTranscript ? { transcript: text } : { extractedText: text };
-        const finding = inspectContent(extractFileContent(content), {
-          filters: appConfig.filters,
-        });
+        const finding = await inspectLargeContent(
+          extractFileContent(content),
+          { filters: appConfig.filters },
+          abortOnClose(res),
+        );
         if (finding != null) {
           const blockResponse = contentFilterBlockResponse(finding);
           if (sseStream) {
@@ -929,6 +932,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     isMessageAttachment: messageAttachment,
     endpointConfig,
     filters: appConfig?.filters,
+    signal: abortOnClose(res),
   });
 
   // Dual storage pattern for RAG files: Storage + Vector DB
