@@ -349,12 +349,18 @@ describe('MCPServerPage', () => {
 });
 
 describe('MCPServerDialog', () => {
-  const dialog = (description: string, open = true) => (
+  const dialog = (description: string, open = true, serverName = server.serverName) => (
     <MemoryRouter>
       <MCPServerDialog
         open={open}
         onOpenChange={jest.fn()}
-        server={{ ...server, config: { ...server.config, description } } as MCPServerDefinition}
+        server={
+          {
+            ...server,
+            serverName,
+            config: { ...server.config, description },
+          } as MCPServerDefinition
+        }
       />
     </MemoryRouter>
   );
@@ -381,6 +387,11 @@ describe('MCPServerDialog', () => {
     expect(sse()).toBeChecked();
     expect(apiKey()).toBeChecked();
     expect(screen.getByLabelText('com_ui_description')).toHaveValue('second reload');
+
+    /* Another server's dialog starts from that server, whatever was typed for the last one. */
+    rerender(dialog('other', true, 'another'));
+    expect(url()).toHaveValue('https://docs.example.com');
+    await userEvent.type(url(), '/typed');
 
     rerender(dialog('second reload', false));
     rerender(dialog('second reload'));

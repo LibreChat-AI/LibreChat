@@ -187,6 +187,7 @@ export default function VirtualGrid({
   const [scrollMargin, setScrollMargin] = useState(0);
   const [focusedRow, setFocusedRow] = useState(-1);
   const [draggedRow, setDraggedRow] = useState(-1);
+  const held = useRef<{ focus?: HTMLElement; drag?: HTMLElement }>({});
 
   /** What `scroller` and `scrollMargin` were last set to. `measure` runs after every commit,
    *  and a state write that changes nothing is not free: while an older update is still
@@ -248,12 +249,24 @@ export default function VirtualGrid({
      keys, which is when the virtualizer has to read them again. */
   const rowKeys =
     columns === 1
-      ? rows.map(({ heading, items }) => (heading ?? items[0])?.key).join('\u0000')
-      : '';
+      ? JSON.stringify(rows.map(({ heading, items }) => (heading ?? items[0])?.key))
+      : '[]';
   const getItemKey = useMemo(() => {
-    const keys = rowKeys.split('\u0000');
-    return (index: number) => keys[index] || index;
+    const keys: (string | null)[] = JSON.parse(rowKeys);
+    return (index: number) => keys[index] ?? index;
   }, [rowKeys]);
+
+  /* A row known by its item can move without raising another focus or drag event, so the rows
+     kept mounted are read again from their elements. */
+  useLayoutEffect(() => {
+    const { focus, drag } = held.current;
+    if (focusedRow >= 0 && focus?.isConnected && Number(focus.dataset.row) !== focusedRow) {
+      setFocusedRow(Number(focus.dataset.row));
+    }
+    if (draggedRow >= 0 && drag?.isConnected && Number(drag.dataset.row) !== draggedRow) {
+      setDraggedRow(Number(drag.dataset.row));
+    }
+  }, [rowKeys, focusedRow, draggedRow]);
 
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -312,6 +325,7 @@ export default function VirtualGrid({
         onFocus={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-row]');
           if (row != null) {
+            held.current.focus = row;
             setFocusedRow(Number(row.dataset.row));
           }
         }}
@@ -319,6 +333,7 @@ export default function VirtualGrid({
            source that leaves the document ends the drag. */
         onDragStart={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-row]');
+          held.current.drag = row ?? undefined;
           setDraggedRow(row == null ? -1 : Number(row.dataset.row));
         }}
         onDragEnd={() => setDraggedRow(-1)}

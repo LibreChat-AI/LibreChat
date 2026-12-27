@@ -53,16 +53,17 @@ export default function MCPServerDialog({
 
   const { isEditMode, isSubmitting, isDeleting, onSubmit, handleDelete, resetForm } = formHook;
 
-  const wasOpen = useRef(false);
+  const shown = useRef<string | null>(null);
+  const serverName = server?.serverName ?? '';
 
   /* `server` is rebuilt when the server list reloads under an open dialog, which is no reason
-   * to drop what was edited here: only opening the dialog is. */
+   * to drop what was edited here: only opening the dialog, or showing another server, is. */
   useEffect(() => {
     if (open) {
-      resetForm(wasOpen.current);
+      resetForm(shown.current === serverName);
     }
-    wasOpen.current = open;
-  }, [open, resetForm]);
+    shown.current = open ? serverName : null;
+  }, [open, serverName, resetForm]);
 
   const shouldShowShareButton = useMCPShare(server);
 

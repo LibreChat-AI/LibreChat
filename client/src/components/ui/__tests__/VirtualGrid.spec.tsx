@@ -341,6 +341,29 @@ describe('VirtualGrid', () => {
       expect(mounted()).not.toContain(0);
     });
 
+    it('keeps the focused item mounted after entries added above it move its row', () => {
+      const list = (added: number) => (
+        <div data-scroller="" style={{ overflowY: 'auto' }}>
+          <VirtualGrid label="things" estimateSize={80}>
+            {Array.from({ length: added + 400 }, (_, index) => (
+              <p key={index - added} tabIndex={0}>{`item ${index - added}`}</p>
+            ))}
+          </VirtualGrid>
+        </div>
+      );
+      const { rerender, container } = render(list(0));
+      const scroller = container.querySelector<HTMLElement>('[data-scroller]') as HTMLElement;
+      act(() => screen.getByText('item 2').focus());
+
+      rerender(list(5));
+      act(() => {
+        scroller.scrollTop = 20000;
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+
+      expect(screen.getByText('item 2')).toHaveFocus();
+    });
+
     it('keeps the row an item is dragged from while the list scrolls under the pointer', () => {
       const { scrollTo, mounted } = scrollable(
         <VirtualGrid label="things" estimateSize={80}>
