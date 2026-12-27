@@ -69,6 +69,7 @@ let beforeSave: (() => Promise<unknown>) | undefined;
 let servers: Record<string, ParsedServerConfig>;
 let mayUseServers: boolean;
 const listTools = jest.fn<ReturnType<ListServerTools>, Parameters<ListServerTools>>();
+let onTestFinished: (() => void) | undefined;
 const recordAuditEntry = jest.fn<Promise<void>, unknown[]>(async () => undefined);
 
 beforeAll(async () => {
@@ -115,6 +116,11 @@ afterAll(async () => {
   await new Promise((resolve) => server.close(resolve));
   await mongoose.disconnect();
   await mongo.stop();
+});
+
+afterEach(() => {
+  onTestFinished?.();
+  onTestFinished = undefined;
 });
 
 beforeEach(async () => {
@@ -462,21 +468,23 @@ describe('an agent with a key', () => {
   ])('leaves no key that is saved while %s', async (_name, erase) => {
     const { Agent, AgentSecret } = mongoose.models;
     /** The last moment at which a save still finds the agent. */
-    const spies = (['deleteOne', 'deleteMany'] as const).map((name) => {
-      const run = Agent[name].bind(Agent);
-      return jest.spyOn(Agent, name).mockImplementationOnce((filter) => {
-        const saving = db.saveAgentSecret({
+    const names = ['deleteOne', 'deleteMany'] as const;
+    for (const name of names) {
+      const run = Agent[name];
+      const value = async (...args: unknown[]) => {
+        await db.saveAgentSecret({
           agentId: AGENT,
           slot: 'flux',
           fields: [],
           value: 'sealed',
           setBy: editor,
         });
-        return saving.then(() => run(filter)) as unknown as ReturnType<typeof run>;
-      });
-    });
+        return Reflect.apply(run, Agent, args);
+      };
+      Object.defineProperty(Agent, name, { configurable: true, value });
+    }
+    onTestFinished = () => names.forEach((name) => Reflect.deleteProperty(Agent, name));
     await erase();
-    for (const spy of spies) spy.mockRestore();
     await expect(Agent.countDocuments({ id: AGENT })).resolves.toBe(0);
     await expect(AgentSecret.countDocuments()).resolves.toBe(0);
   });

@@ -14,8 +14,7 @@ import { carriesPerson } from '~/mcp/utils';
 import { allowsToolKeys } from './allowed';
 
 /** The slot of an MCP server, by the name it has in the configuration. */
-export const getServerSlot = (serverName: string): string =>
-  `${Constants.mcp_prefix}${serverName}`;
+export const getServerSlot = (serverName: string): string => `${Constants.mcp_prefix}${serverName}`;
 
 /**
  * Whether a server can be used with a key of an agent. Not one that signs the person in or is sent
@@ -43,10 +42,7 @@ export function getServerFields(server: ParsedServerConfig): AgentSecretField[] 
 }
 
 /** The values that are secrets, for taking them out of what the server answers. */
-export const getServerSecrets = (
-  server: ParsedServerConfig,
-  values: AgentSecretValues,
-): string[] =>
+export const getServerSecrets = (server: ParsedServerConfig, values: AgentSecretValues): string[] =>
   Object.entries(values).flatMap(([name, value]) =>
     server.customUserVars?.[name]?.sensitive === false ? [] : [value],
   );

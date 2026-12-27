@@ -39,6 +39,14 @@ jest.mock('~/server/middleware', () => {
   };
 });
 
+/** What reaches MCP servers starts the whole application, and no key here is one for a server. */
+jest.mock('~/server/services/MCP', () => ({
+  resolveAllMcpConfigs: jest.fn(async () => ({})),
+  userCanUseMCPServers: jest.fn(async () => true),
+}));
+jest.mock('~/server/services/Config/mcp', () => ({ getMCPServerTools: jest.fn() }));
+jest.mock('~/server/services/Schedules/mcp', () => ({ readinessDeps: {} }));
+
 const db = require('~/models');
 const router = require('./secrets');
 

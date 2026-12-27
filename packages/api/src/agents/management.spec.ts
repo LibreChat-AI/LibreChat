@@ -289,9 +289,9 @@ describe('Agent Management contract', () => {
       const { tool_keys: written } = agentManagementUpdateSchema.parse({ tool_keys });
       const response = projectAgentManagementResponse({ ...persistedAgent, tool_keys: written });
       expect(response.tool_keys).toEqual(tool_keys);
-      expect(projectAgentManagementListResponse({ data: [response] }).data[0].tool_keys).toEqual(
-        tool_keys,
-      );
+      expect(
+        projectAgentManagementListResponse({ data: [response], has_more: false }).data[0].tool_keys,
+      ).toEqual(tool_keys);
     });
 
     it('allowlists supported configuration and stable metadata', () => {

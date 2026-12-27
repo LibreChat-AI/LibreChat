@@ -209,7 +209,6 @@ it('checks a server with the key of each agent that has its own, and with no oth
   const { deps, servers, preflight } = await setup();
   const asking = {
     ...servers.warehouse,
-    requiresOAuth: false,
     customUserVars: { KEY: { title: 'Key', description: '' } },
   };
   Object.assign(servers, { warehouse: asking });
@@ -220,7 +219,15 @@ it('checks a server with the key of each agent that has its own, and with no oth
   await expect(check()).rejects.toMatchObject({ code: 'mcp_configuration_missing' });
   expect(deps.connect).not.toHaveBeenCalled();
 
-  deps.readServerKey = async ({ agentId }) => ({ KEY: `made-up-${agentId}` });
+  const readKey = jest.fn(async ({ agentId }: { agentId: string }) => ({
+    KEY: `made-up-${agentId}`,
+  }));
+  deps.readServerKey = readKey;
+  /** The deployment has not turned keys of agents on. */
+  await expect(check()).rejects.toMatchObject({ code: 'mcp_configuration_missing' });
+  expect(readKey).not.toHaveBeenCalled();
+  const agents = (await deps.getAppConfig({}))?.endpoints?.agents;
+  agents?.capabilities?.push(AgentCapabilities.tool_keys);
   await expect(check()).resolves.toEqual([{ server: 'warehouse', status: 'ready' }]);
   expect(deps.connect).toHaveBeenCalledTimes(1);
   expect(deps.connect).toHaveBeenCalledWith(

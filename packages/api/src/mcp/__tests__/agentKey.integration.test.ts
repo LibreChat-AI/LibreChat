@@ -81,9 +81,10 @@ afterAll(async () => {
 beforeEach(async () => {
   seen = new Set();
   await mongoose.models.AgentSecret.deleteMany({});
+  const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   config = {
     type: 'streamable-http',
-    url: `http://127.0.0.1:${(web.address() as AddressInfo).port}/mcp`,
+    url: `http://${host}/mcp`,
     source: 'yaml',
     requiresOAuth: false,
     headers: { 'X-Key': '{{KEY}}' },
@@ -99,7 +100,7 @@ beforeEach(async () => {
     isHiddenFromPrincipal: async () => false,
     resolveAllowlists: async () => ({
       allowedDomains: null,
-      allowedAddresses: ['127.0.0.1'],
+      allowedAddresses: [host],
       useSSRFProtection: false,
     }),
   } as unknown as MCPServersRegistry);
