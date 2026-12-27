@@ -4777,6 +4777,31 @@ describe('ToolService - Action Capability Gating', () => {
       },
     );
 
+    it('gives code the action functions that the registry holds for it', async () => {
+      mockLoadActionSets.mockResolvedValue([actionA, actionB]);
+      const capabilities = [
+        AgentCapabilities.tools,
+        AgentCapabilities.actions,
+        AgentCapabilities.programmatic_tools,
+        AgentCapabilities.execute_code,
+      ];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_collision', tools: [Tools.execute_code, toolNameA] },
+        toolNames: [Constants.BASH_PROGRAMMATIC_TOOL_CALLING],
+        toolRegistry: new Map([
+          [toolNameA, { name: toolNameA, allowed_callers: ['code_execution'] }],
+        ]),
+        actionsEnabled: true,
+      });
+
+      expect([...result.configurable.ptcToolMap.keys()]).toEqual([toolNameA]);
+      expect(mockCreateActionTool).toHaveBeenCalledTimes(1);
+    });
+
     it('loadAgentTools resolves legacy-format tool names via the legacy encoding branch', async () => {
       // Agents whose tool names predate the current domain encoding store
       // them under `legacyDomainEncode`'s output. The map registers both
