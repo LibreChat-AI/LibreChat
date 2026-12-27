@@ -8,6 +8,7 @@ import type {
   TScheduleRunEntry,
 } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
+import type { TranslationKeys } from '~/hooks';
 import {
   CHAT_RUNS,
   eventLabels,
@@ -16,7 +17,7 @@ import {
   replyLabel,
   runLabel,
   runReason,
-  skipLabels,
+  skipLabel,
   wasSkipped,
 } from '~/components/SidePanel/Agents/Events/labels';
 import { describeLateness } from '~/components/SidePanel/Schedules/cadence';
@@ -92,6 +93,14 @@ export function classifyRun(run: { status: ScheduleRunStatus; reason?: string; s
   return { tone: 'neutral', bucket: 'progress' };
 }
 
+/** The word for an event with no run. */
+function outcomeWords({ outcome, reason }: EventActivity): TranslationKeys {
+  if (reason === 'manual_unconfirmed') return 'com_ui_events_manual_start_unconfirmed';
+  /* It was queued, so "Not queued" would be untrue of it. */
+  if (reason === 'gave_up') return 'com_ui_events_activity_run_refused';
+  return outcomeLabels[outcome];
+}
+
 function classifyEvent(
   entry: EventActivity,
   localize: LocalizeFunction,
@@ -108,11 +117,7 @@ function classifyEvent(
       bucket,
     };
   }
-  const statusLabel = localize(
-    entry.reason === 'manual_unconfirmed'
-      ? 'com_ui_events_manual_start_unconfirmed'
-      : outcomeLabels[entry.outcome],
-  );
+  const statusLabel = localize(outcomeWords(entry));
   if (entry.outcome === 'failed') {
     return { statusLabel, tone: 'error', bucket: 'failed' };
   }
@@ -128,7 +133,7 @@ function eventReason(entry: EventActivity, localize: LocalizeFunction): string |
     return localize('com_ui_events_activity_rule', { 0: entry.rule + 1 });
   }
   if (entry.reason != null) {
-    const known = skipLabels[entry.reason];
+    const known = skipLabel(entry.reason);
     return known != null
       ? localize(known)
       : localize('com_ui_events_activity_reason_unknown', { 0: entry.reason });

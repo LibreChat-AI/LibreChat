@@ -7,9 +7,10 @@ import type { ListedWatch, Subscription } from 'librechat-data-provider';
 import { eventLabels, watchPauses } from '~/components/SidePanel/Agents/Events/labels';
 import { useFollowedItems, useStopWatch } from '~/data-provider/Events';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { useGetConvoIdQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
-/** Stopping one that already ended leaves it ended. */
+/** A watch already stopped, or a chat already deleted. */
 const isGone = (error: unknown) => isAxiosError(error) && error.response?.status === 404;
 
 /** The pull requests and issues that chats follow under one trigger, each with its chat. */
@@ -74,53 +75,15 @@ export default function EventFollowed({ subscription }: { subscription: Subscrip
         <EmptyState icon={Rss} title={localize('com_ui_events_followed_none')} />
       )}
       {items.length > 0 && (
-        <ul className="flex flex-col gap-1.5">
+        <ul className="flex flex-col gap-3">
           {items.map((watch) => (
-            <li key={watch.id} className="flex items-center gap-2 text-xs">
-              <span className="flex min-w-0 flex-1 flex-col">
-                {watch.url ? (
-                  <a
-                    href={watch.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-text-primary truncate font-medium hover:underline"
-                  >
-                    {watch.label}
-                  </a>
-                ) : (
-                  <span className="text-text-primary truncate font-medium">{watch.label}</span>
-                )}
-                <span className="text-text-secondary wrap-anywhere">{describe(watch)}</span>
-              </span>
-              <TooltipAnchor
-                description={localize('com_ui_automations_open_chat')}
-                render={
-                  <Button asChild variant="ghost" size="icon-xs">
-                    <GuardedLink
-                      to={`/c/${encodeURIComponent(watch.conversationId)}`}
-                      aria-label={localize('com_ui_events_followed_open', { 0: watch.label })}
-                    >
-                      <MessageSquare className="size-4" aria-hidden="true" />
-                    </GuardedLink>
-                  </Button>
-                }
-              />
-              <TooltipAnchor
-                description={localize('com_ui_remove')}
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={stop.isLoading && stop.variables === watch.id}
-                    aria-label={localize('com_ui_events_watch_stop', { 0: watch.label })}
-                    onClick={() => remove(watch)}
-                  >
-                    <X className="size-4" aria-hidden="true" />
-                  </Button>
-                }
-              />
-            </li>
+            <FollowedRow
+              key={watch.id}
+              watch={watch}
+              detail={describe(watch)}
+              stopping={stop.isLoading && stop.variables === watch.id}
+              onStop={() => remove(watch)}
+            />
           ))}
         </ul>
       )}
@@ -130,5 +93,101 @@ export default function EventFollowed({ subscription }: { subscription: Subscrip
         </p>
       )}
     </section>
+  );
+}
+
+/** One followed item: what it is, its chat by name, and what that chat was told to do. */
+function FollowedRow({
+  watch,
+  detail,
+  stopping,
+  onStop,
+}: {
+  watch: ListedWatch;
+  detail: string;
+  stopping: boolean;
+  onStop: () => void;
+}) {
+  const localize = useLocalize();
+  const chat = useGetConvoIdQuery(watch.conversationId, {
+    retry: false,
+    refetchOnMount: 'always',
+  });
+  const missing = chat.isError && isGone(chat.error);
+  /* A chat an event starts is listed before it is saved, and deleting a chat ends its follows. */
+  const unstarted = missing && watch.origin != null;
+  const name = chat.data != null ? chat.data.title || localize('com_ui_untitled') : undefined;
+
+  const chatLine = (): string => {
+    if (name != null) return localize('com_ui_events_followed_chat', { 0: name });
+    if (unstarted) return localize('com_ui_events_followed_chat_unstarted');
+    if (missing) return localize('com_ui_events_followed_chat_deleted');
+    return localize(
+      chat.isError ? 'com_ui_events_followed_chat_error' : 'com_ui_events_followed_chat_loading',
+    );
+  };
+
+  return (
+    <li className="flex items-center gap-2 text-xs">
+      <span className="flex min-w-0 flex-1 flex-col">
+        {watch.url ? (
+          <a
+            href={watch.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-text-primary truncate font-medium hover:underline"
+          >
+            {watch.label}
+          </a>
+        ) : (
+          <span className="text-text-primary truncate font-medium">{watch.label}</span>
+        )}
+        <span className="text-text-secondary wrap-anywhere">{detail}</span>
+        <span className="text-text-secondary wrap-anywhere">{chatLine()}</span>
+        {watch.instructions != null && (
+          <span className="text-text-secondary wrap-anywhere whitespace-pre-line">
+            {localize('com_ui_events_followed_instructions', { 0: watch.instructions })}
+          </span>
+        )}
+      </span>
+      {!missing && (
+        <TooltipAnchor
+          description={localize('com_ui_automations_open_chat')}
+          render={
+            <Button asChild variant="ghost" size="icon-xs">
+              <GuardedLink
+                to={`/c/${encodeURIComponent(watch.conversationId)}`}
+                aria-label={
+                  name == null
+                    ? localize('com_ui_events_followed_open', { 0: watch.label })
+                    : localize('com_ui_events_followed_open_in', { 0: watch.label, 1: name })
+                }
+              >
+                <MessageSquare className="size-4" aria-hidden="true" />
+              </GuardedLink>
+            </Button>
+          }
+        />
+      )}
+      <TooltipAnchor
+        description={localize('com_ui_remove')}
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={stopping}
+            aria-label={
+              name == null
+                ? localize('com_ui_events_watch_stop', { 0: watch.label })
+                : localize('com_ui_events_followed_stop_in', { 0: watch.label, 1: name })
+            }
+            onClick={onStop}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        }
+      />
+    </li>
   );
 }

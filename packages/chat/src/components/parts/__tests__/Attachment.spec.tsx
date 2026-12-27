@@ -75,6 +75,7 @@ describe('Attachment', () => {
       fileId: 'file-1',
       user: 'user-1',
       source: 'local',
+      type: 'execute_code',
     });
   });
 

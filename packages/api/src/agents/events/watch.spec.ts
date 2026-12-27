@@ -603,6 +603,7 @@ describe('createWatchContinueResolver', () => {
       subscriptions: { get: jest.fn(async () => subscription()) },
       getMessages: jest.fn(async () => [{ messageId: 'reply_9' }]),
       getGenerationJob: jest.fn(async () => null),
+      giveUp: jest.fn(async () => {}),
       ...overrides,
     });
 
@@ -669,16 +670,18 @@ describe('createWatchContinueResolver', () => {
     });
 
     it.each([
-      ['hidden', 'access_lost'],
-      ['unlinked', 'account_unlinked'],
-      ['unset', 'account_unset'],
-    ] as const)('drops the event and says why when the item is %s', async (code, reason) => {
+      ['hidden', 'access_lost', 'WATCH_ACCESS_LOST'],
+      ['unlinked', 'account_unlinked', 'WATCH_ACCOUNT_UNLINKED'],
+      ['unset', 'account_unset', 'WATCH_ACCOUNT_UNSET'],
+    ] as const)('drops the event and says why when the item is %s', async (code, reason, put) => {
       const watch = await made();
       const getMessages = jest.fn(async () => [{ messageId: 'reply_9' }]);
+      const giveUp = jest.fn(async () => {});
       const no = { allowed: async () => ({ ok: false, code }) as const };
-      expect(await resolver({ people: no, getMessages })(envelope(watch), context)).toEqual({
-        status: 'settled',
-      });
+      const resolve = resolver({ people: no, getMessages, giveUp });
+      const sent = envelope(watch);
+      expect(await resolve(sent, context)).toEqual({ status: 'settled' });
+      expect(giveUp).toHaveBeenCalledWith(sent, { code: put, status: 403 });
       expect(getMessages).not.toHaveBeenCalled();
       expect(await held()).toBe(reason);
       const yes = { allowed: async () => ({ ok: true }) as const };
@@ -721,6 +724,16 @@ describe('createWatchContinueResolver', () => {
       const resolve = resolver({ people, watches: { ...watches, hold } });
       expect(await resolve(envelope(watch), context)).toMatchObject({ status: 'ready' });
       expect(hold).toHaveBeenCalledWith(watch.id, OWNER, null);
+    });
+
+    it('retries an event it cannot put on record, rather than leave it waiting', async () => {
+      const watch = await made();
+      const people = { allowed: async () => ({ ok: false, code: 'hidden' }) as const };
+      const giveUp = jest.fn().mockRejectedValue(new Error('db'));
+      await expect(resolver({ people, giveUp })(envelope(watch), context)).rejects.toMatchObject({
+        code: 'WATCH_UNAVAILABLE',
+        retryable: true,
+      });
     });
 
     it('lets nothing through where nobody can be asked', async () => {

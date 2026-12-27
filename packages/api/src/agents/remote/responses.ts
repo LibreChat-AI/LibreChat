@@ -59,8 +59,16 @@ import {
   responseSummary,
   responseSubagents,
   responseSignatures,
+  responseUsageRecord,
   responseContextMeta,
 } from '../responses/types';
+import {
+  createRemoteRun,
+  createRemoteRater,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
+  createRemoteMeter,
+} from './run';
 import {
   buildResponse,
   emitResponseCreated,
@@ -72,12 +80,6 @@ import {
   bindStoredClientResults,
   loadForegroundResponseHistory,
 } from '../responses/foreground';
-import {
-  createRemoteRun,
-  createRemoteRater,
-  createRemoteToolOptions,
-  createRemoteUsageSettlement,
-} from './run';
 import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
@@ -827,10 +829,15 @@ export async function runRemoteResponse(
           ...turnInput,
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
-          written: () =>
-            aggregator
-              ? helpers.buildAggregatedResponse(context, aggregator)
-              : buildResponse(context, tracker),
+          written: () => {
+            const usage = (aggregator ?? tracker).readUsage?.();
+            return {
+              ...(aggregator
+                ? helpers.buildAggregatedResponse(context, aggregator)
+                : buildResponse(context, tracker)),
+              ...(usage && { [responseUsageRecord]: usage }),
+            };
+          },
         },
         {
           ...turnStorage,
@@ -840,6 +847,7 @@ export async function runRemoteResponse(
       );
 
       const collectedUsage: UsageMetadata[] = [];
+      const meter = createRemoteMeter(request, setup, services, deps);
       const snapshotAccounting = createResponseAccountingSnapshot({
         collectedUsage,
         emittedUsage: [],
@@ -914,7 +922,9 @@ export async function runRemoteResponse(
               const usage = getModelEndUsage(data?.output);
               if (usage) {
                 const agentContext = graph?.getAgentContext?.(metadata);
-                collectedUsage.push(deps.contextualizeModelUsage(usage, metadata, agentContext));
+                const used = deps.contextualizeModelUsage(usage, metadata, agentContext);
+                collectedUsage.push(used);
+                meter?.add(used, { output: data?.output, runId: responseId });
               }
             },
           },
@@ -959,6 +969,7 @@ export async function runRemoteResponse(
             ...(request.store === true && { rater: createRemoteRater(step, services, deps) }),
             preview: responseRuntime.answerPreview?.(execution),
             ...(request.store === true && { subagents }),
+            meter,
             contextMeta:
               responseRuntime.pausedContextMeta() ??
               previousMessages[previousMessages.length - 1]?.contextMeta,
@@ -966,6 +977,7 @@ export async function runRemoteResponse(
           services,
         );
         isSpent = answer.isSpent;
+        (aggregator ?? tracker).readUsage = answer.readUsage;
         const ending = await execute();
         return {
           run,
@@ -989,10 +1001,11 @@ export async function runRemoteResponse(
           contextMeta,
         }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
-        { usage, mcpServerNames, subagents }: ResponseTracker | ResponseAggregator,
+        { usage, mcpServerNames, subagents, readUsage }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
-      ) =>
-        turn.stage(
+      ) => {
+        const usageRecord = readUsage?.();
+        return turn.stage(
           {
             ...turnInput,
             run,
@@ -1004,6 +1017,7 @@ export async function runRemoteResponse(
               ...(summary && { [responseSummary]: summary }),
               ...(contextMeta && { [responseContextMeta]: contextMeta }),
               ...(signatures && { [responseSignatures]: signatures }),
+              ...(usageRecord && { [responseUsageRecord]: usageRecord }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),
             },
             visibleOutputTokens: usage.outputTokens,
@@ -1013,6 +1027,7 @@ export async function runRemoteResponse(
           },
           turnStorage,
         );
+      };
 
       if (aggregator == null) {
         output.beginStream();

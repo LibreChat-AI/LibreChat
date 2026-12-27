@@ -95,6 +95,8 @@ export interface PrepareOpenAIRunPromptParams {
   messages: ChatMessage[];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
+  /** Whether a model of the run wants the reasoning before earlier tool calls back. */
+  replaysReasoning?: boolean;
   appConfig?: PrepareResponseRunPromptParams['appConfig'];
   logger?: Pick<Logger, 'warn'>;
 }
@@ -243,6 +245,7 @@ export function prepareOpenAIRunPrompt(
     appConfig,
     logger,
     onSkillPrimed,
+    replaysReasoning,
   }: PrepareOpenAIRunPromptParams,
   deps: PrepareOpenAIRunPromptDeps = {},
 ): PreparedOpenAIRunPrompt {
@@ -255,7 +258,7 @@ export function prepareOpenAIRunPrompt(
   const handoffList = [...handoffAgents];
   const allowed = callerMay(primaryConfig, 'instructions');
   const { turns, hasVideo } = attachVideos(
-    replayChatToolHistory(messages, convertMessages(messages)),
+    replayChatToolHistory(messages, convertMessages(messages), { reasoning: replaysReasoning }),
     messages,
     primaryConfig,
     { appConfig, assertModelBoundContent: deps.assertModelBoundContent },
@@ -269,7 +272,7 @@ export function prepareOpenAIRunPrompt(
       primary: primaryConfig as TranscriptAgent,
       others: handoffList as Iterable<RunToolSetConfig>,
       skillAgents: collectLoadedAgents([primaryConfig, ...handoffList]),
-      /** A caller sends neither reasoning nor skill calls, so nothing more is asked for. */
+      /** A caller sends no skill calls, so no skills are asked for. */
       format: ({ tools }) =>
         formatAgentMessages(
           stripUnresolvedToolCallParts(
@@ -277,6 +280,8 @@ export function prepareOpenAIRunPrompt(
           ) as unknown as FormatAgentMessagesPayload,
           {},
           tools,
+          undefined,
+          replaysReasoning ? { preserveReasoningContent: true } : undefined,
         ),
       onSkillPrimed,
       logger,

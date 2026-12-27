@@ -126,6 +126,7 @@ export function createConfig(
     granted,
     rare,
     bounded,
+    priced,
     programs,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
@@ -200,6 +201,7 @@ export function createConfig(
       multiConvo: true,
       ...(granted && { agentEvents: { use: true, create: true } }),
       ...(rare && { usageStats: true }),
+      ...(priced && { contextCost: true }),
     },
     ...((stored || bounded) && {
       actions: {

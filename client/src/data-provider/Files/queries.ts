@@ -202,7 +202,7 @@ export const useFileDownload = (
 
         registerDownloadFilename(
           downloadURL,
-          getDownloadFilename(metadata.filename, metadata.file_id, metadata.source),
+          getDownloadFilename(metadata.filename, metadata.file_id, metadata.source, metadata.type),
         );
         addFileToCache(queryClient, metadata);
       } catch (e) {

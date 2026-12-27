@@ -11,6 +11,7 @@ import type { EarlyEnding } from '../remote/ending';
 import type { ResponseAggregator } from './service';
 import {
   composeResponseCalls,
+  composeResponseUsage,
   composeResponseSummary,
   composeResponseReasoning,
   composeResponseSubagents,
@@ -263,6 +264,7 @@ export function combineResponseSegments(
   composeResponseSummary(previous, current, result);
   composeResponseSubagents(previous, current, result);
   composeResponseCalls(previous, current, result);
+  composeResponseUsage(previous, current, result);
   composeResponseMCP(previous, current, result);
   /** The later part started from the state of the one before it. */
   const contextMeta = current[responseContextMeta] ?? previous[responseContextMeta];
