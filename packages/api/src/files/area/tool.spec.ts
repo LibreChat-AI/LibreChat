@@ -2,7 +2,13 @@ import sharp from 'sharp';
 import { ImageEditErrorCode } from 'librechat-data-provider';
 import type { Request } from 'express';
 import type { ImageAreaConfig } from './capability';
-import { imageAreaToolContext, planAreaEdit, prepareAreaInputs } from './tool';
+import {
+  appendAreaParts,
+  guardAreaEdit,
+  imageAreaToolContext,
+  planAreaEdit,
+  prepareAreaInputs,
+} from './tool';
 import { supportsImageArea } from './capability';
 import { readImageStream } from './stream';
 import { restoreImageArea } from './turn';
@@ -29,15 +35,21 @@ const photo = () =>
     .toBuffer();
 
 describe('area edit tool calls', () => {
-  it('puts the source first and applies the area only to calls that name it', async () => {
+  it('puts the source first, guides a first wrong call, and stops a second wrong call', async () => {
     const req = await turn();
 
     expect(planAreaEdit(req, 'image_edit_oai', ['logo', 'source'])).toMatchObject({
       mode: 'mask',
       ids: ['source', 'logo'],
     });
-    expect(planAreaEdit(req, 'image_edit_oai', ['another'])).toBeUndefined();
-    expect(planAreaEdit(req, 'gemini_image_gen', undefined)).toBeUndefined();
+    expect(() => planAreaEdit(req, 'image_gen_oai')).toThrow(/image_edit_oai.*"source"/);
+    expect(() => planAreaEdit(req, 'gemini_image_gen', undefined)).toThrow(/could not be edited/);
+
+    const another = await turn();
+    expect(() => planAreaEdit(another, 'image_edit_oai', ['another'])).toThrow(
+      /image_edit_oai.*"source"/,
+    );
+    expect(() => planAreaEdit(another, 'flux')).toThrow(/could not be edited/);
   });
 
   it('refuses the edit when the area no longer passes the check', async () => {
@@ -46,6 +58,24 @@ describe('area edit tool calls', () => {
     expect(() => planAreaEdit(req, 'image_edit_oai', ['source'])).toThrow(
       ImageEditErrorCode.sourceNotFound,
     );
+  });
+
+  it('guardAreaEdit returns the plan or approved plain refusal text for each tool', async () => {
+    expect(guardAreaEdit(undefined, 'flux', 'Flux')).toEqual({ ok: true, plan: undefined });
+
+    const req = await turn();
+    const ok = guardAreaEdit(req, 'image_edit_oai', 'OpenAI image editing', ['source']);
+    expect(ok).toEqual({
+      ok: true,
+      plan: expect.objectContaining({ mode: 'mask', ids: ['source'] }),
+    });
+
+    const refused = guardAreaEdit(req, 'gemini_image_gen', 'Gemini image generation', ['source']);
+    expect(refused).toEqual({
+      ok: false,
+      message:
+        'Error: The user selected an area of image source, which `gemini_image_gen` cannot edit. Call `image_edit_oai` with "source" in image_ids instead.',
+    });
   });
 
   it('tells the model the image, never the area', async () => {
@@ -66,6 +96,34 @@ describe('area edit tool calls', () => {
     expect([source.format, source.width, source.height]).toEqual(['png', 40, 20]);
     expect([mask.format, mask.width, mask.height, mask.hasAlpha]).toEqual(['png', 40, 20, true]);
     expect(inputs.note).toBeUndefined();
+  });
+
+  it('normalizes palette and grayscale PNGs to the mask colour form', async () => {
+    const palette = await sharp({
+      create: { width: 16, height: 16, channels: 3, background: '#2266aa' },
+    })
+      .png({ palette: true })
+      .toBuffer();
+    const gray = await sharp({
+      create: { width: 16, height: 16, channels: 3, background: '#808080' },
+    })
+      .toColourspace('b-w')
+      .png()
+      .toBuffer();
+
+    for (const source of [palette, gray]) {
+      const call = planAreaEdit(await turn(), 'image_edit_oai', ['source']);
+      const inputs = await prepareAreaInputs(source, call!);
+      const out = await sharp(inputs.images[0].buffer).metadata();
+      const mask = await sharp(inputs.mask!.buffer).metadata();
+      expect([out.format, out.space, out.channels, out.hasAlpha, Boolean(out.isPalette)]).toEqual([
+        mask.format,
+        mask.space,
+        mask.channels,
+        mask.hasAlpha,
+        false,
+      ]);
+    }
   });
 
   it('sends a marked copy when the tool or the setting takes no mask', async () => {
@@ -125,17 +183,36 @@ describe('area edit tool calls', () => {
     expect(read).toBe(5);
   });
 
+  it('keeps ENOENT raw in readImageStream and maps it to sourceNotFound only in appendAreaParts', async () => {
+    const missing = () =>
+      (async function* () {
+        const err = Object.assign(new Error('ENOENT: /secret/disk/path.png'), { code: 'ENOENT' });
+        throw err;
+        yield Buffer.alloc(0);
+      })();
+
+    await expect(readImageStream(missing())).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const call = planAreaEdit(await turn(), 'image_edit_oai', ['source']);
+    const form = { append: jest.fn() };
+    await expect(appendAreaParts(form, missing(), call!)).rejects.toThrow(
+      ImageEditErrorCode.sourceNotFound,
+    );
+    expect(form.append).not.toHaveBeenCalled();
+  });
+
   it.each<[string, string[], ImageAreaConfig | undefined, boolean]>([
     ['an OpenAI image agent', ['image_gen_oai'], undefined, true],
-    ['a Gemini image agent', ['gemini_image_gen'], {}, true],
-    ['an agent without an editing tool', ['flux', 'stable-diffusion'], undefined, false],
-    ['the setting off', ['image_gen_oai'], { imageEdit: { area: 'off' } }, false],
+    ['a Gemini image agent', ['gemini_image_gen'], {}, false],
     [
-      'a tool the admin filtered',
+      'a Gemini image agent with marked copies forced',
       ['gemini_image_gen'],
-      { filteredTools: ['gemini_image_gen'] },
+      { imageEdit: { area: 'marked' } },
       false,
     ],
+    ['an agent without an editing tool', ['flux', 'stable-diffusion'], undefined, false],
+    ['the setting off', ['image_gen_oai'], { imageEdit: { area: 'off' } }, false],
+    ['a tool the admin filtered', ['image_gen_oai'], { filteredTools: ['image_gen_oai'] }, false],
   ])('answers for %s', (_name, tools, config, expected) => {
     expect(supportsImageArea(tools, config)).toBe(expected);
   });

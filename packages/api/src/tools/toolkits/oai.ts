@@ -6,8 +6,8 @@ import type FormData from 'form-data';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
 import type { RemoteFileDownloader } from '~/storage/url';
+import { verifyBase64Image, verifyImageBuffer } from '~/files/resize';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
-import { sniffImageMimeType } from '~/files/mime';
 import { getSafeErrorText } from '~/utils/errors';
 import { ToolInputError } from '../format';
 
@@ -269,7 +269,7 @@ export async function resolveImageEditFiles<T extends { file_id: string }>(
 
 /** Text the model receives when an image API answers without image data. */
 export const EMPTY_IMAGE_MESSAGE =
-  'No image was returned by the image API. The provider may have declined this prompt, so ask the user to rephrase it; if this keeps happening, check the image API configuration.';
+  'Error: No image was returned by the image API. The provider may have declined this prompt, so ask the user to rephrase it; if this keeps happening, check the image API configuration.';
 
 /**
  * The first base64 image of an OpenAI-compatible images response, or `undefined`
@@ -308,14 +308,18 @@ export interface ImageResultParams {
  */
 export async function readImageResult({
   response,
-  format,
   read,
   baseUrl,
   signal,
 }: ImageResultParams): Promise<ImageResult> {
   const base64 = getImageData(response);
   if (base64) {
-    return { ok: true, url: `data:image/${format};base64,${base64}` };
+    const decoded = await verifyBase64Image(base64);
+    if (!decoded) {
+      logger.warn('[ImageTool] The base64 data returned by the image API is not an image');
+      return { ok: false, message: EMPTY_IMAGE_MESSAGE };
+    }
+    return { ok: true, url: decoded.dataUrl };
   }
   const source = response?.data?.[0]?.url;
   if (!source) {
@@ -327,12 +331,12 @@ export async function readImageResult({
       maxBytes: MAX_IMAGE_URL_BYTES,
       signal,
     });
-    const type = sniffImageMimeType(buffer);
-    if (!type) {
+    const described = await verifyImageBuffer(buffer);
+    if (!described) {
       logger.warn('[ImageTool] The URL returned by the image API is not an image');
       return { ok: false, message: IMAGE_DOWNLOAD_MESSAGE };
     }
-    return { ok: true, url: `data:${type};base64,${buffer.toString('base64')}` };
+    return { ok: true, url: `data:${described.type};base64,${buffer.toString('base64')}` };
   } catch (error) {
     const cause = error instanceof Error && error.cause ? error.cause : error;
     /** Only the host is logged: the rest of the URL can be a signature. */

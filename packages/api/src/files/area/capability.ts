@@ -12,7 +12,7 @@ export type ImageAreaMode = 'mask' | 'marked' | 'none';
 /** What each image tool can take. A tool not named here cannot edit an area. */
 const TOOL_AREA: Readonly<Record<string, ImageAreaMode>> = {
   [IMAGE_EDIT_OAI_TOOL]: 'mask',
-  [GEMINI_IMAGE_GEN_TOOL]: 'marked',
+  [GEMINI_IMAGE_GEN_TOOL]: 'none',
 };
 
 export interface ImageAreaConfig {

@@ -1,5 +1,4 @@
 const path = require('path');
-const sharp = require('sharp');
 const { v4 } = require('uuid');
 const { GoogleGenAI } = require('@google/genai');
 const { logger } = require('@librechat/data-schemas');
@@ -9,12 +8,13 @@ const {
   geminiToolkit,
   loadServiceKey,
   ToolInputError,
+  EMPTY_IMAGE_MESSAGE,
   assertImagePrompt,
   attachProviderImage,
-  planAreaEdit,
-  loadAreaParts,
+  guardAreaEdit,
   readImageStream,
   resolveDownloadPath,
+  verifyBase64Image,
   formatToolError,
   getBalanceConfig,
   getEnvProxyDispatcher,
@@ -70,30 +70,6 @@ function replaceUnwantedChars(inputString) {
 }
 
 /**
- * Convert image buffer to target format if needed
- * @param {Buffer} inputBuffer - The input image buffer
- * @param {string} targetFormat - The target format (png, jpeg, webp)
- * @returns {Promise<{buffer: Buffer, format: string}>} - Converted buffer and format
- */
-async function convertImageFormat(inputBuffer, targetFormat) {
-  const metadata = await sharp(inputBuffer).metadata();
-  const currentFormat = metadata.format;
-
-  // Normalize format names (jpg -> jpeg)
-  const normalizedTarget = targetFormat === 'jpg' ? 'jpeg' : targetFormat.toLowerCase();
-  const normalizedCurrent = currentFormat === 'jpg' ? 'jpeg' : currentFormat;
-
-  // If already in target format, return as-is
-  if (normalizedCurrent === normalizedTarget) {
-    return { buffer: inputBuffer, format: normalizedTarget };
-  }
-
-  // Convert to target format
-  const convertedBuffer = await sharp(inputBuffer).toFormat(normalizedTarget).toBuffer();
-  return { buffer: convertedBuffer, format: normalizedTarget };
-}
-
-/**
  * Initialize Gemini client (supports both Gemini API and Vertex AI)
  * Priority: API key (from options, resolved by loadAuthValues) > Vertex AI service account
  * @param {Object} options - Initialization options
@@ -138,7 +114,7 @@ async function initializeGeminiClient(options = {}) {
  * @param {Object} params - Parameters
  * @returns {Promise<Array>} - Array of inline data objects
  */
-async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy, maxBytes }) {
+async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrategy }) {
   if (!image_ids || image_ids.length === 0) {
     return [];
   }
@@ -196,7 +172,7 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
       const stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
       if (!stream) continue;
 
-      const buffer = await readImageStream(stream, maxBytes);
+      const buffer = await readImageStream(stream);
       const base64Data = buffer.toString('base64');
       const mimeType = imageFile.type || 'image/png';
 
@@ -204,9 +180,6 @@ async function convertImagesToInlineData({ imageFiles, image_ids, req, fileStrat
         inlineData: { mimeType, data: base64Data },
       });
     } catch (error) {
-      if (error instanceof ToolInputError) {
-        throw error;
-      }
       logger.error('[GeminiImageGen] Error processing image:', imageFile.file_id, error);
     }
   }
@@ -334,6 +307,11 @@ function createGeminiImageTool(fields = {}) {
 
       logger.debug('[GeminiImageGen] Generating image', { aspectRatio, imageSize });
 
+      const gate = guardAreaEdit(req, 'gemini_image_gen', 'Gemini image generation', image_ids);
+      if (!gate.ok) {
+        return [[{ type: ContentTypes.TEXT, text: gate.message }], { content: [], file_ids: [] }];
+      }
+
       let ai;
       try {
         ai = await initializeGeminiClient({
@@ -348,18 +326,8 @@ function createGeminiImageTool(fields = {}) {
       }
 
       const contents = [{ text: replaceUnwantedChars(prompt) }];
-      /** Set when this call edits the image the user selected an area of. */
-      const area = planAreaEdit(req, 'gemini_image_gen', image_ids);
 
-      let attachArea = (artifact) => artifact;
-      if (area) {
-        const { parts, note, attach } = await loadAreaParts(area, (ids, maxBytes) =>
-          convertImagesToInlineData({ imageFiles, image_ids: ids, req, fileStrategy, maxBytes }),
-        );
-        contents[0] = { text: `${contents[0].text}${note}` };
-        contents.push(...parts);
-        attachArea = attach;
-      } else if (image_ids?.length > 0) {
+      if (image_ids?.length > 0) {
         const contextImages = await convertImagesToInlineData({
           imageFiles,
           image_ids,
@@ -432,20 +400,19 @@ function createGeminiImageTool(fields = {}) {
         ];
       }
 
-      const rawBuffer = Buffer.from(rawImageData, 'base64');
-      const { buffer: convertedBuffer, format: outputFormat } = await convertImageFormat(
-        rawBuffer,
-        imageOutputType,
-      );
-      const imageData = convertedBuffer.toString('base64');
-      const mimeType = outputFormat === 'jpeg' ? 'image/jpeg' : `image/${outputFormat}`;
-
-      const dataUrl = `data:${mimeType};base64,${imageData}`;
+      const decoded = await verifyBase64Image(rawImageData, { targetFormat: imageOutputType });
+      if (!decoded) {
+        logger.warn('[GeminiImageGen] Image data returned by provider is not a valid image');
+        return [
+          [{ type: ContentTypes.TEXT, text: EMPTY_IMAGE_MESSAGE }],
+          { content: [], file_ids: [] },
+        ];
+      }
       const file_ids = [v4()];
       const content = [
         {
           type: ContentTypes.IMAGE_URL,
-          image_url: { url: dataUrl },
+          image_url: { url: decoded.dataUrl },
         },
       ];
 
@@ -479,8 +446,8 @@ function createGeminiImageTool(fields = {}) {
         setting: req?.config?.fileConfig?.imageGeneration,
       };
       const artifact = attachProviderImage(
-        attachArea({ content, file_ids }, signing),
-        { buffer: rawBuffer, contents },
+        { content, file_ids },
+        { buffer: decoded.source, contents },
         signing,
       );
       return [textResponse, artifact];

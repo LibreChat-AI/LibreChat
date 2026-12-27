@@ -51,8 +51,12 @@ async function admit(body: object, stored?: object) {
   let admitted = false;
   const gate = createImageAreaGate({
     getFiles,
-    getMessages: async ({ messageId }) =>
-      messageId === 'reply' ? [{ parentMessageId: 'm1' }] : [{ imageEdit: stored }],
+    getMessages: async ({ messageId }) => {
+      if (messageId === 'unsaved') {
+        return [];
+      }
+      return messageId === 'reply' ? [{ parentMessageId: 'm1' }] : [{ imageEdit: stored }];
+    },
   });
   await gate(req, res, () => {
     admitted = true;
@@ -91,6 +95,8 @@ describe('image area admission', () => {
   it.each([
     ['no shapes', []],
     ['a rectangle outside the image', [{ ...rect, x: 0.8 }]],
+    ['a rectangle too thin to select a pixel', [{ ...rect, width: 1e-12 }]],
+    ['a brush too thin to select a pixel', [{ type: 'brush', size: 1e-12, points: [[0.5, 0.5]] }]],
     ['a huge brush', [{ type: 'brush', size: 1e308, points: [[0.5, 0.5]] }]],
     ['a point outside the image', [{ type: 'brush', size: 0.1, points: [[2, 0.5]] }]],
     [
@@ -128,6 +134,16 @@ describe('image area admission', () => {
     const { admitted, sent } = await admit(body);
     expect(admitted).toBe(false);
     expect(sent.body?.code).toBe(ImageEditErrorCode.invalid);
+  });
+
+  it('checks the area a resent message brings when its first send saved nothing', async () => {
+    const body = { overrideParentMessageId: 'unsaved', conversationId: 'c1' };
+    const own = await admit({ ...body, imageEdit: edit('mine') });
+    expect(own.area).toEqual({ ok: true, edit: edit('mine') });
+
+    const other = await admit({ ...body, imageEdit: edit('theirs') });
+    expect(other.admitted).toBe(false);
+    expect(other.sent.body?.code).toBe(ImageEditErrorCode.sourceNotFound);
   });
 });
 

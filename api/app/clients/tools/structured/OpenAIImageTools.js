@@ -17,7 +17,7 @@ const {
   getImageGenClientOptions,
   appendImageEditOptions,
   resolveImageEditFiles,
-  planAreaEdit,
+  guardAreaEdit,
   appendAreaParts,
   resolveDownloadPath,
   resolveImageOutputFormat,
@@ -111,10 +111,10 @@ function createOpenAIImageTools(fields = {}) {
     closureConfig.baseURL = baseURL;
     closureConfig.defaultQuery = { 'api-version': process.env.IMAGE_GEN_OAI_AZURE_API_VERSION };
     closureConfig.defaultHeaders = {
-      'api-key': process.env.IMAGE_GEN_OAI_API_KEY,
+      'api-key': apiKey,
       'Content-Type': 'application/json',
     };
-    closureConfig.apiKey = process.env.IMAGE_GEN_OAI_API_KEY;
+    closureConfig.apiKey = apiKey;
   }
 
   const imageFiles = fields.imageFiles ?? [];
@@ -135,6 +135,10 @@ function createOpenAIImageTools(fields = {}) {
       runnableConfig,
     ) => {
       assertImagePrompt(prompt);
+      const gate = guardAreaEdit(req, 'image_gen_oai', 'OpenAI image generation');
+      if (!gate.ok) {
+        return returnValue(gate.message);
+      }
       /** @type {OpenAI} */
       const openai = new OpenAI({
         ...closureConfig,
@@ -236,10 +240,14 @@ function createOpenAIImageTools(fields = {}) {
     ) => {
       assertImagePrompt(prompt);
 
+      /** Set when this call edits the image the user selected an area of. */
+      const gate = guardAreaEdit(req, 'image_edit_oai', 'OpenAI image editing', image_ids);
+      if (!gate.ok) {
+        return returnValue(gate.message);
+      }
+      const area = gate.plan;
       const formData = new FormData();
       formData.append('model', imageModel);
-      /** Set when this call edits the image the user selected an area of. */
-      const area = planAreaEdit(req, 'image_edit_oai', image_ids);
       // formData.append('n', n.toString());
       const output_format = appendImageEditOptions(formData, {
         background,
@@ -268,58 +276,62 @@ function createOpenAIImageTools(fields = {}) {
           {},
         ),
       );
-      let areaNote = '';
-      let attachArea = (artifact) => artifact;
-      for (const [index, imageFile] of orderedFiles.entries()) {
-        /** @type {NodeStream<File>} */
-        let stream;
-        /** @type {NodeStreamDownloader<File>} */
-        let getDownloadStream;
-        const source = imageFile.source || appFileStrategy;
-        if (!source) {
-          throw new Error('No source found for image file');
-        }
-        if (streamMethods[source]) {
-          getDownloadStream = streamMethods[source];
-        } else {
-          ({ getDownloadStream } = getStrategyFunctions(source));
-          streamMethods[source] = getDownloadStream;
-        }
-        if (!getDownloadStream) {
-          throw new Error(`No download stream method found for source: ${source}`);
-        }
-        stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
-        if (!stream) {
-          throw new Error('Failed to get download stream for image file');
-        }
-        if (area && index === 0) {
-          ({ note: areaNote, attach: attachArea } = await appendAreaParts(formData, stream, area));
-          continue;
-        }
-        formData.append('image[]', stream, {
-          filename: imageFile.filename,
-          contentType: imageFile.type,
-        });
-      }
-      formData.append('prompt', replaceUnwantedChars(prompt) + areaNote);
-
-      /** @type {import('axios').RawAxiosHeaders} */
-      let headers = {
-        ...formData.getHeaders(),
-      };
-
-      if (process.env.IMAGE_GEN_OAI_AZURE_API_VERSION && process.env.IMAGE_GEN_OAI_BASEURL) {
-        headers['api-key'] = apiKey;
-      } else {
-        headers['Authorization'] = `Bearer ${apiKey}`;
-      }
-
       /** @type {AbortSignal | undefined} */
       let derivedSignal;
       /** @type {() => void} */
       let abortHandler = null;
 
       try {
+        let areaNote = '';
+        let attachArea = (artifact) => artifact;
+        for (const [index, imageFile] of orderedFiles.entries()) {
+          /** @type {NodeStream<File>} */
+          let stream;
+          /** @type {NodeStreamDownloader<File>} */
+          let getDownloadStream;
+          const source = imageFile.source || appFileStrategy;
+          if (!source) {
+            throw new Error('No source found for image file');
+          }
+          if (streamMethods[source]) {
+            getDownloadStream = streamMethods[source];
+          } else {
+            ({ getDownloadStream } = getStrategyFunctions(source));
+            streamMethods[source] = getDownloadStream;
+          }
+          if (!getDownloadStream) {
+            throw new Error(`No download stream method found for source: ${source}`);
+          }
+          stream = await getDownloadStream(req, resolveDownloadPath(imageFile));
+          if (!stream) {
+            throw new Error('Failed to get download stream for image file');
+          }
+          if (area && index === 0) {
+            ({ note: areaNote, attach: attachArea } = await appendAreaParts(
+              formData,
+              stream,
+              area,
+            ));
+            continue;
+          }
+          formData.append('image[]', stream, {
+            filename: imageFile.filename,
+            contentType: imageFile.type,
+          });
+        }
+        formData.append('prompt', replaceUnwantedChars(prompt) + areaNote);
+
+        /** @type {import('axios').RawAxiosHeaders} */
+        let headers = {
+          ...formData.getHeaders(),
+        };
+
+        if (process.env.IMAGE_GEN_OAI_AZURE_API_VERSION && process.env.IMAGE_GEN_OAI_BASEURL) {
+          headers['api-key'] = apiKey;
+        } else {
+          headers['Authorization'] = `Bearer ${apiKey}`;
+        }
+
         if (runnableConfig?.signal) {
           derivedSignal = AbortSignal.any([runnableConfig.signal]);
           abortHandler = createAbortHandler();
