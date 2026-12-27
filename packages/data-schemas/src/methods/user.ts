@@ -800,10 +800,15 @@ export function createUserMethods(
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
       await invalidateAuthUserDocCache(userId);
-      await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
-        before: favoritedAgentIds(deleted.favorites),
-        after: new Set(),
-      });
+      /* The user is gone and a repeat cannot find it, so this cannot fail the request. */
+      try {
+        await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
+          before: favoritedAgentIds(deleted.favorites),
+          after: new Set(),
+        });
+      } catch (error) {
+        logger.error('[deleteUserById] Failed to update agent favorite counts', error);
+      }
       return { deletedCount: 1, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';

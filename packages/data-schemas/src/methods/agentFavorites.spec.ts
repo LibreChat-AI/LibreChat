@@ -406,6 +406,16 @@ describe('agent favourite counts follow the favourites write paths', () => {
       expect([await stored(a), await stored(b)]).toEqual([0, 0]);
     });
 
+    it('reports the account deleted when the favorite counts cannot be updated', async () => {
+      const agent = await agentWith();
+      const fan = await userIn();
+      await users.updateUser(fan, { favorites: favorite(agent.id) });
+      jest.spyOn(mongoose.models.Agent, 'updateMany').mockRejectedValue(new Error('unavailable'));
+
+      await expect(users.deleteUserById(fan)).resolves.toMatchObject({ deletedCount: 1 });
+      expect(await mongoose.models.User.findById(fan)).toBeNull();
+    });
+
     it('moves nothing for an account that does not exist', async () => {
       const agent = await agentWith();
       const fan = await userIn();

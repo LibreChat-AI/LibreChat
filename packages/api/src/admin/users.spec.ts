@@ -526,6 +526,22 @@ describe('createAdminUsersHandlers', () => {
       expect(deps.deletePasskeysByUser).toHaveBeenCalledWith(validUserId);
     });
 
+    it('reports success when the admin recount fails after the account is deleted', async () => {
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue([mockUser({ role: 'ADMIN' })]),
+        countUsers: jest
+          .fn()
+          .mockResolvedValueOnce(2)
+          .mockRejectedValueOnce(new Error('user store down')),
+      });
+      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+
+      await createAdminUsersHandlers(deps).deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.deletePasskeysByUser).toHaveBeenCalledWith(validUserId);
+    });
+
     it("clears the config caches after removing the user's config override, before answering", async () => {
       let release: () => void = () => undefined;
       const invalidateConfigCaches = jest.fn(
@@ -875,8 +891,9 @@ describe('createAdminUsersHandlers', () => {
 
       await handlers.deleteUser(req, res);
 
-      expect(status).toHaveBeenCalledWith(500);
-      expect(json).toHaveBeenCalledWith({ error: 'Failed to delete user' });
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({ message: 'User was deleted successfully.' });
+      expect(deps.deletePasskeysByUser).toHaveBeenCalledWith(validUserId);
       expect(deps.deleteUserById).toHaveBeenCalledWith(validUserId, {
         startedAt: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][1],
         attemptId: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][2],

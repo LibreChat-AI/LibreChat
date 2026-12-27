@@ -2007,6 +2007,24 @@ describe('Agent Methods', () => {
       expect(await getAgent({ id: agent.id })).toBeNull();
     });
 
+    test('reports a deleted agent as deleted when removing its permissions fails', async () => {
+      const agent = await createAgent({
+        id: `agent_${uuidv4()}`,
+        name: 'Gone',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+
+      const failure = jest
+        .spyOn(AclEntry, 'deleteMany')
+        .mockRejectedValueOnce(new Error('permission store down'));
+      await expect(methods.deleteAgent({ id: agent.id })).resolves.toMatchObject({ id: agent.id });
+      failure.mockRestore();
+
+      expect(await getAgent({ id: agent.id })).toBeNull();
+    });
+
     test('does not touch same-id references in another tenant when the author is tenantless', async () => {
       const authorId = new mongoose.Types.ObjectId();
       const sharedAgentId = `agent_${uuidv4()}`;

@@ -490,7 +490,11 @@ const deleteUserController = async (req, res) => {
     await invalidateCodeEnvironmentConfigCache(tenantId).catch((error) => {
       logger.error('[deleteUserController] code environment cache invalidation failed:', error);
     });
-    await purgeAgentTriggerDeliveriesForUser(user.id);
+    /* The account is gone, so this cannot fail the request. The service wakes its purge
+     * recovery, which finishes what is left. */
+    await purgeAgentTriggerDeliveriesForUser(user.id).catch((error) => {
+      logger.error('[deleteUserController] Failed to purge trigger deliveries', error);
+    });
     logger.info(`User deleted account. ID: ${user.id} Tenant: ${tenantId ?? 'none'}`);
     res.status(200).send({ message: 'User deleted' });
   } catch (err) {

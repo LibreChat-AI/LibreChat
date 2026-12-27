@@ -290,6 +290,21 @@ describe('deleteUserController - session hint', () => {
   });
 });
 
+describe('deleteUserController - cleanup after the account is gone', () => {
+  it('reports success when removing the queued deliveries fails after the account is deleted', async () => {
+    const req = { user: { id: USER_ID, _id: USER_ID, email: 'a@b.com' }, body: {} };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    mockPurgeAgentTriggerDeliveriesForUser.mockRejectedValue(new Error('delivery store down'));
+
+    await deleteUserController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith({ message: 'User deleted' });
+    expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+  });
+});
+
 describe('deleteUserController - 2FA enforcement', () => {
   it('deletes stored files when the DELETE arrives without a body', async () => {
     const files = [{ file_id: 'file-1', filepath: '/uploads/a', source: 'local' }];

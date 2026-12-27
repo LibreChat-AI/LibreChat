@@ -345,7 +345,10 @@ async function gracefulExit(code = 0) {
         console.error('Failed to delete code environment records after account deletion:', error),
       );
     }
-    await runAsSystem(() => methods.deleteAgentTriggerDeliveriesByUser(uid));
+    /* The account is gone; a server's purge recovery finishes what is left. */
+    await runAsSystem(() => methods.deleteAgentTriggerDeliveriesByUser(uid)).catch((error) =>
+      console.error('Failed to purge trigger deliveries after account deletion:', error),
+    );
   } finally {
     // RESTORE BEFORE RELEASING THE FENCE. While the user-deletion fence is still armed, new
     // schedule writes/claims are refused, so this restore cannot race an owner PATCH nor be

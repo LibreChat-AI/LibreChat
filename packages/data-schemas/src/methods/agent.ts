@@ -2532,16 +2532,21 @@ export function createAgentMethods(
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
-      await Promise.all([
-        removeAllPermissions({
-          resourceType: ResourceType.AGENT,
-          resourceId: agent._id,
-        }),
-        removeAllPermissions({
-          resourceType: ResourceType.REMOTE_AGENT,
-          resourceId: agent._id,
-        }),
-      ]);
+      /* The agent is gone and a repeat cannot find it, so this cannot fail the request. */
+      try {
+        await Promise.all([
+          removeAllPermissions({
+            resourceType: ResourceType.AGENT,
+            resourceId: agent._id,
+          }),
+          removeAllPermissions({
+            resourceType: ResourceType.REMOTE_AGENT,
+            resourceId: agent._id,
+          }),
+        ]);
+      } catch (error) {
+        logger.error('[deleteAgent] Error removing agent permissions', error);
+      }
       try {
         await removeAgentIdsFromEdges(Agent, [deletedAgent.id], deletedAgent.tenantId ?? null);
       } catch (error) {

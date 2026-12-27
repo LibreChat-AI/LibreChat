@@ -353,15 +353,23 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         codeEnvironmentCleanupSafe = false;
         logger.error('[adminUsers] failed to revoke code environment workers:', id, error);
       }
-      await purgeAgentTriggerDeliveriesForUser(id);
+      /* The account is gone, so nothing from here on fails the request. The trigger service
+       * wakes its purge recovery, which finishes what is left. */
+      await purgeAgentTriggerDeliveriesForUser(id).catch((error: unknown) => {
+        logger.error('[adminUsers] failed to purge trigger deliveries:', id, error);
+      });
 
       if (targetUser?.role === SystemRoles.ADMIN) {
-        const remaining = await countUsers({ role: SystemRoles.ADMIN });
-        if (remaining === 0) {
-          logger.error(
-            `[adminUsers] CRITICAL: last admin deleted via race condition, user: ${id}. ` +
-              'Manual DB intervention required to restore an ADMIN user.',
-          );
+        try {
+          const remaining = await countUsers({ role: SystemRoles.ADMIN });
+          if (remaining === 0) {
+            logger.error(
+              `[adminUsers] CRITICAL: last admin deleted via race condition, user: ${id}. ` +
+                'Manual DB intervention required to restore an ADMIN user.',
+            );
+          }
+        } catch (error) {
+          logger.error('[adminUsers] failed to count the remaining admins:', id, error);
         }
       }
 
