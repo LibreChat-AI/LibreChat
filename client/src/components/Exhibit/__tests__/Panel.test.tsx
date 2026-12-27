@@ -248,6 +248,23 @@ describe('the mark of a public link', () => {
     expect(link).toHaveBeenCalledTimes(1);
   });
 
+  it('goes when the link ends while the page is open', async () => {
+    link.mockResolvedValue(linkUntil(new Date(Date.now() + 1_500).toISOString()));
+    openOffered();
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'true'));
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'false'), {
+      timeout: 4_000,
+    });
+  });
+
+  it('stays with an end that is further away than a timer can wait', async () => {
+    link.mockResolvedValue(linkUntil(new Date(Date.now() + 90 * day).toISOString()));
+    openOffered();
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'true'));
+    await settle();
+    expect(share()).toHaveAttribute('data-linked', 'true');
+  });
+
   it.each([
     ['there is none', { link: null }],
     ['it has ended', linkUntil(new Date(Date.now() - day).toISOString())],
