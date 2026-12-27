@@ -166,6 +166,8 @@ export interface Setup {
   host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
+  timed?: boolean;
   /** How long a run waits for an approval. */
   approvalSeconds?: number;
   /**

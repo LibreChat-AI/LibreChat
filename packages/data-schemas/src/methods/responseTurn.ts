@@ -40,6 +40,8 @@ export interface ResponseTurnWrites {
     | 'langfuseSampled'
     | 'langfuseDestinationIds'
     | 'langfuseRunId'
+    /** When a message of the person was sent, if a later prompt states that. */
+    | 'createdAt'
   >[];
 }
 
