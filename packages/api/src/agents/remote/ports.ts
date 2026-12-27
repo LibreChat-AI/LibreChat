@@ -71,6 +71,7 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { openRemoteMemories } from './memories';
 import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
+import type { WebHistoryHost } from './webHistory';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
 import type { KeyInput } from '~/apiKeys/grants';
@@ -189,6 +190,7 @@ export interface RemoteRunDb
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
     Pick<MessageMethods, 'addToolRating'>,
     Pick<FileInputHost, 'getOwnedFiles'>,
+    Pick<WebHistoryHost, 'getOwnedFileContents'>,
     Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,
     Pick<ResponsePersistenceDependencies, 'saveConvo' | 'saveMessage'>,
     Pick<Parameters<typeof loadForegroundResponseHistory>[1], 'getMessages'>,

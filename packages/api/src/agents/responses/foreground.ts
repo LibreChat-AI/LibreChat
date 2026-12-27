@@ -7,6 +7,7 @@ import {
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
 import type {
+  IMessage,
   AppConfig,
   ResponseTurnWrites,
   IAgentEventActorContextMeta,
@@ -31,6 +32,7 @@ import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseReasoningReceipt } from './reasoning';
 import type { McpIdentityAgent } from '../mcpIdentity';
 import type { SkillPrimeContentPart } from '../skills';
+import type { EventTrigger } from '../events/turn';
 import type { InternalMessage } from './service';
 import {
   ResponsePersistenceError,
@@ -79,7 +81,37 @@ export function withResponsePersistenceErrors(handler: RequestHandler): RequestH
   };
 }
 
-export interface ResponseHistoryMessage extends StoredResponseMessage {
+/** What web chat stores beside the text of a person's message. */
+export interface WebMessageExtras {
+  files?: { file_id: string }[];
+  quotes?: string[];
+  trigger?: EventTrigger;
+}
+
+/** Reads the extras of a stored message. */
+function readWebExtras({
+  files,
+  quotes,
+  trigger,
+}: Pick<IMessage, 'files' | 'quotes' | 'trigger'>): WebMessageExtras {
+  const known = (files ?? []).flatMap((file) =>
+    file != null &&
+    typeof file === 'object' &&
+    'file_id' in file &&
+    typeof file.file_id === 'string'
+      ? [{ file_id: file.file_id }]
+      : [],
+  );
+  return {
+    ...(known.length && { files: known }),
+    ...(quotes?.length && { quotes }),
+    ...(trigger && { trigger }),
+  };
+}
+
+export interface ResponseHistoryMessage
+  extends StoredResponseMessage,
+    Pick<IMessage, 'files' | 'quotes' | 'trigger'> {
   content?: unknown;
   metadata?: Record<string, unknown>;
   contextMeta?: Partial<IAgentEventActorContextMeta>;
@@ -103,7 +135,11 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
-  > & { pendingClientCalls?: FunctionCallItem[]; responseReasoning?: ResponseReasoningReceipt[] };
+  > &
+  WebMessageExtras & {
+    pendingClientCalls?: FunctionCallItem[];
+    responseReasoning?: ResponseReasoningReceipt[];
+  };
 
 const responseOrigin = z.object({ responseId: z.string(), callIds: z.array(z.string()).min(1) });
 
@@ -298,6 +334,7 @@ export async function loadForegroundResponseHistory(
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.createdAt && { createdAt: message.createdAt }),
+        ...(message.isCreatedByUser && !message.isUserSubmitted && readWebExtras(message)),
         ...(message.text !== undefined && { text: message.text }),
         ...(typeof message.isUserSubmitted === 'boolean' && {
           isUserSubmitted: message.isUserSubmitted,
