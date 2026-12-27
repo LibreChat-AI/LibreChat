@@ -11,6 +11,7 @@ import {
   InputOTPSlot,
   OGDialog,
   InputOTP,
+  Alert,
   Spinner,
   Button,
   Label,
@@ -20,6 +21,7 @@ import type { TDeleteUserRequest } from 'librechat-data-provider';
 import BackupCodeInput, { isBackupCode } from '~/components/Auth/BackupCodeInput';
 import { useDeleteUserMutation } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
+import useAccountFailure from './useAccountFailure';
 import Row from '~/components/Nav/Settings/Row';
 import { LocalizeFunction } from '~/common';
 import { useLocalize } from '~/hooks';
@@ -28,7 +30,13 @@ import { cn } from '~/utils';
 const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolean }) => {
   const localize = useLocalize();
   const { user, logout } = useAuthContext();
-  const { mutate: deleteUser, isLoading: isDeleting } = useDeleteUserMutation({
+  const describeFailure = useAccountFailure();
+  const {
+    mutate: deleteUser,
+    isLoading: isDeleting,
+    error: failure,
+    reset,
+  } = useDeleteUserMutation({
     onSuccess: () => logout(),
   });
 
@@ -65,7 +73,13 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
 
   return (
     <>
-      <OGDialog open={isDialogOpen} onOpenChange={setDialogOpen}>
+      <OGDialog
+        open={isDialogOpen}
+        onOpenChange={(open) => {
+          setDialogOpen(open);
+          if (!open && !isDeleting) reset();
+        }}
+      >
         <Row id="delete-account-label" label={localize('com_nav_delete_account')}>
           <OGDialogTrigger asChild>
             <Button
@@ -142,6 +156,7 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
                 </Button>
               </div>
             )}
+            {failure != null && <Alert variant="error">{describeFailure(failure)}</Alert>}
             {renderDeleteButton(handleDeleteUser, isDeleting, isLocked || !otpReady, localize)}
           </div>
         </OGDialogContent>

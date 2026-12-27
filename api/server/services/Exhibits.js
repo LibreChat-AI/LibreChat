@@ -63,8 +63,21 @@ const startArtifactSweep = createArtifactSweeper({
 
 const check = createArtifactAccess({ db, hasCapability });
 
+const filter = createArtifactFilter({ db });
+
+const publicLinks = createPublicLinks({
+  db,
+  check,
+  filter,
+  logger,
+  isBanned,
+  getAppConfig,
+  env: process.env,
+});
+
 const artifactService = createArtifactService({
   hasCapability,
+  links: publicLinks,
   db,
   store,
   logger,
@@ -128,7 +141,7 @@ const linkHandlers = createLinkHandlers({
   openLink: openPublicLink,
   findHidden: createHiddenPlaces({ db, check, openLink: openPublicLink }),
   audit: createPublicLinkAuditor(db.recordAuditEntry),
-  links: createPublicLinks({ db, check, logger, env: process.env }),
+  links: publicLinks,
 });
 
 const liveHandlers = createLiveHandlers({
@@ -143,7 +156,7 @@ const liveHandlers = createLiveHandlers({
 const chatArtifacts = createChatArtifacts({
   db,
   check,
-  filter: createArtifactFilter({ db }),
+  filter,
   isBanned,
   getAppConfig,
   env: process.env,

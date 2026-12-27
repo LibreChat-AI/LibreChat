@@ -188,6 +188,29 @@ export function getLangChainErrorCode(error: unknown): string | undefined {
   return parseLangChainErrorCode(message);
 }
 
+/** Our own words for the refusal below, for callers and clients that cannot localize its code. */
+export const REASONING_TOOLS_MESSAGE =
+  'This model cannot reason and use tools together through the Chat Completions API. Turn on "Use Responses API" in the settings of the agent or chat, or set its reasoning effort to none.';
+
+/**
+ * Whether the provider refused tools on Chat Completions because the model reasons. The status and
+ * the parameter the provider names decide where it sends them; its text only tells this refusal
+ * from others about the same parameter, and stands alone where a gateway dropped the rest.
+ */
+export function isReasoningToolsRefusal(error: unknown): boolean {
+  if (error == null || typeof error !== 'object' || getProviderStatus(error) !== 400) {
+    return false;
+  }
+  const message = readErrorProperty(error, 'message');
+  if (typeof message !== 'string') {
+    return false;
+  }
+  const param = readErrorProperty(error, 'param');
+  return param == null
+    ? /function tools with reasoning_effort are not supported/i.test(message)
+    : param === 'reasoning_effort' && /\btools?\b/i.test(message) && message.includes('/responses');
+}
+
 export interface LangChainErrorOptions {
   /**
    * Whether the provider's own message may ride along as `info`. A gateway in front of the provider
@@ -214,6 +237,9 @@ export function resolveLangChainError(
   error: unknown,
   options: LangChainErrorOptions = {},
 ): string | undefined {
+  if (isReasoningToolsRefusal(error)) {
+    return `${REASONING_TOOLS_MESSAGE}\n${JSON.stringify({ type: ErrorTypes.REASONING_TOOLS_REFUSED })}`;
+  }
   const code = getLangChainErrorCode(error);
   const tagged = code == null ? undefined : LANGCHAIN_ERROR_TYPES[code];
   let type = tagged;

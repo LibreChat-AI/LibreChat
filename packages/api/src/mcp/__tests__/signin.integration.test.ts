@@ -388,7 +388,7 @@ describe('a sign-in the model asks for', () => {
               loadedTools: toolNames.map((name) =>
                 createTool(
                   async (args: { message: string }) => {
-                    const result = await connection?.client.callTool({
+                    const result = await connection?.['client'].callTool({
                       name: name.split('_mcp_')[0],
                       arguments: args,
                     });

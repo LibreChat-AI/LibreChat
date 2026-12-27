@@ -1,5 +1,6 @@
 import {
   CodeUploadsNotConfiguredError,
+  UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
   UnsupportedTextEncodingError,
 } from '~/files/upload/errors';
@@ -515,6 +516,14 @@ describe('resolveUploadErrorMessage', () => {
       expect(
         resolveUploadErrorMessage(new UnsupportedProviderAudioError(), undefined, redact),
       ).toBe('com_error_files_provider_audio_format');
+    },
+  );
+  it.each([false, true])(
+    'preserves the localized error of a type the model cannot read (redaction=%s)',
+    (redact) => {
+      expect(resolveUploadErrorMessage(new UnsupportedProviderFileError(), undefined, redact)).toBe(
+        'com_error_files_provider_type',
+      );
     },
   );
   it.each([false, true])(

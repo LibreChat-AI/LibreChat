@@ -95,6 +95,7 @@ import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
 export type { FileClaims, FileClaimsQuery } from './fileStorage';
+export type { ArtifactLinkBasis, LinkPublisher } from './exhibit/link';
 export type { ServedArtifact, ServedArtifactKey, ServedArtifactFile } from './exhibit/serve';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
@@ -248,6 +249,7 @@ import {
   validateSkillName,
   validateSkillBody,
   validateRelativePath,
+  PACKAGE_PATH_CHARS,
   validateSkillFrontmatter,
   getCanonicalSkillFrontmatterKey,
   normalizeSkillFrontmatterKeys,
@@ -370,6 +372,7 @@ export {
   validateSkillName,
   validateSkillBody,
   validateRelativePath,
+  PACKAGE_PATH_CHARS,
   validateSkillFrontmatter,
   getCanonicalSkillFrontmatterKey,
   normalizeSkillFrontmatterKeys,

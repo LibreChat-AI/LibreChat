@@ -97,7 +97,7 @@ async function createConnection(tools: Tool[]) {
     serverConfig: appConfig,
     capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
   });
-  await connection.client.connect(clientTransport);
+  await connection['client'].connect(clientTransport);
   connection.emit('connectionChange', 'connected');
 
   return {
@@ -105,7 +105,7 @@ async function createConnection(tools: Tool[]) {
     notifyChanged: () => server.sendToolListChanged(),
     close: async () => {
       connection.removeAllListeners();
-      await connection.client.close().catch(() => undefined);
+      await connection['client'].close().catch(() => undefined);
       await server.close().catch(() => undefined);
     },
   };

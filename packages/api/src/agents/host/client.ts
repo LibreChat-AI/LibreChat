@@ -10,6 +10,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { TURN_GENERATION_HEADER } from './generation';
 import { releaseAgentStartup } from '../startup';
 import { RUN_HANDOVER_PATHS } from './handover';
+import { forbidRepeat } from '../repeat';
 import { isTurn } from './turn';
 
 /** Where runs execute, and the secret both sides know. */
@@ -144,6 +145,7 @@ export function sendRun(
       /** A chat turn with a request id starts once, however often it is asked for. */
       const repeatable = isTurn(protocol) && typeof handover.body.clientRequestId === 'string';
       if (connected && !repeatable) {
+        forbidRepeat(res);
         refuse(
           res,
           protocol,

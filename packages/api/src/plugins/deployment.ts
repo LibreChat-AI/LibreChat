@@ -11,6 +11,7 @@ import {
   DEPLOYMENT_PLUGIN_DATA_DIR_ENV,
   DEFAULT_DEPLOYMENT_PLUGIN_DATA_DIR,
 } from './constants';
+import { nameServers, nameSkills } from './names';
 import { loadPlugin } from './load';
 
 export interface DeploymentPluginOptions {
@@ -59,8 +60,8 @@ export function resolveDeploymentPluginDataDirectory(
 
 /**
  * Holds the plugins installed by the operator. Names are unique across the
- * registry: a later plugin declaring an already-claimed plugin name, skill
- * name, or MCP server name loses and the conflict is reported.
+ * registry: a later plugin declaring an already-claimed plugin name is refused,
+ * while its skills and MCP servers get names of their own.
  */
 export class DeploymentPluginRegistry {
   private readonly plugins: LoadedPlugin[] = [];
@@ -96,30 +97,35 @@ export class DeploymentPluginRegistry {
     }
     this.pluginsByName.set(plugin.manifest.name, plugin);
 
+    const skillNames = nameSkills(
+      plugin.skills.map((skill) => skill.name),
+      plugin.manifest.name,
+      new Set(this.skillsByName.keys()),
+    );
     for (const skill of plugin.skills) {
-      if (this.skillsByName.has(skill.name)) {
+      const name = skillNames.get(skill.name) ?? skill.name;
+      if (name !== skill.name) {
         plugin.diagnostics.push({
-          code: 'skill_invalid',
+          code: 'skill_renamed',
           severity: 'warning',
-          message: `Skill "${skill.name}" is already provided by another plugin and was skipped`,
+          message: `Skill "${skill.name}" is called "${name}" in LibreChat`,
           location: `${plugin.manifest.name}/skills/${skill.name}`,
         });
-        continue;
       }
-      this.skillsByName.set(skill.name, skill);
+      this.skillsByName.set(name, { ...skill, name });
     }
 
-    for (const server of plugin.mcpServers) {
-      if (this.serversByName.has(server.name)) {
+    const claimedServers = new Set(this.serversByName.keys());
+    for (const server of nameServers(plugin.mcpServers, plugin.manifest.name, claimedServers)) {
+      if (server.key !== server.name) {
         plugin.diagnostics.push({
-          code: 'mcp_server_invalid',
+          code: 'mcp_server_renamed',
           severity: 'warning',
-          message: `MCP server "${server.name}" is already provided by another plugin and was skipped`,
+          message: `MCP server "${server.name}" is called "${server.key}" in LibreChat and in its tool names`,
           location: `${plugin.manifest.name}/mcp.json`,
         });
-        continue;
       }
-      this.serversByName.set(server.name, server.options);
+      this.serversByName.set(server.key, server.options);
     }
 
     this.plugins.push(plugin);

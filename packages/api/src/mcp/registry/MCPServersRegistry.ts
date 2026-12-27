@@ -153,6 +153,7 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'serverInstructions',
   'customUserVars',
   'timeout',
+  'maxTimeout',
   'sseReadTimeout',
   'oauthRefreshWaitTimeout',
   'oauthRefreshCoordination',

@@ -121,6 +121,18 @@ Two optional settings of `endpoints.agents.host`, in milliseconds:
 Both processes call remote A2A agents: variables that `librechat.yaml` names for them have to be in
 both files.
 
+## Recording what answers cost
+
+The run process has the web process record what an answer cost, and tries again while that fails. Two
+optional settings of `endpoints.agents.host`, in milliseconds, at most 300000 each:
+
+- `chargeAwayMs` (180000): how long it goes on while the web process does not answer. Keep it longer
+  than a restart of the web process: up to 60 seconds to stop, and its start.
+- `chargeFailedMs` (30000): how long it goes on once the web process has answered that it could not
+  record it. The end of the answer waits for this.
+
+After that the cost is not recorded, and the log of the run process has the amounts.
+
 ## The database logins
 
 `mongodb-logins` runs before the two processes on every start. It creates the logins `root`,

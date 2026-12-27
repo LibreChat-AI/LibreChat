@@ -2,15 +2,19 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import type { TAzureGroupMap, TAzureModelConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 
-/** Native OpenAI only accepts cache options. Azure groups own their overrides. */
+/** Native OpenAI accepts only the options below. Azure groups own their overrides. */
 export function getOpenAIEndpointParameters(
   appConfig: AppConfig | undefined,
   endpoint: string,
   model?: string,
 ) {
   if (endpoint === EModelEndpoint.openAI) {
-    const options = appConfig?.endpoints?.openAI?.addParams?.prompt_cache_options;
-    return { addParams: options == null ? undefined : { prompt_cache_options: options } };
+    const { prompt_cache_options, useResponsesApi } = appConfig?.endpoints?.openAI?.addParams ?? {};
+    const addParams = {
+      ...(prompt_cache_options != null && { prompt_cache_options }),
+      ...(useResponsesApi != null && { useResponsesApi }),
+    };
+    return { addParams: Object.keys(addParams).length > 0 ? addParams : undefined };
   }
   const { group, config } = getAzureModelConfig(appConfig, endpoint, model);
   return {

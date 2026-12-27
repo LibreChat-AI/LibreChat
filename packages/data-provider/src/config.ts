@@ -2889,6 +2889,16 @@ export const agentsEndpointSchema = baseEndpointSchema
           programPingMs: z.number().int().min(1000).max(300000).default(15000),
           /** After how long without a sign of the other side the connection and the program end. */
           programIdleMs: z.number().int().min(2000).max(600000).default(45000),
+          /**
+           * How long the run process goes on trying to record what an answer cost while the web
+           * process does not answer, such as during its restart: 60 seconds to stop, and its start.
+           */
+          chargeAwayMs: z.number().int().min(1000).max(300000).default(180000),
+          /**
+           * How long it goes on once the web process has answered that it could not record it. The
+           * end of the answer waits for this.
+           */
+          chargeFailedMs: z.number().int().min(1000).max(300000).default(30000),
         })
         .strict()
         .optional(),
@@ -7158,7 +7168,11 @@ const endpointsSchema = z
     [EModelEndpoint.openAI]: modelListEndpointSchema
       .extend({
         addParams: z
-          .object({ prompt_cache_options: openAICacheOptionsSchema.optional() })
+          .object({
+            prompt_cache_options: openAICacheOptionsSchema.optional(),
+            /** Decides the API for every request, for a reverse proxy LibreChat cannot tell apart. */
+            useResponsesApi: z.boolean().optional(),
+          })
           .optional(),
       })
       .optional(),
@@ -8524,6 +8538,14 @@ export enum ErrorTypes {
    */
   CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
   /**
+   * The code environment did not take a file that the code of this turn needs.
+   */
+  CODE_FILES_REFUSED = 'code_files_refused',
+  /**
+   * The same, when the only reason was the code environment's rate limit.
+   */
+  CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
+  /**
    * The server that was writing the answer is gone.
    */
   RUN_PROCESS_LOST = 'run_process_lost',
@@ -8687,6 +8709,10 @@ export enum ErrorTypes {
    * Provider accepted the request, then sent nothing for longer than the model response timeout
    */
   MODEL_STREAM_STALLED = 'model_stream_stalled',
+  /**
+   * Provider refuses tools on Chat Completions while the model reasons
+   */
+  REASONING_TOOLS_REFUSED = 'reasoning_tools_refused',
   /**
    * An agent model provider failed and the run could not recover.
    */

@@ -18,10 +18,15 @@ describe('isSafeSkillFilePath', () => {
     expect(isSafeSkillFilePath('')).toBe(false);
   });
 
+  it('accepts the file names an installed plugin may bring', () => {
+    expect(isSafeSkillFilePath('references/guide file.md')).toBe(true);
+    expect(isSafeSkillFilePath('資料/100%20.md')).toBe(true);
+  });
+
   it('rejects disallowed characters', () => {
-    expect(isSafeSkillFilePath('guide file.md')).toBe(false);
     expect(isSafeSkillFilePath('guide\0.md')).toBe(false);
-    expect(isSafeSkillFilePath('weird%20name.md')).toBe(false);
+    expect(isSafeSkillFilePath('guide\n.md')).toBe(false);
+    expect(isSafeSkillFilePath('references\\guide.md')).toBe(false);
   });
 });
 

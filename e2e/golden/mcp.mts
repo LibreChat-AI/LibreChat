@@ -18,7 +18,7 @@ export interface Call {
 const PREFIX = 'x-golden-';
 const SERVERS = new Set([
   ...['plain', 'bound', 'parented', 'locked', 'exchanged'],
-  ...['valued', 'keyed', 'renewed'],
+  ...['valued', 'keyed', 'renewed', 'placed'],
 ]);
 /** What `/token` hands out and `/locked` then accepts. */
 const ACCESS = 'golden-access';
@@ -33,6 +33,7 @@ const PICTURE =
  * - `/locked`: answers 401 without the token that `/token` gives for a sign-in
  * - `/exchanged` and `/keyed`: take any token and note it in `bearers`
  * - `/valued`: a header made from a value the person saved
+ * - `/placed`: an address made from one
  * - `/renewed`: answers 401 without the latest token that `/grant` gave, until `expire`
  */
 export class Mcp {
@@ -167,6 +168,11 @@ export class Mcp {
       /* Far enough apart for the app to have handled one answer when the next arrives. */
       round.forEach(({ answer }, index) => setTimeout(answer, index * 150));
     });
+  }
+
+  /** What a server was asked since the last `clear`, also apart from tool calls. */
+  asked(server: string): string[] {
+    return this.calls.filter((call) => call.server === server).map(({ method }) => method);
   }
 
   /** How many connections to a server the app has opened and not ended. */

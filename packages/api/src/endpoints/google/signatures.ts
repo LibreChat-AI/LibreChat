@@ -17,6 +17,9 @@ export type GoogleThoughtSignatures = {
   calls?: Record<string, string>;
 };
 
+/** What a stored message tells about the signatures it holds. */
+export type SignedRow = Pick<TMessage, 'messageId' | 'isCreatedByUser' | 'metadata'>;
+
 type ModelOutput = {
   content?: unknown;
   additional_kwargs?: Record<string, unknown>;
@@ -63,7 +66,7 @@ export function collectGoogleThoughtSignatures(
 /** Reattach only unchanged provider parts from this assistant's persisted history row. */
 export function restoreGoogleThoughtSignatures(
   messages: readonly BaseMessage[],
-  history: readonly Pick<TMessage, 'messageId' | 'isCreatedByUser' | 'metadata'>[],
+  history: readonly Partial<SignedRow>[],
   agents: readonly { provider?: string | null }[],
 ): void {
   if (
@@ -75,6 +78,7 @@ export function restoreGoogleThoughtSignatures(
   for (const row of history) {
     const saved = row.metadata?.thoughtSignatures;
     if (
+      row.messageId &&
       row.isCreatedByUser === false &&
       saved &&
       typeof saved === 'object' &&

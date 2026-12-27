@@ -46,7 +46,7 @@ function createConnection(toolFilter?: MCPOptions['toolFilter']): MCPConnection 
     serverConfig,
     useSSRFProtection: false,
   });
-  conn.client.listTools = jest.fn().mockResolvedValue({ tools: SERVER_TOOLS });
+  conn['client'].listTools = jest.fn().mockResolvedValue({ tools: SERVER_TOOLS });
   return conn;
 }
 
@@ -88,7 +88,7 @@ describe('MCPConnection.fetchTools toolFilter', () => {
   it('filters across paginated tools/list without letting excluded tools exhaust TOOLS_LIST_MAX_TOOLS', async () => {
     mcpConfig.TOOLS_LIST_MAX_TOOLS = 2;
     const conn = createConnection({ include: ['searchConfluence', 'searchJira'] });
-    conn.client.listTools = jest
+    conn['client'].listTools = jest
       .fn()
       .mockResolvedValueOnce({
         tools: [
@@ -106,6 +106,6 @@ describe('MCPConnection.fetchTools toolFilter', () => {
 
     expect(snapshot.complete).toBe(true);
     expect(toolNames(snapshot.tools)).toEqual(['searchConfluence', 'searchJira']);
-    expect(conn.client.listTools).toHaveBeenCalledTimes(2);
+    expect(conn['client'].listTools).toHaveBeenCalledTimes(2);
   });
 });

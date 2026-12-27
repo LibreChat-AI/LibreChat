@@ -1,6 +1,8 @@
 /// <reference types="jest" />
 import http from 'http';
+import type { AddressInfo } from 'net';
 import {
+  createExitSignal,
   getShutdownSignal,
   runStartupCleanup,
   runFailureShutdown,
@@ -139,6 +141,51 @@ describe('setupGracefulShutdown', () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
+  it('does not wait for a page that goes on asking on a kept connection', async () => {
+    let stream: http.ServerResponse | undefined;
+    const live = http.createServer((req, res) => {
+      if (req.url !== '/stream') return void res.end();
+      stream = res;
+      res.write('data');
+    });
+    await new Promise<void>((resolve) => live.listen(0, '127.0.0.1', resolve));
+    const { port } = live.address() as AddressInfo;
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    let left = false;
+    const ask = (path: string, begun?: () => void) =>
+      new Promise<void>((resolve) => {
+        http
+          .get({ host: '127.0.0.1', port, path, agent }, (res) => {
+            begun?.();
+            res.resume().on('end', resolve);
+          })
+          .on('error', () => {
+            left = true;
+            resolve();
+          });
+      });
+    let page: Promise<void> | undefined;
+    const patience = setTimeout(() => (left = true), 8_000);
+    await new Promise<void>((streaming) => {
+      page = (async () => {
+        await ask('/stream', streaming);
+        while (!left) {
+          await ask('/status');
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      })();
+    });
+    registerShutdownTask('streams', () => void stream?.end(), { phase: 'pre-drain' });
+
+    const started = Date.now();
+    await expect(runGracefulShutdown(live)).resolves.toBe(0);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    left = true;
+    clearTimeout(patience);
+    await page;
+    agent.destroy();
+  }, 20_000);
+
   it('closes the server and exits 0 on SIGINT', async () => {
     const closeSpy = jest
       .spyOn(server, 'close')
@@ -201,6 +248,21 @@ describe('setupGracefulShutdown', () => {
     await flush();
     expect(closeSpy).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('announces a forced exit five seconds ahead', () => {
+    jest.useFakeTimers();
+    const exiting = createExitSignal();
+    jest.advanceTimersByTime(120_000);
+    expect(exiting.aborted).toBe(false);
+    jest.spyOn(server, 'close').mockImplementation(() => server);
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    jest.advanceTimersByTime(54_999);
+    expect(exiting.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(exiting.aborted).toBe(true);
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('is idempotent — a second signal does not trigger another shutdown', async () => {

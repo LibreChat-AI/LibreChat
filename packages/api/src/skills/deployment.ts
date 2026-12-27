@@ -9,6 +9,7 @@ import {
   partitionIssues,
   validateSkillName,
   validateSkillBody,
+  PACKAGE_PATH_CHARS,
   validateRelativePath,
   inferSkillFileCategory,
   validateSkillFrontmatter,
@@ -253,9 +254,12 @@ type SkillLink = SkillFilePath & {
 };
 
 export type SkillIdentity = {
-  /** Namespace for the deterministic skill id; keeps same-named skills from different sources distinct. */
+  /** Namespace for the deterministic skill and file ids; keeps same-named skills from different sources distinct. */
   idNamespace?: string;
-  /** Agent Plugins package that contributed the skill, when it came from one. */
+  /**
+   * Agent Plugins package that contributed the skill, when it came from one. Its skill may carry a
+   * reserved word as name: the plugin registry gives such a skill another one.
+   */
   plugin?: string;
   filePolicy?: SkillFilePolicy;
 };
@@ -734,7 +738,11 @@ export async function loadSkillFromDirectory(
       })),
     );
   }
-  const { errors, warnings } = partitionIssues(issues);
+  const { errors, warnings } = partitionIssues(
+    identity.plugin === undefined
+      ? issues
+      : issues.filter((issue) => issue.code !== 'RESERVED_WORD'),
+  );
   if (errors.length > 0) {
     throw new Error(
       `${skillDirectory.relativeDirectory}/${SKILL_MD}: ${errors
@@ -758,6 +766,7 @@ export async function loadSkillFromDirectory(
     skillDirectory: skillDirectory.directory,
     rootDirectory,
     filePolicy: identity.filePolicy,
+    idNamespace: identity.idNamespace,
   });
   return {
     _id: skillId,
@@ -792,12 +801,14 @@ async function loadDeploymentSkillFiles({
   skillDirectory,
   rootDirectory,
   filePolicy,
+  idNamespace = 'deployment-skill',
 }: {
   skillId: Types.ObjectId;
   skillName: string;
   skillDirectory: string;
   rootDirectory: string;
   filePolicy?: SkillFilePolicy;
+  idNamespace?: string;
 }): Promise<DeploymentSkillFile[]> {
   const { files: collected, links } = await scanSkillDirectory(skillDirectory);
   if (filePolicy !== undefined) {
@@ -805,8 +816,9 @@ async function loadDeploymentSkillFiles({
   } else if (links.length > 0) {
     throw new Error(`${links[0].relativePath}: symlinks are not allowed in deployment skills`);
   }
+  const chars = filePolicy === undefined ? undefined : PACKAGE_PATH_CHARS;
   const files = collected.filter(({ relativePath, filePath }) => {
-    const issues = validateRelativePath(relativePath);
+    const issues = validateRelativePath(relativePath, chars);
     if (issues.length === 0) {
       return true;
     }
@@ -824,12 +836,10 @@ async function loadDeploymentSkillFiles({
         const mimeType = guessMimeType(relativePath);
         const cache = await readCachedFileContent(filePath, stat.size);
         return {
-          _id: stableObjectId(`deployment-skill-file:${skillName}:${relativePath}`),
+          _id: stableObjectId(`${idNamespace}-file:${skillName}:${relativePath}`),
           skillId,
           relativePath,
-          file_id: stableObjectId(
-            `deployment-skill-file-id:${skillName}:${relativePath}`,
-          ).toString(),
+          file_id: stableObjectId(`${idNamespace}-file-id:${skillName}:${relativePath}`).toString(),
           filename: path.basename(relativePath),
           filepath: filePath,
           source: DEPLOYMENT_SKILL_FILE_SOURCE,

@@ -1,4 +1,3 @@
-import { normalizeServerName } from 'librechat-data-provider';
 import type { PluginDiagnostic, PluginMcpOptions, PluginMcpServer } from './types';
 import type { AgentPluginsVersion } from './constants';
 import {
@@ -40,13 +39,6 @@ const CLIENT_HEADERS = new Set([
   'mcp-session-id',
   'transfer-encoding',
 ]);
-
-/**
- * Server names become keys on plain configuration objects downstream. These
- * survive tool-name normalization unchanged, so they are refused here to keep a
- * package from reaching a prototype setter.
- */
-const RESERVED_SERVER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface PluginMcpContext {
   /** Filesystem-resolved plugin root. */
@@ -431,25 +423,6 @@ export async function readMcpConfig(
 
   const servers: PluginMcpServer[] = [];
   for (const [name, value] of Object.entries(document.mcpServers)) {
-    /**
-     * Tool keys embed `normalizeServerName(name)` while request-time resolution
-     * looks the server up by its raw name. A name that changes under
-     * normalization publishes tools nothing can resolve, so it is rejected here
-     * rather than failing silently at request time.
-     */
-    if (RESERVED_SERVER_NAMES.has(name)) {
-      diagnostics.push(invalidServer(name, `"${name}" is a reserved MCP server name`));
-      continue;
-    }
-    if (normalizeServerName(name) !== name) {
-      diagnostics.push(
-        invalidServer(
-          name,
-          `"${name}" is not a stable MCP server name; use only the characters preserved by tool naming (it would become "${normalizeServerName(name)}")`,
-        ),
-      );
-      continue;
-    }
     const result = await readServer(name, value, context, diagnostics);
     if ('error' in result) {
       diagnostics.push(result.error);

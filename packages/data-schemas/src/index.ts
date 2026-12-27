@@ -247,6 +247,7 @@ export {
   validateSkillName,
   validateSkillBody,
   validateRelativePath,
+  PACKAGE_PATH_CHARS,
   inferSkillFileCategory,
   filterExistingSkillIds,
   validateSkillFrontmatter,

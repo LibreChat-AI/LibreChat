@@ -1,4 +1,4 @@
-import { ErrorTypes, ResourceType } from 'librechat-data-provider';
+import { ResourceType } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { RemoteAgentHelpers, RemoteAgentPorts, RemoteAgentWiring } from './express';
 import type { RemoteAgentServices } from './ports';
@@ -8,7 +8,6 @@ import { ContentFilterError } from '~/middleware/contentFilter';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createRemoteAgentPorts } from './express';
 import { getRequestMemories } from '../memory';
-import { ModelNoAnswerError } from '../errors';
 
 type Http = Parameters<RemoteAgentPorts['chat']>[1];
 type Envelope = Parameters<RemoteAgentPorts['chat']>[0];
@@ -387,9 +386,9 @@ describe('createRemoteAgentPorts', () => {
   });
 
   it.each(['chat', 'responses'] as const)(
-    'tells the client of a %s run not to repeat it when its model gave no answer',
+    'tells the client of a failed %s run not to repeat it once it has used its model',
     (protocol) => {
-      const fail = (error: Error) => {
+      const fail = (spent: boolean) => {
         const http = createHttp();
         Object.assign(http.res, { setHeader: jest.fn() });
         Object.assign(http.req, { config: {} });
@@ -401,13 +400,11 @@ describe('createRemoteAgentPorts', () => {
                 { ...envelope, protocol: 'responses', payload: { model: 'agent-1', input: 'Hi' } },
                 http,
               );
-        output.executionError(error, error.message);
+        output.executionError(new Error('The provider is down'), 'The run failed', spent);
         return jest.mocked(http.res.setHeader).mock.calls;
       };
-      expect(fail(new ModelNoAnswerError(ErrorTypes.MODEL_NO_ANSWER))).toEqual([
-        ['x-should-retry', 'false'],
-      ]);
-      expect(fail(new Error('The provider is down'))).toEqual([]);
+      expect(fail(true)).toEqual([['x-should-retry', 'false']]);
+      expect(fail(false)).toEqual([]);
     },
   );
 
@@ -423,7 +420,7 @@ describe('createRemoteAgentPorts', () => {
       Object.assign(http.res, { headersSent: true });
       Object.assign(http.req, { config });
       const fail = jest.fn();
-      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, fail);
+      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, true, fail);
       expect(http.res.json).not.toHaveBeenCalled();
       expect(fail).toHaveBeenCalledTimes(1);
       return fail.mock.calls[0][0];

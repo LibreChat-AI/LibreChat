@@ -8,6 +8,7 @@ import type { ContextUpdateMessage, HistoryContextInput } from '../contextUpdate
 import type { FormatTranscriptDeps, TranscriptAgent } from '../transcript';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
+import type { SignedRow } from '~/endpoints/google/signatures';
 import type { buildAgentScopedContext } from '../attachments';
 import type { InternalMessage } from '../responses/service';
 import type { RunInstructions } from '../instructions/run';
@@ -18,6 +19,10 @@ import type { ServerRequest } from '~/types/http';
 import type { FileInputHost } from './documents';
 import type { AgentWithTools } from '../context';
 import type { RunToolSetConfig } from '../tools';
+import {
+  getGoogleHistoryFormatOptions,
+  restoreGoogleThoughtSignatures,
+} from '~/endpoints/google/signatures';
 import {
   convertMessages as defaultConvertMessages,
   mergeLeadingSystemMessages,
@@ -340,7 +345,7 @@ export interface PrepareResponseRunPromptParams {
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
   modelBoundAgents: readonly RemotePromptAgent[];
-  previousMessages: InternalMessage[];
+  previousMessages: (InternalMessage & Partial<SignedRow>)[];
   requestInput?: string | InputItem[];
   /** The caller's own instructions for this response, added after those of the agent. */
   instructions?: string;
@@ -436,16 +441,20 @@ export function prepareResponseRunPrompt(
       primary: primaryConfig as TranscriptAgent,
       others: handoffList as Iterable<RunToolSetConfig>,
       skillAgents: modelBoundAgents,
-      format: ({ tools, fresh }) =>
-        formatResponseMessages(
+      format: ({ tools, fresh }) => {
+        const { preserveTextContent } = getGoogleHistoryFormatOptions(modelBoundAgents);
+        const transcript = formatResponseMessages(
           stripUnresolvedToolCallParts(
             stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
           ),
           tools,
           modelBoundAgents.some(shouldReplayReasoningContent),
-          hasResponseReasoning(previousMessages, requestInput),
+          preserveTextContent || hasResponseReasoning(previousMessages, requestInput),
           { bodies: skills, fresh },
-        ),
+        );
+        restoreGoogleThoughtSignatures(transcript.messages, previousMessages, modelBoundAgents);
+        return transcript;
+      },
       onSkillPrimed,
       logger,
       label: 'Responses API',
