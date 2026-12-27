@@ -935,8 +935,7 @@ describe('createAdminLangfuseHandlers', () => {
       expect(res.statusCode).toBe(200);
       expect(global.fetch).not.toHaveBeenCalled();
       expect(deps.patchConfigFields).toHaveBeenCalledTimes(1);
-      expect(deps.patchConfigFields.mock.calls[0][3]['langfuse.enabled']).toBe(true);
-      expect(deps.patchConfigFields.mock.calls[0][3]['langfuse.projectId']).toBe('project-1');
+      expect(deps.patchConfigFields.mock.calls[0][3]).toEqual({ 'langfuse.enabled': true });
       expect(deps.recordConnectionUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           tenant_id: 't1',
@@ -945,6 +944,64 @@ describe('createAdminLangfuseHandlers', () => {
           verification_result: 'skipped',
         }),
       );
+    });
+
+    it('keeps a connection saved while a toggle was in flight', async () => {
+      let stored: Record<string, unknown> = {
+        enabled: false,
+        destination: 'eu',
+        publicKey: 'pk-old',
+        secretKey: encryptV3('sk-old'),
+        projectId: 'project-old',
+      };
+      let holdToggle: (() => Promise<void>) | undefined;
+      const { handlers } = createHandlers({
+        findConfigByPrincipal: jest.fn(async () => {
+          const seen = baseConfigDoc({ ...stored });
+          const hold = holdToggle;
+          holdToggle = undefined;
+          await hold?.();
+          return seen;
+        }),
+        patchConfigFields: jest.fn(async (_pt, _pid, _pm, fields: Record<string, unknown>) => {
+          stored = { ...stored, ...rehydrate(fields) };
+          return baseConfigDoc({ ...stored });
+        }),
+      });
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(projectResponse('project-new')) as unknown as typeof fetch;
+      const replacement = mockRes();
+      holdToggle = () =>
+        handlers
+          .updateConnection(
+            mockReq({
+              body: {
+                enabled: false,
+                destination: 'us',
+                publicKey: 'pk-new',
+                secretKey: 'sk-new',
+              },
+            }),
+            replacement,
+          )
+          .then(() => undefined);
+      const toggle = mockRes();
+
+      await handlers.updateConnection(
+        mockReq({ body: { enabled: true, destination: 'eu', publicKey: 'pk-old' } }),
+        toggle,
+      );
+
+      expect(replacement.statusCode).toBe(200);
+      expect(toggle.statusCode).toBe(200);
+      expect(stored).toMatchObject({
+        enabled: true,
+        destination: 'us',
+        publicKey: 'pk-new',
+        projectId: 'project-new',
+      });
+      expect(toggle.body).toMatchObject({ destination: 'us', publicKey: 'pk-new' });
     });
 
     it('allows an existing connection to be disabled after its destination is removed', async () => {
@@ -973,11 +1030,7 @@ describe('createAdminLangfuseHandlers', () => {
       expect(res.statusCode).toBe(200);
       expect(global.fetch).not.toHaveBeenCalled();
       expect(deps.patchConfigFields).toHaveBeenCalledTimes(1);
-      expect(deps.patchConfigFields.mock.calls[0][3]).toMatchObject({
-        'langfuse.enabled': false,
-        'langfuse.destination': 'removed-destination',
-        'langfuse.publicKey': 'pk-lf-1',
-      });
+      expect(deps.patchConfigFields.mock.calls[0][3]).toEqual({ 'langfuse.enabled': false });
     });
 
     it('reactivates an inactive base config updated by the field patch', async () => {
