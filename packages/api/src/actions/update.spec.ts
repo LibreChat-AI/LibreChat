@@ -235,6 +235,7 @@ describe('action tool ownership across delete, update, and add', () => {
   const apiLower = b64('api.example.com');
   const apiUpper = b64('API.Example.com');
   const legacyHttps = 'aHR0cHM6Ly';
+  const legacyHttp = 'aHR0cDovL2';
 
   const makeStored = (entry: StoredActionSpec) => ({
     action_id: entry.id,
@@ -347,6 +348,27 @@ describe('action tool ownership across delete, update, and add', () => {
       ],
       { kind: 'delete', actionId: 'a1' },
       [`b_action_${legacyHttps}`],
+    ],
+    [
+      'delete listed action keeps unlisted legacy HTTP action tool sharing 10-char http prefix',
+      [`a_action_${apiLower}`, `b_action_${legacyHttp}`],
+      [
+        {
+          id: 'a1',
+          refDomain: apiLower,
+          domain: 'http://api.example.com',
+          ops: ['a'],
+        },
+        {
+          id: 'b1',
+          refDomain: legacyHttp,
+          domain: 'http://news.example.org',
+          ops: ['b'],
+          listed: false,
+        },
+      ],
+      { kind: 'delete', actionId: 'a1' },
+      [`b_action_${legacyHttp}`],
     ],
     [
       'delete one of two different HTTPS hosts drops its new-form and exclusive legacy tools while keeping shared legacy op',
@@ -539,6 +561,33 @@ describe('action tool ownership across delete, update, and add', () => {
         ops: ['c'],
       },
       [`b_action_${legacyHttps}`, `c_action_${weather}`],
+    ],
+    [
+      'update listed action keeps unlisted legacy HTTP action tool sharing 10-char http prefix',
+      [`a_action_${apiLower}`, `b_action_${legacyHttp}`],
+      [
+        {
+          id: 'a1',
+          refDomain: apiLower,
+          domain: 'http://api.example.com',
+          ops: ['a'],
+        },
+        {
+          id: 'b1',
+          refDomain: legacyHttp,
+          domain: 'http://news.example.org',
+          ops: ['b'],
+          listed: false,
+        },
+      ],
+      {
+        kind: 'update',
+        actionId: 'a1',
+        domain: 'http://api.example.com',
+        encoded: apiLower,
+        ops: ['c'],
+      },
+      [`b_action_${legacyHttp}`, `c_action_${apiLower}`],
     ],
     [
       'add a new HTTPS action keeps an existing host old-short tool with the same operation name',

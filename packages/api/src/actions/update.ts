@@ -204,13 +204,10 @@ function isSharedProtocolKey(key: string): boolean {
   if (key === httpsPrefix) {
     return true;
   }
-  if (Constants.ENCODED_DOMAIN_LENGTH <= 9) {
-    const httpPrefix = Buffer.from('http://')
-      .toString('base64')
-      .slice(0, Constants.ENCODED_DOMAIN_LENGTH);
-    return key === httpPrefix;
-  }
-  return false;
+  const httpPrefix = Buffer.from('http://')
+    .toString('base64')
+    .slice(0, Math.min(9, Constants.ENCODED_DOMAIN_LENGTH));
+  return key.startsWith(httpPrefix);
 }
 
 function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
