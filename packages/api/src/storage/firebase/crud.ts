@@ -9,6 +9,13 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 const defaultBasePath = 'images';
 
+class FirebaseDownloadURLError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FirebaseDownloadURLError';
+  }
+}
+
 export interface FirebaseUploadDeps {
   /** Resolves the configured storage instance, or null when Firebase is not set up. */
   getStorage: () => FirebaseStorage | null;
@@ -67,8 +74,9 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
 
     const downloadURL = await getFirebaseURL({ fileName, basePath: `${basePath}/${userId}` });
     if (!downloadURL) {
-      await deleteFirebaseObject({ userId, fileName, basePath });
-      throw new Error('[saveBufferToFirebase] Firebase returned no download URL');
+      throw new FirebaseDownloadURLError(
+        '[saveBufferToFirebase] Firebase returned no download URL',
+      );
     }
     return downloadURL;
   }
@@ -124,6 +132,9 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
       });
       return { filepath: downloadURL, bytes };
     } catch (err) {
+      if (err instanceof FirebaseDownloadURLError) {
+        await deleteFirebaseObject({ userId, fileName, basePath });
+      }
       logger.error('[uploadFileToFirebase] Error saving file buffer to Firebase:', err);
       try {
         if (file && file.path) {

@@ -144,7 +144,7 @@ describe('deleteFirebaseObject', () => {
 describe('saveBufferToFirebase', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('rejects and removes the stored object when fetching the download URL fails', async () => {
+  it('rejects without deleting an existing object when fetching the download URL fails', async () => {
     (getDownloadURL as jest.Mock).mockRejectedValueOnce(new Error('url lookup failed'));
 
     await expect(
@@ -154,8 +154,6 @@ describe('saveBufferToFirebase', () => {
         fileName: 'avatar-1.png',
       }),
     ).rejects.toThrow('Firebase returned no download URL');
-    expect(deleteObject).toHaveBeenCalledWith({
-      objectPath: 'images/user-1/avatar-1.png',
-    });
+    expect(deleteObject).not.toHaveBeenCalled();
   });
 });

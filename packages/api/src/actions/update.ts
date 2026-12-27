@@ -140,9 +140,102 @@ export function buildActionOAuthTokenDeleteQueries(
   ];
 }
 
+const LEGACY_HTTPS_BASE64_PREFIX = Buffer.from('https://').toString('base64').slice(0, 10);
+const LEGACY_HTTP_BASE64_PREFIX = Buffer.from('http://').toString('base64').slice(0, 9);
+
+function getActionHostname(domain?: string | null): string {
+  if (!domain) {
+    return '';
+  }
+  const stripped = domain.trim().replace(PROTOCOL_REGEX, '');
+  const pathIdx = stripped.indexOf('/');
+  return (pathIdx === -1 ? stripped : stripped.substring(0, pathIdx)).toLowerCase();
+}
+
+function isProtocolOnlyLegacyKey(key: string): boolean {
+  if (key.length > 10) {
+    return false;
+  }
+  return key === LEGACY_HTTPS_BASE64_PREFIX || key.startsWith(LEGACY_HTTP_BASE64_PREFIX);
+}
+
+/** Host-specific domain keys, excluding protocol-prefix legacy encodings shared across hosts. */
+function getHostDomainKeys(refDomain?: string | null, metadataDomain?: string | null): Set<string> {
+  const keys = new Set<string>();
+  const addKey = (key?: string | null): void => {
+    if (!key) {
+      return;
+    }
+    keys.add(key);
+    if (key.includes(actionDomainSeparator)) {
+      keys.add(key.replace(DOMAIN_SEPARATOR_REGEX, '_'));
+    }
+  };
+  const legacyFromMeta =
+    metadataDomain && PROTOCOL_REGEX.test(metadataDomain)
+      ? legacyActionDomainEncode(metadataDomain)
+      : '';
+  if (refDomain && !isProtocolOnlyLegacyKey(refDomain) && refDomain !== legacyFromMeta) {
+    addKey(refDomain);
+  }
+  if (metadataDomain) {
+    addKey(encodeActionDomainName(metadataDomain));
+    addKey(getActionHostname(metadataDomain));
+  }
+  return keys;
+}
+
+/** Legacy encoded keys for an action that are not already in its host-specific key set. */
+function getLegacyDomainKeys(
+  refDomain?: string | null,
+  metadataDomain?: string | null,
+  hostKeys: ReadonlySet<string> = getHostDomainKeys(refDomain, metadataDomain),
+): Set<string> {
+  const keys = new Set<string>();
+  const addLegacy = (key?: string | null): void => {
+    if (!key || hostKeys.has(key)) {
+      return;
+    }
+    keys.add(key);
+    if (key.includes(actionDomainSeparator)) {
+      const normalized = key.replace(DOMAIN_SEPARATOR_REGEX, '_');
+      if (!hostKeys.has(normalized)) {
+        keys.add(normalized);
+      }
+    }
+  };
+  if (refDomain) {
+    addLegacy(refDomain);
+  }
+  if (metadataDomain) {
+    addLegacy(legacyActionDomainEncode(metadataDomain));
+  }
+  return keys;
+}
+
+function isSameActionHost(
+  first: { refDomain?: string | null; metadataDomain?: string | null },
+  second: { refDomain?: string | null; metadataDomain?: string | null },
+): boolean {
+  const firstHost = getActionHostname(first.metadataDomain);
+  const secondHost = getActionHostname(second.metadataDomain);
+  if (firstHost && secondHost) {
+    return firstHost === secondHost;
+  }
+  const firstKeys = getHostDomainKeys(first.refDomain, first.metadataDomain);
+  const secondKeys = getHostDomainKeys(second.refDomain, second.metadataDomain);
+  for (const key of firstKeys) {
+    if (secondKeys.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectPreservedSiblingTools(
   remainingRefs: ReadonlyArray<{ domain: string; actionId: string }>,
   existingTools: readonly string[],
+  target: { refDomain?: string | null; metadataDomain?: string | null },
   siblingActions?: ReadonlyArray<SiblingActionForUpdate>,
 ): Set<string> {
   const preserved = new Set<string>();
@@ -157,21 +250,30 @@ function collectPreservedSiblingTools(
   }
   for (const ref of remainingRefs) {
     const sibling = byId.get(ref.actionId);
-    const domainKeys = new Set([
-      ...getActionDomainKeys(ref.domain),
-      ...getActionDomainKeys(sibling?.metadata?.domain),
-    ]);
+    const hostKeys = getHostDomainKeys(ref.domain, sibling?.metadata?.domain);
+    const legacyKeys = getLegacyDomainKeys(ref.domain, sibling?.metadata?.domain, hostKeys);
     const ops = getSpecOperationNames(sibling?.metadata?.raw_spec ?? undefined);
     if (ops.length === 0) {
+      const sameHost = isSameActionHost(target, {
+        refDomain: ref.domain,
+        metadataDomain: sibling?.metadata?.domain,
+      });
       for (const tool of existingTools) {
-        if (tool && toolMatchesDomainKeys(tool, domainKeys)) {
+        if (
+          tool &&
+          (toolMatchesDomainKeys(tool, hostKeys) ||
+            (sameHost && toolMatchesDomainKeys(tool, legacyKeys)))
+        ) {
           preserved.add(tool);
         }
       }
       continue;
     }
     for (const op of ops) {
-      for (const key of domainKeys) {
+      for (const key of hostKeys) {
+        preserved.add(`${op}${actionDelimiter}${key}`);
+      }
+      for (const key of legacyKeys) {
         preserved.add(`${op}${actionDelimiter}${key}`);
       }
     }
@@ -219,6 +321,10 @@ export function planAgentActionUpdate({
   const preservedTools = collectPreservedSiblingTools(
     remainingSiblingRefs,
     agentTools,
+    {
+      refDomain: previousEncodedDomain ?? encodedDomain,
+      metadataDomain: storedAction?.metadata?.domain,
+    },
     siblingActions,
   );
 
@@ -430,69 +536,86 @@ export async function deleteActionForRequest(
     const existingActions = await deps.getActions({ actionId: queryActionId, agentId }, true);
     const actionById = new Map(existingActions.map((action) => [action.action_id, action]));
     const targetAction = actionById.get(actionId);
-    const targetDomainKeys = new Set([
-      ...getActionDomainKeys(domain),
-      ...getActionDomainKeys(targetAction?.metadata?.domain),
-    ]);
-    const sameDomainSiblings = remainingRefs.filter((ref) => {
+    const targetHostKeys = getHostDomainKeys(domain, targetAction?.metadata?.domain);
+    const targetLegacyKeys = getLegacyDomainKeys(
+      domain,
+      targetAction?.metadata?.domain,
+      targetHostKeys,
+    );
+    const sameHostSiblings = remainingRefs.filter((ref) => {
       const sibling = actionById.get(ref.actionId);
-      const siblingKeys = [
-        ...getActionDomainKeys(ref.domain),
-        ...getActionDomainKeys(sibling?.metadata?.domain),
-      ];
-      return siblingKeys.some((key) => targetDomainKeys.has(key));
+      return isSameActionHost(
+        { refDomain: domain, metadataDomain: targetAction?.metadata?.domain },
+        { refDomain: ref.domain, metadataDomain: sibling?.metadata?.domain },
+      );
     });
+    const targetOps = new Set(getSpecOperationNames(targetAction?.metadata?.raw_spec ?? undefined));
+    const sameHostSiblingOps = new Set<string>();
+    let hasOpaqueSameHostSibling = false;
+    for (const ref of sameHostSiblings) {
+      const sibling = actionById.get(ref.actionId);
+      const ops = getSpecOperationNames(sibling?.metadata?.raw_spec ?? undefined);
+      if (ops.length === 0) {
+        hasOpaqueSameHostSibling = true;
+        break;
+      }
+      for (const op of ops) {
+        sameHostSiblingOps.add(op);
+      }
+    }
+    const remainingLegacyOps = new Set<string>();
+    let hasRemainingLegacyAction = false;
+    if (targetLegacyKeys.size > 0) {
+      for (const ref of remainingRefs) {
+        const sibling = actionById.get(ref.actionId);
+        const siblingLegacyKeys = getLegacyDomainKeys(ref.domain, sibling?.metadata?.domain);
+        const sharesLegacyKey = Array.from(siblingLegacyKeys).some((key) =>
+          targetLegacyKeys.has(key),
+        );
+        if (!sharesLegacyKey) {
+          continue;
+        }
+        hasRemainingLegacyAction = true;
+        for (const op of getSpecOperationNames(sibling?.metadata?.raw_spec ?? undefined)) {
+          remainingLegacyOps.add(op);
+        }
+      }
+    }
     const matchesActionIdTool = (tool: string): boolean =>
       isActionTool(tool) ? tool.endsWith(`${actionDelimiter}${actionId}`) : tool.includes(actionId);
 
-    let updatedTools: string[];
-    if (sameDomainSiblings.length === 0) {
-      const legacyDomain = legacyActionDomainEncode(targetAction?.metadata?.domain ?? undefined);
-      const targetOps = getSpecOperationNames(targetAction?.metadata?.raw_spec ?? undefined);
-      const legacyOpTools = new Set<string>();
-      if (legacyDomain && targetOps.length > 0) {
-        for (const op of targetOps) {
-          legacyOpTools.add(`${op}${actionDelimiter}${legacyDomain}`);
-        }
+    const updatedTools = tools.filter((tool) => {
+      if (!tool || matchesActionIdTool(tool)) {
+        return false;
       }
-      updatedTools = tools.filter(
-        (tool) =>
-          Boolean(tool) &&
-          !matchesActionIdTool(tool) &&
-          !toolMatchesDomainKeys(tool, targetDomainKeys) &&
-          !legacyOpTools.has(tool),
-      );
-    } else {
-      const targetOps = new Set(
-        getSpecOperationNames(targetAction?.metadata?.raw_spec ?? undefined),
-      );
-      const siblingOps = new Set<string>();
-      let hasOpaqueSibling = false;
-      for (const ref of sameDomainSiblings) {
-        const sibling = actionById.get(ref.actionId);
-        const ops = getSpecOperationNames(sibling?.metadata?.raw_spec ?? undefined);
-        if (ops.length === 0) {
-          hasOpaqueSibling = true;
-          break;
-        }
-        for (const op of ops) {
-          siblingOps.add(op);
-        }
-      }
-      updatedTools = tools.filter((tool) => {
-        if (!tool || matchesActionIdTool(tool)) {
+      const matchedHostOp = matchToolOperationForDomains(tool, targetHostKeys);
+      if (matchedHostOp) {
+        if (sameHostSiblings.length === 0) {
           return false;
         }
-        if (targetOps.size === 0 || hasOpaqueSibling) {
+        if (targetOps.size === 0 || hasOpaqueSameHostSibling) {
           return true;
         }
-        const matchedOp = matchToolOperationForDomains(tool, targetDomainKeys);
-        if (!matchedOp) {
+        return !targetOps.has(matchedHostOp) || sameHostSiblingOps.has(matchedHostOp);
+      }
+      const matchedLegacyOp = matchToolOperationForDomains(tool, targetLegacyKeys);
+      if (matchedLegacyOp) {
+        if (hasOpaqueSameHostSibling) {
           return true;
         }
-        return !targetOps.has(matchedOp) || siblingOps.has(matchedOp);
-      });
-    }
+        if (targetOps.size > 0) {
+          if (!targetOps.has(matchedLegacyOp)) {
+            return true;
+          }
+          return remainingLegacyOps.has(matchedLegacyOp);
+        }
+        if (!hasRemainingLegacyAction) {
+          return false;
+        }
+        return remainingLegacyOps.has(matchedLegacyOp);
+      }
+      return true;
+    });
     await deps.updateAgent(
       { id: agentId },
       { tools: updatedTools, actions: updated },

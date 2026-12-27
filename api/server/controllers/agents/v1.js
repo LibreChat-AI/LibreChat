@@ -1017,7 +1017,7 @@ const uploadAgentAvatarHandler = async (req, res) => {
         db.updateAgent({ id: agent_id }, data, {
           updatingUserId: req.user.id,
         }),
-      getAgent: () => db.getAgent({ id: agent_id }),
+      getAgent: () => db.getAgent({ id: agent_id }, { avatar: 1 }, { primary: true }),
       getDeleter: (source) => getStrategyFunctions(source)?.deleteFile,
       deleteFileByFilter: db.deleteFileByFilter,
     });

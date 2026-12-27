@@ -145,6 +145,6 @@ describe('firebase processAvatar', () => {
     ).rejects.toThrow('Firebase returned no download URL');
 
     expect(updateUser).not.toHaveBeenCalled();
-    expect(mockDeleteObject).toHaveBeenCalled();
+    expect(mockDeleteObject).not.toHaveBeenCalled();
   });
 });

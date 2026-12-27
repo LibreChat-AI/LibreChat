@@ -38,6 +38,7 @@ const {
   getLibreChatRolesForOpenIdSync,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
   deleteReplacedAvatar,
+  saveIdentityProviderAvatar,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -850,16 +851,19 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     if (imageBuffer) {
       const fileStrategy = getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER);
       const { saveBuffer } = getStrategyFunctions(fileStrategy);
-      const imagePath = await saveBuffer(
-        getAvatarSaveParams(fileStrategy, {
+      await saveIdentityProviderAvatar({
+        saveBuffer,
+        params: getAvatarSaveParams(fileStrategy, {
           fileName,
           userId,
           buffer: imageBuffer,
           tenantId: user.tenantId,
         }),
-      );
-      user.avatar = imagePath ?? '';
-      nextAvatar = imagePath;
+        save: (imagePath) => {
+          user.avatar = imagePath;
+          nextAvatar = imagePath;
+        },
+      });
     }
   }
 

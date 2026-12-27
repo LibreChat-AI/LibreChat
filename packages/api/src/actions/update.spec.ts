@@ -28,7 +28,7 @@ jest.mock(
   { virtual: true },
 );
 
-import { AuthTypeEnum, AuthorizationTypeEnum } from 'librechat-data-provider';
+import { AuthTypeEnum, AuthorizationTypeEnum, Constants } from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
 import {
   buildActionOAuthTokenDeleteQueries,
@@ -350,9 +350,15 @@ describe('deleteActionForRequest', () => {
         },
       },
     ];
+    const legacyKey = legacyActionDomainEncode('https://api.example.com');
     let agentState = {
       actions: [`${domain}_action_action-1`, `${domain}_action_action-2`],
-      tools: ['web_search', `getWeather_action_${domain}`, `getStatus_action_${domain}`],
+      tools: [
+        'web_search',
+        `getWeather_action_${domain}`,
+        `getStatus_action_${domain}`,
+        `getStatus_action_${legacyKey}`,
+      ],
     };
 
     const outcome = await deleteActionForRequest(
@@ -382,7 +388,204 @@ describe('deleteActionForRequest', () => {
       'web_search',
       `getWeather_action_${domain}`,
       `getStatus_action_${domain}`,
+      `getStatus_action_${legacyKey}`,
     ]);
+  });
+
+  it('does not treat actions on different HTTPS hosts as siblings when their legacy short key collides', async () => {
+    const mutableConstants = Constants as { ENCODED_DOMAIN_LENGTH: number };
+    const originalLength = mutableConstants.ENCODED_DOMAIN_LENGTH;
+    mutableConstants.ENCODED_DOMAIN_LENGTH = 10;
+    try {
+      const weatherEncoded = Buffer.from('weather.example.com').toString('base64').substring(0, 10);
+      const newsEncoded = Buffer.from('news.example.org').toString('base64').substring(0, 10);
+      const legacyHttps = legacyActionDomainEncode('https://weather.example.com');
+      expect(legacyHttps).toBe('aHR0cHM6Ly');
+      expect(legacyActionDomainEncode('https://news.example.org')).toBe(legacyHttps);
+
+      // 1) Delete with shared operation name on two distinct HTTPS hosts + legacy tool
+      const sharedStored = [
+        {
+          action_id: 'act-weather',
+          metadata: {
+            domain: 'https://weather.example.com',
+            raw_spec: specFor('https://weather.example.com/v1', ['search', 'getWeather']),
+          },
+        },
+        {
+          action_id: 'act-news',
+          metadata: {
+            domain: 'https://news.example.org',
+            raw_spec: specFor('https://news.example.org/v1', ['search', 'getNews']),
+          },
+        },
+      ];
+      let state = {
+        actions: [`${weatherEncoded}_action_act-weather`, `${newsEncoded}_action_act-news`],
+        tools: [
+          `search_action_${weatherEncoded}`,
+          `getWeather_action_${weatherEncoded}`,
+          `search_action_${newsEncoded}`,
+          `getNews_action_${newsEncoded}`,
+          `search_action_${legacyHttps}`,
+          `getWeather_action_${legacyHttps}`,
+        ],
+      };
+      await deleteActionForRequest(
+        {
+          agentId: 'agent-1',
+          actionId: 'act-weather',
+          actions: state.actions,
+          tools: state.tools,
+          userId: 'user-1',
+        },
+        {
+          updateAgent: async (_query, data) => {
+            state = data;
+          },
+          deleteAction: async () => true,
+          deleteTokens: async () => undefined,
+          getActions: async ({ actionId }) => {
+            const ids = Array.isArray(actionId) ? actionId : [actionId];
+            return sharedStored.filter((item) => ids.includes(item.action_id));
+          },
+        },
+      );
+      expect(state.actions).toEqual([`${newsEncoded}_action_act-news`]);
+      expect(state.tools).toEqual([
+        `search_action_${newsEncoded}`,
+        `getNews_action_${newsEncoded}`,
+        `search_action_${legacyHttps}`,
+      ]);
+
+      // 2) Delete when the other HTTPS host lacks a readable spec: weather tools still removed
+      const unreadableStored = [
+        {
+          action_id: 'act-weather',
+          metadata: {
+            domain: 'https://weather.example.com',
+            raw_spec: specFor('https://weather.example.com/v1', ['search']),
+          },
+        },
+        {
+          action_id: 'act-news',
+          metadata: {
+            domain: 'https://news.example.org',
+            raw_spec: undefined,
+          },
+        },
+      ];
+      let unreadableState = {
+        actions: [`${weatherEncoded}_action_act-weather`, `${newsEncoded}_action_act-news`],
+        tools: [
+          `search_action_${weatherEncoded}`,
+          `search_action_${newsEncoded}`,
+          `search_action_${legacyHttps}`,
+        ],
+      };
+      await deleteActionForRequest(
+        {
+          agentId: 'agent-1',
+          actionId: 'act-weather',
+          actions: unreadableState.actions,
+          tools: unreadableState.tools,
+          userId: 'user-1',
+        },
+        {
+          updateAgent: async (_query, data) => {
+            unreadableState = data;
+          },
+          deleteAction: async () => true,
+          deleteTokens: async () => undefined,
+          getActions: async ({ actionId }) => {
+            const ids = Array.isArray(actionId) ? actionId : [actionId];
+            return unreadableStored.filter((item) => ids.includes(item.action_id));
+          },
+        },
+      );
+      expect(unreadableState.tools).toEqual([`search_action_${newsEncoded}`]);
+
+      // 3) Update path with two different HTTPS hosts (shared op and unreadable sibling spec)
+      const updatedShared = planAgentActionUpdate({
+        agentActions: [`${weatherEncoded}_action_act-weather`, `${newsEncoded}_action_act-news`],
+        agentTools: [
+          `search_action_${weatherEncoded}`,
+          `getWeather_action_${weatherEncoded}`,
+          `search_action_${newsEncoded}`,
+          `search_action_${legacyHttps}`,
+        ],
+        incomingFunctions: [toolFor('getWeather')],
+        incomingMetadata: {
+          domain: 'https://weather.example.com',
+          raw_spec: specFor('https://weather.example.com/v1', ['getWeather']),
+        },
+        actionId: 'act-weather',
+        requestedActionId: 'act-weather',
+        encodedDomain: weatherEncoded,
+        legacyDomain: legacyHttps,
+        previousLegacyDomain: legacyHttps,
+        storedAction: {
+          metadata: {
+            domain: 'https://weather.example.com',
+            raw_spec: specFor('https://weather.example.com/v1', ['search', 'getWeather']),
+          },
+        },
+        siblingActions: [
+          {
+            action_id: 'act-news',
+            metadata: {
+              domain: 'https://news.example.org',
+              raw_spec: specFor('https://news.example.org/v1', ['search']),
+            },
+          },
+        ],
+      });
+      expect(updatedShared.tools).toEqual([
+        `search_action_${newsEncoded}`,
+        `search_action_${legacyHttps}`,
+        `getWeather_action_${weatherEncoded}`,
+      ]);
+
+      const updatedUnreadable = planAgentActionUpdate({
+        agentActions: [`${weatherEncoded}_action_act-weather`, `${newsEncoded}_action_act-news`],
+        agentTools: [
+          `search_action_${weatherEncoded}`,
+          `search_action_${newsEncoded}`,
+          `search_action_${legacyHttps}`,
+        ],
+        incomingFunctions: [toolFor('getWeather')],
+        incomingMetadata: {
+          domain: 'https://weather.example.com',
+          raw_spec: specFor('https://weather.example.com/v1', ['getWeather']),
+        },
+        actionId: 'act-weather',
+        requestedActionId: 'act-weather',
+        encodedDomain: weatherEncoded,
+        legacyDomain: legacyHttps,
+        previousLegacyDomain: legacyHttps,
+        storedAction: {
+          metadata: {
+            domain: 'https://weather.example.com',
+            raw_spec: specFor('https://weather.example.com/v1', ['search']),
+          },
+        },
+        siblingActions: [
+          {
+            action_id: 'act-news',
+            metadata: {
+              domain: 'https://news.example.org',
+              raw_spec: undefined,
+            },
+          },
+        ],
+      });
+      expect(updatedUnreadable.tools).toEqual([
+        `search_action_${newsEncoded}`,
+        `getWeather_action_${weatherEncoded}`,
+      ]);
+    } finally {
+      mutableConstants.ENCODED_DOMAIN_LENGTH = originalLength;
+    }
   });
 });
 

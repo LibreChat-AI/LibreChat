@@ -8278,14 +8278,21 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         const updateSpy = jest
           .spyOn(db, 'updateAgent')
           .mockRejectedValueOnce(new Error('database write failed'));
+        const getAgentSpy = jest.spyOn(db, 'getAgent');
 
         mockReq.params = { agent_id: agent.id };
         mockReq.file = { path: createTempAvatarFile(), originalname: 'avatar.png' };
 
         try {
           await uploadAgentAvatarHandler(mockReq, mockRes);
+          expect(getAgentSpy).toHaveBeenCalledWith(
+            { id: agent.id },
+            { avatar: 1 },
+            { primary: true },
+          );
         } finally {
           updateSpy.mockRestore();
+          getAgentSpy.mockRestore();
         }
 
         expect(mockRes.status).toHaveBeenCalledWith(500);

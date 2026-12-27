@@ -9,6 +9,7 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import type { SaveBufferParams } from '~/storage/types';
 import { resolvePreAuthAppConfig, resolveAppConfigForUser } from '~/app/resolve';
 import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -216,6 +217,34 @@ export async function importSocialAvatar({
   }
   if (avatar) await save?.(avatar);
   return avatar;
+}
+
+/**
+ * Saves an identity provider's avatar buffer into file storage and runs `save` with the resulting
+ * URL. A picture that cannot be stored is logged and skipped so sign-in succeeds and the account
+ * keeps its previous avatar.
+ */
+export async function saveIdentityProviderAvatar({
+  saveBuffer,
+  params,
+  save,
+}: {
+  saveBuffer: (params: SaveBufferParams) => Promise<string | null | undefined>;
+  params: SaveBufferParams;
+  save?: (avatar: string) => Promise<unknown> | unknown;
+}): Promise<string | undefined> {
+  let imagePath: string | null | undefined;
+  try {
+    imagePath = await saveBuffer(params);
+  } catch (error) {
+    logger.warn('[saveIdentityProviderAvatar] Avatar was not updated', getSafeErrorMetadata(error));
+    return undefined;
+  }
+  if (!imagePath) {
+    return undefined;
+  }
+  await save?.(imagePath);
+  return imagePath;
 }
 
 /**
