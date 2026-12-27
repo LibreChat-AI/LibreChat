@@ -47,6 +47,7 @@ export default function GenericGrantAccessDialog({
   disabled = false,
   buttonClassName,
   compact = false,
+  isLinked = false,
   canSharePublic: sharePublic,
   children,
   notice,
@@ -68,6 +69,8 @@ export default function GenericGrantAccessDialog({
   buttonClassName?: string;
   /** Draws the trigger as one of a bar's quiet actions. */
   compact?: boolean;
+  /** Anyone can open it with a public link. The trigger says so, whoever else has access. */
+  isLinked?: boolean;
   /**
    * Lets the caller share with everyone where no role permission says so: a resource whose
    * sharing is held by a system capability (an event connection, by `manage:events`).
@@ -349,7 +352,10 @@ export default function GenericGrantAccessDialog({
   } else if (knownShares != null) {
     audience = knownShares > 0 ? 'shared' : 'you';
   }
-  /** An artifact can have a public link besides these permissions, which the button does not know. */
+  if (isLinked) {
+    audience = 'linked';
+  }
+  /** A public link that could not be looked up, or is off for now, must not read as "only you". */
   if (resourceType === ResourceType.ARTIFACT && (audience === 'you' || audience === 'owner')) {
     audience = 'unsaid';
   }

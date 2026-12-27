@@ -353,6 +353,13 @@ describe('who has access while no person or group is added', () => {
     expect(await screen.findByText('Only you have access')).toBeInTheDocument();
   });
 
+  it('is only the viewer while the link opens nothing, which can still be withdrawn', async () => {
+    read.mockResolvedValue({ link: link({ isBlocked: true }) });
+    show();
+    expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Withdraw link' })).toBeInTheDocument();
+  });
+
   it('is not said to be only the viewer when the link could not be loaded', async () => {
     read.mockRejectedValue(new Error('down'));
     show();

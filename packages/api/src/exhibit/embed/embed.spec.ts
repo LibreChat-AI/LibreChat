@@ -698,7 +698,15 @@ describe('an artifact in a page that a public link shows', () => {
   const env: NodeJS.ProcessEnv = {};
   const save = async (person: IUser, { id }: Made, version: number | null = 1): Promise<string> => {
     const { id: userId, tenantId } = person;
-    const links = createPublicLinks({ db, env, check, logger: { error: failed } });
+    const links = createPublicLinks({
+      db,
+      env,
+      check,
+      filter: createArtifactFilter({ db }),
+      isBanned,
+      getAppConfig,
+      logger: { error: failed },
+    });
     const none = async () => undefined;
     const saved = await links.save(
       { user: { id: userId, role: ROLE, tenantId, idOnTheSource: null }, config: configOf() },
