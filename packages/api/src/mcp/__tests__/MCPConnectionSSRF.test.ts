@@ -878,7 +878,7 @@ describe('SDK transports defer redirects to the connection fetch', () => {
       try {
         await conn.connect();
         await expect(
-          conn.client.callTool({ name: 'read', arguments: {} }, undefined, { timeout: 3000 }),
+          conn['client'].callTool({ name: 'read', arguments: {} }, undefined, { timeout: 3000 }),
         ).rejects.toThrow();
         expect(toolCallPaths).toEqual(['/mcp']);
       } finally {
@@ -2805,7 +2805,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
     const startedAt = Date.now();
 
     await expect(
-      conn.client.callTool({ name: 'oversized', arguments: {} }, undefined, { timeout: 3000 }),
+      conn['client'].callTool({ name: 'oversized', arguments: {} }, undefined, { timeout: 3000 }),
     ).rejects.toThrow(/MCP response contained an oversized SSE line/);
     expect(Date.now() - startedAt).toBeLessThan(1500);
   });

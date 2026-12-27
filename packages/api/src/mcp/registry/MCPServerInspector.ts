@@ -199,12 +199,12 @@ export class MCPServerInspector {
 
   private async fetchServerInstructions(): Promise<void> {
     if (isEnabled(this.config.serverInstructions)) {
-      this.config.resolvedInstructions = this.connection!.client.getInstructions();
+      this.config.resolvedInstructions = this.connection!.getInstructions();
     }
   }
 
   private async fetchServerCapabilities(): Promise<void> {
-    const capabilities = this.connection!.client.getServerCapabilities();
+    const capabilities = this.connection!.getServerCapabilities();
     this.config.capabilities = JSON.stringify(capabilities);
     const tools = await this.connection!.fetchTools();
     this.config.tools = tools

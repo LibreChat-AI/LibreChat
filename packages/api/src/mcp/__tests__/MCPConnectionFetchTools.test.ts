@@ -60,7 +60,7 @@ function createConnectionWithListTools(
     useSSRFProtection: false,
     directBearerRecoveryEnabled,
   });
-  conn.client.listTools = listTools;
+  conn['client'].listTools = listTools;
   return conn;
 }
 
@@ -90,7 +90,7 @@ describe('MCPConnection.fetchTools pagination', () => {
   it('does not queue tool-list retries when the server has no tools capability', async () => {
     const listTools = jest.fn();
     const conn = createConnectionWithListTools(listTools);
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ resources: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ resources: {} });
 
     await conn.refreshToolList();
 
@@ -120,7 +120,7 @@ describe('MCPConnection.fetchTools pagination', () => {
       .mockResolvedValueOnce({ tools: [makeTool('current')] });
     const conn = createConnectionWithListTools(listTools);
     Reflect.set(conn, 'connectionState', 'connected');
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({
       tools: { listChanged: true },
     });
 
@@ -156,7 +156,7 @@ describe('MCPConnection.fetchTools pagination', () => {
       const listTools = jest.fn().mockReturnValueOnce(stale).mockReturnValueOnce(refresh);
       const conn = createConnectionWithListTools(listTools, true);
       Reflect.set(conn, 'connectionState', 'connected');
-      jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+      jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
       const authenticationError = Object.assign(new Error('Unauthorized'), { status: 401 });
 
       const controller = new AbortController();
@@ -421,10 +421,10 @@ describe('MCPConnection.fetchTools pagination', () => {
       mutable.toolListChangeGeneration = 1;
       return { tools: [makeTool('a')] };
     });
-    conn.client.listTools = listTools;
+    conn['client'].listTools = listTools;
     /** ...and that refresh never settles, standing in for one on the connection's own budget. */
     mutable.toolListRefreshPromise = new Promise<void>(() => {});
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
 
     const start = Date.now();
     const snapshot = await conn.fetchOrderedToolsSnapshot(Date.now() + 30);
@@ -444,9 +444,9 @@ describe('MCPConnection.fetchTools pagination', () => {
       mutable.toolListChangeGeneration = 1;
       return { tools: [makeTool('a')] };
     });
-    conn.client.listTools = listTools;
+    conn['client'].listTools = listTools;
     mutable.toolListRefreshPromise = new Promise<void>(() => {});
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 20);
 
@@ -522,7 +522,7 @@ describe('MCPConnection.fetchTools pagination', () => {
     const listTools = jest.fn().mockRejectedValue(denial);
     const conn = createConnectionWithListTools(listTools);
     Reflect.set(conn, 'connectionState', 'connected');
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
     const publish = jest.fn();
     conn.on('toolsChanged', publish);
     await expect(conn.refreshToolList()).rejects.toBe(denial);
@@ -565,7 +565,7 @@ describe('MCPConnection.fetchTools pagination', () => {
     const listTools = jest.fn().mockRejectedValue(authError);
     const conn = createConnectionWithListTools(listTools, true);
     Reflect.set(conn, 'connectionState', 'connected');
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
 
     const snapshot = await conn.refreshToolList();
 
@@ -601,7 +601,7 @@ describe('MCPConnection.fetchTools pagination', () => {
     );
     const conn = createConnectionWithListTools(listTools, true);
     Reflect.set(conn, 'connectionState', 'connected');
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
     const read = conn.refreshToolList(controller.signal);
     const outcome = read.catch((error: Error) => error);
     await new Promise((resolve) => setImmediate(resolve));
@@ -629,7 +629,7 @@ describe('MCPConnection.fetchTools pagination', () => {
     const listTools = jest.fn().mockRejectedValue(authError);
     const conn = createConnectionWithListTools(listTools);
     Reflect.set(conn, 'connectionState', 'connected');
-    jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+    jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
 
     await conn.refreshToolList();
 
@@ -683,7 +683,7 @@ describe('MCPConnection.fetchTools pagination', () => {
       const conn = createConnectionWithListTools(listTools);
       Reflect.set(conn, 'connectionState', 'connected');
       Reflect.set(conn, 'hasConnected', true);
-      jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+      jest.spyOn(conn['client'], 'getServerCapabilities').mockReturnValue({ tools: {} });
       await conn.refreshToolList();
       await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
       return { conn, listTools };
