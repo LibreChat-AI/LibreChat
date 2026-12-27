@@ -195,6 +195,7 @@ import {
   storesSkillReferences,
   selectCodeEnvSkillFiles,
 } from '~/skills/codeEnv';
+import { FilesUnavailableError, getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
@@ -203,7 +204,6 @@ import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/p
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
-import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -1363,6 +1363,12 @@ function errorResult(tc: ToolCallRequest, errorMessage: string): ToolExecuteResu
     content: '',
     errorMessage,
   };
+}
+
+/** A file tool pointed at stored skill files, which the host answers without the sandbox. */
+function readsSkillFile(tc: ToolCallRequest): boolean {
+  const { path } = tc.args as { path?: unknown };
+  return typeof path === 'string' && isSkillFilePath(path);
 }
 
 function modelBoundContentFilterErrorMessage(
@@ -6055,9 +6061,30 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 toolNames.some(isFileResourceToolName) ? 'refresh' : 'snapshot',
               );
             }
-            const provisionedCodeFiles = provisionFiles
-              ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
-              : undefined;
+            /** Calls whose files did not arrive, with what the model is told instead. */
+            const unavailableFileNotes = new Map<ToolCallRequest, string>();
+            let provisionedCodeFiles: CodeEnvFile[] | void = undefined;
+            try {
+              provisionedCodeFiles = await provisionFiles?.(
+                toolNames,
+                agentId,
+                runSignal,
+                executionContext,
+              );
+            } catch (error) {
+              if (!(error instanceof FilesUnavailableError)) {
+                throw error;
+              }
+              runSignal?.throwIfAborted();
+              provisionedCodeFiles = error.files;
+              for (const tc of allowedToolCalls) {
+                const note = readsSkillFile(tc) ? undefined : error.noteFor(tc.name);
+                if (note != null) {
+                  unavailableFileNotes.set(tc, note);
+                }
+              }
+              allowedToolCalls = allowedToolCalls.filter((tc) => !unavailableFileNotes.has(tc));
+            }
             const codeProvisionNotice = getProvisionedCodeFileNotice(provisionedCodeFiles);
             const withCodeProvisionNotice = (
               tc: ToolCallRequest,
@@ -7401,6 +7428,17 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 );
                 if (filteredName != null) {
                   return reportResult(filteredName);
+                }
+                const unavailableFileNote = unavailableFileNotes.get(tc);
+                if (unavailableFileNote != null) {
+                  const unavailable = errorResult(tc, unavailableFileNote);
+                  return reportResult(
+                    filteredToolOutputResult(
+                      tc,
+                      mergedConfigurable?.req as ServerRequest | undefined,
+                      { errorMessage: unavailable.errorMessage },
+                    ) ?? unavailable,
+                  );
                 }
                 if (backgroundControlEnabled && tc.name === CHECK_BACKGROUND_TASK_NAME) {
                   const req = mergedConfigurable?.req as ServerRequest | undefined;
