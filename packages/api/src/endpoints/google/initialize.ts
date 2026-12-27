@@ -1,4 +1,3 @@
-import path from 'path';
 import { Providers } from '@librechat/agents';
 import { EModelEndpoint, AuthKeys, isSensitiveEnvVar } from 'librechat-data-provider';
 import type {
@@ -14,7 +13,7 @@ import {
   mergeHeaders,
   resolveHeaders,
 } from '~/utils';
-import { resolveUserGoogleCredentials } from './auth';
+import { getGoogleKeyPath, getVertexProjectId, resolveUserGoogleCredentials } from './auth';
 import { resolveEndpointRuntime } from '~/types';
 import { getGoogleTokenConfig } from './pricing';
 import { getGoogleConfig } from './llm';
@@ -123,8 +122,7 @@ export async function initializeGoogle(
   if ((isVertexEndpoint || !isGoogleKeyProvided) && loadServiceKey) {
     /** Only attempt to load service key if GOOGLE_KEY is not provided */
     try {
-      const serviceKeyPath =
-        process.env.GOOGLE_SERVICE_KEY_FILE || path.join(process.cwd(), 'api', 'data', 'auth.json');
+      const serviceKeyPath = getGoogleKeyPath(process.env);
       const loadedKey = await loadServiceKey(serviceKeyPath);
       if (loadedKey) {
         serviceKey = loadedKey;
@@ -187,12 +185,7 @@ export async function initializeGoogle(
     ...(headers && { headers }),
     modelOptions: model_parameters ?? {},
     forceVertex: isVertexEndpoint,
-    projectId: isVertexEndpoint
-      ? (process.env.VERTEX_PROJECT_ID ??
-        process.env.GOOGLE_CLOUD_PROJECT ??
-        process.env.GCLOUD_PROJECT ??
-        process.env.GOOGLE_PROJECT_ID)
-      : undefined,
+    projectId: isVertexEndpoint ? getVertexProjectId(process.env) : undefined,
     ...clientOptions,
   };
 

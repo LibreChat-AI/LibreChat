@@ -1,6 +1,17 @@
+import path from 'node:path';
 import { AuthKeys, ErrorTypes } from 'librechat-data-provider';
 import type { GoogleCredentials, GoogleConfigOptions } from '~/types';
 import { toHeaderText } from '~/utils/env';
+
+export function getVertexProjectId(env: NodeJS.ProcessEnv) {
+  return (
+    env.VERTEX_PROJECT_ID ?? env.GOOGLE_CLOUD_PROJECT ?? env.GCLOUD_PROJECT ?? env.GOOGLE_PROJECT_ID
+  );
+}
+
+export function getGoogleKeyPath(env: NodeJS.ProcessEnv) {
+  return env.GOOGLE_SERVICE_KEY_FILE || path.join(process.cwd(), 'api', 'data', 'auth.json');
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);

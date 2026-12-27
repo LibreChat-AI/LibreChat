@@ -4763,6 +4763,41 @@ describe('custom endpoint freeOfCharge schema', () => {
   });
 });
 
+describe('speech.stt.google', () => {
+  const google = { model: 'gemini-transcribe-1' };
+  const parse = (overrides: Record<string, unknown> = {}) =>
+    configSchema.safeParse({
+      version: '1.0',
+      speech: { stt: { google: { ...google, ...overrides } } },
+    });
+
+  it('accepts a recorded transcription model without embedding credentials', () => {
+    expect(parse().data?.speech?.stt?.google).toEqual(google);
+  });
+
+  it('accepts SMART mode and trims vocabulary terms', () => {
+    const options = { location: 'us', mode: 'SMART' };
+    expect(
+      parse({ ...options, customVocabulary: [' LibreChat '] }).data?.speech?.stt?.google,
+    ).toEqual({ ...google, ...options, customVocabulary: ['LibreChat'] });
+  });
+
+  it.each([
+    { model: 'gemini-transcribe-live-1' },
+    { model: 'gemini-3.5-transcribe' },
+    { location: 'global' },
+    { projectId: 'project/locations/us' },
+    { mode: 'smart' },
+    { customVocabulary: [' '] },
+    { customVocabulary: Array(1001).fill('term') },
+    { apiKey: 'secret' },
+    { url: 'https://example.com' },
+    { keyFile: 'key.json' },
+  ])('rejects invalid options or credential overrides (case %#)', (overrides) => {
+    expect(parse(overrides).success).toBe(false);
+  });
+});
+
 describe('custom endpoint bearerAuth schema', () => {
   const baseEndpoint = {
     name: 'Claude-Gateway',

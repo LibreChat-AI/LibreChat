@@ -327,9 +327,13 @@ function getDefaultVertexLocation(model: string): string {
 }
 
 function resolveVertexModelLocation(model: string, location: string): string {
-  if (!isVertexMultiRegionOnlyModel(model) || vertexMultiRegionEndpoints.has(location)) {
+  if (!isVertexMultiRegionOnlyModel(model)) {
     return location;
   }
+  return resolveVertexMultiRegion(location);
+}
+
+export function resolveVertexMultiRegion(location: string): string {
   const match = vertexRegionMultiRegions.find(([prefix]) => location.startsWith(prefix));
   return match?.[1] ?? location;
 }
@@ -437,7 +441,7 @@ function supportsUrlContext(model: string): boolean {
   return major > 2 || (major === 2 && minor >= 5);
 }
 
-function getVertexMultiRegionEndpoint(location: string): string | undefined {
+export function getVertexMultiRegionEndpoint(location: string): string | undefined {
   return vertexMultiRegionEndpoints.get(location);
 }
 
