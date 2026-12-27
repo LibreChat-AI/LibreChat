@@ -2,18 +2,27 @@ import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type {
+  AppConfig,
+  SlackWorkspaceStorage,
+  DiscordBrowserSessionStorage,
+} from '@librechat/data-schemas';
+import type {
   SlackWorkspace,
   SlackAppRegistration,
   SlackWorkspaceManifest,
 } from 'librechat-data-provider';
-import type { SlackWorkspaceStorage, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
+import type { GetAppConfigOptions } from '~/app/service';
+import type { SlackManagerAudit } from './managers';
+import type { ServerRequest } from '~/types/http';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { createOAuthBrowserBinding, oauthBrowserClaimsSchema } from '~/oauth/browser';
+import { getAppConfigOptionsFromUser } from '~/app/service';
 import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
+import { auditSlackManagers } from './managers';
 
 const principalSchema = z.object({ id: z.string().min(1), tenantId: z.string().nullish() });
 const identifier = z
@@ -98,6 +107,8 @@ function appManifest(
 export function createSlackWorkspaceHandlers(deps: {
   service: SlackWorkspaceService;
   storage: SlackWorkspaceStorage;
+  audit: SlackManagerAudit;
+  readConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   settings: () => Promise<{
     configured: boolean;
     /** The gateway's setting, against which stored installations are checked for missing scopes. */
@@ -117,6 +128,19 @@ export function createSlackWorkspaceHandlers(deps: {
   now?: () => number;
 }): SlackWorkspaceHandlers {
   const now = deps.now ?? Date.now;
+  /** Loads app config using the same user-then-tenant fallback as `configMiddleware`. */
+  const readAuditConfig = async (
+    user: ServerRequest['user'] | undefined,
+    tenantId: string | undefined,
+  ): Promise<AppConfig> => {
+    if (!user) return deps.readConfig({ tenantId });
+    try {
+      return await deps.readConfig(getAppConfigOptionsFromUser(user, tenantId));
+    } catch (error) {
+      deps.logError(getSafeErrorMetadata(error));
+      return deps.readConfig({ tenantId });
+    }
+  };
   const binding = createOAuthBrowserBinding({
     cookie: SLACK_INSTALL_COOKIE,
     issuer: 'librechat:slack:oauth',
@@ -239,12 +263,27 @@ export function createSlackWorkspaceHandlers(deps: {
         res.status(400).json({ error: 'too_many_managers' });
         return;
       }
-      const result = await deps.storage.setBotManagers({
-        workspaceId: id.data,
-        revision: input.data.revision,
+      const current = await deps.storage.botSharing(id.data);
+      if (!current || current.revision !== input.data.revision) {
+        res.status(409).json({ error: 'workspace_changed' });
+        return;
+      }
+      const serverReq = req as ServerRequest;
+      serverReq.config ??= await readAuditConfig(serverReq.user, principal.tenantId);
+      const result = await auditSlackManagers({
+        req: serverReq,
+        resourceId: current.resourceId,
+        previous: current.managers.map(({ id }) => id),
         userIds: input.data.userIds,
-        actorId: principal.id,
-        maxManagers: settings.maxBotManagers,
+        audit: deps.audit,
+        save: () =>
+          deps.storage.setBotManagers({
+            workspaceId: id.data,
+            revision: input.data.revision,
+            userIds: input.data.userIds,
+            actorId: principal.id,
+            maxManagers: settings.maxBotManagers,
+          }),
       });
       if (!result.ok) {
         res.status(409).json({ error: result.code });
@@ -344,6 +383,8 @@ export function createSlackWorkspaceHandlers(deps: {
       res.json({
         configured: settings.configured,
         canManage,
+        /* Only Slack administrators share who manages the bot; the screen hides it from others. */
+        canShare: canManage,
         ...(settings.configured && gatewaySeen !== undefined ? { gatewaySeen } : {}),
         workspace: {
           ...workspace,
@@ -466,7 +507,37 @@ export function createSlackWorkspaceHandlers(deps: {
           try {
             if (req.query.error || typeof code !== 'string')
               return { ok: false, error: { code: 'slack_refused' } } as const;
-            return await deps.service.finish(claimed, code, () => binding.live(req, claims));
+            return await deps.service.finish(
+              claimed,
+              code,
+              () => binding.live(req, claims),
+              async (resourceId, userId, save) => {
+                const config = await readAuditConfig(undefined, claimed.tenantId);
+                let installed: Awaited<ReturnType<typeof save>> = null;
+                await auditSlackManagers({
+                  // The browser session owns this claimed flow; the public callback has no JWT user.
+                  req: {
+                    ...req,
+                    headers: req.headers,
+                    ip: req.ip,
+                    socket: req.socket,
+                    config,
+                    user: { id: userId, tenantId: claimed.tenantId },
+                  } as ServerRequest,
+                  resourceId,
+                  previous: [],
+                  userIds: [userId],
+                  audit: deps.audit,
+                  save: async () => {
+                    installed = await save();
+                    return installed?.ok
+                      ? { ok: true, revision: installed.workspace.revision }
+                      : { ok: false, code: 'workspace_changed' };
+                  },
+                });
+                return installed;
+              },
+            );
           } finally {
             await deps.service.retire(claimed);
           }

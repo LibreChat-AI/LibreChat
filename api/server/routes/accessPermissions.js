@@ -28,6 +28,7 @@ const {
 } = require('~/server/middleware');
 const { checkPeoplePickerAccess } = require('~/server/middleware/checkPeoplePickerAccess');
 const projectSharing = require('~/server/services/Projects/sharing');
+const slackSharing = require('~/server/services/SlackBotSharing');
 const db = require('~/models');
 const { findMCPServerByObjectId, getSkillById, getArtifactByObjectId } = db;
 
@@ -37,6 +38,8 @@ const router = express.Router();
 router.use(requireJwtAuth);
 router.use(checkBan);
 router.use(uaParser);
+/** Every route that names the Slack bot type is for Slack administrators, reading too. */
+router.param('resourceType', slackSharing.gate);
 
 /**
  * Generic routes for resource permissions
@@ -95,6 +98,7 @@ const rejectSharedLinkOwnerPermissionChanges = createSharedLinkOwnerGuard({
  */
 router.get(
   '/:resourceType/:resourceId',
+  slackSharing.read,
   checkResourcePermissionAccess(PermissionBits.SHARE),
   getResourcePermissions,
 );
@@ -107,6 +111,7 @@ router.get(
  */
 router.put(
   '/:resourceType/:resourceId',
+  slackSharing.write,
   checkResourcePermissionAccess(PermissionBits.SHARE),
   checkShareAccessUnlessAgentAdmin,
   checkSharePublicAccess,

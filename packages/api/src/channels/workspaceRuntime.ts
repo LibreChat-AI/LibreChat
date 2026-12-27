@@ -10,6 +10,7 @@ import type { SlackWorkspacePrincipal, SlackWorkspaceFetch } from './workspaces'
 import type { SlackWorkspaceHandlers } from './workspaceHttp';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SlackWorkspaceApp } from './workspaces';
+import type { SlackManagerAudit } from './managers';
 import {
   createSlackWorkspaceService,
   resolveSlackWorkspaceApp,
@@ -103,6 +104,7 @@ export function createSlackWorkspaceAdminGuard(
 export function createSlackWorkspaceRuntime(
   deps: SlackWorkspaceAdminDependencies & {
     storage: SlackWorkspaceStorage;
+    audit: SlackManagerAudit;
     readAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
     publicBaseUrl: string;
     clientBaseUrl: string;
@@ -129,6 +131,7 @@ export function createSlackWorkspaceRuntime(
     ...deps,
     service,
     canManage,
+    readConfig: deps.readAppConfig,
     settings: async () => {
       const [{ channels }, addressed] = await Promise.all([
         readSettings(),

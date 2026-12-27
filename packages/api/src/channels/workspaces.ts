@@ -11,6 +11,7 @@ import type {
 } from 'librechat-data-provider';
 import type {
   SlackWorkspaceStorage,
+  SlackInstallerGrant,
   SlackInstallRecord,
   SlackClaimedInstall,
 } from '@librechat/data-schemas';
@@ -304,6 +305,7 @@ export function createSlackWorkspaceService(deps: {
       flow: SlackClaimedInstall,
       code: string,
       signedIn: () => Promise<boolean>,
+      grantInstaller?: SlackInstallerGrant,
     ): Promise<Result<SlackWorkspace>> {
       const principal = { id: flow.userId, tenantId: flow.tenantId };
       if (!inScope(principal) || !(await deps.canManage(principal))) return failure('forbidden');
@@ -364,6 +366,7 @@ export function createSlackWorkspaceService(deps: {
           encryptedBotToken,
         },
         new Date(now()),
+        grantInstaller,
       );
       return installed.ok ? { ok: true, value: installed.workspace } : failure(installed.code);
     },

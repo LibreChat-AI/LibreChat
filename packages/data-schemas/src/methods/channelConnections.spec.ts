@@ -95,6 +95,12 @@ const seedWorkspace = () =>
   });
 const allowManager = async () => {
   const workspace = await rows('SlackWorkspace').findOne({ workspaceId });
+  const manager = new mongoose.Types.ObjectId(users.manager);
+  await rows('User').updateOne(
+    { _id: manager },
+    { $set: { tenantId, email: 'manager@example.test' } },
+    { upsert: true },
+  );
   await rows('AclEntry').insertOne({
     tenantId,
     resourceType: ResourceType.SLACK_BOT,
@@ -151,6 +157,7 @@ const mutableCollections = [
   'ChannelScope',
   'ResponseScope',
   'ChannelRun',
+  'User',
 ] as const;
 const capture = () => snapshotCollections(mongoose, mutableCollections);
 const reset = async () => {

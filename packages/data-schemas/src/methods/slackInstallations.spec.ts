@@ -77,7 +77,7 @@ const setManagers = async (userIds: string[], revision?: string) => {
 const managers = async () => {
   const { workspaceId, status } = await workspace();
   const found: string[] = [];
-  for (const userId of [anna, ben]) {
+  for (const userId of [anna, ben, admin]) {
     const [view, list] = await Promise.all([
       store.metadata(workspaceId, userId),
       store.list(undefined, 50, userId),
@@ -241,6 +241,49 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
     expect(Boolean(hello.setName)).toBe(topology === 'replica set');
   });
 
+  it('audits the installer grant before persisting a workspace', async () => {
+    await scoped(async () => {
+      await configure();
+      await start('denied');
+      const denied = await claim('denied');
+      const input = {
+        appId,
+        teamId: 'T1',
+        teamName: 'Team',
+        botUserId: 'U1',
+        scopes: [],
+        encryptedBotToken: 'token',
+      };
+      await expect(
+        store.completeInstall('denied', denied, input, new Date(), async () => {
+          throw new Error('Audit unavailable');
+        }),
+      ).rejects.toThrow('Audit unavailable');
+      expect(await rows('SlackWorkspace').countDocuments({})).toBe(0);
+      expect(await entries()).toEqual([]);
+
+      await start('allowed');
+      const allowed = await claim('allowed');
+      const audited: Array<{ resourceId: string; userId: string }> = [];
+      const result = await store.completeInstall(
+        'allowed',
+        allowed,
+        input,
+        new Date(),
+        async (resourceId, userId, save) => {
+          audited.push({ resourceId, userId });
+          expect(await rows('SlackWorkspace').countDocuments({})).toBe(0);
+          return save();
+        },
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('Installation failed');
+      const sharing = await store.botSharing(result.workspace.workspaceId);
+      expect(audited).toEqual([{ resourceId: sharing!.resourceId, userId: admin }]);
+      expect(await managers()).toEqual([admin]);
+    });
+  });
+
   /** Every state from which an installation can be completed. */
   const beginnings = {
     'a new workspace': async () => undefined,
@@ -285,7 +328,13 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               status: 'active',
               encryptedBotToken: 'again',
             });
-            expect(await managers()).toEqual(name === 'a connected workspace' ? [anna] : []);
+            /* Whoever sets a workspace up manages it; connecting it again adds nobody. */
+            const kept = {
+              'a new workspace': [admin],
+              'a disconnected workspace': [],
+              'a connected workspace': [anna],
+            };
+            expect(await managers()).toEqual(kept[name]);
             await maintain();
             expect(await entries()).toEqual(await managers());
             expect(await rows('SlackWorkspace').countDocuments({ unchecked: true })).toBe(0);

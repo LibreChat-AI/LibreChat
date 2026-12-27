@@ -54,6 +54,13 @@ export {
   ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
+export { slackShareKey, isSlackShareHeld, SlackBotSharingError } from './methods/slackBotAccess';
+export type {
+  SlackBotShare,
+  SlackBotSharing,
+  BotSharingUpdate,
+  SlackBotShareJoin,
+} from './methods/slackBotAccess';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
 export {
@@ -82,6 +89,7 @@ export type { SlackRouteStorage } from './methods/slackRoute';
 export type { SlackRouteRecord } from './models/slackRoute';
 export type {
   SlackWorkspaceStorage,
+  SlackInstallerGrant,
   SlackWorkspaceMetadata,
   SlackWorkspaceInstallResult,
 } from './methods/slackWorkspace';
@@ -492,3 +500,5 @@ export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer
 export { createDiscordWebhookPause } from './methods/discord/pause';
 
 export type { DiscordDirectAdmission } from './methods/discord/consent';
+
+export type { SlackBotPermissionEntry } from './methods/aclEntry';

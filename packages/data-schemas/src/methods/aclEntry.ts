@@ -176,6 +176,7 @@ export type JoinedPrincipal = {
 
 /** One ACL entry of a resource with its role label and principal details, for the sharing UI. */
 export type ResourcePermissionEntry = {
+  _id?: Types.ObjectId | string;
   principalType: string;
   principalId?: Types.ObjectId | string;
   permBits: number;
@@ -183,6 +184,22 @@ export type ResourcePermissionEntry = {
   userInfo?: JoinedPrincipal;
   groupInfo?: JoinedPrincipal;
 };
+
+/** Storage-independent entries consumed by Slack bot sharing. */
+export interface SlackBotPermissionEntry {
+  id?: string;
+  principalType: string;
+  principalId?: string;
+  groupInfo?: {
+    id: string;
+    name?: string;
+    email?: string;
+    description?: string;
+    avatar?: string;
+    source?: string;
+    idOnTheSource?: string;
+  };
+}
 
 const JOINED_FIELDS: ReadonlyArray<keyof JoinedPrincipal> = [
   '_id',
@@ -326,6 +343,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
   ) => Promise<ResourcePermissionEntry[]>;
+  findSlackBotPermissionEntries: (resourceId: string) => Promise<SlackBotPermissionEntry[]>;
   getFirstOwnerIdsByResource: (
     resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
@@ -1184,6 +1202,28 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     ]);
   }
 
+  async function findSlackBotPermissionEntries(
+    resourceId: string,
+  ): Promise<SlackBotPermissionEntry[]> {
+    const entries = await findResourcePermissionEntries(ResourceType.SLACK_BOT, resourceId);
+    return entries.map(({ _id, principalType, principalId, groupInfo }) => ({
+      id: _id?.toString(),
+      principalType,
+      principalId: principalId?.toString(),
+      ...(groupInfo && {
+        groupInfo: {
+          id: groupInfo._id.toString(),
+          name: groupInfo.name,
+          email: groupInfo.email,
+          description: groupInfo.description,
+          avatar: groupInfo.avatar,
+          source: groupInfo.source,
+          idOnTheSource: groupInfo.idOnTheSource,
+        },
+      }),
+    }));
+  }
+
   /**
    * The earliest user owner of each resource, keyed by stringified resource id.
    * An ownership transfer grants a second owner entry before revoking the first, and a
@@ -1332,6 +1372,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     findSharedResourceIds,
     aggregateAclEntries,
     findResourcePermissionEntries,
+    findSlackBotPermissionEntries,
     getFirstOwnerIdsByResource,
     getSoleOwnedResourceIds,
     moveAclEntriesToPrincipal,
