@@ -22,6 +22,7 @@ import {
   createChannelFeedbackModel,
 } from './channelFeedback';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
+import { createAgentSecretModel, createOwnAgentSecretModel } from './agentSecret';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
@@ -56,7 +57,6 @@ import { createAgentKeyRunModel } from './agentKeyRun';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
 import { createMCPAudienceModel } from './mcpAudience';
-import { createAgentSecretModel, createOwnAgentSecretModel } from './agentSecret';
 import { createAgentEventLogModel } from './eventLog';
 import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';

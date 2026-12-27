@@ -7,16 +7,16 @@ import {
   COMMAND_SECRET_MAX_HOSTS,
 } from '@librechat/code/secrets';
 import type {
-  AgentSecret,
-  AgentSecretAudience,
-  AgentSecretsResponse,
-} from 'librechat-data-provider';
-import type {
   AgentSecretRecord,
   AgentSecretSettings,
   AllMethods,
   IAclEntry,
 } from '@librechat/data-schemas';
+import type {
+  AgentSecret,
+  AgentSecretAudience,
+  AgentSecretsResponse,
+} from 'librechat-data-provider';
 import type { AgentSecretHandler, AgentSecretRequestContext } from './refusal';
 import type { RecordAuditEntry } from '~/admin/audit';
 import {
@@ -26,8 +26,8 @@ import {
   requireStoredAgent,
   SecretRefusal,
 } from './refusal';
-import { createAdminAuditEmitter } from '~/admin/audit';
 import { encryptCredential } from '~/crypto/credentials';
+import { createAdminAuditEmitter } from '~/admin/audit';
 
 export interface AgentSecretHandlerDeps {
   db: Pick<

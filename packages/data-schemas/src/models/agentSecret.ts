@@ -1,7 +1,7 @@
 import type { Model } from 'mongoose';
 import type { IAgentSecret, IOwnAgentSecret } from '~/types/agentSecret';
-import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import agentSecretSchema, { ownAgentSecretSchema } from '~/schema/agentSecret';
+import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 
 export function createAgentSecretModel(mongoose: typeof import('mongoose')): Model<IAgentSecret> {
   applyTenantIsolation(agentSecretSchema);

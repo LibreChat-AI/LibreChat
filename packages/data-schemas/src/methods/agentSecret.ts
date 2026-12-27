@@ -84,7 +84,9 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     }
   }
 
-  async function replaceAgentSecret(input: SaveAgentSecretInput): Promise<AgentSecretRecord | null> {
+  async function replaceAgentSecret(
+    input: SaveAgentSecretInput,
+  ): Promise<AgentSecretRecord | null> {
     const { agentId, name, value, setBy } = input;
     const { $set, $unset } = settings(input);
     return secrets()

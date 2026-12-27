@@ -704,7 +704,10 @@ export const agentSecrets = (agentId: string, name?: string): string =>
 /** The values that the person saved for the secrets of agents. */
 export const ownAgentSecrets = (agentId?: string, name?: string): string =>
   agents({
-    path: ['secrets/mine', ...[agentId, name].flatMap((id) => (id == null ? [] : encodeURIComponent(id)))].join('/'),
+    path: [
+      'secrets/mine',
+      ...[agentId, name].flatMap((id) => (id == null ? [] : encodeURIComponent(id))),
+    ].join('/'),
   });
 
 export const revertAgentVersion = (agent_id: string) => `${agents({ path: `${agent_id}/revert` })}`;

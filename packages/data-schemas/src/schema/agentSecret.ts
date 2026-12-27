@@ -33,10 +33,7 @@ export const ownAgentSecretSchema: Schema<IOwnAgentSecret> = new Schema(
 );
 
 /** The person first: their account's deletion and their list ask by them alone. */
-ownAgentSecretSchema.index(
-  { userId: 1, agentId: 1, name: 1, tenantId: 1 },
-  { unique: true },
-);
+ownAgentSecretSchema.index({ userId: 1, agentId: 1, name: 1, tenantId: 1 }, { unique: true });
 ownAgentSecretSchema.index({ agentId: 1, name: 1 });
 
 export default agentSecretSchema;
