@@ -566,7 +566,12 @@ test('a person changes a file of an artifact, and that is its next version', asy
     const shown = panel(page, title);
     await shown.getByRole('button', { name: 'Show code' }).click();
     await shown.getByRole('button', { name: 'Edit index.html' }).click();
-    await shown.getByRole('textbox', { name: 'Text of index.html' }).fill(heading('By a person'));
+    const field = shown.getByRole('textbox', { name: 'Text of index.html' });
+    /** A long text keeps its line numbers beside it: only the box around both scrolls. */
+    await field.fill('<p>Line</p>\n'.repeat(200));
+    const hidden = () => field.evaluate((text) => text.scrollHeight - text.clientHeight);
+    await expect.poll(hidden).toBe(0);
+    await field.fill(heading('By a person'));
     await expect(shown.getByText('1 file changed')).toBeVisible();
     await shown.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
