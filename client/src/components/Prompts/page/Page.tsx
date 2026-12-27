@@ -274,7 +274,15 @@ function PromptForm({
         <Menu
           group={group}
           /* The only version left goes with the prompt, so it is not offered on its own. */
-          versionId={!readOnly && prompts.length > 1 ? selected?._id : undefined}
+          version={
+            !readOnly && prompts.length > 1 && selected?._id != null
+              ? {
+                  id: selected._id,
+                  number: prompts.length - f.selectionIndex,
+                  live: selected._id === group.productionId,
+                }
+              : undefined
+          }
           canDelete={permissions.canDelete && !permissions.isExternal}
           dirty={dirty}
           onDiscard={f.reset}

@@ -254,6 +254,24 @@ describe('PromptPage', () => {
     expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { picked: 2, live: true },
+    { picked: 1, live: false },
+  ])('says which version the menu deletes (version $picked)', async ({ picked, live }) => {
+    mount();
+    const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });
+    await userEvent.click(
+      within(pane).getByRole('button', { name: `com_ui_version_var:${picked}` }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_more_options' }));
+    await userEvent.click(
+      await screen.findByRole('menuitem', { name: 'com_ui_prompt_delete_version' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(`com_ui_delete_confirm_prompt_version_var:${picked},Standup`);
+    expect(within(dialog).queryByText('com_ui_delete_prompt_version_live') != null).toBe(live);
+  });
+
   it('loads an older version into the editor when it is picked', async () => {
     mount();
     const pane = screen.getByRole('complementary', { name: 'com_ui_prompt_version_history' });
