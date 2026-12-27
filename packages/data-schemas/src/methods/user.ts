@@ -793,6 +793,7 @@ export function createUserMethods(
         });
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
+      await mongoose.models.UserTextKey?.deleteMany({ userId });
       /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
       sent = true;
       const deleted = await User.findOneAndDelete(

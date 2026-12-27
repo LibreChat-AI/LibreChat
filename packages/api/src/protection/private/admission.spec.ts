@@ -16,8 +16,9 @@ import {
   withPrivateTextAdmissionConfig,
 } from './admission';
 import { createModelBoundChatModelCallback } from '../../middleware/modelBoundContent';
+import { createMemoryTextKeys } from './keys.helper';
 
-function turn() {
+async function turn() {
   const filters = {
     messages: {
       pii: {
@@ -39,7 +40,8 @@ function turn() {
       clientRequestId: 'parallel-private',
     },
   } as unknown as Request;
-  createPrivateTextIngress({
+  await createPrivateTextIngress({
+    store: createMemoryTextKeys(),
     getFilters: () => filters,
     getLegacyPii: () => undefined,
     getKey: () => 'ab'.repeat(32),
@@ -52,8 +54,8 @@ function turn() {
   });
   return { filters, req, message };
 }
-function setup(roots = ['a', 'b']) {
-  const { req, message, filters } = turn();
+async function setup(roots = ['a', 'b']) {
+  const { req, message, filters } = await turn();
   const controller = new AbortController();
   const start = jest.fn(async () => ({ message }));
   const cancel = jest.fn();
@@ -146,7 +148,7 @@ function setup(roots = ['a', 'b']) {
 }
 
 it('holds a safe root until a sibling input passes, then commits once before either model', async () => {
-  const state = setup();
+  const state = await setup();
   const invoke = jest.fn();
   const first = state.model('a').then(invoke);
   await new Promise((resolve) => setImmediate(resolve));
@@ -163,7 +165,7 @@ it('holds a safe root until a sibling input passes, then commits once before eit
 });
 
 it('a sibling rejection releases every waiting root without saving, invoking, or recovery', async () => {
-  const state = setup();
+  const state = await setup();
   const invoke = jest.fn();
   const first = state.model('a').then(invoke);
   const observed = first.catch((error) => error);
@@ -180,7 +182,7 @@ it('a sibling rejection releases every waiting root without saving, invoking, or
 });
 
 it('cancels a waiting parallel root on Stop, without beginning protected persistence', async () => {
-  const state = setup();
+  const state = await setup();
   const invoke = jest.fn();
   const first = state.model('a').then(invoke);
   const observed = first.catch((error) => error);
@@ -192,7 +194,7 @@ it('cancels a waiting parallel root on Stop, without beginning protected persist
 });
 
 it('does not accept a summary or unidentified model as initial-root admission', async () => {
-  const state = setup();
+  const state = await setup();
   await expect(
     state.content.handleChatModelStart(
       undefined,
@@ -208,7 +210,7 @@ it('does not accept a summary or unidentified model as initial-root admission', 
 });
 
 it('releases waiting roots when a peer needs a later summarization superstep', async () => {
-  const state = setup();
+  const state = await setup();
   const waiting = state.model('a').catch((error) => error);
   await new Promise((resolve) => setImmediate(resolve));
   state.initial.handleChainStart(
@@ -226,8 +228,8 @@ it('releases waiting roots when a peer needs a later summarization superstep', a
   expect(state.start).not.toHaveBeenCalled();
 });
 
-it('raises concurrency to the root-wave size without changing ordinary run configuration', () => {
-  const state = setup(['a', 'b', 'c']);
+it('raises concurrency to the root-wave size without changing ordinary run configuration', async () => {
+  const state = await setup(['a', 'b', 'c']);
   expect(withPrivateTextAdmissionConfig({ maxConcurrency: 1 }, state.initial).maxConcurrency).toBe(
     3,
   );
@@ -241,8 +243,8 @@ it('raises concurrency to the root-wave size without changing ordinary run confi
 
 it.each([false, true])(
   'cancels an unadmitted protected write on Stop, pre-aborted: %s',
-  (aborted) => {
-    const { req } = turn();
+  async (aborted) => {
+    const { req } = await turn();
     const controller = new AbortController();
     const start = jest.fn();
     const cancel = jest.fn();
@@ -271,7 +273,7 @@ it('retains ordinary Stop durability', () => {
 it.each([false, true])(
   'coordinates the actual SDK parallel graph, rejected sibling: %s',
   async (rejectSibling) => {
-    const { req, message, filters } = turn();
+    const { req, message, filters } = await turn();
     const start = jest.fn(async () => ({ message }));
     const created = jest.fn();
     const cancel = jest.fn();

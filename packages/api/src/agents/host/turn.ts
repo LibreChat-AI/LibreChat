@@ -96,6 +96,7 @@ const privateTextSchema = z.object({
   revision: z.string(),
   text: z.string(),
   envelope: z.string(),
+  key: z.string().optional(),
 } satisfies Fields<SealedPrivateText>);
 
 const handoffSchema = z.object({

@@ -22,8 +22,8 @@ import {
 } from './handover';
 import { DISCORD_EVENT_SOURCE, readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
+import { createTextKey, createUserTextCipher } from '~/protection/private/crypto';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { digestToken, mintRunTicket, readRunTicket } from './ticket';
 import { createRunIntake, requireServiceToken } from './intake';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
@@ -187,12 +187,14 @@ describe('a chat turn on a host', () => {
       agentId: 'agent-1',
       anchor: 'anchor-1',
     };
+    const ownKey = createTextKey();
     const sealed = {
       userId: 'user-1',
       tenantId: 'tenant-1',
       revision: 'revision-1',
       text: 'Write to [EMAIL_1]',
-      envelope: createPrivateTextCipher(textKey).seal('Write to a@b.c', ['user-1']),
+      envelope: createUserTextCipher(ownKey).seal('Write to a@b.c', ['revision-1']),
+      key: ownKey.toString('base64'),
     };
     let seen: Record<string, unknown> = {};
     const url = await host((req, res) => {
