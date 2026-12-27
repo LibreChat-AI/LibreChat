@@ -386,6 +386,39 @@ describe('loadPlugin', () => {
       ]);
     });
 
+    it('leaves out a link as a whole once the package links to too many files', async () => {
+      await write('shared/one.md', '1');
+      await write('shared/two.md', '2');
+      await link(path.join(root, 'shared'), 'skills/summarize/a');
+      await link(path.join(root, 'shared'), 'skills/summarize/b');
+
+      const result = await loadPlugin(root, { dataRoot, maxLinkedFiles: 5 });
+      if (result.status !== 'loaded') {
+        throw new Error('the plugin was rejected');
+      }
+      expect(result.plugin.skills[0].files.map((file) => file.relativePath)).toEqual([
+        'a/one.md',
+        'a/two.md',
+        'notes.md',
+      ]);
+      expect(result.plugin.diagnostics.map((issue) => [issue.code, issue.location])).toEqual([
+        ['skill_file_skipped', 'skills/summarize/b'],
+      ]);
+    });
+
+    it('stops at the limit for folders that link to each other', async () => {
+      for (let i = 0; i < 40; i++) {
+        await write(`chain/${i}/file.md`, 'x');
+        await link(path.join(root, `chain/${i + 1}`), `chain/${i}/left`);
+        await link(path.join(root, `chain/${i + 1}`), `chain/${i}/right`);
+      }
+      await link(path.join(root, 'chain/0'), 'skills/summarize/chain');
+
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => file.relativePath)).toEqual(['notes.md']);
+      expect(diagnostics.map((issue) => issue.location)).toContain('skills/summarize/chain');
+    });
+
     it('leaves out only the file whose name LibreChat cannot serve', async () => {
       await write('skills/summarize/style guide.md', 'style');
       const { files, diagnostics } = await loadSkill();

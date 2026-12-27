@@ -15,6 +15,8 @@ export interface LoadPluginOptions {
   /** Root under which each plugin's persistent `PLUGIN_DATA` directory is created. */
   dataRoot: string;
   hookCapabilities?: PluginHookCapabilities;
+  /** Files and folders the skills of one plugin may read through symlinks. */
+  maxLinkedFiles?: number;
 }
 
 function rejected(root: string, diagnostics: PluginDiagnostic[]): PluginLoadResult {
@@ -201,7 +203,7 @@ export async function loadPlugin(
   const dataDirectory = data.directory;
 
   const [skillsResult, mcpDocument, hooksResult, portableHooks] = await Promise.all([
-    loadPluginSkills(realRoot, manifest.name),
+    loadPluginSkills(realRoot, manifest.name, options.maxLinkedFiles),
     readMcpDocument(realRoot),
     readHooks(realRoot, options.hookCapabilities, dataDirectory),
     reportPortableHooks(realRoot, version),

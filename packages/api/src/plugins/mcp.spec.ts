@@ -389,6 +389,17 @@ describe('remote servers', () => {
     expect(result.diagnostics.map((issue) => issue.code)).toEqual(['mcp_server_invalid']);
   });
 
+  it.each([
+    'HTTPS://deploy.example.com/mcp',
+    'https://[2001:db8::1]:8443/mcp',
+    'http://[::1]:8080/mcp',
+    'HTTP://LOCALHOST:8080/mcp?team=a',
+  ])('accepts the URL %s', async (url) => {
+    const result = await readMcpConfig(document({ api: { type: 'sse', url } }), context);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.servers[0].options).toHaveProperty('url', url);
+  });
+
   it('leaves out headers the client sets itself and reports each one', async () => {
     const result = await readMcpConfig(
       document({

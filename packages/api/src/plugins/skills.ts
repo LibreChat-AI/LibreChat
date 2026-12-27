@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { DEFAULT_PLUGIN_MAX_LINKED_FILES } from 'librechat-data-provider';
 import type { DeploymentSkill } from '~/skills';
 import type { PluginDiagnostic } from './types';
 import { PLUGIN_SKILLS_DIR, SKILL_MANIFEST_FILE } from './constants';
@@ -35,6 +36,7 @@ async function isRegularFile(target: string): Promise<boolean> {
 export async function loadPluginSkills(
   realRoot: string,
   pluginName: string,
+  maxLinkedFiles: number = DEFAULT_PLUGIN_MAX_LINKED_FILES,
 ): Promise<PluginSkillsResult> {
   const diagnostics: PluginDiagnostic[] = [];
   const skillsRoot = await resolveWithinRoot(realRoot, PLUGIN_SKILLS_DIR);
@@ -74,6 +76,9 @@ export async function loadPluginSkills(
 
   const skills: DeploymentSkill[] = [];
   const seenNames = new Set<string>();
+  const allowance = { left: maxLinkedFiles };
+  /** A fixed order, so that a package over the limit always loses the same links. */
+  entries.sort((a, b) => a.name.localeCompare(b.name));
 
   for (const entry of entries) {
     const candidate = path.join(skillsRoot, entry.name);
@@ -106,6 +111,7 @@ export async function loadPluginSkills(
           idNamespace: `plugin-skill:${pluginName}`,
           plugin: pluginName,
           filePolicy: {
+            allowance,
             resolveLink: (link) => resolveWithinRoot(realRoot, link),
             onSkip: (relativePath, reason) =>
               diagnostics.push({

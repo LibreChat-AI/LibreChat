@@ -43,6 +43,11 @@ cache: true
 #   retryDelayMs: 1000
 #   maxAwaitTimeMs: 1000
 
+# Agent Plugins installed in DEPLOYMENT_PLUGINS_DIR. Read once at start-up.
+# agentPlugins:
+#   maxLinkedFiles: 10000 # Files and folders the skills of one plugin may read through symlinks.
+#                         # A symlink that needs more is left out with a warning.
+
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
 # omitting them preserves the corresponding environment settings.

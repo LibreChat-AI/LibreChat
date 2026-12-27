@@ -1,4 +1,3 @@
-import path from 'path';
 import { normalizeServerName } from 'librechat-data-provider';
 import type { PluginDiagnostic, PluginMcpOptions, PluginMcpServer } from './types';
 import type { AgentPluginsVersion } from './constants';
@@ -9,7 +8,7 @@ import {
   pluginSchemaVersion,
   AGENT_PLUGINS_VERSIONS,
 } from './constants';
-import { isPluginRelativePath, isWithinRoot, realpathAllowingMissing } from './paths';
+import { isPluginRelativePath, resolveWithinRoot } from './paths';
 import { MCP_PLUGIN_SOURCE } from '~/utils/env';
 
 const PLACEHOLDER_PATTERN = /\$\{(PLUGIN_ROOT|PLUGIN_DATA)\}/g;
@@ -130,8 +129,8 @@ async function resolveCommand(
   realRoot: string,
 ): Promise<{ command: string } | { error: string }> {
   if (isPluginRelativePath(command)) {
-    const resolved = await realpathAllowingMissing(path.resolve(realRoot, command));
-    if (!isWithinRoot(realRoot, resolved)) {
+    const resolved = await resolveWithinRoot(realRoot, command);
+    if (resolved === null) {
       return { error: `"command" resolves outside the plugin root: ${command}` };
     }
     return { command: resolved };
@@ -169,8 +168,8 @@ async function resolveCwd(
 
   const expanded = expandPluginVariables(cwd, realRoot, dataDirectory);
   const base = rootedInData ? dataDirectory : realRoot;
-  const resolved = await realpathAllowingMissing(path.resolve(base, expanded));
-  if (!isWithinRoot(base, resolved)) {
+  const resolved = await resolveWithinRoot(base, expanded);
+  if (resolved === null) {
     return { error: `"cwd" resolves outside ${rootedInData ? 'PLUGIN_DATA' : 'the plugin root'}` };
   }
   return { cwd: resolved };

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '@librechat/data-schemas';
-import type { MCPOptions } from 'librechat-data-provider';
+import type { MCPOptions, TCustomConfig } from 'librechat-data-provider';
 import type { LoadedPlugin, PluginDiagnostic } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { DeploymentSkill } from '~/skills';
@@ -17,6 +17,8 @@ export interface DeploymentPluginOptions {
   projectRoot?: string;
   env?: NodeJS.ProcessEnv;
   hookCapabilities?: PluginHookCapabilities;
+  /** `agentPlugins` of librechat.yaml. */
+  config?: TCustomConfig['agentPlugins'];
 }
 
 interface DirectoryResolution {
@@ -196,6 +198,7 @@ export async function loadPluginsFromDirectory(
     candidates.map((candidate) =>
       loadPlugin(candidate, {
         dataRoot,
+        maxLinkedFiles: options.config?.maxLinkedFiles,
         ...(options.hookCapabilities !== undefined && {
           hookCapabilities: options.hookCapabilities,
         }),
