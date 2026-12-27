@@ -221,6 +221,11 @@ export interface Setup {
    * remembers, and counts of what is used. Nothing caches the groups a person is in.
    */
   rare?: boolean;
+  /**
+   * Every tool that changes something of the person's is there, and no rule lets one run unasked.
+   * Actions may reach the provider's address and no other.
+   */
+  bounded?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */

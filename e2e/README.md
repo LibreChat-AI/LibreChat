@@ -302,6 +302,12 @@ For every case the harness compares, with `recordings/<entry>/<case>.json`:
 `setup/fake-code-server.js` as the code service. `scope.test.mts` has none either: it checks that an
 agent runs only the tools it was given, MCP and built-in alike, at each way of starting it.
 
+`boundary.test.mts` has no recordings. Its model asks for whatever it likes, as if something it read
+had told it to, and the run stays within what the agent was given and what the person it runs for may
+do: no other tool, no address that is not allowed, no change without an approval, and nothing of the
+agent's author. `ways.mts` starts the same run in every way there is, so a new way in is one more
+entry there and one more line in `STARTS`.
+
 - what the caller got: the status and the body, or every event in order;
 - what the provider was asked, and which headers each MCP tool call carried;
 - the stored conversations, messages, usage records and API runs.

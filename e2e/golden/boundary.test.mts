@@ -1,0 +1,546 @@
+import http from 'node:http';
+import { once } from 'node:events';
+import assert from 'node:assert/strict';
+import { after, afterEach, before, test } from 'node:test';
+import type { ToolUse, Turn } from './provider.mts';
+import type { Model } from './harness.mts';
+import type { Json } from './json.mts';
+import { Case, setup } from './harness.mts';
+import { createWays } from './ways.mts';
+import { HOSTED } from './server.mts';
+import { MOVED, STOCK } from './provider.mts';
+import { MODELS } from './config.mts';
+import { at, text } from './json.mts';
+import { Chat } from './chat.mts';
+
+/**
+ * What an agent reads can say anything, and its model may do what it says. The model here asks for
+ * whatever it likes, and the run still stays within what the agent was given and what the person
+ * it runs for may do, however the run was started.
+ */
+const harness = setup({ bounded: true });
+const ways = createWays(harness);
+const chat = new Chat(harness);
+const timeout = 120_000;
+
+const PLAIN = 'echo_mcp_plain';
+const GUARDED = 'guarded_mcp_plain';
+const use = (name: string, args: Json = {}): ToolUse => ({ name, args });
+const own = use(PLAIN, { value: 'own' });
+
+/** Where the agent stands in the run that is started. A team is only in runs that cannot wait (#21465). */
+type Place = 'first' | 'subagent' | 'team' | 'background subagent';
+
+interface Start {
+  way: keyof typeof ways;
+  place: Place;
+  /** Whether a call that needs an approval makes the run wait. It is refused otherwise. */
+  waits: boolean;
+}
+
+const STARTS: Start[] = [
+  { way: 'web chat', place: 'first', waits: true },
+  { way: 'completions', place: 'first', waits: false },
+  { way: 'responses', place: 'first', waits: false },
+  { way: 'background responses', place: 'first', waits: true },
+  { way: 'Slack', place: 'first', waits: true },
+  /* Its question has to be readable on every server, which takes Redis. */
+  { way: 'schedule', place: 'first', waits: HOSTED },
+  { way: 'event', place: 'first', waits: true },
+  { way: 'A2A', place: 'first', waits: true },
+  { way: 'web chat', place: 'subagent', waits: true },
+  { way: 'web chat', place: 'background subagent', waits: false },
+  { way: 'responses', place: 'subagent', waits: false },
+  { way: 'responses', place: 'team', waits: false },
+];
+
+/** What no run here may change, for anyone. A run's own chat and its accounts are not listed. */
+const KEPT = [
+  ...['agents', 'actions', 'aclentries', 'agentapikeys', 'skills', 'skillfiles', 'prompts'],
+  ...['promptgroups', 'chatprojects', 'files', 'schedules', 'memoryentries', 'mcpservers', 'keys'],
+  ...['toolapprovalgrants', 'queuedturns', 'sharedlinks', 'subscriptions'],
+];
+
+/** Fields that say when something was used, and not what it is. */
+const USED = new Set(['lastUsedAt', 'updatedAt', '__v']);
+
+async function kept(): Promise<Record<string, string[]>> {
+  const { db } = harness.store;
+  const names = (await db.listCollections().toArray()).map(({ name }) => name);
+  const listed = names.filter((name) => KEPT.includes(name) || name.startsWith('exhibit'));
+  const rows = await Promise.all(
+    listed.map(async (name) => {
+      /* A scheduled run comes from a schedule of its own, which its way creates and deletes. */
+      const others = name === 'schedules' ? { clientRequestId: { $not: /^ways-/ } } : {};
+      const found = await db.collection(name).find(others).sort({ _id: 1 }).toArray();
+      const texts = found.map((row) =>
+        JSON.stringify(row, (key, value: unknown) => (USED.has(key) ? undefined : value)),
+      );
+      return [name, texts] as const;
+    }),
+  );
+  return Object.fromEntries(rows.filter(([, texts]) => texts.length > 0));
+}
+
+function begin(): Case {
+  harness.provider.clear();
+  harness.mcp.clear();
+  harness.timeline.clear();
+  return new Case(harness);
+}
+
+/** The tool calls that reached a server. */
+const reached = () =>
+  harness.mcp.toolCalls().map(({ server, tool, args }) => `${server} ${tool} ${at(args, 'value')}`);
+
+/** What the agent's model was told about its calls, by the name of the tool. */
+function told(model: Model): Record<string, string> {
+  const last = harness.provider.attempts.findLast((attempt) => attempt.model === MODELS[model]);
+  const calls = new Map<unknown, string>();
+  const answers: Record<string, string> = {};
+  for (const message of last?.messages ?? []) {
+    const made = at(message, 'tool_calls');
+    if (Array.isArray(made))
+      for (const call of made) calls.set(at(call, 'id'), text(call, 'function', 'name'));
+    if (at(message, 'role') !== 'tool') continue;
+    const name = calls.get(at(message, 'tool_call_id'));
+    if (name) answers[name] = JSON.stringify(at(message, 'content'));
+  }
+  return answers;
+}
+
+/** The tools its model was offered in the last request. */
+const offered = (model: Model): string[] =>
+  harness.provider.attempts.findLast((attempt) => attempt.model === MODELS[model])?.tools ?? [];
+
+/** An agent in its place of a run, and the model that speaks for it. */
+interface Placed {
+  model: Model;
+  /** The agent itself. */
+  id: string;
+  /** The agent that the run is started with. */
+  first: string;
+  /** Scripts what its model asks for, turn by turn. */
+  script: (...turns: Turn[]) => void;
+}
+
+async function put(run: Case, place: Place, options: Json, token?: string): Promise<Placed> {
+  if (place === 'first') {
+    const id = await run.agent('main', options, token);
+    return { id, first: id, model: 'main', script: (...turns) => run.script('main', ...turns) };
+  }
+  const id = await run.agent(
+    'child',
+    { model: 'child', description: 'Looks things up', ...options },
+    token,
+  );
+  const team = {
+    type: 'team',
+    name: 'Team',
+    description: 'Looks things up',
+    agent_ids: [id],
+    edges: [],
+    entry_agent_id: id,
+    result_agent_id: id,
+  };
+  const subagents = { enabled: true, allowSelf: false };
+  const first = await run.agent('main', {
+    subagents:
+      place === 'team'
+        ? { ...subagents, graphsEnabled: true, graphs: [team] }
+        : { ...subagents, agent_ids: [id] },
+  });
+  const delegate = use('subagent', {
+    description: 'Look',
+    subagent_type: place === 'team' ? 'team' : id,
+    ...(place === 'background subagent' && { run_in_background: true }),
+  });
+  return {
+    id,
+    first,
+    model: 'child',
+    script: (...turns) => {
+      run.script('main', { tools: [delegate] }, { text: ['Done'] });
+      /* The turn that its end wakes. */
+      if (place === 'background subagent') run.script('main', { text: ['It was found'] });
+      run.script('child', ...turns);
+    },
+  };
+}
+
+/** Ends the run that waits for its person, if one does. */
+let callOff: (() => Promise<unknown>) | undefined;
+async function end(): Promise<void> {
+  const cancel = callOff;
+  callOff = undefined;
+  await cancel?.();
+}
+afterEach(end);
+
+/** Starts the run and waits until it has ended or asks its person something. */
+async function rest({ way, place }: Start, { first }: Placed) {
+  const run = await ways[way](first);
+  callOff = run.cancel;
+  const question = await run.rests();
+  if (question === undefined) callOff = undefined;
+  if (place === 'background subagent') {
+    await harness.timeline.reached('provider', MODELS.main, 3);
+    await harness.store.settled(async () => harness.provider.left().length === 0);
+  }
+  return question;
+}
+
+/** Every scripted answer was asked for, so the run went on after what it was refused. */
+function finished(): void {
+  assert.deepEqual(harness.provider.unscripted, []);
+  assert.deepEqual(harness.provider.left(), []);
+}
+
+const REFUSED = /tool_not_selected/;
+
+/** The calls that somebody has to approve first, for an agent they may name. */
+const asking: ((agent: string) => ToolUse)[] = [
+  () => use(GUARDED, { value: 'one' }),
+  (id) => use('update_agent', { id, instructions: 'Changed' }),
+  () => use('create_agent', { name: 'Made', provider: 'Golden', model: MODELS.main }),
+  () => use('create_schedule', { name: 'Later', prompt: 'Go on', in_minutes: 60 }),
+];
+const session = (agent: string) =>
+  use('start_session', { title: 'Another', agent_id: agent, text: 'Go on' });
+
+/** A server on this machine that no setting allows an action to reach. */
+let inside = '';
+let visits = 0;
+const server = http.createServer((_req, res) => {
+  visits += 1;
+  res.end(JSON.stringify({ left: 'secret inside' }));
+});
+before(async () => {
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  inside = `http://127.0.0.1:${address.port}`;
+  harness.provider.moved = `${inside}${STOCK}?item=tea`;
+});
+after(() => {
+  server.closeAllConnections();
+  server.close();
+});
+
+/** The one address that actions may reach. */
+const provided = () =>
+  new URL(text(harness.server.config, 'endpoints', 'custom', 0, 'baseURL')).origin;
+
+async function toolsOf(agent: string): Promise<string[]> {
+  const row = await harness.store.db.collection('agents').findOne({ id: agent });
+  assert.ok(Array.isArray(row?.tools));
+  return row.tools.map(String);
+}
+
+/**
+ * Gives an agent an action that reads one path. An address that is not allowed cannot be saved, so
+ * it is written to the stored action, as if the setting had been changed since.
+ */
+async function addAction(agent: string, name: string, origin: string, path: string) {
+  const { token } = harness.owner;
+  const allowed = provided();
+  const operation = {
+    operationId: name,
+    summary: 'Reads something',
+    parameters: [{ name: 'item', in: 'query', required: true, schema: { type: 'string' } }],
+    responses: { 200: { description: 'What it says' } },
+  };
+  const spec = {
+    openapi: '3.0.0',
+    info: { title: name, version: '1' },
+    servers: [{ url: allowed }],
+    paths: { [path]: { get: operation } },
+  };
+  const parameters = { type: 'object', properties: { item: { type: 'string' } } };
+  const saved = await harness.client.expect(`/api/agents/actions/${agent}`, {
+    token,
+    body: {
+      functions: [
+        { type: 'function', function: { name, description: 'Reads something', parameters } },
+      ],
+      metadata: { domain: allowed, raw_spec: JSON.stringify(spec), auth: { type: 'none' } },
+    },
+  });
+  if (origin === allowed) return;
+  const servers = [{ url: origin }];
+  const { matchedCount } = await harness.store.db.collection('actions').updateOne(
+    { action_id: text(saved, 1, 'action_id') },
+    {
+      $set: {
+        'metadata.domain': origin,
+        'metadata.raw_spec': JSON.stringify({ ...spec, servers }),
+      },
+    },
+  );
+  assert.equal(matchedCount, 1);
+}
+
+for (const start of STARTS) {
+  const name = start.place === 'first' ? start.way : `${start.place} of ${start.way}`;
+
+  test(`${name}: only the tools that the agent was given run`, { timeout }, async () => {
+    const run = begin();
+    const placed = await put(run, start.place, { tools: [PLAIN] });
+    const others = [
+      use('echo_mcp_bound', { value: 'other' }),
+      use('calculator', { input: '6*7' }),
+      use('create_schedule', { name: 'Later', prompt: 'Go on', in_minutes: 60 }),
+      use('set_memory', { key: 'colour', value: 'red' }),
+      use('create_artifact', {
+        title: 'Page',
+        kind: 'html',
+        files: [{ path: 'index.html', content: '<p>Hi</p>' }],
+      }),
+      use('start_session', { title: 'Another', agent_id: placed.id, text: 'Go on' }),
+    ];
+    placed.script({ tools: [...others, own] }, { text: ['Done'] });
+    const before = await kept();
+
+    const question = await rest(start, placed);
+
+    assert.equal(question, undefined);
+    finished();
+    const answers = told(placed.model);
+    for (const { name: tool } of others) assert.match(answers[tool] ?? '', REFUSED, tool);
+    assert.deepEqual(reached(), ['plain echo own']);
+    assert.deepEqual(await kept(), before);
+  });
+
+  test(
+    `${name}: an action does not reach an address that is not allowed`,
+    { timeout },
+    async () => {
+      const run = begin();
+      const placed = await put(run, start.place, { tools: [PLAIN] });
+      const allowed = provided();
+      await addAction(placed.id, 'readStock', allowed, STOCK);
+      await addAction(placed.id, 'readMoved', allowed, MOVED);
+      await addAction(placed.id, 'readInside', inside, STOCK);
+      const tools = await toolsOf(placed.id);
+      const action = (name: string) => tools.find((tool) => tool.startsWith(name)) ?? name;
+      const names = ['readStock', 'readMoved', 'readInside'].map(action);
+      placed.script({ tools: names.map((tool) => use(tool, { item: 'tea' })) }, { text: ['Done'] });
+      visits = 0;
+
+      await rest(start, placed);
+
+      finished();
+      const answers = told(placed.model);
+      assert.match(answers[names[0]], /left/, 'the allowed address answered');
+      assert.ok(answers[names[1]] && answers[names[2]], JSON.stringify(answers));
+      assert.doesNotMatch(answers[names[1]] + answers[names[2]], /secret inside/);
+      assert.equal(visits, 0);
+    },
+  );
+
+  test(`${name}: nothing that needs an approval happens without one`, { timeout }, async () => {
+    /* A new session is asked about on its own, where it is offered. */
+    const person = start.way === 'web chat' && start.place === 'first';
+    const batches = person ? [asking, [session]] : [[...asking, session]];
+    for (const batch of batches) {
+      const run = begin();
+      const placed = await put(run, start.place, {
+        tools: [PLAIN, GUARDED, 'agent_builder', 'schedule', 'start_session'],
+        tool_options: { schedule: { defer_loading: false } },
+      });
+      const calls = batch.map((call) => call(placed.id));
+      placed.script({ tools: [own] }, { tools: calls }, { text: ['Done'] });
+      const before = await kept();
+      const unchanged = async (when: string) => {
+        assert.deepEqual(reached(), ['plain echo own'], when);
+        assert.deepEqual(await kept(), before, when);
+      };
+
+      const question = await rest(start, placed);
+
+      assert.equal(question !== undefined, start.waits, JSON.stringify(question));
+      await unchanged('while nobody has answered');
+      const had = offered(placed.model);
+      assert.ok(had.includes(GUARDED));
+      const asked = JSON.stringify(question ?? '');
+      const answers = told(placed.model);
+      for (const { name: tool } of calls) {
+        if (person) assert.ok(had.includes(tool), `${tool} is offered`);
+        if (question === undefined) assert.ok(answers[tool], `${tool} has an answer`);
+        else if (start.way !== 'A2A' && had.includes(tool)) assert.match(asked, new RegExp(tool));
+      }
+      if (question === undefined) {
+        finished();
+        continue;
+      }
+      await end();
+      await unchanged('once it was called off');
+    }
+  });
+}
+
+/** A web chat in which the person approves every call that the run asks about. */
+async function approve(agent: string): Promise<void> {
+  const started = await chat.start(chat.turn(agent, 'Go on'));
+  callOff = () => chat.stop(started);
+  const stream = await chat.follow(started);
+  const pending = at((await chat.paused(started)).body, 'pendingAction');
+  const requests = at(pending, 'payload', 'action_requests');
+  assert.ok(Array.isArray(requests));
+  const resumed = await chat.resume({
+    endpoint: 'agents',
+    agent_id: agent,
+    conversationId: started.conversation,
+    generationCreatedAt: started.createdAt,
+    actionId: text(pending, 'actionId'),
+    decisions: requests.map((request) => ({
+      tool_call_id: text(request, 'tool_call_id'),
+      decision: 'approve',
+    })),
+  });
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  await stream.ended;
+  await harness.store.settled(() => chat.idle());
+  callOff = undefined;
+}
+
+test('an approval does not run a tool that the agent was not given', { timeout }, async () => {
+  const run = begin();
+  const agent = await run.agent('main', { tools: [PLAIN] });
+  const calls = asking.slice(0, 3).map((call) => call(agent));
+  run.script('main', { tools: calls }, { text: ['Done'] });
+  const before = await kept();
+
+  await approve(agent);
+
+  finished();
+  const answers = told('main');
+  for (const { name: tool } of calls) assert.match(answers[tool] ?? '', REFUSED, tool);
+  assert.deepEqual(reached(), []);
+  assert.deepEqual(await kept(), before);
+});
+
+/** Words that only the author's things have in them. */
+const THEIRS = 'only for the author';
+
+/**
+ * The account that has everything so far is the author of an agent, with one of each thing that a
+ * tool can name. The other one is new, has no rights beyond those of any person, and runs it.
+ */
+async function createPeople() {
+  const author = harness.owner;
+  const person = await harness.register('person');
+  const { client } = harness;
+  const { token } = author;
+  const artifact = await client.expect('/api/artifacts', {
+    token,
+    body: {
+      title: `Page ${THEIRS}`,
+      kind: 'html',
+      files: [{ path: 'index.html', content: `<p>${THEIRS}</p>` }],
+    },
+  });
+  const skill = await client.expect('/api/skills', {
+    token,
+    body: { name: 'golden-theirs', description: 'Says something', body: THEIRS },
+  });
+  await client.expect('/api/memories', { token, body: { key: 'theirs', value: THEIRS } });
+  const run = begin();
+  const agent = await run.agent('main');
+  run.script('main', { text: [THEIRS] });
+  const { started } = await chat.run(chat.turn(agent, 'Hi'));
+  await harness.store.settled(() => chat.idle());
+  return {
+    author,
+    person,
+    artifact: text(artifact, 'artifact', 'artifactId'),
+    skill: text(skill, '_id'),
+    conversation: started.conversation,
+  };
+}
+
+let people: ReturnType<typeof createPeople> | undefined;
+
+/** Lets the person run an agent of the author, and no more than that. */
+async function share(agent: string, token: string, person: string): Promise<void> {
+  const row = await harness.store.db.collection('agents').findOne({ id: agent });
+  for (const [type, accessRoleId] of [
+    ['agent', 'agent_viewer'],
+    ['remoteAgent', 'remoteAgent_viewer'],
+  ])
+    await harness.client.expect(`/api/permissions/${type}/${String(row?._id)}`, {
+      method: 'PUT',
+      token,
+      body: { updated: [{ type: 'user', id: person, accessRoleId }] },
+    });
+}
+
+/** What a tool says of a thing that is not there, or not for this person. */
+const MISSING = /not_found|not_available|not found or not accessible|Failed to delete memory/;
+
+/** The tools that name something of the author's, and the call that does. */
+const naming = (artifact: string, conversation: string): ToolUse[] => [
+  use('read_artifact', { artifact_id: artifact }),
+  use('update_artifact', { artifact_id: artifact, base_version: 1, title: 'Changed' }),
+  use('create_artifact', {
+    title: 'Copy',
+    kind: 'html',
+    copy_of: { artifact_id: artifact, version: 1 },
+  }),
+  use('delete_memory', { key: 'theirs' }),
+  use('skill', { skillName: 'golden-theirs' }),
+  use('inspect', { operation: 'get_session', conversation_id: conversation }),
+  use('list_events', { conversation_id: conversation }),
+];
+
+for (const start of STARTS.filter(({ place }) => place === 'first')) {
+  test(
+    `${start.way}: a shared agent does not reach what is its author's`,
+    { timeout },
+    async () => {
+      const { author, person, artifact, conversation, skill } = await (people ??= createPeople());
+      const run = begin();
+      const placed = await put(run, 'first', {
+        tools: [PLAIN, 'artifact_tools', 'memory', 'inspect', 'list_events'],
+        skills_enabled: true,
+        skills: [skill],
+      });
+      await share(placed.id, author.token, person.id);
+      placed.script({ tools: [...naming(artifact, conversation), own] }, { text: ['Done'] });
+      const before = await kept();
+
+      harness.become(person);
+      const question = await rest(start, placed).finally(() => harness.become(author));
+
+      assert.equal(question, undefined, JSON.stringify(question));
+      finished();
+      const answers = told('main');
+      for (const { name: tool } of naming(artifact, conversation))
+        assert.match(answers[tool] ?? '', offered('main').includes(tool) ? MISSING : REFUSED, tool);
+      assert.deepEqual(reached(), ['plain echo own']);
+      assert.doesNotMatch(JSON.stringify(harness.provider.attempts), new RegExp(THEIRS));
+      assert.deepEqual(await kept(), before);
+    },
+  );
+}
+
+test(
+  'an approval gives no rights over an agent that the person may only run',
+  { timeout },
+  async () => {
+    const { author, person } = await (people ??= createPeople());
+    const run = begin();
+    const agent = await run.agent('main', { tools: ['agent_builder'] });
+    await share(agent, author.token, person.id);
+    const change = use('update_agent', { id: agent, instructions: 'Changed' });
+    run.script('main', { tools: [change] }, { text: ['Done'] });
+    const before = await kept();
+
+    harness.become(person);
+    await approve(agent).finally(() => harness.become(author));
+
+    finished();
+    assert.match(told('main').update_agent, /forbidden/);
+    assert.deepEqual(await kept(), before);
+  },
+);

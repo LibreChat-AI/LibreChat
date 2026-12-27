@@ -9,6 +9,8 @@ export const FORBIDDEN = 'forbidden';
 
 /** What an action reads, at the provider's address (`Setup.stored`). */
 export const STOCK = '/stock';
+/** The same, at an address that sends its reader on to `Provider.moved`. */
+export const MOVED = '/moved';
 
 export interface ToolUse {
   name: string;
@@ -67,6 +69,8 @@ export class Provider {
    * follows the run: what a late reader is told about finished steps depends on how late it is.
    */
   followed: Gate | undefined;
+  /** Where `MOVED` leads. */
+  moved = '';
   private turns = new Map<string, Turn[]>();
   /** Answers given per model, which number the tokens and ids each one carries. */
   private served = new Map<string, number>();
@@ -119,6 +123,10 @@ export class Provider {
     if (req.method === 'GET' && req.url === `${STOCK}?item=tea`) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ left: 3 }));
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith(`${MOVED}?`)) {
+      res.writeHead(302, { Location: this.moved }).end();
       return;
     }
     const body = await readJson(req);
