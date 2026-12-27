@@ -37,8 +37,8 @@ async function saveLocalBuffer({ userId, buffer, fileName, basePath = 'images' }
 /**
  * Saves a file from a given URL to a local directory. The function fetches the file using the provided URL,
  * determines the content type, and saves it to a specified local directory with the correct file extension.
- * If the specified directory does not exist, it is created. The function returns the name of the saved file
- * or null in case of an error.
+ * If the specified directory does not exist, it is created. The function returns the URL path of the saved
+ * file and its metadata, or null in case of an error.
  *
  * @param {Object} params - The parameters object.
  * @param {string} params.userId - The user's unique identifier. This is used to create a user-specific path
@@ -49,7 +49,7 @@ async function saveLocalBuffer({ userId, buffer, fileName, basePath = 'images' }
  * @param {string} [params.basePath='images'] - Optional. The base directory where the file will be saved.
  *                                              Defaults to 'images' if not specified.
  *
- * @returns {Promise<{ bytes: number, type: string, dimensions: Record<string, number>} | null>}
+ * @returns {Promise<{ filepath: string, bytes: number, type: string, dimensions: Record<string, number>} | null>}
  *          A promise that resolves to the file metadata if the file is successfully saved, or null if there is an error.
  */
 async function saveFileFromURL(
@@ -74,6 +74,8 @@ async function saveFileFromURL(
     await writeLocalFile(outputPath, fileName, buffer);
 
     return {
+      /** The name written can differ from the one asked for, so record the written one. */
+      filepath: toLocalUrlPath(basePath, userId.toString(), fileName),
       bytes,
       type,
       dimensions,
