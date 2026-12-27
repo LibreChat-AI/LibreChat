@@ -52,6 +52,7 @@ export enum QueryKeys {
   usageComparison = 'usageComparison',
   usageSections = 'usageSections',
   toolResults = 'toolResults',
+  toolFixes = 'toolFixes',
   insights = 'insights',
   insightsAccess = 'insightsAccess',
   insightsConversations = 'insightsConversations',

@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { usageKinds } from 'librechat-data-provider';
-import type { UsageDays, UsageDetail, ToolResultsPage } from 'librechat-data-provider';
+import type { ToolFixes, UsageDays, UsageDetail, ToolResultsPage } from 'librechat-data-provider';
 import type { UsageMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { hasAdminInsights } from './access';
 import { insightsConfig } from './handlers';
+import { getFixes } from './record';
+import { findFixes } from './fixes';
 
 type Deps = Pick<
   UsageMethods,
@@ -16,11 +18,12 @@ type Deps = Pick<
   | 'getUsageComparison'
   | 'getUsageSections'
   | 'getToolResults'
+  | 'getUsageCalls'
 > & {
   isInsightsEnabled: () => boolean;
 };
 
-const route = z.object({ view: z.enum(['item', 'comparison', 'sections', 'tools']) });
+const route = z.object({ view: z.enum(['item', 'comparison', 'sections', 'tools', 'fixes']) });
 const day = 86_400_000;
 const dates = z.enum(['7', '30', '90']).transform((value) => Number(value) as UsageDays);
 const kind = z.enum(usageKinds);
@@ -150,6 +153,28 @@ export function createUsageHandler(deps: Deps) {
           deps.getUsageSince(tenantId, now, 'tool'),
         ]);
         const report: ToolResultsPage = { ...results, partial: partial(window.start, since) };
+        res.json(report);
+        return;
+      }
+      if (view === 'fixes') {
+        const parsed = period.strict().safeParse(req.query);
+        const window = parsed.success && bounds(parsed.data, now);
+        if (!window) {
+          res.sendStatus(400);
+          return;
+        }
+        const [calls, since] = await Promise.all([
+          deps.getUsageCalls({ ...scope, ...window, now }),
+          deps.getUsageSince(scope.tenantId, now, 'call'),
+        ]);
+        const rules = getFixes(config.insights);
+        const short = window.end.getTime() - window.start.getTime() < rules.minDays * day;
+        const report: ToolFixes = {
+          items: findFixes(calls, rules),
+          checked: req.config?.endpoints?.agents?.toolRating?.enabled === true,
+          partial: partial(window.start, since),
+          ...(short && { minDays: rules.minDays }),
+        };
         res.json(report);
         return;
       }

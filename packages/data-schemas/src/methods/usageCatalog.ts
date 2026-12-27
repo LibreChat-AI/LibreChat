@@ -1,4 +1,4 @@
-import { PrincipalType, ResourceType, usageKinds } from 'librechat-data-provider';
+import { Constants, PrincipalType, ResourceType, usageKinds } from 'librechat-data-provider';
 import type { UsageKind, UsageItem } from 'librechat-data-provider';
 import type { PipelineStage } from 'mongoose';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS, createAclEntryMethods } from './aclEntry';
@@ -22,9 +22,19 @@ const resources = {
   agent: ResourceType.AGENT,
 };
 
+/** The names a tool's server can have. Both halves of a tool's name may hold the delimiter. */
+function endings(tool: string): string[] {
+  const parts = tool.split(Constants.mcp_delimiter);
+  return parts.slice(1).map((_, i) => parts.slice(i + 1).join(Constants.mcp_delimiter));
+}
+
 export function usageCatalog(mongoose: typeof import('mongoose')): {
   resolveUsageItem(input: Catalog & Key & { ownerId?: string }): Promise<UsageItem | null>;
   names(scope: Catalog, keys: Key[]): Promise<Map<string, string>>;
+  /** The agents of the tenant among these, by id. */
+  agentNames(scope: Catalog, ids: string[]): Promise<Map<string, string>>;
+  /** The configured servers, and the tenant's stored ones that these tools may belong to. */
+  serverNames(scope: Catalog, tools: string[]): Promise<string[]>;
   liveStages(scope: Catalog, kind: UsageKind): PipelineStage[];
 } {
   const acl = createAclEntryMethods(mongoose);
@@ -134,6 +144,25 @@ export function usageCatalog(mongoose: typeof import('mongoose')): {
     );
     return new Map(batches.flat().map((item) => [item.kind + ':' + item.itemId, item.name]));
   }
+
+  async function agentNames(scope: Catalog, ids: string[]) {
+    const agents = await lookup(scope, 'agent', ids);
+    return new Map(agents.map(({ itemId, name }) => [itemId, name]));
+  }
+
+  async function serverNames(scope: Catalog, tools: string[]) {
+    const names = [...new Set(tools.flatMap(endings))];
+    if (!names.length) return [];
+    const stored = await createMCPServerModel(mongoose)
+      .find({
+        tenantId: usagePartition(scope.tenantId),
+        normalizedServerName: { $in: names },
+      })
+      .select('serverName')
+      .lean();
+    return [...scope.configured, ...stored.map(({ serverName }) => serverName)];
+  }
+
   // The simple lookup form also works on DocumentDB. Joining by agent id
   // can match another tenant, so require a live match in this partition.
   function liveStages(scope: Catalog, kind: UsageKind): PipelineStage[] {
@@ -184,5 +213,5 @@ export function usageCatalog(mongoose: typeof import('mongoose')): {
     return stages;
   }
 
-  return { resolveUsageItem, names, liveStages };
+  return { resolveUsageItem, names, agentNames, serverNames, liveStages };
 }

@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
@@ -14,14 +13,13 @@ import type {
   UsageSection,
   TInsightsResponse,
   TInsightsParams,
-  UsagePeriod,
 } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
-import { periodDays, usageEnd } from '../state';
 import { definitions, Metric } from './Item';
 import Daily, { chartPeriod } from './Daily';
+import { useUsagePeriod } from './period';
 import Comparison from './Comparison';
 import { exact } from '../format';
 import Tools from './Tools';
@@ -41,20 +39,11 @@ type Props = {
   locale: string;
 };
 
-const day = 86400000;
-
 export default function Sections({ range, period, locale, fallback }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  // Keep the query key stable through rerenders and retries.
-  const end = useMemo(() => usageEnd(range.to, Date.now()), [range.to]);
-  const days = period === '7d' || period === '30d' ? periodDays[period] : undefined;
-  const selection: UsagePeriod = days
-    ? { days }
-    : { fromTimestamp: range.from, toTimestamp: new Date(end).toISOString() };
+  const { selection, expired } = useUsagePeriod(range, period);
   const chart = chartPeriod(selection);
-  const expired =
-    !days && Math.floor(Date.parse(range.from) / day) < Math.floor(Date.now() / day) - 89;
   const query = useQuery<UsageSection[], { response?: { status?: number } }>(
     [QueryKeys.usageSections, user?.tenantId, user?.id, user?.role, selection, range.to],
     () => dataService.getUsageSections(selection),
