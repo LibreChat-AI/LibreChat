@@ -5,6 +5,7 @@ import { logger } from '@librechat/data-schemas';
 import type { MemoryArtifact } from 'librechat-data-provider';
 import {
   createMemoryTool,
+  createMemoryUsage,
   createDeleteMemoryTool,
   getMemoryToolDefinitions,
   processMemory,
@@ -289,6 +290,34 @@ describe('createMemoryTool', () => {
         agentId: undefined,
       });
     });
+
+    it.each(['set', 'delete'])(
+      'does not %s a memory after a Stop landed while the call waited its turn',
+      async (change) => {
+        const controller = new AbortController();
+        const usage = createMemoryUsage();
+        let release = () => {};
+        const ahead = usage.queue(() => new Promise<void>((resolve) => (release = resolve)));
+        const write = jest.fn().mockResolvedValue({ ok: true });
+        const memoryTool =
+          change === 'set'
+            ? createMemoryTool({ userId: 'test-user', setMemory: write, usage })
+            : createDeleteMemoryTool({ userId: 'test-user', deleteMemory: write, usage });
+
+        const call = memoryTool.invoke(
+          { key: 'color', value: 'The user likes blue.' },
+          { signal: controller.signal },
+        );
+        await new Promise(setImmediate);
+        controller.abort();
+        await expect(call).rejects.toThrow();
+        release();
+        await ahead;
+        await usage.queue(async () => undefined);
+
+        expect(write).not.toHaveBeenCalled();
+      },
+    );
 
     it('filters invalid keys before logging and never logs submitted content', async () => {
       const protectedValue = 'ORG-PRIVATE-KEY';
