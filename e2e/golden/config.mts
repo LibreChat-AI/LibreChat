@@ -113,6 +113,7 @@ export function createConfig(
     code,
     hook,
     stable,
+    timed,
     enforced,
     stored,
     holds,
@@ -286,6 +287,7 @@ export function createConfig(
           },
         }),
         ...(stable && { promptCache: { stableContext: true } }),
+        ...(timed && { promptMessageTimestamps: true }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {
           background: { enabled: true },

@@ -4,6 +4,7 @@ import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider
 import type { Logger } from 'winston';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
+import type { ContextUpdateMessage, HistoryContextInput } from '../contextUpdates';
 import type { FormatTranscriptDeps, TranscriptAgent } from '../transcript';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
@@ -30,6 +31,7 @@ import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } f
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { addYouTubeVideos, getYouTubeVideoParts } from '~/endpoints/google/youtube';
 import { collectLoadedAgents, completeInstructions } from '../instructions/run';
+import { createHistoryContextNote, getTurnSentAt } from '../contextUpdates';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
 import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
@@ -37,6 +39,7 @@ import { prepareStoredResponseFileTurn } from './fileReplay';
 import { shouldReplayReasoningContent } from '../run';
 import { formatTranscript } from '../transcript';
 import { readAgentFiles } from '../attachments';
+import { prependContextText } from '../client';
 
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
 type FileAgents = Parameters<typeof readAgentFiles>[0];
@@ -301,6 +304,37 @@ export function prepareOpenAIRunPrompt(
   };
 }
 
+type DatedMessage = InternalMessage & Pick<ContextUpdateMessage, 'createdAt' | 'isCreatedByUser'>;
+
+/** Puts before each message of the person what web chat puts there: when it was sent, and that the
+ *  date has changed. Those from `current` on belong to this turn and are not stored yet. */
+function stateSentTimes(
+  messages: DatedMessage[],
+  current: number,
+  agents: readonly RemotePromptAgent[],
+  clock?: HistoryContextInput['req'],
+): InternalMessage[] {
+  if (!clock || getTurnSentAt(clock, 0) == null) return messages;
+  const rows = messages.map((message, i) =>
+    i < current
+      ? message
+      : {
+          ...message,
+          isCreatedByUser: message.role === 'user',
+          createdAt: getTurnSentAt(clock, i - current),
+        },
+  );
+  const note = createHistoryContextNote({ req: clock, messages: rows, agents });
+  if (!note) return messages;
+  return rows.map((row, i) => {
+    const text = note(row, i);
+    if (!text) return messages[i];
+    const message = { ...messages[i] };
+    prependContextText(message, text, '\n\n');
+    return message;
+  });
+}
+
 export interface PrepareResponseRunPromptParams {
   onSkillPrimed?: InjectSkillPrimesParams['onSkillPrimed'];
   primaryConfig: RemotePromptAgent;
@@ -310,6 +344,8 @@ export interface PrepareResponseRunPromptParams {
   requestInput?: string | InputItem[];
   /** The caller's own instructions for this response, added after those of the agent. */
   instructions?: string;
+  /** The turn of a stored conversation, whose messages can state when they were sent. */
+  clock?: HistoryContextInput['req'];
   submitted: InternalMessage[];
   /** The conversation before the contents of its files were put in. */
   written?: InternalMessage[];
@@ -351,6 +387,7 @@ export function prepareResponseRunPrompt(
     previousMessages,
     requestInput,
     instructions,
+    clock,
     submitted,
     written = [...previousMessages, ...submitted],
     inputMessages,
@@ -380,7 +417,13 @@ export function prepareResponseRunPrompt(
     primaryConfig,
     { appConfig, assertModelBoundContent, onTraversalFailure: reportLocatorTraversalFailure },
   );
-  const rawMessages = allowed ? turns : turns.map(readAsPerson);
+  const dated = stateSentTimes(
+    turns,
+    previousMessages.length,
+    [primaryConfig, ...handoffList],
+    clock,
+  );
+  const rawMessages = allowed ? dated : dated.map(readAsPerson);
   const allMessages = shareMessages(rawMessages, [primaryConfig, ...handoffList]);
 
   const {

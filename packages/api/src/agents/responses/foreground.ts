@@ -45,6 +45,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 import { storedFinishReason } from './segments';
@@ -81,6 +82,7 @@ export interface ResponseHistoryMessage extends StoredResponseMessage {
   contextMeta?: Partial<IAgentEventActorContextMeta>;
   responseFileReplay?: string;
   expiredAt?: Date | null;
+  createdAt?: Date | string;
   isUserSubmitted?: boolean;
   userSubmittedPaths?: string[];
   userSubmittedMessageFieldPaths?: { path: string; field: string }[];
@@ -93,6 +95,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'isCreatedByUser'
     | 'text'
     | 'contextMeta'
+    | 'createdAt'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -287,6 +290,7 @@ export async function loadForegroundResponseHistory(
           !message.isCreatedByUser && { contextMeta: message.contextMeta }),
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
+        ...(message.createdAt && { createdAt: message.createdAt }),
         ...(message.text !== undefined && { text: message.text }),
         ...(typeof message.isUserSubmitted === 'boolean' && {
           isUserSubmitted: message.isUserSubmitted,
@@ -389,6 +393,8 @@ export async function saveForegroundResponseInputs<WriteContext>(
     conversationId: string;
     messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
     agentId: string;
+    /** The turn, when its prompt can state when its messages were sent. */
+    turn?: Parameters<typeof getTurnSentAt>[0];
     mcpServerNamesByIndex?: ReadonlyArray<Readonly<Record<string, string>> | undefined>;
   },
   deps: {
@@ -411,13 +417,14 @@ export async function saveForegroundResponseInputs<WriteContext>(
         endpoint: string;
         model: string;
       },
-      options: { context: string; responseFileReplay?: string },
+      options: { context: string; responseFileReplay?: string; createdAtOnInsert?: Date },
     ) => Promise<unknown>;
   },
 ): Promise<void> {
   for (let index = 0; index < input.messages.length; index++) {
     const message = input.messages[index];
     const mcpServerNames = input.mcpServerNamesByIndex?.[index];
+    const sentAt = getTurnSentAt(input.turn, index);
     await requireResponseStorageWrite(
       deps.saveMessage(
         input.context,
@@ -448,6 +455,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         },
         {
           context: 'Responses API - save response input',
+          ...(sentAt && { createdAtOnInsert: sentAt }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
         },
       ),
@@ -706,7 +714,7 @@ export interface ResponsePersistenceDependencies {
   saveMessage: (
     context: ConversationWriteContext,
     message: InputMessage | OutputMessage,
-    options: { context: string },
+    options: { context: string; createdAtOnInsert?: Date },
   ) => Promise<StoredReply | null>;
   saveConvo: (
     context: ConversationWriteContext,
@@ -772,6 +780,8 @@ export interface ResponseTurnIntent {
     clientToolOrigin?: InternalMessage['clientToolOrigin'];
     responseFileReplay?: string;
     mcpServerNames?: Record<string, string>;
+    /** When it was sent, if the prompt states that. Absent in older intents. */
+    sentAt?: string;
   }[];
   parentMessageId: string;
   mcpServerNames?: Record<string, string>;
@@ -875,8 +885,10 @@ export function createResponsePersistence(
         projectionState: captureResponseProjectionState(result),
         inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
+          const sentAt = getTurnSentAt(request, index);
           return {
             index,
+            ...(sentAt && { sentAt: sentAt.toISOString() }),
             ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
             messageId: message.messageId,
             parentMessageId: message.parentMessageId,
@@ -948,6 +960,7 @@ export function createResponsePersistence(
           conversationId,
           messages,
           agentId,
+          turn: request,
           ...(inputServerNamesByIndex ? { mcpServerNamesByIndex: inputServerNamesByIndex } : {}),
         },
         { saveMessage: deps.saveMessage },

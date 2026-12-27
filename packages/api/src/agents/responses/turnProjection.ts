@@ -71,6 +71,7 @@ export function projectCanonicalResponseTurn(
       throw new Error('Response tool ancestry changed');
     return {
       messageId: layout.messageId,
+      ...(layout.sentAt && { createdAt: new Date(layout.sentAt) }),
       ...(intent.version === 3 &&
         layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
       parentMessageId: layout.parentMessageId,
