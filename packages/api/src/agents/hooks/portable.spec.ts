@@ -183,6 +183,18 @@ wait();`,
     expect(result).toMatchObject({ ok: false, error: { code: 'not_started' } });
   });
 
+  it('says when the event cannot be written as JSON, and starts nothing', async () => {
+    const result = await runPortableHook({
+      event: 'PreToolUse',
+      input: { ...common, ...tool, tool_input: { amount: BigInt(1) } },
+      handler: { command: path.join(root, 'absent'), args: [] },
+      root,
+      env: process.env,
+      timeoutMs: 5_000,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'input_invalid' } });
+  });
+
   it('ends a handler that takes too long', async () => {
     const entry = await handler('slow', `setInterval(() => {}, 1000);`);
     const result = await run(entry, 1500);

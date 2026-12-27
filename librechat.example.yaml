@@ -47,6 +47,9 @@ cache: true
 # agentPlugins:
 #   maxLinkedFiles: 10000 # Files and folders the skills of one plugin may read through symlinks.
 #                         # A symlink that needs more is left out with a warning.
+#   onGuardFailure: ask # What happens to a tool call when a plugin's guard crashes, gives no usable
+#                       # answer or takes too long: `ask` the person (refused where nobody can be
+#                       # asked), `deny` or `allow`. A plugin can demand more for its guard, never less.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;

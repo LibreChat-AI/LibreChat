@@ -4,11 +4,11 @@ import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js
 import type {
   HookRegistry,
   PreToolUseHookInput,
-  PreToolUseHookOutput,
   PostToolUseHookInput,
   PostToolUseFailureHookInput,
 } from '@librechat/agents';
 import type { ProcessResult, Spawn } from './process';
+import type { GuardFailureRule } from './guard';
 import { spawnWindowsProgram } from './windows';
 import { runProcess } from './process';
 
@@ -88,6 +88,7 @@ export interface PortableHookHandler {
 }
 
 export type PortableHookFailure =
+  | 'input_invalid'
   | 'not_started'
   | 'timed_out'
   | 'cancelled'
@@ -172,6 +173,12 @@ export async function runPortableHook<E extends PortableHookEvent>(
   if (signal?.aborted) {
     return failure('cancelled', 'was cancelled');
   }
+  let source: string;
+  try {
+    source = JSON.stringify({ hook_event_name: event, ...input });
+  } catch {
+    return failure('input_invalid', 'could not be given the event as JSON');
+  }
   const limit = AbortSignal.timeout(timeoutMs);
   try {
     const result = await runProcess({
@@ -180,7 +187,7 @@ export async function runPortableHook<E extends PortableHookEvent>(
       cwd: root,
       spawn,
       killGraceMs: KILL_GRACE_MS,
-      input: JSON.stringify({ hook_event_name: event, ...input }),
+      input: source,
       signal: signal ? AbortSignal.any([signal, limit]) : limit,
     });
     if (signal?.aborted) {
@@ -211,7 +218,7 @@ export interface RegisterPortableHooksOptions {
   context: { sessionId: string; cwd: string };
   timeoutMs: number;
   /** What a `PreToolUse` handler that failed means for the call. The operator's rule, not ours. */
-  onGuardFailure: (failure: { plugin: string; message: string }) => PreToolUseHookOutput;
+  onGuardFailure: GuardFailureRule;
 }
 
 function toolFields(
