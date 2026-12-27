@@ -13,12 +13,12 @@ import type { RunSecrets } from './context';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
 import { AgentCredentialError } from '~/agents/credentials/errors';
 import { createAgentSecretReader } from '../credentials/store';
+import { createRunSecrets, RUN_SECRET_PATH } from './secret';
 import { encryptSensitiveValue } from '~/actions/crypto';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { openActionMetadata } from '~/actions/tokens';
 import { generateRagToken } from '~/crypto/jwt';
 import { createRunQueueRouter } from './queue';
-import { createRunSecrets } from './secret';
 import { createRunAsker } from './question';
 import { mintRunTicket } from './ticket';
 import { deriveRunKeys } from './keys';
@@ -270,6 +270,21 @@ describe('the key of an agent for an MCP server', () => {
       code: 'agent_not_allowed',
     });
     expect(deps.readServerKey).not.toHaveBeenCalled();
+  });
+});
+
+describe('a kind of question that the web process does not know', () => {
+  it('is refused, and nothing is opened for it', async () => {
+    const { port } = server.address() as AddressInfo;
+    const web = { url: `http://127.0.0.1:${port}`, token };
+    const ask = createRunAsker({ web, tokenTimeoutMs: 1000 });
+    const want = { kind: 'made-up-later-kind', agentId: 'agent-1', server: 'files' };
+    await expect(run(() => ask(RUN_SECRET_PATH, { want }))).rejects.toMatchObject({
+      code: 'invalid_token_request',
+    });
+    expect(deps.readValue).not.toHaveBeenCalled();
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+    expect(deps.readAgentSecret).not.toHaveBeenCalled();
   });
 });
 

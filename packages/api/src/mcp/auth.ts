@@ -61,6 +61,18 @@ export async function loadAgentServerKey({
   return values;
 }
 
+/** The same, or nothing where the agent has no key that can be used. */
+async function findAgentServerKey(
+  params: Parameters<typeof loadAgentServerKey>[0],
+): Promise<Record<string, string> | undefined> {
+  try {
+    return await loadAgentServerKey(params);
+  } catch (error) {
+    if (error instanceof AgentCredentialError) return undefined;
+    throw error;
+  }
+}
+
 /**
  * What `getUserMCPAuthMap` returned, for the servers one agent is about to load. A server that is
  * bound to the agent has the agent's values in place of the person's, or none where they cannot be
@@ -79,13 +91,8 @@ export async function withAgentServerKeys(
   if (bound.size === 0) return userMCPAuthMap;
   const entries = await Promise.all(
     [...bound].map(async ([serverName, server]) => {
-      const slot = `${Constants.mcp_prefix}${serverName}`;
-      try {
-        return [slot, await loadAgentServerKey({ serverName, server, readServerKey })] as const;
-      } catch (error) {
-        if (error instanceof AgentCredentialError) return [slot, {}] as const;
-        throw error;
-      }
+      const values = await findAgentServerKey({ serverName, server, readServerKey });
+      return [`${Constants.mcp_prefix}${serverName}`, values ?? {}] as const;
     }),
   );
   return { ...userMCPAuthMap, ...Object.fromEntries(entries) };
@@ -119,14 +126,10 @@ export function createAgentServerBinder({
   const shared: AgentServer = { authMap: userMCPAuthMap, isRefused: false };
 
   async function load(serverName: string, server: ParsedServerConfig): Promise<AgentServer> {
-    try {
-      const values = await loadAgentServerKey({ serverName, server, readServerKey });
-      const authMap = { ...userMCPAuthMap, [`${Constants.mcp_prefix}${serverName}`]: values };
-      return { serverConfig: server, authMap, isRefused: false };
-    } catch (error) {
-      if (!(error instanceof AgentCredentialError)) throw error;
-      return { serverConfig: server, isRefused: true };
-    }
+    const values = await findAgentServerKey({ serverName, server, readServerKey });
+    if (!values) return { serverConfig: server, isRefused: true };
+    const authMap = { ...userMCPAuthMap, [`${Constants.mcp_prefix}${serverName}`]: values };
+    return { serverConfig: server, authMap, isRefused: false };
   }
 
   return async (serverName, server) => {

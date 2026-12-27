@@ -10,6 +10,7 @@ const mockGetMCPServerTools = jest.fn();
 const mockCreateMCPTool = jest.fn();
 const mockCreateMCPTools = jest.fn();
 const mockGetServerConfig = jest.fn();
+const mockReadServerKey = jest.fn();
 const mockGetAccessibleMcpServerNames = jest.fn(async () => []);
 const mockPrimeCodeFiles = jest.fn(async () => ({ files: [], toolContext: undefined }));
 
@@ -36,6 +37,7 @@ jest.mock('@librechat/api', () => {
   const actual = jest.requireActual('@librechat/api');
   return {
     ...actual,
+    createServerKeyReader: () => mockReadServerKey,
     loadWebSearchAuth: (...args) => mockLoadWebSearchAuth(...args),
     createAgentBuilderToolResolver: (deps) => {
       mockAgentBuilderDeps = deps;
@@ -1295,6 +1297,57 @@ describe('Tool Handlers', () => {
         jinaApiKey: '',
       });
       await expect(search.invoke({})).resolves.toBe('found [secret]');
+    });
+
+    describe('for an MCP server', () => {
+      const name = `search${Constants.mcp_delimiter}files`;
+      const slot = `${Constants.mcp_prefix}files`;
+      const servers = {
+        type: 'streamable-http',
+        url: 'https://files.example.test/mcp',
+        customUserVars: { KEY: { title: 'Key', description: '' } },
+      };
+      const loadServer = async (tool_keys) => {
+        const personal = { [slot]: { KEY: 'made-up-person-key' }, mcp_other: { KEY: 'other' } };
+        await loadTools({
+          user: fakeUser._id.toString(),
+          agent: agent(tool_keys),
+          tools: [name],
+          userMCPAuthMap: personal,
+          options: { req: { user: { id: fakeUser._id.toString(), role: 'USER' }, body: {} } },
+        });
+        return { personal, params: mockCreateMCPTool.mock.calls.at(-1)[0] };
+      };
+
+      beforeEach(() => {
+        mockCreateMCPTool.mockReset().mockResolvedValue({ name });
+        mockReadServerKey.mockReset().mockResolvedValue({ KEY: 'made-up-agent-key' });
+        mockGetServerConfig.mockResolvedValue(servers);
+        mockGetMCPServerTools.mockResolvedValue({});
+      });
+
+      it('is that of the agent, for the tools of this agent alone', async () => {
+        const { params, personal } = await loadServer({ [slot]: 'agent' });
+        expect(params.config.agentKey).toEqual({ agentId: 'agent_keys', allowed: true });
+        expect(params.userMCPAuthMap).toEqual({
+          [slot]: { KEY: 'made-up-agent-key' },
+          mcp_other: { KEY: 'other' },
+        });
+        expect(personal[slot]).toEqual({ KEY: 'made-up-person-key' });
+      });
+
+      it('is that of the person without a choice, and none of the agent is read', async () => {
+        const { params, personal } = await loadServer();
+        expect(params.config).toBe(servers);
+        expect(params.userMCPAuthMap).toBe(personal);
+        expect(mockReadServerKey).not.toHaveBeenCalled();
+      });
+
+      it('is none where the agent has none, and never that of the person', async () => {
+        mockReadServerKey.mockResolvedValue({});
+        const { params } = await loadServer({ [slot]: 'agent' });
+        expect(params.userMCPAuthMap[slot]).toEqual({});
+      });
     });
   });
 

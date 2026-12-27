@@ -7,7 +7,7 @@ import {
 } from '@librechat/data-schemas';
 import type { TWebSearchCategories, TWebSearchKeys } from '@librechat/data-schemas';
 import type { AgentSecretField, TCustomConfig } from 'librechat-data-provider';
-import type { WebSearchAuthResult } from './web';
+import type { WebSearchAuthResult, WebSearchEnv } from './web';
 import { USER_PROVIDED_OPT_IN_URL_KEYS, isUserProvidedEnabled, loadWebSearchAuth } from './web';
 
 type WebSearchConfig = TCustomConfig['webSearch'];
@@ -29,9 +29,13 @@ const isApiKey = (key: TWebSearchKeys): boolean => key.endsWith('ApiKey');
 const isOption = (key: TWebSearchKeys): boolean => !isApiKey(key) && !webSearchUrlApiKeys.has(key);
 
 /** A Tavily address is only taken from someone else where the operator asks people for one. */
-function getOpenVariable(key: TWebSearchKeys, config: WebSearchConfig): string | undefined {
+function getOpenVariable(
+  key: TWebSearchKeys,
+  config: WebSearchConfig,
+  env: WebSearchEnv,
+): string | undefined {
   const variable = extractVariableName(config?.[key] ?? '');
-  return variable != null && isUserProvidedEnabled(variable) ? variable : undefined;
+  return variable != null && isUserProvidedEnabled(variable, env) ? variable : undefined;
 }
 
 /** The keys that the services the deployment allows can use, by category. */
@@ -56,14 +60,17 @@ function getUsableKeys(config: WebSearchConfig): Set<string> {
 }
 
 /** What an editor can fill in for web search. The deployment's own choices are not offered. */
-export function getOwnWebSearchFields(config: WebSearchConfig): AgentSecretField[] {
+export function getOwnWebSearchFields(
+  config: WebSearchConfig,
+  env: WebSearchEnv,
+): AgentSecretField[] {
   const usable = getUsableKeys(config);
   const keys = webSearchKeys.filter(
     (key) =>
       usable.has(key) &&
       (isApiKey(key) ||
         (webSearchUrlApiKeys.has(key) &&
-          (!USER_PROVIDED_OPT_IN_URL_KEYS.has(key) || getOpenVariable(key, config) != null))),
+          (!USER_PROVIDED_OPT_IN_URL_KEYS.has(key) || getOpenVariable(key, config, env) != null))),
   );
   return [
     ...getSelections()
@@ -94,10 +101,12 @@ export async function loadOwnWebSearchAuth({
   owner,
   userId,
   config,
+  env,
 }: {
   owner: WebSearchOwner;
   userId: string;
   config: WebSearchConfig;
+  env: WebSearchEnv;
 }): Promise<WebSearchAuthResult> {
   const readers = new Map<string, () => Promise<string | null>>();
   const read = (name: string, variable: string) => async () =>
@@ -107,12 +116,12 @@ export async function loadOwnWebSearchAuth({
   for (const key of webSearchKeys) {
     if (isOption(key)) {
       const name = extractVariableName(config?.[key] ?? '');
-      if (name != null) readers.set(name, async () => process.env[name] ?? null);
+      if (name != null) readers.set(name, async () => env[name] ?? null);
       continue;
     }
     const isOptIn = USER_PROVIDED_OPT_IN_URL_KEYS.has(key);
     const variable = isOptIn
-      ? getOpenVariable(key, config)
+      ? getOpenVariable(key, config, env)
       : extractVariableName(config?.[key] ?? '');
     delete scoped[key];
     if (variable == null && (isOptIn || owner.kind === 'user')) continue;
@@ -127,6 +136,7 @@ export async function loadOwnWebSearchAuth({
   const result = await loadWebSearchAuth({
     userId,
     webSearchConfig: scoped,
+    env,
     loadAuthValues: async ({ authFields, optional }) => {
       const found = await Promise.all(
         authFields.map(async (field) => [field, await readers.get(field)?.()] as const),

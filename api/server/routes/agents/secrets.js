@@ -19,6 +19,7 @@ const db = require('~/models');
 const router = express.Router({ mergeParams: true });
 const handlers = createAgentSecretHandlers({
   db,
+  env: process.env,
   manifest: manifestToolMap,
   mcp: {
     canUse: (req) => userCanUseMCPServers(req.user, req),

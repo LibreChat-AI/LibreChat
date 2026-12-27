@@ -215,6 +215,7 @@ const loadTools = async ({
     config: options.req?.config,
     readAgentSecret,
     readUserValue: getUserPluginAuthValue,
+    env: process.env,
   });
 
   const customConstructors = {

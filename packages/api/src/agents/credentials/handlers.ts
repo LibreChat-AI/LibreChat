@@ -24,6 +24,7 @@ import type { RecordAuditEntry } from '~/admin/audit';
 import type { ServerRequest } from '~/types/http';
 import type { AgentSecretValues } from './store';
 import type { ServerKeyReader } from './server';
+import type { WebSearchEnv } from '~/web/web';
 import type { ToolManifest } from './slots';
 import { getCredentialChoice, getCredentialSlot, getSlotFields } from './slots';
 import { getServerFields, getServerSlot, sealServerKey } from './server';
@@ -74,6 +75,7 @@ export interface AgentSecretHandlerDeps {
     readKey: ServerKeyReader;
     listTools: ListServerTools;
   };
+  env: WebSearchEnv;
   recordAuditEntry?: RecordAuditEntry;
 }
 
@@ -162,6 +164,7 @@ function countAudience(entries: IAclEntry[]): AgentSecretAudience {
  */
 export function createAgentSecretHandlers({
   db,
+  env,
   manifest,
   mcp,
   recordAuditEntry,
@@ -178,7 +181,7 @@ export function createAgentSecretHandlers({
     servers: Servers,
   ): AgentSecretField[] | undefined {
     if (!isServerSlot(slot)) {
-      return getSlotFields(slot, { manifest, webSearch: req.config?.webSearch });
+      return getSlotFields(slot, { env, manifest, webSearch: req.config?.webSearch });
     }
     const server = servers.get(getServerName(slot));
     return server && getServerFields(server);
@@ -291,6 +294,7 @@ export function createAgentSecretHandlers({
         owner: { kind: 'agent', values },
         userId: req.user?.id ?? '',
         config: req.config?.webSearch,
+        env,
       });
       if (!authenticated) {
         const fields = gaps.flatMap(({ field }) => (field ? [field] : []));

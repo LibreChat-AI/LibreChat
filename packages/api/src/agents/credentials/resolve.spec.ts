@@ -41,7 +41,13 @@ afterEach(() => {
 });
 
 const create = (params: Partial<ToolCredentialsParams> = {}) =>
-  createToolCredentials({ userId: 'user-1', readAgentSecret, readUserValue, ...params });
+  createToolCredentials({
+    userId: 'user-1',
+    readAgentSecret,
+    readUserValue,
+    env: process.env,
+    ...params,
+  });
 const withKey = (tool_keys: Record<string, 'agent' | 'user'>) => ({ id: 'agent_1', tool_keys });
 
 describe('a tool without a choice', () => {

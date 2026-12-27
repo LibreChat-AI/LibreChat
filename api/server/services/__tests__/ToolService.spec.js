@@ -74,6 +74,7 @@ jest.mock('~/server/services/Config', () => ({
 
 const mockLoadToolDefinitions = jest.fn();
 const mockGetUserMCPAuthMap = jest.fn();
+const mockReadServerKey = jest.fn();
 const mockCreateRepositoryInstructionSource = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
@@ -93,6 +94,7 @@ jest.mock('@librechat/api', () => ({
       : (upstreamTokenProvider ?? createSessionProvider()),
   loadToolDefinitions: (...args) => mockLoadToolDefinitions(...args),
   getUserMCPAuthMap: (...args) => mockGetUserMCPAuthMap(...args),
+  createServerKeyReader: () => mockReadServerKey,
   createAuthIdentityContext: ({ user, tenantId }) => ({
     appUserId: user?._id?.toString?.() ?? user?.id,
     openidSubject: user?.openidId,
@@ -2749,6 +2751,58 @@ describe('ToolService - Action Capability Gating', () => {
       expect(getToolApprovalBinding(second.toolDefinitions[0])).not.toBe(
         getToolApprovalBinding(first.toolDefinitions[0]),
       );
+    });
+
+    describe('a server that the agent uses with its own key', () => {
+      const serverName = 'files';
+      const slot = `${Constants.mcp_prefix}${serverName}`;
+      const mcpTool = `search${Constants.mcp_delimiter}${serverName}`;
+      const server = {
+        type: 'streamable-http',
+        url: 'https://files.example.com/mcp',
+        customUserVars: { KEY: { title: 'Key', description: 'Key' } },
+      };
+      const load = async () => {
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.tool_keys];
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+        mockResolveConfigServers.mockResolvedValue({ [serverName]: server });
+        mockGetUserMCPAuthMap.mockResolvedValue({ [slot]: { KEY: 'made-up-person-key' } });
+        let found;
+        mockLoadToolDefinitions.mockImplementation(async (params, deps) => {
+          found = await deps.getOrFetchMCPServerTools(params.userId, serverName);
+          return { toolDefinitions: [], toolRegistry: new Map(), hasDeferredTools: false };
+        });
+        await loadAgentTools({
+          req: createMockReq(capabilities),
+          res: {},
+          agent: { id: 'agent_keys', tools: [mcpTool], tool_keys: { [slot]: 'agent' } },
+          definitionsOnly: true,
+        });
+        return found;
+      };
+
+      beforeEach(() => {
+        reinitMCPServer.mockReset().mockResolvedValue({ availableTools: { [mcpTool]: {} } });
+        mockReadServerKey.mockReset();
+      });
+
+      it('is asked for its tools with that key and not with the one of the person', async () => {
+        mockReadServerKey.mockResolvedValue({ KEY: 'made-up-agent-key' });
+        await expect(load()).resolves.toEqual({ [mcpTool]: {} });
+        expect(reinitMCPServer).toHaveBeenCalledWith(
+          expect.objectContaining({
+            serverName,
+            serverConfig: { ...server, agentKey: { agentId: 'agent_keys', allowed: true } },
+            userMCPAuthMap: { [slot]: { KEY: 'made-up-agent-key' } },
+          }),
+        );
+      });
+
+      it('has no tools where the agent has no key, and is not asked for them', async () => {
+        mockReadServerKey.mockResolvedValue({});
+        await expect(load()).resolves.toBeNull();
+        expect(reinitMCPServer).not.toHaveBeenCalled();
+      });
     });
 
     it('resolves request-scoped MCP candidates through the effective registry', async () => {

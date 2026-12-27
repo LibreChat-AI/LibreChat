@@ -19,21 +19,24 @@ const config: TCustomConfig['webSearch'] = {
   jinaApiKey: '${JINA_API_KEY}',
   cohereApiKey: '${COHERE_API_KEY}',
 };
-const before = { ...process.env };
 const deployment = 'made-up-deployment-key';
+/** The variables of the deployment. They are handed in, and the process itself has none of them. */
+let env: Record<string, string>;
 
 beforeEach(() => {
+  env = { SEARXNG_INSTANCE_URL: 'https://operator-search.example.test' };
   for (const name of ['SERPER', 'SEARXNG', 'TAVILY', 'KEENABLE', 'JINA', 'COHERE']) {
-    process.env[`${name}_API_KEY`] = deployment;
+    env[`${name}_API_KEY`] = deployment;
   }
-  process.env.SEARXNG_INSTANCE_URL = 'https://operator-search.example.test';
-});
-afterEach(() => {
-  process.env = { ...before };
 });
 
 const ofAgent = (values: Record<string, string>, settings = config) =>
-  loadOwnWebSearchAuth({ owner: { kind: 'agent', values }, userId: 'user-1', config: settings });
+  loadOwnWebSearchAuth({
+    owner: { kind: 'agent', values },
+    userId: 'user-1',
+    config: settings,
+    env,
+  });
 
 describe('web search with keys of its own', () => {
   it('holds no key and no address of the deployment', async () => {
@@ -61,7 +64,7 @@ describe('web search with keys of its own', () => {
     ['set in the configuration', 'v1'],
     ['set as a variable', '${FIRECRAWL_VERSION}'],
   ])('keeps the version of the service that the deployment has %s', async (_name, version) => {
-    process.env.FIRECRAWL_VERSION = 'v1';
+    env.FIRECRAWL_VERSION = 'v1';
     const settings = { ...config, firecrawlVersion: version };
     const keys = { serperApiKey: 'a-key', firecrawlApiKey: 'b-key' };
     await expect(ofAgent(keys, settings)).resolves.toMatchObject({
@@ -72,6 +75,7 @@ describe('web search with keys of its own', () => {
       owner: { kind: 'user', read: async (name) => (/SERPER|FIRECRAWL/.test(name) ? 'key' : null) },
       userId: 'user-1',
       config: { ...settings, firecrawlApiKey: '${FIRECRAWL_API_KEY}' },
+      env,
     });
     expect(person.authResult.firecrawlVersion).toBe('v1');
   });
@@ -88,7 +92,7 @@ describe('web search with keys of its own', () => {
   });
 
   it('refuses an address inside the network, whatever the deployment has set', async () => {
-    process.env.KEENABLE_API_URL = 'https://operator-keenable.example.test';
+    env.KEENABLE_API_URL = 'https://operator-keenable.example.test';
     const { authenticated, gaps } = await ofAgent({
       searchProvider: 'keenable',
       scraperProvider: 'keenable',
@@ -117,7 +121,7 @@ describe('web search with keys of its own', () => {
     };
     const closed = await ofAgent(values);
     expect(closed.authResult).not.toHaveProperty('tavilySearchUrl');
-    process.env.TAVILY_SEARCH_URL = 'user_provided';
+    env.TAVILY_SEARCH_URL = 'user_provided';
     const open = await ofAgent(values);
     expect(open.authResult).toMatchObject({
       tavilyApiKey: 'made-up-tavily',
@@ -135,6 +139,7 @@ describe('web search with keys of its own', () => {
       owner: { kind: 'user', read: async (name) => saved[name] ?? null },
       userId: 'user-1',
       config,
+      env,
     });
     expect(authenticated).toBe(true);
     expect(authResult).toMatchObject({
@@ -148,7 +153,7 @@ describe('web search with keys of its own', () => {
 
 describe('what an editor can fill in', () => {
   const names = (settings: TCustomConfig['webSearch']) =>
-    getOwnWebSearchFields(settings).map(({ name }) => name);
+    getOwnWebSearchFields(settings, env).map(({ name }) => name);
 
   it('leaves out what the deployment decides', () => {
     expect(names(config)).toEqual(
@@ -163,7 +168,7 @@ describe('what an editor can fill in', () => {
   });
 
   it('marks keys as secret, and addresses and choices as none', () => {
-    const fields = new Map(getOwnWebSearchFields(config).map((field) => [field.name, field]));
+    const fields = new Map(getOwnWebSearchFields(config, env).map((field) => [field.name, field]));
     expect(fields.get('serperApiKey')?.sensitive).toBe(true);
     expect(fields.get('firecrawlApiUrl')?.sensitive).toBe(false);
     expect(fields.get('searchProvider')?.sensitive).toBe(false);
