@@ -3622,6 +3622,7 @@
   "com_ui_mcp_app_stop": "Close app and stop requests",
   "com_ui_mcp_app_cancel_pauses": "Cancel pauses further action requests until you close and reopen this app.",
   "com_ui_mcp_app_at_capacity": "Close another app before opening this one.",
+  "com_ui_mcp_app_away": "The interactive view is closed for now",
   "com_ui_mcp_app_confirm_tool": "Run tool from app?",
   "com_ui_mcp_app_confirm_message": "Send message from app?",
   "com_ui_mcp_app_message_tool_context": "Sending this message starts a model response in the current conversation. Its selected agent and tools may be used.",
