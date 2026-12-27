@@ -261,6 +261,15 @@ describe('the text of a queued delivery', () => {
     },
   );
 
+  it('runs as written over the limit of the policy where it holds nothing to replace', async () => {
+    const pii = { ...REDACT.messages?.pii, action: 'redact' as const, maxCharacters: 5 };
+    filters = { messages: { pii } };
+    const queue = await start();
+    const { deliveryKey } = await queue.enqueue(envelope({ input: 'Read the report.' }));
+    await settled(deliveryKey);
+    expect(sent).toEqual(['Read the report.']);
+  });
+
   it('is not queued for an account that is being deleted', async () => {
     const queue = await start();
     await mongoose.models.User.updateOne(

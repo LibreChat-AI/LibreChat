@@ -1,11 +1,11 @@
 import { runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentTriggerEnvelope, StoredAgentTriggerEnvelope } from './envelope';
-import type { PrivateTexts, TextPolicy } from '~/protection/private/redact';
 import type { UserTextKeyOptions } from '~/protection/private/keys';
+import type { TextPolicy } from '~/protection/private/redact';
 import type { GetAppConfigOptions } from '~/app/service';
-import { createWriterKeys, findPrivateTexts, markerOf } from '~/protection/private/redact';
 import { getAppConfigOptionsFromUser, withSourceIdentity } from '~/app/service';
+import { createTextMarker, WITHHELD } from '~/protection/private/stored';
 import { createUserTextCipher } from '~/protection/private/crypto';
 import { createUserTextKeys } from '~/protection/private/keys';
 import { SUBSCRIPTION_SOURCE } from '../authority/context';
@@ -17,9 +17,6 @@ import { readTextPolicy } from '../policy';
 export const PRIVATE_TEXT_GONE = 'PRIVATE_TEXT_GONE';
 /** The code of a delivery that ended because its text could not be protected, so it was not kept. */
 export const PRIVATE_TEXT_REFUSED = 'PRIVATE_TEXT_REFUSED';
-
-/** What a delivery keeps in place of a text that could not be protected. */
-const WITHHELD = '[withheld]';
 
 /** Whose `input` a person wrote as it is stored. Any other source is stored as it comes. */
 const OWNER_SOURCES: ReadonlySet<string> = new Set(['schedule', SUBSCRIPTION_SOURCE]);
@@ -39,9 +36,9 @@ export interface TriggerText {
   /**
    * The envelope with markers, and its original sealed under its owner's key. `undefined` where
    * nothing has to be replaced. The markers depend on the text alone, so a repeated delivery is
-   * the same one. A text that may not go on, or whose owner's key does not open, is left out: that
-   * delivery is stored without it and ends when its run would start. Rejects while the database
-   * cannot be asked; nothing is stored then.
+   * the same one. A text with something to replace that cannot be is left out: that delivery is
+   * stored without it and ends when its run would start. Rejects while the database cannot be
+   * asked; nothing is stored then.
    */
   seal(
     envelope: AgentTriggerEnvelope,
@@ -67,7 +64,7 @@ const ended = ({ mode }: AgentTriggerEnvelope, code: string, message: string) =>
 
 /** Keeps the text of schedules and subscriptions out of the queue's rows, where `redact` finds something. */
 export function createTriggerText(options: TriggerTextOptions): TriggerText {
-  const readKey = createWriterKeys(options);
+  const mark = createTextMarker(options);
   const keys = createUserTextKeys(options);
   return {
     isOwned: ({ event }) => OWNER_SOURCES.has(event.source.type),
@@ -84,24 +81,11 @@ export function createTriggerText(options: TriggerTextOptions): TriggerText {
       return readTextPolicy(config);
     },
     async seal(envelope, policy) {
-      const withheld = { envelope: { ...envelope, input: WITHHELD }, sealedInput: '' };
-      let found: PrivateTexts | undefined;
-      try {
-        found = findPrivateTexts([envelope.input], policy);
-      } catch {
-        return withheld;
-      }
-      if (!found) return undefined;
-      const { userId } = envelope.principal;
-      const writer = await readKey(userId).catch(async () => {
-        // A key that does not open concerns this person alone. An outage rejects here too.
-        await keys.find(userId);
-        return undefined;
-      });
-      if (!writer) return withheld;
-      const [input] = found.write(markerOf(writer.cipher));
-      const kept = { ...envelope, input };
-      return { envelope: kept, sealedInput: writer.cipher.seal(envelope.input, bindingOf(kept)) };
+      const marked = await mark(envelope.principal.userId, envelope.input, policy);
+      if (!marked) return undefined;
+      if (!marked.ok) return { envelope: { ...envelope, input: WITHHELD }, sealedInput: '' };
+      const kept = { ...envelope, input: marked.text };
+      return { envelope: kept, sealedInput: marked.cipher.seal(envelope.input, bindingOf(kept)) };
     },
     async open(stored) {
       if (!isSealed(stored)) return stored;
