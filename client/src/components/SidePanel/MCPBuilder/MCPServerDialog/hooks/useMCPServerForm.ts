@@ -2,6 +2,7 @@ import { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useForm } from 'react-hook-form';
 import { useToastContext } from '@librechat/client';
 import type { MCPServerCreateParams, TokenExchangeMethodEnum } from 'librechat-data-provider';
+import type { Path } from 'react-hook-form';
 import type { MCPServerDefinition } from '~/hooks';
 import {
   useCreateMCPServerMutation,
@@ -60,6 +61,14 @@ export interface MCPServerFormData {
   auth: AuthConfig;
   trust: boolean;
 }
+
+/** Every field of the form: `auth` and `support_contact` hold one level of fields each. */
+const getFieldPaths = (values: MCPServerFormData) =>
+  Object.entries(values).flatMap(([key, value]) =>
+    value !== null && typeof value === 'object'
+      ? Object.keys(value).map((child) => `${key}.${child}`)
+      : [key],
+  ) as Path<MCPServerFormData>[];
 
 interface UseMCPServerFormProps {
   server?: MCPServerDefinition | null;
@@ -160,7 +169,7 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
     mode: 'onChange',
   });
 
-  const { reset, watch, setValue, getValues } = methods;
+  const { reset, watch, setValue, getValues, getFieldState } = methods;
 
   // Watch URL for auto-fill
   const [watchedUrl, title, trust] = watch(['url', 'title', 'trust']);
@@ -189,9 +198,20 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
   }, [watchedUrl, handleUrlChange]);
 
   // Reset form when dialog opens
-  const resetForm = useCallback(() => {
-    reset(defaultValues);
-  }, [reset, defaultValues]);
+  /* Edits are put back one by one: `keepDirtyValues` drops those of fields that register no
+   * input, such as the transport and authentication method. */
+  const resetForm = useCallback(
+    (keepEdits = false) => {
+      const edits = keepEdits
+        ? getFieldPaths(defaultValues)
+            .filter((path) => getFieldState(path).isDirty)
+            .map((path) => [path, getValues(path)] as const)
+        : [];
+      reset(defaultValues);
+      edits.forEach(([path, value]) => setValue(path, value, { shouldDirty: true }));
+    },
+    [reset, setValue, getValues, getFieldState, defaultValues],
+  );
 
   // Handle form submission
   const onSubmit = methods.handleSubmit(async (formData: MCPServerFormData) => {

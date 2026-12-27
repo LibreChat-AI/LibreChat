@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { ResourceType } from 'librechat-data-provider';
 import { Button, Spinner, TrashIcon, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { MCPServerDefinition } from '~/hooks';
@@ -53,12 +53,17 @@ export default function MCPServerDialog({
 
   const { isEditMode, isSubmitting, isDeleting, onSubmit, handleDelete, resetForm } = formHook;
 
-  // Reset form when dialog opens
+  const shown = useRef<string | null>(null);
+  const serverName = server?.serverName ?? '';
+
+  /* `server` is rebuilt when the server list reloads under an open dialog, which is no reason
+   * to drop what was edited here: only opening the dialog, or showing another server, is. */
   useEffect(() => {
     if (open) {
-      resetForm();
+      resetForm(shown.current === serverName);
     }
-  }, [open, resetForm]);
+    shown.current = open ? serverName : null;
+  }, [open, serverName, resetForm]);
 
   const shouldShowShareButton = useMCPShare(server);
 

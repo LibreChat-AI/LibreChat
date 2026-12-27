@@ -1,15 +1,16 @@
 import {
   Children,
   isValidElement,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
   useRef,
+  useMemo,
+  useEffect,
+  useCallback,
+  useLayoutEffect,
   useState,
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Range, VirtualItem } from '@tanstack/react-virtual';
-import type { ReactElement, ReactNode } from 'react';
+import type { Key, ReactElement, ReactNode } from 'react';
 import ListLoading from './ListLoading';
 import { cn } from '~/utils';
 
@@ -184,8 +185,8 @@ export default function VirtualGrid({
   const listRef = useRef<HTMLDivElement | null>(null);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
-  const [focusedRow, setFocusedRow] = useState(-1);
-  const [draggedRow, setDraggedRow] = useState(-1);
+  const [focused, setFocused] = useState<Key | null>(null);
+  const [dragged, setDragged] = useState<Key | null>(null);
 
   /** What `scroller` and `scrollMargin` were last set to. `measure` runs after every commit,
    *  and a state write that changes nothing is not free: while an older update is still
@@ -228,6 +229,28 @@ export default function VirtualGrid({
     return () => observer.disconnect();
   });
 
+  /* In one column a row holds one item and is known by it, so an entry added or removed above
+     moves the row without remounting what it holds, such as an open edit dialog. Tile rows are
+     shared by several items and stay known by position. The list changes only with the keys,
+     which is when the virtualizer has to read them again. */
+  const rowKeys =
+    columns === 1
+      ? JSON.stringify(rows.map(({ heading, items }) => (heading ?? items[0])?.key))
+      : '[]';
+  const keys = useMemo<(string | null)[]>(() => JSON.parse(rowKeys), [rowKeys]);
+  const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
+
+  /* The rows kept mounted are remembered by key: a row can move or leave without raising
+     another focus or drag event. */
+  const rowOf = (key: Key | null) => {
+    if (key == null) {
+      return -1;
+    }
+    return typeof key === 'number' ? key : keys.indexOf(String(key));
+  };
+  const focusedRow = rowOf(focused);
+  const draggedRow = rowOf(dragged);
+
   const rangeExtractor = useCallback(
     (range: Range) => {
       const indexes = defaultRangeExtractor(range);
@@ -243,6 +266,7 @@ export default function VirtualGrid({
 
   const virtualizer = useVirtualizer({
     count: rowCount,
+    getItemKey,
     getScrollElement: () => scroller,
     estimateSize: () => estimateSize,
     overscan: OVERSCAN_ROWS,
@@ -297,19 +321,19 @@ export default function VirtualGrid({
         onFocus={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-row]');
           if (row != null) {
-            setFocusedRow(Number(row.dataset.row));
+            setFocused(getItemKey(Number(row.dataset.row)));
           }
         }}
         /* A dragged item's row stays mounted while the list scrolls under the pointer; a
            source that leaves the document ends the drag. */
         onDragStart={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-row]');
-          setDraggedRow(row == null ? -1 : Number(row.dataset.row));
+          setDragged(row == null ? null : getItemKey(Number(row.dataset.row)));
         }}
-        onDragEnd={() => setDraggedRow(-1)}
+        onDragEnd={() => setDragged(null)}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setFocusedRow(-1);
+            setFocused(null);
           }
         }}
       >

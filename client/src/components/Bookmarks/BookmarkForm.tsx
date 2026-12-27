@@ -54,9 +54,14 @@ const BookmarkForm = ({
 
   const [prevBookmark, setPrevBookmark] = React.useState(bookmark);
 
+  /* A list reload hands over a new object for an unchanged bookmark: only a change to what the
+   * fields were filled from replaces what was typed. */
   if (bookmark !== prevBookmark) {
     setPrevBookmark(bookmark);
-    if (bookmark?.tag != null && bookmark.tag !== '') {
+    const changed =
+      bookmark?.tag !== prevBookmark?.tag ||
+      (bookmark?.description ?? '') !== (prevBookmark?.description ?? '');
+    if (changed && bookmark?.tag != null && bookmark.tag !== '') {
       setValue('tag', bookmark.tag);
       setValue('description', bookmark.description ?? '');
     }

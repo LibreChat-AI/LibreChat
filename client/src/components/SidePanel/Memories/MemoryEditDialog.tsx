@@ -82,9 +82,12 @@ export default function MemoryEditDialog({
   const requiresKey =
     memoryAddress == null || !('id' in memoryAddress) || memory?.key.trim() !== '';
 
+  /* A list reload hands over a new object for an unchanged memory: while the dialog is open, only
+   * a change to what the fields were filled from replaces what was typed. */
   if (memory !== prevMemory) {
     setPrevMemory(memory);
-    if (memory) {
+    const changed = memory?.key !== prevMemory?.key || memory?.value !== prevMemory?.value;
+    if (memory && (!open || changed)) {
       setKey(memory.key);
       setValue(memory.value);
       setOriginalKey(memory.key);

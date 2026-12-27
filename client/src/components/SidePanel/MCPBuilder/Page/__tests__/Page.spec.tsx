@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { MCPServerDefinition } from '~/hooks';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import MCPServerDialog from '../../MCPServerDialog';
 import MCPServerPage from '../Page';
 
 const mockCreate = jest.fn();
@@ -344,5 +345,58 @@ describe('MCPServerPage', () => {
       });
       await waitFor(() => expect(onLeave).toHaveBeenCalled());
     });
+  });
+});
+
+describe('MCPServerDialog', () => {
+  const dialog = (description: string, open = true, serverName = server.serverName) => (
+    <MemoryRouter>
+      <MCPServerDialog
+        open={open}
+        onOpenChange={jest.fn()}
+        server={
+          {
+            ...server,
+            serverName,
+            config: { ...server.config, description },
+          } as MCPServerDefinition
+        }
+      />
+    </MemoryRouter>
+  );
+
+  it('keeps unsaved edits while the server list reloads, and drops them once reopened', async () => {
+    const url = () => screen.getByLabelText(/com_ui_mcp_url/);
+    const trust = () => screen.getByRole('checkbox', { name: /com_ui_trust_app/ });
+    const { rerender } = render(dialog('stored'));
+    await userEvent.clear(url());
+    await userEvent.type(url(), 'https://new.example.com');
+    await userEvent.click(trust());
+    /* Picked from a segmented control, which registers no input with the form. */
+    const sse = () => screen.getByRole('radio', { name: 'com_ui_mcp_type_sse' });
+    const apiKey = () => screen.getByRole('radio', { name: 'com_ui_api_key' });
+    await userEvent.click(sse());
+    await userEvent.click(apiKey());
+
+    /* Twice: the first reload must leave the edits marked as unsaved for the second. */
+    rerender(dialog('first reload'));
+    rerender(dialog('second reload'));
+
+    expect(url()).toHaveValue('https://new.example.com');
+    expect(trust()).not.toBeChecked();
+    expect(sse()).toBeChecked();
+    expect(apiKey()).toBeChecked();
+    expect(screen.getByLabelText('com_ui_description')).toHaveValue('second reload');
+
+    /* Another server's dialog starts from that server, whatever was typed for the last one. */
+    rerender(dialog('other', true, 'another'));
+    expect(url()).toHaveValue('https://docs.example.com');
+    await userEvent.type(url(), '/typed');
+
+    rerender(dialog('second reload', false));
+    rerender(dialog('second reload'));
+    expect(url()).toHaveValue('https://docs.example.com');
+    expect(trust()).toBeChecked();
+    expect(sse()).not.toBeChecked();
   });
 });

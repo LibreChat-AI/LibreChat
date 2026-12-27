@@ -44,6 +44,33 @@ describe('MemoryEditDialog', () => {
     mockTokenLimit = 10000;
   });
 
+  it('keeps typed text through a list reload, and drops it after a reload while closed', () => {
+    const memory: TUserMemory = {
+      _id: 'mem-reload',
+      key: 'favorite_editor',
+      value: 'Vim',
+      updated_at: '2026-12-05T12:00:00.000Z',
+      tokenCount: 2,
+    };
+    const dialog = (current: TUserMemory, open = true) => (
+      <MemoryEditDialog memory={current} open={open} onOpenChange={jest.fn()}>
+        <span />
+      </MemoryEditDialog>
+    );
+    mockMemories = [memory];
+    const { rerender } = render(dialog(memory));
+    fireEvent.change(screen.getByLabelText('com_ui_value'), { target: { value: 'Emacs' } });
+
+    rerender(dialog({ ...memory }));
+
+    expect(screen.getByLabelText('com_ui_value')).toHaveValue('Emacs');
+
+    rerender(dialog({ ...memory }, false));
+    rerender(dialog({ ...memory }));
+
+    expect(screen.getByLabelText('com_ui_value')).toHaveValue('Vim');
+  });
+
   it('allows editing and saving a memory whose key contains digits', () => {
     const memory: TUserMemory = {
       _id: 'mem-v2',
