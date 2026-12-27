@@ -5,6 +5,7 @@ const {
   logAxiosError,
   getSafeErrorMetadata,
   createArchiveDownloadHandler,
+  createFileDownload,
   rejectArchiveDownloadUrl,
   getApprovalTtlMs,
   createTrashHandlers,
@@ -50,7 +51,6 @@ const {
   PermissionBits,
   hasActivePiiPatterns,
   mergeFileConfig,
-  resolveSandboxFilename,
 } = require('librechat-data-provider');
 const {
   filterFile,
@@ -520,26 +520,11 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
   }
 });
 
-/**
- * Returns a strategy-managed signed URL for an already-authorized file record.
- */
-const getDirectDownloadURL = async ({
-  req,
-  file,
-  customFilename = resolveSandboxFilename(cleanFileName(file.filename), file.type),
-}) => {
-  const { getDownloadURL } = getStrategyFunctions(file.source);
-  if (!getDownloadURL) {
-    return null;
-  }
-
-  return getDownloadURL({
-    req,
-    file,
-    customFilename,
-    contentType: file.type || 'application/octet-stream',
-  });
-};
+const fileDownload = createFileDownload({
+  cleanFileName,
+  getStrategyFunctions,
+  getContentDisposition,
+});
 
 const downloadArchive = createArchiveDownloadHandler({
   getStream: getOpenAIFileStream,
@@ -558,10 +543,9 @@ router.get(
       logger.debug(`File download URL requested by user ${userId}: ${file_id}`);
 
       const file = req.fileAccess.file;
-      const filename = resolveSandboxFilename(cleanFileName(file.filename), file.type);
-      const downloadURL = await getDirectDownloadURL({ req, file, customFilename: filename });
+      const direct = await fileDownload.getDirect(req, file);
 
-      if (!downloadURL) {
+      if (!direct) {
         logger.debug(
           `File download URL requested by user ${userId} is not supported for source: ${file.source}`,
         );
@@ -570,8 +554,8 @@ router.get(
 
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
-        url: downloadURL,
-        filename,
+        url: direct.url,
+        filename: direct.filename,
         type: file.type || 'application/octet-stream',
         metadata: getDownloadFileMetadata(file),
       });
@@ -618,22 +602,12 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       return res.status(501).send('Not Implemented');
     }
 
-    const setHeaders = () => {
-      const filename = resolveSandboxFilename(file.filename, file.type);
-      res.setHeader('Content-Disposition', getContentDisposition(filename));
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader(
-        'X-File-Metadata',
-        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file))),
-      );
-    };
-
     if (getDownloadURL && req.query.direct === 'true') {
       try {
-        const downloadURL = await getDirectDownloadURL({ req, file });
-        if (downloadURL) {
+        const direct = await fileDownload.getDirect(req, file);
+        if (direct) {
           res.setHeader('Cache-Control', 'no-store');
-          return res.redirect(302, downloadURL);
+          return res.redirect(302, direct.url);
         }
       } catch (error) {
         logger.warn('[DOWNLOAD ROUTE] Falling back to stream after URL generation failed:', error);
@@ -649,7 +623,7 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
 
     const fileStream = await getDownloadStream(req, resolveDownloadPath(file));
 
-    setHeaders();
+    fileDownload.setHeaders(res, file);
     pipeDownload(fileStream, res, (streamError) => {
       logger.error('[DOWNLOAD ROUTE] Stream error:', streamError);
       if (res.headersSent) {
