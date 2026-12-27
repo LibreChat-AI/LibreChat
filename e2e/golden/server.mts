@@ -166,6 +166,8 @@ export interface Setup {
   host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Models may say with a call what it is for (the `tool_intents` capability). */
+  labelled?: boolean;
   /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
   timed?: boolean;
   /** How long a run waits for an approval. */
