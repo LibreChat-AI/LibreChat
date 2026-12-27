@@ -1,5 +1,5 @@
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import type { Transport } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
 import type { ProgramStart, ProgramStarter, StdioOptions } from './types';
 import { fillProgram, namesAccount, readProgramValues, readSignInNames } from './program';
@@ -7,8 +7,8 @@ import { MCP_PLUGIN_SOURCE, processMCPEnv } from '~/utils/env';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { preProcessGraphTokens } from '~/utils/graph';
 
-jest.mock('@modelcontextprotocol/sdk/client/stdio.js', () => {
-  const actual = jest.requireActual('@modelcontextprotocol/sdk/client/stdio.js');
+jest.mock('@modelcontextprotocol/client/stdio', () => {
+  const actual = jest.requireActual('@modelcontextprotocol/client/stdio');
   return { ...actual, StdioClientTransport: jest.fn(actual.StdioClientTransport) };
 });
 

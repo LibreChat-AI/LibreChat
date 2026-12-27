@@ -51,7 +51,9 @@ describe('MCPConnection ping responses', () => {
         server.request({ method: 'ping' }, EmptyResultSchema, { timeout: 500 }),
       ).resolves.toEqual({});
     }
-    await expect(connection['client'].listTools()).resolves.toEqual({ tools: [] });
+    await expect(connection.request({ method: 'tools/list', params: undefined })).resolves.toEqual({
+      tools: [],
+    });
     await expect(connection.isConnected()).resolves.toBe(true);
   });
 

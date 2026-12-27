@@ -1,12 +1,11 @@
 import { WebSocket } from 'undici';
-import { JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { deserializeMessage } from '@modelcontextprotocol/client';
+import type { JSONRPCMessage, Transport } from '@modelcontextprotocol/client';
 import type { Dispatcher } from 'undici';
 
 /**
- * The SDK's `WebSocketClientTransport` with a dispatcher, so the caller decides which address the
- * socket connects to. The SDK's own class takes only a URL and resolves the host by itself.
+ * MCP over a WebSocket, with a dispatcher, so the caller decides which address the socket connects
+ * to. The SDK has no such transport.
  */
 export class DispatchedWebSocketTransport implements Transport {
   onclose?: () => void;
@@ -36,7 +35,7 @@ export class DispatchedWebSocketTransport implements Transport {
       socket.onmessage = (event) => {
         let message: JSONRPCMessage;
         try {
-          message = JSONRPCMessageSchema.parse(JSON.parse(event.data));
+          message = deserializeMessage(event.data);
         } catch (error) {
           this.onerror?.(error instanceof Error ? error : new Error('Invalid WebSocket message'));
           return;
