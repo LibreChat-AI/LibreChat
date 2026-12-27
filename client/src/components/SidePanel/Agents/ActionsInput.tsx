@@ -43,6 +43,19 @@ const debouncedValidation = debounce(
   800,
 );
 
+const readSpec = (spec: NonNullable<ValidationResult['spec']>) => {
+  const { functionSignatures, requestBuilders } = openapiToFunction(spec);
+  return {
+    specs: Object.entries(requestBuilders).map(([name, props]) => ({
+      name,
+      method: props.method,
+      path: props.path,
+      domain: props.domain,
+    })),
+    functions: functionSignatures.map((f) => f.toObjectTool()),
+  };
+};
+
 /** Placeholder rows shaped like the "Available actions" table (Name / Method / Path). */
 export default function ActionsInput({
   action,
@@ -82,6 +95,7 @@ export default function ActionsInput({
     if (!rawSpec) {
       return;
     }
+    debouncedValidation.cancel();
     setInputValue(rawSpec);
     setIsValidating(true);
     handleResult(validateAndParseOpenAPISpec(rawSpec));
@@ -92,19 +106,10 @@ export default function ActionsInput({
       return;
     }
 
-    const { functionSignatures, requestBuilders } = openapiToFunction(validationResult.spec);
-    const specs = Object.entries(requestBuilders).map(([name, props]) => {
-      return {
-        name,
-        method: props.method,
-        path: props.path,
-        domain: props.domain,
-      };
-    });
-
-    setData(specs);
+    const parsed = readSpec(validationResult.spec);
+    setData(parsed.specs);
     setValidationResult(null);
-    setFunctions(functionSignatures.map((f) => f.toObjectTool()));
+    setFunctions(parsed.functions);
     setIsValidating(false);
   }, [validationResult]);
 
@@ -136,18 +141,22 @@ export default function ActionsInput({
       return;
     }
 
-    if (!functions) {
+    /* What is sent is read from the text being sent: validation may not have reached it yet. */
+    debouncedValidation.cancel();
+    const result = validateAndParseOpenAPISpec(inputValue);
+    handleResult(result);
+    if (!result.status || !result.spec) {
       return;
     }
-
-    if (!data) {
+    const parsed = readSpec(result.spec);
+    if (!parsed.specs.length || !parsed.functions.length) {
       return;
     }
 
     let { metadata = {} } = action ?? {};
     const action_id = action?.action_id;
     metadata.raw_spec = inputValue;
-    const parsedUrl = new URL(data[0].domain);
+    const parsedUrl = new URL(parsed.specs[0].domain);
     if (!parsedUrl.hostname) {
       // alert user?
       return;
@@ -199,7 +208,7 @@ export default function ActionsInput({
     updateAgentAction.mutate({
       action_id,
       metadata,
-      functions,
+      functions: parsed.functions,
       agent_id: currentAgentId,
     });
   });
@@ -208,6 +217,7 @@ export default function ActionsInput({
     const newValue = event.target.value;
     setInputValue(newValue);
     if (!newValue) {
+      debouncedValidation.cancel();
       setData(null);
       setFunctions(null);
       setIsValidating(false);
@@ -296,7 +306,7 @@ export default function ActionsInput({
           type="button"
           variant="submit"
           onClick={saveAction}
-          disabled={!functions || !functions.length}
+          disabled={!functions || !functions.length || updateAgentAction.isLoading}
           className="min-w-[6.25rem]"
         >
           {getButtonContent()}
