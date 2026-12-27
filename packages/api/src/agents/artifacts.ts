@@ -19,20 +19,27 @@ function mergeArtifacts(existing: Artifact[], incoming: Artifact[]): Artifact[] 
 
 type ResponseRow = { userId: string; conversationId: string; messageId: string };
 
-/** The attachments a response row shows, trashed files left out, or `null` if it cannot be read. */
+type ArtifactRead =
+  | { ok: true; value: Artifact[] }
+  | { ok: false; error: { code: 'attachments_unreadable' } };
+
+/** The attachments a response row shows, trashed files left out. */
 async function readArtifacts(
   getMessages: MessageMethods['getMessages'],
   { userId, conversationId, messageId }: ResponseRow,
-): Promise<Artifact[] | null> {
+): Promise<ArtifactRead> {
   try {
     const [row] = await getMessages({ conversationId, messageId, user: userId }, 'attachments');
-    return Array.isArray(row?.attachments) ? (row.attachments as Artifact[]) : [];
+    return {
+      ok: true,
+      value: Array.isArray(row?.attachments) ? (row.attachments as Artifact[]) : [],
+    };
   } catch (error) {
     logger.warn(
       '[resumedArtifacts] Failed to read the attachments of a response',
       getSafeErrorMetadata(error),
     );
-    return null;
+    return { ok: false, error: { code: 'attachments_unreadable' } };
   }
 }
 
@@ -58,10 +65,13 @@ export async function resolveResumedArtifacts({
 }): Promise<{ attachments: Artifact[]; append: boolean }> {
   const settled = Array.isArray(pending) ? await Promise.all(pending) : [];
   const resolved = settled.filter((artifact): artifact is Artifact => !!artifact);
-  const existing = messageId
+  const existing: ArtifactRead = messageId
     ? await readArtifacts(getMessages, { userId, conversationId, messageId })
-    : [];
-  return { attachments: mergeArtifacts(existing ?? [], resolved), append: existing == null };
+    : { ok: true, value: [] };
+  return {
+    attachments: mergeArtifacts(existing.ok ? existing.value : [], resolved),
+    append: !existing.ok,
+  };
 }
 
 /**
@@ -83,5 +93,5 @@ export async function publishHeldArtifacts({
   if (!append) return;
   const { conversationId, messageId } = response;
   const held = await readArtifacts(getMessages, { userId, conversationId, messageId });
-  if (held?.length) response.attachments = held;
+  if (held.ok && held.value.length) response.attachments = held.value;
 }
