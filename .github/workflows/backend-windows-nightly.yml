@@ -16,6 +16,10 @@ on:
       - 'packages/api/src/acl/rolePermissions.spec.ts'
       - 'packages/api/src/agents/hooks/executor.spec.ts'
       - 'packages/api/src/agents/hooks/executor.ts'
+      - 'packages/api/src/agents/hooks/portable.spec.ts'
+      - 'packages/api/src/agents/hooks/portable.ts'
+      - 'packages/api/src/agents/hooks/process.spec.ts'
+      - 'packages/api/src/agents/hooks/process.ts'
       - 'packages/api/src/agents/hooks/reaper.ts'
       - 'packages/api/src/agents/hooks/windows.ts'
       - 'packages/api/src/cache/__tests__/outage.spec.ts'
@@ -68,6 +72,8 @@ jobs:
         run: >-
           npm run test:ci -- --runInBand --coverage=false --runTestsByPath
           src/acl/rolePermissions.spec.ts
+          src/agents/hooks/portable.spec.ts
+          src/agents/hooks/process.spec.ts
           src/cache/__tests__/outage.spec.ts
           src/code/command.spec.ts
           src/code/setup/bridge.spec.ts
