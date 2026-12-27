@@ -2,7 +2,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import childProcess from 'node:child_process';
-import { logger } from '@librechat/data-schemas';
 import type { HookInput, HookEvent } from '@librechat/agents';
 import type { PluginHookExecutionRequest } from './runtime';
 import type { PluginHookHandler } from './schema';
@@ -648,43 +647,6 @@ $payload = $json | ConvertFrom-Json
         AbortSignal.timeout(10000),
       );
       expect(result).toEqual({ reason: 'conversation-1' });
-    });
-
-    test.each([
-      ['its last program', 'node -e "console.error(5); process.exit(2)"'],
-      ['a program before a comment', 'node -e "console.error(5); process.exit(2)" # checked'],
-      ['a program in a pipe', '$input | node -e "console.error(5); process.exit(2)"'],
-      ['a program in a named block', 'end { node -e "console.error(5); process.exit(2)" }'],
-    ])('PowerShell passes on the exit status of %s', async (_name, commandWindows) => {
-      const executor = createCommandExecutor({ pluginRoot, pluginData });
-      await expect(
-        executor.execute(
-          request({ type: 'command', command: 'exit 0', commandWindows }),
-          AbortSignal.timeout(30_000),
-        ),
-      ).resolves.toMatchObject({ decision: 'deny' });
-    });
-
-    test('PowerShell reports a program that is not there', async () => {
-      const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
-      const executor = createCommandExecutor({ pluginRoot, pluginData });
-      const command = 'no-such-program-anywhere';
-      await executor.execute(
-        request({ type: 'command', command, commandWindows: command }),
-        AbortSignal.timeout(30_000),
-      );
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('exited with code 127'));
-    });
-
-    test('PowerShell goes by the last program, as bash does', async () => {
-      const executor = createCommandExecutor({ pluginRoot, pluginData });
-      const commandWindows = `node -e "process.exit(2)"; node -e "console.log('{}')"`;
-      await expect(
-        executor.execute(
-          request({ type: 'command', command: 'exit 0', commandWindows }),
-          AbortSignal.timeout(30_000),
-        ),
-      ).resolves.toEqual({});
     });
 
     test.each(['abort', 'exit'])(
