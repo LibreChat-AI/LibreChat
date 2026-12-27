@@ -555,6 +555,7 @@ const ImageAttachment = memo(({ attachment }: { attachment: TAttachment }) => {
         width,
         height,
         className: 'mb-4',
+        fileId: (attachment as TFile & TAttachmentMetadata).file_id,
       })}
     </div>
   );

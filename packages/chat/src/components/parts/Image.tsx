@@ -38,6 +38,8 @@ export interface ImageProps {
   };
   width?: number;
   height?: number;
+  /** The stored file the picture is, which lets its window offer to edit an area of it. */
+  fileId?: string;
 }
 
 const Image = ({
@@ -49,6 +51,7 @@ const Image = ({
   args,
   width,
   height,
+  fileId,
 }: ImageProps): React.JSX.Element => {
   const localize = useLocalize();
   const [isOpen, setIsOpen] = useState(false);
@@ -229,6 +232,7 @@ const Image = ({
         args={args}
         triggerRef={triggerRef}
         title={altText || undefined}
+        fileId={fileId}
       />
     </div>
   );

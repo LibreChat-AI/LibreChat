@@ -169,6 +169,7 @@ export function buildTurn({
     overrideRecoverySteerId,
     overrideExpectedPredecessorCreatedAt,
     overrideQueuedMessageOrigin,
+    overrideImageEdit,
   } = options;
   const regenerateShaped = isRegenerate || compact;
   const isEditOrContinue = isEdited || isContinued;
@@ -267,6 +268,11 @@ export function buildTurn({
   }
   const responseSender = getSender({ model: conversation?.model, ...endpointOption });
 
+  /** A prompt sent again takes its area along, whichever control sent it. The server keeps to the
+   *  copy it saved; a prompt whose first send failed before that has no other. */
+  const imageEdit =
+    overrideImageEdit ?? (isRegenerate ? targetParentMessage?.imageEdit : undefined);
+
   const currentMsg: TMessage = {
     text,
     sender: 'User',
@@ -293,6 +299,7 @@ export function buildTurn({
      */
     quotes: quotes.length > 0 ? quotes : undefined,
     reasoningOverride,
+    ...(imageEdit != null && { imageEdit }),
   };
 
   /** The leaf's files already sit in history; a compaction re-attaches nothing. */

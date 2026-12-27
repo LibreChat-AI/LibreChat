@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { PanelLeftOpen, PanelLeftClose } from 'lucide';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X, ArrowDownToLine, RotateCcw, ImageOff } from 'lucide-react';
 import {
@@ -7,7 +6,6 @@ import {
   Button,
   Dialog,
   DIALOG_OVERLAY_CLASSES,
-  MorphIcon,
   TooltipAnchor,
   useLocalize,
   useMediaQuery,
@@ -15,6 +13,9 @@ import {
   useDialogEscape,
   usePortalContainer,
 } from '@librechat/client';
+import { PICTURE, STAGE, HEADER, FOOTER, WINDOW, useStageFit } from './area/stage';
+import { DetailsButton, DetailsPanel } from './Details';
+import AreaWindow, { AreaButton } from './area/Window';
 
 /** The lightbox is z-250 and not an OGDialogContent, so its tooltips would keep the default 150 and sit behind it. */
 const TOOLTIP_Z_INDEX = 300;
@@ -25,28 +26,6 @@ const KEYBOARD_ZOOM_STEP = 1.25;
 const KEYBOARD_PAN_STEP = 60;
 const DETAILS_PANEL_PX = 320;
 const DRAG_THRESHOLD_PX = 4;
-
-const imageSizeCache = new Map<string, string>();
-
-const formatFileSize = (bytes: number): string => {
-  if (bytes === 0) return '0 Bytes';
-
-  const k = 1024;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-};
-
-const getQualityStyles = (quality: string): string => {
-  if (quality === 'high') {
-    return 'bg-status-success-subtle text-status-success';
-  }
-  if (quality === 'low') {
-    return 'bg-status-warning-subtle text-status-warning';
-  }
-  return 'bg-status-neutral-subtle text-status-neutral';
-};
 
 const formatTransform = (x: number, y: number, scale: number): string =>
   `translate3d(${Math.round(x * 100) / 100}px, ${Math.round(y * 100) / 100}px, 0) scale(${Math.round(scale * 1000) / 1000})`;
@@ -77,6 +56,7 @@ export default function DialogImage({
   triggerRef,
   showDetails = true,
   title,
+  fileId,
 }: {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -93,12 +73,21 @@ export default function DialogImage({
   showDetails?: boolean;
   /** Names the dialog and the image for assistive tech, e.g. the file name. */
   title?: string;
+  /** The stored file the picture is, which lets the window offer to edit an area of it. */
+  fileId?: string;
 }): React.ReactElement | null {
   const localize = useLocalize();
   const portals = usePortalContainer();
   const [isPromptOpen, setIsPromptOpen] = useState(false);
-  const [imageSize, setImageSize] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const areaEscapeRef = useRef<(() => boolean) | null>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const cameBack = useRef(false);
+  /** Whether the picture can be edited, which gives it the place it keeps while it is. */
+  const [offered, setOffered] = useState(false);
+  const editing = isEditing && fileId != null;
+  const fit = useStageFit(src);
 
   // Authoritative zoom/pan refs drive imperative rAF updates without per-move React re-renders.
   const [zoom, setZoom] = useState(MIN_ZOOM);
@@ -215,33 +204,6 @@ export default function DialogImage({
     },
     [applyTransformNow, cancelPendingFrame, clampPan],
   );
-
-  const getImageSize = useCallback(async (url: string) => {
-    const cached = imageSizeCache.get(url);
-    if (cached) {
-      return cached;
-    }
-    try {
-      const response = await fetch(url, { method: 'HEAD' });
-      const contentLength = response.headers.get('Content-Length');
-
-      if (contentLength) {
-        const bytes = parseInt(contentLength, 10);
-        const result = formatFileSize(bytes);
-        imageSizeCache.set(url, result);
-        return result;
-      }
-
-      const fullResponse = await fetch(url);
-      const blob = await fullResponse.blob();
-      const result = formatFileSize(blob.size);
-      imageSizeCache.set(url, result);
-      return result;
-    } catch (error) {
-      console.error('Error getting image size:', error);
-      return null;
-    }
-  }, []);
 
   const resetZoom = useCallback(() => {
     dragRef.current = null;
@@ -512,9 +474,32 @@ export default function DialogImage({
     [onOpenChange],
   );
 
+  /* The window stays mounted while it fades out, and the button that returns to a running edit
+     mounts again there: opening then would leave the next opening in the editor. */
+  const openArea = useCallback(() => {
+    if (!isOpen) {
+      return;
+    }
+    resetZoom();
+    setIsEditing(true);
+  }, [isOpen, resetZoom]);
+  const closeArea = useCallback(() => {
+    cameBack.current = true;
+    setIsEditing(false);
+  }, []);
+
+  /* Back from editing returns the focus to where it was left. */
+  useEffect(() => {
+    if (editing || !cameBack.current) {
+      return;
+    }
+    cameBack.current = false;
+    (editButtonRef.current ?? closeButtonRef.current)?.focus({ preventScroll: true });
+  }, [editing]);
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
-      if (hasError || e.metaKey || e.ctrlKey || e.altKey) {
+      if (editing || hasError || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -558,28 +543,21 @@ export default function DialogImage({
         }
       }
     },
-    [commitZoomAndPan, hasError, resetZoom],
+    [commitZoomAndPan, editing, hasError, resetZoom],
   );
 
   useEffect(() => {
     if (isOpen && src) {
-      let cancelled = false;
       setFailedSrc(null);
-      getImageSize(src).then((size) => {
-        if (!cancelled) {
-          setImageSize(size);
-        }
-      });
       resetZoom();
-      return () => {
-        cancelled = true;
-      };
+      return undefined;
     }
     if (!isOpen) {
       finishInteraction(null);
+      setIsEditing(false);
     }
     return undefined;
-  }, [isOpen, src, getImageSize, resetZoom, finishInteraction]);
+  }, [isOpen, src, resetZoom, finishInteraction]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -606,6 +584,10 @@ export default function DialogImage({
 
   const handleDialogEscape = useCallback(
     (e: KeyboardEvent) => {
+      if (areaEscapeRef.current?.()) {
+        e.preventDefault();
+        return;
+      }
       if (zoomRef.current > MIN_ZOOM) {
         e.preventDefault();
         resetZoom();
@@ -619,9 +601,6 @@ export default function DialogImage({
     onClose: closeModal,
   });
 
-  const imageDetailsLabel = isPromptOpen
-    ? localize('com_ui_hide_image_details')
-    : localize('com_ui_show_image_details');
   const accessibleTitle = title || localize('com_ui_preview');
   const unavailableText = localize('com_ui_image_unavailable');
 
@@ -653,230 +632,195 @@ export default function DialogImage({
           onClick={handleBackgroundClick}
         >
           <DialogPrimitive.Title className="sr-only">{accessibleTitle}</DialogPrimitive.Title>
-          {/* Close button - top left */}
-          <div className="absolute inset-s-4 top-4 z-20">
-            <TooltipAnchor
-              zIndex={TOOLTIP_Z_INDEX}
-              description={localize('com_ui_close')}
-              render={
-                <Button
-                  ref={closeButtonRef}
-                  onClick={() => onOpenChange(false)}
-                  variant="floating"
-                  size="bare"
-                  className="h-10 w-10"
-                  aria-label={localize('com_ui_close')}
-                >
-                  <X className="size-6" aria-hidden="true" />
-                </Button>
+          {editing ? (
+            <AreaWindow
+              fileId={fileId}
+              src={src}
+              name={accessibleTitle}
+              args={args}
+              escapeRef={areaEscapeRef}
+              details={
+                showDetails
+                  ? { open: isPromptOpen, beside: detailsBeside, onOpenChange: setIsPromptOpen }
+                  : undefined
               }
+              onBack={closeArea}
+              onClose={closeModal}
+              onError={() => {
+                setFailedSrc(src);
+                setIsEditing(false);
+              }}
             />
-          </div>
+          ) : (
+            <>
+              {/* Close button - top left */}
+              <div className="absolute inset-s-4 top-4 z-20">
+                <TooltipAnchor
+                  zIndex={TOOLTIP_Z_INDEX}
+                  description={localize('com_ui_close')}
+                  render={
+                    <Button
+                      ref={closeButtonRef}
+                      onClick={() => onOpenChange(false)}
+                      variant="floating"
+                      size="bare"
+                      className="h-10 w-10"
+                      aria-label={localize('com_ui_close')}
+                    >
+                      <X className="size-6" aria-hidden="true" />
+                    </Button>
+                  }
+                />
+              </div>
 
-          {/* Action buttons - top right (translate by panel width 20rem without layout reflow) */}
-          <div
-            className={cn(
-              'absolute inset-e-4 top-4 z-20 flex items-center gap-2 transition-transform duration-300 motion-reduce:transition-none',
-              detailsBeside && '-translate-x-80 rtl:translate-x-80',
-            )}
-          >
-            {zoom > MIN_ZOOM && (
-              <TooltipAnchor
-                zIndex={TOOLTIP_Z_INDEX}
-                description={localize('com_ui_reset_zoom')}
-                render={
-                  <Button
-                    onClick={resetZoom}
-                    variant="floating"
-                    size="bare"
-                    className="h-10 w-10"
-                    aria-label={localize('com_ui_reset_zoom')}
-                  >
-                    <RotateCcw className="size-5" aria-hidden="true" />
-                  </Button>
-                }
-              />
-            )}
-            <TooltipAnchor
-              zIndex={TOOLTIP_Z_INDEX}
-              description={localize('com_ui_download')}
-              render={
-                <Button
-                  onClick={() => downloadImage()}
-                  variant="floating"
-                  size="bare"
-                  className="h-10 w-10"
-                  aria-label={localize('com_ui_download')}
-                >
-                  <ArrowDownToLine className="size-5" aria-hidden="true" />
-                </Button>
-              }
-            />
-            {showDetails && (
-              <TooltipAnchor
-                zIndex={TOOLTIP_Z_INDEX}
-                description={imageDetailsLabel}
-                render={
-                  <Button
-                    onClick={() => setIsPromptOpen(!isPromptOpen)}
-                    variant="floating"
-                    size="bare"
-                    className="h-10 w-10"
-                    aria-label={imageDetailsLabel}
-                  >
-                    <MorphIcon
-                      icon={isPromptOpen ? PanelLeftOpen : PanelLeftClose}
-                      className="size-5"
-                    />
-                  </Button>
-                }
-              />
-            )}
-          </div>
-
-          {/* Image container - centered (translate half panel width 10rem on compositor) */}
-          <div
-            className={cn(
-              'transition-transform duration-300 motion-reduce:transition-none',
-              detailsBeside && '-translate-x-40 rtl:translate-x-40',
-            )}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {hasError ? (
+              {/* Action buttons - top right (translate by panel width 20rem without layout reflow) */}
               <div
-                role="img"
-                aria-label={title ? `${title} — ${unavailableText}` : unavailableText}
-                data-testid="dialog-image-error"
-                className="border-border-light bg-surface-secondary text-text-secondary flex max-w-sm flex-col items-center gap-2 rounded-xl border px-6 py-5 text-center text-sm shadow-lg"
-              >
-                <ImageOff className="size-8" aria-hidden="true" />
-                {title && (
-                  <span className="text-text-primary max-w-full truncate font-medium">{title}</span>
+                className={cn(
+                  'absolute inset-e-4 top-4 z-20 flex items-center gap-2 transition-transform duration-300 motion-reduce:transition-none',
+                  detailsBeside && '-translate-x-80 rtl:translate-x-80',
                 )}
-                <span>{unavailableText}</span>
-              </div>
-            ) : (
-              <div
-                ref={setContainerNode}
-                className={cn('relative touch-none select-none', getCursorClass())}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerEnd}
-                onPointerCancel={handlePointerEnd}
-                onLostPointerCapture={handlePointerEnd}
-                onDoubleClick={handleDoubleClick}
               >
-                <div
-                  ref={panLayerRef}
-                  className={cn(
-                    !isDragging &&
-                      'transition-transform duration-100 ease-out motion-reduce:transition-none',
-                  )}
-                  style={{
-                    transform: formatTransform(panRef.current.x, panRef.current.y, zoom),
-                    transformOrigin: 'center center',
-                  }}
-                >
-                  <img
-                    ref={imageRef}
-                    src={src}
-                    alt={accessibleTitle}
-                    decoding="async"
-                    onError={() => {
-                      if (src) {
-                        setFailedSrc(src);
-                      }
-                    }}
-                    className="block max-h-[85vh] object-contain"
-                    style={{
-                      maxWidth: getImageMaxWidth(),
-                    }}
-                    draggable={false}
+                {zoom > MIN_ZOOM && (
+                  <TooltipAnchor
+                    zIndex={TOOLTIP_Z_INDEX}
+                    description={localize('com_ui_reset_zoom')}
+                    render={
+                      <Button
+                        onClick={resetZoom}
+                        variant="floating"
+                        size="bare"
+                        className="h-10 w-10"
+                        aria-label={localize('com_ui_reset_zoom')}
+                      >
+                        <RotateCcw className="size-5" aria-hidden="true" />
+                      </Button>
+                    }
                   />
-                </div>
+                )}
+                {fileId != null && !hasError && (
+                  <AreaButton
+                    ref={editButtonRef}
+                    fileId={fileId}
+                    name={title || src}
+                    onOpen={openArea}
+                    onOffered={setOffered}
+                  />
+                )}
+                <TooltipAnchor
+                  zIndex={TOOLTIP_Z_INDEX}
+                  description={localize('com_ui_download')}
+                  render={
+                    <Button
+                      onClick={() => downloadImage()}
+                      variant="floating"
+                      size="bare"
+                      className="h-10 w-10"
+                      aria-label={localize('com_ui_download')}
+                    >
+                      <ArrowDownToLine className="size-5" aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                {showDetails && (
+                  <DetailsButton open={isPromptOpen} onOpenChange={setIsPromptOpen} />
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Side Panel */}
-          {showDetails && (
-            <div
-              data-side-panel
-              className={cn(
-                'bg-surface-primary border-text-on-media/10 fixed inset-e-0 top-0 z-30 h-full w-80 max-w-full transform border-s transition-transform duration-300 motion-reduce:transition-none',
-                isPromptOpen
-                  ? 'translate-x-0 shadow-2xl'
-                  : 'translate-x-full rtl:-translate-x-full',
+              {/* Image container - centered (translate half panel width 10rem on compositor).
+                  An editable picture sits in the rows the editor uses, so it stays put. */}
+              <div className={offered ? cn(WINDOW, 'pointer-events-none') : 'contents'}>
+                {offered && <div className={HEADER} />}
+                <div
+                  className={cn(
+                    'transition-transform duration-300 motion-reduce:transition-none',
+                    offered && STAGE,
+                    detailsBeside && '-translate-x-40 rtl:translate-x-40',
+                    detailsBeside && offered && 'max-w-[min(72rem,calc(100vw-22rem))]',
+                  )}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {hasError ? (
+                    <div
+                      role="img"
+                      aria-label={title ? `${title}: ${unavailableText}` : unavailableText}
+                      data-testid="dialog-image-error"
+                      className="border-border-light bg-surface-secondary text-text-secondary pointer-events-auto flex max-w-sm flex-col items-center gap-2 rounded-xl border px-6 py-5 text-center text-sm shadow-lg"
+                    >
+                      <ImageOff className="size-8" aria-hidden="true" />
+                      {title && (
+                        <span className="text-text-primary max-w-full truncate font-medium">
+                          {title}
+                        </span>
+                      )}
+                      <span>{unavailableText}</span>
+                    </div>
+                  ) : (
+                    <div
+                      ref={setContainerNode}
+                      className={cn(
+                        'pointer-events-auto relative touch-none select-none',
+                        getCursorClass(),
+                      )}
+                      onPointerDown={handlePointerDown}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerEnd}
+                      onPointerCancel={handlePointerEnd}
+                      onLostPointerCapture={handlePointerEnd}
+                      onDoubleClick={handleDoubleClick}
+                    >
+                      <div
+                        ref={panLayerRef}
+                        className={cn(
+                          !isDragging &&
+                            'transition-transform duration-100 ease-out motion-reduce:transition-none',
+                        )}
+                        style={{
+                          transform: formatTransform(panRef.current.x, panRef.current.y, zoom),
+                          transformOrigin: 'center center',
+                        }}
+                      >
+                        <img
+                          ref={imageRef}
+                          src={src}
+                          alt={accessibleTitle}
+                          decoding="async"
+                          onLoad={fit.onLoad}
+                          onError={() => {
+                            if (src) {
+                              setFailedSrc(src);
+                            }
+                          }}
+                          className={
+                            offered
+                              ? cn(
+                                  'block max-h-[100cqh] min-h-px max-w-[100cqw] min-w-px object-contain',
+                                  PICTURE,
+                                )
+                              : 'block max-h-[85vh] rounded-lg object-contain'
+                          }
+                          style={{
+                            width: offered ? fit.width : undefined,
+                            maxWidth: offered ? undefined : getImageMaxWidth(),
+                          }}
+                          draggable={false}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {offered && <div className={FOOTER} />}
+              </div>
+
+              {showDetails && (
+                <DetailsPanel
+                  src={src}
+                  args={args}
+                  open={isPromptOpen}
+                  beside={detailsBeside}
+                  onOpenChange={setIsPromptOpen}
+                />
               )}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="h-full overflow-y-auto p-6">
-                <div className="mb-4 flex items-center justify-between">
-                  <h3 className="text-text-primary text-lg font-semibold">
-                    {localize('com_ui_image_details')}
-                  </h3>
-                  <Button
-                    onClick={() => setIsPromptOpen(false)}
-                    variant="ghost"
-                    size="bare"
-                    className={detailsBeside ? 'hidden' : 'h-10 w-10'}
-                    aria-label={localize('com_ui_hide_image_details')}
-                  >
-                    <X className="size-5" aria-hidden="true" />
-                  </Button>
-                </div>
-                <div className="bg-border-medium mb-4 h-px"></div>
-
-                <div className="space-y-6">
-                  {/* Prompt Section */}
-                  <div>
-                    <h4 className="text-text-primary mb-2 text-sm font-medium">
-                      {localize('com_ui_prompt')}
-                    </h4>
-                    <div className="bg-surface-tertiary rounded-md p-3">
-                      <p className="text-text-primary text-sm leading-relaxed">
-                        {args?.prompt || 'No prompt available'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Generation Settings */}
-                  <div>
-                    <h4 className="text-text-primary mb-3 text-sm font-medium">
-                      {localize('com_ui_generation_settings')}
-                    </h4>
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-text-primary text-sm">
-                          {localize('com_ui_size')}:
-                        </span>
-                        <span className="text-text-primary text-sm font-medium">
-                          {args?.size || 'Unknown'}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-text-primary text-sm">
-                          {localize('com_ui_quality')}:
-                        </span>
-                        <span
-                          className={`rounded px-2 py-1 text-xs font-medium capitalize ${getQualityStyles(args?.quality || '')}`}
-                        >
-                          {args?.quality || 'Standard'}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-text-primary text-sm">
-                          {localize('com_ui_file_size')}:
-                        </span>
-                        <span className="text-text-primary text-sm font-medium">
-                          {imageSize || 'Loading...'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            </>
           )}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

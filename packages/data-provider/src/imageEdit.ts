@@ -73,3 +73,21 @@ export const imageEditSchema = z
 
 export type TImageEditShape = z.infer<typeof imageEditShapeSchema>;
 export type TImageEdit = z.infer<typeof imageEditSchema>;
+
+/** Brush diameter in pixels for an image of `width` by `height`, matching the schema contract. */
+export function brushDiameter(size: number, width: number, height: number): number {
+  return size * Math.min(width, height);
+}
+
+/** Normalized half-width and half-height of a brush stroke for an image of `width` by `height`. */
+export function brushRadii(
+  size: number,
+  width: number,
+  height: number,
+): { rx: number; ry: number } {
+  if (width <= 0 || height <= 0) {
+    return { rx: size / 2, ry: size / 2 };
+  }
+  const radius = brushDiameter(size, width, height) / 2;
+  return { rx: radius / width, ry: radius / height };
+}

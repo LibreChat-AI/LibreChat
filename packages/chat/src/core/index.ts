@@ -78,3 +78,4 @@ export * from './apps';
 export { isImageURL, getIconEndpoint, resolveProviderIcon, resolveFallbackProvider } from './icons';
 export type { ProviderIconParams, ProviderIconResolution } from './icons';
 export * from './same';
+export * from './area';

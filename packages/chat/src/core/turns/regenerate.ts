@@ -2,7 +2,8 @@ import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { TAskFunction, TRegenerateFunction } from './types';
 
-/** Builds `regenerate`: replays the user message a response answers, with its skills, quotes and reasoning. */
+/** Builds `regenerate`: replays the user message a response answers, with its skills, quotes and
+ *  reasoning. `false` when nothing was sent. */
 export const createRegenerate =
   (
     ask: TAskFunction,
@@ -21,7 +22,7 @@ export const createRegenerate =
        *  holds it server-side, so a regenerate would answer no message. It is sent again. */
       const { conversationId } = parentMessage;
       if (!conversationId || conversationId === Constants.NEW_CONVO) {
-        ask(
+        return ask(
           { text: parentMessage.text, parentMessageId: Constants.NO_PARENT as string },
           {
             addedConvo: options?.addedConvo ?? undefined,
@@ -30,11 +31,11 @@ export const createRegenerate =
             overrideQuotes: parentMessage.quotes ?? [],
             overrideManualSkills: parentMessage.manualSkills ?? [],
             overrideReasoning: parentMessage.reasoningOverride ?? null,
+            overrideImageEdit: parentMessage.imageEdit,
           },
         );
-        return;
       }
-      ask(
+      return ask(
         { ...parentMessage },
         {
           isRegenerate: true,
@@ -57,5 +58,6 @@ export const createRegenerate =
       console.error(
         'Failed to regenerate the message: parentMessage not found or not created by user.',
       );
+      return false;
     }
   };

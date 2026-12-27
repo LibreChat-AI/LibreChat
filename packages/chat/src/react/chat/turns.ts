@@ -111,6 +111,7 @@ export function useTurns(
       overrideRecoverySteerId,
       overrideExpectedPredecessorCreatedAt,
       overrideQueuedMessageOrigin,
+      overrideImageEdit,
     } = {},
   ) => {
     /** A compaction sends no text: it replays the branch, like a regenerate, with the response
@@ -258,6 +259,7 @@ export function useTurns(
         overrideRecoverySteerId,
         overrideExpectedPredecessorCreatedAt,
         overrideQueuedMessageOrigin,
+        overrideImageEdit,
       },
       conversationId,
       conversation,
