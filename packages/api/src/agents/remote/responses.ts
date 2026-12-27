@@ -116,6 +116,7 @@ import { getTransactionsConfig } from '~/app/config';
 import { answersWithConfiguredModel } from '../sdk';
 import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
+import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -282,7 +283,7 @@ function refuseSubmittedContent(
     return {
       status: 400,
       message: isLegacyFilter
-        ? `Message contains a ${contentFinding.label}. Remove it and try again.`
+        ? `Message contains ${withArticle(contentFinding.label)}. Remove it and try again.`
         : blockResponse.message,
       code: isLegacyFilter ? 'message_filter_pii_block' : blockResponse.error,
     };

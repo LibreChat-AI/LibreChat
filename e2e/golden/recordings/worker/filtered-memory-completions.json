@@ -6,7 +6,7 @@
           "data": {
             "error": {
               "code": "content_filter_block",
-              "message": "Submitted content contains a unwanted word. Remove it and try again.",
+              "message": "Submitted content contains an unwanted word. Remove it and try again.",
               "param": null,
               "type": "invalid_request_error"
             }
