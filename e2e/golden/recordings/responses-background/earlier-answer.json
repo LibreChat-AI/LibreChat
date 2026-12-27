@@ -337,6 +337,39 @@
         "langfuseSampled": true,
         "messageId": "<resp:3>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 1,
+              "toolMessageTokenCounts": {
+                "ask_user_question": "<estimate>"
+              },
+              "toolMessageTokens": "<estimate>",
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "ask_user_question": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 102,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:3>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -413,6 +446,12 @@
               },
               "total_tokens": 2406
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 2203,
+            "output": 203
           }
         },
         "model": "<agent main>",
@@ -472,6 +511,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:2>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 30400,
+              "messageCount": 5,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": "<estimate>",
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 103,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:2>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -527,6 +594,12 @@
               },
               "total_tokens": 1206
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1103,
+            "output": 103
           }
         },
         "model": "<agent main>",
@@ -603,6 +676,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 1500,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 104,
+            "contextBudget": 1425,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -658,6 +759,12 @@
               },
               "total_tokens": 1208
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1104,
+            "output": 104
           }
         },
         "model": "<agent main>",

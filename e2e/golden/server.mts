@@ -181,6 +181,8 @@ export interface Setup {
   exhibits?: boolean;
   /** Its artifacts can be opened, which needs the built client. */
   shown?: boolean;
+  /** Chats show what an answer cost (`interface.contextCost`). */
+  priced?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */

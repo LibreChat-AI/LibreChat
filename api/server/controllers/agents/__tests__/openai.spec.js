@@ -1561,7 +1561,7 @@ describe('OpenAIChatCompletionController', () => {
         traceContext: { endpoint: 'agents' },
       }),
     );
-    expect(createSubagentUsageSink).toHaveBeenCalledWith(expect.any(Array));
+    expect(createSubagentUsageSink).toHaveBeenCalledWith(expect.any(Array), undefined);
   });
 
   it('runs a temporary conversation as temporary for Langfuse', async () => {
