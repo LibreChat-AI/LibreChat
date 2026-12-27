@@ -318,6 +318,13 @@ const BaseOptionsSchema = z.object({
    */
   startup: z.boolean().optional(),
   iconPath: z.string().optional(),
+  /**
+   * Which revisions of the MCP protocol are used with a `streamable-http` or `stdio` server.
+   * - legacy (default): those before 2026-07-28
+   * - auto: the server is asked first. 2026-07-28 if it speaks that, otherwise as with `legacy`.
+   *   A `stdio` program may be started twice for the question.
+   */
+  protocol: z.enum(['legacy', 'auto']).optional(),
   /** How long (ms) a request waits for an answer. A progress report starts it again. Default: 60_000. */
   timeout: z.number().int().nonnegative().optional(),
   /**
@@ -701,6 +708,7 @@ export type MCPOptions = z.infer<typeof MCPOptionsSchema>;
 const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
   schema.omit({
     startup: true,
+    protocol: true,
     timeout: true,
     maxTimeout: true,
     sseReadTimeout: true,

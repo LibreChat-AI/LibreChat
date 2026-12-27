@@ -113,6 +113,12 @@ class RemoteProgram implements Transport {
   onclose?: Transport['onclose'];
   onerror?: Transport['onerror'];
   onmessage?: Transport['onmessage'];
+  /**
+   * The SDK knows a program by these two. It then takes silence at its first question for an older
+   * program, and not for a failed request.
+   */
+  readonly stderr = null;
+  readonly pid = null;
 
   private stream?: ClientRequest;
   private program?: string;

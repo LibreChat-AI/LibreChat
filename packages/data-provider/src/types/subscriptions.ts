@@ -531,6 +531,41 @@ export interface SubscriptionRunsResponse {
  */
 export type EventActivityOutcome = 'pending' | 'queued' | 'duplicate' | 'skipped' | 'failed';
 
+/** Why the event router turned an event away from a subscription. */
+export type EventSkipReason =
+  | 'off'
+  | 'event'
+  | 'connection'
+  | 'target'
+  | 'repository'
+  | 'branch'
+  | 'label'
+  | 'type'
+  | 'team'
+  | 'state'
+  | 'condition'
+  | 'bot'
+  | 'linked'
+  | 'actor'
+  | 'unknown'
+  | 'installation'
+  | 'watch'
+  | 'watched'
+  | 'unfollowed'
+  | 'queue_full'
+  | 'own';
+
+/**
+ * Every code an activity entry's `reason` can hold: the router's, and those of an event that
+ * could not be queued (`unavailable`), whose manual start was never confirmed
+ * (`manual_unconfirmed`), or whose delivery was given up before any run (`gave_up`).
+ */
+export type EventActivityReason =
+  | EventSkipReason
+  | 'unavailable'
+  | 'manual_unconfirmed'
+  | 'gave_up';
+
 /** One event as the subscription's owner is shown it. Never the event's text: only what names it. */
 export interface EventActivity {
   /** Stable for one event and subscription. */

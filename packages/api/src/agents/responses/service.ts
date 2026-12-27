@@ -1,4 +1,5 @@
 import type { DocumentBlock } from '~/types';
+import type { UsageRecord } from '../meter';
 import { hasNothingToSend, invokesSkill, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 import { describeInvalidParameter } from '../remote/ranges';
@@ -1426,6 +1427,8 @@ export interface ResponseAggregator {
   mcpServerNames: Map<string, string>;
   /** What the run's subagents did, by the call_id that started each, for canonical persistence */
   subagents: SubagentBuffers;
+  /** The context and the cost of the run so far, for canonical persistence */
+  readUsage?: () => UsageRecord | undefined;
   usage: {
     inputTokens: number;
     outputTokens: number;

@@ -19,6 +19,7 @@ import { captureTrigger } from '../authority/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
+import { createUsageMeter } from '../meter';
 import { answerTasks } from './preview';
 
 type RunInput = { customHandlers: RemoteRunParams['handlers'] };
@@ -631,6 +632,54 @@ describe('createRemoteRun', () => {
     const signed = { type: 'text', length: 2, thoughtSignature: 'signature' };
     expect(run.readSignatures()).toEqual({ turns: [[expect.objectContaining(signed)]] });
     expect(forwarded).toHaveBeenCalledTimes(4);
+  });
+
+  it('hands out the context and the cost, with those of its subagents, if it has a meter', async () => {
+    const meter = createUsageMeter({ enabled: false });
+    const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+    const start = async (metered?: ReturnType<typeof createUsageMeter>) => {
+      let params: Parameters<typeof createRun>[0] | undefined;
+      const run = await createRemoteRun(
+        {
+          ...createStep({}),
+          messages: [new HumanMessage('Hi')],
+          handlers: {},
+          collectedUsage: [],
+          settleUsage: async () => undefined,
+          meter: metered,
+          processRun: async () => {
+            const event = 'on_context_usage';
+            const shown = { runId: 'run', breakdown: { messageTokens: 7 }, contextBudget: 100 };
+            params?.customHandlers?.[event]?.handle(event, shown as never);
+            metered?.add(usage, { runId: 'run' });
+            await params?.subagentUsageSink?.({ usage, subagentAgentId: 'child' } as never);
+            return undefined;
+          },
+        },
+        createServices(),
+        {
+          createRun: async (input) => {
+            params = input;
+            return {} as RemoteRun['run'];
+          },
+          createSafeUser,
+          getSafeErrorMetadata,
+          resolveRecursionLimit,
+          createSubagentUsageSink,
+          createCachedTokenCounter: async () => () => 7,
+        },
+      );
+      await run.execute();
+      return { run, params };
+    };
+    const { run } = await start(meter);
+    expect(run.readUsage()).toEqual({
+      usage: { input: 20, output: 10, cacheWrite: 0, cacheRead: 0 },
+      contextUsage: expect.objectContaining({ runId: 'run', completedOutputTokens: 5 }),
+    });
+    const plain = await start();
+    expect(plain.run.readUsage()).toBeUndefined();
+    expect(plain.params?.customHandlers).not.toHaveProperty('on_context_usage');
   });
 
   it('rates only the first of two calls with the same id, whose result the answer keeps', async () => {

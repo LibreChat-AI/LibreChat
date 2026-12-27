@@ -34,7 +34,12 @@ export function Downloads({
         event.preventDefault();
         const signal = lifetime.current?.signal;
         if (!signal || signal.aborted) return;
-        const name = getDownloadFilename(target.filename, target.fileId, target.source);
+        const name = getDownloadFilename(
+          target.filename,
+          target.fileId,
+          target.source,
+          target.type,
+        );
         setFailed(false);
         if (isHttpDownloadTarget(target.href) && !(target.user && target.fileId)) {
           triggerDownload(target.href, name);

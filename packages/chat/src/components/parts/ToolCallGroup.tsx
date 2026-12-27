@@ -409,9 +409,10 @@ export default function ToolCallGroup({
   }, [autoCollapse, userOverride]);
 
   const report = useContext(DisclosureReportContext);
-  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens. */
-  const held = useRef({ parts, isExpanded });
-  held.current = { parts, isExpanded };
+  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens and
+   *  while a run streams: every update of the message passes a new `onExpansionChange`. */
+  const held = useRef({ parts, isExpanded, onExpansionChange });
+  held.current = { parts, isExpanded, onExpansionChange };
   const handleToggle = useCallback(() => {
     const nextExpanded = !isExpanded;
     setUserOverride(true);
@@ -419,13 +420,13 @@ export default function ToolCallGroup({
       setShouldRenderBody(true);
     }
     setIsExpanded(nextExpanded);
-    onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
+    held.current.onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
     report?.({
       kind: 'group',
       open: nextExpanded,
       parts: held.current.parts.map(({ part }) => part),
     });
-  }, [isExpanded, onExpansionChange, report]);
+  }, [isExpanded, report]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */
@@ -441,11 +442,11 @@ export default function ToolCallGroup({
     setUserOverride(true);
     setShouldRenderBody(true);
     setIsExpanded(true);
-    onExpansionChange?.({ isExpanded: true, userOverride: true });
+    held.current.onExpansionChange?.({ isExpanded: true, userOverride: true });
     if (!held.current.isExpanded) {
       report?.({ kind: 'group', open: true, parts: held.current.parts.map(({ part }) => part) });
     }
-  }, [onExpansionChange, report]);
+  }, [report]);
 
   /** The group relays a request for its failures: from the pill beside its
    *  own header when it stands alone, or from a phase above. Either way it
