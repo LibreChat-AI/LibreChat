@@ -3,6 +3,7 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { Button, Dropdown, Input, Radio, Spinner, useToastContext } from '@librechat/client';
 import type { TArtifactKind, TArtifactLink, TArtifactLinkEnds } from 'librechat-data-provider';
 import type { MouseEvent, RefObject } from 'react';
+import type { TranslationKeys } from '~/hooks';
 import {
   artifactError,
   useArtifactLinkQuery,
@@ -151,7 +152,8 @@ export default function Section({
     })),
     { value: NO_END, label: localize('com_ui_exhibit_public_end_none') },
   ].filter(({ value }) => isOfferedEnd(value, limits));
-  const isChanged = !link || choice !== choiceOf(link, shown) || end !== KEEP;
+  /** Saving a link that opens nothing makes it rest on this person, also if nothing else changes. */
+  const maySave = !link || link.isBlocked || choice !== choiceOf(link, shown) || end !== KEEP;
 
   const run = (event: MouseEvent<HTMLButtonElement>, replace = false) => {
     const from = event.currentTarget;
@@ -192,6 +194,11 @@ export default function Section({
     );
   };
 
+  let info: TranslationKeys = 'com_ui_exhibit_public_info';
+  if (link?.isBlocked) {
+    info = mayPublish ? 'com_ui_exhibit_public_blocked' : 'com_ui_exhibit_public_blocked_withdraw';
+  }
+
   const message = (() => {
     if (notice === null) {
       return null;
@@ -218,7 +225,7 @@ export default function Section({
         <h3 id={`${id}-title`} className="text-sm font-semibold">
           {localize('com_ui_exhibit_public_heading')}
         </h3>
-        <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_info')}</p>
+        <p className="text-text-secondary text-xs">{localize(info)}</p>
       </div>
       {query.isLoading && <Spinner className="size-4" aria-label={localize('com_ui_loading')} />}
       {query.isError && (
@@ -281,7 +288,7 @@ export default function Section({
               />
             </>
           )}
-          {!mayPublish && (
+          {!mayPublish && !link?.isBlocked && (
             <p className="text-text-secondary text-xs">
               {localize('com_ui_exhibit_public_withdraw_only')}
             </p>
@@ -310,7 +317,7 @@ export default function Section({
                 ref={primary}
                 type="button"
                 size="sm"
-                disabled={isBusy || !isChanged}
+                disabled={isBusy || !maySave}
                 onClick={run}
               >
                 {localize(link ? 'com_ui_exhibit_public_save' : 'com_ui_exhibit_public_make')}

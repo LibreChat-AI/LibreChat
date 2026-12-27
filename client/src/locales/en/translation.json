@@ -3029,6 +3029,8 @@
   "com_ui_exhibit_pruned": "This version is no longer kept",
   "com_ui_exhibit_pruned_info": "Only a limited number of older versions is kept for each artifact.",
   "com_ui_exhibit_public_address": "Public address",
+  "com_ui_exhibit_public_blocked": "This link does not work right now, because the person who made it may no longer make public links. Withdraw it, or save it again to make it yours.",
+  "com_ui_exhibit_public_blocked_withdraw": "This link does not work right now, because the person who made it may no longer make public links. Withdraw it.",
   "com_ui_exhibit_public_built": "Everyone with the link can open this version. They get the finished page, not its source code.",
   "com_ui_exhibit_public_conflict": "Someone changed this link meanwhile. It is shown as it is now.",
   "com_ui_exhibit_public_days": "{{0}} days",

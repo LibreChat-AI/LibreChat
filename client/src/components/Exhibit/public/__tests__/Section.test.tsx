@@ -353,10 +353,29 @@ describe('who has access while no person or group is added', () => {
     expect(await screen.findByText('Only you have access')).toBeInTheDocument();
   });
 
-  it('is only the viewer while the link opens nothing, which can still be withdrawn', async () => {
+  it('is only the viewer while the link opens nothing, until they save it again', async () => {
     read.mockResolvedValue({ link: link({ isBlocked: true }) });
     show();
     expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+    expect(screen.getByText(/does not work right now.* save it again/)).toBeInTheDocument();
+    expect(screen.queryByText(/can view one version/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save link' }));
+    expect(save).toHaveBeenCalledWith('one', {
+      seen: { linkId: LINK_ID, revision: 1 },
+      version: 3,
+    });
+    expect(await screen.findByText(/can view one version/)).toBeInTheDocument();
+    expect(screen.queryByText(/does not work right now/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+  });
+
+  it('offers only to withdraw such a link where the role may not make links', async () => {
+    mockMayPublish = false;
+    read.mockResolvedValue({ link: link({ isBlocked: true }) });
+    show();
+    expect(await screen.findByText(/does not work right now.* Withdraw it\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/save it again/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save link' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Withdraw link' })).toBeInTheDocument();
   });
 
