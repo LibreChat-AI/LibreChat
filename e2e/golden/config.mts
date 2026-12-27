@@ -300,7 +300,7 @@ export function createConfig(
         toolApproval: {
           enabled: !exhibits,
           mode: 'bypass',
-          ask: ['mcp:plain:guarded'],
+          ask: ['mcp:plain:guarded', ...(stored ? ['guardedStock_action_*'] : [])],
           ...(rare && { agentModes: true, allow: ['create_agent', 'update_agent'] }),
           ...(hook && {
             hooks: [
