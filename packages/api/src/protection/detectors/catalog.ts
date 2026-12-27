@@ -36,13 +36,15 @@ const MAX_DOMAIN = 255;
 const localCharacter = /[\p{L}\p{N}._%+'-]/u;
 const domainShape =
   /^(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.){1,8}(\p{L}{2,24})(?![\p{L}\p{N}_]|-[\p{L}\p{N}]|\.[\p{L}\p{N}])/u;
-/** Endings of file names (`icon@2x.png`) and of hosts that receive no mail (`root@db.internal`). */
+/**
+ * Endings of file names (`icon@2x.png`) and of hosts that receive no mail (`root@db.internal`).
+ * One that is also a country or another domain with mail, such as `rs` or `sh`, is not listed.
+ */
 const notMailDomains = new Set(
   (
     'png jpg jpeg gif svg webp ico avif bmp tiff js mjs cjs jsx ts mts cts tsx css scss sass less ' +
-    'map json yml yaml md mdx html htm xml txt csv log lock py rb go rs java kt sh exe dll zip gz ' +
-    'tar tgz pdf doc docx xls xlsx ppt pptx mp3 mp4 mov wav woff woff2 ttf vue local localhost ' +
-    'internal service'
+    'min map json yml yaml mdx html htm xml txt csv log lock rb go java kt exe dll gz tar tgz pdf ' +
+    'doc docx xls xlsx ppt pptx mp3 mp4 wav woff woff2 ttf vue local localhost internal service'
   ).split(' '),
 );
 
@@ -62,9 +64,9 @@ function* findEmails(text: string): Iterable<TextSpan> {
     /* `react@18.2.0-rc.beta` is a package version, `@scope/name@tag.next` a package. */
     if (/^v?\d+\.\d/.test(domain[0])) continue;
     const before = start > 0 ? text[start - 1] : '';
-    if (before === '/' || before === '@') continue;
-    /* `https://user:password@host.com` */
-    if (before === ':' && /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))) {
+    if (before === '@') continue;
+    /* `https://user@host.com` and `https://user:password@host.com` */
+    if (/[:/]/.test(before) && /:\/\/[^\s/@]*$/.test(text.slice(Math.max(0, start - 256), start))) {
       continue;
     }
     const end = at + 1 + domain[0].length;
@@ -183,7 +185,7 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     label: 'phone number',
     category: 'phone',
     find: shape(
-      /(?<![\w+.@/=&-])\+[1-9](?:(?: \/ |\)[ .-]?|[ .-]?\(|[ ./-])?\d){6,14}(?![\d,A-Za-z_]|[.-]\d)/g,
+      /(?<![\w+.@])\+[1-9](?:(?: \/ |\)[ .-]?|[ .-]?\(|[ ./-])?\d){6,14}(?!\w|[.,-]\d)/g,
       isInternationalPhone,
     ),
   },
@@ -192,16 +194,17 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     label: 'phone number',
     category: 'phone',
     find: shape(
-      /(?<![\w.+/=&#-]|\d )(?:1[-. ])?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[-.])[2-9]\d{2}[-.]\d{4}(?!\w|[-.]\w)/g,
+      /(?<![\w.+/#-])(?:1[-. ])?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[-.])[2-9]\d{2}[-.]\d{4}(?!\w|[-.]\w)/g,
       isNorthAmericanPhone,
     ),
   },
+  /* After four groups of four, a fifth means a longer number, unless it is an expiry date (MMYY). */
   {
     id: 'payment_card',
     label: 'payment card number',
     category: 'payment_card',
     find: shape(
-      /(?<![\w/+#]|\w[.-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}|3\d{3}([ -])\d{6}\2\d{4,5}|\d{14,16})(?!\w|[.-]\w| \d)/g,
+      /(?<![\w/+#]|\w[.-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?! (?!(?:0[1-9]|1[0-2])\d\d(?!\d))\d{4}(?!\d))|3\d{3}([ -])\d{6}\2\d{4,5}|\d{14,16})(?!\w|[.-]\w)/g,
       isPaymentCard,
     ),
   },
@@ -210,7 +213,7 @@ export const READY_PATTERNS: readonly ReadyPattern[] = [
     id: 'us_ssn',
     label: 'US Social Security number',
     category: 'government_id',
-    find: shape(/(?<![\w.+/=#-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\w|[-.]\w)/g),
+    find: shape(/(?<![\w.+/#-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\w|[-.]\w)/g),
   },
   {
     id: 'private_key',

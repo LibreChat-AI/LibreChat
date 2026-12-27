@@ -35,6 +35,10 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['"o\'neil@example.ie"', "o'neil@example.ie"],
     ['E-Mail:max.müller@example.de,', 'max.müller@example.de'],
     ['info@bücher.example', 'info@bücher.example'],
+    ['ada@example.rs', 'ada@example.rs'],
+    ['ada@example.sh', 'ada@example.sh'],
+    ['GET /users/ada@example.org/orders', 'ada@example.org'],
+    ['?mail=ada@example.org&x=1', 'ada@example.org'],
   ],
   phone_international: [
     ['tel:+4917012345678', '+4917012345678'],
@@ -48,6 +52,9 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['+81-3-1234-5678', '+81-3-1234-5678'],
     ['+972 50-123-4567', '+972 50-123-4567'],
     ['+7 912 345-67-89', '+7 912 345-67-89'],
+    ['Call +49 170 1234567, please', '+49 170 1234567'],
+    ['phone=+4917012345678&x=1', '+4917012345678'],
+    ['https://wa.example/+4917012345678', '+4917012345678'],
   ],
   phone_north_america: [
     ['Call (212) 555-0123.', '(212) 555-0123'],
@@ -55,6 +62,8 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['212.555.0123', '212.555.0123'],
     ['1-800-555-0199', '1-800-555-0199'],
     ['1 (212) 555-0123', '1 (212) 555-0123'],
+    ['phone=212-555-0123', '212-555-0123'],
+    ['Room 5 212-555-0123, ask for Ada', '212-555-0123'],
   ],
   payment_card: [
     ['card=4242424242424242,', '4242424242424242'],
@@ -66,6 +75,10 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['6011111111111117', '6011111111111117'],
     ['3530111333300000', '3530111333300000'],
     ['30569309025904', '30569309025904'],
+    ['4111 1111 1111 1111 12/28 123', '4111 1111 1111 1111'],
+    ['4111 1111 1111 1111 1228 123', '4111 1111 1111 1111'],
+    ['4111111111111111 12/28 123', '4111111111111111'],
+    ['4111111111111111 123', '4111111111111111'],
   ],
   iban: [
     ['DE89370400440532013000', 'DE89370400440532013000'],
@@ -77,6 +90,7 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
   us_ssn: [
     ['SSN: 219-09-9999.', '219-09-9999'],
     ['(078-05-1120)', '078-05-1120'],
+    ['ssn=219-09-9999', '219-09-9999'],
   ],
   private_key: [
     [
@@ -103,6 +117,8 @@ const NOT_FOUND: Record<FilterPiiReadyPattern, readonly string[]> = {
   email_address: [
     'git@github.com:owner/repo.git',
     'https://user:password@example.com/x',
+    'https://user@example.com/x',
+    'ssh://git@example.com/x',
     'icon@2x.png',
     'react@18.2.0-rc.beta',
     '@scope/pkg@1.2.3',
@@ -137,6 +153,7 @@ const NOT_FOUND: Record<FilterPiiReadyPattern, readonly string[]> = {
     '41111111111111111',
     '0.4111111111111111',
     '4111 1111-1111 1111',
+    '4111 1111 1111 1111 2222',
   ],
   iban: ['DE89370400440532013001', 'DE12345678901234567890', 'AB12 CDEF 1234 5678 9012'],
   us_ssn: [
