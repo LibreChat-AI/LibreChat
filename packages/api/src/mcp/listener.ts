@@ -1,5 +1,9 @@
 import { setTimeout as pause } from 'timers/promises';
 
+/**
+ * Fixed like the reconnects of the connection itself. An operator has nothing to gain here: calls
+ * do not need the stream, and the health check of a connection in use starts it again.
+ */
 const MAX_ATTEMPTS = 5;
 const FIRST_PAUSE_MS = 1000;
 /** A stream that lived this long was not refused, so the next loss counts as the first. */
