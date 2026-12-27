@@ -90,6 +90,17 @@ describe('EventFollowed', () => {
     expect(rows[3]).toHaveTextContent('com_ui_events_followed_chat_loading');
   });
 
+  test('does not call a chat deleted while the event that starts it is still queued', async () => {
+    service.getAgentEventSubscriptionWatches.mockResolvedValue({
+      watches: [watch({ origin: 'delivery-1', madeBy: undefined })],
+    });
+    service.getConversationById.mockRejectedValue(axiosError(404));
+    open();
+    const row = await screen.findByRole('listitem');
+    await waitFor(() => expect(row).toHaveTextContent('com_ui_events_followed_chat_unstarted'));
+    expect(within(row).queryByRole('link', { name: /followed_open/ })).toBeNull();
+  });
+
   test('shows each item with its chat, its end, and why it is paused', async () => {
     service.getAgentEventSubscriptionWatches.mockResolvedValue({
       watches: [

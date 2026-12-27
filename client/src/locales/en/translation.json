@@ -211,6 +211,7 @@
   "com_ui_events_followed_chat_deleted": "The chat was deleted",
   "com_ui_events_followed_chat_error": "The chat could not be loaded",
   "com_ui_events_followed_chat_loading": "Loading the chat…",
+  "com_ui_events_followed_chat_unstarted": "The chat has not started yet",
   "com_ui_events_followed_instructions": "Instructions: {{0}}",
   "com_ui_events_followed_open_in": "Open {{1}}, the chat that follows {{0}}",
   "com_ui_events_followed_stop_in": "Stop watching {{0}} in {{1}}",

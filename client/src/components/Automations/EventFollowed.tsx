@@ -109,13 +109,19 @@ function FollowedRow({
   onStop: () => void;
 }) {
   const localize = useLocalize();
-  const chat = useGetConvoIdQuery(watch.conversationId, { retry: false });
-  const deleted = chat.isError && isGone(chat.error);
+  const chat = useGetConvoIdQuery(watch.conversationId, {
+    retry: false,
+    refetchOnMount: 'always',
+  });
+  const missing = chat.isError && isGone(chat.error);
+  /* A chat an event starts is listed before it is saved, and deleting a chat ends its follows. */
+  const unstarted = missing && watch.origin != null;
   const name = chat.data != null ? chat.data.title || localize('com_ui_untitled') : undefined;
 
   const chatLine = (): string => {
     if (name != null) return localize('com_ui_events_followed_chat', { 0: name });
-    if (deleted) return localize('com_ui_events_followed_chat_deleted');
+    if (unstarted) return localize('com_ui_events_followed_chat_unstarted');
+    if (missing) return localize('com_ui_events_followed_chat_deleted');
     return localize(
       chat.isError ? 'com_ui_events_followed_chat_error' : 'com_ui_events_followed_chat_loading',
     );
@@ -144,7 +150,7 @@ function FollowedRow({
           </span>
         )}
       </span>
-      {!deleted && (
+      {!missing && (
         <TooltipAnchor
           description={localize('com_ui_automations_open_chat')}
           render={
