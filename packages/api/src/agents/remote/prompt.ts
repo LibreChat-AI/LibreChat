@@ -42,6 +42,7 @@ import { createHistoryContextNote, getTurnSentAt } from '../contextUpdates';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
 import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
+import { dedupeDocumentNames } from '~/files/encode/document';
 import { prepareStoredResponseFileTurn } from './fileReplay';
 import { shouldReplayReasoningContent } from '../run';
 import { restoreWebMessages } from './webHistory';
@@ -549,17 +550,24 @@ export async function prepareRemoteResponsePrompt<
     host: deps.files,
   });
   const history = await restoreWebMessages(turn.previousMessages, deps.files, turn.files);
+  let previousMessages = history.messages;
+  /** Under the ids they are stored with: a summary names the first message it leaves out. */
+  const submitted = turn.submitted.map((message, i) => ({
+    ...message,
+    messageId: params.chain[i]?.messageId,
+  }));
+  /** Those of API callers have names of their own already, but not beside the ones of web chat. */
+  if (history.files.length) {
+    previousMessages = previousMessages.map((message) => ({ ...message }));
+    dedupeDocumentNames([...previousMessages, ...submitted], deps.files.recipients);
+  }
   const prompt = prepareResponseRunPrompt(
     {
       ...params,
       requestInput: params.input,
-      previousMessages: history.messages,
+      previousMessages,
+      submitted,
       earlierFiles: history.files,
-      /** Under the ids they are stored with: a summary names the first message it leaves out. */
-      submitted: turn.submitted.map((message, i) => ({
-        ...message,
-        messageId: params.chain[i]?.messageId,
-      })),
       written: [...params.previousMessages, ...params.submitted],
     },
     deps,
