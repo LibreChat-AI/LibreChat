@@ -8,6 +8,16 @@ export class UnsupportedProviderAudioError extends Error {
   }
 }
 
+/** A file sent straight to the model must be of a type that the model's provider is sent. */
+export class UnsupportedProviderFileError extends Error {
+  readonly userErrorStatusCode = 415;
+
+  constructor() {
+    super('com_error_files_provider_type');
+    this.name = 'UnsupportedProviderFileError';
+  }
+}
+
 /** Expected admission pressure, not a malformed document or an internal failure. */
 export class SpreadsheetBusyError extends Error {
   readonly code = 'SPREADSHEET_BUSY';

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { UploadedFile } from '../helpers';
@@ -132,4 +133,66 @@ test('a file locked by an older version is kept and points to an administrator @
   await expect(row).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('kept-admin.png') });
   expect((await readFile(fileId))?.storageOperations?.provisioning).toHaveLength(1);
+});
+
+test('an account with a file that cannot be deleted yet keeps its chats and says why @scenario:account-deletion-locked-file', async ({
+  browser,
+  baseURL,
+}, testInfo) => {
+  test.setTimeout(150000);
+  const email = `stuck-${randomUUID()}@example.com`;
+  const password = 'Stuck-Account-1!';
+  const context = await browser.newContext({
+    baseURL,
+    serviceWorkers: 'block',
+    storageState: undefined,
+  });
+  try {
+    const page = await context.newPage();
+    const registered = await page.request.post('/api/auth/register', {
+      data: { email, name: 'Stuck Account', password, confirm_password: password },
+    });
+    expect(registered.ok()).toBeTruthy();
+    const login = await page.request.post('/api/auth/login', { data: { email, password } });
+    expect(login.ok()).toBeTruthy();
+    const { name, fileId } = await failIndexing(page, 'drop');
+    const user = await withMongo((db) => db.collection('users').findOne({ email }));
+    const owned = () =>
+      withMongo(async (db) => ({
+        users: await db.collection('users').countDocuments({ email }),
+        chats: await db.collection('conversations').countDocuments({ user: String(user?._id) }),
+        files: await db.collection('files').countDocuments({ user: user?._id }),
+      }));
+    expect(await owned()).toEqual({ users: 1, chats: 1, files: 1 });
+
+    await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+    await page.getByTestId('nav-user').click();
+    await page.getByRole('menuitem', { name: 'Settings' }).click();
+    await page.getByRole('tab', { name: 'Account' }).click();
+    await page.getByRole('button', { name: 'Delete account' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete account - are you sure?' });
+    await dialog.getByLabel('Please enter your account email').fill(email);
+    const confirm = dialog.getByRole('button', { name: 'Permanently delete my account' });
+    await confirm.click();
+    const alert = dialog.getByRole('alert');
+    await expect(alert).toContainText(name, { timeout: 30000 });
+    await expect(alert).toContainText(/Try again after .+\d{4}/);
+    await page.screenshot({ path: testInfo.outputPath('account-kept.png') });
+    expect(await owned()).toEqual({ users: 1, chats: 1, files: 1 });
+
+    await withMongo((db) =>
+      db.collection('files').updateOne(
+        { file_id: fileId },
+        {
+          $set: {
+            'storageOperations.searchUploads.0.startedAt': new Date(Date.now() - 25 * 3_600_000),
+          },
+        },
+      ),
+    );
+    await confirm.click();
+    await expect.poll(owned, { timeout: 30000 }).toEqual({ users: 0, chats: 0, files: 0 });
+  } finally {
+    await context.close();
+  }
 });

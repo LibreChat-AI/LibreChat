@@ -22,6 +22,7 @@ jest.mock('@librechat/api', () => {
   const https = require('https');
   return {
     processCodeOutput: jest.requireActual('@librechat/api').processCodeOutput,
+    createOwnedFileWriter: jest.requireActual('@librechat/api').createOwnedFileWriter,
     createFileProvisionRecovery: jest.requireActual('@librechat/api').createFileProvisionRecovery,
     createSandboxTextReader: jest.requireActual('@librechat/api').createSandboxTextReader,
     resolveDownloadPath: (file) => file.storageKey || file.filepath,
@@ -83,6 +84,7 @@ jest.mock('~/models', () => ({
   getFiles: jest.fn().mockResolvedValue([]),
   updateFile: jest.fn(),
   claimCodeFile: jest.fn().mockResolvedValue({ file_id: 'mock-uuid', usage: 0 }),
+  isAgentTriggerPrincipalActive: jest.fn().mockResolvedValue(true),
   commitCodeFile: jest.fn().mockResolvedValue(true),
   acquireFileProvision: jest.fn().mockResolvedValue(true),
   releaseFileProvision: jest.fn().mockResolvedValue(true),

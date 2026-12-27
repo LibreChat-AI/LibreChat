@@ -20,7 +20,12 @@ export function getSearchSettledBefore(hours: number | undefined, now: Date = ne
   return new Date(now.getTime() - getSettleMs(hours));
 }
 
-function describeLock(file: FileClaims, hours: number | undefined, now: Date): FileLock | null {
+/** The lock that keeps this file from being deleted now, or null when nothing does. */
+export function describeFileLock(
+  file: FileClaims,
+  hours: number | undefined,
+  now: Date = new Date(),
+): FileLock | null {
   const { file_id, storageOperations } = file;
   if (getSettledSearchUploads(storageOperations, getSearchSettledBefore(hours, now))) return null;
   /** Every claim must be a search upload, because only those end on their own. */
@@ -43,7 +48,7 @@ export async function findFileLocks(
   if (query.fileIds.length === 0) return [];
   try {
     const files = await getClaimedFiles(query);
-    return files.flatMap((file) => describeLock(file, settleHours, now) ?? []);
+    return files.flatMap((file) => describeFileLock(file, settleHours, now) ?? []);
   } catch (error) {
     logger.error('[files] Could not look up file locks', getSafeErrorMetadata(error));
     return [];

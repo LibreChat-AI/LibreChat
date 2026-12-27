@@ -5893,7 +5893,9 @@ class GenerationJobManagerClass {
       const abortFinalEvent: t.ServerSentEvent = {
         final: true,
         // Don't include conversation for early aborts - it doesn't exist in DB
-        conversation: isEarlyAbort ? null : { conversationId: jobData.conversationId },
+        conversation: isEarlyAbort
+          ? null
+          : { conversationId: jobData.conversationId, title: 'New Chat' },
         title: 'New Chat',
         requestMessage: jobData.userMessage
           ? {

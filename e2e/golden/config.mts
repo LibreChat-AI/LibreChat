@@ -119,6 +119,7 @@ export function createConfig(
     holds,
     granted,
     rare,
+    bounded,
     programs,
   }: Setup,
   runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
@@ -151,7 +152,7 @@ export function createConfig(
     ...(urls.identity && { backgroundSignIn: { enabled: true, runs: ['apiKeys', 'automations'] } }),
     ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
-    ...(exhibits && {
+    ...((exhibits || bounded) && {
       exhibits: {
         enabled: true,
         origin: { url: 'http://artifacts.localhost' },
@@ -163,6 +164,7 @@ export function createConfig(
     /* And more in a minute than a person may. */
     ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
+    ...(bounded && { memory: { personalize: true } }),
     ...(filtered && {
       memory: { personalize: true },
       filters: {
@@ -192,7 +194,7 @@ export function createConfig(
       ...(granted && { agentEvents: { use: true, create: true } }),
       ...(rare && { usageStats: true }),
     },
-    ...(stored && {
+    ...((stored || bounded) && {
       actions: {
         allowedAddresses: [urls.provider, ...(urls.service ? [urls.service.issuer] : [])].map(
           (url) => new URL(url).host,
@@ -232,6 +234,14 @@ export function createConfig(
           client_id: 'golden',
         },
       },
+      /* Its person says on which host it is. */
+      ...(bounded && {
+        placed: {
+          ...server('placed'),
+          url: `http://{{GOLDEN_HOST}}:${new URL(urls.mcp).port}/placed`,
+          customUserVars: { GOLDEN_HOST: { title: 'Host', description: 'Where it is' } },
+        },
+      }),
       ...(stored && {
         valued: {
           ...server('valued', { 'X-Golden-Value': '{{GOLDEN_VALUE}}' }),
@@ -253,7 +263,7 @@ export function createConfig(
       agents: {
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
-        ...(granted && { events: { enabled: true } }),
+        ...((granted || bounded) && { events: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',
@@ -266,15 +276,23 @@ export function createConfig(
           'ask_user_question',
           'run_in_background',
           'skills',
-          ...(filtered ? ['memory'] : []),
+          ...(filtered || bounded ? ['memory'] : []),
           ...(code ? ['execute_code'] : []),
-          ...(rare ? ['agent_builder'] : []),
+          ...(rare || bounded ? ['agent_builder'] : []),
+          ...(bounded ? ['schedule'] : []),
         ],
         ...(rare && {
           builder: {
             create: { fields: ['name', 'provider', 'model'] },
             update: { fields: ['description'] },
           },
+        }),
+        ...(bounded && {
+          builder: {
+            create: { fields: ['name', 'provider', 'model'] },
+            update: { fields: ['description', 'instructions', 'tools'] },
+          },
+          sessionReads: true,
         }),
         fileSharing: { enabled: true },
         ...(urls.partner && {
@@ -302,7 +320,11 @@ export function createConfig(
         toolApproval: {
           enabled: !exhibits,
           mode: 'bypass',
-          ask: ['mcp:plain:guarded', ...(stored ? ['guardedStock_action_*'] : [])],
+          ask: [
+            'mcp:plain:guarded',
+            ...(stored ? ['guardedStock_action_*'] : []),
+            ...(bounded ? ['create_agent', 'update_agent'] : []),
+          ],
           ...(rare && { agentModes: true, allow: ['create_agent', 'update_agent'] }),
           ...(hook && {
             hooks: [

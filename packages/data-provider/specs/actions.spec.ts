@@ -1767,9 +1767,11 @@ describe('createURL', () => {
     const { zodSchemas } = openapiToFunction(spec, true);
 
     describe('getPeople schema', () => {
-      it('does not generate Zod schema for getPeople (no parameters)', () => {
+      it('generates an empty-object Zod schema for getPeople (no parameters)', () => {
         expect(zodSchemas).toBeDefined();
-        expect(zodSchemas?.getPeople).toBeUndefined();
+        expect(zodSchemas?.getPeople).toBeInstanceOf(z.ZodObject);
+        expect(zodSchemas?.getPeople?.parse({})).toEqual({});
+        expect(zodSchemas?.getPeople?.parse({ invented: 'value' })).toEqual({});
       });
     });
 
@@ -1839,6 +1841,37 @@ describe('createURL', () => {
       const paramSchema = func?.parameters.properties['point'] as OpenAPIV3.SchemaObject;
       expect(paramSchema.type).toEqual('string');
       expect(paramSchema.pattern).toEqual('^(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)$');
+    });
+  });
+});
+
+describe('operations without fields', () => {
+  const emptyBody = { content: { 'application/json': { schema: { type: 'object' as const } } } };
+  const { zodSchemas, functionSignatures } = openapiToFunction(
+    {
+      openapi: '3.0.0',
+      info: { title: 'Clock', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {
+        '/clock': {
+          get: { operationId: 'getClock', responses: {} },
+          post: { operationId: 'resetClock', requestBody: emptyBody, responses: {} },
+        },
+      },
+    },
+    true,
+  );
+
+  it.each(['getClock', 'resetClock'])('takes an empty object for %s', (name) => {
+    expect(zodSchemas?.[name]?.parse({})).toEqual({});
+    expect(zodSchemas?.[name]?.parse({ invented: 'value' })).toEqual({});
+  });
+
+  it('still describes the tool to the model as an object without properties', () => {
+    expect(functionSignatures[0].parameters).toEqual({
+      type: 'object',
+      properties: {},
+      required: [],
     });
   });
 });

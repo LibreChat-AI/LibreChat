@@ -4,8 +4,8 @@ import type { TMessage, TAgentQueuedTurnReceipt } from 'librechat-data-provider'
 import type { RevealedQueuedTurn } from '../steer/atoms';
 import type { QueuedMessage, RunEnd } from '../../core';
 import { revealedQueuedTurnFamily, activeGenerationCreatedAtByConvoId } from '../steer/atoms';
+import { isSentAfterStop, isAdmissibleQueuedTurn } from '../../core';
 import { useIsSubmitting, isSubmittingFamily } from '../submission';
-import { isAdmissibleQueuedTurn } from '../../core';
 import { useSteerHost } from '../steer/host';
 
 /** The thread has moved past the response the reveal follows: the admitted
@@ -152,7 +152,7 @@ export default function useQueuedTurnReveal(
       if (
         target == null ||
         target !== conversationId ||
-        end.outcome !== 'completed' ||
+        (end.outcome !== 'completed' && !isSentAfterStop(item, end)) ||
         end.responseMessageId == null ||
         end.generationCreatedAt == null ||
         item.clientRequestId == null ||

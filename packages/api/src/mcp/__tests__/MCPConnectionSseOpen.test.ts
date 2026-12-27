@@ -224,7 +224,10 @@ describe('MCPConnection SSE stream that cannot be opened', () => {
     expect(sessionId).toBeTruthy();
 
     /** Outlasts the 2-3 s backoff after which a rebuild would close the transport under it. */
-    const result = await connection.client.callTool({ name: 'slow', arguments: {} });
+    const result = await connection.request({
+      method: 'tools/call',
+      params: { name: 'slow', arguments: {} },
+    });
 
     expect(result.content).toEqual([{ type: 'text', text: 'slow' }]);
     expect(srv.getRequests()).toBe(1);
@@ -255,7 +258,10 @@ describe('MCPConnection SSE stream that cannot be opened', () => {
     expect(escalations).toEqual([]);
     expect(countMatching(errorMock, 'Transport error')).toBe(0);
 
-    const result = await connection.client.callTool({ name: 'echo', arguments: {} });
+    const result = await connection.request({
+      method: 'tools/call',
+      params: { name: 'echo', arguments: {} },
+    });
 
     expect(result.content).toEqual([{ type: 'text', text: 'echo' }]);
     expect(srv.getRequests()).toBe(1);

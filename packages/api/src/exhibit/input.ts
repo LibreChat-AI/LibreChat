@@ -130,6 +130,8 @@ export interface ListInput {
   cursor?: string;
   /** Adds who made each artifact of others, and whether it is shared with everyone. */
   withOwners?: boolean;
+  /** Also say which ones have a public link, to whoever may share them. */
+  withLinks?: boolean;
 }
 
 export interface VersionListInput {

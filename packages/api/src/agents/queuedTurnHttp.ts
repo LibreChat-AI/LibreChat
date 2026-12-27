@@ -117,6 +117,7 @@ export function toQueuedTurnReceipt(
     ...(turn.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: turn.expectedPredecessorCreatedAt,
     }),
+    ...(turn.afterStop === true && { afterStop: true }),
     ...(turn.terminalReceipt?.outcome === 'admitted' && {
       generationCreatedAt: turn.terminalReceipt.generationCreatedAt,
       userMessageId: turn.terminalReceipt.userMessageId,
@@ -436,6 +437,7 @@ export async function handleAgentQueuedTurnEnqueue(
     };
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
+      ...(input.afterStop === true && { afterStop: true }),
       openidSession: deps.sealSession?.(input.conversationId, input.clientRequestId),
       ...((input.codeApprovalMode != null ||
         ephemeralRun != null ||

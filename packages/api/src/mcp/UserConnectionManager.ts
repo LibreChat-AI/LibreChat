@@ -1426,7 +1426,7 @@ export abstract class UserConnectionManager {
       ) {
         return;
       }
-      const instructions = connection.client.getInstructions();
+      const instructions = connection.getInstructions();
       if (!instructions) {
         return;
       }

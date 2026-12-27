@@ -1,25 +1,13 @@
 import { z } from 'zod';
 import type { PluginDiagnostic, PluginExtensionData, PluginManifest } from './types';
-import { MAX_PLUGIN_NAME_LENGTH, PLUGIN_MANIFEST_SCHEMA_ID } from './constants';
+import type { AgentPluginsVersion } from './constants';
+import { AGENT_PLUGINS_VERSIONS, MAX_PLUGIN_NAME_LENGTH, pluginSchemaVersion } from './constants';
 
 /**
  * Agent Plugins §5.5: 1-64 characters, lowercase alphanumerics with hyphens and
  * periods, alphanumeric at both ends, and no `--` or `..` runs.
  */
 const PLUGIN_NAME_PATTERN = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
-
-const MANIFEST_KEYS = new Set([
-  '$schema',
-  'name',
-  'version',
-  'description',
-  'author',
-  'homepage',
-  'repository',
-  'license',
-  'keywords',
-  'extensions',
-]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -52,8 +40,23 @@ const manifestSchema = z
   })
   .strict();
 
+/** §5.4 of 1.1.0 adds presentation and publisher policy fields; 1.0.0 does not define them. */
+const manifestSchemas = {
+  '1.0.0': manifestSchema,
+  '1.1.0': manifestSchema.extend({
+    displayName: z.string().optional(),
+    privacyPolicyUrl: z.string().optional(),
+    termsOfServiceUrl: z.string().optional(),
+  }),
+} satisfies Record<AgentPluginsVersion, z.ZodType>;
+
 export type ManifestResult =
-  | { status: 'ok'; manifest: PluginManifest; diagnostics: PluginDiagnostic[] }
+  | {
+      status: 'ok';
+      manifest: PluginManifest;
+      version: AgentPluginsVersion;
+      diagnostics: PluginDiagnostic[];
+    }
   | { status: 'rejected'; diagnostics: PluginDiagnostic[] };
 
 function rejected(
@@ -69,17 +72,21 @@ function rejected(
 
 /**
  * Splits declared extension namespaces from the manifest. A non-object
- * `extensions` field is reported and ignored (§8.1), while a non-object value
- * for an individual namespace remains a fatal schema violation (§5.2).
+ * `extensions` field is reported and ignored in 1.0.0 (§8.1) and fatal since
+ * 1.1.0 (§5.2). A non-object value for an individual namespace is always fatal.
  */
 function readExtensions(
   value: unknown,
+  version: AgentPluginsVersion,
   diagnostics: PluginDiagnostic[],
-): { extensions?: Record<string, PluginExtensionData>; invalidNamespace?: string } {
+): { extensions?: Record<string, PluginExtensionData>; invalidField?: string } {
   if (value === undefined) {
     return {};
   }
   if (!isPlainObject(value)) {
+    if (version !== '1.0.0') {
+      return { invalidField: 'extensions' };
+    }
     diagnostics.push({
       code: 'extensions_invalid',
       severity: 'warning',
@@ -91,7 +98,7 @@ function readExtensions(
   const extensions: Record<string, PluginExtensionData> = {};
   for (const [namespace, contents] of Object.entries(value)) {
     if (!isPlainObject(contents)) {
-      return { invalidNamespace: namespace };
+      return { invalidField: `extensions.${namespace}` };
     }
     /** Parsed from JSON, so the contents are JsonValue by construction; §8.1 forbids validating them further. */
     extensions[namespace] = contents as PluginExtensionData;
@@ -113,17 +120,20 @@ export function validateManifest(document: unknown): ManifestResult {
   if (typeof schemaId !== 'string' || schemaId.length === 0) {
     return rejected('manifest_invalid', 'plugin.json is missing the required "$schema" field');
   }
-  if (schemaId !== PLUGIN_MANIFEST_SCHEMA_ID) {
+  const version = pluginSchemaVersion('plugin', schemaId);
+  if (version === undefined) {
     return rejected(
       'manifest_unsupported_version',
-      `Unsupported Agent Plugins manifest schema "${schemaId}"; this client implements ${PLUGIN_MANIFEST_SCHEMA_ID}`,
+      `Unsupported Agent Plugins manifest schema "${schemaId}"; this client implements versions ${AGENT_PLUGINS_VERSIONS.join(', ')}`,
     );
   }
+  const schema = manifestSchemas[version];
+  const fields = Object.keys(schema.shape);
 
   const diagnostics: PluginDiagnostic[] = [];
   const known: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(document)) {
-    if (!MANIFEST_KEYS.has(key)) {
+    if (key !== 'extensions' && !fields.includes(key)) {
       diagnostics.push({
         code: 'manifest_unknown_field',
         severity: 'warning',
@@ -135,16 +145,12 @@ export function validateManifest(document: unknown): ManifestResult {
   }
 
   const { extensions: extensionsValue, ...coreFields } = known;
-  const { extensions, invalidNamespace } = readExtensions(extensionsValue, diagnostics);
-  if (invalidNamespace !== undefined) {
-    return rejected(
-      'manifest_invalid',
-      `"extensions.${invalidNamespace}" must be an object`,
-      diagnostics,
-    );
+  const { extensions, invalidField } = readExtensions(extensionsValue, version, diagnostics);
+  if (invalidField !== undefined) {
+    return rejected('manifest_invalid', `"${invalidField}" must be an object`, diagnostics);
   }
 
-  const parsed = manifestSchema.safeParse(coreFields);
+  const parsed = schema.safeParse(coreFields);
   if (!parsed.success) {
     const detail = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'plugin.json'}: ${issue.message}`)
@@ -154,6 +160,7 @@ export function validateManifest(document: unknown): ManifestResult {
 
   return {
     status: 'ok',
+    version,
     manifest: { ...parsed.data, ...(extensions !== undefined && { extensions }) },
     diagnostics,
   };

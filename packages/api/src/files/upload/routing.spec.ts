@@ -7,8 +7,8 @@ import {
   resolveEffectiveToolResource,
   resolveUploadCodeInterpreterEnabled,
 } from './routing';
+import { UnsupportedProviderAudioError, UnsupportedProviderFileError } from './errors';
 import { encodeAndFormatAudios } from '~/files/encode/audio';
-import { UnsupportedProviderAudioError } from './errors';
 
 describe('resolveUploadEndpoint', () => {
   const req = { user: { id: 'user-1' } } as unknown as ServerRequest;
@@ -108,6 +108,66 @@ describe('resolveEffectiveToolResource Responses handling', () => {
 
     expect(unusable).not.toBe('context');
     expect(usable).toBe('context');
+  });
+});
+
+describe('files sent directly to Bedrock', () => {
+  const upload = (
+    mimetype: string,
+    metadata: Record<string, string> = {},
+    legacyFileUploadUX = true,
+  ) =>
+    resolveEffectiveToolResource({
+      req: Object.assign({} as ServerRequest, {
+        file: { mimetype, originalname: 'upload' },
+        config: {
+          fileConfig: {
+            endpoints: { default: { legacyFileUploadUX, supportedMimeTypes: ['.*'] } },
+          },
+        },
+      }),
+      metadata: { endpoint: EModelEndpoint.bedrock, ...metadata },
+      getAgent: jest.fn().mockResolvedValue({ provider: EModelEndpoint.bedrock }),
+    });
+
+  it.each(['application/json', 'text/x-python', 'application/zip', 'audio/mpeg', 'video/mp4'])(
+    'refuses %s, which Bedrock is never sent',
+    async (mimetype) => {
+      await expect(upload(mimetype)).rejects.toMatchObject({
+        message: 'com_error_files_provider_type',
+        userErrorStatusCode: 415,
+      });
+    },
+  );
+
+  it('refuses it for a saved agent that runs on Bedrock', async () => {
+    await expect(
+      upload('application/json', { endpoint: EModelEndpoint.agents, agent_id: 'agent_saved01' }),
+    ).rejects.toBeInstanceOf(UnsupportedProviderFileError);
+  });
+
+  it.each(['application/pdf', 'text/plain', 'text/csv', 'text/markdown', 'image/png'])(
+    'takes %s',
+    async (mimetype) => {
+      await expect(upload(mimetype)).resolves.toBeUndefined();
+    },
+  );
+
+  it.each([EToolResources.context, EToolResources.execute_code, EToolResources.file_search])(
+    'takes JSON for %s',
+    async (tool_resource) => {
+      await expect(upload('application/json', { tool_resource })).resolves.toBe(tool_resource);
+    },
+  );
+
+  it('takes JSON for a provider that is sent it', async () => {
+    await expect(
+      upload('application/json', { endpoint: EModelEndpoint.openAI }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('takes JSON as text where no destination was chosen', async () => {
+    await expect(upload('application/json', {}, false)).resolves.toBe(EToolResources.context);
   });
 });
 

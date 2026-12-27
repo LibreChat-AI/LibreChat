@@ -117,6 +117,12 @@ const SKILL_NAME_PATTERN = SKILL_NAME_PATTERN_SHARED;
 const RELATIVE_PATH_CHARS = /^[a-zA-Z0-9._\-/]+$/;
 
 /**
+ * Characters in the file names of an installed package, which LibreChat reads and never writes.
+ * Left out is only what a multipart upload to the code environment does not carry unchanged.
+ */
+export const PACKAGE_PATH_CHARS: RegExp = /^[^\p{Cc}\p{Cs}"\\]+$/u;
+
+/**
  * Brand namespaces reserved for Anthropic-published skills and first-party
  * bundles. Matched as prefixes, so `anthropic-helper` is rejected but
  * `research-anthropic-helper` is fine.
@@ -573,7 +579,10 @@ export function validateSkillFrontmatter(frontmatter: unknown): ValidationIssue[
   return issues;
 }
 
-export function validateRelativePath(relativePath: unknown): ValidationIssue[] {
+export function validateRelativePath(
+  relativePath: unknown,
+  chars: RegExp = RELATIVE_PATH_CHARS,
+): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   if (typeof relativePath !== 'string' || relativePath.length === 0) {
     issues.push({
@@ -597,7 +606,7 @@ export function validateRelativePath(relativePath: unknown): ValidationIssue[] {
       message: 'Relative path must not start with a slash',
     });
   }
-  if (!RELATIVE_PATH_CHARS.test(relativePath)) {
+  if (!chars.test(relativePath)) {
     issues.push({
       field: 'relativePath',
       code: 'INVALID_CHARS',

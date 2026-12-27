@@ -1,7 +1,7 @@
 import { createServer } from 'http';
 import { StepEvents } from 'librechat-data-provider';
-import { GraphEvents, StepTypes } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { GraphEvents, StepTypes, captureGeminiReplayParts } from '@librechat/agents';
 import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AddressInfo } from 'net';
@@ -579,10 +579,11 @@ describe('createRemoteRun', () => {
     });
   });
 
-  it('hands out the newest summary it made, and after which call', async () => {
+  it('hands out the newest summary, and the signatures Gemini gave', async () => {
     const forwarded = jest.fn();
     let handlers: RemoteRunParams['handlers'];
     const emit = (event: string, data: object) => handlers?.[event].handle(event, data as never);
+    const native = [{ text: 'Hi', thoughtSignature: 'signature' }];
     const part = (text: string) => ({ type: 'summary', content: [{ type: 'text', text }] });
     const run = await createRemoteRun(
       {
@@ -594,6 +595,11 @@ describe('createRemoteRun', () => {
         processRun: async () => {
           emit('on_summarize_complete', { id: 's1', summary: part('First') });
           expect(run.readSummary()).toEqual({ part: part('First') });
+          const output = new AIMessage('Hi');
+          emit('on_chat_model_end', { output });
+          expect(run.readSignatures()).toBeUndefined();
+          captureGeminiReplayParts(output, native);
+          emit('on_chat_model_end', { output });
           const call = { id: 'call', name: 'search', args: '{}' };
           emit('on_run_step', {
             id: 'tool',
@@ -622,6 +628,8 @@ describe('createRemoteRun', () => {
     expect(run.readSummary()).toBeUndefined();
     await run.execute();
     expect(run.readSummary()).toEqual({ part: part('Second'), afterCallId: 'call' });
+    const signed = { type: 'text', length: 2, thoughtSignature: 'signature' };
+    expect(run.readSignatures()).toEqual({ turns: [[expect.objectContaining(signed)]] });
     expect(forwarded).toHaveBeenCalledTimes(4);
   });
 

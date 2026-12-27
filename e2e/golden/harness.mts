@@ -122,6 +122,13 @@ export class Harness {
     return { token, key: text(key, 'key'), id: text(session, 'user', 'id') };
   }
 
+  /** Has everything that calls the server do so as this person, and returns who did before. */
+  become(person: Owner): Owner {
+    const last = this.owner;
+    this.account = person;
+    return last;
+  }
+
   /** A normalizer that knows the names every case shares. */
   normalizer(): Normalizer {
     const names = new Normalizer();

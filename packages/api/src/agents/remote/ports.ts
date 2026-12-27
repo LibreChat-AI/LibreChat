@@ -71,6 +71,7 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { openRemoteMemories } from './memories';
 import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
+import type { WebHistoryHost } from './webHistory';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
 import type { KeyInput } from '~/apiKeys/grants';
@@ -189,6 +190,7 @@ export interface RemoteRunDb
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
     Pick<MessageMethods, 'addToolRating'>,
     Pick<FileInputHost, 'getOwnedFiles'>,
+    Pick<WebHistoryHost, 'getOwnedFileContents'>,
     Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,
     Pick<ResponsePersistenceDependencies, 'saveConvo' | 'saveMessage'>,
     Pick<Parameters<typeof loadForegroundResponseHistory>[1], 'getMessages'>,
@@ -365,8 +367,8 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
   end(): void;
   json(body: ChatCompletionResponse | undefined): void;
   /** Answers a run that failed. Once its stream is open, the answer is an error object in it
-   *  that carries `message`. */
-  executionError(error: unknown, message: string): void;
+   *  that carries `message`. A run that is `spent` has used its model, so it must not be repeated. */
+  executionError(error: unknown, message: string, spent: boolean): void;
   /** The projection behind both wire modes and the stored copy. */
   createCompletion(
     options: Omit<
@@ -379,10 +381,12 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
-  /** Answers a run that failed with `message`, through `fail` once its stream is open. */
+  /** Answers a run that failed with `message`, through `fail` once its stream is open. A run that
+   *  is `spent` has used its model, so it must not be repeated. */
   executionError(
     error: unknown,
     message: string,
+    spent: boolean,
     fail?: (failure: ResponseStreamFailure) => void,
   ): void;
   /** Ends what a background worker was to finish, when its run is refused before it starts. */

@@ -211,14 +211,22 @@ describe('Azure group parity', () => {
   });
 });
 
-it('does not invent native add/drop support outside the native endpoint schema', async () => {
-  expect.hasAssertions();
-  await expectParity(
-    config({ openAI: { addParams: { useResponsesApi: true }, dropParams: ['useResponsesApi'] } }),
-    EModelEndpoint.openAI,
-    'gpt-6-sol',
-  );
-});
+it.each([true, false])(
+  'applies the native useResponsesApi: %s at any address and ignores a native drop',
+  async (useResponsesApi) => {
+    process.env.OPENAI_REVERSE_PROXY = 'https://gateway.internal/v1';
+    const routing = await expectParity(
+      config({ openAI: { addParams: { useResponsesApi }, dropParams: ['useResponsesApi'] } }),
+      EModelEndpoint.openAI,
+      'gpt-6-luna',
+    );
+    expect(routing['gpt-6-luna']).toMatchObject({
+      default: useResponsesApi,
+      on: useResponsesApi,
+      off: useResponsesApi,
+    });
+  },
+);
 it('leaves custom endpoints and old servers without model-inferred upload permissions', () => {
   expect(
     resolveEffectiveUseResponsesApi({ endpoint: EModelEndpoint.azureOpenAI, model: 'gpt-6-sol' }),

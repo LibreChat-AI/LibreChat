@@ -95,6 +95,7 @@
             "conversationId": "<id:1>",
             "lastResponseAt": "<time>",
             "lastResponseMessageId": "<id:3>",
+            "title": "New Chat",
             "updatedAt": "<time>"
           },
           "earlyAbort": false,

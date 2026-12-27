@@ -1,0 +1,139 @@
+import { Readable } from 'node:stream';
+import { Providers } from '@librechat/agents';
+import { FileSources } from 'librechat-data-provider';
+import type { IMongoFile } from '@librechat/data-schemas';
+import type { WebHistoryAgent, WebHistoryHost } from './webHistory';
+import type { WebMessageExtras } from '../responses/foreground';
+import type { InternalMessage } from '../responses/service';
+import type { ServerRequest } from '~/types/http';
+import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
+import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
+import { restoreWebMessages } from './webHistory';
+
+const pixel = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+const owner = { userId: 'owner', tenantId: 'tenant' };
+
+const notes = {
+  file_id: 'notes',
+  filename: 'notes.txt',
+  type: 'text/plain',
+  source: FileSources.text,
+  text: 'The code word is tangerine.',
+  bytes: 27,
+} as IMongoFile;
+const picture = {
+  file_id: 'picture',
+  filename: 'grey.png',
+  filepath: '/images/grey.png',
+  storageKey: 'images/grey.png',
+  type: 'image/png',
+  source: FileSources.s3,
+  height: 1,
+  width: 1,
+  bytes: pixel.length,
+} as IMongoFile;
+
+type Row = InternalMessage & WebMessageExtras;
+
+const user = (content: string, extras: WebMessageExtras = {}): Row => ({
+  role: 'user',
+  content,
+  ...extras,
+});
+const attach = (...files: IMongoFile[]) => ({
+  files: files.map(({ file_id }) => ({ file_id })),
+});
+
+function createHost(agent: Partial<WebHistoryAgent> = {}, stored = [notes, picture]) {
+  const primaryConfig: WebHistoryAgent = { provider: Providers.OPENAI, ...agent };
+  const getDownloadStream = jest.fn(async () => Readable.from([pixel]));
+  const getOwnedFileContents = jest.fn(async (ids: string[]) =>
+    stored.filter(({ file_id }) => ids.includes(file_id)),
+  );
+  const host: WebHistoryHost = {
+    req: { body: {}, config: {} } as ServerRequest,
+    principal: owner,
+    primaryConfig,
+    recipients: [primaryConfig],
+    getOwnedFileContents,
+    getStrategyFunctions: jest.fn(() => ({ getDownloadStream })),
+  };
+  return { host, getDownloadStream, getOwnedFileContents };
+}
+
+it('reads nothing for a conversation without files, quotes or events', async () => {
+  const { host, getOwnedFileContents } = createHost();
+  const messages = [user('Hi'), { role: 'assistant' as const, content: 'Hello' }];
+  const result = await restoreWebMessages(messages, host);
+  expect(result.messages).toBe(messages);
+  expect(getOwnedFileContents).not.toHaveBeenCalled();
+});
+
+it('sends the files of each message again, read once for their owner', async () => {
+  const { host, getOwnedFileContents } = createHost();
+  const messages = [
+    user('What does it say?', attach(notes)),
+    { role: 'assistant' as const, content: 'Tangerine' },
+    user('And this?', attach(picture, notes)),
+  ];
+  const result = await restoreWebMessages(messages, host);
+  expect(getOwnedFileContents.mock.calls).toEqual([[['notes', 'picture'], owner]]);
+  expect(result.messages[0].content).toMatch(/tangerine[\s\S]*What does it say\?$/);
+  expect(result.messages[1]).toBe(messages[1]);
+  expect(result.messages[2].content).toEqual([
+    { type: 'text', text: 'And this?' },
+    expect.objectContaining({ type: 'image_url' }),
+  ]);
+  expect(JSON.stringify(result.messages[2])).not.toContain('tangerine');
+  expect(result.files.map(({ file_id }) => file_id)).toEqual(['notes', 'picture']);
+  expect(messages[0].content).toBe('What does it say?');
+});
+
+it('leaves out the files the agent does not send again, and says that there were some', async () => {
+  const quiet = createHost({ resendFiles: false });
+  const quoted = user('Why?', { ...attach(notes), quotes: ['Ships in May'] });
+  const [message] = (await restoreWebMessages([quoted], quiet.host)).messages;
+  expect(message.content).toMatch(/Ships in May[\s\S]*Why\?$/);
+  expect(quiet.getOwnedFileContents).not.toHaveBeenCalled();
+
+  const without = createHost({ excludedFiles: ['picture'] });
+  const [alone] = (await restoreWebMessages([user('', attach(picture))], without.host)).messages;
+  expect(alone.content).toBe(ATTACHMENT_ONLY_TEXT);
+  expect(without.getOwnedFileContents).not.toHaveBeenCalled();
+});
+
+it('counts its files together with those of API callers for the size limit of a turn', async () => {
+  const limit = 1 / 1024;
+  const fileConfig = { endpoints: { [Providers.OPENAI]: { fileLimit: 1, totalSizeLimit: limit } } };
+  const { host, getDownloadStream } = createHost();
+  host.req.config = { ...host.req.config, fileConfig } as ServerRequest['config'];
+  const messages = [user('Look', attach(notes, picture))];
+  const free = 1024 - notes.bytes - picture.bytes;
+  const sent = (bytes: number) => [{ bytes, type: 'application/pdf' }];
+
+  const fits = await restoreWebMessages(messages, host, sent(free));
+  expect(fits.files).toHaveLength(2);
+  getDownloadStream.mockClear();
+  await expect(restoreWebMessages(messages, host, sent(free + 1))).rejects.toMatchObject({
+    limitType: 'bytes',
+    status: 413,
+  });
+  expect(getDownloadStream).not.toHaveBeenCalled();
+});
+
+it('names a file that is gone from storage and goes on', async () => {
+  const { host, getDownloadStream } = createHost();
+  getDownloadStream.mockRejectedValue(new AttachmentObjectNotFoundError('images/grey.png'));
+  const [message] = (await restoreWebMessages([user('Look', attach(picture))], host)).messages;
+  expect(message.content).toMatch(/grey\.png[\s\S]*Look$/);
+});
+
+it('sends no file that its owner no longer has', async () => {
+  const { host } = createHost({}, []);
+  const result = await restoreWebMessages([user('Look', attach(picture))], host);
+  expect(result.messages[0].content).toBe('Look');
+  expect(result.files).toEqual([]);
+});

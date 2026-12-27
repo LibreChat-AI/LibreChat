@@ -597,6 +597,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   ) => Promise<IMongoFile[]>;
   getUserCodeFiles: (fileIds: string[], ownerScope: FileOwnerScope) => Promise<IMongoFile[]>;
   getOwnedFiles: (fileIds: string[], owner: FileOwnerScope) => Promise<OwnedFileRecord[]>;
+  getOwnedFileContents: (fileIds: string[], owner: FileOwnerScope) => Promise<IMongoFile[]>;
   getDeferredProvisionFiles: (
     fileIds: string[],
     ownerScope: FileOwnerScope,
@@ -1650,6 +1651,12 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
   }
 
+  const ownedBy = (fileIds: string[], owner: FileOwnerScope): QueryFilter<IMongoFile> => ({
+    file_id: { $in: fileIds },
+    user: owner.userId,
+    $and: [{ tenantId: owner.tenantId ?? null }],
+  });
+
   /**
    * Files of exactly this user and tenant, by ID. An owner without a tenant gets only files
    * without one. A missing file is left out of the result, and a failed query throws.
@@ -1659,12 +1666,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     owner: FileOwnerScope,
   ): Promise<OwnedFileRecord[]> {
     if (!fileIds.length) return [];
-    const files = await getFiles({
-      file_id: { $in: fileIds },
-      user: owner.userId,
-      $and: [{ tenantId: owner.tenantId ?? null }],
-    });
-    return files ?? [];
+    return (await getFiles(ownedBy(fileIds, owner))) ?? [];
+  }
+
+  /** The same files with the text that was read from them when they were uploaded. */
+  async function getOwnedFileContents(
+    fileIds: string[],
+    owner: FileOwnerScope,
+  ): Promise<IMongoFile[]> {
+    if (!fileIds.length) return [];
+    return (await getFiles(ownedBy(fileIds, owner), null, {})) ?? [];
   }
 
   /**
@@ -2682,6 +2693,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     getCodeGeneratedFiles,
     getUserCodeFiles,
     getOwnedFiles,
+    getOwnedFileContents,
     getDeferredProvisionFiles,
     claimCodeFile,
     commitCodeFile,
