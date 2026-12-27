@@ -125,8 +125,9 @@ function withLegacyShare(
  * The stored values a sharing decision on this update was made against, as
  * `"<permissionType>.<flag>"` paths (`null` for a field that was absent). Writing the update only
  * while the role still holds them keeps two concurrent updates from together leaving a scope on
- * without its lookup: turning a lookup off depends on the scope bits read, and a scope the update
- * turns on depends on the lookups it needs being on.
+ * without its lookup: turning a lookup off depends on the scope bits read, a scope the update
+ * turns on depends on the lookups it needs being on, and a scope it sends as on that already was
+ * depends on still being on.
  */
 export function getSharingPreconditions(
   current: RolePermissions | undefined,
@@ -148,12 +149,24 @@ export function getSharingPreconditions(
     const before = getShareScopes(current?.[type]);
     const after = getShareScopes({ ...current?.[type], ...update[type] });
     for (const scope of Object.values(ShareScope)) {
-      const turnsOn = update[type][shareScopeBits[scope]] === true || !before[scope];
-      if (!after[scope] || !turnsOn) {
+      const lookups = shareScopeLookups[scope];
+      if (!after[scope] || lookups.length === 0) {
         continue;
       }
-      for (const lookup of shareScopeLookups[scope]) {
-        expected[`${PermissionTypes.PEOPLE_PICKER}.${lookup}`] = true;
+      if (!before[scope]) {
+        for (const lookup of lookups) {
+          expected[`${PermissionTypes.PEOPLE_PICKER}.${lookup}`] = true;
+        }
+        continue;
+      }
+      const bit = shareScopeBits[scope];
+      if (update[type][bit] !== true) {
+        continue;
+      }
+      const stored = current?.[type]?.[bit] ?? null;
+      expected[`${type}.${bit}`] = stored;
+      if (stored === null) {
+        expected[`${type}.${Permissions.SHARE}`] = true;
       }
     }
   }
@@ -168,10 +181,11 @@ export type SharingUpdateResult =
     };
 
 /**
- * Checks a role permission update against the role it applies to. A scope the update turns
- * on also turns on the lookups it needs, unless the same update turns that lookup off, which
- * is a contradiction and is refused; so is turning a lookup off while a stored scope needs it.
- * A contradiction the role already had and the update does not touch is left as it is.
+ * Checks a role permission update against the role it applies to. A scope that was off and that
+ * the update turns on also turns on the lookups it needs, unless the same update turns that
+ * lookup off, which is a contradiction and is refused; so is turning a lookup off while a stored
+ * scope needs it. A scope that was already on brings no lookups, also when the update sends it
+ * again, so a contradiction the role already had is left as it is.
  */
 export function resolveSharingUpdate(
   current: RolePermissions | undefined,
@@ -188,13 +202,9 @@ export function resolveSharingUpdate(
   const conflicts: SharingConflict[] = [];
   for (const conflict of getSharingConflicts(merged)) {
     const { permissionType, scope, lookup } = conflict;
-    /** Explicitly, or through SHARE when a role without SHARE_GROUPS inherits it. */
-    const turnsScopeOn =
-      update[permissionType]?.[shareScopeBits[scope]] === true ||
-      !getShareScopes(current?.[permissionType])[scope];
     if (pickerUpdate[lookup] === false) {
       conflicts.push(conflict);
-    } else if (turnsScopeOn) {
+    } else if (!getShareScopes(current?.[permissionType])[scope]) {
       enabled[lookup] = true;
     }
   }

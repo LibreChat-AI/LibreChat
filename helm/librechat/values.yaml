@@ -55,6 +55,11 @@ librechat:
     # Set Config Params here
     # ENV_NAME: env-value
 
+    # Number of proxies in front of LibreChat whose forwarded addresses it trusts. Unset counts as 0.
+    # Behind an ingress, set it ("1" for the ingress controller alone): otherwise all users share one
+    # address for login and message limits, and OpenID sign-in can fail.
+    # TRUST_PROXY: "1"
+
     # existing Secret for all envs/ only Passwords. Can be locally generated with: kubectl create secret generic librechat-secret-envs --from-env-file=.env.example --dry-run=client -o yaml > secret-envs.yaml
     # For better maintainabillity, you can put all vars directly in the config Section and only overwrite Secrets with this if nessesary.
     # Required Values:
@@ -197,6 +202,7 @@ service:
   containerPort: 3080
   annotations: {}
 
+# Behind an ingress, also set librechat.configEnv.TRUST_PROXY to the number of proxies.
 ingress:
   enabled: true
   className: ""

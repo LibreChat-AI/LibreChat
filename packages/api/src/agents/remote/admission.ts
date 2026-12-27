@@ -73,6 +73,8 @@ export async function admitRemoteAgentRun(
 ): Promise<RemoteAdmission> {
   const { appConfig, getEndpointModels } = services;
   const { principal, payload, receivedAt } = envelope;
+  /** A run that goes on after a decision keeps the time it was asked for, as in web chat. */
+  const turnStartedAt = startedAt == null ? receivedAt : new Date(startedAt).getTime();
   const { userId, tenantId } = principal;
   const agentPromise = getAgent({ id: payload.model });
   // A refused conversation returns before this promise is awaited; its rejection is still
@@ -116,7 +118,7 @@ export async function admitRemoteAgentRun(
     getEndpointModels,
   });
   services.publish({
-    turnStartedAt: receivedAt,
+    turnStartedAt,
     ...(isStableContextEnabled(appConfig) && {
       conversationCreatedAt: toValidISOString(conversationStart),
     }),
@@ -134,7 +136,7 @@ export async function admitRemoteAgentRun(
     user: services.user,
     appConfig,
     requestBody: payload,
-    turnStartedAt: receivedAt,
+    turnStartedAt,
     conversationCreatedAt: services.conversationCreatedAt,
     resolvedConversation: services.resolvedConversation,
     hasResolvedConversation: services.hasResolvedConversation,

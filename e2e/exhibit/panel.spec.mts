@@ -3,6 +3,7 @@ import type { FrameLocator, Locator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Fixture } from './versions.mts';
 import { startExhibitServer } from './server.mts';
+import { BUNDLER } from './panel/states.mts';
 import { traceDisplay } from './trace.mts';
 import { liveFixtures } from './live.mts';
 import { fixtures } from './versions.mts';
@@ -26,6 +27,11 @@ const page = (body: string): Fixture => ({
   entry: 'index.html',
   files: { 'index.html': `<!doctype html><html><body>${body}</body></html>` },
 });
+
+/** Keeps its own field focused and logs its keys. */
+const focusing = page(
+  `<input aria-label="Own"><script>addEventListener('keydown', ({ key }) => console.log('page key ' + key), true); setInterval(() => { window.focus(); document.querySelector('input').focus(); }, 50);</script>`,
+);
 
 let server: ExhibitServer;
 
@@ -92,10 +98,7 @@ test.beforeAll(async () => {
       grabbing: page(
         `<a href="${LINK}">out</a><input><script>addEventListener('blur', () => setTimeout(() => { window.focus(); document.querySelector('input').focus(); }, 50));</script>`,
       ),
-      /** Keeps its own field focused and logs its keys. */
-      focusing: page(
-        `<input aria-label="Own"><script>addEventListener('keydown', ({ key }) => console.log('page key ' + key), true); setInterval(() => { window.focus(); document.querySelector('input').focus(); }, 50);</script>`,
-      ),
+      focusing,
       form: page(`<input aria-label="Own"><button>Last</button>`),
       eager: page(
         `<a href="${LINK}">out</a><p>idle</p><script>setInterval(() => document.querySelector('a').click(), 100)</script>`,
@@ -319,25 +322,44 @@ test.describe('while a person types beside an artifact', { tag: '@chrome' }, () 
       await expect(place).toBeFocused({ timeout: 500 });
     }).toPass();
 
+  /** One of the library, and one that is written into a message. */
+  const VIEWS = [
+    { state: 'shelved-focusing', frame: 'section iframe', shown: artifact },
+    {
+      state: 'quoted',
+      frame: 'iframe[title="Sandpack Preview"]',
+      shown: (tab: Page) => tab.frameLocator('iframe[title="Sandpack Preview"]'),
+    },
+  ];
+  test.beforeEach(async ({ page: tab }) => {
+    const body = focusing.files['index.html'];
+    await tab.route(`${BUNDLER}**`, (route) => route.fulfill({ contentType: 'text/html', body }));
+  });
+
   const DIALOGS = ['Settings in a dialog', 'Settings in the other dialog'];
-  for (const place of ['Settings', ...DIALOGS]) {
-    test(`a secret stays in its field, hidden or shown: ${place}`, async ({ page: tab }) => {
+  const PLACES = ['Settings', ...DIALOGS];
+  for (const { place, state, frame, shown } of VIEWS.flatMap((view) =>
+    PLACES.map((place) => ({ ...view, place })),
+  )) {
+    test(`a secret stays in its field, hidden or shown: ${place}, ${state}`, async ({
+      page: tab,
+    }) => {
       const keys = keysOf(tab);
-      await settings(tab, 'shelved-focusing');
-      await expect(artifact(tab).getByLabel('Own')).toBeFocused();
+      await settings(tab, state);
+      await expect(shown(tab).getByLabel('Own')).toBeFocused();
       await tab.getByRole('button', { name: place, exact: true }).click();
       const field = tab.getByLabel('Key', { exact: true });
       await field.click();
       await tab.keyboard.type(SECRET, { delay: 30 });
       await expect(field).toHaveValue(SECRET);
-      await expect(tab.locator('section iframe')).toHaveCount(0);
+      await expect(tab.locator(frame)).toHaveCount(0);
       await expect(away(tab).first()).toBeAttached();
       await expect(field).toBeFocused();
 
       await tab.getByRole('button', { name: 'Show secret' }).click();
       await expect(field).toHaveAttribute('type', 'text');
       await tab.waitForTimeout(300);
-      await expect(tab.locator('section iframe')).toHaveCount(0);
+      await expect(tab.locator(frame)).toHaveCount(0);
       await field.click();
       await tab.keyboard.press('End');
       await tab.keyboard.type(SECRET, { delay: 30 });
@@ -350,7 +372,7 @@ test.describe('while a person types beside an artifact', { tag: '@chrome' }, () 
       expect(keys).toEqual([]);
 
       await tab.getByRole('button', { name: 'Done' }).click();
-      await expect(artifact(tab).getByLabel('Own')).toBeVisible();
+      await expect(shown(tab).getByLabel('Own')).toBeVisible();
       await expect(away(tab)).toHaveCount(0);
     });
   }
@@ -380,16 +402,18 @@ test.describe('while a person types beside an artifact', { tag: '@chrome' }, () 
       await expect(artifact(tab).getByLabel('Own')).toBeVisible();
     });
 
-    test(`a dialog in front keeps what is typed: ${place}`, async ({ page: tab }) => {
-      await settings(tab, 'shelved-focusing');
-      await expect(artifact(tab).getByLabel('Own')).toBeFocused();
-      await tab.getByRole('button', { name: place }).click();
-      await expect(away(tab).first()).toBeAttached();
-      const name = tab.getByLabel('Name');
-      await name.click();
-      await tab.keyboard.type(SECRET, { delay: 30 });
-      await expect(name).toHaveValue(SECRET);
-    });
+    for (const { state, shown } of VIEWS) {
+      test(`a dialog in front keeps what is typed: ${place}, ${state}`, async ({ page: tab }) => {
+        await settings(tab, state);
+        await expect(shown(tab).getByLabel('Own')).toBeFocused();
+        await tab.getByRole('button', { name: place }).click();
+        await expect(away(tab).first()).toBeAttached();
+        const name = tab.getByLabel('Name');
+        await name.click();
+        await tab.keyboard.type(SECRET, { delay: 30 });
+        await expect(name).toHaveValue(SECRET);
+      });
+    }
   }
 
   test('the artifact can still be used by mouse, also after a dialog', async ({ page: tab }) => {

@@ -58,6 +58,7 @@ const {
   sanitizeAzureAgents,
   removeStagedUpload,
   supportsImageArea,
+  settleAll,
 } = require('@librechat/api');
 const {
   Tools,
@@ -672,17 +673,10 @@ const duplicateAgentHandler = async (req, res) => {
       return fullActionId;
     };
 
-    const agentActions = await Promise.all(
-      sanitizedActions.map((action) =>
-        duplicateAction(action).catch((error) => {
-          logger.error('[/agents/:id/duplicate] Error duplicating Action:', error);
-        }),
-      ),
-    );
-    newAgentData.actions = agentActions;
-
     let newAgent;
     try {
+      /** One failed copy fails the whole duplicate, once every write has settled. */
+      newAgentData.actions = await settleAll(sanitizedActions.map(duplicateAction));
       newAgent = await persistAgentWithCopiedS3Avatar(
         {
           avatar: newAgentData.avatar,
@@ -696,7 +690,7 @@ const duplicateAgentHandler = async (req, res) => {
     } catch (error) {
       await db.deleteActions({ agentId: newAgentId, user: userId }).catch((cleanupError) => {
         logger.error(
-          '[/agents/:id/duplicate] Failed to clean up cloned Actions after Agent creation failed:',
+          '[/agents/:id/duplicate] Failed to clean up cloned Actions after the duplicate failed:',
           cleanupError,
         );
       });
