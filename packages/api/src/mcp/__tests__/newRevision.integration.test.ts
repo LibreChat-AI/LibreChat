@@ -8,10 +8,12 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Server, createMcpHandler, inputRequired } from '@modelcontextprotocol/server';
 import type { CallToolResult, Tool, Transport } from '@modelcontextprotocol/client';
+import type { ServerContext } from '@modelcontextprotocol/server';
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { AddressInfo } from 'net';
 import type { MCPOptions } from '~/mcp/types';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
+import { RESET_ON_PROGRESS } from '~/mcp/deadline';
 import { formatToolContent } from '~/mcp/parsers';
 import { MCPConnection } from '~/mcp/connection';
 import { mcpConfig } from '~/mcp/mcpConfig';
@@ -29,7 +31,8 @@ interface Asked {
   headers: IncomingMessage['headers'];
 }
 type Intercept = (message: Message, res: ServerResponse, req: IncomingMessage) => boolean;
-type Run = (args: Record<string, unknown>) => ReturnType<typeof inputRequired> | CallToolResult;
+type Answer = ReturnType<typeof inputRequired> | CallToolResult;
+type Run = (args: Record<string, unknown>, context: ServerContext) => Answer | Promise<Answer>;
 
 const closing: Array<() => Promise<unknown>> = [];
 const text = (value: unknown): CallToolResult => ({
@@ -68,7 +71,7 @@ async function readBody(req: IncomingMessage): Promise<Message | undefined> {
 /** A server that speaks only 2026-07-28. `intercept` may answer a request in its place. */
 async function openNew(tools: Tool[], run: Run = text) {
   const asked: Asked[] = [];
-  const state = { tools, intercept: (() => false) as Intercept };
+  const state = { tools, pageSize: Infinity, intercept: (() => false) as Intercept };
   const streams = new Set<ServerResponse>();
   const handler = createMcpHandler(
     () => {
@@ -76,8 +79,17 @@ async function openNew(tools: Tool[], run: Run = text) {
         { name: 'new', version: '1.0.0' },
         { capabilities: { tools: { listChanged: true }, resources: { listChanged: true } } },
       );
-      server.setRequestHandler('tools/list', () => ({ tools: state.tools }));
-      server.setRequestHandler('tools/call', ({ params }) => run(params.arguments ?? {}));
+      server.setRequestHandler('tools/list', ({ params }) => {
+        const start = Number(params?.cursor ?? 0);
+        const end = start + state.pageSize;
+        return {
+          tools: state.tools.slice(start, end),
+          ...(end < state.tools.length && { nextCursor: String(end) }),
+        };
+      });
+      server.setRequestHandler('tools/call', ({ params }, context) =>
+        run(params.arguments ?? {}, context),
+      );
       return server;
     },
     { legacy: 'reject' },
@@ -252,8 +264,51 @@ describe('a server of protocol revision 2026-07-28', () => {
       }),
     );
     const connection = await connect(at(server.url));
-    await expect(call(connection, 'first')).rejects.toThrow();
+    await expect(call(connection, 'first')).rejects.toThrow('client capabilities do not declare');
     expect(server.count('tools/call')).toBe(1);
+
+    server.state.intercept = ({ method, id }, res) => {
+      if (method !== 'tools/call') return false;
+      const result = { resultType: 'input_required', requestState: 'state' };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      return true;
+    };
+    await expect(call(connection, 'first')).rejects.toThrow(
+      'The server needs an answer from the person',
+    );
+    expect(server.count('tools/call')).toBe(2);
+  });
+
+  it('reads a list of several pages', async () => {
+    const names = ['first', 'second', 'third'];
+    const server = await openNew(names.map((name) => tool(name)));
+    server.state.pageSize = 1;
+    const connection = await connect(at(server.url));
+    expect((await connection.fetchTools()).map(({ name }) => name)).toEqual(names);
+    expect(server.count('tools/list')).toBe(3);
+  });
+
+  it('gives a call more time while the server reports progress', async () => {
+    const server = await openNew([tool('slow')], async (_args, { mcpReq }) => {
+      const progressToken = mcpReq._meta?.progressToken;
+      for (let progress = 1; progress <= 5; progress++) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (progressToken == null) continue;
+        await mcpReq.notify({
+          method: 'notifications/progress',
+          params: { progressToken, progress },
+        });
+      }
+      return text('done');
+    });
+    const connection = await connect(at(server.url));
+    const request = {
+      method: 'tools/call' as const,
+      params: { name: 'slow', arguments: {} },
+    };
+    const options = { timeout: 1000, ...RESET_ON_PROGRESS };
+    expect(await connection.request(request, options)).toMatchObject(text('done'));
   });
 
   it('takes any JSON Schema and any structured answer', async () => {
