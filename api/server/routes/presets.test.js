@@ -73,6 +73,57 @@ describe('POST /api/presets', () => {
   });
 });
 
+describe('POST /api/presets/delete', () => {
+  let mongoServer;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    await mongoose.connect(mongoServer.getUri());
+    await createModels(mongoose).Preset.init();
+    const methods = createMethods(mongoose);
+    mockSavePreset.mockImplementation(methods.savePreset);
+    mockGetPresets.mockImplementation(methods.getPresets);
+    mockDeletePresets.mockImplementation(methods.deletePresets);
+  });
+
+  afterAll(async () => {
+    mockSavePreset.mockReset();
+    mockGetPresets.mockReset();
+    mockDeletePresets.mockReset();
+    await mongoose.disconnect();
+    await mongoServer?.stop();
+  });
+
+  beforeEach(async () => {
+    await mongoose.models.Preset.deleteMany({});
+  });
+
+  it('rejects non-empty bodies without a valid presetId while preserving single and clear-all deletion', async () => {
+    await request(app).post('/api/presets').send({ presetId: 'preset-a', title: 'A' }).expect(201);
+    await request(app).post('/api/presets').send({ presetId: 'preset-b', title: 'B' }).expect(201);
+
+    for (const invalidPayload of [
+      { presetId: null, title: 'Unsaved draft', endpoint: 'openAI' },
+      { title: 'Missing id', endpoint: 'openAI' },
+      { presetId: '' },
+      { presetId: { $ne: '' } },
+    ]) {
+      await request(app).post('/api/presets/delete').send(invalidPayload).expect(400);
+    }
+
+    const afterInvalid = await mongoose.models.Preset.find({ user: 'user-1' }).lean();
+    expect(afterInvalid.map((p) => p.presetId).sort()).toEqual(['preset-a', 'preset-b']);
+
+    await request(app).post('/api/presets/delete').send({ presetId: 'preset-a' }).expect(201);
+    const afterSingle = await mongoose.models.Preset.find({ user: 'user-1' }).lean();
+    expect(afterSingle.map((p) => p.presetId)).toEqual(['preset-b']);
+
+    await request(app).post('/api/presets/delete').expect(201);
+    const afterClearAll = await mongoose.models.Preset.find({ user: 'user-1' }).lean();
+    expect(afterClearAll).toEqual([]);
+  });
+});
+
 describe('preset content filtering', () => {
   beforeEach(() => {
     mockAppConfig = {};
