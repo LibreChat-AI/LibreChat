@@ -18,7 +18,7 @@ function TimestampText({
   return (
     <time
       dateTime={timestamp.iso}
-      title={timestamp.isRecent ? timestamp.absolute : undefined}
+      title={timestamp.absolute}
       className={cn(
         'message-timestamp text-text-secondary text-xs font-normal',
         revealOnHover &&
