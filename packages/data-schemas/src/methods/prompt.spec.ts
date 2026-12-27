@@ -1358,6 +1358,74 @@ describe('createLangfusePromptGroup and findLangfusePromptGroup', () => {
   });
 });
 
+describe('Prompt revision ordering with equal createdAt', () => {
+  const tiedAt = new Date('2026-01-01T00:00:00.000Z');
+
+  afterEach(async () => {
+    await Prompt.deleteMany({});
+    await PromptGroup.deleteMany({});
+  });
+
+  /**
+   * Creates a group whose revisions all share one `createdAt`, inserted in an
+   * order that matches neither `_id` nor creation sequence, so only an
+   * explicit `_id` tie-break can order them.
+   */
+  async function createTiedGroup(name: string) {
+    const [lowId, midId, highId] = [new ObjectId(), new ObjectId(), new ObjectId()].sort((a, b) =>
+      a.toString().localeCompare(b.toString()),
+    );
+    const group = await PromptGroup.create({
+      name,
+      author: testUsers.owner._id,
+      authorName: testUsers.owner.name,
+      productionId: highId,
+    });
+
+    for (const [id, label] of [
+      [midId, 'middle'],
+      [highId, 'newest'],
+      [lowId, 'oldest'],
+    ] as const) {
+      await Prompt.create({
+        _id: id,
+        prompt: `${name} ${label}`,
+        type: 'text',
+        author: testUsers.owner._id,
+        groupId: group._id,
+      });
+    }
+    await Prompt.collection.updateMany(
+      { groupId: group._id },
+      { $set: { createdAt: tiedAt, updatedAt: tiedAt } },
+    );
+
+    return {
+      groupId: String(group._id),
+      lowId: String(lowId),
+      midId: String(midId),
+      highId: String(highId),
+    };
+  }
+
+  it('getPrompts returns revisions newest first, breaking createdAt ties by _id', async () => {
+    const { groupId, lowId, midId, highId } = await createTiedGroup('Tied revisions');
+
+    const prompts = await methods.getPrompts({ groupId: new ObjectId(groupId) });
+
+    expect(prompts.map((prompt) => String(prompt._id))).toEqual([highId, midId, lowId]);
+  });
+
+  it('deletePrompt promotes the newest remaining revision, breaking createdAt ties by _id', async () => {
+    const { groupId, midId, highId } = await createTiedGroup('Tied delete');
+
+    await methods.deletePrompt({ promptId: highId, groupId });
+
+    const group = await methods.getPromptGroup({ _id: groupId });
+    expect(String(group?.productionId)).toBe(midId);
+  });
+});
+
 describe('deleteUserPrompts and synced groups', () => {
   afterEach(async () => {
     await AclEntry.deleteMany({});

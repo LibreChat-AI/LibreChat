@@ -717,7 +717,7 @@ export function createPromptMethods(
    */
   async function getPrompts(filter: Record<string, unknown>): Promise<IPromptRecord[]> {
     const Prompt = mongoose.models.Prompt as Model<IPrompt>;
-    return await Prompt.find(filter).sort({ createdAt: -1 }).lean<IPromptRecord[]>();
+    return await Prompt.find(filter).sort({ createdAt: -1, _id: -1 }).lean<IPromptRecord[]>();
   }
 
   /**
@@ -1035,7 +1035,7 @@ export function createPromptMethods(
 
     const remainingPrompts = await Prompt.find({ groupId })
       .select('_id')
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: 1, _id: 1 })
       .lean();
     /** A retry after a failed last-revision cleanup finds the revision gone and the group empty, and finishes it. */
     if (deletedCount === 0 && remainingPrompts.length > 0) {
