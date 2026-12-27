@@ -145,7 +145,7 @@ export default function Manage({
         if (!next) setView({ kind: 'list' });
       }}
     >
-      <OGDialogContent className="w-11/12 max-w-xl grid-cols-1" showCloseButton>
+      <OGDialogContent className="flex w-11/12 max-w-xl flex-col" showCloseButton>
         <OGDialogHeader className="me-10 min-w-0 flex-row items-center gap-3 space-y-0 text-start">
           {back && (
             <Button
