@@ -70,12 +70,13 @@ permissions:
   contents: read
 
 concurrency:
-  # PR pushes supersede each other (per-PR canceling group). Pushes to dev share a canceling
-  # group so rapid squash-merge bursts do not pile hundreds of superseded runs into the runner
-  # queue, while the latest dev commit always runs in full. Main, merge_group, and
-  # workflow_dispatch stay per-commit and non-canceling.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'dev-push' || github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+  # PR pushes supersede each other (per-PR canceling group). Push events get a PER-COMMIT group:
+  # dev-push runs are the post-merge safety net, and with a shared
+  # canceling group closely spaced merges cancel each other's runs — observed live on 2026-08-23,
+  # when three consecutive dev merges cancelled the runs that would have caught #15142's red
+  # (Codex P2 on #15145).
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 env:
   SCARF_ANALYTICS: 'false'
@@ -88,7 +89,7 @@ jobs:
   # any git/graph failure outputs true for every suite.
   changes:
     name: Detect affected backend suites
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
       api: ${{ steps.detect.outputs.api }}
