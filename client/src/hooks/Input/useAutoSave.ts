@@ -94,6 +94,8 @@ export const useAutoSave = ({
   const filesRef = useRef(files);
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
+  /** The words the field held when the current run started under it. */
+  const carriedTextRef = useRef('');
   const readTextToSave = useCallback(
     (id: string, field = textAreaRef?.current) =>
       preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
@@ -366,10 +368,24 @@ export const useAutoSave = ({
   /** Only autosave knows whether a foreign tab kept this composer on the
    * pending key. Submission consumes that actual key under its ownership guard. */
   const consumeDraft = useCallback(() => {
-    if (activeStorageId) {
-      clearAllDrafts(activeStorageId);
+    if (!activeStorageId) {
+      return;
     }
-  }, [activeStorageId]);
+    clearAllDrafts(activeStorageId);
+    if (activeStorageId !== pendingDraftId) {
+      return;
+    }
+    /* A run that started under words still in the field left their copy under the conversation's
+     * own key, which would bring them back as unsent once the run ends. */
+    const own = conversationDraftId ?? '';
+    const saved = getDraft(own) ?? '';
+    if (
+      saved !== '' &&
+      (saved === carriedTextRef.current || saved === textAreaRef?.current?.value)
+    ) {
+      setDraft({ id: own, value: '' });
+    }
+  }, [activeStorageId, pendingDraftId, conversationDraftId, textAreaRef]);
   useEffect(() => {
     // This useEffect is responsible for setting up and cleaning up the auto-save functionality
     // for the text area input. It saves the text to localStorage with a debounce to prevent
@@ -522,6 +538,9 @@ export const useAutoSave = ({
      * conversation's record, which by then was their only copy.
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
+    if (startsRun) {
+      carriedTextRef.current = textAreaRef?.current?.value ?? '';
+    }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&
       (keepsWords || (filesRef.current.size > 0 && (startsRun || endsRun)));
