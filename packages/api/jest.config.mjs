@@ -30,10 +30,10 @@ const esModules = [
 ].join('|');
 
 export default {
+  roots: ['<rootDir>/src'],
   collectCoverageFrom: ['src/**/*.{js,jsx,ts,tsx}', '!<rootDir>/node_modules/'],
   coveragePathIgnorePatterns: ['/node_modules/', '/dist/'],
   testPathIgnorePatterns: [
-    '<rootDir>/documents/', // runs with `npm run test:documents`
     '/node_modules/',
     '/dist/',
     '\\.dev\\.ts$',
