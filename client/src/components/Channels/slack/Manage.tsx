@@ -114,7 +114,7 @@ export default function Manage({
     view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
       : undefined;
-  /* Add workspace hides apps whose workspace is active, so it reads every workspace page first. */
+  /* Add workspace names the apps a workspace already uses, so it reads every workspace page first. */
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = status;
   const discovering = view.kind === 'add' && hasNextPage === true;
   useEffect(() => {
@@ -208,13 +208,6 @@ export default function Manage({
                   principalKey={principalKey}
                   busy={locked}
                   used={new Set(workspaces.map((workspace) => workspace.appId))}
-                  active={
-                    new Set(
-                      workspaces
-                        .filter((workspace) => workspace.status === 'active')
-                        .map((workspace) => workspace.appId),
-                    )
-                  }
                   onInstall={(appId) => onInstall(undefined, appId)}
                   onEditApp={(appId) => go({ kind: 'app', appId })}
                 />
