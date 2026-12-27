@@ -27,61 +27,131 @@ const request = () => {
   return { answer, refuse, load: () => promise };
 };
 
-const LOADING = { any: true, library: true };
-const SETTLED = { any: false, library: false };
+/** The shapes of filter the app asks with, each with a query that matches and one that does not. */
+const FILTERS: Array<[string, QueryFilters, string[], string[]]> = [
+  ['a key', { queryKey: ['roles'] }, ['roles', 'USER'], ['agents']],
+  [
+    'a longer key',
+    { queryKey: ['conversation', 'a'] },
+    ['conversation', 'a'],
+    ['conversation', 'b'],
+  ],
+  [
+    'a key and what the query holds',
+    { queryKey: ['models'], predicate: ({ state }) => state.data === undefined },
+    ['models', 'openAI'],
+    ['agents'],
+  ],
+  [
+    'a predicate alone',
+    { predicate: ({ queryKey }) => queryKey[0] === 'endpoints' || queryKey[0] === 'agents' },
+    ['agents'],
+    ['roles'],
+  ],
+];
 
 describe('useAnyFetching', () => {
-  /** Next to the hook of the library, so both always give the same answer. */
-  const watch = (filters: QueryFilters) => {
-    const { client, wrapper } = setup();
-    const { result } = renderHook(
-      () => ({ any: useAnyFetching(filters), library: useIsFetching(filters) > 0 }),
-      { wrapper },
-    );
-    return { client, result };
+  /** Each hook in a tree of its own, so that a render of one cannot make the other look again. */
+  const watch = (filters: QueryFilters, { client, wrapper } = setup()) => {
+    const any = renderHook(() => useAnyFetching(filters), { wrapper });
+    const library = renderHook(() => useIsFetching(filters) > 0, { wrapper });
+    return { client, wrapper, says: () => [any.result.current, library.result.current] };
   };
+  const LOADING = [true, true];
+  const SETTLED = [false, false];
 
-  it('is true while a matching query loads, again when it refetches, and false once it settles', async () => {
-    const { client, result } = watch({ queryKey: ['roles'] });
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
-    const first = request();
-    act(() => void client.prefetchQuery(['roles', 'USER'], first.load));
-    await waitFor(() => expect(result.current).toEqual(LOADING));
-    await act(async () => first.answer('loaded'));
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
+  describe.each(FILTERS)('asked with %s', (_name, filters, key, other) => {
+    it('notices a load that starts and one that ends', async () => {
+      const { client, says } = watch(filters);
+      expect(says()).toEqual(SETTLED);
+      const { answer, load } = request();
+      act(() => void client.prefetchQuery(key, load));
+      await waitFor(() => expect(says()).toEqual(LOADING));
+      await act(async () => answer('loaded'));
+      await waitFor(() => expect(says()).toEqual(SETTLED));
+    });
 
-    const second = request();
-    act(() => void client.prefetchQuery(['roles', 'USER'], second.load, { staleTime: 0 }));
-    await waitFor(() => expect(result.current).toEqual(LOADING));
-    await act(async () => second.refuse(new Error('refused')));
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
+    it('notices a load that fails', async () => {
+      const { client, says } = watch(filters);
+      const { refuse, load } = request();
+      act(() => void client.prefetchQuery(key, load));
+      await waitFor(() => expect(says()).toEqual(LOADING));
+      await act(async () => refuse(new Error('refused')));
+      await waitFor(() => expect(says()).toEqual(SETTLED));
+    });
+
+    it('notices a load that is cancelled', async () => {
+      const { client, says } = watch(filters);
+      act(() => void client.prefetchQuery(key, request().load));
+      await waitFor(() => expect(says()).toEqual(LOADING));
+      await act(() => client.cancelQueries(key));
+      await waitFor(() => expect(says()).toEqual(SETTLED));
+    });
+
+    it('sees a load that was under way before it mounted, and its end', async () => {
+      const app = setup();
+      const { answer, load } = request();
+      void app.client.prefetchQuery(key, load);
+      const { says } = watch(filters, app);
+      expect(says()).toEqual(LOADING);
+      await act(async () => answer('loaded'));
+      await waitFor(() => expect(says()).toEqual(SETTLED));
+    });
+
+    it('notices a query that leaves the cache while it loads', async () => {
+      const { client, says } = watch(filters);
+      act(() => void client.prefetchQuery(key, request().load));
+      await waitFor(() => expect(says()).toEqual(LOADING));
+      act(() => client.removeQueries(key));
+      await waitFor(() => expect(says()).toEqual(SETTLED));
+    });
+
+    it('notices a load that starts because a component changed only its options', async () => {
+      const { client, wrapper, says } = watch(filters);
+      const { answer, load } = request();
+      const { rerender } = renderHook(
+        ({ enabled }) => useQuery({ queryKey: key, queryFn: load, enabled }),
+        { wrapper, initialProps: { enabled: false } },
+      );
+      expect(client.getQueryState(key)?.fetchStatus).toBe('idle');
+      expect(says()).toEqual(SETTLED);
+      rerender({ enabled: true });
+      await waitFor(() => expect(says()).toEqual(LOADING));
+      await act(async () => answer('loaded'));
+      await waitFor(() => expect(says()).toEqual(SETTLED));
+    });
+
+    it('leaves out a query that does not match', async () => {
+      const { client, says } = watch(filters);
+      act(() => void client.prefetchQuery(other, request().load));
+      await waitFor(() => expect(client.isFetching()).toBe(1));
+      expect(says()).toEqual(SETTLED);
+    });
   });
 
-  it('leaves out queries that do not match, by key and by predicate', async () => {
-    const { client, result } = watch({
+  it('notices data that arrives another way while a first load is under way', async () => {
+    const { client, says } = watch({
       queryKey: ['models'],
       predicate: ({ state }) => state.data === undefined,
     });
-    const [other, models] = [request(), request()];
-    act(() => void client.prefetchQuery(['agents'], other.load));
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
-    act(() => void client.prefetchQuery(['models'], models.load));
-    await waitFor(() => expect(result.current).toEqual(LOADING));
-    /** It has data now, so a refetch is not a first load. */
+    act(() => void client.prefetchQuery(['models'], request().load));
+    await waitFor(() => expect(says()).toEqual(LOADING));
     act(() => void client.setQueryData(['models'], 'loaded'));
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
+    await waitFor(() => expect(says()).toEqual(SETTLED));
   });
 
-  it('is false again when the loading query is cancelled or taken away', async () => {
-    const { client, result } = watch({ queryKey: ['roles'] });
-    act(() => void client.prefetchQuery(['roles'], request().load));
-    await waitFor(() => expect(result.current).toEqual(LOADING));
-    await act(() => client.cancelQueries(['roles']));
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
-    act(() => void client.prefetchQuery(['roles'], request().load));
-    await waitFor(() => expect(result.current).toEqual(LOADING));
-    act(() => client.removeQueries(['roles']));
-    await waitFor(() => expect(result.current).toEqual(SETTLED));
+  it('answers for the filters of the latest render', async () => {
+    const { client, wrapper } = setup();
+    void client.prefetchQuery(['models', 'google'], request().load);
+    const { result, rerender } = renderHook(
+      ({ endpoint }) => useAnyFetching({ queryKey: ['models', endpoint] }),
+      { wrapper, initialProps: { endpoint: 'openAI' } },
+    );
+    expect(result.current).toBe(false);
+    rerender({ endpoint: 'google' });
+    expect(result.current).toBe(true);
+    act(() => client.removeQueries(['models', 'google']));
+    await waitFor(() => expect(result.current).toBe(false));
   });
 
   it('does not look through the cache when components begin or stop to watch loaded queries', async () => {
