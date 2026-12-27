@@ -105,8 +105,9 @@ describe('ArtifactPreview', () => {
     expect(screen.getByText('The artifact is closed for now')).toBeInTheDocument();
 
     rerender(page(false));
-    const { compiled, say } = startBundler(
-      await screen.findByTitle<HTMLIFrameElement>('Sandpack Preview'),
+    /** In the same step in which the frame appears: Sandpack keeps the window it finds there. */
+    const { compiled, say } = await waitFor(() =>
+      startBundler(screen.getByTitle<HTMLIFrameElement>('Sandpack Preview')),
     );
     expect(screen.queryByText('The artifact is closed for now')).not.toBeInTheDocument();
     await waitFor(() => {
