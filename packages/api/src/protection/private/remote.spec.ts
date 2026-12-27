@@ -31,12 +31,17 @@ function create(
     getLegacyPii: () => legacy,
   });
   /** Sends a body through a step, and says what became of it. */
-  async function send<Body extends object>(step: RequestHandler, body: Body, user = 'ada') {
+  async function send<Body extends object>(
+    step: RequestHandler,
+    body: Body,
+    user = 'ada',
+    key: { apiKeyBound?: boolean } = {},
+  ) {
     const sent = structuredClone(body);
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), setHeader: jest.fn() };
     const next = jest.fn();
     await step(
-      { body: sent, user: { id: user } } as unknown as Request,
+      { body: sent, user: { id: user }, ...key } as unknown as Request,
       res as unknown as Response,
       next,
     );
@@ -173,6 +178,16 @@ it('asks for no key and changes nothing where nothing is found, or `redact` is o
     expect(kept.next).toHaveBeenCalledWith();
     expect(off.read).not.toHaveBeenCalled();
   }
+});
+
+it('leaves the request of a Slack connection to the filters, as its message record has it', async () => {
+  const { redaction, send, read } = create();
+  const sent = { model: 'agent', input: `Write to ${ADA}` };
+  const { body, res, next } = await send(redaction.responses, sent, 'ada', { apiKeyBound: true });
+  expect(body).toEqual(sent);
+  expect(res.setHeader).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(read).not.toHaveBeenCalled();
 });
 
 describe('where a value cannot be replaced', () => {
