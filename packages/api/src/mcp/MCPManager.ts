@@ -14,7 +14,7 @@ import type {
   TMCPFileTransferConfig,
 } from 'librechat-data-provider';
 import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-schemas';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import type { RequestOptions } from '@modelcontextprotocol/client';
 import type {
   MCPAppValidationContext,
   MCPAppOperationContext,
