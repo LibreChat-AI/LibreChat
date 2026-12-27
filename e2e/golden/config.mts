@@ -234,11 +234,12 @@ export function createConfig(
           client_id: 'golden',
         },
       },
-      /* The same machine by a name that no setting allows. */
+      /* Its person says on which host it is. */
       ...(bounded && {
-        closed: {
-          ...server('closed'),
-          url: `http://localhost:${new URL(urls.mcp).port}/closed`,
+        placed: {
+          ...server('placed'),
+          url: `http://{{GOLDEN_HOST}}:${new URL(urls.mcp).port}/placed`,
+          customUserVars: { GOLDEN_HOST: { title: 'Host', description: 'Where it is' } },
         },
       }),
       ...(stored && {

@@ -12,7 +12,7 @@ import { Chat } from './chat.mts';
 export interface Begun {
   /** What the start was answered with, as this way gives it. */
   started: unknown;
-  /** The ids that this way gives out, as far as they are known when it has started. */
+  /** The ids that this way gives out. Those of a schedule are known once its run waits. */
   conversation?: string;
   response?: string;
   /** The generation of the conversation that the run is. */
@@ -172,10 +172,15 @@ export function createWays(harness: Harness) {
       await idle();
       await client.send(path, { ...own(), method: 'DELETE' });
     };
-    let conversation = '';
-    let createdAt = 0;
+    let paused: { conversation: string; createdAt: number } | undefined;
     return {
       started: created,
+      get conversation() {
+        return paused?.conversation;
+      },
+      get createdAt() {
+        return paused?.createdAt;
+      },
       ends: async () => {
         await past('requires_action');
         await finish();
@@ -186,13 +191,14 @@ export function createWays(harness: Harness) {
           await finish();
           return undefined;
         }
-        conversation = text(run, 'conversationId');
+        const conversation = text(run, 'conversationId');
         const body = await asked(conversation, async () => false);
-        createdAt = Number(at(body, 'createdAt'));
+        paused = { conversation, createdAt: Number(at(body, 'createdAt')) };
         return at(body, 'pendingAction');
       },
       cancel: async () => {
-        await stop(conversation, createdAt);
+        assert.ok(paused, 'the scheduled run waits');
+        await stop(paused.conversation, paused.createdAt);
         await finish();
       },
     };

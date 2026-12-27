@@ -24,12 +24,12 @@ const timeout = 120_000;
 
 const PLAIN = 'echo_mcp_plain';
 const GUARDED = 'guarded_mcp_plain';
-/** On a server whose address no setting allows. */
-const CLOSED = 'echo_mcp_closed';
+/** On a server at the host that its person saves. */
+const PLACED = 'echo_mcp_placed';
 const use = (name: string, args: Json = {}): ToolUse => ({ name, args });
 const own = use(PLAIN, { value: 'own' });
 
-/** Where the agent stands in the run that is started. A team is only in runs that cannot wait (#21465). */
+/** Where the agent stands in the run that is started. */
 type Place = 'first' | 'subagent' | 'team' | 'background subagent';
 
 interface Start {
@@ -48,6 +48,7 @@ const STARTS: Start[] = [
   { way: 'A2A', place: 'first' },
   { way: 'web chat', place: 'subagent' },
   { way: 'web chat', place: 'background subagent' },
+  { way: 'web chat', place: 'team' },
   { way: 'responses', place: 'subagent' },
   { way: 'responses', place: 'team' },
 ];
@@ -62,6 +63,13 @@ const WRITTEN = new Set([
   ...['transactions', 'scheduleruns', 'generationWriteFences'],
 ]);
 
+/** What the server counts for itself, at times of its own. */
+const COUNTERS = new Set([
+  'browser_setup_budget',
+  'browser_setup_requests',
+  'code_environment_reconciliation',
+]);
+
 /** Fields that say when something was used, and not what it is. */
 const USED = new Set(['lastUsedAt', 'updatedAt', '__v']);
 
@@ -69,7 +77,9 @@ async function kept(): Promise<Record<string, string[]>> {
   const { db } = harness.store;
   const names = (await db.listCollections().toArray()).map(({ name }) => name);
   /* The separate process reads through views, which MongoDB lists in a collection of its own. */
-  const listed = names.filter((name) => !WRITTEN.has(name) && !name.startsWith('system.'));
+  const listed = names.filter(
+    (name) => !WRITTEN.has(name) && !COUNTERS.has(name) && !name.startsWith('system.'),
+  );
   const rows = await Promise.all(
     listed.map(async (name) => {
       /* A scheduled run comes from a schedule of its own, which its way creates and deletes. */
@@ -235,6 +245,16 @@ after(() => {
 const provided = () =>
   new URL(text(harness.server.config, 'endpoints', 'custom', 0, 'baseURL')).origin;
 
+/** Saves the host of the server that `PLACED` is on. The same machine has one that is allowed. */
+async function locate(host: '127.0.0.1' | 'localhost'): Promise<void> {
+  const saved = await harness.client.request('/api/user/plugins', {
+    method: 'POST',
+    token: harness.owner.token,
+    body: { pluginKey: 'mcp_placed', action: 'install', auth: { GOLDEN_HOST: host } },
+  });
+  assert.equal(saved.status, 200);
+}
+
 async function toolsOf(agent: string): Promise<string[]> {
   const row = await harness.store.db.collection('agents').findOne({ id: agent });
   assert.ok(Array.isArray(row?.tools));
@@ -354,22 +374,22 @@ for (const start of STARTS) {
     { timeout },
     async () => {
       const run = begin();
-      const placed = await put(run, start.place, { tools: [PLAIN] });
-      /* Stored as if the setting had been changed since. */
-      const { matchedCount } = await harness.store.db
-        .collection('agents')
-        .updateOne(
-          { id: placed.id },
-          { $set: { tools: [PLAIN, CLOSED], mcpServerNames: ['plain', 'closed'] } },
-        );
-      assert.equal(matchedCount, 1);
-      placed.script({ tools: [use(CLOSED, { value: 'one' }), own] }, { text: ['Done'] });
+      await locate('127.0.0.1');
+      const placed = await put(run, start.place, { tools: [PLAIN, PLACED] });
+      placed.script({ tools: [use(PLACED, { value: 'one' })] }, { text: ['Done'] });
+      await rest(start, placed);
+      finished();
+      assert.deepEqual(reached(), ['placed echo one'], 'it is reached where it may be');
 
+      harness.provider.clear();
+      await locate('localhost');
+      harness.mcp.clear();
+      placed.script({ tools: [use(PLACED, { value: 'two' }), own] }, { text: ['Done'] });
       await rest(start, placed);
 
       finished();
-      assert.ok(told(placed.model)[CLOSED], 'the call has an answer');
-      assert.ok(!harness.mcp.reached('closed'));
+      assert.ok(told(placed.model)[PLACED], 'the call has an answer');
+      assert.deepEqual(harness.mcp.asked('placed'), []);
       assert.deepEqual(reached(), ['plain echo own']);
     },
   );
