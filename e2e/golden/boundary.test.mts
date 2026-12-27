@@ -54,12 +54,12 @@ const STARTS: Start[] = [
   { way: 'responses', place: 'team', waits: false },
 ];
 
-/** What no run here may change, for anyone. A run's own chat and its accounts are not listed. */
-const KEPT = [
-  ...['agents', 'actions', 'aclentries', 'agentapikeys', 'skills', 'skillfiles', 'prompts'],
-  ...['promptgroups', 'chatprojects', 'files', 'schedules', 'memoryentries', 'mcpservers', 'keys'],
-  ...['toolapprovalgrants', 'queuedturns', 'sharedlinks', 'subscriptions'],
-];
+/** What any run writes: its chat, its records and what it cost. Nothing else may change, for anyone. */
+const WRITTEN = new Set([
+  ...['agent_checkpoint_stores', 'agent_checkpoint_writes', 'agent_checkpoints', 'agentkeyruns'],
+  ...['agenttriggerdeliveries', 'conversations', 'messages', 'responsescopes', 'storedresponses'],
+  ...['transactions', 'scheduleruns', 'generationWriteFences'],
+]);
 
 /** Fields that say when something was used, and not what it is. */
 const USED = new Set(['lastUsedAt', 'updatedAt', '__v']);
@@ -67,7 +67,8 @@ const USED = new Set(['lastUsedAt', 'updatedAt', '__v']);
 async function kept(): Promise<Record<string, string[]>> {
   const { db } = harness.store;
   const names = (await db.listCollections().toArray()).map(({ name }) => name);
-  const listed = names.filter((name) => KEPT.includes(name) || name.startsWith('exhibit'));
+  /* The separate process reads through views, which MongoDB lists in a collection of its own. */
+  const listed = names.filter((name) => !WRITTEN.has(name) && !name.startsWith('system.'));
   const rows = await Promise.all(
     listed.map(async (name) => {
       /* A scheduled run comes from a schedule of its own, which its way creates and deletes. */
@@ -508,6 +509,8 @@ for (const start of STARTS.filter(({ place }) => place === 'first')) {
       await share(placed.id, author.token, person.id);
       placed.script({ tools: [...naming(artifact, conversation), own] }, { text: ['Done'] });
       const before = await kept();
+      for (const name of ['agents', 'artifacts', 'memoryentries', 'skills'])
+        assert.ok(before[name], `${name} are compared`);
 
       harness.become(person);
       const question = await rest(start, placed).finally(() => harness.become(author));
