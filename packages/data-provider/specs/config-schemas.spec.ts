@@ -608,13 +608,13 @@ describe('endpointSchema addParams validation', () => {
 });
 
 describe('agentsEndpointSchema', () => {
-  it('limits the keys of an agent, also where only one limit is set', () => {
-    expect(agentsEndpointSchema.parse({}).toolKeys).toBeUndefined();
-    expect(agentsEndpointSchema.parse({ toolKeys: { maxPerAgent: 3 } }).toolKeys).toEqual({
+  it('limits the secrets of an agent, also where only one limit is set', () => {
+    expect(agentsEndpointSchema.parse({}).secrets).toBeUndefined();
+    expect(agentsEndpointSchema.parse({ secrets: { maxPerAgent: 3 } }).secrets).toEqual({
       maxPerAgent: 3,
-      maxValueLength: 8192,
+      maxNoteLength: 300,
     });
-    expect(agentsEndpointSchema.safeParse({ toolKeys: { maxPerAgent: 0 } }).success).toBe(false);
+    expect(agentsEndpointSchema.safeParse({ secrets: { maxPerAgent: 21 } }).success).toBe(false);
   });
 
   it('parses the stable prompt context setting, off by default', () => {

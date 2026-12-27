@@ -223,11 +223,6 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       enum: ['read', 'none', null],
       default: undefined,
     },
-    /** Whose key each tool uses, by slot: 'agent' or 'user'; a slot without an entry has no choice */
-    tool_keys: {
-      type: Schema.Types.Mixed,
-      default: undefined,
-    },
     /**
      * Distinct users of this agent's tenant whose favourites name it, kept in step by the
      * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular

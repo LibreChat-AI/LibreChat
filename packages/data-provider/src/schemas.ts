@@ -534,7 +534,6 @@ export const defaultAgentFormValues = {
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope: undefined as MemoryScope | undefined,
   memory_access: undefined as MemoryAccess | null | undefined,
-  tool_keys: undefined as Record<string, 'agent' | 'user'> | undefined,
 };
 
 export const ImageVisionTool: FunctionTool = {

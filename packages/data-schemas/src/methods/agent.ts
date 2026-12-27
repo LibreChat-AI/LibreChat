@@ -372,7 +372,6 @@ export const RESTORE_UNSET_FIELDS = [
   'subagents',
   'memory_scope',
   'memory_access',
-  'tool_keys',
 ] as const;
 
 export const RESTORE_DEFAULT_FIELDS = {
@@ -2497,10 +2496,12 @@ export function createAgentMethods(
     await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
   }
 
-  /** The keys saved for agents that are being deleted, in the agents' own tenant. */
+  /** The secrets of agents that are being deleted, in the agents' own tenant. */
   async function removeAgentSecrets(ids: string[], tenantId: string | null): Promise<void> {
     if (!ids.length) return;
-    await mongoose.models.AgentSecret.deleteMany({ agentId: { $in: ids }, tenantId });
+    const { AgentSecret, OwnAgentSecret } = mongoose.models;
+    const query = { agentId: { $in: ids }, tenantId };
+    await Promise.all([AgentSecret.deleteMany(query), OwnAgentSecret.deleteMany(query)]);
   }
 
   /**
@@ -2536,7 +2537,7 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
-      /** A key can be saved up to here. A later save finds no agent and takes its key back. */
+      /** One can be saved up to here. A later save finds no agent and takes it back. */
       await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');

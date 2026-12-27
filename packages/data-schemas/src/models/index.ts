@@ -56,7 +56,7 @@ import { createAgentKeyRunModel } from './agentKeyRun';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
 import { createMCPAudienceModel } from './mcpAudience';
-import { createAgentSecretModel } from './agentSecret';
+import { createAgentSecretModel, createOwnAgentSecretModel } from './agentSecret';
 import { createAgentEventLogModel } from './eventLog';
 import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';
@@ -130,6 +130,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Key: ReturnType<typeof createKeyModel>;
   PluginAuth: ReturnType<typeof createPluginAuthModel>;
   AgentSecret: ReturnType<typeof createAgentSecretModel>;
+  OwnAgentSecret: ReturnType<typeof createOwnAgentSecretModel>;
   Transaction: ReturnType<typeof createTransactionModel>;
   AgentKeyRun: ReturnType<typeof createAgentKeyRunModel>;
   Preset: ReturnType<typeof createPresetModel>;
@@ -221,6 +222,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Key: createKeyModel(mongoose),
     PluginAuth: createPluginAuthModel(mongoose),
     AgentSecret: createAgentSecretModel(mongoose),
+    OwnAgentSecret: createOwnAgentSecretModel(mongoose),
     Transaction: createTransactionModel(mongoose),
     AgentKeyRun: createAgentKeyRunModel(mongoose),
     Preset: createPresetModel(mongoose),

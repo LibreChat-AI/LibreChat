@@ -4,7 +4,6 @@ import type {
   MemoryScope,
   MemoryAccess,
   SkillsScope,
-  AgentToolKeys,
   AgentToolOptions,
   AgentToolResources,
   AgentSubagentsConfig,
@@ -85,8 +84,6 @@ export interface IAgent extends Omit<Document, 'model'> {
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */
   memory_scope?: MemoryScope;
   memory_access?: MemoryAccess | null;
-  /** Whose key each tool uses, by slot. The keys themselves are in `agentsecrets`. */
-  tool_keys?: AgentToolKeys;
   /** Internal popularity counter; unselected unless a query asks for it, and never returned. */
   favoriteCount?: number;
   /** When the counter last rose; unselected, and never returned. */

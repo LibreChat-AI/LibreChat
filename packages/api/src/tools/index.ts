@@ -11,4 +11,3 @@ export * from './available';
 export * from './schema';
 export * from './clamp';
 export { createToolValueReader } from './value';
-export { createAuthenticatedToolLoader } from './authenticated';

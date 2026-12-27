@@ -1298,52 +1298,34 @@ export type Agent = {
   memory_scope?: MemoryScope;
   /** `read` or `none`; unset leaves it to the entry point. The memory tool adds writing. */
   memory_access?: MemoryAccess | null;
-  /** Whose key each tool uses; see {@link AgentToolKeys}. */
-  tool_keys?: AgentToolKeys;
   /** In lists only: what the agent runs on, when that is not a model set up here. */
   runtime?: AgentRuntimeKind;
 };
 
-/**
- * Whose key a tool uses: `agent` is the one an editor saved for this agent, `user` is that of the
- * person who runs it. Neither falls back to another key.
- */
-export type AgentKeyChoice = 'agent' | 'user';
-
-/**
- * The choice by slot. A slot is a tool that takes a key, by its plugin key, or `web_search`. A tool
- * without an entry uses the deployment's key, and the person's where there is none.
- */
-export type AgentToolKeys = Record<string, AgentKeyChoice>;
-
-/** One field of a slot's key, as an editor fills it in. */
-export interface AgentSecretField {
-  name: string;
-  required: boolean;
-  /** Whether the value is a secret. An address or an index name is not. */
-  sensitive: boolean;
+/** Who may use a secret of an agent. */
+export interface AgentSecretUses {
+  /** Commands on connected computers, which find it in the variable of its name. */
+  coding: boolean;
 }
 
-/** What is known of the key saved for a slot. It never holds a value or a part of one. */
-export interface AgentSecretSummary {
-  fields: string[];
-  updatedAt?: string;
-  /** Who saved it, while that account exists. */
+/** A secret of an agent, as its editors see it. It never holds the value or a part of it. */
+export interface AgentSecret {
+  name: string;
+  /** The only hosts that receive the value from a command, in a request header. */
+  hosts: string[];
+  uses: AgentSecretUses;
+  /** For people who enter a value of their own, who can all read it. */
+  note?: string;
+  /** Whether a value is there. */
+  saved: boolean;
+  /** Why a value that was saved is gone. */
+  lost?: 'account_deleted';
+  setAt?: string;
+  /** Who saved the value, while that account exists. */
   setBy?: { id: string; name?: string };
 }
 
-export interface AgentSecretStatus {
-  slot: string;
-  /** Whether the agent still has the tool. A key without one stays until it is removed. */
-  attached: boolean;
-  choice?: AgentKeyChoice;
-  fields: AgentSecretField[];
-  secret?: AgentSecretSummary;
-  /** Why a key that was saved is gone. */
-  lost?: 'account_deleted';
-}
-
-/** Who may run the agent, and so spends its keys. */
+/** Who may run the agent, and so has it use its secrets. */
 export interface AgentSecretAudience {
   public: boolean;
   users: number;
@@ -1352,18 +1334,65 @@ export interface AgentSecretAudience {
 }
 
 export interface AgentSecretsResponse {
-  slots: AgentSecretStatus[];
+  secrets: AgentSecret[];
   audience: AgentSecretAudience;
+  limits: { maxPerAgent: number; maxNoteLength: number };
 }
 
 export interface AgentSecretRequest {
   agentId: string;
-  slot: string;
+  name: string;
 }
 
-/** The whole key of a slot. What it leaves out is not kept from the key before it. */
+/** Without a value, the one that is saved stays. */
 export interface SaveAgentSecretRequest extends AgentSecretRequest {
-  fields: Record<string, string>;
+  hosts: string[];
+  uses: AgentSecretUses;
+  note?: string;
+  value?: string;
+}
+
+/** Why a request for a secret was refused. The client has a text for each. */
+export type AgentSecretRefusal =
+  | 'agent_not_found'
+  | 'secret_not_found'
+  | 'secrets_disabled'
+  | 'invalid_request'
+  | 'invalid_name'
+  | 'invalid_value'
+  | 'invalid_hosts'
+  | 'hosts_needed'
+  | 'note_too_long'
+  | 'name_taken'
+  | 'too_many_secrets'
+  | 'value_needed'
+  | 'internal_error';
+
+/**
+ * A secret of an agent for which this person can save a value of their own. It is used where they
+ * run the agent on their own computer.
+ */
+export interface OwnAgentSecret {
+  agentId: string;
+  /** Missing where the person can no longer open the agent. */
+  agentName?: string;
+  name: string;
+  /** Where the value is sent. With a saved value, only the hosts that were there when it was saved. */
+  hosts: string[];
+  /** Hosts that an editor added since. The value goes there once the person saves it again. */
+  newHosts?: string[];
+  note?: string;
+  setAt?: string;
+}
+
+export interface OwnAgentSecretsResponse {
+  secrets: OwnAgentSecret[];
+}
+
+/** `hosts` are the ones the person was shown. */
+export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
+  value: string;
+  hosts: string[];
 }
 
 export type TAgentsMap = Record<string, Agent | undefined>;
@@ -1408,7 +1437,6 @@ export type AgentCreateParams = {
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
-  | 'tool_keys'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'
@@ -1455,7 +1483,6 @@ export type AgentUpdateParams = {
   | 'subagents'
   | 'memory_scope'
   | 'memory_access'
-  | 'tool_keys'
   | 'text_only'
   | 'allow_parameter_overrides'
   | 'allow_caller_instructions'

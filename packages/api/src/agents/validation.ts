@@ -8,7 +8,6 @@ import {
   MemoryScope,
   MemoryAccess,
   SkillsScope,
-  Constants,
   getMaxSubagents,
   agentGitIdentitySchema,
   automationLimitsSchema,
@@ -305,22 +304,6 @@ const agentInstructionsPromptFieldSchema: z.ZodOptional<
   z.ZodNullable<typeof agentInstructionsPromptSchema>
 > = agentInstructionsPromptSchema.nullable().optional();
 
-/** More slots than an agent has tools that take a key. */
-const MAX_KEY_SLOTS = 200;
-
-/** Whose key each tool uses, by slot. MCP servers have no slot, so a choice for one is refused. */
-export const agentToolKeysSchema: z.ZodRecord<z.ZodString, EnumOf<'agent' | 'user'>> = z
-  .record(
-    z
-      .string()
-      .min(1)
-      .max(256)
-      .regex(/^[^$]/)
-      .refine((slot) => !slot.startsWith(Constants.mcp_prefix), 'MCP servers take no choice'),
-    z.enum(['agent', 'user']),
-  )
-  .refine((slots) => Object.keys(slots).length <= MAX_KEY_SLOTS, 'Too many choices');
-
 /** Fields shared by the agent create and update schemas. */
 type AgentBaseShape = {
   name: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -339,7 +322,6 @@ type AgentBaseShape = {
   allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   memory_access: z.ZodOptional<z.ZodNullable<z.ZodEnum<typeof MemoryAccess>>>;
-  tool_keys: z.ZodOptional<typeof agentToolKeysSchema>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
   edges: z.ZodOptional<z.ZodArray<typeof graphEdgeSchema>>;
@@ -384,7 +366,6 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** `null` goes back to what the entry point does. */
   memory_access: z.nativeEnum(MemoryAccess).nullable().optional(),
-  tool_keys: agentToolKeysSchema.optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),
   edges: z.array(graphEdgeSchema).optional(),

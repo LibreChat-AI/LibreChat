@@ -1061,9 +1061,9 @@ export enum AgentCapabilities {
    * in `endpoints.agents.capabilities`. Also needs `endpoints.agents.events`. Limits:
    * `endpoints.agents.subscribe`. */
   subscribe = 'subscribe',
-  /** Lets an agent's editors choose whose key a tool uses and save one for the agent itself.
-   * Without it, a tool with such a choice does not run. Limits: `endpoints.agents.toolKeys`. */
-  tool_keys = 'tool_keys',
+  /** Lets an agent's editors save secrets that its commands use without reading them. Without it,
+   * none is saved or used. Limits: `endpoints.agents.secrets`. */
+  secrets = 'secrets',
 }
 
 /**
@@ -1270,7 +1270,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.ask_user_question,
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
-  AgentCapabilities.tool_keys,
+  AgentCapabilities.secrets,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -2661,17 +2661,17 @@ export const subscribeToolsConfigSchema = automationLimitsSchema
   });
 export type TSubscribeToolsConfig = z.infer<typeof subscribeToolsConfigSchema>;
 
-/** Limits for the keys saved for an agent when the operator sets none. */
-export const TOOL_KEY_LIMITS = { maxValueLength: 8192, maxPerAgent: 50 } as const;
+/** Limits for the secrets of an agent when the operator sets none. */
+export const AGENT_SECRET_LIMITS = { maxPerAgent: 20, maxNoteLength: 300 } as const;
 
-/** `endpoints.agents.toolKeys`: limits for the keys that editors save for an agent. */
-export const toolKeysConfigSchema = z.object({
-  /** Characters in one value. */
-  maxValueLength: z.number().int().min(1).max(65_536).default(TOOL_KEY_LIMITS.maxValueLength),
-  /** Tools of one agent that may have a key of their own. */
-  maxPerAgent: z.number().int().min(1).max(1000).default(TOOL_KEY_LIMITS.maxPerAgent),
+/** `endpoints.agents.secrets`: limits for the secrets that editors save for an agent. */
+export const agentSecretsConfigSchema = z.object({
+  /** Secrets of one agent. A connected computer takes at most 20 for one command. */
+  maxPerAgent: z.number().int().min(1).max(20).default(AGENT_SECRET_LIMITS.maxPerAgent),
+  /** Characters in the note that people see where they enter a value of their own. */
+  maxNoteLength: z.number().int().min(0).max(2000).default(AGENT_SECRET_LIMITS.maxNoteLength),
 });
-export type TToolKeysConfig = z.infer<typeof toolKeysConfigSchema>;
+export type TAgentSecretsConfig = z.infer<typeof agentSecretsConfigSchema>;
 
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
@@ -3325,7 +3325,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       builder: agentBuilderConfigSchema.optional(),
       schedule: scheduleToolsConfigSchema.optional(),
       subscribe: subscribeToolsConfigSchema.optional(),
-      toolKeys: toolKeysConfigSchema.optional(),
+      secrets: agentSecretsConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z

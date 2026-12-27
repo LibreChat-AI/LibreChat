@@ -111,9 +111,7 @@ const { Calculator } = require('@librechat/agents');
 const { Tools, Constants } = require('librechat-data-provider');
 const { ASK_USER_QUESTION_TOOL_NAME, STANDARD_MCP_CAPABILITY_PROFILE } = require('@librechat/api');
 
-const { encryptV3 } = require('@librechat/data-schemas');
-const { tool } = require('@librechat/agents/langchain/tools');
-const { User, Agent, AgentSecret } = require('~/db/models');
+const { User, Agent } = require('~/db/models');
 const PluginService = require('~/server/services/PluginService');
 const { loadTools, loadToolWithAuth } = require('./handleTools');
 const { StructuredSD, availableTools, FluxAPI } = require('../');
@@ -1205,96 +1203,6 @@ describe('Tool Handlers', () => {
 
       expect(toolMap[Tools.web_search]).toBeUndefined();
       expect(mockCreateSearchTool).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('whose key a tool uses', () => {
-    const agent = (tool_keys) => ({ id: 'agent_keys', tool_keys });
-    const load = (tools, tool_keys, webSearch) =>
-      loadTools({
-        user: fakeUser._id.toString(),
-        agent: agent(tool_keys),
-        tools,
-        webSearch,
-        options: { req: { user: { id: fakeUser._id.toString(), role: 'USER' }, body: {} } },
-      }).then(({ loadedTools }) => loadedTools);
-    const save = async (slot, values) =>
-      AgentSecret.create({
-        agentId: 'agent_keys',
-        slot,
-        fields: Object.keys(values),
-        value: await encryptV3(JSON.stringify(values)),
-        setBy: 'editor',
-      });
-
-    beforeEach(async () => {
-      await AgentSecret.deleteMany({});
-      process.env.FLUX_API_KEY = 'made-up-deployment-key';
-      process.env.SD_WEBUI_URL = 'http://operator.example.test';
-      PluginService.getUserPluginAuthValue.mockResolvedValue('made-up-person-key');
-    });
-    afterEach(() => {
-      delete process.env.FLUX_API_KEY;
-      delete process.env.SD_WEBUI_URL;
-      PluginService.getUserPluginAuthValue.mockReset();
-    });
-
-    it.each([
-      ['the deployment, without a choice', undefined, 'made-up-deployment-key'],
-      ['the agent', { flux: 'agent' }, 'made-up-agent-key'],
-      ['the person', { flux: 'user' }, 'made-up-person-key'],
-    ])('is that of %s', async (_name, keys, expected) => {
-      await save('flux', { FLUX_API_KEY: 'made-up-agent-key' });
-      const [flux] = await load(['flux'], keys);
-      expect(flux).toBeInstanceOf(FluxAPI);
-      expect(flux.apiKey).toBe(expected);
-    });
-
-    it('reads no key of an agent for a tool without a choice', async () => {
-      const find = jest.spyOn(AgentSecret, 'findOne');
-      await load(['flux', 'calculator'], { google: 'agent' });
-      expect(find).not.toHaveBeenCalled();
-      find.mockRestore();
-    });
-
-    it('says why the tool does not run instead of taking another key', async () => {
-      const [flux] = await load(['flux'], { flux: 'agent' });
-      expect(flux).not.toBeInstanceOf(FluxAPI);
-      expect(flux.name).toBe('flux');
-      await expect(flux.invoke({ prompt: 'a cat' })).rejects.toThrow(/none is saved/);
-    });
-
-    it('treats an address that an editor saved as one from outside', async () => {
-      await save('stable-diffusion', { SD_WEBUI_URL: 'http://editor.example.test' });
-      const [own] = await load(['stable-diffusion'], { 'stable-diffusion': 'agent' });
-      expect(own.url).toBe('http://editor.example.test');
-      expect(own.isUserProvidedEndpoint).toBe(true);
-      const [operator] = await load(['stable-diffusion'], {});
-      expect(operator.isUserProvidedEndpoint).toBe(false);
-    });
-
-    it('searches the web with the keys of the agent alone', async () => {
-      await save('web_search', { serperApiKey: 'made-up-serper', firecrawlApiKey: 'made-up-fire' });
-      mockCreateSearchTool.mockImplementationOnce(() =>
-        tool(async () => 'found made-up-serper', {
-          name: 'web_search',
-          description: 'A made-up search',
-          schema: { type: 'object', properties: {} },
-        }),
-      );
-      mockLoadWebSearchAuth.mockClear();
-      const [search] = await load(
-        [Tools.web_search],
-        { [Tools.web_search]: 'agent' },
-        { serperApiKey: '${SERPER_API_KEY}', firecrawlApiKey: '${FIRECRAWL_API_KEY}' },
-      );
-      expect(mockLoadWebSearchAuth).not.toHaveBeenCalled();
-      expect(mockCreateSearchTool.mock.calls.at(-1)[0]).toMatchObject({
-        serperApiKey: 'made-up-serper',
-        firecrawlApiKey: 'made-up-fire',
-        jinaApiKey: '',
-      });
-      await expect(search.invoke({})).resolves.toBe('found [secret]');
     });
   });
 

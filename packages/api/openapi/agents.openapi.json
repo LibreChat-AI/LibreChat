@@ -2833,22 +2833,6 @@
               }
             ]
           },
-          "tool_keys": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "pattern": "^[^$]"
-            },
-            "additionalProperties": {
-              "type": "string",
-              "enum": [
-                "agent",
-                "user"
-              ]
-            }
-          },
           "agent_ids": {
             "type": "array",
             "items": {
@@ -3403,22 +3387,6 @@
                 "type": "null"
               }
             ]
-          },
-          "tool_keys": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "pattern": "^[^$]"
-            },
-            "additionalProperties": {
-              "type": "string",
-              "enum": [
-                "agent",
-                "user"
-              ]
-            }
           },
           "agent_ids": {
             "type": "array",
@@ -4012,22 +3980,6 @@
                 "type": "null"
               }
             ]
-          },
-          "tool_keys": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "pattern": "^[^$]"
-            },
-            "additionalProperties": {
-              "type": "string",
-              "enum": [
-                "agent",
-                "user"
-              ]
-            }
           },
           "agent_ids": {
             "type": "array",
