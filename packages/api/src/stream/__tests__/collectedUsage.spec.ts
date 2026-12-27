@@ -398,7 +398,7 @@ describe('AbortJob - Text and CollectedUsage', () => {
     expect(abortResult.finalEvent).toEqual(
       expect.objectContaining({
         earlyAbort: false,
-        conversation: { conversationId: streamId },
+        conversation: { conversationId: streamId, title: 'New Chat' },
         requestMessage: expect.objectContaining({
           messageId: 'user-message-1',
         }),
