@@ -73,12 +73,11 @@ export async function reconcileCodeEnvironmentLifecycle({
       upperId?: Types.ObjectId | null;
     }>('code_environment_reconciliation');
     const checkpointId = 'agent-reference-cleanup';
-    await checkpoints.updateOne(
+    const checkpoint = await checkpoints.findOneAndUpdate(
       { _id: checkpointId },
       { $setOnInsert: { lastId: null } },
-      { upsert: true },
+      { upsert: true, returnDocument: 'after', includeResultMetadata: false },
     );
-    const checkpoint = await checkpoints.findOne({ _id: checkpointId });
     const lastId = checkpoint?.lastId ?? null;
     let upperId = checkpoint?.upperId;
     if (upperId == null) {
