@@ -1287,6 +1287,44 @@ describe('useAutoSave — typing as a run finishes', () => {
     expect(actualUtils.getDraft('convo-2')).toBe('looks good');
   });
 
+  it('forgets the words a rerun carried once it has ended', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'continue');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: false });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: false });
+    });
+    /** A run started elsewhere is found under way on the way back. */
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'something else';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('continue');
+  });
+
   it('still restores the pending draft when a run starts under an empty composer', () => {
     const textAreaRef = makeTextAreaRef();
     const { rerender } = renderHook(

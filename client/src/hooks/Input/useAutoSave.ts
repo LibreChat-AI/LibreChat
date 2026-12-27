@@ -539,10 +539,10 @@ export const useAutoSave = ({
      * conversation's record, which by then was their only copy.
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
-    if (startsRun) {
+    if (startsRun || endsRun) {
       carriedRef.current = {
         id: conversationDraftId ?? '',
-        text: textAreaRef?.current?.value ?? '',
+        text: startsRun ? (textAreaRef?.current?.value ?? '') : '',
       };
     }
     const sameComposerPhase =
