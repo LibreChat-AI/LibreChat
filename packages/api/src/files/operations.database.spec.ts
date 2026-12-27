@@ -3,8 +3,8 @@ import path from 'node:path';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import { createMethods, createModels } from '@librechat/data-schemas';
 import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { createMethods, createModels, runAsSystem } from '@librechat/data-schemas';
 import type { CodeFileCommitData, FileProvisionCommit, IMongoFile } from '@librechat/data-schemas';
 import type { AxiosInstance } from 'axios';
 import { createFileProvisionRecovery, withFileProvisioning, withFileDeletion } from './operations';
@@ -13,6 +13,7 @@ import { createLocalFileDeleter } from '~/storage/local';
 import { createVectorFileUploader } from './rag/upload';
 import { finalizeFileDeletion } from './finalize';
 import { createVectorFileDeleter } from './rag';
+import { startTrashPurge } from './trash';
 
 let mongo: MongoMemoryServer;
 let directory: string;
@@ -745,14 +746,9 @@ describe('deleting a file whose search upload failed without a clear outcome', (
     return storage;
   }
 
-  async function remove(
-    storage: Parameters<typeof createDeleteFileWithSecondaryStorage>[0]['fileStorage'],
-    {
-      vectors = jest.fn().mockResolvedValue({ status: 200 }),
-      hours = 24,
-      baseUrl = 'http://rag',
-    } = {},
-  ) {
+  type Storage = Parameters<typeof createDeleteFileWithSecondaryStorage>[0]['fileStorage'];
+
+  function createDeleter(storage: Storage, vectors: jest.Mock, baseUrl = 'http://rag') {
     const primary = jest.fn(async () => ({ deleted: true }));
     const deleteFile = createDeleteFileWithSecondaryStorage({
       source: FileSources.local,
@@ -768,6 +764,18 @@ describe('deleting a file whose search upload failed without a clear outcome', (
       fileStorage: storage,
       logger: { warn: jest.fn() },
     });
+    return { deleteFile, primary };
+  }
+
+  async function remove(
+    storage: Storage,
+    {
+      vectors = jest.fn().mockResolvedValue({ status: 200 }),
+      hours = 24,
+      baseUrl = 'http://rag',
+    } = {},
+  ) {
+    const { deleteFile, primary } = createDeleter(storage, vectors, baseUrl);
     const req = {
       user: { id: scope.userId },
       config: { fileConfig: { vectorUploadSettleHours: hours } },
@@ -853,6 +861,74 @@ describe('deleting a file whose search upload failed without a clear outcome', (
     );
     expect((await remove(storage, { hours: 48 })).error).not.toBeNull();
     expect((await remove(storage)).error).toBeNull();
+  });
+
+  it('is purged from Trash later without a request, once its vectors are gone', async () => {
+    const storage = await stick({ data: failed });
+    storage.recovery = createFileProvisionRecovery();
+    const trashedAt = new Date(Date.now() - 48 * 3_600_000);
+    await expect(
+      methods.trashFile(
+        { ...scope, fileId: file.file_id },
+        trashedAt,
+        new Date(trashedAt.getTime() + 24 * 3_600_000),
+        trashedAt,
+      ),
+    ).resolves.toBe(true);
+    const vectors = jest.fn().mockRejectedValue(httpError(503));
+    const { deleteFile, primary } = createDeleter(storage, vectors);
+
+    /** One scheduled run, which only knows the record it claimed. */
+    const purge = async () => {
+      let finish: () => void;
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      const handle = startTrashPurge(
+        {},
+        {
+          runAsSystem,
+          claimTrashedFile: methods.claimTrashedFile,
+          retryTrashedFile: methods.retryTrashedFile,
+          processDeleteRequest: async ({ req, files }) => {
+            const [record] = files;
+            const deleted = await deleteFile(req, record as never).then(
+              () => true,
+              () => false,
+            );
+            const outcome = await finalizeFileDeletion(
+              {
+                deletedFileIds: deleted ? [record.file_id] : [],
+                failedFileIds: deleted ? [] : [record.file_id],
+                files,
+                userId: req.user.id,
+                tenantId: req.user.tenantId,
+              },
+              {
+                deleteFiles: methods.deleteFiles,
+                removeAgentResourceFilesFromAllAgents: jest.fn(),
+                logger: { error: jest.fn() },
+              },
+            );
+            finish();
+            return outcome;
+          },
+        },
+      );
+      await finished;
+      await handle.stop();
+    };
+
+    await purge();
+    expect(primary).not.toHaveBeenCalled();
+    expect((await stored())?.storageOperations?.provisioning).toHaveLength(1);
+
+    vectors.mockReset().mockResolvedValue({ status: 200 });
+    await purge();
+    expect(vectors.mock.calls.map(([, config]) => config.params?.entity_id)).toEqual([
+      namespace,
+      undefined,
+    ]);
+    expect(primary).toHaveBeenCalledTimes(1);
+    expect(await stored()).toBeNull();
   });
 
   it('never touches vectors or the file for a lock written by an older version', async () => {
