@@ -23,7 +23,7 @@ import type { ChatCompletionRunEnvelope } from '../envelope';
 import type { OpenAIResponseContext } from '../openai/types';
 import type { MessageDeltaData } from '../openai/handlers';
 import type { OpenAIRunContextParams } from './prompt';
-import type { RemoteRunStep } from './run';
+import type { RemoteRun, RemoteRunStep } from './run';
 import {
   inspectContent,
   extractSkillContent,
@@ -288,6 +288,7 @@ export async function runRemoteChat(
   let hasVideo = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
   let runFileTurn: RemoteRunFileTurn | undefined;
+  let isSpent: RemoteRun['isSpent'] | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -322,7 +323,8 @@ export async function runRemoteChat(
     },
     handleExecutionError: (error, signal) => {
       failure.log(error, signal);
-      return output.executionError(error, failure.describe(error, failureAgents, hasVideo));
+      const told = failure.describe(error, failureAgents, hasVideo);
+      return output.executionError(error, told, isSpent?.() === true);
     },
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -650,6 +652,7 @@ export async function runRemoteChat(
         },
         services,
       );
+      isSpent = run.isSpent;
       const ending = await completeOpenAIToolCalls(projection, run.execute);
       /** The protocol has no reason of its own for the steps of an agent. */
       const finish = ending === 'step_limit' ? 'length' : (ending ?? 'stop');

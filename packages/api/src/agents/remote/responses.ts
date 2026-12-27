@@ -23,8 +23,8 @@ import type { RemoteFailureAgent } from '../failures/remote';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
 import type { SubagentBuffers } from '../aggregation';
+import type { RemoteRun, RemoteRunStep } from './run';
 import type { Response } from '../responses/types';
-import type { RemoteRunStep } from './run';
 import {
   inspectContent,
   extractSkillContent,
@@ -440,8 +440,9 @@ export async function runRemoteResponse(
   let artifactWritesCovered = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
   let runFileTurn: RemoteRunFileTurn | undefined;
+  let isSpent: RemoteRun['isSpent'] | undefined;
   /** Set once the caller's stream is open. From then on a failure is told there. */
-  let failStream: Parameters<RemoteResponsesOutput['executionError']>[2];
+  let failStream: Parameters<RemoteResponsesOutput['executionError']>[3];
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -478,6 +479,7 @@ export async function runRemoteResponse(
         return output.executionError(
           error,
           failure.describe(error, failureAgents, hasVideo),
+          isSpent?.() === true,
           failStream,
         );
       }),
@@ -953,6 +955,7 @@ export async function runRemoteResponse(
           },
           services,
         );
+        isSpent = answer.isSpent;
         const ending = await execute();
         return {
           run,
