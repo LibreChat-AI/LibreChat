@@ -85,7 +85,7 @@ describe('terminal agent-run error logging', () => {
         JSON.stringify({
           type: 'upstream_model_error',
           status: 400,
-          message: '400 Request rejected: this prompt cannot be masked safely',
+          message: 'Request rejected: this prompt cannot be masked safely',
         }),
     );
   });
@@ -1039,6 +1039,11 @@ describe('provider errors a reader is shown', () => {
       }),
       'Deserialization error: stop must be a list',
     ],
+    [
+      'an OpenAI-compatible provider, whose library puts the status in front',
+      failure('400 Stand-in refusal: the 400 is its own.', { status: 400 }),
+      'Stand-in refusal: the 400 is its own.',
+    ],
   ])('shows only the provider sentence: %s', (_name, error, sentence) => {
     expect(payload(show(error))).toMatchObject({
       type: ErrorTypes.UPSTREAM_MODEL_ERROR,
@@ -1076,6 +1081,16 @@ describe('provider errors a reader is shown', () => {
       failure('Google request failed with status code 429: ', { response: { status: 429 } }),
     ],
     ['no body and no status', failure('(no status code or body)', { code: 'rate_limit_exceeded' })],
+    [
+      'the sentence Vertex writes when it kept no body',
+      failure('Google request failed with status code 429', { response: { status: 429 } }),
+    ],
+    [
+      'the line Google writes for a gateway page',
+      failure('[GoogleGenerativeAI Error]: Google request failed: 502 Bad Gateway', {
+        status: 502,
+      }),
+    ],
     ['a very long HTML page', failure(`502 <html>${'a'.repeat(40_000)}</html>`, { status: 502 })],
     [
       'a very long HTML page from Vertex',
@@ -1157,7 +1172,7 @@ describe('provider errors a reader is shown', () => {
 
     const shown = payload(observer.getUserFacingError(error, () => 'fallback'));
 
-    expect(shown.message).toBe('400 Bad key: AIza[RE');
+    expect(shown.message).toBe('Bad key: AIza[REDACT');
   });
 
   it('does not call a refusal of its own a provider rate limit', () => {

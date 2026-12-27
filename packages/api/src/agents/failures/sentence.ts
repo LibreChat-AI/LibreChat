@@ -10,8 +10,10 @@ const MAX_LONG_CHARS = 4 * MAX_BODY_CHARS;
 const KEY_MARGIN = 4096;
 
 const GOOGLE_PREFIX = '[GoogleGenerativeAI Error]: ';
-/** Vertex states the status in a sentence of its own and appends the response body. */
-const VERTEX_BODY = /^Google request failed with status code (\d{3}):(?:\s+|$)/;
+/** Vertex states the status in a sentence of its own, with the response body after it if any. */
+const VERTEX_BODY = /^Google request failed with status code (\d{3})(?::(?:\s+|$)|$)/;
+/** What Google's own transport writes when the response holds no message, as a gateway page does. */
+const GOOGLE_STATUS_LINE = /^Google request failed: \d{3}(?: [A-Za-z' -]+)?$/;
 /** OpenAI and Anthropic open their messages with the status. */
 const STATUS_PREFIX = /^(\d{3})(?:\s+|$)/;
 /** What the SDKs write themselves when there is nothing in the response to quote. */
@@ -131,7 +133,8 @@ function readSentence(raw: string, status?: number, drop?: StatusDrop): string |
   }
   const prefix = STATUS_PREFIX.exec(text);
   const body = prefix == null ? text : text.slice(prefix[0].length).trim();
-  if (body === '' || NOTHING_SAID.has(body) || HTML_PAGE.test(body)) {
+  const silent = body === '' || NOTHING_SAID.has(body) || GOOGLE_STATUS_LINE.test(body);
+  if (silent || HTML_PAGE.test(body)) {
     return undefined;
   }
   const fromResponse = prefix != null && (status == null || Number(prefix[1]) === status);
