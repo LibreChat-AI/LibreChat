@@ -5234,7 +5234,9 @@ export function createConversationMethods(
             if (removed === ids.length) continue;
             /* Short of the whole group, only a read says which of them are still there. */
             const left = new Set<string>(
-              await Conversation.distinct('conversationId', { user, conversationId: { $in: ids } }),
+              await retryCascadeOperation(() =>
+                Conversation.distinct('conversationId', { user, conversationId: { $in: ids } }),
+              ),
             );
             drop(ids.filter((id) => !left.has(id)));
           }

@@ -5118,6 +5118,10 @@ describe('Conversation Operations', () => {
           {
             beforeDelete: async () => {
               await deleteConvos('user123', { conversationId: chats[0].conversationId });
+              /* The read that finds which chats of that command are left fails once. */
+              jest
+                .spyOn(Conversation, 'distinct')
+                .mockRejectedValueOnce(new Error('lookup unavailable'));
             },
           },
         ),
