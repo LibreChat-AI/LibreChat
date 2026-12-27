@@ -425,9 +425,7 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
       let promptIds: readonly string[] | undefined;
       if (collectPromptIds) {
         try {
-          promptIds = (await withPromptStage('read', () => store.getPrompts(groupId))).map(
-            (revision) => revision._id,
-          );
+          promptIds = await withPromptStage('read', () => store.getPromptIds(groupId));
         } catch (error) {
           logger.error('[deletePromptGroup] Failed to read revisions for group', {
             groupId,
