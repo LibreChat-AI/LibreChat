@@ -94,3 +94,59 @@ describe('console transport level', () => {
     }
   });
 });
+
+describe('console output of a protected request', () => {
+  const secret = 'ada.lovelace@example.org';
+  const print = async (
+    json: string | undefined,
+    write: (logger: winston.Logger, mark: symbol) => void,
+  ) => {
+    const transport = await loadConsoleTransport({
+      LOG_TO_FILE: 'false',
+      DEBUG_CONSOLE: undefined,
+      CONSOLE_LOG_LEVEL: undefined,
+      CONSOLE_JSON: json,
+    });
+    const { default: logger } = await import('./winston');
+    const { FINDING_LOG, withProtectedTelemetryScope } = await import('./protectedLogs');
+    const { tenantStorage } = await import('./tenantContext');
+    const lines: string[] = [];
+    transport.log = (info: winston.Logform.TransformableInfo, next: () => void) => {
+      lines.push(String(info[Symbol.for('message')]));
+      next();
+    };
+    tenantStorage.run({ requestId: 'req-1' }, () =>
+      withProtectedTelemetryScope({}, () => write(logger, FINDING_LOG)),
+    );
+    return lines;
+  };
+
+  it.each([undefined, 'true'])(
+    'shows the known code of an error with CONSOLE_JSON=%s',
+    async (json) => {
+      const error = Object.assign(new Error(secret), { code: 'ECONNREFUSED', status: 502 });
+      const lines = await print(json, (logger) => {
+        logger.info(secret);
+        logger.error(`Failed for ${secret}`, error);
+      });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('status 502 · error ECONNREFUSED');
+      expect(lines[0]).toContain('req-1');
+      expect(lines[0]).not.toContain(secret);
+    },
+  );
+
+  it.each([undefined, 'true'])('shows a filter finding with CONSOLE_JSON=%s', async (json) => {
+    const finding = { ruleId: 'bearer_header', source: 'message', occurrences: 1 };
+    const lines = await print(json, (logger, mark) => {
+      logger.info(`Audit-only finding ${JSON.stringify(finding)}`, {
+        ...finding,
+        text: secret,
+        [mark]: true,
+      });
+    });
+    expect(lines).toHaveLength(1);
+    for (const part of ['bearer_header', 'message', 'req-1']) expect(lines[0]).toContain(part);
+    expect(lines[0]).not.toContain(secret);
+  });
+});
