@@ -4694,6 +4694,7 @@ async function handleCreateFileCall(
     oldContent: current.status === 'present' ? current.oldContent : undefined,
     fileId: current.status === 'present' ? current.fileId : undefined,
     created: current.status === 'missing',
+    signal,
   });
 }
 

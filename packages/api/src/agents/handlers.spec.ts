@@ -7775,6 +7775,29 @@ describe('createToolExecuteHandler', () => {
       expect(updateSkill).not.toHaveBeenCalled();
     });
 
+    it('does not create a bundled skill file after a Stop', async () => {
+      const controller = new AbortController();
+      const saveSkillFileContent = jest.fn();
+      const handler = makeAuthoringHandler({
+        runSignal: controller.signal,
+        getSkillByName: jest.fn(async () => stoppedSkill),
+        getSkillFileByPath: jest.fn(async () => {
+          controller.abort();
+          return null;
+        }),
+        saveSkillFileContent,
+      });
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'stopped_bundled_create',
+          name: 'create_file',
+          args: { path: 'skills/bounded-skill/references/new.md', content: '# New' },
+        },
+      ]);
+      expect(result.status).toBe('error');
+      expect(saveSkillFileContent).not.toHaveBeenCalled();
+    });
+
     it('blocks authoring hidden skills unless they were primed this turn', async () => {
       const updateSkill = jest.fn();
       const handler = makeAuthoringHandler(
