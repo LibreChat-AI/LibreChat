@@ -7158,7 +7158,11 @@ const endpointsSchema = z
     [EModelEndpoint.openAI]: modelListEndpointSchema
       .extend({
         addParams: z
-          .object({ prompt_cache_options: openAICacheOptionsSchema.optional() })
+          .object({
+            prompt_cache_options: openAICacheOptionsSchema.optional(),
+            /** Decides the API for every request, for a reverse proxy LibreChat cannot tell apart. */
+            useResponsesApi: z.boolean().optional(),
+          })
           .optional(),
       })
       .optional(),
@@ -8524,6 +8528,14 @@ export enum ErrorTypes {
    */
   CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
   /**
+   * The code environment did not take a file that the code of this turn needs.
+   */
+  CODE_FILES_REFUSED = 'code_files_refused',
+  /**
+   * The same, when the only reason was the code environment's rate limit.
+   */
+  CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
+  /**
    * The server that was writing the answer is gone.
    */
   RUN_PROCESS_LOST = 'run_process_lost',
@@ -8687,6 +8699,10 @@ export enum ErrorTypes {
    * Provider accepted the request, then sent nothing for longer than the model response timeout
    */
   MODEL_STREAM_STALLED = 'model_stream_stalled',
+  /**
+   * Provider refuses tools on Chat Completions while the model reasons
+   */
+  REASONING_TOOLS_REFUSED = 'reasoning_tools_refused',
   /**
    * An agent model provider failed and the run could not recover.
    */

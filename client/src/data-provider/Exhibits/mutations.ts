@@ -38,11 +38,14 @@ export const useSaveArtifactLinkMutation = (id: string) => {
   return useMutation<TArtifactLink, unknown, TSaveArtifactLink>(
     (payload) => dataService.saveArtifactLink(id, payload),
     {
-      onSuccess: (link) =>
+      onSuccess: (link) => {
         client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], (state) => ({
           ...state,
           link,
-        })),
+        }));
+        /** The library marks the ones that have a link. */
+        void client.invalidateQueries([QueryKeys.artifacts]);
+      },
       onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
     },
   );
@@ -53,11 +56,13 @@ export const useWithdrawArtifactLinkMutation = (id: string) => {
   return useMutation<{ withdrawn: boolean }, unknown, void>(
     () => dataService.withdrawArtifactLink(id),
     {
-      onSuccess: () =>
+      onSuccess: () => {
         client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], (state) => ({
           ...state,
           link: null,
-        })),
+        }));
+        void client.invalidateQueries([QueryKeys.artifacts]);
+      },
       onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
     },
   );

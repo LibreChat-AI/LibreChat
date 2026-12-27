@@ -2,9 +2,10 @@ import { PrincipalType } from 'librechat-data-provider';
 import type { AccessRoleIds, TPrincipal } from 'librechat-data-provider';
 
 /** Who can open a resource: only the viewer, only its owner (seen by an admin), chosen people
- *  or groups, or all users. `shared` where only a count is known, which all users add one to, and
- *  `unsaid` where the permissions do not tell the whole of it. */
-export type Audience = 'you' | 'owner' | 'some' | 'everyone' | 'shared' | 'unsaid';
+ *  or groups, all users, or with `linked` anyone who has its public link. `shared` where only a
+ *  count is known, which all users add one to, and `unsaid` where the permissions do not tell the
+ *  whole of it. */
+export type Audience = 'you' | 'owner' | 'some' | 'everyone' | 'linked' | 'shared' | 'unsaid';
 
 /** Reads the audience off the saved permissions, the same data the share dialog lists. */
 export function getAudience({

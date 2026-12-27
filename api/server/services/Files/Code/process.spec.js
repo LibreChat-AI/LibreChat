@@ -74,6 +74,7 @@ jest.mock('@librechat/api', () => {
       jest.requireActual('@librechat/api').releasePreparedCodeOutputBuffer,
     confirmFileProvision: jest.requireActual('@librechat/api').confirmFileProvision,
     processCodeOutput: jest.requireActual('@librechat/api').processCodeOutput,
+    createOwnedFileWriter: jest.requireActual('@librechat/api').createOwnedFileWriter,
     createSandboxTextReader: jest.requireActual('@librechat/api').createSandboxTextReader,
     prepareCodeOutputBufferForInspection:
       jest.requireActual('@librechat/api').prepareCodeOutputBufferForInspection,
@@ -223,6 +224,8 @@ jest.mock('@librechat/agents', () => ({
 // Mock models
 const mockClaimCodeFile = jest.fn();
 const mockCommitCodeFile = jest.fn();
+const mockIsOwnerActive = jest.fn(async () => true);
+const mockDeleteFile = jest.fn();
 const mockUpdateFile = jest.fn();
 const mockAcquireFileProvision = jest.fn(async () => true);
 const mockReleaseFileProvision = jest.fn(async () => true);
@@ -244,6 +247,8 @@ jest.mock('~/models', () => ({
   releaseFileProvision: (...args) => mockReleaseFileProvision(...args),
   commitFileProvision: (...args) => mockCommitFileProvision(...args),
   claimCodeFile: (...args) => mockClaimCodeFile(...args),
+  isAgentTriggerPrincipalActive: (...args) => mockIsOwnerActive(...args),
+  deleteFile: (...args) => mockDeleteFile(...args),
   commitCodeFile: mockCommitCodeFile,
 }));
 
@@ -693,6 +698,25 @@ describe('Code Process', () => {
         expect.objectContaining({ file_id: file.file_id }),
         100,
       );
+    });
+
+    it('stores nothing for an account whose deletion began while the code ran', async () => {
+      const saveBuffer = jest.fn();
+      getStrategyFunctions.mockReturnValue({ saveBuffer });
+      mockIsOwnerActive.mockResolvedValueOnce(false);
+
+      const { file } = await processCodeOutput({
+        ...baseParams,
+        preparedBuffer: Buffer.from('late output'),
+      });
+
+      /** Only the link to the sandbox copy, as after any other storage failure. */
+      expect(file).not.toHaveProperty('file_id');
+
+      const [claim] = mockClaimCodeFile.mock.calls[0];
+      expect(mockDeleteFile).toHaveBeenCalledWith(claim.file_id);
+      expect(saveBuffer).not.toHaveBeenCalled();
+      expect(mockCommitCodeFile).not.toHaveBeenCalled();
     });
 
     it('omits output when the storage commit is not confirmed', async () => {

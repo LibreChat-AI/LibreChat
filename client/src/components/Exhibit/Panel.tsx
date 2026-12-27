@@ -28,6 +28,7 @@ import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
 import useMembers from './embed/useMembers';
+import useLinked from './public/useLinked';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -222,6 +223,7 @@ export default function Panel({
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
+  const isLinked = useLinked(artifactId, known);
   const canKeep = canNote && can(PermissionBits.COMMENT | PermissionBits.EDIT);
   const isNoted = canNote && known?.isNoted === true;
   const markLabel = localize(isNoted ? 'com_ui_exhibit_notes' : 'com_ui_exhibit_mark');
@@ -477,6 +479,7 @@ export default function Panel({
               {can(PermissionBits.SHARE) && (
                 <GenericGrantAccessDialog
                   compact
+                  isLinked={isLinked}
                   /** Its icon and name still tell who has access where the word has no room. */
                   buttonClassName="@max-md/exhibit:[&>:last-child]:hidden"
                   resourceDbId={known._id}

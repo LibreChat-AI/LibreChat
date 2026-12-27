@@ -31,6 +31,7 @@ import {
 } from '../../protection/assistant';
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
 import { getContentFilterError } from '../../middleware/contentFilter';
+import { isCodeApiRateLimitError } from '../../utils/code';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
@@ -50,6 +51,16 @@ function getOutputProtectionFailure(error: unknown): string | undefined {
   }
   if (isAssistantProtectionError(error)) {
     return JSON.stringify({ type: ErrorTypes.ASSISTANT_OUTPUT_WITHHELD });
+  }
+}
+
+/** Files the code environment did not take. No model took part, so none may be named for it. */
+function getCodeFilesFailure(error: unknown): string | undefined {
+  if (isCodeApiRateLimitError(error)) {
+    return JSON.stringify({ type: ErrorTypes.CODE_FILES_RATE_LIMITED });
+  }
+  if (error instanceof Error && 'code' in error && error.code === ErrorTypes.CODE_FILES_REFUSED) {
+    return JSON.stringify({ type: ErrorTypes.CODE_FILES_REFUSED });
   }
 }
 
@@ -365,6 +376,8 @@ export function getUserFacingRequestError(
   if (isOutputTruncationError(error)) {
     return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
   }
+  const files = getCodeFilesFailure(error);
+  if (files != null) return files;
   if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return shortenErrorText(classified);
@@ -414,6 +427,8 @@ export function getUserFacingGenerationError(
   if (isOutputTruncationError(error)) {
     return JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
   }
+  const files = getCodeFilesFailure(error);
+  if (files != null) return files;
   const policyError = getContentFilterError(error);
   if (policyError != null) {
     return policyError.message;

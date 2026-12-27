@@ -20,6 +20,7 @@ import type { AxiosResponse } from 'axios';
 import type { TAuthContext } from '~/common';
 import type { FrameProps } from '../Frame';
 import { followExhibitAtom, settleExhibitAtom } from '../state';
+import { PublicLinksContext } from '../public/offer';
 import { AuthContext } from '~/hooks/AuthContext';
 import Panel from '../Panel';
 
@@ -39,6 +40,7 @@ jest.mock('librechat-data-provider', () => {
     getArtifact: jest.fn(),
     getArtifactFile: jest.fn(),
     getArtifactVersion: jest.fn(),
+    getArtifactLink: jest.fn(),
     reportArtifact: jest.fn(),
     publishArtifact: jest.fn(),
     getArtifactAddress: jest.fn(),
@@ -73,8 +75,16 @@ jest.mock('../markup/Layer', () => ({
 /** What answers the calls of a live page, which `Live.test.tsx` covers. */
 jest.mock('../live/Live', () => ({ __esModule: true, default: () => <p>{'Live bar'}</p> }));
 jest.mock('~/components/Sharing', () => ({
-  GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
-    <button type="button">{`Share ${resourceDbId}`}</button>
+  GenericGrantAccessDialog: ({
+    isLinked,
+    resourceDbId,
+  }: {
+    isLinked?: boolean;
+    resourceDbId: string;
+  }) => (
+    <button type="button" data-linked={isLinked}>
+      {`Share ${resourceDbId}`}
+    </button>
   ),
 }));
 let mockMayCreate: boolean;
@@ -124,6 +134,7 @@ const publish = jest.mocked(dataService.publishArtifact);
 const copied = jest.mocked(dataService.copyArtifact);
 const get = jest.mocked(dataService.getArtifact);
 const report = jest.mocked(dataService.reportArtifact);
+const link = jest.mocked(dataService.getArtifactLink);
 const onClose = jest.fn();
 const onAsk = jest.fn();
 const onHold = jest.fn();
@@ -205,6 +216,78 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
   expect(button('Show the newest version')).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+describe('the mark of a public link', () => {
+  const day = 86_400_000;
+  const linkUntil = (expiresAt: string | null) => ({
+    link: {
+      version: 1,
+      revision: 1,
+      expiresAt,
+      linkId: 'secret',
+      createdAt: '2026-12-01T09:00:00.000Z',
+    },
+  });
+  const openOffered = () =>
+    render(
+      <PublicLinksContext.Provider value={true}>
+        <QueryClientProvider
+          client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
+        >
+          <Host first={3} />
+        </QueryClientProvider>
+      </PublicLinksContext.Provider>,
+    );
+  const share = () => screen.getByRole('button', { name: 'Share db-id' });
+
+  it('is on the share button while the link lasts', async () => {
+    link.mockResolvedValue(linkUntil(null));
+    openOffered();
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'true'));
+    expect(link).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes when the link ends while the page is open', async () => {
+    link.mockResolvedValue(linkUntil(new Date(Date.now() + 1_500).toISOString()));
+    openOffered();
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'true'));
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'false'), {
+      timeout: 4_000,
+    });
+  });
+
+  it('stays with an end that is further away than a timer can wait', async () => {
+    link.mockResolvedValue(linkUntil(new Date(Date.now() + 90 * day).toISOString()));
+    openOffered();
+    await waitFor(() => expect(share()).toHaveAttribute('data-linked', 'true'));
+    await settle();
+    expect(share()).toHaveAttribute('data-linked', 'true');
+  });
+
+  it.each([
+    ['there is none', { link: null }],
+    ['it opens nothing', { link: { ...linkUntil(null).link, isBlocked: true as const } }],
+    ['it has ended', linkUntil(new Date(Date.now() - day).toISOString())],
+  ])('is missing when %s', async (_case, state) => {
+    link.mockResolvedValue(state);
+    openOffered();
+    await frame(3);
+    await settle();
+    expect(link).toHaveBeenCalledTimes(1);
+    expect(share()).toHaveAttribute('data-linked', 'false');
+  });
+
+  it('is not asked for where links are off, or for somebody who may not share', async () => {
+    const { unmount } = open(3);
+    await frame(3);
+    unmount();
+    permissions = PermissionBits.VIEW;
+    openOffered();
+    await frame(3);
+    await settle();
+    expect(link).not.toHaveBeenCalled();
+  });
 });
 
 it('has the live bar only for a version with calls', async () => {

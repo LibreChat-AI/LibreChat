@@ -22,6 +22,7 @@ import {
 } from '~/user/erasure';
 import { stopUserGenerations } from '~/user/generations';
 import { invalidatingConfigStore } from './cascade';
+import { AccountFilesError } from '~/user/files';
 import { parsePagination } from './pagination';
 
 const MAX_SEARCH_LENGTH = 200;
@@ -431,6 +432,11 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         }
       }
       logger.error('[adminUsers] deleteUser error:', error);
+      if (error instanceof AccountFilesError) {
+        return res
+          .status(error.status)
+          .json({ error: 'Failed to delete user', ...error.toOperatorFailure() });
+      }
       return res.status(500).json({ error: 'Failed to delete user' });
     }
   }

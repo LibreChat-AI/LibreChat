@@ -6,6 +6,7 @@ import {
   stripAgentIdSuffix,
   isRetiredEndpoint,
   parseEphemeralAgentId,
+  normalizeEndpointName,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -15,6 +16,7 @@ import type {
   TConversation,
   TEndpointsConfig,
   AgentRuntimeKind,
+  EndpointsDropParamsMap,
 } from 'librechat-data-provider';
 import type { NameLocalizer } from './payload';
 import type { ErrorSource } from './source';
@@ -70,6 +72,10 @@ export type ErrorEndpoint = {
    * link) nor a deployment that hides that indicator has compaction to suggest.
    */
   compactionAvailable: boolean;
+  /** The reader can change this chat's own model parameters. */
+  parametersAvailable: boolean;
+  /** Parameters the deployment never sends to this endpoint and model, and so does not offer. */
+  droppedParams: readonly string[];
   endpointsConfig?: TEndpointsConfig;
 };
 
@@ -87,6 +93,9 @@ export type ErrorEnvironment = {
   endpointsConfig?: TEndpointsConfig;
   /** The deployment offers manual compaction where this error renders. */
   compactionEnabled?: boolean;
+  /** The chat this error renders in offers its model parameters. */
+  parametersEnabled?: boolean;
+  dropParamsMap?: EndpointsDropParamsMap;
 };
 
 /** What an agent ran against: its provider (an endpoint id) and model, and the saved agent if any. */
@@ -177,6 +186,18 @@ function resolveCredentialOwnership(
     : isUserProvidedEndpointConfig(endpointsConfig[endpoint]);
 }
 
+function resolveDroppedParams(
+  dropParamsMap: EndpointsDropParamsMap | undefined,
+  endpoint: string | undefined,
+  model: string | undefined,
+): readonly string[] {
+  const entry =
+    endpoint == null
+      ? undefined
+      : (dropParamsMap?.[endpoint] ?? dropParamsMap?.[normalizeEndpointName(endpoint)]);
+  return (Array.isArray(entry) ? entry : entry?.[model ?? '']) ?? [];
+}
+
 /**
  * The row identity an error resolves against, and the agent id that names its agent (the key an
  * agents map is looked up with). A row's own identity is authoritative even where it lacks a
@@ -251,17 +272,20 @@ export function resolveErrorEndpoint(
   const endpointType = endpoint
     ? (getEndpointField(endpointsConfig, endpoint, 'type') as EModelEndpoint | undefined)
     : undefined;
+  const model = agentRow ? agentModel : rowModel;
   const agentName = agentIdentity?.agent?.name?.trim() || savedAgent?.name?.trim() || undefined;
   return {
     endpoint,
     endpointType,
     provider: endpoint ? getProviderName(endpoint, localize) : undefined,
-    model: agentRow ? agentModel : rowModel,
+    model,
     agent: savedAgent,
     agentName,
     runtime,
     userProvidesCredentials: resolveCredentialOwnership(endpointsConfig, endpoint),
     compactionAvailable: environment.compactionEnabled === true && supportsCompaction(rowEndpoint),
+    parametersAvailable: environment.parametersEnabled === true && agentIdentity?.agent == null,
+    droppedParams: resolveDroppedParams(environment.dropParamsMap, endpoint, model),
     endpointsConfig,
   };
 }

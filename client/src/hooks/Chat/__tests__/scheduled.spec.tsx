@@ -371,7 +371,28 @@ it('waits for the end of an answer the page is receiving', async () => {
   expect(reads).toHaveBeenCalledTimes(2);
 });
 
-it('reads again when the page wrote to the messages during the read', async () => {
+it('reads again when something else wrote to the messages during the read', async () => {
+  scheduled = { running: true };
+  const view = await open();
+  let finish: (messages: TMessage[]) => void = () => undefined;
+  reads.mockImplementationOnce(() => new Promise<TMessage[]>((resolve) => (finish = resolve)));
+  scheduled = {};
+  await pass(ACTIVE_JOBS_POLL_MS);
+  expect(reads).toHaveBeenCalledTimes(2);
+
+  const own = [...stored, message('own')];
+  view.client.setQueryData([QueryKeys.messages, CHAT], own);
+  await pass(0);
+  expect(texts()).toEqual(['question', 'own']);
+
+  stored = [...own, message('answer')];
+  finish([message('question'), message('answer')]);
+  await pass(0);
+  expect(texts()).toEqual(['question', 'own', 'answer']);
+  expect(reads).toHaveBeenCalledTimes(3);
+});
+
+it('reads again when the page starts receiving an answer during the read', async () => {
   scheduled = { running: true };
   const view = await open();
   let finish: (messages: TMessage[]) => void = () => undefined;

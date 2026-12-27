@@ -269,6 +269,8 @@ export type TArtifactLink = {
   /** Null when it has no end. */
   expiresAt: string | null;
   createdAt: string;
+  /** It opens nothing now: whoever chose its present state may not make the artifact public. */
+  isBlocked?: true;
 };
 
 /** What may be chosen as the end of a link, as the server checks it. */
@@ -449,6 +451,8 @@ export type TArtifactEntry = TArtifact & {
   owner?: string;
   /** It is shared with everyone, and not only with this person. */
   everyone?: true;
+  /** It has a public link. Only told to whoever may share it. */
+  isLinked?: true;
 };
 export type TArtifactList = { data: TArtifactEntry[]; nextCursor: string | null };
 

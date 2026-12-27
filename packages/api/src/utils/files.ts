@@ -5,6 +5,7 @@ import { readFile, stat } from 'fs/promises';
 import type { Response } from 'express';
 import {
   CodeUploadsNotConfiguredError,
+  UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
   UnsupportedTextEncodingError,
 } from '~/files/upload/errors';
@@ -120,6 +121,7 @@ export function resolveUploadErrorMessage(
   redactDetails = false,
 ): string {
   if (
+    error instanceof UnsupportedProviderFileError ||
     error instanceof UnsupportedProviderAudioError ||
     error instanceof UnsupportedTextEncodingError ||
     error instanceof OpenIDReauthRequiredError

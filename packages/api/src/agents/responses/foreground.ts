@@ -25,10 +25,12 @@ import type { TurnConversationRequest, ConversationWriteContext } from '~/conver
 import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
 import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce';
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseReasoningReceipt } from './reasoning';
 import type { McpIdentityAgent } from '../mcpIdentity';
+import type { SkillPrimeContentPart } from '../skills';
 import type { InternalMessage } from './service';
 import {
   ResponsePersistenceError,
@@ -42,6 +44,7 @@ import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
+import { responseContextMeta, responseSignatures } from './types';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
@@ -50,7 +53,6 @@ import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 import { storedFinishReason } from './segments';
-import { responseContextMeta } from './types';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -97,6 +99,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'text'
     | 'contextMeta'
     | 'createdAt'
+    | 'metadata'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -289,6 +292,9 @@ export async function loadForegroundResponseHistory(
         ...(message.contextMeta &&
           !message.isUserSubmitted &&
           !message.isCreatedByUser && { contextMeta: message.contextMeta }),
+        ...(message.metadata?.thoughtSignatures != null && {
+          metadata: { thoughtSignatures: message.metadata.thoughtSignatures },
+        }),
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.createdAt && { createdAt: message.createdAt }),
@@ -315,10 +321,13 @@ export function projectStoredResponseMessage(
   privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
   /** The API key that receives this answer. */
   keyId?: string,
+  /** The skills that the person picked for this turn, shown before the answer as in web chat. */
+  skillCards?: readonly SkillPrimeContentPart[],
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
   metadata: {
+    thoughtSignatures?: GoogleThoughtSignatures;
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
       toolsJson?: string;
@@ -332,6 +341,7 @@ export function projectStoredResponseMessage(
 } {
   const pending = pendingResponseCalls(response);
   const message = projectResponseMessage(response, mcpServerNames);
+  if (skillCards) message.content.unshift(...skillCards);
   // The chat says why it ended, as after a failed answer there.
   if (response.status === 'failed' && response.error)
     message.content.push({ type: ContentTypes.ERROR, error: response.error.message });
@@ -340,6 +350,7 @@ export function projectStoredResponseMessage(
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
+      ...(response[responseSignatures] && { thoughtSignatures: response[responseSignatures] }),
       responseReceipt: {
         ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
@@ -788,6 +799,8 @@ export interface ResponseStageInput {
   mcpIdentityRoots?: readonly (McpIdentityAgent | null | undefined)[];
   mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   clientToolNames?: ReadonlySet<string>;
+  /** The skills that the person picked for this turn, which the next one reads again. */
+  skillCards?: readonly SkillPrimeContentPart[];
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
   /** Told once the turn is in its conversation, finished or paused. Must not throw. */
@@ -830,6 +843,7 @@ export interface ResponseTurnIntent {
     langfuseRunId?: string;
   };
   visibleOutputTokens?: number;
+  skillCards?: readonly SkillPrimeContentPart[];
   attachments?: unknown[];
 }
 
@@ -847,6 +861,7 @@ export function createResponsePersistence(
     mcpIdentityRoots,
     mcpServerNames,
     clientToolNames,
+    skillCards,
     files,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
@@ -953,6 +968,7 @@ export function createResponsePersistence(
           agentId: agent.id,
         }),
         visibleOutputTokens,
+        ...(skillCards && { skillCards }),
         ...(attachments && { attachments }),
       };
       return JSON.stringify(intent);
@@ -969,6 +985,7 @@ export function createResponsePersistence(
             resolveOutputServerNames(result),
             undefined,
             keyId,
+            skillCards,
           ),
           isTemporary: isTemporaryTurn(request),
         },
@@ -1017,6 +1034,7 @@ export function createResponsePersistence(
               resolveOutputServerNames(result),
               undefined,
               keyId,
+              skillCards,
             ),
             isCreatedByUser: false,
             ...traceFields,

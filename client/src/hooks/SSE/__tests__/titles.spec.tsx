@@ -385,6 +385,68 @@ describe('stream title reconciliation', () => {
     expect(result.current.conversation?.title).toBe('Generated title');
   });
 
+  it('keeps the placeholder title when the first answer of a new chat is stopped', () => {
+    const { result, queryClient } = setup();
+    queryClient.clear();
+    queryClient.setQueryData([QueryKeys.allConversations], {
+      pages: [
+        {
+          conversations: [
+            {
+              ...initialConversation,
+              conversationId: 'stopped-first',
+              title: 'New Chat',
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+      pageParams: [],
+    });
+    act(() =>
+      result.current.finalHandler(
+        {
+          conversation: { conversationId: 'stopped-first', title: 'New Chat' },
+          requestMessage: submission.userMessage,
+          responseMessage: { ...submission.initialResponse, text: 'Partial reply' },
+        },
+        submission,
+      ),
+    );
+    expect(result.current.conversation?.title).toBe('New Chat');
+    expect(
+      queryClient.getQueryData<TConversation>([QueryKeys.conversation, 'stopped-first'])?.title,
+    ).toBe('New Chat');
+    expect(
+      queryClient.getQueryData<{ pages: { conversations: TConversation[] }[] }>([
+        QueryKeys.allConversations,
+      ])?.pages[0].conversations[0],
+    ).toEqual(expect.objectContaining({ conversationId: 'stopped-first', title: 'New Chat' }));
+  });
+
+  it('keeps the title of the chat when a later answer is stopped', () => {
+    const { result, queryClient } = setup();
+    act(() =>
+      result.current.finalHandler(
+        {
+          conversation: { ...initialConversation, title: 'New Chat' },
+          requestMessage: submission.userMessage,
+          responseMessage: { ...submission.initialResponse, text: 'Partial reply' },
+        },
+        submission,
+      ),
+    );
+    expect(result.current.conversation?.title).toBe('Old title');
+    expect(
+      queryClient.getQueryData<TConversation>([QueryKeys.conversation, 'saved-chat'])?.title,
+    ).toBe('Old title');
+    expect(
+      queryClient.getQueryData<{ pages: { conversations: TConversation[] }[] }>([
+        QueryKeys.allConversations,
+      ])?.pages[0].conversations[0],
+    ).toEqual(expect.objectContaining({ title: 'Old title' }));
+  });
+
   it('accepts the final server title when no local title is available', () => {
     const { result, queryClient } = setup();
     queryClient.clear();

@@ -21,6 +21,45 @@ import {
 import { getOpenAIEndpointParameters } from './parameters';
 
 describe('getOpenAILLMConfig', () => {
+  describe('built-in OpenAI addParams.useResponsesApi', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const configure = (addParams: object, modelOptions = {}) => {
+      const config = configSchema.parse({ version: '1.3.0', endpoints: { openAI: { addParams } } });
+      return getOpenAILLMConfig({
+        endpoint,
+        streaming: true,
+        apiKey: 'test',
+        baseURL: 'https://gateway.internal/v1',
+        modelOptions: { model: 'gpt-6-luna', ...modelOptions },
+        ...getOpenAIEndpointParameters(
+          {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            endpoints: { openAI: { addParams: config.endpoints?.openAI?.addParams } },
+          },
+          endpoint,
+        ),
+      }).llmConfig;
+    };
+
+    it('sends every request behind a reverse proxy to the Responses API', () => {
+      expect(configure({ useResponsesApi: true }).useResponsesApi).toBe(true);
+      expect(configure({ useResponsesApi: true }, { useResponsesApi: false }).useResponsesApi).toBe(
+        true,
+      );
+    });
+
+    it('leaves the choice to the request when unset', () => {
+      expect(configure({}).useResponsesApi).toBeUndefined();
+      expect(configure({}, { useResponsesApi: true }).useResponsesApi).toBe(true);
+    });
+
+    it('rejects a value that is not a boolean', () => {
+      expect(() => configure({ useResponsesApi: 'yes' })).toThrow();
+    });
+  });
+
   describe('OpenAI prompt cache lifetime', () => {
     const endpoint = EModelEndpoint.openAI;
     const base = { apiKey: 'test', streaming: true, endpoint, modelOptions: { model: 'gpt-5.6' } };
