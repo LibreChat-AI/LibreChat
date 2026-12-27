@@ -25,6 +25,7 @@ import type { TurnConversationRequest, ConversationWriteContext } from '~/conver
 import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
 import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce';
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseReasoningReceipt } from './reasoning';
@@ -43,6 +44,7 @@ import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
+import { responseContextMeta, responseSignatures } from './types';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
@@ -51,7 +53,6 @@ import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 import { storedFinishReason } from './segments';
-import { responseContextMeta } from './types';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -98,6 +99,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'text'
     | 'contextMeta'
     | 'createdAt'
+    | 'metadata'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -290,6 +292,9 @@ export async function loadForegroundResponseHistory(
         ...(message.contextMeta &&
           !message.isUserSubmitted &&
           !message.isCreatedByUser && { contextMeta: message.contextMeta }),
+        ...(message.metadata?.thoughtSignatures != null && {
+          metadata: { thoughtSignatures: message.metadata.thoughtSignatures },
+        }),
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.createdAt && { createdAt: message.createdAt }),
@@ -322,6 +327,7 @@ export function projectStoredResponseMessage(
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
   metadata: {
+    thoughtSignatures?: GoogleThoughtSignatures;
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
       toolsJson?: string;
@@ -344,6 +350,7 @@ export function projectStoredResponseMessage(
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
+      ...(response[responseSignatures] && { thoughtSignatures: response[responseSignatures] }),
       responseReceipt: {
         ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
