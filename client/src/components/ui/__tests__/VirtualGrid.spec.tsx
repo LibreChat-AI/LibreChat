@@ -285,11 +285,12 @@ describe('VirtualGrid', () => {
           const y = this.getAttribute('role') === 'list' ? -top : 0;
           return { top: y, bottom: y, left: 0, right: 0, width: 0, height: 0 } as DOMRect;
         });
-      const view = render(
+      const frame = (content: ReactNode) => (
         <div data-scroller="" style={{ overflowY: 'auto' }}>
-          {ui}
-        </div>,
+          {content}
+        </div>
       );
+      const view = render(frame(ui));
       const scroller = view.container.querySelector<HTMLElement>('[data-scroller]') as HTMLElement;
       Object.defineProperty(scroller, 'scrollTop', {
         configurable: true,
@@ -299,6 +300,7 @@ describe('VirtualGrid', () => {
         },
       });
       return {
+        update: (content: ReactNode) => view.rerender(frame(content)),
         scrollTo: (value: number) =>
           act(() => {
             top = value;
@@ -341,27 +343,34 @@ describe('VirtualGrid', () => {
       expect(mounted()).not.toContain(0);
     });
 
+    const entries = (ids: number[]) => (
+      <VirtualGrid label="things" estimateSize={80}>
+        {ids.map((id) => (
+          <p key={id} tabIndex={0}>{`item ${id}`}</p>
+        ))}
+      </VirtualGrid>
+    );
+    const range = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, index) => from + index);
+
     it('keeps the focused item mounted after entries added above it move its row', () => {
-      const list = (added: number) => (
-        <div data-scroller="" style={{ overflowY: 'auto' }}>
-          <VirtualGrid label="things" estimateSize={80}>
-            {Array.from({ length: added + 400 }, (_, index) => (
-              <p key={index - added} tabIndex={0}>{`item ${index - added}`}</p>
-            ))}
-          </VirtualGrid>
-        </div>
-      );
-      const { rerender, container } = render(list(0));
-      const scroller = container.querySelector<HTMLElement>('[data-scroller]') as HTMLElement;
+      const { update, scrollTo } = scrollable(entries(range(0, 400)));
       act(() => screen.getByText('item 2').focus());
 
-      rerender(list(5));
-      act(() => {
-        scroller.scrollTop = 20000;
-        scroller.dispatchEvent(new Event('scroll'));
-      });
+      update(entries(range(-5, 400)));
+      scrollTo(20000);
 
       expect(screen.getByText('item 2')).toHaveFocus();
+    });
+
+    it('lets go of the row of a focused item that was removed', () => {
+      const { update, scrollTo, mounted } = scrollable(entries(range(0, 400)));
+      act(() => screen.getByText('item 2').focus());
+
+      update(entries(range(0, 400).filter((id) => id !== 2)));
+      scrollTo(20000);
+
+      expect(mounted()).not.toContain(2);
     });
 
     it('keeps the row an item is dragged from while the list scrolls under the pointer', () => {

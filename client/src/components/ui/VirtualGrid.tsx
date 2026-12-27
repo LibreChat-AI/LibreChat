@@ -256,15 +256,17 @@ export default function VirtualGrid({
     return (index: number) => keys[index] ?? index;
   }, [rowKeys]);
 
-  /* A row known by its item can move without raising another focus or drag event, so the rows
-     kept mounted are read again from their elements. */
+  /* A row known by its item can move or leave without raising another focus or drag event, so
+     the rows kept mounted are read again from their elements. */
   useLayoutEffect(() => {
+    const rowOf = (element?: HTMLElement) =>
+      element?.isConnected ? Number(element.dataset.row) : -1;
     const { focus, drag } = held.current;
-    if (focusedRow >= 0 && focus?.isConnected && Number(focus.dataset.row) !== focusedRow) {
-      setFocusedRow(Number(focus.dataset.row));
+    if (focusedRow >= 0 && rowOf(focus) !== focusedRow) {
+      setFocusedRow(rowOf(focus));
     }
-    if (draggedRow >= 0 && drag?.isConnected && Number(drag.dataset.row) !== draggedRow) {
-      setDraggedRow(Number(drag.dataset.row));
+    if (draggedRow >= 0 && rowOf(drag) !== draggedRow) {
+      setDraggedRow(rowOf(drag));
     }
   }, [rowKeys, focusedRow, draggedRow]);
 
