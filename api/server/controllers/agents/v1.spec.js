@@ -2729,6 +2729,39 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         const agentInDb = await Agent.findOne({ id: existingAgentId }).lean();
         expect(agentInDb.name).toBe(before.name);
         expect(agentInDb.tool_resources.file_search.file_ids).toEqual([keeper]);
+
+        mockRes.status.mockClear();
+        mockRes.json.mockClear();
+        jest.spyOn(db, 'getFiles').mockRejectedValueOnce(new Error('mongo replica secret detail'));
+        mockReq.params = { id: existingAgentId };
+        await duplicateAgentHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to duplicate agent' });
+
+        mockRes.status.mockClear();
+        mockRes.json.mockClear();
+        await Agent.updateOne(
+          { id: existingAgentId },
+          {
+            $set: {
+              versions: [
+                {
+                  name: before.name,
+                  provider: before.provider,
+                  model: before.model,
+                  tools: [],
+                  tool_resources: { file_search: { file_ids: [keeper] } },
+                },
+              ],
+            },
+          },
+        );
+        jest.spyOn(db, 'getFiles').mockRejectedValueOnce(new Error('mongo replica secret detail'));
+        mockReq.params = { id: existingAgentId };
+        mockReq.body = { version_index: 0 };
+        await revertAgentVersionHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to revert agent version' });
       });
 
       test('strips file_ids owned by another user from incoming tool_resources', async () => {

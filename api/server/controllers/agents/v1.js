@@ -47,13 +47,13 @@ const {
   mapMarketplaceListError,
   instructionsContentForScan,
   authorizeAgentRestore,
-  getAgentRestoreErrorStatus,
+  getSafeAgentHandlerErrorResponse,
+  getSafeErrorMetadata,
   loadAttachedAgentActions,
   loadAgentActionSets,
   applySdkAgentBindingWrite,
   authorizeAgentTools,
   prepareDuplicateMCP,
-  getSdkAgentWriteErrorStatus,
   sanitizeAzureAgent,
   sanitizeAzureAgents,
   removeStagedUpload,
@@ -743,11 +743,9 @@ const duplicateAgentHandler = async (req, res) => {
       actions: newActionsList,
     });
   } catch (error) {
-    logger.error('[/Agents/:id/duplicate] Error duplicating Agent:', error);
-    if (error?.statusCode === 409) {
-      return res.status(409).json({ error: error.message });
-    }
-    res.status(getSdkAgentWriteErrorStatus(error)).json({ error: error.message });
+    logger.error('[/Agents/:id/duplicate] Error duplicating Agent:', getSafeErrorMetadata(error));
+    const { status, body } = getSafeAgentHandlerErrorResponse(error, 'Failed to duplicate agent');
+    return res.status(status).json(body);
   }
 };
 
@@ -1253,8 +1251,13 @@ const revertAgentVersionHandler = async (req, res) => {
 
     return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
-    logger.error('[/agents/:id/revert] Error reverting Agent version', error);
-    res.status(getAgentRestoreErrorStatus(error)).json({ error: error.message });
+    logger.error('[/agents/:id/revert] Error reverting Agent version', getSafeErrorMetadata(error));
+    const { status, body } = getSafeAgentHandlerErrorResponse(
+      error,
+      'Failed to revert agent version',
+      { allowDocumentTooLarge: true },
+    );
+    return res.status(status).json(body);
   }
 };
 /**

@@ -21,6 +21,7 @@ import {
   getModelStreamFailure,
   resolveModelStreamError,
   summarizeValidationIssues,
+  getSafeAgentHandlerErrorResponse,
 } from './errors';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { createTerminalRunErrorObserver } from './failures/terminal';
@@ -689,5 +690,57 @@ describe('summarizeValidationIssues', () => {
     if (result.success) return;
 
     expect(summarizeValidationIssues(result.error.issues)).toEqual([{ code: 'invalid_type' }]);
+  });
+});
+
+describe('getSafeAgentHandlerErrorResponse', () => {
+  it('allows recognized domain errors and hides arbitrary conflict, validation, or 5xx diagnostics', () => {
+    const conflict = Object.assign(new Error('Agent was modified; reload'), {
+      name: 'AgentRevisionConflictError',
+      statusCode: 409,
+    });
+    expect(getSafeAgentHandlerErrorResponse(conflict, 'Failed')).toEqual({
+      status: 409,
+      body: { error: 'Agent was modified; reload' },
+    });
+
+    const unapprovedConflict = Object.assign(new Error('mongo replica secret'), {
+      statusCode: 409,
+    });
+    expect(getSafeAgentHandlerErrorResponse(unapprovedConflict, 'Failed')).toEqual({
+      status: 500,
+      body: { error: 'Failed' },
+    });
+
+    const tooLarge = Object.assign(new Error('Agent passes size limit'), {
+      name: 'AgentDocumentTooLargeError',
+      statusCode: 413,
+    });
+    expect(
+      getSafeAgentHandlerErrorResponse(tooLarge, 'Failed', { allowDocumentTooLarge: true }),
+    ).toEqual({
+      status: 413,
+      body: { error: 'Agent passes size limit' },
+    });
+    expect(getSafeAgentHandlerErrorResponse(tooLarge, 'Failed')).toEqual({
+      status: 500,
+      body: { error: 'Failed' },
+    });
+
+    const approvedSdkError = new z.ZodError([
+      { code: 'custom', path: ['sdk_runtime'], message: 'sdk_runtime_unavailable' },
+    ]);
+    expect(getSafeAgentHandlerErrorResponse(approvedSdkError, 'Failed')).toEqual({
+      status: 400,
+      body: { error: 'sdk_runtime_unavailable' },
+    });
+
+    const leakySdkError = new z.ZodError([
+      { code: 'custom', path: ['sdk_runtime'], message: 'raw secret token in payload' },
+    ]);
+    expect(getSafeAgentHandlerErrorResponse(leakySdkError, 'Failed')).toEqual({
+      status: 400,
+      body: { error: 'Failed' },
+    });
   });
 });
