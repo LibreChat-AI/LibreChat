@@ -354,15 +354,20 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       const ConversationTag = mongoose.models.ConversationTag as Model<IConversationTag>;
       const Conversation = mongoose.models.Conversation;
 
-      const conversation = await Conversation.findOne({ user, conversationId }, 'tags').lean();
-      if (!conversation) {
+      const newTags = new Set(tags);
+
+      /* The write hands back the tags it replaced, so requests that overlap each count only the
+       * change their own write made. */
+      const previous = await Conversation.findOneAndUpdate(
+        { user, conversationId },
+        { $set: { tags: [...newTags] } },
+        { returnDocument: 'before', projection: { tags: 1 } },
+      ).lean<{ tags?: string[] }>();
+      if (!previous) {
         throw new Error('Conversation not found');
       }
 
-      const oldTags = new Set<string>(
-        ((conversation as Record<string, unknown>).tags as string[]) ?? [],
-      );
-      const newTags = new Set(tags);
+      const oldTags = new Set<string>(previous.tags ?? []);
 
       const addedTags = [...newTags].filter((tag) => !oldTags.has(tag));
       const removedTags = [...oldTags].filter((tag) => !newTags.has(tag));
@@ -398,13 +403,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
         await tenantSafeBulkWrite(ConversationTag, bulkOps);
       }
 
-      const updatedConversation = await Conversation.findOneAndUpdate(
-        { user, conversationId },
-        { $set: { tags: [...newTags] } },
-        { returnDocument: 'after', projection: { tags: 1 } },
-      ).lean<{ tags: string[] }>();
-
-      return (updatedConversation as { tags: string[] }).tags;
+      return [...newTags];
     } catch (error) {
       logger.error('[updateTagsForConversation] Error updating tags', error);
       throw new Error('Error updating tags for conversation');

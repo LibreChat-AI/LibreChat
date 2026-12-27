@@ -18,6 +18,9 @@ let Conversation: mongoose.Model<IConversation>;
 let deleteConversationTag: ReturnType<typeof createConversationTagMethods>['deleteConversationTag'];
 let createConversationTag: ReturnType<typeof createConversationTagMethods>['createConversationTag'];
 let updateConversationTag: ReturnType<typeof createConversationTagMethods>['updateConversationTag'];
+let updateTagsForConversation: ReturnType<
+  typeof createConversationTagMethods
+>['updateTagsForConversation'];
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -35,6 +38,7 @@ beforeAll(async () => {
   deleteConversationTag = methods.deleteConversationTag;
   createConversationTag = methods.createConversationTag;
   updateConversationTag = methods.updateConversationTag;
+  updateTagsForConversation = methods.updateTagsForConversation;
 
   await mongoose.connect(mongoUri);
 });
@@ -257,5 +261,47 @@ describe('updateConversationTag', () => {
 
     const updated = await Conversation.findOne({ conversationId: 'conv-rename' }).lean();
     expect(updated?.tags).toEqual(['fresh', 'other', 'fresh']);
+  });
+});
+
+describe('updateTagsForConversation', () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+
+  it.each([
+    ['adding', [], ['work'], 1],
+    ['removing', ['work'], [], 0],
+  ])('counts once when two requests are %s it together', async (_case, before, after, count) => {
+    await ConversationTag.create({
+      tag: 'work',
+      user: userId,
+      position: 1,
+      count: before.length,
+    });
+    await Conversation.create({
+      conversationId: 'conv-race',
+      user: userId,
+      endpoint: 'openAI',
+      tags: before,
+    });
+    let reached = () => {};
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const bulkWrite = ConversationTag.bulkWrite.bind(ConversationTag);
+    jest.spyOn(ConversationTag, 'bulkWrite').mockImplementationOnce(async (ops, options) => {
+      reached();
+      await gate;
+      return bulkWrite(ops, options);
+    });
+
+    const first = updateTagsForConversation(userId, 'conv-race', after);
+    await held;
+    await updateTagsForConversation(userId, 'conv-race', after);
+    release();
+    await first;
+
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(
+      count,
+    );
   });
 });
