@@ -1,3 +1,4 @@
+import { GoogleAuth } from 'google-auth-library';
 import { logger } from '@librechat/data-schemas';
 import type { GoogleSTTConfig } from 'librechat-data-provider';
 import { configuredRequestBudget } from '~/utils/timeouts';
@@ -58,6 +59,47 @@ describe('Google recorded speech', () => {
         headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
       }),
     );
+  });
+
+  it.each(['json', 'base64'])(
+    'reads the project from the shared %s service key',
+    async (format) => {
+      const key = JSON.stringify({ type: 'service_account', project_id: 'dictation-project' });
+      const env = {
+        GOOGLE_LOC: 'eu',
+        GOOGLE_SERVICE_KEY_FILE: format === 'json' ? key : Buffer.from(key).toString('base64'),
+      };
+      const { post } = setup();
+      const token = jest
+        .spyOn(GoogleAuth.prototype, 'getAccessToken')
+        .mockResolvedValue('voice-token');
+      try {
+        const transcribe = createGoogleSTT({ http: { post }, env });
+        await transcribe(config, recording);
+        expect(post.mock.calls[0][0]).toContain('/projects/dictation-project/locations/eu/');
+      } finally {
+        token.mockRestore();
+      }
+    },
+  );
+
+  it('never falls back to ambient credentials for an empty configured key', async () => {
+    const { post } = setup();
+    const env = { GOOGLE_LOC: 'eu', GOOGLE_SERVICE_KEY_FILE: '{}' };
+    const transcribe = createGoogleSTT({ http: { post }, env });
+    await expect(transcribe(config, recording)).rejects.toThrow('Google STT request failed');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('retries project discovery after a failure and shares it across simultaneous recordings', async () => {
+    const { getProjectId, getAccessToken, post, transcribe } = setup();
+    getProjectId.mockRejectedValueOnce(new Error('temporary failure'));
+    await expect(transcribe(config, recording)).rejects.toThrow('Google STT request failed');
+    expect(getAccessToken).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    await Promise.all([transcribe(config, recording), transcribe(config, recording)]);
+    expect(getProjectId).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(2);
   });
 
   it('uses the Vertex project override before credential discovery', async () => {
@@ -138,6 +180,12 @@ describe('Google recorded speech', () => {
 
   it.each([
     {},
+    { candidates: [{ finishReason: 'STOP', content: { parts: [] } }] },
+    {
+      candidates: [
+        { finishReason: 'STOP', content: { parts: [{ thought: true, text: 'hidden' }] } },
+      ],
+    },
     { promptFeedback: { blockReason: 'SAFETY' } },
     { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'partial' }] } }] },
     { candidates: [{ finishReason: 'SAFETY', content: { parts: [{ text: 'blocked' }] } }] },
@@ -148,21 +196,36 @@ describe('Google recorded speech', () => {
     await expect(transcribe(config, recording)).rejects.toThrow('Google STT request failed');
   });
 
-  it('stops before fetching a token if project discovery fails', async () => {
+  it('lets another recording finish discovery after the first caller cancels', async () => {
     const { getProjectId, getAccessToken, post, transcribe } = setup();
-    getProjectId.mockRejectedValueOnce(new Error('private credential details'));
-    await expect(transcribe(config, recording)).rejects.toThrow('Google STT request failed');
+    const controller = new AbortController();
+    const budget = configuredRequestBudget(undefined, 'speechMs', controller.signal);
+    const lookup = Promise.withResolvers<string>();
+    getProjectId.mockReturnValueOnce(lookup.promise);
+    const first = transcribe(config, recording, undefined, budget);
+    const second = transcribe(config, recording);
+    controller.abort();
+    await expect(first).rejects.toThrow('Google STT request failed');
     expect(getAccessToken).not.toHaveBeenCalled();
-    expect(post).not.toHaveBeenCalled();
+    lookup.resolve('shared-project');
+    await expect(second).resolves.toBe('Hello');
+    expect(getProjectId).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0]).toContain('/projects/shared-project/');
   });
 
   it('stops waiting for credentials at the speech deadline without sending audio later', async () => {
     const { getAccessToken, post, transcribe } = setup();
     const controller = new AbortController();
     const budget = configuredRequestBudget(undefined, 'speechMs', controller.signal);
+    const started = Promise.withResolvers<void>();
     const refresh = Promise.withResolvers<string>();
-    getAccessToken.mockReturnValueOnce(refresh.promise);
+    getAccessToken.mockImplementationOnce(() => {
+      started.resolve();
+      return refresh.promise;
+    });
     const result = transcribe(config, recording, undefined, budget);
+    await started.promise;
     controller.abort();
     await expect(result).rejects.toThrow('Google STT request failed');
     refresh.resolve('late-token');

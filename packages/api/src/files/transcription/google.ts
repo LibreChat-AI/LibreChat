@@ -4,12 +4,17 @@ import { logger } from '@librechat/data-schemas';
 import type { AxiosInstance, AxiosRequestConfig } from 'axios';
 import type { GoogleSTTConfig } from 'librechat-data-provider';
 import type { SpeechTransport, AudioFileInfo } from '~/types';
+import {
+  getGoogleKeyPath,
+  getVertexProjectId,
+  hasServiceKeyCredentials,
+} from '~/endpoints/google/auth';
 import { getVertexMultiRegionEndpoint, resolveVertexMultiRegion } from '~/endpoints/google/llm';
-import { getGoogleKeyPath, getVertexProjectId } from '~/endpoints/google/auth';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applySpeechTransport } from '../speech';
 import { detachOnAbort } from '~/utils/promises';
+import { loadServiceKey } from '~/utils/key';
 
 type Auth = Pick<GoogleAuth, 'getAccessToken' | 'getProjectId'>;
 
@@ -30,12 +35,39 @@ type Transcription = {
   candidates?: Array<{ finishReason?: string; content?: { parts?: Part[] } }>;
 };
 
+async function createAuth(env: NodeJS.ProcessEnv): Promise<GoogleAuth> {
+  const source = getGoogleKeyPath(env);
+  const scopes = ['https://www.googleapis.com/auth/cloud-platform'];
+  // Match Vertex chat's file, inline JSON and base64 service key formats.
+  if (env.GOOGLE_SERVICE_KEY_FILE || existsSync(source)) {
+    const credentials = await loadServiceKey(source);
+    if (credentials && hasServiceKeyCredentials(credentials)) {
+      return new GoogleAuth({ credentials, projectId: credentials.project_id, scopes });
+    }
+    if (env.GOOGLE_SERVICE_KEY_FILE || !credentials) {
+      throw new Error('Invalid Google service credentials');
+    }
+  }
+  // An absent or empty default auth.json leaves Application Default Credentials in charge.
+  return new GoogleAuth({ scopes });
+}
+
+async function resolveDeployment(env: NodeJS.ProcessEnv, auth?: Auth) {
+  const client = auth ?? (await createAuth(env));
+  const projectId = getVertexProjectId(env) ?? (await client.getProjectId());
+  if (!projectId || projectId === '.' || projectId === '..') {
+    throw new Error('Missing or invalid Vertex project');
+  }
+  return { client, projectId };
+}
+
 function languageHint(language?: string): string | undefined {
-  if (typeof language !== 'string' || !/^[a-z]{2,3}(-|$)/i.test(language.trim())) {
+  const hint = typeof language === 'string' ? language.trim() : '';
+  if (!/^[a-z]{2,3}(-|$)/i.test(hint)) {
     return;
   }
   try {
-    return Intl.getCanonicalLocales(language.trim())[0];
+    return Intl.getCanonicalLocales(hint)[0];
   } catch {
     return;
   }
@@ -69,7 +101,7 @@ function transcript(data: Transcription): string {
     throw new Error('Google STT did not complete the transcript');
   }
   const parts = candidate.content?.parts;
-  if (!Array.isArray(parts)) {
+  if (!Array.isArray(parts) || parts.every((part) => part.thought)) {
     throw new Error('Google STT returned no transcript');
   }
   let text = '';
@@ -99,6 +131,9 @@ export function createGoogleSTT({
   env: NodeJS.ProcessEnv;
   auth?: Auth;
 }) {
+  // Share discovery across recordings, but allow a later request to retry a failed lookup.
+  let deployment: ReturnType<typeof resolveDeployment> | undefined;
+
   return async function transcribe(
     config: GoogleSTTConfig,
     { audioBuffer, audioFile, language }: Recording,
@@ -118,22 +153,15 @@ export function createGoogleSTT({
 
     try {
       budget.signal.throwIfAborted();
-      if (!auth) {
-        const path = getGoogleKeyPath(env);
-        auth = new GoogleAuth({
-          keyFile: env.GOOGLE_SERVICE_KEY_FILE || (existsSync(path) ? path : undefined),
-          scopes: ['https://www.googleapis.com/auth/cloud-platform'],
-        });
-      }
-      const projectId =
-        getVertexProjectId(env) ?? (await detachOnAbort(auth.getProjectId(), budget.signal));
+      deployment ??= resolveDeployment(env, auth).catch((error) => {
+        deployment = undefined;
+        throw error;
+      });
+      const { client, projectId } = await detachOnAbort(deployment, budget.signal);
       budget.signal.throwIfAborted();
-      if (!projectId || projectId === '.' || projectId === '..') {
-        throw new Error('Missing or invalid Vertex project');
-      }
       const url = `https://${host}/v1/projects/${encodeURIComponent(projectId)}/locations/${location}/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
       // Stop waiting at the speech deadline without cancelling a shared credential refresh.
-      const token = await detachOnAbort(auth.getAccessToken(), budget.signal);
+      const token = await detachOnAbort(client.getAccessToken(), budget.signal);
       budget.signal.throwIfAborted();
       if (!token) {
         throw new Error('Google STT requires an access token');
