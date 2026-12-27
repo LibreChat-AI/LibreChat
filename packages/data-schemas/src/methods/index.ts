@@ -81,7 +81,12 @@ import {
   type SessionMethods,
 } from './session';
 import { createPasskeyMethods, type PasskeyMethods } from './passkey';
-import { createUserMethods, DEFAULT_SESSION_EXPIRY, type UserMethods } from './user';
+import {
+  createUserMethods,
+  UserNotDeletedError,
+  DEFAULT_SESSION_EXPIRY,
+  type UserMethods,
+} from './user';
 import { createTokenMethods, type TokenMethods } from './token';
 import { createTokenListMethods, type TokenListMethods } from './tokenList';
 import { createRoleMethods, RoleConflictError, RoleDeletionError } from './role';
@@ -338,6 +343,7 @@ export {
   runAfterTransaction,
   RoleConflictError,
   RoleDeletionError,
+  UserNotDeletedError,
   MCPAuthorityProofError,
   MAX_MCP_AUTHORITY_TARGETS,
   REFRESH_TOKEN_ROTATED,

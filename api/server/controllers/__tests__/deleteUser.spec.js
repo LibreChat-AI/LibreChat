@@ -51,6 +51,7 @@ jest.mock('@librechat/data-schemas', () => ({
   webSearchKeys: [],
   createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
+  UserNotDeletedError: class UserNotDeletedError extends Error {},
 }));
 
 jest.mock('librechat-data-provider', () => ({
@@ -66,6 +67,8 @@ jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
   deleteStoredAvatar: jest.fn(),
   getAvatarFileStrategy: jest.fn(() => 'local'),
+  purgeDeletedUserDeliveries: jest.requireActual('../../../../packages/api/src/user/erasure.ts')
+    .purgeDeletedUserDeliveries,
   isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
@@ -287,6 +290,21 @@ describe('deleteUserController - session hint', () => {
       clearSessionHintCookie.mock.invocationCallOrder[0],
     );
     expect(res.status).toHaveBeenCalledWith(500);
+  });
+});
+
+describe('deleteUserController - cleanup after the account is gone', () => {
+  it('reports success when removing the queued deliveries fails after the account is deleted', async () => {
+    const req = { user: { id: USER_ID, _id: USER_ID, email: 'a@b.com' }, body: {} };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    mockPurgeAgentTriggerDeliveriesForUser.mockRejectedValue(new Error('delivery store down'));
+
+    await deleteUserController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith({ message: 'User deleted' });
+    expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
   });
 });
 

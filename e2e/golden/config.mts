@@ -319,7 +319,11 @@ export function createConfig(
         toolApproval: {
           enabled: !exhibits,
           mode: 'bypass',
-          ask: ['mcp:plain:guarded', ...(bounded ? ['create_agent', 'update_agent'] : [])],
+          ask: [
+            'mcp:plain:guarded',
+            ...(stored ? ['guardedStock_action_*'] : []),
+            ...(bounded ? ['create_agent', 'update_agent'] : []),
+          ],
           ...(rare && { agentModes: true, allow: ['create_agent', 'update_agent'] }),
           ...(hook && {
             hooks: [

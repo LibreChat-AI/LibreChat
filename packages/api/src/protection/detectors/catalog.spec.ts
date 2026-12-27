@@ -26,6 +26,11 @@ function fragment(text: string): TextContentFragment {
   };
 }
 
+/** Put together here, so that no scanner takes them for real ones. */
+const AWS_KEY = ['AKIA', 'IOSFODNN7', 'EXAMPLE'].join('');
+const keyLine = (edge: 'BEGIN' | 'END', kind = '') => `-----${edge} ${kind}PRIVATE KEY-----`;
+const PRIVATE_KEY = `${keyLine('BEGIN', 'RSA ')}\nbWFkZSB1cA==\n${keyLine('END', 'RSA ')}`;
+
 /** Published test numbers, reserved names and made-up values. */
 const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, found: string])[]> = {
   email_address: [
@@ -101,13 +106,10 @@ const FOUND: Record<FilterPiiReadyPattern, readonly (readonly [text: string, fou
     ['ssn=219-09-9999', '219-09-9999'],
   ],
   private_key: [
-    [
-      'key: -----BEGIN RSA PRIVATE KEY-----\nbWFkZSB1cA==\n-----END RSA PRIVATE KEY----- end',
-      '-----BEGIN RSA PRIVATE KEY-----\nbWFkZSB1cA==\n-----END RSA PRIVATE KEY-----',
-    ],
-    ['-----BEGIN PRIVATE KEY-----\nbWFkZSB1cA', '-----BEGIN PRIVATE KEY-----\nbWFkZSB1cA'],
+    [`key: ${PRIVATE_KEY} end`, PRIVATE_KEY],
+    [`${keyLine('BEGIN')}\nbWFkZSB1cA`, `${keyLine('BEGIN')}\nbWFkZSB1cA`],
   ],
-  aws_access_key: [['id=AKIAIOSFODNN7EXAMPLE', 'AKIAIOSFODNN7EXAMPLE']],
+  aws_access_key: [[`id=${AWS_KEY}`, AWS_KEY]],
   github_token: [
     [`token ghp_${'a1B2'.repeat(9)}`, `ghp_${'a1B2'.repeat(9)}`],
     [`token ghs_${'a1B2'.repeat(9)}.`, `ghs_${'a1B2'.repeat(9)}`],
@@ -181,7 +183,7 @@ const NOT_FOUND: Record<FilterPiiReadyPattern, readonly string[]> = {
     '1123-45-6789',
   ],
   private_key: ['-----BEGIN PUBLIC KEY-----', '-----BEGIN CERTIFICATE-----'],
-  aws_access_key: ['AKIAIOSFODNN7EXAMPLES', 'akiaiosfodnn7example'],
+  aws_access_key: [`${AWS_KEY}S`, AWS_KEY.toLowerCase()],
   github_token: ['ghp_short', 'my_ghp_function'],
   slack_token: ['xoxb-', 'foxxoxb-123456789012'],
   json_web_token: ['eyJhbGciOiJub25lIn0', 'a.eyJhbGciOiJub25lIn0.b'],
@@ -202,6 +204,41 @@ describe('ready-made patterns', () => {
     });
   });
 
+  /** A number of the right shape, by itself found, that is only a part of something longer. */
+  it.each([
+    ['payment_card', '4111111111111111'],
+    ['payment_card', '4111-1111-1111-1111'],
+    ['phone_north_america', '212-555-0123'],
+    ['us_ssn', '219-09-9999'],
+    ['iban', 'DE89370400440532013000'],
+  ] as const)('%s finds %s only where it stands alone', (id, value) => {
+    expect(find(id, `a ${value} b`)).toEqual([value]);
+    const parts = {
+      'more digits before': `7${value}`,
+      'more digits after': `${value}7`,
+      'letters before': `ab${value}`,
+      'letters after': `${value}ab`,
+      'an identifier': `order_${value}_x`,
+      'a longer group': `ab12-${value}-34cd`,
+      'an id in a URL': `https://example.org/orders/${value}/items`,
+    };
+    for (const [name, text] of Object.entries(parts)) {
+      expect([name, ...find(id, text)]).toEqual([name]);
+    }
+  });
+
+  it.each([
+    '41111111-1111-1111-1111-111111111111',
+    '21255501-2309-4999-8111-111111111111',
+    'a2125550-1234-4111-9111-4111111111111111',
+    '0.4111111111111111',
+    '3.4111111111111111e10',
+    '4111111111111111.5',
+    '1212.5550123',
+  ])('finds nothing in the UUID or decimal number %s', (text) => {
+    expect(FILTER_PII_READY_PATTERNS.flatMap((id) => find(id, text))).toEqual([]);
+  });
+
   it('finds every occurrence', () => {
     expect(find('email_address', 'a@example.org, b@example.org')).toEqual([
       'a@example.org',
@@ -220,8 +257,8 @@ describe('ready-made patterns', () => {
     ['token starts', 'xoxb-eyJaaaaaaaaaaa.'],
     ['app token starts', 'ghs_a.xoxe.'],
     ['phone groups', '+1 2 3 4 5 6 7 8 9 '],
-    ['key starts', '-----BEGIN RSA PRIVATE KEY '],
-    ['open keys', '-----BEGIN PRIVATE KEY-----'],
+    ['key starts', keyLine('BEGIN', 'RSA ').slice(0, -5)],
+    ['open keys', keyLine('BEGIN')],
   ])('takes time in proportion to a long text of %s', (_name, part) => {
     const time = (length: number): number => {
       const text = part.repeat(Math.ceil(length / part.length));
@@ -266,6 +303,18 @@ describe('selection of ready-made patterns', () => {
     ]);
   });
 
+  it('gives a value one number, and leaves out a marker that the text already had', () => {
+    const session = createPiiTextTransformer({
+      action: 'redact',
+      starterPatterns: ['payment_card'],
+    }).createSession();
+    const input =
+      'My [PAYMENT_CARD_1] is 4242424242424242, not 4111111111111111 but 4242424242424242';
+    expect(session.transform(fragment(input)).content).toBe(
+      'My [PAYMENT_CARD_1] is [PAYMENT_CARD_2], not [PAYMENT_CARD_3] but [PAYMENT_CARD_2]',
+    );
+  });
+
   it('replaces each kind with its own marker', () => {
     const session = createPiiTextTransformer({
       action: 'redact',
@@ -273,7 +322,7 @@ describe('selection of ready-made patterns', () => {
     }).createSession();
     const input =
       'ada@example.org, (212) 555-0123, 4242 4242 4242 4242, DE89370400440532013000, ' +
-      '219-09-9999, AKIAIOSFODNN7EXAMPLE, ada@example.org';
+      `219-09-9999, ${AWS_KEY}, ada@example.org`;
     expect(session.transform(fragment(input)).content).toBe(
       '[EMAIL_1], [PHONE_1], [PAYMENT_CARD_1], [BANK_ACCOUNT_1], ' +
         '[GOVERNMENT_ID_1], [CREDENTIAL_1], [EMAIL_1]',
