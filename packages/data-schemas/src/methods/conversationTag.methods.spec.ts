@@ -16,6 +16,7 @@ let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let ConversationTag: mongoose.Model<IConversationTag>;
 let Conversation: mongoose.Model<IConversation>;
 let deleteConversationTag: ReturnType<typeof createConversationTagMethods>['deleteConversationTag'];
+let createConversationTag: ReturnType<typeof createConversationTagMethods>['createConversationTag'];
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -31,6 +32,7 @@ beforeAll(async () => {
   // Create methods from factory
   const methods = createConversationTagMethods(mongoose);
   deleteConversationTag = methods.deleteConversationTag;
+  createConversationTag = methods.createConversationTag;
 
   await mongoose.connect(mongoUri);
 });
@@ -216,5 +218,23 @@ describe('decrementTagCounts', () => {
 
   it('ignores empty and unknown tags without throwing', async () => {
     await expect(decrementTagCounts(mongoose, userId, ['', 'nonexistent'])).resolves.not.toThrow();
+  });
+});
+
+describe('createConversationTag', () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+
+  it.each([
+    ['the conversation was deleted', 'gone'],
+    ['no conversation was named', undefined],
+  ])('counts no chat when %s', async (_case, conversationId) => {
+    const created = await createConversationTag(userId, {
+      tag: 'work',
+      addToConversation: true,
+      conversationId,
+    });
+
+    expect(created?.count).toBe(0);
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 });

@@ -184,12 +184,22 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       const maxPosition = await ConversationTag.findOne({ user }).sort('-position').lean();
       const position = (maxPosition?.position || 0) + 1;
 
+      /* Attached first: the count may only include a chat that now carries the bookmark. */
+      const attached =
+        addToConversation && conversationId
+          ? await Conversation.findOneAndUpdate(
+              { user, conversationId },
+              { $addToSet: { tags: tag } },
+              { returnDocument: 'after' },
+            )
+          : null;
+
       const newTag = await ConversationTag.findOneAndUpdate(
         { tag, user },
         {
           tag,
           user,
-          count: addToConversation ? 1 : 0,
+          count: attached ? 1 : 0,
           position,
           description,
           $setOnInsert: { createdAt: new Date() },
@@ -200,14 +210,6 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
           lean: true,
         },
       );
-
-      if (addToConversation && conversationId) {
-        await Conversation.findOneAndUpdate(
-          { user, conversationId },
-          { $addToSet: { tags: tag } },
-          { returnDocument: 'after' },
-        );
-      }
 
       return newTag;
     } catch (error) {
