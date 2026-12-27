@@ -16,7 +16,6 @@ import { createRunCharges, RUN_CHARGE_PATH } from './charge';
 import { checkBalance } from '~/middleware/checkBalance';
 import { bulkWriteTransactions } from '../transactions';
 import { createRunQueueRouter } from './queue';
-import * as shutdown from '~/app/shutdown';
 import { withRunTicket } from './context';
 import { mintRunTicket } from './ticket';
 
@@ -86,7 +85,7 @@ beforeAll(async () => {
   );
   await listen();
   settings.web.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  charges = createRunCharges(settings, {
+  charges = createRunCharges(settings, new AbortController().signal, {
     pauses: [100, 200, 400],
     awayMs: 20_000,
     failedMs: 250,
@@ -413,21 +412,25 @@ describe('while the web process is away', () => {
     await asRun(() => host.updateBalance({ user: userId, incrementValue: -30 }));
     const row = await mongoose.models.Balance.findOne({ user: userId }).select('+appliedDebits');
     const [{ until }] = row.appliedDebits;
-    /** Three minutes of tries, and the last one's `queueTimeoutMs`. */
-    expect(until.getTime() - sent).toBeGreaterThan(180_000 + settings.queueTimeoutMs);
+    /** Three minutes of tries, or eight that each run out in an earlier release. */
+    expect(until.getTime() - sent).toBeGreaterThan(180_000 + 8 * settings.queueTimeoutMs);
   });
 
   describe('for as long as a restart takes', () => {
+    let exit: AbortController;
     const patient = createMethods(mongoose, {
-      getRemoteCharges: () => createRunCharges(settings),
+      getRemoteCharges: () => createRunCharges(settings, exit.signal),
     });
     let error: jest.SpyInstance;
     let web: jest.SpyInstance;
     /** Tries until the web process answers, in ms from the first one. */
-    const chargeWhile = async (away: () => Promise<globalThis.Response>, forMs: number) => {
+    const chargeWhile = async (
+      away: (signal?: AbortSignal | null) => Promise<globalThis.Response>,
+      forMs: number,
+    ) => {
       const started = Date.now();
-      web.mockImplementation(async () =>
-        Date.now() - started < forMs ? away() : globalThis.Response.json({ left: 70 }),
+      web.mockImplementation(async (_url, init) =>
+        Date.now() - started < forMs ? away(init?.signal) : globalThis.Response.json({ left: 70 }),
       );
       const outcome = asRun(() =>
         patient.updateBalance({ user: userId, incrementValue: -30 }),
@@ -440,6 +443,7 @@ describe('while the web process is away', () => {
     };
 
     beforeEach(() => {
+      exit = new AbortController();
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
       error = jest.spyOn(appLogger, 'error').mockImplementation();
       web = jest.spyOn(globalThis, 'fetch');
@@ -474,20 +478,33 @@ describe('while the web process is away', () => {
       );
     });
 
-    it('is logged before a run process that stops has to exit', async () => {
-      const remaining = jest.spyOn(shutdown, 'getRemainingShutdownMs');
-      const started = Date.now();
-      remaining.mockImplementation(() => 60_000 - (Date.now() - started));
-      const { after } = await chargeWhile(
-        () => Promise.reject(new TypeError('fetch failed')),
-        300_000,
-      );
-      expect(after).toBeLessThanOrEqual(55_000);
+    it('is tried once when it begins shortly before the exit', async () => {
+      exit.abort();
+      const written = await chargeWhile(() => Promise.reject(new TypeError('fetch failed')), 0);
+      expect(written).toEqual({ tokenCredits: 70, after: 0 });
+      const lost = await chargeWhile(() => Promise.reject(new TypeError('fetch failed')), 300_000);
+      expect(lost).toEqual({ tokenCredits: undefined, after: 0 });
+      expect(web).toHaveBeenCalledTimes(2);
+      expect(error).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['refuses every try', () => Promise.reject(new TypeError('fetch failed'))],
+      [
+        'leaves a try without an answer',
+        (signal?: AbortSignal | null) =>
+          new Promise<globalThis.Response>((_resolve, reject) =>
+            signal?.addEventListener('abort', () => reject(signal.reason)),
+          ),
+      ],
+    ])('is logged before the run process has to exit when the web process %s', async (_, away) => {
+      setTimeout(() => exit.abort(), 55_000);
+      const { after } = await chargeWhile(away, 300_000);
+      expect(after).toBe(55_000);
       expect(error).toHaveBeenCalledWith(
         '[agent host] A charge was not confirmed',
         expect.objectContaining({ charge: expect.objectContaining({ kind: 'debit' }) }),
       );
-      remaining.mockRestore();
     });
   });
 

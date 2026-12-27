@@ -43,6 +43,25 @@ let shutdownController = new AbortController();
 export function getShutdownSignal(): AbortSignal {
   return shutdownController.signal;
 }
+
+/** Left of a shutdown when `createExitSignal` aborts. */
+const EXIT_MARGIN_MS = 5_000;
+
+/** Aborts shortly before a shutdown forces the exit, for work that must leave a trace by then. */
+export function createExitSignal(): AbortSignal {
+  const exiting = new AbortController();
+  shutdownController.signal.addEventListener(
+    'abort',
+    () => {
+      const timer = setTimeout(() => exiting.abort(), SHUTDOWN_TIMEOUT_MS - EXIT_MARGIN_MS);
+      timer.unref();
+      activeTimers.add(timer);
+    },
+    { once: true },
+  );
+  return exiting.signal;
+}
+
 let httpServer: Server | null = null;
 let serverClosePromise: Promise<void> | null = null;
 let forceExitTimer: NodeJS.Timeout | null = null;

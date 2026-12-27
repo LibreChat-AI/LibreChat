@@ -12,7 +12,6 @@ import type { Router } from 'express';
 import type { RunHostSettings } from './settings';
 import type { RunTicket } from './ticket';
 import { getBalanceTerms } from '~/middleware/checkBalance';
-import { getRemainingShutdownMs } from '~/app/shutdown';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunTicket } from './context';
 import { readRunTicket } from './ticket';
@@ -38,13 +37,28 @@ const RETRY: ChargeRetry = {
 /** For a debit that arrived in time and waited in the web process. */
 const RETRY_MARGIN_MS = 60_000;
 
-/** Left of a shutdown for the log to be written. */
-const EXIT_MARGIN_MS = 5_000;
-
-/** How long after its first try a charge may arrive again. */
+/**
+ * How long after its first try a charge may arrive again. A run process of an earlier release makes
+ * eight tries, each of which may run out.
+ */
 function retryWindow(queueTimeoutMs: number): number {
-  return RETRY.awayMs + queueTimeoutMs + RETRY_MARGIN_MS;
+  return RETRY.awayMs + 8 * queueTimeoutMs + RETRY_MARGIN_MS;
 }
+
+/** For a charge that only begins when the process has to exit soon. */
+const LAST_TRY_MS = 2_000;
+
+/** Ends early when `signal` aborts. */
+const wait = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', end);
+      resolve();
+    };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener('abort', end);
+  });
 
 const spent = z.number().nonpositive();
 const credits = z.number().nonnegative();
@@ -113,6 +127,8 @@ export class RunChargeError extends Error {
  */
 export function createRunCharges(
   { web, queueTimeoutMs }: Pick<RunHostSettings, 'web' | 'queueTimeoutMs'>,
+  /** Aborts when this process has to exit soon. A charge that waits then is logged, a new one is tried once. */
+  exiting: AbortSignal,
   retry: ChargeRetry = RETRY,
 ): RemoteCharges {
   async function send(body: string): Promise<unknown> {
@@ -122,7 +138,9 @@ export function createRunCharges(
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${web.token}` },
         body,
-        signal: AbortSignal.timeout(queueTimeoutMs),
+        signal: exiting.aborted
+          ? AbortSignal.timeout(LAST_TRY_MS)
+          : AbortSignal.any([exiting, AbortSignal.timeout(queueTimeoutMs)]),
       });
       if (response.ok) return await response.json();
     } catch {
@@ -144,14 +162,10 @@ export function createRunCharges(
         if (!(error instanceof RunChargeError)) throw error;
         const { status } = error;
         const pause = pauses[Math.min(tries, pauses.length - 1)];
-        const left = Math.min(
-          started + (status === 500 ? failedMs : awayMs) - Date.now(),
-          (getRemainingShutdownMs() ?? Infinity) - EXIT_MARGIN_MS,
-        );
-        if (again && (status == null || status >= 500) && pause < left) {
-          await new Promise((resolve) => setTimeout(resolve, pause));
-          continue;
-        }
+        const left = started + (status === 500 ? failedMs : awayMs) - Date.now();
+        const retried = again && (status == null || status >= 500) && pause < left;
+        if (retried && !exiting.aborted) await wait(pause, exiting);
+        if (retried && !exiting.aborted) continue;
         logger.error('[agent host] A charge was not confirmed', {
           user,
           status,
