@@ -115,10 +115,12 @@ for (const expects of [true, false]) {
 test('a refused call does not run, and the next event is still handled', { timeout }, async () => {
   const expected = { expectedAction: { toolName: 'guarded_mcp_plain' } };
   const { outcomes, read } = await events('guarded', expected, 'reject');
-  assert.deepEqual(
-    outcomes.map(([run]) => run),
-    ['succeeded', 'succeeded'],
-  );
-  assert.match(read, /Rejected by user/);
+  /** The sender is told that its action was not done. */
+  assert.deepEqual(outcomes, [
+    ['succeeded', 'completed_no_action'],
+    ['succeeded', 'completed_no_action'],
+  ]);
+  /** The second event still reads the first, with its refusal. */
+  assert.match(read, /Event one.*Rejected by user.*Event two/s);
   assert.doesNotMatch(read, /plain tool/);
 });
