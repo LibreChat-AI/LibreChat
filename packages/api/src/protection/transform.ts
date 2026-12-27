@@ -2,11 +2,14 @@ import {
   DEFAULT_PII_REDACTION_MAX_CHARACTERS,
   DEFAULT_PII_REDACTION_MAX_MATCHES,
   MAX_PII_PATTERNS_PER_SOURCE,
+  PII_MARKER_TYPES,
 } from 'librechat-data-provider';
 import type { FilterPiiAction, FilterPiiCategory } from 'librechat-data-provider';
 import type { PatternContentInspectorConfig, PatternTextMatch } from './detectors/pattern';
 import type { TextContentFragment } from './types';
 import { createPatternContentInspector, PatternConfigurationError } from './detectors/pattern';
+
+const marker = new RegExp(`\\[(?:${PII_MARKER_TYPES})_[1-9]\\d*\\]`, 'g');
 
 export type PiiPlaceholderType = Uppercase<FilterPiiCategory>;
 
@@ -122,11 +125,9 @@ export function createPiiTextTransformer(config: PiiRedactionConfig): {
               throw new PiiTransformationError('limit');
             }
             remainingCharacters -= fragment.text.length;
-            for (const marker of fragment.text.matchAll(
-              /\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_[1-9]\d*\]/g,
-            )) {
-              reserved.add(marker[0]);
-              if (issued.has(marker[0])) {
+            for (const [found] of fragment.text.matchAll(marker)) {
+              reserved.add(found);
+              if (issued.has(found)) {
                 throw new PiiTransformationError('inspection');
               }
             }

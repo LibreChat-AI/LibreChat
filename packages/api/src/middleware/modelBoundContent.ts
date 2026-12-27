@@ -2,9 +2,10 @@ import { isProxy } from 'node:util/types';
 import { StreamLimitExceededError } from '@librechat/agents';
 import {
   FILE_FILTER_FIELDS,
-  HITL_MESSAGE_FILTER_FIELDS,
   hasActivePiiFields,
+  PRIVATE_TEXT_MARKER,
   hasActivePiiPatterns,
+  HITL_MESSAGE_FILTER_FIELDS,
 } from 'librechat-data-provider';
 import type {
   FiltersConfig,
@@ -135,6 +136,7 @@ const PROVIDER_PROVENANCE_ATTRIBUTIONS = new Set<ModelBoundProviderAttribution>(
   'synthetic',
 ]);
 const LEGACY_SYNTHETIC_PROVIDER_SOURCES = new Set(['handoff', 'hook', 'skill', 'system']);
+const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
 const MAX_PROVIDER_PROVENANCE_PARTS = 256;
 const MAX_PROVIDER_SOURCE_PART_INDICES = 256;
 const MAX_PROVIDER_PROVENANCE_INDEX_REFS = 4_096;
@@ -3527,9 +3529,8 @@ function inspectModelBoundContent(
     const inspectableText =
       input.privateTextTokens?.size &&
       (fragment.source === 'message' || fragment.source === 'assembled_context')
-        ? fragment.text.replace(
-            /\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_[a-f0-9]{32}\]/g,
-            (token) => (input.privateTextTokens!.has(token) ? '' : token),
+        ? fragment.text.replace(storedMarker, (token) =>
+            input.privateTextTokens!.has(token) ? '' : token,
           )
         : fragment.text;
     const inspected =
