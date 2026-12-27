@@ -83,15 +83,21 @@ function readBody(body: string, fromResponse: boolean): string | undefined {
 }
 
 /**
+ * How a leading status is dropped: `echoed` only when the number repeats the error's status,
+ * `any` when the library already said the number is one.
+ */
+export type StatusDrop = 'echoed' | 'any';
+
+/**
  * The provider's own sentence out of what its library threw: the library's prefix and the JSON
  * around the sentence are dropped, with the status that preceded them. Text in a shape this does
- * not know is returned as it came, keeping its status unless `dropStatus` asks otherwise, and
+ * not know is returned as it came, keeping its status unless `drop` asks otherwise, and
  * `undefined` means there is nothing of the provider's to read (an HTML page, no body).
  */
 export function getProviderSentence(
   raw: string,
   status?: number,
-  dropStatus = false,
+  drop?: StatusDrop,
 ): string | undefined {
   if (raw.length > MAX_BODY_CHARS) {
     /** Only the start is read, past what a library writes in front of the body. */
@@ -104,7 +110,7 @@ export function getProviderSentence(
     if (HTML_PAGE.test(start)) {
       return undefined;
     }
-    return dropStatus ? raw.replace(STATUS_PREFIX, '') : raw;
+    return drop != null ? raw.replace(STATUS_PREFIX, '') : raw;
   }
   if (raw.includes(UNPARSED)) {
     return undefined;
@@ -119,7 +125,7 @@ export function getProviderSentence(
     if (body === '' || HTML_PAGE.test(body)) {
       return undefined;
     }
-    return readBody(body, true) ?? (dropStatus ? body : text);
+    return readBody(body, true) ?? (drop != null ? body : text);
   }
   const prefix = STATUS_PREFIX.exec(text);
   const body = prefix == null ? text : text.slice(prefix[0].length).trim();
@@ -129,5 +135,6 @@ export function getProviderSentence(
   const fromResponse = prefix != null && (status == null || Number(prefix[1]) === status);
   /** With no status to compare, only `429` is taken for one: a sentence may open with a number. */
   const echoed = prefix != null && Number(prefix[1]) === (status ?? 429);
-  return readBody(body, fromResponse) ?? (dropStatus && echoed ? body : text);
+  const dropped = prefix != null && (drop === 'any' || (drop === 'echoed' && echoed));
+  return readBody(body, fromResponse) ?? (dropped ? body : text);
 }

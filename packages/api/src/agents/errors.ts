@@ -6,6 +6,7 @@ import {
   stripLangChainTroubleshootingUrl,
 } from 'librechat-data-provider';
 import type { ZodIssue } from 'zod';
+import type { StatusDrop } from './failures/sentence';
 import {
   SdkAgentRuntimeError,
   getSdkAgentWriteErrorStatus,
@@ -195,7 +196,8 @@ export function resolveLangChainError(
   options: LangChainErrorOptions = {},
 ): string | undefined {
   const code = getLangChainErrorCode(error);
-  let type = code == null ? undefined : LANGCHAIN_ERROR_TYPES[code];
+  const tagged = code == null ? undefined : LANGCHAIN_ERROR_TYPES[code];
+  let type = tagged;
   if (type == null && options.fromProvider === true && isProviderRateLimit(error)) {
     type = ErrorTypes.MODEL_RATE_LIMIT;
   }
@@ -209,7 +211,11 @@ export function resolveLangChainError(
    *  instead of a fragment the cut left behind. */
   const limit = getProviderErrorLimit(options.maxProviderErrorChars);
   /** The classification already says what the status does. */
-  const message = getProviderErrorMessage(error, limit + PROVIDER_FORMAT_LOOKAHEAD, true);
+  const message = getProviderErrorMessage(
+    error,
+    limit + PROVIDER_FORMAT_LOOKAHEAD,
+    tagged == null ? 'echoed' : 'any',
+  );
   const formatted = message ? (options.formatProviderMessage?.(message) ?? message) : '';
   const info = formatted.slice(0, limit).trim();
   return JSON.stringify(info ? { type, info } : { type });
@@ -384,7 +390,7 @@ function getProviderErrorLimit(maxChars: number | undefined): number {
 export function getProviderErrorMessage(
   error: unknown,
   maxChars: number = DEFAULT_MAX_PROVIDER_ERROR_CHARS,
-  dropStatus = false,
+  drop?: StatusDrop,
 ): string | undefined {
   const raw =
     error != null && typeof error === 'object' ? readErrorProperty(error, 'message') : error;
@@ -393,7 +399,7 @@ export function getProviderErrorMessage(
   }
   const limit = getProviderErrorLimit(maxChars);
   /** Read before the cut, which would leave a JSON body no longer parseable. */
-  const sentence = getProviderSentence(raw, getProviderStatus(error), dropStatus);
+  const sentence = getProviderSentence(raw, getProviderStatus(error), drop);
   if (sentence == null) {
     return undefined;
   }
