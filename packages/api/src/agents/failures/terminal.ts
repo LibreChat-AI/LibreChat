@@ -20,15 +20,21 @@ import {
   getProviderErrorMessage,
 } from '../errors';
 import {
+  getSafeErrorText,
+  isOwnedAbortError,
+  getProviderStatus,
+  getSafeErrorMetadata,
+} from '../../utils/errors';
+import {
   requiresAssistantProtection,
   isAssistantProtectionError,
 } from '../../protection/assistant';
-import { getSafeErrorText, getSafeErrorMetadata, isOwnedAbortError } from '../../utils/errors';
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
 import { getContentFilterError } from '../../middleware/contentFilter';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
+import { getProviderSentence } from './sentence';
 import { getA2AFailure } from '../a2a/errors';
 
 const UPSTREAM_MODEL_ERROR_CODE = 'UPSTREAM_MODEL_ERROR';
@@ -55,6 +61,16 @@ function safelyResolveLangChainError(
     return resolveLangChainError(error, options);
   } catch {
     return undefined;
+  }
+}
+
+/** An SDK error's `message` may be a hostile accessor, so the read cannot be assumed to work. */
+function hasMessage(error: object): boolean {
+  try {
+    const message = Reflect.get(error, 'message');
+    return typeof message === 'string' && message !== '';
+  } catch {
+    return false;
   }
 }
 
@@ -207,7 +223,10 @@ export function createTerminalRunErrorObserver({
       };
       const classifiedError =
         safelyResolveLangChainError(error, langChainOptions) ??
-        safelyResolveLangChainError(upstreamModelError, langChainOptions) ??
+        safelyResolveLangChainError(upstreamModelError, {
+          ...langChainOptions,
+          fromProvider: true,
+        }) ??
         (status == null || status < 400
           ? (resolveModelStreamError(upstreamModelError) ?? resolveModelStreamError(error))
           : undefined);
@@ -218,11 +237,13 @@ export function createTerminalRunErrorObserver({
       /** Unclassified: the provider's own explanation is the only account of what happened, and a
        *  rejection from a gateway or proxy carries it as the whole point of the 400. The status
        *  headlines it either way, so a deployment withholding provider text loses no taxonomy. */
+      /** The wrapping error speaks only where the model's own says nothing: a body withheld from
+       *  the reader must not come back through the wrapper. */
+      const spoken = hasMessage(upstreamModelError) ? upstreamModelError : error;
       const providerMessage =
         protectionEnabled !== false
           ? undefined
-          : (getProviderErrorMessage(upstreamModelError, maxProviderErrorChars) ??
-            getProviderErrorMessage(error, maxProviderErrorChars));
+          : getProviderErrorMessage(spoken, maxProviderErrorChars);
       /** `internal` lets the client tell our own fault from a refusal it cannot explain, so it
        *  does not suggest leaving the conversation's files out of a failure they did not cause. */
       return shortenErrorText(
@@ -347,7 +368,10 @@ export function getUserFacingRequestError(
   if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return shortenErrorText(classified);
-  const message = stripLangChainTroubleshootingUrl(error.message);
+  const message = getProviderSentence(
+    stripLangChainTroubleshootingUrl(error.message),
+    getProviderStatus(error),
+  );
   return message ? shortenErrorText(`${baseMessage}: ${message}`) : baseMessage;
 }
 
@@ -409,6 +433,6 @@ export function getUserFacingGenerationError(
   if (message == null || protectionEnabled) {
     return fallback;
   }
-  const trimmed = message.trim();
-  return trimmed === '' ? fallback : shortenErrorText(redactMessage(getSafeErrorText(trimmed)));
+  const sentence = getProviderSentence(message.trim(), getProviderStatus(error));
+  return sentence ? shortenErrorText(redactMessage(getSafeErrorText(sentence))) : fallback;
 }

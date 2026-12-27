@@ -21,6 +21,7 @@ import { getSafeErrorText, getProviderStatus } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
+import { isProviderRateLimit } from './sentence';
 import { getRunFailureReason } from './reason';
 import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
@@ -194,7 +195,7 @@ export function createRemoteRunFailure({
     agents: readonly RemoteFailureAgent[],
   ): string | undefined => {
     const status = getProviderStatus(upstream);
-    if (status === 429) return RATE_LIMITED_MESSAGE;
+    if (isProviderRateLimit(upstream)) return RATE_LIMITED_MESSAGE;
     if (status == null || status < 400) {
       const failure = getModelStreamFailure(upstream);
       return failure && MODEL_STREAM_FALLBACK[failure];

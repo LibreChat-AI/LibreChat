@@ -116,6 +116,26 @@ describe('createRemoteRunFailure', () => {
       expect(failure.describe(other, [], true)).not.toContain('YouTube');
     });
 
+    it('gives the provider sentence out of a refusal that arrived as a JSON body', () => {
+      const { failure, fail } = setup();
+      const body = { type: 'error', error: { message: 'messages.0.content is too long' } };
+      const error = fail(refusal(`400 ${JSON.stringify(body)}`));
+      expect(failure.describe(error, [])).toBe(
+        `messages.0.content is too long (Response id: ${ID})`,
+      );
+    });
+
+    it('says a rate limit that arrived in the middle of an answer', () => {
+      const { failure, fail } = setup();
+      const error = fail(
+        Object.assign(new Error('Rate limit reached'), { code: 'rate_limit_exceeded' }),
+      );
+      expect(failure.describe(error, [])).toBe(
+        `The model provider is limiting requests. Try again later. (Response id: ${ID})`,
+      );
+      expect(failure.reason(error)).toBe('model_busy');
+    });
+
     it('reads the status the AWS SDK keeps in its metadata', () => {
       const { failure, fail } = setup();
       const error = Object.assign(new Error('Too many stop sequences'), {
