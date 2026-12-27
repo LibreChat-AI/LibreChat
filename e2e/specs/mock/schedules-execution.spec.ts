@@ -11,6 +11,7 @@ import {
   replyPrompt,
   replyText,
   requestJson,
+  readRunStatus,
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { loginAdmin, restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
@@ -738,16 +739,10 @@ test.describe('scheduled chat execution', () => {
 
     // The delete has to reach the loopback generation, not just hide the row.
     await expect
-      .poll(
-        async () =>
-          (
-            await requestJson<{ active?: boolean }>(page, {
-              path: `/api/agents/chat/status/${conversationId}`,
-              token,
-            })
-          ).active,
-        { timeout: 60000, intervals: [1000] },
-      )
+      .poll(async () => (await readRunStatus(page, conversationId, token))?.active, {
+        timeout: 60000,
+        intervals: [1000],
+      })
       .toBe(false);
 
     expect(await readSchedule(page, token, schedule.id)).toBeUndefined();
