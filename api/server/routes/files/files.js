@@ -50,6 +50,7 @@ const {
   PermissionBits,
   hasActivePiiPatterns,
   mergeFileConfig,
+  resolveSandboxFilename,
 } = require('librechat-data-provider');
 const {
   filterFile,
@@ -525,7 +526,7 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
 const getDirectDownloadURL = async ({
   req,
   file,
-  customFilename = cleanFileName(file.filename),
+  customFilename = resolveSandboxFilename(cleanFileName(file.filename), file.type),
 }) => {
   const { getDownloadURL } = getStrategyFunctions(file.source);
   if (!getDownloadURL) {
@@ -557,7 +558,7 @@ router.get(
       logger.debug(`File download URL requested by user ${userId}: ${file_id}`);
 
       const file = req.fileAccess.file;
-      const filename = cleanFileName(file.filename);
+      const filename = resolveSandboxFilename(cleanFileName(file.filename), file.type);
       const downloadURL = await getDirectDownloadURL({ req, file, customFilename: filename });
 
       if (!downloadURL) {
@@ -618,7 +619,8 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
     }
 
     const setHeaders = () => {
-      res.setHeader('Content-Disposition', getContentDisposition(file.filename));
+      const filename = resolveSandboxFilename(file.filename, file.type);
+      res.setHeader('Content-Disposition', getContentDisposition(filename));
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
         'X-File-Metadata',
