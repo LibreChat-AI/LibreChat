@@ -17,7 +17,13 @@ router.get(
 router.get('/workspaces', requireJwtAuth, checkBan, handlers.list);
 router.get('/workspaces/apps', requireJwtAuth, checkBan, handlers.apps);
 router.put('/workspaces/apps', requireJwtAuth, checkBan, requireSameOrigin, handlers.configureApp);
-router.post('/workspaces/apps/setup', requireJwtAuth, checkBan, requireSameOrigin, handlers.openSetup);
+router.post(
+  '/workspaces/apps/setup',
+  requireJwtAuth,
+  checkBan,
+  requireSameOrigin,
+  handlers.openSetup,
+);
 router.post(
   '/workspaces/apps/:appId/remove',
   requireJwtAuth,

@@ -48,6 +48,7 @@ test.each([true, false])(
 
 test.each([
   ['get', '/api/channels/workspaces'],
+  ['post', '/api/channels/workspaces/apps/setup'],
   ['get', '/api/channels/workspaces/w1'],
   ['put', '/api/channels/workspaces/w1/routes'],
   ['post', '/api/channels/workspaces/w1/test'],
