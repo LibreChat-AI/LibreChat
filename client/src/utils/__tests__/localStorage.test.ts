@@ -1,6 +1,7 @@
 import { createStore } from 'jotai';
 import { LocalStorageKeys, request } from 'librechat-data-provider';
 import {
+  unstoredDrafts,
   claimLocalStorage,
   clearLocalStorage,
   canWriteAccountStorage,
@@ -110,6 +111,24 @@ describe('clearLocalStorage', () => {
 
     expect(sessionStorage.getItem('lc-product-session:["user-1","tenant-1"]:tab-1')).toBeNull();
     expect(sessionStorage.getItem('unrelated-key')).toBe('keep-me');
+  });
+});
+
+describe('words held in memory', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    unstoredDrafts.clear();
+  });
+
+  /** Another tab may have claimed storage for the next account first, so nothing is wiped here. */
+  it('are not handed to the next account that signs in on this tab', () => {
+    claimLocalStorage('alice-id');
+    unstoredDrafts.set(`${LocalStorageKeys.TEXT_DRAFT}new`, 'alice only');
+    localStorage.setItem('librechat-storage-owner', 'bob-id');
+
+    claimLocalStorage('bob-id');
+
+    expect(unstoredDrafts.size).toBe(0);
   });
 });
 

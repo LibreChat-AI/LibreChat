@@ -9,7 +9,6 @@ import {
   clearComposerDraftStorage,
   clearRetainedFileDeletions,
   isLocalStorageOwnedByAnotherUser,
-  unstoredDrafts,
 } from '~/utils';
 import {
   endPullRequestSession,
@@ -98,8 +97,6 @@ export function useClearSessionState() {
       setQueriesEnabled(keepQueriesEnabled);
       resetDefaultPreset();
       clearRetainedFileDeletions();
-      /* Words held in memory are this tab's session's, even when storage is another account's. */
-      unstoredDrafts.clear();
       if (!preserveStorage) {
         clearComposerDraftStorage();
       }
