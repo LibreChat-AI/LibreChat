@@ -3,6 +3,7 @@ import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
+import type { WebHistoryHost } from './webHistory';
 import type { RemotePromptAgent } from './prompt';
 import type { FileInputHost } from './documents';
 import type { ServerRequest } from '~/types';
@@ -567,7 +568,7 @@ describe('PDF pages in one request', () => {
       'The PDF files in this request have 120 pages together, and the configured model accepts 100.',
   };
 
-  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost {
+  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost & WebHistoryHost {
     const primaryConfig = { id: 'agent', provider, model_parameters: {} };
     /** Pages are counted in a process of its own, which may start slowly on a busy machine. */
     const config = { fileConfig: { pdfPageCount: { timeoutMs: 10_000 } } } as AppConfig;
@@ -577,6 +578,7 @@ describe('PDF pages in one request', () => {
       primaryConfig,
       recipients: [primaryConfig],
       getOwnedFiles: jest.fn(),
+      getOwnedFileContents: jest.fn(),
       getStrategyFunctions: jest.fn(),
     };
   }
