@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import parse from 'cross-spawn/lib/parse.js';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 
 /**
  * Windows PowerShell owns the only handle to an unnamed, non-inheritable job.
@@ -39,12 +40,55 @@ public static class HookJob {
 }`;
 }
 
+/** PowerShell also ends a string at a typographic single quote, so those are doubled too. */
+const literal = (value: string): string => `'${value.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
+
+/** One argument, as Windows programs split their command line. */
+function quote(arg: string): string {
+  if (arg !== '' && !/[\s"]/.test(arg)) {
+    return arg;
+  }
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
+/**
+ * Starts a program, a `.cmd` file or a script with a `#!` line in a job of its own, so that nothing
+ * it leaves behind outlives it. The program gets the pipes themselves: .NET starts it, because
+ * PowerShell would decode and re-encode what it writes.
+ */
+export function spawnWindowsProgram(
+  command: string,
+  args: string[],
+  options: SpawnOptions,
+): ChildProcess {
+  const parsed = parse(command, args, options);
+  if (!parsed.file) {
+    throw new Error('The program was not found');
+  }
+  const line = parsed.options.windowsVerbatimArguments ? parsed.args : parsed.args.map(quote);
+  const script = `${setup(false)}
+try {
+  $start = New-Object Diagnostics.ProcessStartInfo ${literal(parsed.command)}, ${literal(line.join(' '))}
+  $start.UseShellExecute = $false
+  $program = [Diagnostics.Process]::Start($start)
+  $program.WaitForExit()
+} catch {
+  exit 1
+}
+exit $program.ExitCode`;
+  return spawn(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+    options,
+  );
+}
+
 export function windowsCommand(command: string, blocking: boolean): string {
   // A using directive or param block must remain first in the original script.
   // Forward pipeline input only for a reference in the outer scope. Otherwise
   // leave the redirected stream available to raw stdin readers.
   return `${setup(blocking)}
-$hook = [scriptblock]::Create('${command.replace(/'/g, "''")}')
+$hook = [scriptblock]::Create(${literal(command)})
 if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $false)) {
   [Console]::In.ReadToEnd() | & $hook
 } else {

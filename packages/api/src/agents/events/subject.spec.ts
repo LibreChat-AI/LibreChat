@@ -614,6 +614,7 @@ describe('signed Linear Stop before run admission', () => {
           subscriptions,
           getMessages: methods.getMessages,
           getGenerationJob: async (id) => jobStore.get(id),
+          giveUp: (...args) => host.giveUp(...args),
           recovery: {
             runs,
             getDelivery: methods.getAgentTriggerDelivery,
@@ -676,9 +677,12 @@ describe('signed Linear Stop before run admission', () => {
       expect(await watches.get(watch.id, OWNER)).toMatchObject({
         conversationId: watch.conversationId,
       });
-      expect(
-        await mongoose.models.ScheduleRun.findOne({ deliveryKey: stale.deliveryKey }),
-      ).toBeNull();
+      // What the Stop covered is on record, so it is not listed as waiting, and answers nobody.
+      const dropped = await mongoose.models.ScheduleRun.findOne({
+        deliveryKey: stale.deliveryKey,
+      }).lean();
+      expect(dropped).toMatchObject({ status: 'refused', error: 'stopped' });
+      expect(dropped).not.toHaveProperty('reply');
     },
   );
 
@@ -1963,6 +1967,19 @@ describe('an event that was queued and never gets a run', () => {
     await host.giveUp(envelope, { code });
 
     expect(await runOf(subscription, envelope)).toMatchObject({ status: 'missed', error });
+  });
+
+  it.each([
+    ['WATCH_ACCESS_LOST', 'access_lost'],
+    ['WATCH_ACCOUNT_UNLINKED', 'account_unlinked'],
+    ['WATCH_ACCOUNT_UNSET', 'account_unset'],
+    ['WATCH_STOPPED', 'stopped'],
+  ])('is on record with why its chat got no turn (%s)', async (code, error) => {
+    const subscription = await made();
+    const envelope = queued(subscription, `held-${error}`);
+    await host.giveUp(envelope, { code, status: 403 });
+
+    expect(await runOf(subscription, envelope)).toMatchObject({ status: 'refused', error });
   });
 
   it.each([

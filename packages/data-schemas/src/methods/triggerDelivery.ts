@@ -731,6 +731,8 @@ export interface AgentTriggerDeliveryMethods {
     recovery?: { required: boolean },
   ) => Promise<boolean>;
   getAgentTriggerDelivery: (deliveryKey: string) => Promise<AgentTriggerDeliveryRecord | null>;
+  /** Which of these deliveries were given up: nothing retries them unless an admin requeues. */
+  getDeadAgentTriggerDeliveryKeys: (deliveryKeys: readonly string[]) => Promise<string[]>;
   getAgentTriggerDeliveryStatus: (
     deliveryKey: string,
     user: string | Types.ObjectId,
@@ -5557,6 +5559,17 @@ export function createAgentTriggerDeliveryMethods(
     return delivery == null ? null : toRecord(delivery);
   }
 
+  async function getDeadAgentTriggerDeliveryKeys(
+    deliveryKeys: readonly string[],
+  ): Promise<string[]> {
+    if (deliveryKeys.length === 0) return [];
+    const found = await Delivery()
+      .find({ deliveryKey: { $in: [...deliveryKeys] }, ...DEAD_SCOPE })
+      .select('deliveryKey')
+      .lean<Array<Pick<IAgentTriggerDelivery, 'deliveryKey'>>>();
+    return found.map((delivery) => delivery.deliveryKey);
+  }
+
   async function getAgentTriggerDeliveryStatus(
     deliveryKey: string,
     user: string | Types.ObjectId,
@@ -6285,6 +6298,7 @@ export function createAgentTriggerDeliveryMethods(
     retryAgentTriggerDelivery,
     deadLetterAgentTriggerDelivery,
     getAgentTriggerDelivery,
+    getDeadAgentTriggerDeliveryKeys,
     getAgentTriggerDeliveryStatus,
     getManualSubscriptionReceipts,
     getAgentTriggerDeadLetters,

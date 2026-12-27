@@ -3,7 +3,7 @@ import { Chip, Alert, Radio, Button, OGDialog, OGDialogTemplate } from '@librech
 import type { AgentEventType, Subscription } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import { useEventTest } from '~/data-provider/Events';
-import { eventLabels, skipLabels } from './labels';
+import { eventLabels, skipLabel } from './labels';
 import { useLocalize } from '~/hooks';
 
 /** Runs a sample of one of the subscription's event types through its rules, and shows what it would do. */
@@ -15,7 +15,7 @@ export function TestPanel({ subscription }: { subscription: Subscription }) {
   const labelOf = (value: string) =>
     value in eventLabels ? localize(eventLabels[value as AgentEventType]) : value;
   const result = test.data;
-  const known = result?.reason != null ? skipLabels[result.reason] : undefined;
+  const known = result?.reason != null ? skipLabel(result.reason) : undefined;
   let reason: string | null = null;
   if (known != null) reason = localize(known);
   else if (result?.reason != null)

@@ -2,14 +2,17 @@
 export const AGENT_PLUGINS_VERSIONS = ['1.0.0', '1.1.0'] as const;
 export type AgentPluginsVersion = (typeof AGENT_PLUGINS_VERSIONS)[number];
 
+/** The documents of a package that name their own schema. */
+export type PluginDocument = 'plugin' | 'mcp' | 'hooks';
+
 /** Canonical schema identifier of one document. It selects local rules and is never retrieved. */
-export function pluginSchemaId(document: 'plugin' | 'mcp', version: AgentPluginsVersion): string {
+export function pluginSchemaId(document: PluginDocument, version: AgentPluginsVersion): string {
   return `https://agent-plugins.org/schemas/${version}/${document}.schema.json`;
 }
 
 /** The implemented version a document's `$schema` names, or `undefined` when there is none. */
 export function pluginSchemaVersion(
-  document: 'plugin' | 'mcp',
+  document: PluginDocument,
   schemaId: string,
 ): AgentPluginsVersion | undefined {
   return AGENT_PLUGINS_VERSIONS.find((version) => pluginSchemaId(document, version) === schemaId);

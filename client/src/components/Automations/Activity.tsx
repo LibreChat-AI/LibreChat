@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
@@ -29,8 +29,13 @@ import {
   useEventActivityFeed,
   useEventSetupAccess,
 } from '~/data-provider/Events';
+import {
+  useGetRole,
+  useSchedulesQuery,
+  useGetStartupConfig,
+  useScheduleRunHistory,
+} from '~/data-provider';
 import { schedulesEnabled, fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
-import { useGetStartupConfig, useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { buildActivityRows, filterActivityRows } from './activityRows';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
@@ -74,7 +79,10 @@ function ActivityRuns() {
   const { i18n } = useTranslation();
   const hour12 = useClockFormat();
   const mobile = useDrawerViewport();
-  const { isAuthenticated } = useAuthContext();
+  const { isAuthenticated, user, roles } = useAuthContext();
+  /** The query the auth context runs, read here only for whether it failed. */
+  const role = useGetRole(user?.role ?? '', { enabled: false });
+  const roleFailed = role.isError;
   const [params, setParams] = useSearchParams();
   const { data: startupConfig } = useGetStartupConfig();
 
@@ -301,9 +309,19 @@ function ActivityRuns() {
     return <FilterMenu groups={groups} active={active} onClear={clearFilters} />;
   };
 
+  /** Until the role and the managers' access are read, every right looks missing. */
+  const rightsPending =
+    startupConfig == null ||
+    (!roleFailed && (user?.role == null || roles?.[user.role] == null)) ||
+    (eventsOn && !canSchedules && !canEvents && access.isLoading);
+  /** With a read that failed nobody is turned away: the server still decides what is listed. */
+  const denied =
+    !rightsPending && !roleFailed && !access.isError && !canSchedules && !canEvents && !canEveryone;
+
   const needsAccessCheck =
     isAuthenticated && eventsOn && ((!canSchedules && !canEvents) || requestedScope === 'everyone');
   const loading =
+    rightsPending ||
     (needsAccessCheck && access.isLoading) ||
     (includeScheduleRuns && (schedules.isLoading || history.isLoading)) ||
     (includeEventFeed && feed.isLoading);
@@ -314,10 +332,13 @@ function ActivityRuns() {
   const eventFailed =
     (includeEventFeed && (feed.isError || feedNextPageError)) ||
     (includeSubscriptions && subscriptions.isError);
-  const isError = accessFailed || scheduleFailed || eventFailed;
+  /** With no role read, no right is known and nothing is asked for: that is no empty list. */
+  const rightsFailed = roleFailed && !canSchedules && !canEvents && !canEveryone;
+  const isError = rightsFailed || accessFailed || scheduleFailed || eventFailed;
   /* Only the requests of the scope on screen, which are the ones Retry asks: a query left behind
      in the other scope keeps its error. */
   const loadError = leadingError(
+    rightsFailed ? role.error : null,
     accessFailed ? access.error : null,
     includeScheduleRuns ? schedules.error : null,
     includeScheduleRuns ? history.error : null,
@@ -325,6 +346,7 @@ function ActivityRuns() {
     includeSubscriptions ? subscriptions.error : null,
   );
   const retrying =
+    (rightsFailed && role.isFetching) ||
     (needsAccessCheck && access.isFetching) ||
     schedules.isFetching ||
     history.isFetching ||
@@ -369,6 +391,9 @@ function ActivityRuns() {
   }, [includeScheduleRuns, includeEventFeed, scope, history, feed]);
 
   const refetch = () => {
+    if (rightsFailed) {
+      void role.refetch();
+    }
     if (accessFailed) {
       void access.refetch();
     }
@@ -614,6 +639,11 @@ function ActivityRuns() {
       </>
     );
   };
+
+  /* The automations section says it for both layouts, as it does for any section. */
+  if (denied) {
+    return <Navigate to="/workspace/automations" replace />;
+  }
 
   return (
     <section

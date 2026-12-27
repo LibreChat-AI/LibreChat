@@ -80,10 +80,15 @@ export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
  * `owner/name` or `owner/*`, so there is nowhere to make its webhook. `subscription_hooks`:
  * the connection's token may not manage the webhooks of a repository or organization it names.
  * `connection_unavailable`: the connection's provider could not be asked; try again.
+ * `subscription_only`: no chat can follow the connection's events, so a subscription limited to
+ * chats that follow would never start. `subscription_follow_only`: an entry the agent made adds
+ * only to the chats that follow, and stays that way.
  */
 export type SubscriptionCode =
   | 'subscription_invalid'
   | 'subscription_placeholder'
+  | 'subscription_only'
+  | 'subscription_follow_only'
   | 'subscription_repositories'
   | 'subscription_hooks'
   | 'connection_unavailable'
@@ -104,6 +109,8 @@ export type SubscriptionCode =
 const statuses: Record<SubscriptionCode, number> = {
   subscription_invalid: 400,
   subscription_placeholder: 400,
+  subscription_only: 400,
+  subscription_follow_only: 400,
   subscription_repositories: 400,
   subscription_hooks: 403,
   connection_unavailable: 503,
@@ -137,6 +144,8 @@ export interface SubscriptionHandlersDeps {
   /** The service that holds subscriptions' grants, built on first use. */
   manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
   receipts?: AgentTriggerDeliveryMethods['getManualSubscriptionReceipts'];
+  /** Which queued events were given up with no run on record, such as after a long outage. */
+  dead?: AgentTriggerDeliveryMethods['getDeadAgentTriggerDeliveryKeys'];
   grants: () => RunGrantService<SubscriptionIdentity>;
   /** The state of every grant one owner's subscriptions hold and when it ends, read together. */
   grantStates: SubscriptionHost['grantStates'];
@@ -324,12 +333,14 @@ function activityOf(
   across = false,
   receipt?: ManualSubscriptionRun,
   ownChat = true,
+  dead = false,
 ): EventActivity {
   // A reserved row is not evidence of admission. A failed receipt can still have a run
   // that settled after an ambiguous handoff; preserve that outcome but not a provisional link.
   const manual = entry.type === MANUAL_SUBSCRIPTION_EVENT;
   if (manual && receipt?.status !== 'admitted' && run?.status === 'started') run = undefined;
   const unconfirmed = manual && receipt?.status === 'unconfirmed' && run == null;
+  const abandoned = dead && run == null && entry.outcome === 'queued';
   return {
     ...(across && { subscription: entry.subscription, agentId: entry.agentId }),
     id: entry.key,
@@ -339,7 +350,8 @@ function activityOf(
     ...(entry.label != null && { label: entry.label }),
     ...(entry.url != null && { url: entry.url }),
     ...(entry.actor != null && { actor: entry.actor }),
-    outcome: unconfirmed ? 'failed' : entry.outcome,
+    outcome: unconfirmed || abandoned ? 'failed' : entry.outcome,
+    ...(abandoned && { reason: 'gave_up' }),
     ...(unconfirmed && { reason: 'manual_unconfirmed' }),
     ...(entry.mode != null && { mode: entry.mode }),
     ...(entry.reason != null && CODE.test(entry.reason) && { reason: entry.reason }),
@@ -432,6 +444,15 @@ function fits(shaped: Shaped, connection: Connection): void {
   }
   if (shaped.prompt != null && refusedPlaceholders(shaped.prompt, connection.provider).length > 0)
     throw new Refusal('subscription_placeholder');
+}
+
+/**
+ * A subscription limited to chats that already follow is taken only where a chat can follow.
+ * One saved so before this was checked keeps the setting, and can still be edited.
+ */
+function fitsOnly(group: Shaped['group'], connection: Connection, current?: Subscription): void {
+  if (group?.only !== true || current?.group?.only === true) return;
+  if (!subscriptionShape(connection).watch) throw new Refusal('subscription_only');
 }
 
 /** Validates the effective settings, including fields a partial edit left untouched. */
@@ -608,6 +629,19 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
     return new Map(rows?.map(({ key, receipt }) => [key, receipt] as const));
   };
 
+  /** The deliveries of queued entries with no run that were given up: none will come for them. */
+  const givenUp = async (
+    entries: readonly EventLogEntry[],
+    runOf: (entry: EventLogEntry) => DeliveredRun | undefined,
+  ): Promise<ReadonlySet<string>> => {
+    const keys = entries.flatMap((entry) =>
+      entry.outcome === 'queued' && entry.delivery != null && runOf(entry) == null
+        ? [entry.delivery]
+        : [],
+    );
+    return new Set(keys.length === 0 ? [] : await deps.dead?.(keys));
+  };
+
   /**
    * A page of log entries across subscriptions, each with the run it started. A run is kept
    * under its subscription and owner, so runs are read once per pair on the page, in parallel.
@@ -660,17 +694,21 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       readReceipts(page, req.user, 'owner' in scope ? scope.owner : undefined),
     ]);
     const byKey = new Map(runs.flat());
+    const runOf = (entry: EventLogEntry) =>
+      entry.delivery != null
+        ? byKey.get(`${entry.subscription}\u0000${entry.user}\u0000${entry.delivery}`)
+        : undefined;
+    const lost = await givenUp(page, runOf);
     const next = entries.length > size ? page[page.length - 1] : undefined;
     res.json({
       activity: page.map((entry) =>
         activityOf(
           entry,
-          entry.delivery != null
-            ? byKey.get(`${entry.subscription}\u0000${entry.user}\u0000${entry.delivery}`)
-            : undefined,
+          runOf(entry),
           true,
           entry.delivery != null ? receipts.get(entry.delivery) : undefined,
           entry.user === req.user.id,
+          entry.delivery != null && lost.has(entry.delivery),
         ),
       ),
       ...(next != null && { next: cursorOf(next) }),
@@ -805,6 +843,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       ]);
       events(input.events, target);
       fits(input, target);
+      fitsOnly(input.group, target);
       if (input.when != null) conditions(input.when, input.events, await rules());
       await hookable(target, input.filters);
       const actors =
@@ -841,6 +880,15 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         throw new Refusal('subscription_invalid');
       if (expectedRevision !== undefined && expectedRevision !== current.revision)
         throw new Refusal('subscription_conflict');
+      // Whatever else an edit says, the agent's own entry must not come to start chats.
+      if (
+        current.madeBy === 'agent' &&
+        current.group?.only === true &&
+        patch.group !== undefined &&
+        patch.group?.only !== true
+      ) {
+        throw new Refusal('subscription_follow_only');
+      }
       const projectEdit = patch.chatProjectId !== undefined;
       const project = projectEdit ? patch.chatProjectId : current.chatProjectId;
       // Read only for an edit whose meaning depends on the provider.
@@ -854,6 +902,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         const target = await connection(current.connection, req.user);
         if (patch.events) events(patch.events, target);
         fits(patch, target);
+        fitsOnly(patch.group, target, current);
         if (windowEdit) fitsWindow({ ...current, ...patch }, target);
         // The conditions are held to the events they will apply to: an edit of either is
         // checked against the other as it will stand.
@@ -957,14 +1006,19 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             );
       const [runs, receipts] = await Promise.all([read, readReceipts(page, req.user, req.user.id)]);
       const byKey = new Map((runs ?? []).map(({ key, run }) => [key, run] as const));
+      const runOf = (entry: EventLogEntry) =>
+        entry.delivery != null ? byKey.get(entry.delivery) : undefined;
+      const lost = await givenUp(page, runOf);
       const next = entries.length > size ? page[page.length - 1] : undefined;
       res.json({
         activity: page.map((entry) =>
           activityOf(
             entry,
-            entry.delivery != null ? byKey.get(entry.delivery) : undefined,
+            runOf(entry),
             false,
             entry.delivery != null ? receipts.get(entry.delivery) : undefined,
+            true,
+            entry.delivery != null && lost.has(entry.delivery),
           ),
         ),
         ...(next != null && { next: cursorOf(next) }),
