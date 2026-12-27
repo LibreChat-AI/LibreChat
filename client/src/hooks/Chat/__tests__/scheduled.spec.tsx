@@ -127,8 +127,12 @@ async function open(id = CHAT, submitting = false) {
   };
 }
 
-/** One jump, for a stretch in which nothing should happen. */
-const skip = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+/** One jump, for a stretch in which nothing should happen. `act` lets promises settle after it;
+ *  the async advance would wait for a real timer each time, which takes 15 ms on Windows. */
+const skip = (ms: number) =>
+  act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
 /** In steps, so that the page renders in between as it does in a browser. */
 async function pass(ms: number) {
   for (let left = ms; left > 0; left -= 1_000) {
