@@ -413,6 +413,15 @@ describe('workspace routing and live channel authority', () => {
       expect(second.next).toBeUndefined();
     }));
 
+  it('names the workspaces that have a route, from a channel route alone', async () =>
+    scoped(async () => {
+      const workspaceId = await install();
+      await binding(workspaceId);
+      expect(await routes.routedWorkspaces([workspaceId])).toEqual([]);
+      expect((await assign(workspaceId, 'binding-a', 'C1')).ok).toBe(true);
+      expect(await routes.routedWorkspaces([workspaceId, 'another'])).toEqual([workspaceId]);
+    }));
+
   const adminId = '000000000000000000000001';
   const managerId = '000000000000000000000002';
   const otherId = '000000000000000000000003';

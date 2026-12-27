@@ -3,6 +3,7 @@ const { createSlackWorkspaceRuntime, createProxyAwareFetch } = require('@librech
 const {
   createDiscordBrowserSessionStorage,
   createSlackWorkspaceStorage,
+  createSlackRouteStorage,
   logger,
 } = require('@librechat/data-schemas');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -22,6 +23,7 @@ module.exports = createSlackWorkspaceRuntime({
   publicBaseUrl: process.env.DOMAIN_SERVER || 'http://localhost:3080',
   clientBaseUrl: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
   fetch: createProxyAwareFetch(),
+  routed: createSlackRouteStorage(mongoose).routedWorkspaces,
   gatewaySeen: () => pulse.seen(),
   gatewayReadsTenantAddresses: () => pulse.readsTenantAddresses(),
   logError: (metadata) => logger.error('[SlackWorkspaces] Operation failed', metadata),

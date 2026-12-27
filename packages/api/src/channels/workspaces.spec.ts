@@ -1662,6 +1662,11 @@ describe('Slack workspace installation', () => {
       const destination = new URL(result.headers.location);
       expect(destination.origin).toBe('https://client.example');
       expect(destination.pathname).toBe('/librechat/oauth/error');
+      /* A Cancel in Slack is told apart from a connection that failed. */
+      expect(destination.searchParams.get('error')).toBe(
+        { denied: 'access_denied', 'missing-code': 'slack_slack_refused' }[outcome] ??
+          'callback_failed',
+      );
       expect(destination.searchParams.get('flow')).toBe(started.body.flowId);
       expect(await service.flow(state!)).toBeNull();
       const calls = request.mock.calls.length;
