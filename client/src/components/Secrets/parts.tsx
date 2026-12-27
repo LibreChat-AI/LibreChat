@@ -6,12 +6,17 @@ import { cn } from '~/utils';
 
 export function Glyph({ icon: Icon, image }: { icon: LucideIcon; image?: string }) {
   const [failed, setFailed] = useState(false);
+  const hasImage = image != null && image !== '' && !failed;
   return (
     <span
       aria-hidden="true"
-      className="bg-surface-tertiary text-text-secondary flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md"
+      className={cn(
+        'text-text-secondary flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md',
+        /** Behind a picture the same in every theme, as in the list of tools. */
+        hasImage ? 'bg-surface-fixed' : 'bg-surface-tertiary',
+      )}
     >
-      {image && !failed ? (
+      {hasImage ? (
         <img
           src={resolveAppUrl(image)}
           alt=""
