@@ -6,7 +6,11 @@ import {
   stripLangChainTroubleshootingUrl,
 } from 'librechat-data-provider';
 import type { ZodIssue } from 'zod';
-import { SdkAgentRuntimeError, getSdkAgentWriteErrorStatus } from './sdk';
+import {
+  SdkAgentRuntimeError,
+  getSdkAgentWriteErrorStatus,
+  SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE,
+} from './sdk';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
@@ -560,17 +564,6 @@ export function getAgentRouteErrorResponse(
   return { status: 500, body: { error: fallbackMessage } };
 }
 
-const APPROVED_SDK_RUNTIME_MESSAGES = new Set([
-  'sdk_runtime_unavailable',
-  'sdk_runtime_forbidden',
-  'sdk_runtime_composition_unsupported',
-  'sdk_runtime_invalid',
-  'sdk_runtime_policy_unsupported',
-  'sdk_runtime_tools_unsupported',
-  'sdk_runtime_extension_required',
-  'sdk_runtime_identity_mismatch',
-]);
-
 function isApprovedAgentDocumentTooLargeError(error: unknown): error is { message: string } {
   return (
     readErrorField(error, 'name') === 'AgentDocumentTooLargeError' &&
@@ -596,11 +589,11 @@ export function getSafeAgentHandlerErrorResponse(
     return { status: 413, body: { error: error.message } };
   }
   if (error instanceof ZodError && getSdkAgentWriteErrorStatus(error) === 400) {
-    const code = error.issues.find(
+    const message = error.issues.find(
       (issue) =>
-        issue.path[0] === 'sdk_runtime' && APPROVED_SDK_RUNTIME_MESSAGES.has(issue.message),
+        issue.path[0] === 'sdk_runtime' && issue.message === SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE,
     )?.message;
-    return { status: 400, body: { error: code ?? fallbackMessage } };
+    return { status: 400, body: { error: message ?? fallbackMessage } };
   }
   return { status: 500, body: { error: fallbackMessage } };
 }

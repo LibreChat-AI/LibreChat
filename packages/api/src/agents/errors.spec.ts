@@ -23,6 +23,11 @@ import {
   summarizeValidationIssues,
   getSafeAgentHandlerErrorResponse,
 } from './errors';
+import {
+  SdkAgentRuntimeError,
+  applySdkAgentBindingWrite,
+  SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE,
+} from './sdk';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { createTerminalRunErrorObserver } from './failures/terminal';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -30,7 +35,6 @@ import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { assertToolOptionsWithinLimits } from './options';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { RunRefusal } from '~/agents/events/subject';
-import { SdkAgentRuntimeError } from './sdk';
 
 describe('isFatalAgentInitializationError', () => {
   it('never downgrades a persisted option-limit violation to optional-tool fallback', () => {
@@ -727,12 +731,15 @@ describe('getSafeAgentHandlerErrorResponse', () => {
       body: { error: 'Failed' },
     });
 
-    const approvedSdkError = new z.ZodError([
-      { code: 'custom', path: ['sdk_runtime'], message: 'sdk_runtime_unavailable' },
-    ]);
+    let approvedSdkError: unknown;
+    try {
+      applySdkAgentBindingWrite({}, { id: 'missing', protocolVersion: 1 }, undefined, 'ADMIN');
+    } catch (error) {
+      approvedSdkError = error;
+    }
     expect(getSafeAgentHandlerErrorResponse(approvedSdkError, 'Failed')).toEqual({
       status: 400,
-      body: { error: 'sdk_runtime_unavailable' },
+      body: { error: SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE },
     });
 
     const leakySdkError = new z.ZodError([

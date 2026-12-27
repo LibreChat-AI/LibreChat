@@ -220,6 +220,7 @@ describe('action tool ownership across delete, update, and add', () => {
     refDomain: string;
     domain?: string;
     ops?: string[] | null;
+    listed?: boolean;
   };
   type CaseOp =
     | { kind: 'delete'; actionId: string }
@@ -312,18 +313,39 @@ describe('action tool ownership across delete, update, and add', () => {
       [`listProjects_action_${git}`, `search_action_${git}`],
     ],
     [
-      'delete the only action removes stale old-short tools not in its current spec',
-      ['web_search', `getOld_action_${legacyHttps}`, `getNew_action_${legacyHttps}`],
+      'delete the only action removes stale host-key tools not in its current spec',
+      ['web_search', `getOld_action_${weather}`, `getNew_action_${weather}`],
       [
         {
           id: 'a1',
-          refDomain: legacyHttps,
+          refDomain: weather,
           domain: 'https://weather.example.com',
           ops: ['getNew'],
         },
       ],
       { kind: 'delete', actionId: 'a1' },
       ['web_search'],
+    ],
+    [
+      'delete listed action keeps unlisted legacy HTTPS action tool on shared protocol key',
+      [`a_action_${weather}`, `b_action_${legacyHttps}`],
+      [
+        {
+          id: 'a1',
+          refDomain: weather,
+          domain: 'https://weather.example.com',
+          ops: ['a'],
+        },
+        {
+          id: 'b1',
+          refDomain: legacyHttps,
+          domain: 'https://news.example.org',
+          ops: ['b'],
+          listed: false,
+        },
+      ],
+      { kind: 'delete', actionId: 'a1' },
+      [`b_action_${legacyHttps}`],
     ],
     [
       'delete one of two different HTTPS hosts drops its new-form and exclusive legacy tools while keeping shared legacy op',
@@ -471,8 +493,8 @@ describe('action tool ownership across delete, update, and add', () => {
       [`search_action_${news}`, `search_action_${legacyHttps}`, `getWeather_action_${weather}`],
     ],
     [
-      'update the only action removes stale old-short tools not in its stored spec',
-      ['web_search', `getOld_action_${legacyHttps}`, `getNew_action_${weather}`],
+      'update the only action removes stale host-key tools not in its stored spec',
+      ['web_search', `getOld_action_${weather}`, `getNew_action_${weather}`],
       [
         {
           id: 'a1',
@@ -489,6 +511,33 @@ describe('action tool ownership across delete, update, and add', () => {
         ops: ['getFinal'],
       },
       ['web_search', `getFinal_action_${weather}`],
+    ],
+    [
+      'update listed action keeps unlisted legacy HTTPS action tool on shared protocol key',
+      [`a_action_${weather}`, `b_action_${legacyHttps}`],
+      [
+        {
+          id: 'a1',
+          refDomain: weather,
+          domain: 'https://weather.example.com',
+          ops: ['a'],
+        },
+        {
+          id: 'b1',
+          refDomain: legacyHttps,
+          domain: 'https://news.example.org',
+          ops: ['b'],
+          listed: false,
+        },
+      ],
+      {
+        kind: 'update',
+        actionId: 'a1',
+        domain: 'https://weather.example.com',
+        encoded: weather,
+        ops: ['c'],
+      },
+      [`b_action_${legacyHttps}`, `c_action_${weather}`],
     ],
     [
       'add a new HTTPS action keeps an existing host old-short tool with the same operation name',
@@ -518,7 +567,12 @@ describe('action tool ownership across delete, update, and add', () => {
     mutableConstants.ENCODED_DOMAIN_LENGTH = 10;
     try {
       const storedDocs = actionSpecs.map(makeStored);
-      const agentActions = actionSpecs.map((entry) => `${entry.refDomain}_action_${entry.id}`);
+      const listedIds = new Set(
+        actionSpecs.filter((entry) => entry.listed !== false).map((entry) => entry.id),
+      );
+      const agentActions = actionSpecs
+        .filter((entry) => entry.listed !== false)
+        .map((entry) => `${entry.refDomain}_action_${entry.id}`);
 
       if (op.kind === 'delete') {
         let updatedTools = storedTools;
@@ -548,7 +602,9 @@ describe('action tool ownership across delete, update, and add', () => {
 
       const storedTarget =
         op.kind === 'update' ? storedDocs.find((doc) => doc.action_id === op.actionId) : undefined;
-      const siblingActions = storedDocs.filter((doc) => doc.action_id !== op.actionId);
+      const siblingActions = storedDocs.filter(
+        (doc) => listedIds.has(doc.action_id) && doc.action_id !== op.actionId,
+      );
       const planned = planActionSave({
         agentId: 'agent-1',
         requestedActionId: op.kind === 'update' ? op.actionId : undefined,

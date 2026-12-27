@@ -44,6 +44,9 @@ type SdkRegistration = { binding: SdkRuntimeBinding } & (
   | { module?: never; remote: RemoteSdkOptions; a2a?: never }
 );
 
+export const SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE =
+  'The SDK agent runtime is unavailable for this request.';
+
 export class SdkAgentRuntimeError extends Error {
   constructor(
     public readonly code:
@@ -56,7 +59,7 @@ export class SdkAgentRuntimeError extends Error {
       | 'sdk_runtime_extension_required'
       | 'sdk_runtime_identity_mismatch',
   ) {
-    super('The SDK agent runtime is unavailable for this request.');
+    super(SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE);
     this.name = 'SdkAgentRuntimeError';
   }
 }

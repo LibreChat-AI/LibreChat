@@ -194,10 +194,46 @@ function canActionOwnTool(tool: string, owner: ActionOwnership): boolean {
   return owner.operations === null || owner.operations.has(op);
 }
 
+function isSharedProtocolKey(key: string): boolean {
+  if (Constants.ENCODED_DOMAIN_LENGTH > 10) {
+    return false;
+  }
+  const httpsPrefix = Buffer.from('https://')
+    .toString('base64')
+    .slice(0, Constants.ENCODED_DOMAIN_LENGTH);
+  if (key === httpsPrefix) {
+    return true;
+  }
+  if (Constants.ENCODED_DOMAIN_LENGTH <= 9) {
+    const httpPrefix = Buffer.from('http://')
+      .toString('base64')
+      .slice(0, Constants.ENCODED_DOMAIN_LENGTH);
+    return key === httpPrefix;
+  }
+  return false;
+}
+
 function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
-  return (
-    matchesActionIdTool(tool, owner.actionIds) || toolMatchesDomainKeys(tool, owner.domainKeys)
-  );
+  if (matchesActionIdTool(tool, owner.actionIds)) {
+    return true;
+  }
+  if (!isActionTool(tool)) {
+    return false;
+  }
+  for (const key of owner.domainKeys) {
+    const suffix = `${actionDelimiter}${key}`;
+    if (tool.length <= suffix.length || !tool.endsWith(suffix)) {
+      continue;
+    }
+    if (!isSharedProtocolKey(key)) {
+      return true;
+    }
+    const op = tool.slice(0, tool.length - suffix.length);
+    if (owner.operations === null || owner.operations.has(op)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function compileRemainingOwners(
@@ -301,6 +337,10 @@ export function planAgentActionUpdate({
 
   let tools: string[];
   if (isUpdate && (remainingSiblingRefs.length === 0 || siblingActions !== undefined)) {
+    const storedOps = getSpecOperationNames(storedAction?.metadata?.raw_spec ?? undefined);
+    const incomingOps = incomingFunctions
+      .map((fn) => fn.function?.name)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
     const replacedOwner: ActionOwnership = {
       actionIds: new Set([actionId, requestedActionId].filter((id): id is string => Boolean(id))),
       domainKeys: new Set([
@@ -311,7 +351,14 @@ export function planAgentActionUpdate({
         ...getActionDomainKeys(legacyDomain),
         ...getActionDomainKeys(incomingMetadata.domain),
       ]),
-      operations: null,
+      operations:
+        storedOps.length > 0
+          ? new Set([
+              ...storedOps,
+              ...incomingOps,
+              ...getSpecOperationNames(incomingMetadata.raw_spec ?? undefined),
+            ])
+          : null,
     };
     const retainedTools = filterActionToolsByOwnership(agentTools, replacedOwner, remainingOwners);
     tools = appendIncomingActionTools(retainedTools, incomingFunctions, encodedDomain);
@@ -319,7 +366,7 @@ export function planAgentActionUpdate({
     const preservedTools = new Set(
       agentTools.filter((tool) => remainingOwners.some((owner) => canActionOwnTool(tool, owner))),
     );
-    const mergedTools = mergeAgentActionTools({
+    tools = mergeAgentActionTools({
       existingTools: agentTools,
       incomingFunctions,
       encodedDomain,
@@ -331,25 +378,6 @@ export function planAgentActionUpdate({
       previousRawSpec: storedAction?.metadata?.raw_spec,
       preservedTools,
     });
-
-    /** If this save moved an action off `previousEncodedDomain` and no remaining attached action
-     *  covers that domain, drop any stray tools targeting the abandoned domain so moving an action
-     *  off a domain cannot uncover a detached action on that domain. */
-    const nextAttachedDomains = getAttachedActionDomainKeys(actions);
-    const abandonedDomains = new Set<string>();
-    if (previousEncodedDomain && previousEncodedDomain !== encodedDomain) {
-      for (const key of getActionDomainKeys(previousEncodedDomain)) {
-        if (!nextAttachedDomains.has(key)) {
-          abandonedDomains.add(key);
-        }
-      }
-    }
-    tools =
-      abandonedDomains.size > 0
-        ? mergedTools.filter(
-            (tool) => preservedTools.has(tool) || !toolMatchesDomainKeys(tool, abandonedDomains),
-          )
-        : mergedTools;
   }
 
   return {

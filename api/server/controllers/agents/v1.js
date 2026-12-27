@@ -48,7 +48,7 @@ const {
   instructionsContentForScan,
   authorizeAgentRestore,
   getSafeAgentHandlerErrorResponse,
-  getSafeErrorMetadata,
+  getSafeErrorText,
   loadAttachedAgentActions,
   loadAgentActionSets,
   applySdkAgentBindingWrite,
@@ -743,7 +743,7 @@ const duplicateAgentHandler = async (req, res) => {
       actions: newActionsList,
     });
   } catch (error) {
-    logger.error('[/Agents/:id/duplicate] Error duplicating Agent:', getSafeErrorMetadata(error));
+    logger.error(`[/Agents/:id/duplicate] Error duplicating Agent: ${getSafeErrorText(error)}`);
     const { status, body } = getSafeAgentHandlerErrorResponse(error, 'Failed to duplicate agent');
     return res.status(status).json(body);
   }
@@ -1251,7 +1251,7 @@ const revertAgentVersionHandler = async (req, res) => {
 
     return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
-    logger.error('[/agents/:id/revert] Error reverting Agent version', getSafeErrorMetadata(error));
+    logger.error(`[/agents/:id/revert] Error reverting Agent version: ${getSafeErrorText(error)}`);
     const { status, body } = getSafeAgentHandlerErrorResponse(
       error,
       'Failed to revert agent version',
