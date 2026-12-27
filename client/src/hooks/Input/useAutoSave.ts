@@ -94,8 +94,9 @@ export const useAutoSave = ({
   const filesRef = useRef(files);
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
-  /** The words the field held when a run started under it, and whose draft holds that copy. */
-  const carriedRef = useRef({ id: '', text: '' });
+  /** By draft id, the words the field held when a run started under them: that draft holds a copy
+   * of them until its chat is next shown without a run. */
+  const carriedRef = useRef(new Map<string, string>());
   const readTextToSave = useCallback(
     (id: string, field = textAreaRef?.current) =>
       preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
@@ -379,10 +380,9 @@ export const useAutoSave = ({
      * own key, which would bring them back as unsent once the run ends. */
     const own = conversationDraftId ?? '';
     const saved = getDraft(own) ?? '';
-    const carried = carriedRef.current;
     if (
       saved !== '' &&
-      ((carried.id === own && saved === carried.text) || saved === textAreaRef?.current?.value)
+      (saved === carriedRef.current.get(own) || saved === textAreaRef?.current?.value)
     ) {
       setDraft({ id: own, value: '' });
     }
@@ -539,15 +539,10 @@ export const useAutoSave = ({
      * conversation's record, which by then was their only copy.
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
-    /* Leaving a running chat for an idle one looks like its run ending, so only the chat that
-     * holds the copy can end it. */
     if (startsRun) {
-      carriedRef.current = {
-        id: conversationDraftId ?? '',
-        text: textAreaRef?.current?.value ?? '',
-      };
-    } else if (endsRun && carriedRef.current.id === conversationDraftId) {
-      carriedRef.current = { id: '', text: '' };
+      carriedRef.current.set(conversationDraftId ?? '', textAreaRef?.current?.value ?? '');
+    } else if (conversationId) {
+      carriedRef.current.delete(conversationId);
     }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&

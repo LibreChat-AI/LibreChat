@@ -1325,7 +1325,46 @@ describe('useAutoSave — typing as a run finishes', () => {
     expect(actualUtils.getDraft('convo-1')).toBe('continue');
   });
 
-  it('drops the rerun copy after another chat was opened while the run went on', () => {
+  it.each([false, true])(
+    'drops the rerun copy after another chat was opened while the run went on (it runs too: %s)',
+    (runs) => {
+      (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+      const textAreaRef = makeTextAreaRef();
+      const { result, rerender } = renderHook(
+        ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+          useAutoSave({
+            isSubmitting,
+            conversationId,
+            textAreaRef,
+            files: new Map(),
+            setFiles: jest.fn(),
+          }),
+        { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+      );
+      act(() => {
+        type(textAreaRef, 'drafted before the rerun');
+        jest.advanceTimersByTime(50);
+        rerender({ conversationId: 'convo-1', isSubmitting: true });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-2', isSubmitting: false });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-2', isSubmitting: runs });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-1', isSubmitting: true });
+      });
+      act(() => {
+        textAreaRef.current!.value = 'drafted before the rerun, then finished';
+        result.current.consumeDraft();
+      });
+
+      expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    },
+  );
+
+  it('keeps a draft once the run that copied it has ended out of sight', () => {
     (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
     const textAreaRef = makeTextAreaRef();
     const { result, rerender } = renderHook(
@@ -1340,22 +1379,26 @@ describe('useAutoSave — typing as a run finishes', () => {
       { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
     );
     act(() => {
-      type(textAreaRef, 'drafted before the rerun');
+      type(textAreaRef, 'continue');
       jest.advanceTimersByTime(50);
       rerender({ conversationId: 'convo-1', isSubmitting: true });
     });
-    act(() => {
-      rerender({ conversationId: 'convo-2', isSubmitting: false });
-    });
+    /** Its run ends while another chat is shown, then it is read again and left. */
+    for (const conversationId of ['convo-2', 'convo-1', 'convo-2']) {
+      act(() => {
+        rerender({ conversationId, isSubmitting: false });
+      });
+    }
+    textAreaRef.current!.value = '';
     act(() => {
       rerender({ conversationId: 'convo-1', isSubmitting: true });
     });
     act(() => {
-      textAreaRef.current!.value = 'drafted before the rerun, then finished';
+      textAreaRef.current!.value = 'something else';
       result.current.consumeDraft();
     });
 
-    expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    expect(actualUtils.getDraft('convo-1')).toBe('continue');
   });
 
   it('still restores the pending draft when a run starts under an empty composer', () => {
