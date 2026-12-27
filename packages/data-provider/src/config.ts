@@ -4658,6 +4658,9 @@ export const lookupConcurrencySchema = z.object({
 export type TLookupConcurrency = z.infer<typeof lookupConcurrencySchema>;
 
 export const rateLimitSchema = z.object({
+  /** How many times the limit of one address an IPv6 range (/56) gets on sign-in, two-factor
+   *  codes, registration, password reset and email verification; default 10. */
+  ipv6RangeFactor: z.number().min(1).optional(),
   twoFactorManagement: z
     .object({
       /** Shared budget; setup needs enable, verify, and confirm within five minutes. */

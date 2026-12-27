@@ -37,6 +37,10 @@ export const handleRateLimits = (rateLimits?: TCustomConfig['rateLimits']): void
     }
   });
 
+  if (rateLimits.ipv6RangeFactor !== undefined) {
+    process.env.IPV6_RANGE_LIMIT_FACTOR = rateLimits.ipv6RangeFactor.toString();
+  }
+
   const runs = rateLimits.agentRuns;
   for (const [field, envVar] of agentRunEnvVars) {
     const value = runs?.[field];

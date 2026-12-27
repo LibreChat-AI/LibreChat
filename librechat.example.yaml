@@ -978,6 +978,11 @@ registration:
 #   codeOutputDownloads: 4 # generated code output files downloaded at once before the tool result returns; 1 keeps them serial
 
 # rateLimits:
+#   # Sign-in, two-factor codes, registration, password reset and email verification are limited per
+#   # address, and for IPv6 also per range (/56). A range gets this many times the limit of one address
+#   # (minimum 1). Sign-in and two-factor codes count only failed tries toward the range. A full range
+#   # answers 429 and bans nobody.
+#   ipv6RangeFactor: 10
 #   # Per-user MCP App browser-route limits. Each limit uses a fixed one-minute window.
 #   mcpApps:
 #     resourcesPerMinute: 120

@@ -140,6 +140,7 @@ async function loadApp(env) {
    *  is off shows up as a consulted strategy instead of a missing one. */
   passport.use(require('~/strategies/ldapStrategy'));
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
   app.use(passport.initialize());
   app.use('/api/admin', require('./auth'));
@@ -206,6 +207,25 @@ describe('admin panel sign-in with LDAP configured', () => {
     expect(response.body).toEqual({ message: 'Invalid credentials' });
     expect(mockConsulted).toEqual([]);
   });
+});
+
+describe('directory sign-in limits by IPv6 range', () => {
+  const signInFrom = (app, n, password) =>
+    signIn(app, { email: 'ada@corp.example', password }).set(
+      'X-Forwarded-For',
+      `2001:db8:1:200::${n}`,
+    );
+
+  it('counts failed tries of a range and no successful ones', async () => {
+    const app = await loadApp({ LDAP_URL, LDAP_USER_SEARCH_BASE, LOGIN_MAX: '1' });
+    for (let n = 1; n <= 15; n++) {
+      expect((await signInFrom(app, n, DIRECTORY_PASSWORD)).status).toBe(200);
+    }
+    for (let n = 21; n <= 30; n++) {
+      expect((await signInFrom(app, n, 'not-the-secret')).status).toBe(404);
+    }
+    expect((await signInFrom(app, 31, 'not-the-secret')).status).toBe(429);
+  }, 180000);
 });
 
 describe.each([
