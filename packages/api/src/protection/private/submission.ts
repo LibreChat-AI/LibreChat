@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   isFailurePart,
@@ -16,12 +17,15 @@ import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
 import type { PrivateTextCipher, TextKey } from './crypto';
 import type { AssistantConfig } from '../assistant';
+import type { UserTextKeyOptions } from './keys';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
+import { createPrivateTextCipher, createUserTextCipher } from './crypto';
 import { authorizeAssistantPersistence } from '../assistant';
+import { getSafeErrorMetadata } from '../../utils/errors';
 import { createPiiTextTransformer } from '../transform';
 import { isTriggered } from '../../agents/chat/origin';
-import { createPrivateTextCipher } from './crypto';
 import { inspectContent } from '../runtime';
+import { createUserTextKeys } from './keys';
 
 interface PrivateTextMessage {
   messageId?: string;
@@ -32,12 +36,17 @@ interface PrivateTextMessage {
   privateTextTokens?: readonly string[];
 }
 
-interface Capture {
+interface TextOwner {
   readonly userId: string;
   readonly tenantId: string;
+}
+
+interface Capture extends TextOwner {
   readonly revision: string;
   readonly text: string;
   readonly envelope: string;
+  /** The owner's own key, in base64. Absent for text under the deployment's text key. */
+  readonly key?: string;
   readonly cipher: PrivateTextCipher;
   readonly admission: Promise<boolean>;
   readonly admit: (allowed: boolean) => void;
@@ -51,10 +60,7 @@ const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 
 const captures = new WeakMap<object, Capture>();
 
-function capture(
-  req: object,
-  protectedText: Pick<Capture, 'userId' | 'tenantId' | 'revision' | 'text' | 'envelope' | 'cipher'>,
-): void {
+function capture(req: object, protectedText: SealedPrivateText & Pick<Capture, 'cipher'>): void {
   let resolveAdmission!: (allowed: boolean) => void;
   let admissionResult: boolean | undefined;
   const admission = new Promise<boolean>((resolve) => {
@@ -77,19 +83,26 @@ function capture(
 /** What the process that runs a turn needs of its protected text: the original only sealed. */
 export type SealedPrivateText = Pick<
   Capture,
-  'userId' | 'tenantId' | 'revision' | 'text' | 'envelope'
+  'userId' | 'tenantId' | 'revision' | 'text' | 'envelope' | 'key'
 >;
 
 export function readSealedPrivateText(req: object): SealedPrivateText | undefined {
   const found = captures.get(req);
   if (!found) return undefined;
-  const { userId, tenantId, revision, text, envelope } = found;
-  return { userId, tenantId, revision, text, envelope };
+  const { userId, tenantId, revision, text, envelope, key } = found;
+  return { userId, tenantId, revision, text, envelope, ...(key && { key }) };
 }
 
-/** Goes on with text that the ingress of another process protected with the same key. */
-export function restorePrivateText(req: object, sealed: SealedPrivateText, key: TextKey): void {
-  capture(req, { ...sealed, cipher: createPrivateTextCipher(key) });
+/**
+ * Goes on with text that the ingress of another process protected: under the owner's key where it
+ * was handed over with the text, else under the deployment's text key.
+ */
+export function restorePrivateText(req: object, sealed: SealedPrivateText, shared: TextKey): void {
+  const cipher =
+    sealed.key == null
+      ? createPrivateTextCipher(shared)
+      : createUserTextCipher(Buffer.from(sealed.key, 'base64'));
+  capture(req, { ...sealed, cipher });
 }
 
 const CONTROL_ROUTES = new Set([
@@ -193,14 +206,20 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
   return true;
 }
 
+/** What the deployment's text key seals names its owner. What a person's own key seals need not. */
+const ownerBinding = (
+  { version }: Pick<PrivateTextCipher, 'version'>,
+  { userId, tenantId }: TextOwner,
+): string[] => (version === 'v1' ? [userId, tenantId] : []);
+
+/** Where a stored original belongs: it opens for that message, revision and filtered text only. */
 export function privateTextBinding(
-  userId: string,
-  tenantId: string,
+  cipher: Pick<PrivateTextCipher, 'version'>,
+  owner: TextOwner,
   message: PrivateTextMessage,
 ): string[] {
   return [
-    userId,
-    tenantId,
+    ...ownerBinding(cipher, owner),
     message.conversationId ?? '',
     message.messageId ?? '',
     message.privacyRevision ?? '',
@@ -209,12 +228,15 @@ export function privateTextBinding(
 }
 
 /** Installed only on the authenticated interactive Agent chat router, before any content consumer. */
-export function createPrivateTextIngress(options: {
-  getFilters(req: Request): FiltersConfig | undefined;
-  getLegacyPii(req: Request): MessageFilterPiiConfig | undefined;
-  getKey(): string;
-}): RequestHandler {
-  return (req, res, next) => {
+export function createPrivateTextIngress(
+  options: UserTextKeyOptions & {
+    getFilters(req: Request): FiltersConfig | undefined;
+    getLegacyPii(req: Request): MessageFilterPiiConfig | undefined;
+  },
+): RequestHandler {
+  const keys = createUserTextKeys(options);
+  /** Waits only for a text with a match. Any other goes on in the same step. */
+  return async (req, res, next) => {
     const rule = options.getFilters(req)?.messages?.pii;
     if (rule?.action !== 'redact' || typeof req.body?.text !== 'string') {
       next();
@@ -288,14 +310,28 @@ export function createPrivateTextIngress(options: {
       ) {
         throw unavailable();
       }
-      const cipher = createPrivateTextCipher(options.getKey());
-      const revision = cipher.revision([userId, tenantId, body.clientRequestId, body.text]);
+      const key = await keys.ensure(userId).catch((error: unknown) => {
+        logger.error(
+          '[private text] A message was refused for want of a key',
+          getSafeErrorMetadata(error),
+        );
+        throw unavailable();
+      });
+      const cipher = createUserTextCipher(key);
+      const revision = cipher.revision([body.clientRequestId, body.text]);
       // A keyed, turn-specific namespace prevents unrelated historical placeholders aliasing.
       const text = result.content.replace(newMarker, (marker, category: string, index: string) =>
         body.text.includes(marker) ? marker : `[${category}_${index}_${revision}]`,
       );
-      const envelope = cipher.seal(body.text, [userId, tenantId, revision]);
-      capture(req, { userId, tenantId, revision, text, envelope, cipher });
+      capture(req, {
+        userId,
+        tenantId,
+        revision,
+        text,
+        envelope: cipher.seal(body.text, [revision]),
+        key: key.toString('base64'),
+        cipher,
+      });
       body.text = text;
       next();
     } catch {
@@ -463,14 +499,11 @@ export async function savePrivateTextMessage(
     proof: 'redacted',
   };
   if (!decideDestinationWrite(write, evidence).ok) throw unavailable();
-  const original = capture.cipher.open(capture.envelope, [
-    capture.userId,
-    capture.tenantId,
-    revision,
-  ]);
-  const envelope = capture.cipher.seal(
+  const { cipher } = capture;
+  const original = cipher.open(capture.envelope, [...ownerBinding(cipher, capture), revision]);
+  const envelope = cipher.seal(
     original,
-    privateTextBinding(capture.userId, capture.tenantId, { ...message, privacyRevision: revision }),
+    privateTextBinding(cipher, capture, { ...message, privacyRevision: revision }),
   );
   const sidecar: DestinationWrite = { ...write, payload: 'owner_original' };
   if (
