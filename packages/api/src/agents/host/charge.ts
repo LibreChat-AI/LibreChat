@@ -19,30 +19,21 @@ import { readRunTicket } from './ticket';
 /** Where the web process writes what a run costs. */
 export const RUN_CHARGE_PATH = '/api/agents/host/charge';
 
-interface ChargeRetry {
-  /** Pauses between tries. The last one repeats. */
-  pauses: readonly number[];
-  /** How long to go on while nothing answers: a web process may take 60 s to stop, and then starts. */
-  awayMs: number;
-  /** How long to go on once it answered that it could not write. The answer waits for this. */
-  failedMs: number;
-}
+/** Pauses between tries. The last one repeats. */
+const PAUSES_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000, 5_000];
 
-const RETRY: ChargeRetry = {
-  pauses: [250, 500, 1_000, 2_000, 4_000, 5_000],
-  awayMs: 180_000,
-  failedMs: 30_000,
-};
+/** The most that `chargeAwayMs` and `chargeFailedMs` can be. */
+const MAX_RETRY_MS = 300_000;
 
 /** For a debit that arrived in time and waited in the web process. */
 const RETRY_MARGIN_MS = 60_000;
 
 /**
- * How long after its first try a charge may arrive again. A run process of an earlier release makes
- * eight tries, each of which may run out.
+ * How long after its first try a charge may arrive again. The run process may be an earlier release,
+ * which makes eight tries that can each run out, or have started with other settings than this one.
  */
 function retryWindow(queueTimeoutMs: number): number {
-  return RETRY.awayMs + 8 * queueTimeoutMs + RETRY_MARGIN_MS;
+  return MAX_RETRY_MS + 8 * queueTimeoutMs + RETRY_MARGIN_MS;
 }
 
 /** For a charge that only begins when the process has to exit soon. */
@@ -126,10 +117,15 @@ export class RunChargeError extends Error {
  * whose answer was lost is sent again. After the last try its amounts are in the log.
  */
 export function createRunCharges(
-  { web, queueTimeoutMs }: Pick<RunHostSettings, 'web' | 'queueTimeoutMs'>,
+  {
+    web,
+    queueTimeoutMs,
+    chargeAwayMs,
+    chargeFailedMs,
+  }: Pick<RunHostSettings, 'web' | 'queueTimeoutMs' | 'chargeAwayMs' | 'chargeFailedMs'>,
   /** Aborts when this process has to exit soon. A charge that waits then is logged, a new one is tried once. */
   exiting: AbortSignal,
-  retry: ChargeRetry = RETRY,
+  pauses = PAUSES_MS,
 ): RemoteCharges {
   async function send(body: string): Promise<unknown> {
     let response: globalThis.Response;
@@ -154,7 +150,6 @@ export function createRunCharges(
     if (!ticket) throw new Error('Only a run can be charged from this process');
     const body = JSON.stringify({ ticket, user, charge });
     const started = Date.now();
-    const { pauses, awayMs, failedMs } = retry;
     for (let tries = 0; ; tries++) {
       try {
         return await send(body);
@@ -162,7 +157,7 @@ export function createRunCharges(
         if (!(error instanceof RunChargeError)) throw error;
         const { status } = error;
         const pause = pauses[Math.min(tries, pauses.length - 1)];
-        const left = started + (status === 500 ? failedMs : awayMs) - Date.now();
+        const left = started + (status === 500 ? chargeFailedMs : chargeAwayMs) - Date.now();
         const retried = again && (status == null || status >= 500) && pause < left;
         if (retried && !exiting.aborted) await wait(pause, exiting);
         if (retried && !exiting.aborted) continue;

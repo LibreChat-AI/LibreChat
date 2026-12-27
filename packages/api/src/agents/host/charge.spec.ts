@@ -30,6 +30,8 @@ const settings = {
   ticketGraceMs: 0,
   programPingMs: 15_000,
   programIdleMs: 45_000,
+  chargeAwayMs: 20_000,
+  chargeFailedMs: 250,
 };
 
 let mongo: MongoMemoryServer;
@@ -85,11 +87,7 @@ beforeAll(async () => {
   );
   await listen();
   settings.web.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  charges = createRunCharges(settings, new AbortController().signal, {
-    pauses: [100, 200, 400],
-    awayMs: 20_000,
-    failedMs: 250,
-  });
+  charges = createRunCharges(settings, new AbortController().signal, [100, 200, 400]);
   host = createMethods(mongoose, { getRemoteCharges: () => charges });
 }, 60_000);
 
@@ -406,20 +404,58 @@ describe('while the web process is away', () => {
     });
   });
 
-  it('is remembered for as long as it may be sent again', async () => {
+  /** When the last try of a run process can arrive, at worst: every one before it ran out. */
+  it.each([
+    ['of an earlier release', 2_000, 7 * 2_000 + 30_750],
+    ['of an earlier release that waits long', 60_000, 7 * 60_000 + 30_750],
+    ['of an earlier release that waits longest', 300_000, 7 * 300_000 + 30_750],
+    ['with the longest retries there are', 2_000, 300_000 + 2_000],
+  ])('is written once when a run process %s sends it again', async (_, timeoutMs, lastTryMs) => {
+    const other = `/timeout-${timeoutMs}`;
+    app.use(
+      other,
+      createRunQueueRouter({
+        settings: () => ({ ...settings, queueTimeoutMs: timeoutMs }),
+        service: { enqueue: jest.fn(), expediteCompletionWakeups: jest.fn() },
+        signingSecret: () => signing,
+        charges: { db: web },
+      }),
+    );
+    const debit = async (debitId: string) => {
+      const { ticket } = mintRunTicket({ runId: 'run-1', userId, balance }, signing);
+      const response = await fetch(`${settings.web.url}${other}/charge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          ticket,
+          user: userId,
+          charge: { kind: 'debit', debitId, credits: 30 },
+        }),
+      });
+      expect(response.status).toBe(200);
+    };
     await web.upsertBalanceFields(userId, { tokenCredits: 100 });
+    await debit('first');
     const sent = Date.now();
-    await asRun(() => host.updateBalance({ user: userId, incrementValue: -30 }));
-    const row = await mongoose.models.Balance.findOne({ user: userId }).select('+appliedDebits');
-    const [{ until }] = row.appliedDebits;
-    /** Three minutes of tries, or eight that each run out in an earlier release. */
-    expect(until.getTime() - sent).toBeGreaterThan(180_000 + 8 * settings.queueTimeoutMs);
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => sent + lastTryMs);
+    try {
+      /** Another debit forgets the ones that have expired. */
+      await debit('second');
+      await debit('first');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await credits()).toBe(40);
   });
 
   describe('for as long as a restart takes', () => {
     let exit: AbortController;
     const patient = createMethods(mongoose, {
-      getRemoteCharges: () => createRunCharges(settings, exit.signal),
+      getRemoteCharges: () =>
+        createRunCharges(
+          { ...settings, chargeAwayMs: 180_000, chargeFailedMs: 30_000 },
+          exit.signal,
+        ),
     });
     let error: jest.SpyInstance;
     let web: jest.SpyInstance;

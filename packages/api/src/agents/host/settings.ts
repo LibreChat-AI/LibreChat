@@ -19,6 +19,10 @@ export interface RunHostSettings {
   programPingMs: number;
   /** After how long without a sign of the other side that connection ends, and the program. */
   programIdleMs: number;
+  /** How long the run process sends a charge again while nothing answers. */
+  chargeAwayMs: number;
+  /** How long it sends one again that the web process could not write. */
+  chargeFailedMs: number;
 }
 
 /**
@@ -63,5 +67,7 @@ export function readRunHostSettings(
     ticketGraceMs: settings.ticketGraceMs,
     programPingMs: settings.programPingMs,
     programIdleMs: settings.programIdleMs,
+    chargeAwayMs: settings.chargeAwayMs,
+    chargeFailedMs: settings.chargeFailedMs,
   };
 }

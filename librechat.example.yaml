@@ -1283,6 +1283,9 @@ endpoints:
   #     # of the second one those must reach each other on its port.
   #     # programPingMs: 15000          # how often each side of such a connection is heard
   #     # programIdleMs: 45000          # it ends when one side is not heard for this long
+  #     # How long the second one tries to record what an answer cost, at most 300000 each:
+  #     # chargeAwayMs: 180000          # while the web process does not answer (a restart)
+  #     # chargeFailedMs: 30000         # once it answered that it could not
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:

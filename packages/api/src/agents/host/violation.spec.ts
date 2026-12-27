@@ -40,6 +40,8 @@ beforeAll(async () => {
     ticketGraceMs: 1000,
     programPingMs: 15_000,
     programIdleMs: 45_000,
+    chargeAwayMs: 1000,
+    chargeFailedMs: 1000,
   };
   app.use(
     '/api/agents/host',
