@@ -253,6 +253,7 @@ function PromptForm({
       selectionIndex={f.selectionIndex}
       canEdit={permissions.canEdit}
       onSelect={f.onSelect}
+      onDeploy={f.deployByHand}
     />
   );
 
@@ -273,7 +274,16 @@ function PromptForm({
         <Status state={state} className="sr-only" />
         <Menu
           group={group}
-          versionId={!readOnly && prompts.length > 0 ? selected?._id : undefined}
+          /* The only version left goes with the prompt, so it is not offered on its own. */
+          version={
+            !readOnly && prompts.length > 1 && selected?._id != null
+              ? {
+                  id: selected._id,
+                  number: prompts.length - f.selectionIndex,
+                  live: selected._id === group.productionId,
+                }
+              : undefined
+          }
           canDelete={permissions.canDelete && !permissions.isExternal}
           dirty={dirty}
           onDiscard={f.reset}

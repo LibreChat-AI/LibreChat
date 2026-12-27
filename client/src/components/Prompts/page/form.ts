@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useToastContext } from '@librechat/client';
 import { useForm, useWatch } from 'react-hook-form';
 import type { TCreatePrompt, TPromptGroup } from 'librechat-data-provider';
@@ -37,8 +37,15 @@ export default function usePromptForm({
   const afterSave = useRef<(() => void) | null>(null);
   /** A revision that was created but not yet made production. A retry finishes this step
    *  instead of creating another revision, which the form would not offer: the new text is
-   *  already the newest version's. */
+   *  already the newest version's. Moving on from that failure drops it, so a later save
+   *  cannot make the revision live unasked. */
   const pendingDeploy = useRef<{ id: string; prompt: string } | null>(null);
+  /** Whether a version was deployed by hand since the running save began, which leaves the
+   *  revision it is creating out of production. */
+  const deployedByHand = useRef(false);
+  /** The text of a version opened since the running save began: the editor is measured
+   *  against that version, not against the text being saved. */
+  const opened = useRef<string | null>(null);
   /** The version open in the editor, by id: a refetch can add or drop a version, which would
    *  move an index to a different one. `null` follows the newest. */
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -83,6 +90,7 @@ export default function usePromptForm({
   const {
     control,
     handleSubmit,
+    getValues,
     reset,
     resetField,
     formState: { isDirty, isSubmitted, errors },
@@ -99,8 +107,15 @@ export default function usePromptForm({
     }
     const changes = groupChanges(data, group);
     const textChanged = selected != null && data.prompt !== selected.prompt;
+    /* A retry finishes only the revision the editor still shows: one picked away from or
+       deleted since its deployment failed stays as it is. */
+    if (pendingDeploy.current?.id !== selected?._id) {
+      pendingDeploy.current = null;
+    }
     if (!textChanged && Object.keys(changes).length === 0 && pendingDeploy.current == null) {
-      /* Nothing to persist, such as edits that normalise away: a queued leave still completes. */
+      /* Nothing to persist, such as edits that normalise away: no failure is left to retry, and
+         a queued leave still completes. */
+      setFailed(false);
       const leave = afterSave.current;
       afterSave.current = null;
       leave?.();
@@ -108,6 +123,9 @@ export default function usePromptForm({
     }
     setSaving(true);
     setFailed(false);
+    deployedByHand.current = false;
+    opened.current = null;
+    let abandoned = false;
     try {
       if (Object.keys(changes).length > 0) {
         await updateGroup.mutateAsync({ id: groupId, payload: changes });
@@ -118,23 +136,40 @@ export default function usePromptForm({
         };
         const created = await addPrompt.mutateAsync({ ...payload, groupId });
         setSelectedId(created.prompt._id ?? null);
-        if (alwaysMakeProd && created.prompt._id != null) {
-          pendingDeploy.current = { id: created.prompt._id, prompt: created.prompt.prompt };
+        opened.current = null;
+        /* The text is stored from here on, so only an edit made meanwhile is unsaved. */
+        if (getValues('prompt') === data.prompt) {
+          resetField('prompt', { defaultValue: data.prompt });
         }
+        /* A newer revision replaces one still waiting, whether or not it deploys itself. */
+        pendingDeploy.current =
+          alwaysMakeProd && !deployedByHand.current && created.prompt._id != null
+            ? { id: created.prompt._id, prompt: created.prompt.prompt }
+            : null;
       }
       if (pendingDeploy.current != null) {
         const { id, prompt } = pendingDeploy.current;
-        await makeProduction.mutateAsync({ id, groupId, productionPrompt: { prompt } });
+        try {
+          await makeProduction.mutateAsync({ id, groupId, productionPrompt: { prompt } });
+        } catch (error) {
+          /* A version deployed by hand meanwhile replaces this one, so nothing is left undone. */
+          if (!deployedByHand.current) {
+            /* Given up for another version meanwhile: the error shows, with no retry to offer. */
+            abandoned = pendingDeploy.current == null;
+            throw error;
+          }
+        }
         pendingDeploy.current = null;
       }
-      const kept = rebaseForm(methods, data, { ...data, name: data.name.trim() });
+      const submitted = { ...data, prompt: opened.current ?? data.prompt };
+      const kept = rebaseForm(methods, submitted, { ...submitted, name: data.name.trim() });
       showToast({ status: 'success', message: localize('com_ui_prompt_saved') });
       /* Edits made while the save ran are still unsaved; a queued close would lose them. */
       if (!kept) {
         afterSave.current?.();
       }
     } catch (error) {
-      setFailed(true);
+      setFailed(!abandoned);
       showToast({
         status: 'error',
         message: localize(getPromptMutationErrorKey(error, 'com_ui_prompt_update_error')),
@@ -152,11 +187,36 @@ export default function usePromptForm({
 
   useSaveShortcut(formRef, !readOnly);
 
+  /* A deleted version takes the failure of its own deployment with it. */
+  useEffect(() => {
+    const pending = pendingDeploy.current;
+    if (!failed || pending == null || prompts.length === 0) {
+      return;
+    }
+    if (!prompts.some((version) => version._id === pending.id)) {
+      pendingDeploy.current = null;
+      setFailed(false);
+    }
+  }, [failed, prompts]);
+
+  /** Gives up the retry of a failed deployment, and the message that offers it. */
+  const dropDeploy = () => {
+    if (pendingDeploy.current == null) {
+      return;
+    }
+    pendingDeploy.current = null;
+    setFailed(false);
+  };
+
   const open = (index: number) => {
     setSelectionIndex(index);
     const version = prompts[index];
     if (version != null) {
       resetField('prompt', { defaultValue: version.prompt });
+      opened.current = version.prompt;
+    }
+    if (version?._id !== pendingDeploy.current?.id) {
+      dropDeploy();
     }
   };
   /** A version picked while the text holds unsaved edits, waiting for the person to agree
@@ -234,6 +294,14 @@ export default function usePromptForm({
     },
     setSelectionIndex,
     reset: () => reset(values),
-    dismissFailed: () => setFailed(false),
+    /** For a version the person deploys by hand: their choice of the live one stands. */
+    deployByHand: () => {
+      deployedByHand.current = true;
+      dropDeploy();
+    },
+    dismissFailed: () => {
+      pendingDeploy.current = null;
+      setFailed(false);
+    },
   };
 }
