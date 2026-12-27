@@ -607,6 +607,7 @@ const ChatForm = memo(function ChatForm({
     /* A dictated question answer is cleared by answer mode only after the
        resume succeeds. A transient failure must leave the transcript intact. */
     deferComposerReset: dictationAnswerModeActive,
+    answerDraftId: answerMode.draftId,
     disabled: speechDisabled,
     autoSendText,
     handsFree: converses,

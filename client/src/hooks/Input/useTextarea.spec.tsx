@@ -1137,3 +1137,56 @@ describe('useTextarea clipboard routing in unified mode', () => {
     expect(mockOpenModal).not.toHaveBeenCalled();
   });
 });
+
+describe('useTextarea placeholder updates', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    mockConversation = { endpoint: 'openAI', conversationId: 'convo-1' };
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('updates the placeholder from the answer hint while the field holds restored multi-row text without moving the caret or clearing selection', () => {
+    const textArea = document.createElement('textarea');
+    const submitButton = document.createElement('button');
+    let currentPlaceholder: string | undefined = 'Something else';
+
+    const { rerender } = renderHook(() =>
+      useTextarea({
+        textAreaRef: { current: textArea },
+        submitButtonRef: { current: submitButton },
+        setIsScrollable: jest.fn(),
+        placeholder: currentPlaceholder,
+        enterToSend: true,
+      }),
+    );
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(textArea.getAttribute('placeholder')).toBe('Something else');
+
+    // Answer mode ends and code restores multi-row draft text with a live selection.
+    textArea.value = 'line 1\nline 2\nline 3';
+    textArea.setSelectionRange(7, 13, 'forward');
+    currentPlaceholder = undefined;
+    rerender();
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_message_new');
+    expect(textArea.value).toBe('line 1\nline 2\nline 3');
+    expect(textArea.selectionStart).toBe(7);
+    expect(textArea.selectionEnd).toBe(13);
+    expect(textArea.selectionDirection).toBe('forward');
+
+    // Once the user deletes the restored text, the empty field shows the chat hint.
+    textArea.value = '';
+    expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_message_new');
+  });
+});

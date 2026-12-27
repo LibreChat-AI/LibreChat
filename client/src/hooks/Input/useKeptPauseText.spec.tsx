@@ -125,8 +125,10 @@ describe('useKeptPauseText', () => {
     return { ...view, composer };
   };
 
-  const type = (composer: HTMLTextAreaElement, value: string) =>
+  const type = (composer: HTMLTextAreaElement, value: string) => {
+    fireEvent.change(composer, { target: { value } });
     fireEvent.input(composer, { target: { value } });
+  };
 
   const expire = (error = APPROVAL_EXPIRED_ERROR) =>
     settle(() => {
@@ -369,4 +371,92 @@ describe('useKeptPauseText', () => {
     expect(composer).toHaveValue('');
     expect(getDraft(getAskAnswerDraftId('a1'))).toBe('a ripe mango');
   });
+
+  it('restores the put-aside message and appends the half-typed answer once when an expanded question expires on run end', async () => {
+    const { composer } = mount();
+    type(composer, 'put-aside message');
+
+    // Move the question into the composer and type an answer.
+    await settle(() => store.set(expandedAskActionsAtom, ['a1']));
+    expect(composer).toHaveValue('');
+    type(composer, 'half-typed answer');
+
+    // Run ends on expiry in the same transition.
+    await settle(() => {
+      store.set(pendingApprovalActionFamily('chat-1'), null);
+      store.set(submittingAtom, false);
+      show(ended(APPROVAL_EXPIRED_ERROR));
+    });
+
+    expect(composer).toHaveValue('put-aside message\n\nhalf-typed answer');
+    expect(getDraft('chat-1')).toBe('put-aside message\n\nhalf-typed answer');
+    expect(getDraft(getAskAnswerDraftId('a1'))).toBeFalsy();
+  });
+
+  it('restores only the put-aside message when a deleted answer expires on run end', async () => {
+    const { composer } = mount();
+    type(composer, 'put-aside message');
+
+    await settle(() => store.set(expandedAskActionsAtom, ['a1']));
+    type(composer, 'typed then deleted');
+    type(composer, '');
+
+    await settle(() => {
+      store.set(pendingApprovalActionFamily('chat-1'), null);
+      store.set(submittingAtom, false);
+      show(ended(APPROVAL_EXPIRED_ERROR));
+    });
+
+    expect(composer).toHaveValue('put-aside message');
+    expect(getDraft('chat-1')).toBe('put-aside message');
+    expect(getDraft(getAskAnswerDraftId('a1'))).toBeFalsy();
+  });
+
+  it.each([
+    ['ends by itself', reply([{ type: ContentTypes.TEXT, text: 'done' }])],
+    ['is stopped', ended('aborted')],
+    ['fails', ended('quota exceeded')],
+    ['is answered in another tab', reply([{ type: ContentTypes.TEXT, text: 'resumed and done' }])],
+  ])(
+    'restores only the put-aside message when the run %s while typing an answer',
+    async (_cause, finalMessages) => {
+      const { composer } = mount();
+      type(composer, 'put-aside message');
+
+      await settle(() => store.set(expandedAskActionsAtom, ['a1']));
+      expect(composer).toHaveValue('');
+      type(composer, 'half-typed answer');
+
+      await settle(() => {
+        store.set(pendingApprovalActionFamily('chat-1'), null);
+        store.set(submittingAtom, false);
+        show(finalMessages);
+      });
+
+      expect(composer).toHaveValue('put-aside message');
+      expect(getDraft('chat-1')).toBe('put-aside message');
+      expect(getDraft(getAskAnswerDraftId('a1'))).toBe('half-typed answer');
+    },
+  );
+
+  it.each([
+    ['expires', ended(APPROVAL_EXPIRED_ERROR), 'put-aside message\n\nwrong folder'],
+    ['fails', ended('quota exceeded'), 'put-aside message'],
+  ])(
+    'keeps the put-aside message when a tool approval %s on run end',
+    async (_cause, finalMessages, expected) => {
+      store.set(approvalTextAtom, { a1: { 'call:reason': 'wrong folder' } });
+      const { composer } = mount();
+      type(composer, 'put-aside message');
+
+      await settle(() => {
+        store.set(pendingApprovalActionFamily('chat-1'), null);
+        store.set(submittingAtom, false);
+        show(finalMessages);
+      });
+
+      expect(composer).toHaveValue(expected);
+      expect(getDraft('chat-1')).toBe(expected);
+    },
+  );
 });

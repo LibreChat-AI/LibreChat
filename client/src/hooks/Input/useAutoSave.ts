@@ -289,7 +289,9 @@ export const useAutoSave = ({
    * transition, so keying off it restored the previous conversation's draft into the composer,
    * which after a send put the just-sent attachment straight back as a chip. */
   const activeStorageId =
-    currentConversationId === pendingDraftId ? pendingDraftId : conversationId;
+    currentConversationId === pendingDraftId && !isAskAnswerDraftId(conversationId)
+      ? pendingDraftId
+      : conversationId;
   const composerHostRef = useRef({});
   const composerRoute = window.location.pathname + window.location.search;
   /** Re-registering releases the scope and claims it again. Doing both during layout means no
@@ -468,21 +470,21 @@ export const useAutoSave = ({
     if (!saveDrafts || conversationId == null || conversationId === '') {
       return;
     }
+    const ownerId = _conversationId ?? Constants.NEW_CONVO;
     if (
       conversationId === pendingDraftId &&
       currentConversationId !== pendingDraftId &&
       pendingDestinationRef.current == null
     ) {
-      pendingOwnerRef.current = _conversationId ?? Constants.NEW_CONVO;
+      pendingOwnerRef.current = ownerId;
     }
-    if (conversationId === currentConversationId) {
-      const ownerId = _conversationId ?? Constants.NEW_CONVO;
-      if (currentDraft && currentDraft.conversationId !== ownerId) {
-        const owner = captureComposerDraft(index, currentDraft.conversationId);
-        if (owner() && owner.conversationId() === ownerId) {
-          if (pendingOwnerRef.current === currentDraft.conversationId) {
-            pendingOwnerRef.current = ownerId;
-          }
+    if (currentDraft && currentDraft.conversationId !== ownerId) {
+      const owner = captureComposerDraft(index, currentDraft.conversationId);
+      if (owner() && owner.conversationId() === ownerId) {
+        if (pendingOwnerRef.current === currentDraft.conversationId) {
+          pendingOwnerRef.current = ownerId;
+        }
+        if (conversationId === currentConversationId) {
           setCurrentDraft((previous) =>
             previous === currentDraft && owner()
               ? { ...previous, conversationId: ownerId }
@@ -490,6 +492,8 @@ export const useAutoSave = ({
           );
         }
       }
+    }
+    if (conversationId === currentConversationId) {
       return;
     }
 
@@ -545,13 +549,21 @@ export const useAutoSave = ({
         (pendingDraftRecord.fileIds.length > 0 ||
           Object.keys(pendingDraftRecord.pendingPastes).length > 0 ||
           (getDraft(pendingDraftId) ?? '') !== '');
+      const leavesAnswer =
+        currentConversationId != null && isAskAnswerDraftId(currentConversationId);
+      const fromPending = currentConversationId === pendingDraftId;
       const pendingDestination = pendingDestinationRef.current;
       const pendingOwner = pendingOwnerRef.current ?? currentDraft?.conversationId;
+      const pendingOwnerMatches =
+        pendingOwner === ownerId ||
+        (leavesAnswer &&
+          currentDraft?.conversationId === ownerId &&
+          isNewConversationDraftId(pendingOwner));
       const pendingStorageActive =
         (prevConversationIdRef.current === pendingDraftId ||
-          currentConversationId === pendingDraftId ||
+          fromPending ||
           (currentConversationId == null && pendingDraftHasContent) ||
-          (pendingOwner === (_conversationId ?? Constants.NEW_CONVO) && pendingDraftHasContent) ||
+          (pendingOwnerMatches && pendingDraftHasContent) ||
           pendingDestination === conversationId) &&
         (pendingDestination == null || pendingDestination === conversationId);
       if (
@@ -560,12 +572,18 @@ export const useAutoSave = ({
           pendingOwner == null ||
           isNewConversationDraftId(pendingOwner) ||
           isPendingDraftId(pendingOwner) ||
-          pendingOwner === (_conversationId ?? Constants.NEW_CONVO)) &&
+          pendingOwner === ownerId) &&
         conversationId !== pendingDraftId &&
         !isAskAnswerDraftId(conversationId) &&
         !isNewConversationDraftId(conversationId) &&
         conversationId.length > 3
       ) {
+        /** The textarea only belongs to the pending draft when leaving `pendingDraftId` directly.
+         * When leaving an answer box or returning from another chat, persist that departing draft
+         * under its own key and never let its text or files overwrite the migrated message. */
+        if (!fromPending && currentConversationId != null && currentConversationId !== '') {
+          saveText(currentConversationId);
+        }
         /** Two tabs running at once share the default pending key, so the record here may be
          * another tab's: migrating first and checking ownership afterwards moved that tab's text
          * and attachments under this conversation and left it nothing to carry over when its own
@@ -588,17 +606,18 @@ export const useAutoSave = ({
           pendingDestinationRef.current = null;
           pendingOwnerRef.current = null;
           /** Move the pending text draft to the new conversationId, then let the composer correct
-           * it. Both describe the same composer and the record is a debounced copy of it, so when
-           * they disagree the record is simply older, and restoring it would roll the user's last
-           * keystrokes back mid-sentence. An empty composer defers to the record instead: a steer
-           * consumes the text and clears the composer programmatically, and run end must not undo that. */
+           * it when leaving `pendingDraftId` directly. Both describe the same composer and the
+           * record is a debounced copy of it, so when they disagree the record is simply older,
+           * and restoring it would roll the user's last keystrokes back mid-sentence. An empty
+           * composer defers to the record instead: a steer consumes the text and clears the
+           * composer programmatically, and run end must not undo that. */
           migrateTextDraft(pendingDraftId, conversationId);
-          const liveText = textAreaRef?.current?.value ?? '';
+          const liveText = fromPending ? (textAreaRef?.current?.value ?? '') : '';
           if (liveText !== '' && getDraft(conversationId) !== liveText) {
             setDraft({ id: conversationId, value: liveText });
           }
           filesDraftId = migrateFilesDraft(pendingDraftId, conversationId);
-        } else {
+        } else if (fromPending) {
           if (textAreaRef?.current?.value) {
             setDraft({ id: conversationId, value: textAreaRef.current.value });
           }
@@ -664,6 +683,10 @@ export const useAutoSave = ({
         } else {
           restoreText(textDraftId, pendingPastes);
         }
+      } else if (leavesAnswer) {
+        /** Another tab owns the destination draft so we cannot restore it, but the departing
+         * answer must still leave the composer so it cannot be sent as a normal message. */
+        setValue('text', '');
       }
     } catch (e) {
       console.error(e);
@@ -691,6 +714,7 @@ export const useAutoSave = ({
     saveDrafts,
     saveText,
     setFiles,
+    setValue,
   ]);
 
   useEffect(() => {

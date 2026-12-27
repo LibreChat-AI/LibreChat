@@ -7,7 +7,7 @@ import { globalAudioId } from '~/common';
 import useLocalize from '../useLocalize';
 
 /** How the in-flight transcription should be spent once recording ends. */
-type StopMode = 'compose' | 'send' | 'cancel';
+type StopMode = 'compose' | 'send' | 'cancel' | 'drop';
 
 /** The part of a form a take is written into. */
 export interface DictationField {
@@ -61,6 +61,7 @@ export default function useDictation({
   isSubmitting,
   filesLoading = false,
   deferComposerReset = false,
+  answerDraftId = null,
   disabled = false,
   autoSendText,
   handsFree = false,
@@ -80,6 +81,8 @@ export default function useDictation({
   /** The accepted submission owns composer cleanup asynchronously. Keep this
    *  take spent while leaving its transcript until that owner confirms it. */
   deferComposerReset?: boolean;
+  /** Active answer-mode draft key; changing it drops any in-flight take without resetting text. */
+  answerDraftId?: string | null;
   /** Host-owned speech and composer gates, including settings hydration. */
   disabled?: boolean;
   /** Host-owned Auto Send Text preference. */
@@ -176,10 +179,15 @@ export default function useDictation({
       if (takeId != null && takeId !== takeIdRef.current) {
         return;
       }
+      openingRef.current = false;
       const mode = modeRef.current;
 
       if (text) {
         heardRef.current = true;
+      }
+
+      if (mode === 'drop') {
+        return;
       }
 
       if (mode === 'cancel') {
@@ -212,7 +220,7 @@ export default function useDictation({
       if (takeId != null && takeId !== takeIdRef.current) {
         return;
       }
-      if (modeRef.current === 'cancel') {
+      if (modeRef.current === 'cancel' || modeRef.current === 'drop') {
         return;
       }
       if (text) {
@@ -228,6 +236,7 @@ export default function useDictation({
   const [settling, setSettling] = useState(false);
   const onTranscriptionSettled = useCallback((takeId?: number) => {
     if (takeId == null || takeId === takeIdRef.current) {
+      openingRef.current = false;
       setSettling(false);
     }
   }, []);
@@ -258,14 +267,82 @@ export default function useDictation({
     return () => clearInterval(timer);
   }, [active]);
 
+  const [pendingSend, setPendingSend] = useState(false);
+  /* A discarded request can remain in React Query's loading state until the
+     network settles. It no longer owns the composer once cancel is pressed. */
+  const [discarded, setDiscarded] = useState(false);
+
+  const [unattended, setUnattended] = useState(false);
+  /** Outlives the recording: the words of the take can still be on their way. */
+  const startedByAppRef = useRef(false);
+  /** Covers async mic startup (e.g. permission prompt) before `active` turns true. */
+  const openingRef = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const isLoadingRef = useRef(isLoading === true);
+  isLoadingRef.current = isLoading === true;
+  if (active || isLoading === true) {
+    openingRef.current = false;
+  }
+  const settlingRef = useRef(settling);
+  settlingRef.current = settling;
+  const pendingSendRef = useRef(pendingSend);
+  pendingSendRef.current = pendingSend;
+
+  /* A real abort, not a stop that throws the result away. The token invalidates
+     callbacks from this take even if an external request settles later. */
+  const drop = useCallback(() => {
+    takeIdRef.current += 1;
+    modeRef.current = 'drop';
+    spentRef.current = true;
+    openingRef.current = false;
+    setDiscarded(true);
+    setSettling(false);
+    setPendingSend(false);
+    abortRecording();
+  }, [abortRecording]);
+
+  /* Declared before the pending-send effect so an answer-mode exit in the same
+     commit drops the take before an armed stop-and-send can read the restored draft. */
+  const previousAnswerDraftIdRef = useRef(answerDraftId ?? null);
+  useEffect(() => {
+    const next = answerDraftId ?? null;
+    if (previousAnswerDraftIdRef.current === next) {
+      return;
+    }
+    previousAnswerDraftIdRef.current = next;
+    /** Switching between a normal message and a question's answer box changes who owns
+     *  the composer. Abort the speech engine when this composer has an opening, active,
+     *  or in-flight take; otherwise invalidate stale callbacks without touching the engine. */
+    if (
+      openingRef.current ||
+      activeRef.current ||
+      isLoadingRef.current ||
+      settlingRef.current ||
+      pendingSendRef.current
+    ) {
+      drop();
+      return;
+    }
+    takeIdRef.current += 1;
+    modeRef.current = 'drop';
+    spentRef.current = true;
+  }, [answerDraftId, drop]);
+
   /* The engines only report a completed transcription when Auto Send Text is
      configured, so an explicit stop-and-send cannot wait for that callback:
      with the default setting it never arrives. Instead the send is armed here
      and spent once the take has fully settled, reading whatever the transcript
      put in the composer. */
-  const [pendingSend, setPendingSend] = useState(false);
   useEffect(() => {
-    if (!pendingSend || active || isLoading === true || settling) {
+    if (
+      !pendingSend ||
+      active ||
+      isLoading === true ||
+      settling ||
+      spentRef.current ||
+      previousAnswerDraftIdRef.current !== (answerDraftId ?? null)
+    ) {
       return;
     }
     setPendingSend(false);
@@ -276,14 +353,8 @@ export default function useDictation({
       return;
     }
     submit(getValues('text') || '');
-  }, [pendingSend, active, isLoading, settling, submit, getValues]);
-  /* A discarded request can remain in React Query's loading state until the
-     network settles. It no longer owns the composer once cancel is pressed. */
-  const [discarded, setDiscarded] = useState(false);
+  }, [pendingSend, active, isLoading, settling, answerDraftId, submit, getValues]);
 
-  const [unattended, setUnattended] = useState(false);
-  /** Outlives the recording: the words of the take can still be on their way. */
-  const startedByAppRef = useRef(false);
   const begin = useCallback(
     (startedByApp: boolean) => {
       if (disabled || unavailable != null || isLoading === true || settling) {
@@ -297,6 +368,7 @@ export default function useDictation({
       heardRef.current = false;
       stoppedRef.current = false;
       startedByAppRef.current = startedByApp;
+      openingRef.current = true;
       setUnattended(startedByApp);
       setDiscarded(false);
       setPendingSend(false);
@@ -313,8 +385,6 @@ export default function useDictation({
 
   /* Only a running take can be stopped. The bar disables stop and send once a
      transcription is in flight, and this hook keeps the same boundary. */
-  const activeRef = useRef(active);
-  activeRef.current = active;
   const stopWith = useCallback(
     (mode: StopMode) => {
       if (!activeRef.current || (mode === 'send' && disabledRef.current)) {
@@ -331,17 +401,6 @@ export default function useDictation({
     [stopRecording],
   );
 
-  /* A real abort, not a stop that throws the result away. The token invalidates
-     callbacks from this take even if an external request settles later. */
-  const drop = useCallback(() => {
-    takeIdRef.current += 1;
-    modeRef.current = 'cancel';
-    spentRef.current = true;
-    setDiscarded(true);
-    setSettling(false);
-    setPendingSend(false);
-    abortRecording();
-  }, [abortRecording]);
   const abandon = useCallback(() => {
     if (!spentRef.current && (startedByAppRef.current || (handsFree && !activeRef.current))) {
       drop();
@@ -349,6 +408,7 @@ export default function useDictation({
   }, [drop, handsFree]);
   const cancel = useCallback(() => {
     drop();
+    modeRef.current = 'cancel';
     reset({ text: existingTextRef.current });
   }, [drop, reset]);
   const hold = useCallback(() => {
