@@ -5046,6 +5046,96 @@ describe('Conversation Operations', () => {
       expect(tag?.count).toBe(2);
     });
 
+    it('counts a bookmark once per chat when two deletes overlap', async () => {
+      await ConversationTag.create({ user: 'user123', tag: 'work', count: 3, position: 1 });
+      await ConversationTag.create({ user: 'user123', tag: 'urgent', count: 1, position: 2 });
+      const [first, second, kept] = [uuidv4(), uuidv4(), uuidv4()];
+      await Conversation.create(
+        [
+          { conversationId: first, tags: ['work'] },
+          { conversationId: second, tags: ['work', 'urgent'] },
+          { conversationId: kept, tags: ['work'] },
+        ].map((chat) => ({ ...chat, user: 'user123', endpoint: EModelEndpoint.openAI })),
+      );
+
+      /* The batch has read both chats; the single delete takes the first before it removes any. */
+      await deleteConvos(
+        'user123',
+        { conversationId: { $in: [first, second] } },
+        {
+          beforeDelete: async () => {
+            await deleteConvos('user123', { conversationId: first });
+          },
+        },
+      );
+
+      const counts = await ConversationTag.find({ user: 'user123' }).sort({ position: 1 }).lean();
+      expect(counts.map(({ tag, count }) => [tag, count])).toEqual([
+        ['work', 1],
+        ['urgent', 0],
+      ]);
+    });
+
+    it('finishes the chats already removed when a later delete command fails', async () => {
+      const chats = [
+        { conversationId: uuidv4(), tags: ['work'] },
+        { conversationId: uuidv4(), tags: ['work'] },
+        { conversationId: uuidv4(), tags: ['urgent'] },
+      ];
+      const projects = await ChatProject.create(
+        chats.map(({ conversationId }) => ({
+          user: 'user123',
+          name: conversationId,
+          conversationCount: 1,
+        })),
+      );
+      await Conversation.create(
+        chats.map((chat, index) => ({
+          ...chat,
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          chatProjectId: String(projects[index]._id),
+        })),
+      );
+      const grants = mongoose.models.ToolApprovalGrant.collection;
+      await grants.insertMany(
+        chats.map(({ conversationId }) => ({ user: 'user123', conversationId })),
+      );
+      const original = Conversation.deleteMany.bind(Conversation);
+      const pass = ((...args: Parameters<typeof original>) =>
+        original(...args)) as unknown as typeof Conversation.deleteMany;
+      const failure = jest
+        .spyOn(Conversation, 'deleteMany')
+        .mockImplementationOnce(pass)
+        .mockImplementationOnce(pass)
+        .mockRejectedValueOnce(new Error('delete unavailable'));
+
+      /* Another delete takes the first chat, so the command for its bookmarks removes only one. */
+      await expect(
+        deleteConvos(
+          'user123',
+          {},
+          {
+            beforeDelete: async () => {
+              await deleteConvos('user123', { conversationId: chats[0].conversationId });
+            },
+          },
+        ),
+      ).rejects.toThrow('delete unavailable');
+      failure.mockRestore();
+
+      const kept = await Conversation.find({ user: 'user123' }).lean<IConversation[]>();
+      expect(kept).toHaveLength(1);
+      expect(
+        (await grants.find({ user: 'user123' }).toArray()).map((g) => g.conversationId),
+      ).toEqual(kept.map(({ conversationId }) => conversationId));
+
+      await deleteConvos('user123', {});
+
+      const counts = await ChatProject.find({ user: 'user123' }).lean<IChatProject[]>();
+      expect(counts.map(({ conversationCount }) => conversationCount)).toEqual([0, 0, 0]);
+    });
+
     it('still decrements tag counts AND returns the deleted ids when message deletion fails', async () => {
       await ConversationTag.create({ user: 'user123', tag: 'work', count: 2, position: 1 });
       const convoId = uuidv4();
