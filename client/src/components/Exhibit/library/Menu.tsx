@@ -133,7 +133,7 @@ export default function Menu({
       disabled: isChanging,
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       icon: isArchived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />,
-      onClick: () => void change(),
+      onClick: () => void change(!isArchived),
       ...(waiting !== 'no' && asks(waiting === 'yes' ? 'unarchive-linked' : 'unarchive')),
     },
     {

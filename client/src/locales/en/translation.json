@@ -3041,6 +3041,8 @@
   "com_ui_exhibit_public_end_default_days_other": "Default end ({{count}} days)",
   "com_ui_exhibit_public_end_keep": "Keep the end",
   "com_ui_exhibit_public_end_none": "No end",
+  "com_ui_exhibit_public_ended": "This link has ended and does not work. Choose a new end and save it, or withdraw it.",
+  "com_ui_exhibit_public_ended_withdraw": "This link has ended and does not work. Withdraw it.",
   "com_ui_exhibit_public_ends": "Ends on {{0}}",
   "com_ui_exhibit_public_failed": "The artifact could not be loaded",
   "com_ui_exhibit_public_failed_load": "The public link could not be loaded",

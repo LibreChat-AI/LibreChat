@@ -10,17 +10,17 @@ export default function useArchive({ artifactId, archivedAt, title }: TArtifact)
   const { mutateAsync, isLoading } = useArchiveArtifactMutation(artifactId);
   const isArchived = archivedAt != null;
 
-  /** Whether it worked. */
-  const change = async (): Promise<boolean> => {
+  /** Named and not toggled: someone else may have done it meanwhile. Returns whether it worked. */
+  const change = async (archived: boolean): Promise<boolean> => {
     try {
-      await mutateAsync(!isArchived);
+      await mutateAsync(archived);
     } catch {
       showToast({ status: 'error', message: localize('com_ui_exhibit_archive_error') });
       return false;
     }
     showToast({
       status: 'success',
-      message: localize(isArchived ? 'com_ui_exhibit_unarchived' : 'com_ui_exhibit_archived', {
+      message: localize(archived ? 'com_ui_exhibit_archived' : 'com_ui_exhibit_unarchived', {
         0: title,
       }),
     });

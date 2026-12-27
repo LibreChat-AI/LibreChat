@@ -40,7 +40,7 @@ const link = (change: Partial<TArtifactLink> = {}): TArtifactLink => ({
   linkId: LINK_ID,
   revision: 1,
   version: 3,
-  expiresAt: '2027-01-16T12:00:00.000Z',
+  expiresAt: '2099-01-16T12:00:00.000Z',
   createdAt: '2026-12-17T12:00:00.000Z',
   ...change,
 });
@@ -367,6 +367,27 @@ describe('who has access while no person or group is added', () => {
     expect(await screen.findByText(/can view one version/)).toBeInTheDocument();
     expect(screen.queryByText(/does not work right now/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+  });
+
+  it('needs a new end for a link that has ended, also when saving would make it theirs', async () => {
+    const user = userEvent.setup();
+    const ended = { expiresAt: '2026-01-02T12:00:00.000Z', isBlocked: true as const };
+    read.mockResolvedValue({ link: link(ended) });
+    show();
+    expect(await screen.findByText(/has ended and does not work.* new end/)).toBeInTheDocument();
+    expect(screen.queryByText(/the person who made it|Ends on/)).not.toBeInTheDocument();
+    await user.click(radio('Always the newest'));
+    expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Replace address' })).toBeDisabled();
+    await user.click(screen.getByRole('combobox', { name: 'When the link ends' }));
+    await user.click(await screen.findByRole('option', { name: '30 days' }));
+    await user.click(screen.getByRole('button', { name: 'Save link' }));
+    expect(save).toHaveBeenCalledWith('one', {
+      seen: { linkId: LINK_ID, revision: 1 },
+      version: null,
+      days: 30,
+    });
+    expect(await screen.findByText(/can view one version/)).toBeInTheDocument();
   });
 
   it('offers only to withdraw such a link where the role may not make links', async () => {

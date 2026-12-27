@@ -32,7 +32,7 @@ export default function Unarchive({
 
   /** Awaited, as the row with this dialog can be gone before its callbacks would run. */
   const bringBack = async () => {
-    if (await change()) {
+    if (await change(false)) {
       onClose();
     }
   };

@@ -8,6 +8,7 @@ import type { TArtifactEntry, TArtifactListParams, TStartupConfig } from 'librec
 import type { AxiosResponse } from 'axios';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { PublicLinksContext } from '../../public/offer';
+import Unarchive from '../Unarchive';
 import Library from '../Library';
 import Gate from '../Gate';
 
@@ -560,6 +561,16 @@ describe('bringing back an artifact whose public link then works again', () => {
     await userEvent.click(again);
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(archived).toHaveBeenLastCalledWith('Garden', false);
+  });
+
+  it('does not archive it again when someone else has brought it back meanwhile', async () => {
+    archived.mockResolvedValue(entry('Garden'));
+    open(
+      '/workspace/artifacts',
+      <Unarchive isLinked artifact={entry('Garden')} onClose={jest.fn()} />,
+    );
+    await userEvent.click(within(await question()).getByRole('button', { name: 'Unarchive' }));
+    await waitFor(() => expect(archived).toHaveBeenCalledWith('Garden', false));
   });
 
   it('tells a manager who may not share it only that there may be one', async () => {

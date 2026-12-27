@@ -10,9 +10,12 @@ const LONGEST_WAIT = 2 ** 31 - 1;
 const endOf = ({ expiresAt }: TArtifactLink): number =>
   expiresAt === null ? Infinity : Date.parse(expiresAt);
 
+/** Whether its time is over, by its own end or by the most that is allowed now. */
+export const hasEnded = (link: TArtifactLink): boolean => endOf(link) <= Date.now();
+
 /** Whether there is a link that opens something, also if it has ended since it was loaded. */
 export const isLasting = (link?: TArtifactLink | null): boolean =>
-  link != null && !link.isBlocked && endOf(link) > Date.now();
+  link != null && !link.isBlocked && !hasEnded(link);
 
 /**
  * Whether anyone can open the artifact with a public link. Asked only for someone who may share
