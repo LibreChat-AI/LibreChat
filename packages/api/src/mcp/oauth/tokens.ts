@@ -1018,6 +1018,39 @@ export class MCPTokenStorage {
         getCredentialSetId(existingRefreshToken) !== credentialSetId &&
         deleteTokens
       ) {
+        /** Journaled before the delete, so one that applied and then failed is undone too. */
+        let alreadyGone = false;
+        rollbackWrites.push(async () => {
+          if (alreadyGone) {
+            return;
+          }
+          const remainingMs = existingRefreshToken.expiresAt.getTime() - Date.now();
+          const [current, owned] = await Promise.all([
+            findToken!({
+              userId,
+              type: 'mcp_oauth_refresh',
+              identifier: `${identifier}:refresh`,
+            }),
+            findToken!({
+              userId,
+              type: 'mcp_oauth',
+              identifier,
+              metadataCredentialSetId: credentialSetId,
+            }),
+          ]);
+          /** Not over a newer record, nor for a grant that was superseded or removed. */
+          if (current || !owned || remainingMs <= 0) {
+            return;
+          }
+          await createToken({
+            userId,
+            type: 'mcp_oauth_refresh',
+            identifier: `${identifier}:refresh`,
+            token: existingRefreshToken.token,
+            expiresIn: remainingMs / 1000,
+            metadata: cloneTokenMetadata(existingRefreshToken),
+          });
+        });
         try {
           const result = await deleteTokens({
             userId,
@@ -1027,6 +1060,8 @@ export class MCPTokenStorage {
             metadataCredentialSetId: getCredentialSetId(existingRefreshToken) ?? null,
           });
           if (result.deletedCount === 0) {
+            /** Someone else removed it, for their own reason: it stays removed. */
+            alreadyGone = true;
             logger.debug(`${logPrefix} Stale refresh token was already superseded`);
           }
         } catch (cleanupError) {

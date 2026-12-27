@@ -901,6 +901,55 @@ describe('MCPTokenStorage', () => {
       );
     });
 
+    it('keeps the earlier grant whole when completing a sign-in without a refresh token fails', async () => {
+      const storage = {
+        userId: 'u1',
+        serverName: 'srv1',
+        createToken: store.createToken,
+        updateToken: store.updateToken,
+        deleteTokens: store.deleteTokens,
+        findToken: store.findToken,
+        metadata: storedBindingMetadata,
+      };
+      const readRecords = () =>
+        Object.fromEntries(
+          store.getAll().map(({ type, token, metadata }) => [type, { token, metadata }]),
+        );
+      await MCPTokenStorage.storeTokens({
+        ...storage,
+        tokens: {
+          access_token: 'prior-access',
+          refresh_token: 'prior-refresh',
+          token_type: 'Bearer',
+          credential_set_id: credentialSetId,
+        },
+        clientInfo: { client_id: 'prior-client' },
+      });
+      const prior = readRecords();
+
+      await expect(
+        MCPTokenStorage.storeTokens({
+          ...storage,
+          tokens: {
+            access_token: 'new-access',
+            token_type: 'Bearer',
+            credential_set_id: 'credential-set-new',
+          },
+          clientInfo: { client_id: 'new-client' },
+          onStoreCommitted: async () => {
+            throw new Error('completion rejected');
+          },
+        }),
+      ).rejects.toThrow('completion rejected');
+
+      expect(Object.keys(prior).sort()).toEqual([
+        'mcp_oauth',
+        'mcp_oauth_client',
+        'mcp_oauth_refresh',
+      ]);
+      expect(readRecords()).toEqual(prior);
+    });
+
     it('should create new access token with expires_in', async () => {
       await MCPTokenStorage.storeTokens({
         userId: 'u1',
