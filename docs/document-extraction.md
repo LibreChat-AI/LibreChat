@@ -54,6 +54,9 @@ docker compose up -d
     extraction-init: { profiles: ['off'] }
   ```
 
+  Compose does not load that file on its own when you name others, as with `deploy-compose.yml`. Add
+  `-f docker-compose.override.yml` to the command then.
+
 - **`api` runs with `network_mode: host`:** Compose refuses that together with the networks of the new
   file. The section "HOST NETWORK" of `docker-compose.override.yml.example` shows the way.
 
