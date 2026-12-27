@@ -273,7 +273,8 @@ function PromptForm({
         <Status state={state} className="sr-only" />
         <Menu
           group={group}
-          versionId={!readOnly && prompts.length > 0 ? selected?._id : undefined}
+          /* The only version left goes with the prompt, so it is not offered on its own. */
+          versionId={!readOnly && prompts.length > 1 ? selected?._id : undefined}
           canDelete={permissions.canDelete && !permissions.isExternal}
           dirty={dirty}
           onDiscard={f.reset}

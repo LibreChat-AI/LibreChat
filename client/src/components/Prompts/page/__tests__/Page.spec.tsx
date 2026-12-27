@@ -78,12 +78,20 @@ jest.mock('~/data-provider', () => ({
     isLoading: false,
     options,
   }),
+  useDeletePrompt: () => ({ mutate: jest.fn(), isLoading: false }),
+  useDeletePromptGroup: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
 jest.mock('../Settings', () => ({
   __esModule: true,
   default: ({ action }: { action?: React.ReactNode }) => <div data-testid="settings">{action}</div>,
 }));
-jest.mock('../Menu', () => ({ __esModule: true, default: () => <div data-testid="menu" /> }));
+jest.mock('~/components/Marketplace/Publish', () => ({
+  usePublishEntry: () => ({ item: null, dialog: null }),
+}));
+jest.mock('~/components/Prompts/dialogs/SharePrompt', () => ({
+  __esModule: true,
+  default: () => null,
+}));
 jest.mock('../Preview', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/components/Prompts/editor/VariablesDropdown', () => ({
   __esModule: true,
@@ -237,6 +245,13 @@ describe('PromptPage', () => {
       groupId: 'g1',
       productionPrompt: { prompt: 'new text' },
     });
+  });
+
+  it('offers only Delete prompt when one version is left', () => {
+    mockPrompts = [version('p2', 'Summarize {{topic}}', '2026-11-02T00:00:00.000Z')];
+    mount();
+    expect(screen.getByRole('button', { name: 'com_ui_prompt_delete' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
   });
 
   it('loads an older version into the editor when it is picked', async () => {
