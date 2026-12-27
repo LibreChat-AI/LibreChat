@@ -333,6 +333,13 @@ describe('parsePluginHooks', () => {
     ]);
   });
 
+  test.each(['constructor', 'toString'])('reads an event named %s like any unknown one', (name) => {
+    const groups = [{ hooks: [{ type: 'command', command: 'guard' }] }];
+    const result = parsePluginHooks({ hooks: { [name]: groups } });
+    expect(result).toMatchObject({ success: true, issues: [] });
+    expect(result.success && Object.entries(result.document.hooks)).toEqual([[name, groups]]);
+  });
+
   test('refuses a document with too many handlers as a whole', () => {
     const hooks = Array.from({ length: 32 }, () => ({ type: 'command', command: 'guard' }));
     const result = parsePluginHooks({

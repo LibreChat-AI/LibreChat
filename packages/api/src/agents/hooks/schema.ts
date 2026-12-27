@@ -190,7 +190,8 @@ export function parsePluginHooks(input: unknown): PluginHooksParseResult {
   }
 
   let total = 0;
-  const hooks: PluginHooksDocument['hooks'] = {};
+  /** A package chooses these names, `constructor` included. */
+  const hooks = new Map<string, PluginHookGroup[]>();
   for (const [name, value] of Object.entries(wrapper.hooks)) {
     const at = ['hooks', name];
     const event = read(eventNameSchema, name, at);
@@ -218,12 +219,12 @@ export function parsePluginHooks(input: unknown): PluginHooksParseResult {
       }
     }
     if (event !== undefined && kept.length > 0) {
-      hooks[event] = [...(hooks[event] ?? []), ...kept];
+      hooks.set(event, [...(hooks.get(event) ?? []), ...kept]);
     }
   }
 
-  if (issues.length > 0 && Object.keys(hooks).length === 0) {
+  if (issues.length > 0 && hooks.size === 0) {
     return { success: false, issues };
   }
-  return { success: true, document: { ...wrapper, hooks }, issues };
+  return { success: true, document: { ...wrapper, hooks: Object.fromEntries(hooks) }, issues };
 }
