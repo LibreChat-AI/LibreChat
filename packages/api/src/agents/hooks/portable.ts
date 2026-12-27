@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import crossSpawn from 'cross-spawn';
 import { logger } from '@librechat/data-schemas';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type {
@@ -9,7 +8,8 @@ import type {
   PostToolUseHookInput,
   PostToolUseFailureHookInput,
 } from '@librechat/agents';
-import type { ProcessResult } from './process';
+import type { ProcessResult, Spawn } from './process';
+import { spawnWindowsProgram } from './windows';
 import { runProcess } from './process';
 
 /** The events of Agent Plugins §7.3. A client that supports portable hooks supports all of them. */
@@ -22,8 +22,8 @@ export const PORTABLE_HOOK_EVENTS = [
 ] as const;
 export type PortableHookEvent = (typeof PORTABLE_HOOK_EVENTS)[number];
 
-const MAX_REASON_LENGTH = 2_000;
 const KILL_GRACE_MS = 5_000;
+const spawn: Spawn | undefined = process.platform === 'win32' ? spawnWindowsProgram : undefined;
 const JSON_WHITESPACE = /^[\t\n\r ]*$/;
 
 interface ContextAnswer {
@@ -136,14 +136,16 @@ function parseJson(source: string): unknown {
   }
 }
 
-/** Reads what a finished handler wrote, by the rules of §7.3.3. */
+/**
+ * Reads what a finished handler wrote, by the rules of §7.3.3. What it wrote to standard error may
+ * repeat the call or a credential, so no message carries it.
+ */
 export function readPortableAnswer<E extends PortableHookEvent>(
   event: E,
   result: ProcessResult,
 ): PortableHookResult<E> {
   if (result.code !== 0) {
-    const detail = result.stderr.toString('utf8').trim().slice(0, MAX_REASON_LENGTH);
-    return failure('exit_status', `exited with status ${result.code}${detail && `: ${detail}`}`);
+    return failure('exit_status', `exited with status ${result.code}`);
   }
   if (result.truncated) {
     return failure('output_too_large', 'wrote more output than allowed');
@@ -176,8 +178,7 @@ export async function runPortableHook<E extends PortableHookEvent>(
       ...handler,
       env,
       cwd: root,
-      /** Also starts `.cmd` files and scripts with a `#!` line on Windows. */
-      spawn: crossSpawn,
+      spawn,
       killGraceMs: KILL_GRACE_MS,
       input: JSON.stringify({ hook_event_name: event, ...input }),
       signal: signal ? AbortSignal.any([signal, limit]) : limit,

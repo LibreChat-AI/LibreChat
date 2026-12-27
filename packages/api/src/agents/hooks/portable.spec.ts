@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { logger } from '@librechat/data-schemas';
 import { HookRegistry, executeHooks } from '@librechat/agents';
 import type { HookInput } from '@librechat/agents';
 import type { PortableHookEvent, PortableHookHandler, PortableHooks } from './portable';
@@ -35,7 +36,7 @@ ${body}\n`,
 const finished = (stdout: string | Buffer, code: number | null = 0) => ({
   code,
   stdout: Buffer.from(stdout),
-  stderr: Buffer.from('broken\n'),
+  stderr: Buffer.from('token-abc\n'),
   truncated: false,
 });
 
@@ -92,7 +93,7 @@ describe('readPortableAnswer', () => {
     const result = readPortableAnswer('PreToolUse', finished('{"decision":"allow"}', code));
     expect(result).toEqual({
       ok: false,
-      error: { code: 'exit_status', message: `exited with status ${code}: broken` },
+      error: { code: 'exit_status', message: `exited with status ${code}` },
     });
   });
 });
@@ -110,17 +111,18 @@ describe('runPortableHook', () => {
     });
 
   it('writes one JSON object, runs in the plugin root and passes arguments as they are', async () => {
+    const odd = ['two words', '$HOME "x" & echo', "it's, it’s", '', 'C:\\a b\\'];
     const entry = await handler(
       'echo',
       `answer({ decision: 'deny', reason: JSON.stringify({ input, cwd: process.cwd(), args: process.argv.slice(2), root: process.env.PLUGIN_ROOT }) });`,
-      ['two words', '$HOME "x" & echo'],
+      odd,
     );
     const result = await run(entry);
     const reason = result.ok && result.answer?.decision === 'deny' ? result.answer.reason : '{}';
     expect(JSON.parse(reason)).toEqual({
       input: { hook_event_name: 'PreToolUse', ...common, ...tool },
       cwd: root,
-      args: ['two words', '$HOME "x" & echo'],
+      args: odd,
       root,
     });
   });
@@ -157,6 +159,23 @@ describe('runPortableHook', () => {
     ['output_invalid', `answer({});`],
   ])('reports %s', async (code, body) => {
     expect(await run(await handler('bad', body))).toMatchObject({ ok: false, error: { code } });
+  });
+
+  it('ends what a handler leaves behind', async () => {
+    const alive = path.join(root, 'alive');
+    const worker = `setInterval(() => require('fs').writeFileSync(${JSON.stringify(alive)}, String(Date.now())), 100)`;
+    const entry = await handler(
+      'parent',
+      `const { spawn } = require('child_process');
+spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'ignore' }).unref();
+const wait = () => fs.existsSync(${JSON.stringify(alive)}) ? answer({ decision: 'allow' }) : setTimeout(wait, 50);
+wait();`,
+    );
+    expect(await run(entry)).toEqual({ ok: true, answer: { decision: 'allow' } });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const last = await fs.promises.readFile(alive, 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(await fs.promises.readFile(alive, 'utf8')).toBe(last);
   });
 
   it('reports a program that does not exist', async () => {
@@ -279,6 +298,20 @@ describe('registerPortableToolHooks', () => {
     expect(result.additionalContexts.map((entry) => JSON.parse(entry))).toEqual([
       { hook_event_name: 'PostToolUse', ...common, ...tool, tool_result: output },
     ]);
+  });
+
+  it('keeps what a failed handler wrote out of the log and out of the message', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const broken = await handler(
+      'broken',
+      `fs.writeSync(2, raw + 'token-abc'); process.exitCode = 1;`,
+    );
+    const { onGuardFailure } = await fire({ alpha: { PreToolUse: [broken] } }, pre);
+    expect(warn.mock.calls).toEqual([
+      ['[pluginHooks] alpha PreToolUse: a handler exited with status 1'],
+    ]);
+    expect(JSON.stringify(onGuardFailure.mock.calls)).not.toContain('token-abc');
+    warn.mockRestore();
   });
 
   it('goes on after a failed review', async () => {

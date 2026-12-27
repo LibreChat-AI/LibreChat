@@ -85,7 +85,6 @@
     "@modelcontextprotocol/server": "^2.6.0",
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@types/bun": "^1.2.15",
-    "@types/cross-spawn": "^6.0.6",
     "@types/express": "^5.0.0",
     "@types/express-session": "^1.18.2",
     "@types/jest": "^29.5.2",
