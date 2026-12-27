@@ -40,8 +40,8 @@ describe('splitUngivenTools', () => {
     });
   });
 
-  it('leaves MCP tools, actions and the background poll to their own checks', () => {
-    const names = [mcp, action, CHECK_BACKGROUND_TASK_NAME];
+  it('leaves MCP tools and the background poll to their own checks', () => {
+    const names = [mcp, CHECK_BACKGROUND_TASK_NAME];
 
     expect(splitUngivenTools(names, {})).toEqual({ toolNames: names });
   });
@@ -50,5 +50,39 @@ describe('splitUngivenTools', () => {
     const toolRegistry = registryOf('b', 'a');
 
     expect(splitUngivenTools(['a', 'x', 'b'], { toolRegistry }).toolNames).toEqual(['a', 'b']);
+  });
+
+  describe('action functions', () => {
+    const other = `set_weather${actionDelimiter}api_example_com`;
+    const elsewhere = `get_weather${actionDelimiter}api_example_org`;
+
+    it.each([
+      ['registry', { toolRegistry: registryOf(action) }],
+      ['definitions', { toolDefinitions: [{ name: action }] }],
+    ])('keeps the functions in the %s and refuses the others', (_, given) => {
+      expect(splitUngivenTools([action, other, elsewhere], given)).toEqual({
+        toolNames: [action],
+        refused: new Set([other, elsewhere]),
+      });
+    });
+
+    it('keeps a function whose operation is named like an MCP tool only when it was given', () => {
+      const named = `get${Constants.mcp_delimiter}weather${actionDelimiter}api_example_com`;
+
+      expect(splitUngivenTools([named], { toolRegistry: registryOf(named) })).toEqual({
+        toolNames: [named],
+      });
+      expect(splitUngivenTools([named], {})).toEqual({
+        toolNames: [],
+        refused: new Set([named]),
+      });
+    });
+
+    it('refuses every function of an agent that was given none', () => {
+      expect(splitUngivenTools([action], { toolRegistry: registryOf('calculator') })).toEqual({
+        toolNames: [],
+        refused: new Set([action]),
+      });
+    });
   });
 });
