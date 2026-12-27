@@ -74,6 +74,8 @@ export interface PatternTextMatch {
 export interface PatternContentInspector {
   readonly active: boolean;
   inspectFragment(fragment: TextContentFragment): ProtectionFinding | null;
+  /** One finding for each pattern that matches, for reports. A block needs only the first. */
+  inspectAll(fragment: TextContentFragment): readonly ProtectionFinding[];
   inspect(fragments: Iterable<TextContentFragment>): ProtectionFinding | null;
   /** Internal match locations, never safe to return as public finding metadata. */
   locate(text: string, maxMatches: number): readonly PatternTextMatch[];
@@ -384,17 +386,24 @@ function createSequentialInspector(patterns: readonly CompiledPattern[]): Patter
     return null;
   };
 
-  return createInspector(patterns.length > 0, inspectFragment);
+  const inspectAll = (fragment: TextContentFragment): readonly ProtectionFinding[] =>
+    patterns
+      .filter(({ pattern }) => pattern.test(fragment.text))
+      .map((pattern) => findingFor(pattern, fragment));
+
+  return createInspector(patterns.length > 0, inspectFragment, inspectAll);
 }
 
 function createInspector(
   active: boolean,
   inspectFragment: (fragment: TextContentFragment) => ProtectionFinding | null,
+  inspectAll: (fragment: TextContentFragment) => readonly ProtectionFinding[],
   locate?: (text: string, maxMatches: number) => readonly PatternTextMatch[],
 ): PatternContentInspector {
   return {
     active,
     inspectFragment,
+    inspectAll,
     locate(text, maxMatches) {
       if (locate == null) {
         throw configurationError('redaction requires a linear-time pattern inspector');
@@ -456,6 +465,22 @@ function createLinearInspector(
     return pattern == null ? null : findingFor(pattern, fragment);
   };
 
+  const inspectAll = (fragment: TextContentFragment): readonly ProtectionFinding[] => {
+    const findings: ProtectionFinding[] = [];
+    for (const pattern of prepared.starter) {
+      if (pattern.pattern.test(fragment.text)) {
+        findings.push(findingFor(pattern, fragment));
+      }
+    }
+    for (const index of customSet?.match(fragment.text) ?? []) {
+      const pattern = prepared.custom[index];
+      if (pattern != null) {
+        findings.push(findingFor(pattern, fragment));
+      }
+    }
+    return findings;
+  };
+
   const compiled = new Map<string, RE2JS>();
   const locate = (text: string, maxMatches: number): readonly PatternTextMatch[] => {
     if (!Number.isSafeInteger(maxMatches) || maxMatches < 0) {
@@ -493,7 +518,7 @@ function createLinearInspector(
     }
     return matches;
   };
-  return createInspector(prepared.cost.active, inspectFragment, locate);
+  return createInspector(prepared.cost.active, inspectFragment, inspectAll, locate);
 }
 
 function cacheLinearInspector(

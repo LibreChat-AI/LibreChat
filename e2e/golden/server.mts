@@ -192,6 +192,8 @@ export interface Setup {
    * `UNWANTED` may not reach a model.
    */
   filtered?: boolean;
+  /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
+  reported?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */

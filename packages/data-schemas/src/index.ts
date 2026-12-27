@@ -342,6 +342,7 @@ export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
 export {
   DETACHED_LOG,
+  FINDING_LOG,
   getProtectedTelemetryScope,
   withProtectedTelemetryScope,
 } from './config/protectedLogs';
