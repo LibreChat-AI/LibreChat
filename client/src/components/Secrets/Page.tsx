@@ -7,6 +7,7 @@ import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { LoadError } from '~/components/ui';
 import { REFUSAL_TEXT } from './text';
+import { HEADING_ID } from './shown';
 import Audience from './Audience';
 import Editor from './Editor';
 import Remove from './Remove';
@@ -72,7 +73,12 @@ export default function Page({ agentId }: { agentId: string }) {
     <div className="mx-auto w-full max-w-3xl py-2">
       <header className="mb-4 flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1 basis-64">
-          <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold outline-hidden">
+          <h1
+            id={HEADING_ID}
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-xl font-semibold outline-hidden"
+          >
             {localize('com_ui_secrets')}
           </h1>
           <p className="text-text-secondary mt-1 text-sm">{localize('com_ui_secrets_info')}</p>

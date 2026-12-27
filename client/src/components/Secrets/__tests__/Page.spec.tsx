@@ -151,6 +151,16 @@ describe('the secrets of an agent', () => {
     expect(dialog.getByLabelText('Value')).toHaveValue('made-up-value');
   });
 
+  it('starts in the name of a new secret, and in no field of a saved one', async () => {
+    const user = show([secret]);
+    await screen.findByText('SHOP_TOKEN');
+    await user.click(screen.getByRole('button', { name: 'Add secret' }));
+    expect(within(screen.getByRole('dialog')).getByLabelText('Name')).toHaveFocus();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Edit SHOP_TOKEN' }));
+    expect(screen.getByRole('dialog')).toHaveFocus();
+  });
+
   it('keeps the saved value while its hosts change', async () => {
     const user = show([secret]);
     await user.click((await card()).getByRole('button', { name: 'Edit SHOP_TOKEN' }));
