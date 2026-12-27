@@ -24,7 +24,7 @@ const result =
   (value: object): Reply =>
   ({ id }, res) =>
     send(res, { jsonrpc: '2.0', id, result: value });
-const failure =
+const refusal =
   (code: number, message: string): Reply =>
   ({ id }, res) =>
     send(res, { jsonrpc: '2.0', id, error: { code, message } });
@@ -97,7 +97,7 @@ afterEach(async () => {
 
 describe('servers of the revisions before 2026-07-28', () => {
   it('stays connected to a server that does not know ping', async () => {
-    const { options, count } = await openServer({ ping: failure(-32601, 'Unknown') });
+    const { options, count } = await openServer({ ping: refusal(-32601, 'Unknown') });
     const connection = open(options);
 
     await connection.connect();
@@ -107,7 +107,7 @@ describe('servers of the revisions before 2026-07-28', () => {
   });
 
   it('gives a refused call its number, in the error and in its text', async () => {
-    const { options } = await openServer({ 'tools/call': failure(-32602, 'Bad arguments') });
+    const { options } = await openServer({ 'tools/call': refusal(-32602, 'Bad arguments') });
     const connection = open(options);
     await connection.connect();
 
@@ -136,12 +136,12 @@ describe('servers of the revisions before 2026-07-28', () => {
     const { options } = await openServer({ 'tools/call': () => arrived() });
     const connection = open(options);
     await connection.connect();
-    const answer = await expect(call(connection)).rejects.toMatchObject({ code: -32000 });
+    const failure = call(connection).catch((reason: unknown) => reason);
 
     await pending;
     await connection.disconnect();
 
-    await answer;
+    expect(await failure).toMatchObject({ code: -32000 });
   });
 
   it('stops at a 429 that says so in its status only', async () => {
@@ -185,7 +185,7 @@ describe('servers of the revisions before 2026-07-28', () => {
   ])('knows a 403 %s as a refusal of the server', async (_reason, headers) => {
     const { options } = await openServer({ initialize: status(403, 'No', headers) });
     const connection = open(options);
-    const refusal = new Promise<unknown>((resolve) =>
+    const asked = new Promise<unknown>((resolve) =>
       connection.on('oauthRequired', ({ error }) => {
         resolve(error);
         connection.emit('oauthFailed', new Error('Not signed in'));
@@ -194,7 +194,7 @@ describe('servers of the revisions before 2026-07-28', () => {
 
     const error = await connection.connect().catch((reason: unknown) => reason);
 
-    expect(error).toBe(await refusal);
+    expect(error).toBe(await asked);
     expect(isMCPServerRefusal(error)).toBe(true);
     expect(isMCPTransportAuthenticationError(error)).toBe(true);
   });
@@ -262,15 +262,15 @@ describe('servers of the revisions before 2026-07-28', () => {
     const connection = open(options);
     await connection.connect();
     const controller = new AbortController();
-    const answer = await expect(call(connection, controller.signal)).rejects.toMatchObject({
-      code: -32001,
-      message: expect.stringContaining('AbortError'),
-    });
+    const failure = call(connection, controller.signal).catch((reason: unknown) => reason);
 
     await pending;
     controller.abort();
 
-    await answer;
+    expect(await failure).toMatchObject({
+      code: -32001,
+      message: expect.stringContaining('AbortError'),
+    });
     expect(await notice).toMatchObject({ reason: expect.stringContaining('AbortError') });
   });
 
