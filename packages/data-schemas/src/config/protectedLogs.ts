@@ -124,9 +124,12 @@ function readFailure(record: object): { code?: string; status?: number } {
 function projectError(record: object): object | undefined {
   if (!mayWrite('request', 'error')) return;
   const failure = readFailure(record);
-  const message = Object.keys(failure).length
-    ? `${ERROR_MESSAGE} ${JSON.stringify(failure)}`
-    : ERROR_MESSAGE;
+  /* The console hides the value of every JSON `code`, since it may be a sign-in code. */
+  const facts = [
+    ...(failure.status == null ? [] : [`status ${failure.status}`]),
+    ...(failure.code == null ? [] : [`error ${failure.code}`]),
+  ];
+  const message = [ERROR_MESSAGE, ...facts].join(' · ');
   return withRequestId({
     ...failure,
     level: 'error',

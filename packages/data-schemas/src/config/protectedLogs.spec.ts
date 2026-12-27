@@ -77,28 +77,30 @@ describe('projectLog', () => {
   });
 
   describe('chat error', () => {
-    const expected = (failure: object) => ({
+    const expected = (failure: object, facts = '') => ({
       ...failure,
       level: 'error',
       [level]: 'error',
-      message: Object.keys(failure).length ? `${WITHHELD} ${JSON.stringify(failure)}` : WITHHELD,
+      message: `${WITHHELD}${facts}`,
       request_id: 'req-1',
       [DETACHED_LOG]: true,
     });
 
     it.each([
-      [{ status: 429 }],
-      [{ code: 'ECONNREFUSED' }],
-      [{ code: 'UND_ERR_SOCKET', status: 502 }],
-      [{ code: ErrorTypes.NO_USER_KEY }],
-    ])('keeps %j from the record', (failure) => {
-      expect(project(line('error', { ...failure, stack: SECRET }))).toEqual(expected(failure));
+      [{ status: 429 }, ' · status 429'],
+      [{ code: 'ECONNREFUSED' }, ' · error ECONNREFUSED'],
+      [{ code: 'UND_ERR_SOCKET', status: 502 }, ' · status 502 · error UND_ERR_SOCKET'],
+      [{ code: ErrorTypes.NO_USER_KEY }, ' · error no_user_key'],
+    ])('keeps %j from the record', (failure, facts) => {
+      expect(project(line('error', { ...failure, stack: SECRET }))).toEqual(
+        expected(failure, facts),
+      );
     });
 
     it('reads them from the logged error', () => {
       const error = Object.assign(new Error(SECRET), { status: 400, code: 'ECONNRESET' });
       expect(project(line('error', { [splat]: [error] }))).toEqual(
-        expected({ code: 'ECONNRESET', status: 400 }),
+        expected({ code: 'ECONNRESET', status: 400 }, ' · status 400 · error ECONNRESET'),
       );
     });
 
