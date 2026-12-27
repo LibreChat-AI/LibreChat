@@ -1,6 +1,6 @@
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
+import { ErrorTypes, EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { TFile } from 'librechat-data-provider';
 import type { CodeEnvRefUpdate, ProvisionService, ProvisionedCodeFile } from './service';
@@ -277,7 +277,7 @@ function createCodeProvisionError(reasons: unknown[], failed: number): unknown {
       `Failed to provision ${failed} file(s) to the code environment; aborting tool execution rather than running without them${rateLimitNote}`,
       reasons[0] !== undefined ? { cause: reasons[0] } : undefined,
     ),
-    { errors: reasons },
+    { code: ErrorTypes.CODE_FILES_REFUSED, errors: reasons },
   );
 }
 

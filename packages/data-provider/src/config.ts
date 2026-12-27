@@ -8512,6 +8512,14 @@ export enum ErrorTypes {
    */
   CODE_ENVIRONMENT_REFUSED = 'code_environment_refused',
   /**
+   * The code environment did not take a file that the code of this turn needs.
+   */
+  CODE_FILES_REFUSED = 'code_files_refused',
+  /**
+   * The same, when the only reason was the code environment's rate limit.
+   */
+  CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
+  /**
    * The server that was writing the answer is gone.
    */
   RUN_PROCESS_LOST = 'run_process_lost',

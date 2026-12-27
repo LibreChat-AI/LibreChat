@@ -802,6 +802,38 @@ it.each([
   expect(getUserFacingRequestError('An error occurred', error, {})).toBe(expected);
 });
 
+it.each([
+  [
+    'refused',
+    Object.assign(new Error('Failed to provision 1 file(s)'), {
+      code: ErrorTypes.CODE_FILES_REFUSED,
+    }),
+    ErrorTypes.CODE_FILES_REFUSED,
+  ],
+  [
+    'turned away by its rate limit',
+    Object.assign(new Error('Code API rate limit reached while uploading "notes.csv"'), {
+      code: 'CODE_API_RATE_LIMITED',
+      status: 429,
+    }),
+    ErrorTypes.CODE_FILES_RATE_LIMITED,
+  ],
+])('names files the code service %s by a code, never by its text', (_label, error, type) => {
+  const expected = JSON.stringify({ type });
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: false,
+  });
+  for (const config of [{}, { messageFilter: { pii: { starterPatterns: ['email'] } } }]) {
+    const message = getUserFacingRequestError('An error occurred', error, config);
+    expect(message).toBe(expected);
+    expect(observer.getUserFacingError(error, () => message)).toBe(expected);
+    expect(getUserFacingGenerationError(error, config, 'Generation failed')).toBe(expected);
+  }
+  expect(getHostErrorMessage(error)).toBe(error.message);
+});
+
 const failure = 'Headers.append: "made-up\nvalue" is an invalid header value.';
 
 it.each([
