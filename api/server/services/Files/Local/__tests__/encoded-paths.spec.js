@@ -21,9 +21,20 @@ jest.mock('~/config/paths', () => {
   };
 });
 
+/** `file-type` is ESM only and jest cannot load it, so the sniffed type is supplied. */
+jest.mock('~/server/utils', () => ({
+  getBufferMetadata: async (buffer) => ({
+    bytes: buffer.length,
+    type: 'image/jpeg',
+    dimensions: { width: 1, height: 1 },
+    extension: 'jpg',
+  }),
+}));
+
 const fs = require('fs');
 const path = require('path');
 const {
+  saveFileFromURL,
   saveLocalBuffer,
   getLocalFileURL,
   uploadLocalFile,
@@ -117,6 +128,20 @@ describe('local storage filepaths for names that change under encoding', () => {
     await expect(
       getLocalFileURL({ fileName: 'user-1/a b.pdf', basePath: 'uploads' }),
     ).resolves.toBe('/uploads/user-1/a b.pdf');
+  });
+
+  it('records a downloaded image under the name it was written as', async () => {
+    const jpeg = Buffer.from('jpeg bytes');
+
+    const saved = await saveFileFromURL(
+      { userId: 'user-1', URL: 'https://images.example/result', fileName: 'img-1.png' },
+      async () => jpeg,
+    );
+
+    expect(saved.filepath).toBe('/images/user-1/img-1.jpg');
+    await expect(readStream(await getLocalFileStream(makeReq(), saved.filepath))).resolves.toBe(
+      jpeg.toString(),
+    );
   });
 
   it('records an upload under an encoded filepath that streams back', async () => {

@@ -23,6 +23,7 @@ const {
   reuseMCPAdmission,
   resolveMCPConfigSnapshot,
   hasDurableMCPAuthorization,
+  readDurableMCPAuthorization,
   createMCPReauthenticationPrompt,
   createMCPInitializationOAuthPrompts,
   createMCPAuthStepEmitter,
@@ -1464,12 +1465,14 @@ async function checkOAuthFlowStatus(userId, serverName, tenantId = getTenantId()
   }
 }
 
+const authorizationDeps = {
+  findToken,
+  graphTokenResolver: getGraphApiToken,
+  resolveAllowlists: (scope) => getMCPServersRegistry().resolveAllowlists(scope),
+};
+
 const hasStoredMCPAuthorization = (userId, serverName, config, runtimeContext = {}) =>
-  hasDurableMCPAuthorization(userId, serverName, config, runtimeContext, {
-    findToken,
-    graphTokenResolver: getGraphApiToken,
-    resolveAllowlists: (scope) => getMCPServersRegistry().resolveAllowlists(scope),
-  });
+  hasDurableMCPAuthorization(userId, serverName, config, runtimeContext, authorizationDeps);
 
 async function getMCPUserConfigurationState(serverName, config, runtimeContext = {}) {
   if (!hasCustomUserVars(config)) {
@@ -1506,7 +1509,7 @@ function getServerConnectionStatus(
       isReconnecting: (id, name) => getOAuthReconnectionManager().isReconnecting(id, name),
       getOAuthFlowStatus: checkOAuthFlowStatus,
       hasAuthorization: (id, name, options) =>
-        hasStoredMCPAuthorization(id, name, options, runtimeContext),
+        readDurableMCPAuthorization(id, name, options, runtimeContext, authorizationDeps),
     },
   );
 }

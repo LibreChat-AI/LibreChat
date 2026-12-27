@@ -134,6 +134,7 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
       default: undefined,
     },
     expectedPredecessorCreatedAt: { type: Number, min: 0 },
+    afterStop: { type: Boolean },
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },
     deliveryKey: { type: String, maxlength: 128 },

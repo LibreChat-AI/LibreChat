@@ -163,7 +163,7 @@ export default function ColumnHeader({
           />
         </div>
         <span className="text-text-primary truncate text-sm font-medium">{author.name}</span>
-        <MessageTimestamp value={createdAt} />
+        <MessageTimestamp value={createdAt} className="truncate" />
       </div>
       {useBranch != null && (
         <BranchButton

@@ -15,6 +15,8 @@ const host = {
   ticketGraceMs: 7000,
   programPingMs: 15000,
   programIdleMs: 45000,
+  chargeAwayMs: 8000,
+  chargeFailedMs: 9000,
 };
 
 const env = { AGENT_SIGNING_KEY: 'signing-key-'.repeat(4), JWT_SECRET: 'login-key-'.repeat(4) };
@@ -43,6 +45,8 @@ describe('readRunHostSettings', () => {
       ticketGraceMs: 7000,
       programPingMs: 15000,
       programIdleMs: 45000,
+      chargeAwayMs: 8000,
+      chargeFailedMs: 9000,
     });
   });
 

@@ -385,6 +385,29 @@ describe('createRemoteAgentPorts', () => {
     expect(http.res.off).toHaveBeenCalledWith('close', close);
   });
 
+  it.each(['chat', 'responses'] as const)(
+    'tells the client of a failed %s run not to repeat it once it has used its model',
+    (protocol) => {
+      const fail = (spent: boolean) => {
+        const http = createHttp();
+        Object.assign(http.res, { setHeader: jest.fn() });
+        Object.assign(http.req, { config: {} });
+        const { ports } = createPorts();
+        const { output } =
+          protocol === 'chat'
+            ? ports.chat(envelope, http)
+            : ports.responses(
+                { ...envelope, protocol: 'responses', payload: { model: 'agent-1', input: 'Hi' } },
+                http,
+              );
+        output.executionError(new Error('The provider is down'), 'The run failed', spent);
+        return jest.mocked(http.res.setHeader).mock.calls;
+      };
+      expect(fail(true)).toEqual([['x-should-retry', 'false']]);
+      expect(fail(false)).toEqual([]);
+    },
+  );
+
   describe('a Responses run that fails in its open stream', () => {
     const responses: Parameters<RemoteAgentPorts['responses']>[0] = {
       ...envelope,
@@ -397,7 +420,7 @@ describe('createRemoteAgentPorts', () => {
       Object.assign(http.res, { headersSent: true });
       Object.assign(http.req, { config });
       const fail = jest.fn();
-      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, fail);
+      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, true, fail);
       expect(http.res.json).not.toHaveBeenCalled();
       expect(fail).toHaveBeenCalledTimes(1);
       return fail.mock.calls[0][0];

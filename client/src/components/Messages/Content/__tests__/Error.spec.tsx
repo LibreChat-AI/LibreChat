@@ -8,7 +8,13 @@ import {
   ViolationTypes,
   EModelEndpoint,
 } from 'librechat-data-provider';
-import type { Agent, AgentDisplay, TConversation, TMessage } from 'librechat-data-provider';
+import type {
+  Agent,
+  TMessage,
+  AgentDisplay,
+  TConversation,
+  EndpointsDropParamsMap,
+} from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import { AgentsMapContext } from '~/Providers/AgentsMapContext';
 import { MessageContext } from '~/Providers/MessageContext';
@@ -22,8 +28,14 @@ let mockEndpointsData: Record<string, Record<string, unknown>> | undefined = {
   openAI: { userProvide: true },
 };
 let mockStartupData: {
-  compactionEnabled: boolean;
-  interface?: { contextUsage?: boolean; currency?: { code: string; rate: number } };
+  compactionEnabled?: boolean;
+  interface?: {
+    parameters?: boolean;
+    contextUsage?: boolean;
+    currency?: { code: string; rate: number };
+  };
+  modelSpecs?: { enforce: boolean };
+  endpointsDropParamsMap?: EndpointsDropParamsMap;
   balance?: { enabled: boolean; display: string };
 } = {
   compactionEnabled: false,
@@ -1062,6 +1074,27 @@ describe('Error: model stopped without an answer', () => {
   });
 });
 
+describe('Error: files the code tool did not get', () => {
+  it.each([
+    [EModelEndpoint.bedrock, 'AWS Bedrock'],
+    [EModelEndpoint.openAI, 'OpenAI'],
+  ])('does not say that %s failed', (endpoint, provider) => {
+    for (const [type, copy] of [
+      [ErrorTypes.CODE_FILES_REFUSED, catalog.com_error_code_files_refused],
+      [ErrorTypes.CODE_FILES_RATE_LIMITED, catalog.com_error_code_files_rate_limited],
+    ]) {
+      const { container, unmount } = renderError(JSON.stringify({ type }), {
+        endpoint,
+        model: 'some-model',
+      } as TMessage);
+
+      expect(screen.getByText(copy)).toBeInTheDocument();
+      expect(container).not.toHaveTextContent(provider);
+      unmount();
+    }
+  });
+});
+
 describe('Error — identity of the row an error part belongs to', () => {
   const failedTurn = { endpoint: EModelEndpoint.anthropic, model: 'claude-sonnet-4-5' } as TMessage;
 
@@ -1276,6 +1309,110 @@ describe('Error — agent provider guidance', () => {
     expect(
       screen.getByText(localized('com_error_invalid_agent_provider_owner', 'Dana')),
     ).toBeInTheDocument();
+  });
+});
+
+describe('Error — tools refused because the model reasons', () => {
+  const payload = { type: ErrorTypes.REASONING_TOOLS_REFUSED };
+  const row = { endpoint: EModelEndpoint.openAI, model: 'gpt-6-luna' } as TMessage;
+  const agentRow = { endpoint: EModelEndpoint.agents, model: 'agent_ops' } as TMessage;
+  const opsAgent = {
+    id: 'agent_ops',
+    name: 'Ops',
+    provider: EModelEndpoint.openAI,
+    model: 'gpt-6-luna',
+    isEditable: true,
+  } satisfies Partial<Agent> as Agent;
+  const chat = { conversation: { endpoint: EModelEndpoint.openAI, model: 'gpt-6-luna' } };
+  const agentChat = { conversation: { endpoint: EModelEndpoint.agents, agent_id: opsAgent.id } };
+  const responses = localized(
+    'com_error_reasoning_tools_responses',
+    catalog.com_endpoint_use_responses_api,
+  );
+  const effort = localized(
+    'com_error_reasoning_tools_effort',
+    catalog.com_endpoint_reasoning_effort,
+    catalog.com_ui_none,
+  );
+
+  beforeEach(() => {
+    mockEndpointsData = { agents: {}, openAI: {} };
+    mockStartupData = { interface: { parameters: true } };
+    mockAccess = { USE: true, CREATE: true };
+  });
+
+  it('points a chat without an agent to its parameters', () => {
+    renderError(payload, row, chat);
+
+    expect(screen.getByText(catalog.com_error_reasoning_tools)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        localized('com_error_reasoning_tools_parameters', catalog.com_sidepanel_parameters),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      responses,
+      effort,
+    ]);
+    expectReadable();
+  });
+
+  it('points a reader who can edit the agent to the builder', () => {
+    renderError(payload, agentRow, { ...agentChat, agents: { [opsAgent.id]: opsAgent } });
+
+    expect(screen.getByText(catalog.com_error_reasoning_tools_editable)).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  it('names the owner of an agent the reader cannot edit', () => {
+    const agent = { ...opsAgent, isEditable: false, owner_contact: { name: 'Dana' } };
+    renderError(payload, agentRow, { ...agentChat, agents: { [agent.id]: agent } });
+
+    expect(
+      screen.getByText(localized('com_error_reasoning_tools_owner', 'Dana')),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['parameters are hidden', { interface: { parameters: false } }, chat],
+    [
+      'the model spec is enforced',
+      { interface: { parameters: true }, modelSpecs: { enforce: true } },
+      chat,
+    ],
+    ['the reader is outside the chat', { interface: { parameters: true } }, {}],
+  ])('sends the reader to an administrator when %s', (_label, startup, surface) => {
+    mockStartupData = startup;
+    renderError(payload, row, surface);
+
+    expect(screen.getByText(catalog.com_error_reasoning_tools_admin)).toBeInTheDocument();
+  });
+
+  it('leaves out a setting the deployment drops', () => {
+    mockStartupData = {
+      interface: { parameters: true },
+      endpointsDropParamsMap: { openAI: ['useResponsesApi'] },
+    };
+    renderError(payload, row, chat);
+
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([effort]);
+  });
+
+  it('sends the reader to an administrator when the deployment drops both settings', () => {
+    mockStartupData = {
+      interface: { parameters: true },
+      endpointsDropParamsMap: { openAI: { 'gpt-6-luna': ['useResponsesApi', 'reasoning_effort'] } },
+    };
+    renderError(payload, row, chat);
+
+    expect(screen.getByText(catalog.com_error_reasoning_tools_admin)).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  it('does not offer an effort of none to a model that always reasons', () => {
+    renderError(payload, { ...row, model: 'gpt-6.2-sol' } as TMessage, chat);
+
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([responses]);
   });
 });
 

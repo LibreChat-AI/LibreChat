@@ -157,6 +157,21 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
   });
 
+  it('lets a resource say who has access while no person or group is added', () => {
+    mockUseResourcePermissionState.mockReturnValue(baseState());
+    render(
+      <GenericGrantAccessDialog
+        resourceDbId="agent-db-1"
+        resourceName="Test Agent"
+        resourceType={ResourceType.AGENT}
+        alone="Anyone with the link"
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^com_ui_share_var/ }));
+    expect(screen.getByText('Anyone with the link')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_share_only_you')).not.toBeInTheDocument();
+  });
+
   it('hides the signed-in user only while their grant is the only ownership path', () => {
     const owner = { type: 'user', id: 'me', name: 'Me', accessRoleId: 'owner' };
     const dustin = { type: 'user', id: 'u-2', name: 'Dustin Healy', accessRoleId: 'viewer' };
@@ -390,6 +405,28 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByRole('button', { name: 'com_ui_share_var' })).toHaveTextContent(
       /^com_ui_share$/,
     );
+  });
+
+  it('says that a public link opens it, whoever it is shared with', () => {
+    for (const shares of [[me], [me, { ...me, id: 'u-2' }]]) {
+      mockUseResourcePermissionState.mockReturnValue(
+        baseState({
+          permissionsData: { principals: shares, public: false },
+          currentShares: shares,
+        }),
+      );
+      const { unmount } = render(
+        <GenericGrantAccessDialog
+          isLinked
+          resourceDbId="a-1"
+          resourceType={ResourceType.ARTIFACT}
+        />,
+      );
+      expect(
+        screen.getByRole('button', { name: 'com_ui_share_var: com_ui_exhibit_public_mark_info' }),
+      ).toHaveTextContent(/^com_ui_exhibit_public_mark$/);
+      unmount();
+    }
   });
 
   it('claims no audience until the permissions are there', () => {

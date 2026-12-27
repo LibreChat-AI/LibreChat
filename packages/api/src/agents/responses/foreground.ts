@@ -25,10 +25,12 @@ import type { TurnConversationRequest, ConversationWriteContext } from '~/conver
 import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
 import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce';
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseReasoningReceipt } from './reasoning';
 import type { McpIdentityAgent } from '../mcpIdentity';
+import type { SkillPrimeContentPart } from '../skills';
 import type { InternalMessage } from './service';
 import {
   ResponsePersistenceError,
@@ -39,16 +41,18 @@ import {
 } from './persistence';
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
+import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
+import { responseContextMeta, responseSignatures } from './types';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 import { storedFinishReason } from './segments';
-import { responseContextMeta } from './types';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -81,6 +85,7 @@ export interface ResponseHistoryMessage extends StoredResponseMessage {
   contextMeta?: Partial<IAgentEventActorContextMeta>;
   responseFileReplay?: string;
   expiredAt?: Date | null;
+  createdAt?: Date | string;
   isUserSubmitted?: boolean;
   userSubmittedPaths?: string[];
   userSubmittedMessageFieldPaths?: { path: string; field: string }[];
@@ -93,6 +98,8 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'isCreatedByUser'
     | 'text'
     | 'contextMeta'
+    | 'createdAt'
+    | 'metadata'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -285,8 +292,12 @@ export async function loadForegroundResponseHistory(
         ...(message.contextMeta &&
           !message.isUserSubmitted &&
           !message.isCreatedByUser && { contextMeta: message.contextMeta }),
+        ...(message.metadata?.thoughtSignatures != null && {
+          metadata: { thoughtSignatures: message.metadata.thoughtSignatures },
+        }),
         messageId: message.messageId,
         isCreatedByUser: message.isCreatedByUser === true,
+        ...(message.createdAt && { createdAt: message.createdAt }),
         ...(message.text !== undefined && { text: message.text }),
         ...(typeof message.isUserSubmitted === 'boolean' && {
           isUserSubmitted: message.isUserSubmitted,
@@ -310,10 +321,13 @@ export function projectStoredResponseMessage(
   privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
   /** The API key that receives this answer. */
   keyId?: string,
+  /** The skills that the person picked for this turn, shown before the answer as in web chat. */
+  skillCards?: readonly SkillPrimeContentPart[],
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
   metadata: {
+    thoughtSignatures?: GoogleThoughtSignatures;
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
       toolsJson?: string;
@@ -326,11 +340,17 @@ export function projectStoredResponseMessage(
   };
 } {
   const pending = pendingResponseCalls(response);
+  const message = projectResponseMessage(response, mcpServerNames);
+  if (skillCards) message.content.unshift(...skillCards);
+  // The chat says why it ended, as after a failed answer there.
+  if (response.status === 'failed' && response.error)
+    message.content.push({ type: ContentTypes.ERROR, error: response.error.message });
   return {
-    ...projectResponseMessage(response, mcpServerNames),
+    ...message,
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
+      ...(response[responseSignatures] && { thoughtSignatures: response[responseSignatures] }),
       responseReceipt: {
         ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
@@ -389,6 +409,8 @@ export async function saveForegroundResponseInputs<WriteContext>(
     conversationId: string;
     messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
     agentId: string;
+    /** The turn, when its prompt can state when its messages were sent. */
+    turn?: Parameters<typeof getTurnSentAt>[0];
     mcpServerNamesByIndex?: ReadonlyArray<Readonly<Record<string, string>> | undefined>;
   },
   deps: {
@@ -411,13 +433,14 @@ export async function saveForegroundResponseInputs<WriteContext>(
         endpoint: string;
         model: string;
       },
-      options: { context: string; responseFileReplay?: string },
+      options: { context: string; responseFileReplay?: string; createdAtOnInsert?: Date },
     ) => Promise<unknown>;
   },
 ): Promise<void> {
   for (let index = 0; index < input.messages.length; index++) {
     const message = input.messages[index];
     const mcpServerNames = input.mcpServerNamesByIndex?.[index];
+    const sentAt = getTurnSentAt(input.turn, index);
     await requireResponseStorageWrite(
       deps.saveMessage(
         input.context,
@@ -448,6 +471,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         },
         {
           context: 'Responses API - save response input',
+          ...(sentAt && { createdAtOnInsert: sentAt }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
         },
       ),
@@ -475,10 +499,13 @@ interface ForegroundTerminalFrame<Saved> {
 /** What saves a turn and announces its reply, known before the run has any output. */
 export type OpenResponseTurn = Required<
   Pick<ForegroundTerminalFrame<unknown>, 'prepare' | 'afterCommit'>
->;
+> & {
+  /** Stores the turn of a run that failed, in a conversation that is written while it is answered. */
+  saveFailed: (error: unknown) => Promise<void>;
+};
 
 export interface ForegroundResponseTerminal<Saved> {
-  /** Names the turn of a run that starts now, so that its output is kept if it is stopped. */
+  /** Names the turn of a run that starts now, so that it is kept if it is stopped or fails. */
   open: (turn: OpenResponseTurn) => void;
   onSettlementError: (error: unknown) => void;
   beforeSettle: (
@@ -498,6 +525,8 @@ export interface ResponseTerminalCompletion<Execution = AgentExecutionEnrollment
   /** Keeps the output of a run that was stopped, while the provider still owns cleanup, and with
    *  `prepareTurn` its turn in the conversation. */
   prepareStopped: (prepareTurn?: OpenResponseTurn['prepare']) => Promise<void>;
+  /** Keeps the output and the turn of a run that failed, for the end that `afterSettle` stores. */
+  keepFailed: (error: unknown, prepareTurn: OpenResponseTurn['prepare']) => Promise<void>;
   afterSettle: (execution: Execution, error: unknown) => Promise<Response | void>;
 }
 
@@ -542,6 +571,7 @@ export function createResponseTerminal<
   let staged: ForegroundTerminalFrame<Saved> | undefined;
   let opened: OpenResponseTurn | undefined;
   let stopped = false;
+  let keptFailure = false;
   let phase: 'open' | 'staged' | 'prepared' | 'done' = 'open';
   const fail = (cancelled = false): void => {
     const frame = staged;
@@ -625,7 +655,29 @@ export function createResponseTerminal<
         );
         return;
       }
-      if (!staged) return;
+      if (!staged) {
+        if (error == null || execution.signal.aborted || !opened) return;
+        if (!completion && requestedStore !== true) return;
+        // What the content policy refuses is not stored, as in web chat.
+        if (getContentFilterError(error)) return;
+        const kept = completion
+          ? completion.keepFailed(error, opened.prepare)
+          : opened.saveFailed(error);
+        execution.track(
+          kept.then(
+            () => {
+              keptFailure = true;
+            },
+            (saveError) => {
+              logger.error(
+                '[Responses API] Error keeping a failed turn',
+                getSafeErrorMetadata(saveError),
+              );
+            },
+          ),
+        );
+        return;
+      }
       if (phase !== 'staged') throw new Error('Response persistence was already prepared');
       phase = 'prepared';
       context.stored = false;
@@ -645,7 +697,7 @@ export function createResponseTerminal<
         // A run that was stopped before it wrote anything has no reply to announce.
         const afterCommit = stopped
           ? canonical?.output.length && opened?.afterCommit
-          : staged?.afterCommit;
+          : (staged ?? (keptFailure ? opened : undefined))?.afterCommit;
         if (canonical && afterCommit) {
           try {
             await afterCommit(canonical);
@@ -706,7 +758,7 @@ export interface ResponsePersistenceDependencies {
   saveMessage: (
     context: ConversationWriteContext,
     message: InputMessage | OutputMessage,
-    options: { context: string },
+    options: { context: string; createdAtOnInsert?: Date },
   ) => Promise<StoredReply | null>;
   saveConvo: (
     context: ConversationWriteContext,
@@ -747,6 +799,8 @@ export interface ResponseStageInput {
   mcpIdentityRoots?: readonly (McpIdentityAgent | null | undefined)[];
   mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   clientToolNames?: ReadonlySet<string>;
+  /** The skills that the person picked for this turn, which the next one reads again. */
+  skillCards?: readonly SkillPrimeContentPart[];
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
   /** Told once the turn is in its conversation, finished or paused. Must not throw. */
@@ -772,6 +826,8 @@ export interface ResponseTurnIntent {
     clientToolOrigin?: InternalMessage['clientToolOrigin'];
     responseFileReplay?: string;
     mcpServerNames?: Record<string, string>;
+    /** When it was sent, if the prompt states that. Absent in older intents. */
+    sentAt?: string;
   }[];
   parentMessageId: string;
   mcpServerNames?: Record<string, string>;
@@ -787,6 +843,7 @@ export interface ResponseTurnIntent {
     langfuseRunId?: string;
   };
   visibleOutputTokens?: number;
+  skillCards?: readonly SkillPrimeContentPart[];
   attachments?: unknown[];
 }
 
@@ -804,6 +861,7 @@ export function createResponsePersistence(
     mcpIdentityRoots,
     mcpServerNames,
     clientToolNames,
+    skillCards,
     files,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
@@ -875,8 +933,10 @@ export function createResponsePersistence(
         projectionState: captureResponseProjectionState(result),
         inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
+          const sentAt = getTurnSentAt(request, index);
           return {
             index,
+            ...(sentAt && { sentAt: sentAt.toISOString() }),
             ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
             messageId: message.messageId,
             parentMessageId: message.parentMessageId,
@@ -908,6 +968,7 @@ export function createResponsePersistence(
           agentId: agent.id,
         }),
         visibleOutputTokens,
+        ...(skillCards && { skillCards }),
         ...(attachments && { attachments }),
       };
       return JSON.stringify(intent);
@@ -924,6 +985,7 @@ export function createResponsePersistence(
             resolveOutputServerNames(result),
             undefined,
             keyId,
+            skillCards,
           ),
           isTemporary: isTemporaryTurn(request),
         },
@@ -948,6 +1010,7 @@ export function createResponsePersistence(
           conversationId,
           messages,
           agentId,
+          turn: request,
           ...(inputServerNamesByIndex ? { mcpServerNamesByIndex: inputServerNamesByIndex } : {}),
         },
         { saveMessage: deps.saveMessage },
@@ -971,6 +1034,7 @@ export function createResponsePersistence(
               resolveOutputServerNames(result),
               undefined,
               keyId,
+              skillCards,
             ),
             isCreatedByUser: false,
             ...traceFields,

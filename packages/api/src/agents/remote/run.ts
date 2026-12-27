@@ -29,6 +29,7 @@ import type {
   RemoteToolContext,
   RemoteAgentServices,
 } from './ports';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
@@ -55,6 +56,7 @@ import {
   withRetainedAnswerTokenCounter,
 } from '../hitl/answers';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
+import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { bufferSubagentUpdate, nameSubagentServers } from '../aggregation';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { captureRunContextMeta, resolveRunSeeds } from '../fading';
@@ -305,12 +307,16 @@ export interface RemoteRun {
   /** Runs the model and its tools to the end, then settles what the run used. Returns why the run
    *  ended early, for one that reached a limit: what it wrote until then is its answer. */
   execute: () => Promise<EarlyEnding | undefined>;
+  /** Whether a model call has ended, so that a repeat would pay and use the tools once more. */
+  isSpent: () => boolean;
   /** The newest summary the run made of a conversation too long for its model. */
   readSummary: () => RunSummary | undefined;
   /** Why calls of the answer gave no result, by call. */
   readCauses: () => ReadonlyMap<string, ToolCause>;
   /** Whether the results of the answer's calls deliver, by call. */
   readRatings: () => ReadonlyMap<string, ToolRating>;
+  /** The signatures Gemini gave with the answer, if it gave any. */
+  readSignatures: () => GoogleThoughtSignatures | undefined;
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -324,7 +330,7 @@ interface RunHelpers {
   createCachedTokenCounter: typeof createCachedTokenCounter;
 }
 
-type ModelEnd = { output?: ModelOutput };
+type ModelEnd = { output?: ModelOutput & { tool_calls?: ReadonlyArray<{ id?: string }> } };
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
@@ -379,6 +385,7 @@ function collectAnswer(
       },
     };
   }
+  let spent = false;
   let summary: RunSummary | undefined;
   const summarized = handlers?.[GraphEvents.ON_SUMMARIZE_COMPLETE];
   collecting[GraphEvents.ON_SUMMARIZE_COMPLETE] = {
@@ -390,10 +397,13 @@ function collectAnswer(
       return summarized?.handle(name, data, ...rest);
     },
   };
+  const signatures: GoogleThoughtSignatures = {};
   const modelEnd = handlers?.[GraphEvents.CHAT_MODEL_END];
   collecting[GraphEvents.CHAT_MODEL_END] = {
     handle: (name, data: ModelEnd | undefined, metadata, ...rest) => {
+      spent = true;
       ending.record(data?.output, metadata);
+      collectGoogleThoughtSignatures(signatures, data?.output);
       return modelEnd?.handle(name, data, metadata, ...rest);
     },
   };
@@ -500,9 +510,11 @@ function collectAnswer(
   return {
     contentParts,
     handlers: collecting,
+    isSpent: () => spent,
     readSummary: () => summary,
     readCauses: () => causes,
     readRatings: () => ratings,
+    readSignatures: () => (signatures.turns || signatures.calls ? signatures : undefined),
     /** Whether the answer keeps the result of this call. */
     keeps: ({ id, stepId }: RatedCall) => id != null && kept.get(id) === stepId,
   };
@@ -679,14 +691,18 @@ export async function createRemoteRun(
         execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
       },
     );
+    const failure = signal.aborted ? undefined : ending.failure();
+    if (failure) throw failure;
     return ending.read();
   };
   return {
     run: loop.run,
     execute,
+    isSpent: answer.isSpent,
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
     readRatings: answer.readRatings,
+    readSignatures: answer.readSignatures,
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

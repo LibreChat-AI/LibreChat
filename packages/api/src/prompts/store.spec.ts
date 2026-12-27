@@ -82,6 +82,7 @@ describe('createPromptStore', () => {
     const revisions = await store.getPrompts(group._id);
 
     expect(revisions.map((revision) => revision._id)).toEqual([draft._id, production._id]);
+    await expect(store.getPromptIds(group._id)).resolves.toEqual([draft._id, production._id]);
   });
 
   it('promotes a revision and throws for a missing revision', async () => {

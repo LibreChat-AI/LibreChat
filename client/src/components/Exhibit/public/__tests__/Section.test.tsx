@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TArtifactKind, TArtifactError, TArtifactLink } from 'librechat-data-provider';
 import { PublicLinksContext } from '../offer';
 import Section from '../Section';
+import Alone from '../Alone';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -39,7 +40,7 @@ const link = (change: Partial<TArtifactLink> = {}): TArtifactLink => ({
   linkId: LINK_ID,
   revision: 1,
   version: 3,
-  expiresAt: '2027-01-16T12:00:00.000Z',
+  expiresAt: '2099-01-16T12:00:00.000Z',
   createdAt: '2026-12-17T12:00:00.000Z',
   ...change,
 });
@@ -50,11 +51,16 @@ const failure = (status: number, error: TArtifactError['error']): AxiosError => 
   return new AxiosError('failed', String(status), config, undefined, response);
 };
 
-function show({ kind = 'html', offered = true }: { kind?: TArtifactKind; offered?: boolean } = {}) {
+function show({
+  kind = 'html',
+  offered = true,
+  isLive,
+}: { kind?: TArtifactKind; offered?: boolean; isLive?: boolean } = {}) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <PublicLinksContext.Provider value={offered}>
-        <Section artifactId="one" kind={kind} shown={3} />
+        <Alone artifactId="one" />
+        <Section artifactId="one" kind={kind} shown={3} isLive={isLive} />
       </PublicLinksContext.Provider>
     </QueryClientProvider>,
   );
@@ -73,7 +79,7 @@ beforeEach(() => {
 it('shows nothing and asks nothing where public links are not offered', async () => {
   const { container } = show({ offered: false });
   mockMayPublish = true;
-  expect(container).toBeEmptyDOMElement();
+  expect(container).toHaveTextContent(/^Only you have access$/);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(read).not.toHaveBeenCalled();
 });
@@ -81,8 +87,8 @@ it('shows nothing and asks nothing where public links are not offered', async ()
 it('shows nothing to a role that may not make links while there is no link', async () => {
   mockMayPublish = false;
   const { container } = show();
-  await waitFor(() => expect(read).toHaveBeenCalledWith('one'));
-  expect(container).toBeEmptyDOMElement();
+  await waitFor(() => expect(container).toHaveTextContent(/^Only you have access$/));
+  expect(read).toHaveBeenCalledWith('one');
 });
 
 it('lets a sharer whose role may not make links see and withdraw one that exists', async () => {
@@ -331,4 +337,82 @@ describe('for a page that shows other artifacts', () => {
     await screen.findByRole('button', { name: 'Make public link' });
     expect(hidden).not.toHaveBeenCalled();
   });
+});
+
+describe('who has access while no person or group is added', () => {
+  it('is only the viewer until there is a public link, and again once it is withdrawn', async () => {
+    const user = userEvent.setup();
+    show();
+    expect(screen.queryByText('Only you have access')).not.toBeInTheDocument();
+    expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Make public link' }));
+    expect(await screen.findByText(/Anyone with the public link can view it/)).toBeInTheDocument();
+    expect(screen.queryByText('Only you have access')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Withdraw link' }));
+    await user.click(screen.getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+  });
+
+  it('is only the viewer while the link opens nothing, until they save it again', async () => {
+    read.mockResolvedValue({ link: link({ isBlocked: true }) });
+    show();
+    expect(await screen.findByText('Only you have access')).toBeInTheDocument();
+    expect(screen.getByText(/does not work right now.* save it again/)).toBeInTheDocument();
+    expect(screen.queryByText(/can view one version/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save link' }));
+    expect(save).toHaveBeenCalledWith('one', {
+      seen: { linkId: LINK_ID, revision: 1 },
+      version: 3,
+    });
+    expect(await screen.findByText(/can view one version/)).toBeInTheDocument();
+    expect(screen.queryByText(/does not work right now/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+  });
+
+  it('needs a new end for a link that has ended, also when saving would make it theirs', async () => {
+    const user = userEvent.setup();
+    const ended = { expiresAt: '2026-01-02T12:00:00.000Z', isBlocked: true as const };
+    read.mockResolvedValue({ link: link(ended) });
+    show();
+    expect(await screen.findByText(/has ended and does not work.* new end/)).toBeInTheDocument();
+    expect(screen.queryByText(/the person who made it|Ends on/)).not.toBeInTheDocument();
+    await user.click(radio('Always the newest'));
+    expect(screen.getByRole('button', { name: 'Save link' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Replace address' })).toBeDisabled();
+    await user.click(screen.getByRole('combobox', { name: 'When the link ends' }));
+    await user.click(await screen.findByRole('option', { name: '30 days' }));
+    await user.click(screen.getByRole('button', { name: 'Save link' }));
+    expect(save).toHaveBeenCalledWith('one', {
+      seen: { linkId: LINK_ID, revision: 1 },
+      version: null,
+      days: 30,
+    });
+    expect(await screen.findByText(/can view one version/)).toBeInTheDocument();
+  });
+
+  it('offers only to withdraw such a link where the role may not make links', async () => {
+    mockMayPublish = false;
+    read.mockResolvedValue({ link: link({ isBlocked: true }) });
+    show();
+    expect(await screen.findByText(/does not work right now.* Withdraw it\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/save it again/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save link' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Withdraw link' })).toBeInTheDocument();
+  });
+
+  it('is not said to be only the viewer when the link could not be loaded', async () => {
+    read.mockRejectedValue(new Error('down'));
+    show();
+    expect(await screen.findByText('No people or groups are added.')).toBeInTheDocument();
+    expect(screen.queryByText('Only you have access')).not.toBeInTheDocument();
+  });
+});
+
+it('says for a page with live data that visitors do not get it', async () => {
+  const { unmount } = show({ isLive: true });
+  expect(await screen.findByText(/Visitors do not get its live data/)).toBeInTheDocument();
+  unmount();
+  show();
+  await screen.findByRole('button', { name: 'Make public link' });
+  expect(screen.queryByText(/live data/)).not.toBeInTheDocument();
 });

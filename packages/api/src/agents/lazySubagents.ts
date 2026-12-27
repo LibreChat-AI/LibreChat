@@ -1,6 +1,10 @@
 import { createHash } from 'crypto';
 import { logger } from '@librechat/data-schemas';
-import type { Agent, CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
+import type {
+  Agent,
+  AgentSubagentGraph,
+  CodeWorkspaceSelectionErrorReason,
+} from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import {
   CodeWorkspaceSelectionError,
@@ -182,6 +186,18 @@ export function getLazySubagentConfigId(agent: VersionedAgent): string {
     .update(canonicalize(selectLazySubagentConfig(agent)))
     .digest('hex');
   return `${agent.id}:${version}:${fingerprint}`;
+}
+
+/**
+ * Deterministic identity for a saved team, from its definition and the saved agents in it. A run
+ * that waits for an approval inside a team goes on only with the team it was started with.
+ */
+export function getTeamConfigId(
+  definition: AgentSubagentGraph,
+  members: readonly { id: string; source?: VersionedAgent }[],
+): string {
+  const agents = members.map(({ id, source }) => (source ? getLazySubagentConfigId(source) : id));
+  return createHash('sha256').update(canonicalize({ definition, agents })).digest('hex');
 }
 
 /**

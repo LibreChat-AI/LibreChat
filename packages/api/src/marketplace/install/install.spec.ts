@@ -734,6 +734,8 @@ describe('marketplace install', () => {
     tenant = TENANT;
     const denied = await post(`/listings/${open}/install`, { idempotencyKey: 'k' });
     expect(denied.status).toBe(403);
+    /** Not the code of a listing they may not reach: the page says which right is missing. */
+    expect(denied.body).toEqual({ code: 'LISTING_KIND_FORBIDDEN' });
     expect(await count('PromptGroup')).toBe(0);
   });
 
@@ -1222,6 +1224,23 @@ describe('marketplace install', () => {
 
     expect(await count('Install')).toBe(0);
     expect(await installsOf(id)).toBe(0);
+  });
+
+  it('names the missing kind right on update and copy deletion, and still uninstalls', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'key-right' }).expect(200);
+    role = 'READER';
+    const remove = (deleteCopy: boolean) =>
+      request(app()).delete(`/api/marketplace/listings/${id}/install`).send({ deleteCopy });
+
+    for (const res of [await post(`/listings/${id}/install/update`), await remove(true)]) {
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ code: 'LISTING_KIND_FORBIDDEN' });
+    }
+
+    const kept = await remove(false);
+    expect(kept.body).toEqual({ ok: true, copy: 'kept' });
+    expect(await count('PromptGroup')).toBe(1);
   });
 
   it('uninstalls, decrementing installs, and deletes the copy on request', async () => {
@@ -1856,7 +1875,7 @@ describe('marketplace install takedown and repair', () => {
     const disabled = await mongoose.models.Skill.findById(skill.body.targetId).lean<{
       marketplace: { disabled: boolean };
     }>();
-    const store = { getPrompt: jest.fn(), getPrompts: jest.fn() };
+    const store = { getPrompt: jest.fn(), getPromptIds: jest.fn() };
     const resolved = await createNativePromptAdapter(store).resolvePrompt({
       group: {
         _id: 'g',
@@ -2155,14 +2174,22 @@ describe('marketplace install takedown and repair', () => {
       lock,
       checkPermission: async () => true,
       getRoleByName: methods.getRoleByName,
-      buildRequest: enabledRequest,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
       isBanned: async () => false,
       canInstall: async () => false,
     });
     await repair.runOnce();
 
-    const after = await mongoose.models.Install.findById(row._id).lean<{ state: string }>();
-    expect(after?.state).toBe('failed');
+    const after = await mongoose.models.Install.findById(row._id).lean<{
+      state: string;
+      error?: { code: string };
+    }>();
+    /* The role still holds the kind, so what was lost is marketplace access. */
+    expect(after).toMatchObject({ state: 'failed', error: { code: 'LISTING_FORBIDDEN' } });
     expect(await count('PromptGroup')).toBe(0);
   });
 
@@ -2250,6 +2277,23 @@ describe('marketplace install takedown and repair', () => {
       }>();
       expect(failed).toMatchObject({ state: 'failed', error: { code: 'LISTING_FORBIDDEN' } });
       expect(await count('PromptGroup')).toBe(0);
+    });
+
+    it('names the kind right on the row when the role lost it', async () => {
+      const { row } = await stalePending();
+      await sweep({
+        canInstall: async () => false,
+        buildRequest: async () =>
+          ({
+            user: { id: VIEWER.toString(), role: 'READER', tenantId: TENANT },
+            config: { config: { marketplace: { enabled: true } } },
+          }) as never,
+      });
+      const failed = await mongoose.models.Install.findById(row._id).lean<{
+        state: string;
+        error?: { code: string };
+      }>();
+      expect(failed).toMatchObject({ state: 'failed', error: { code: 'LISTING_KIND_FORBIDDEN' } });
     });
 
     it('makes no copy for a user whose account is being deleted', async () => {

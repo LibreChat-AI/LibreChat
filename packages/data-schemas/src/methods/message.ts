@@ -2,14 +2,15 @@ import {
   Constants,
   ContentTypes,
   A2A_STEP_TOOL,
+  RetentionMode,
   isFailurePart,
+  isRetiredEndpoint,
   isFailedToolOutput,
+  PRIVATE_TEXT_MARKER,
+  coveredByCompaction,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
-  coveredByCompaction,
-  isRetiredEndpoint,
   isForcedTemporaryRetention,
-  RetentionMode,
 } from 'librechat-data-provider';
 import type {
   ClientSession,
@@ -60,6 +61,7 @@ import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { shortenStoredErrors } from '~/utils/requestErrors';
+import { storedAttachmentKey } from '~/utils/attachments';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -75,6 +77,7 @@ import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 const HISTORY_BATCH_SIZE = 10_000;
 const MAX_STORED_USER_SUBMITTED_PATHS = 256;
 const MAX_NORMALIZED_USER_SUBMITTED_PATHS = MAX_STORED_USER_SUBMITTED_PATHS + 1;
@@ -369,14 +372,13 @@ function inspectContent(content: IMessage['content']) {
   return { paths, failed };
 }
 
-/** The stored attachments plus each added one they do not hold, by file id, path or name. */
+/** The stored attachments plus each added one they do not hold. */
 function addAttachments(stored: unknown[] | null | undefined, added: unknown[]): unknown[] {
-  const identity = (attachment: unknown) => {
-    const { file_id, filepath, filename } = (attachment ?? {}) as Record<string, unknown>;
-    return file_id ?? filepath ?? filename ?? JSON.stringify(attachment);
-  };
-  const held = new Set((stored ?? []).map(identity));
-  return [...(stored ?? []), ...added.filter((attachment) => !held.has(identity(attachment)))];
+  const held = new Set((stored ?? []).map(storedAttachmentKey));
+  return [
+    ...(stored ?? []),
+    ...added.filter((attachment) => !held.has(storedAttachmentKey(attachment))),
+  ];
 }
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
@@ -2163,9 +2165,7 @@ export function createMessageMethods(
           typeof text === 'string'
         ) {
           normalizedMessage.privateTextTokens = tokens.filter(
-            (token) =>
-              /^\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_[a-f0-9]{32}\]$/.test(token) &&
-              text.includes(token),
+            (token) => wholeMarker.test(token) && text.includes(token),
           );
         }
         const submittedProvenance = capNormalizedProvenance(

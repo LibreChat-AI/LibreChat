@@ -32,6 +32,7 @@ import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, STATES, errorCode, formatCount } from './meta';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import Denied, { lacking, useMayCreate } from './Rights';
 import useLoadFailure from '~/hooks/useLoadFailure';
 import LoadError from '~/components/ui/LoadError';
 import { usePublishAccess } from './Publish';
@@ -148,6 +149,13 @@ function Body({ detail }: { detail: TListingDetail }) {
   const { section, one } = KINDS[listing.kind];
   const Icon = SectionIcons[section];
   const connecting = installed && status.data?.state === 'needs_auth';
+  const installable = offered && !installed && !status.isError;
+  const updatable = offered && !status.isError && status.data?.updateAvailable === true;
+  const { may } = useMayCreate();
+  const denied =
+    (installable || updatable) && !status.isLoading
+      ? lacking(may, listing.kind, status.data?.requirements)
+      : [];
   const author = listing.author?.name;
   const isOwner = listing.mine === true;
   /** Only a live listing the caller does not own can be reported. */
@@ -195,14 +203,14 @@ function Body({ detail }: { detail: TListingDetail }) {
             </div>
           </div>
           <div className="ms-auto flex flex-wrap items-center gap-2">
-            {offered && !status.isError && status.data?.updateAvailable === true && (
-              <Button variant="submit" onClick={() => open('update')}>
+            {updatable && (
+              <Button variant="submit" disabled={denied.length > 0} onClick={() => open('update')}>
                 {localize('com_marketplace_update')}
               </Button>
             )}
-            {!installed && !status.isError && offered && (
+            {installable && (
               <Button
-                disabled={version == null || status.isLoading}
+                disabled={version == null || status.isLoading || denied.length > 0}
                 onClick={() => open('install')}
               >
                 {localize('com_marketplace_install')}
@@ -255,6 +263,7 @@ function Body({ detail }: { detail: TListingDetail }) {
             )}
           </div>
         </div>
+        <Denied kinds={denied} />
       </header>
       {listing.state === 'removed' && detail.removal?.reason && (
         <Alert variant="warning">

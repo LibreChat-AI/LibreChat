@@ -1,4 +1,5 @@
 import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
+import { useRecoilValue } from 'recoil';
 import { createPortal } from 'react-dom';
 import { useAtom, useStore, useAtomValue } from 'jotai';
 import { Button, DialogLayer } from '@librechat/client';
@@ -80,6 +81,7 @@ import { handedComposerFilesFamily } from '~/store/handoff';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import { DraftField, DraftHints } from './Composer/Draft';
 import UpdateComposer from '~/components/Update/Composer';
+import store, { ephemeralAgentByConvoId } from '~/store';
 import { sessionWorkspaceSlot } from '../Session/state';
 import { activePlayground } from '../Playground/state';
 import ProjectLandingChip from '../ProjectLandingChip';
@@ -93,10 +95,10 @@ import { composerTextareaId } from '~/common';
 import Selection from './Composer/Selection';
 import AutoPlayAudio from './AutoPlayAudio';
 import Actions from './Composer/Actions';
+import SignIn from './Composer/SignIn';
 import Queue from './Composer/Queue';
 import Tray from './Composer/Tray';
 import Bar from './Composer/Bar';
-import store from '~/store';
 
 /**
  * The composer's popovers, dialogs and code-workspace controls render nothing until a trigger
@@ -266,6 +268,9 @@ const ChatForm = memo(function ChatForm({
     () => conversation?.conversationId ?? Constants.NEW_CONVO,
     [conversation?.conversationId],
   );
+  /** Set by a model spec too, whether or not it shows the tools. */
+  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
+  const chosenServers = isAgentsEndpoint(endpoint) ? undefined : ephemeralAgent?.mcp;
   const { conversationId: routeId } = useParams();
   const slot = useAtomValue(sessionWorkspaceSlot);
   const isNewConversation = conversationId === '' || conversationId === Constants.NEW_CONVO;
@@ -791,14 +796,23 @@ const ChatForm = memo(function ChatForm({
         )
       }
       queue={
-        <Queue
-          steering={steering}
-          conversationId={conversationId}
-          isSubmitting={isSubmitting}
-          onRestoreToComposer={restoreReclaimedSteer}
-          canRestoreToComposer={canRestoreToComposer}
-          onStartNewChat={startQueuedInNewChat}
-        />
+        <>
+          <Queue
+            steering={steering}
+            conversationId={conversationId}
+            isSubmitting={isSubmitting}
+            onRestoreToComposer={restoreReclaimedSteer}
+            canRestoreToComposer={canRestoreToComposer}
+            onStartNewChat={startQueuedInNewChat}
+          />
+          <SignIn
+            index={index}
+            conversation={conversation}
+            chosen={chosenServers}
+            showTools={showTools}
+            onDone={focusTextArea}
+          />
+        </>
       }
       contextRail={
         project || composerWorkspace || projectNotice.length > 0 ? (

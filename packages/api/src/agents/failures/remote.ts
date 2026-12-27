@@ -4,6 +4,7 @@ import type { ChannelRunFailureCode } from 'librechat-data-provider';
 import type { TerminalRunErrorLogger, TerminalRunErrorObserver } from './terminal';
 import {
   isStepLimitError,
+  ModelNoAnswerError,
   AgentRunBalanceError,
   AgentModelPolicyError,
   getLangChainErrorCode,
@@ -12,6 +13,8 @@ import {
   MCP_NOT_READY_MESSAGE,
   MODEL_STREAM_FALLBACK,
   getProviderErrorMessage,
+  isReasoningToolsRefusal,
+  REASONING_TOOLS_MESSAGE,
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
@@ -183,6 +186,7 @@ export function createRemoteRunFailure({
     if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
+    if (error instanceof ModelNoAnswerError) return error.message;
     if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
     if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
@@ -196,6 +200,7 @@ export function createRemoteRunFailure({
   ): string | undefined => {
     const status = getProviderStatus(upstream);
     if (isProviderRateLimit(upstream)) return RATE_LIMITED_MESSAGE;
+    if (isReasoningToolsRefusal(upstream)) return REASONING_TOOLS_MESSAGE;
     if (status == null || status < 400) {
       const failure = getModelStreamFailure(upstream);
       return failure && MODEL_STREAM_FALLBACK[failure];

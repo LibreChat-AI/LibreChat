@@ -81,6 +81,7 @@ export type FileConfig = {
   deletionRetryLimit?: number;
   vectorOwnershipTrackingStart?: string;
   vectorDeletionConcurrency?: number;
+  vectorUploadSettleHours?: number;
   endpoints: {
     [key: string]: EndpointFileConfig;
   };
@@ -131,6 +132,7 @@ export type FileConfigInput = {
   deletionRetryLimit?: number;
   vectorOwnershipTrackingStart?: string;
   vectorDeletionConcurrency?: number;
+  vectorUploadSettleHours?: number;
   endpoints?: {
     [key: string]: EndpointFileConfig;
   };
@@ -441,11 +443,30 @@ export type TrashedFile = Pick<
   purgeAfter: string;
 };
 
+/** Why an account was kept: some of its files could not be removed. */
+export type AccountFilesFailure = {
+  code: 'ACCOUNT_FILES_LOCKED' | 'ACCOUNT_FILES_NOT_DELETED';
+  /** All affected files; `filenames` lists only the first few. */
+  count: number;
+  filenames: string[];
+  /** Set when every file is locked by an upload that ends on its own. */
+  until?: string;
+};
+
 export type DeleteFilesResponse = {
   message: string;
   result?: Record<string, unknown>;
   deletedFileIds?: string[];
   failedFileIds?: string[];
+  /** The failed files that an upload still holds. */
+  lockedFiles?: FileLock[];
+};
+
+/** A file that is kept because an upload still holds it. */
+export type FileLock = {
+  file_id: string;
+  /** When it can be deleted at the latest. Without it, an admin may have to release the file. */
+  until?: string;
 };
 
 export type BatchFile = {
@@ -473,4 +494,4 @@ export type DeleteMutationOptions = {
   silent?: boolean;
 };
 
-export type FileTrashResult = { changed: string[]; failed: string[] };
+export type FileTrashResult = { changed: string[]; failed: string[]; lockedFiles?: FileLock[] };

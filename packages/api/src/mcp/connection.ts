@@ -17,10 +17,12 @@ import type {
   Response as UndiciResponse,
   Dispatcher,
 } from 'undici';
+import type { ClientCapabilities, ServerCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { StdioServerParameters } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
+import type { MCPMethod, MCPRequest, MCPResult } from './requests';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPRequestScopeRunner } from './signal';
 import type { MCPOAuthTokens } from './oauth/types';
@@ -76,6 +78,7 @@ import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { DispatchedWebSocketTransport } from './websocket';
 import { isOAuthServer, isToolAllowed } from './utils';
+import { DEFAULT_MAX_TOOL_TIMEOUT } from './deadline';
 import { normalizeExpiresAt } from '~/flow/manager';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
@@ -89,6 +92,7 @@ import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
+import { RESULTS } from './requests';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
@@ -1159,7 +1163,7 @@ function requireToolsSnapshot(snapshot: MCPToolsSnapshot): MCPToolsSnapshot {
 }
 
 export class MCPConnection extends EventEmitter {
-  public client: Client;
+  private client: Client;
   private options: t.MCPOptions;
   private transport: Transport | null = null; // Make this nullable
   private connectionState: t.ConnectionState = 'disconnected';
@@ -1222,6 +1226,8 @@ export class MCPConnection extends EventEmitter {
   private isDisposed = false;
   iconPath?: string;
   timeout?: number;
+  /** Longest time (ms) of one tool call that reports progress; never below `timeout`. */
+  readonly maxTimeout: number;
   sseReadTimeout?: number;
   url?: string;
 
@@ -1375,6 +1381,10 @@ export class MCPConnection extends EventEmitter {
     this.proxyConfig = getMCPProxyConfig(params.serverConfig);
     this.iconPath = params.serverConfig.iconPath;
     this.timeout = params.serverConfig.timeout;
+    this.maxTimeout = Math.max(
+      params.serverConfig.maxTimeout ?? DEFAULT_MAX_TOOL_TIMEOUT,
+      this.timeout ?? DEFAULT_TIMEOUT,
+    );
     this.sseReadTimeout = params.serverConfig.sseReadTimeout;
     this.createdAt = Date.now(); // Record creation timestamp for staleness detection
     if (params.oauthTokens) {
@@ -3315,6 +3325,24 @@ export class MCPConnection extends EventEmitter {
       this.emitError(error, 'Failed to fetch prompts');
       return [];
     }
+  }
+
+  /** Sends one request to the server and reads its answer. */
+  request<M extends MCPMethod>(
+    request: MCPRequest<M>,
+    options?: RequestOptions,
+  ): Promise<MCPResult<M>> {
+    return this.client.request(request, RESULTS[request.method], options);
+  }
+
+  /** What the server said it can do when the connection was opened. */
+  getServerCapabilities(): ServerCapabilities | undefined {
+    return this.client.getServerCapabilities();
+  }
+
+  /** The server's own instructions, as given when the connection was opened. */
+  getInstructions(): string | undefined {
+    return this.client.getInstructions();
   }
 
   /**

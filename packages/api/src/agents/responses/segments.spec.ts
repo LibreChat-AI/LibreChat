@@ -6,12 +6,14 @@ import type {
   SubagentIdentity,
   TMessageContentParts,
 } from 'librechat-data-provider';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { Response, OutputItem, RunSummary, Usage } from './types';
 import {
   responseCauses,
   responseRatings,
   responseSummary,
   responseSubagents,
+  responseSignatures,
   responseContextMeta,
   responseToolRound,
   responsePrivateReasoning,
@@ -464,6 +466,62 @@ describe('how a run counted and shortened its context', () => {
   it('is refused when what was stored is something else', () => {
     const stored = JSON.parse('{"contextMeta":{"calibrationRatio":"high"}}');
     expect(() => readResponseProjectionState(reply(), stored)).toThrow(RangeError);
+  });
+});
+
+describe('the signatures that Gemini gave with a reply', () => {
+  const turn = (hash: string) => [
+    { type: 'text' as const, length: 5, hash, thoughtSignature: `signature of ${hash}` },
+  ];
+  const reply = (signatures?: GoogleThoughtSignatures) => {
+    const value = response([message('text', 'Done.')], 1, '0.1');
+    if (signatures) value[responseSignatures] = signatures;
+    return value;
+  };
+  const restore = (from: Response) => {
+    const value: Response = JSON.parse(JSON.stringify(from));
+    const state = JSON.stringify(captureResponseProjectionState(from) ?? {});
+    readResponseProjectionState(value, JSON.parse(state));
+    return value;
+  };
+
+  it('are stored where web chat stores them, and shown to no caller', () => {
+    const signed = reply({ turns: [turn('Done.')] });
+    expect(projectStoredResponseMessage(signed, 'parent').metadata.thoughtSignatures).toEqual({
+      turns: [turn('Done.')],
+    });
+    expect(projectStoredResponseMessage(reply(), 'parent').metadata).not.toHaveProperty(
+      'thoughtSignatures',
+    );
+    expect(JSON.stringify(signed)).not.toContain('signature of');
+  });
+
+  it('are kept from before and after a pause', () => {
+    const paused = restore(reply({ turns: [turn('First')], calls: { a: 'one' } }));
+    const whole = combineResponseSegments(
+      paused,
+      reply({ turns: [turn('Second')], calls: { b: 'two' } }),
+      'resume',
+    );
+    expect(whole[responseSignatures]).toEqual({
+      turns: [turn('First'), turn('Second')],
+      calls: { a: 'one', b: 'two' },
+    });
+    const kept = combineResponseSegments(paused, reply(), 'resume');
+    expect(kept[responseSignatures]).toEqual(paused[responseSignatures]);
+  });
+
+  it('are left out of a paused run where they are too long to store twice', () => {
+    expect(restore(reply({ calls: { a: 'x'.repeat(1_000_001) } }))).not.toHaveProperty([
+      responseSignatures,
+    ]);
+  });
+
+  it('are refused when what was stored is something else', () => {
+    const stored = JSON.parse('{"signatures":"text"}');
+    expect(() => readResponseProjectionState(reply(), stored)).toThrow(
+      'Invalid private response turn projection',
+    );
   });
 });
 

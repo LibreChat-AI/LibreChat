@@ -2,6 +2,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { convertMetafileToSvg } from 'emf-converter';
 import type { EmfGuardData } from './emf-guard';
+import { EMF_MEMORY_BYTES } from './emf-limits';
 
 export interface EmfWorkerJob {
   bytes: ArrayBuffer;
@@ -15,12 +16,6 @@ export interface EmfWorkerJob {
 export type EmfWorkerReply = { ok: true; svg: string | null } | { ok: false };
 
 export type EmfWorkerMessage = { ready: true } | EmfWorkerReply;
-
-/**
- * Memory a conversion may add to that of the idle process. Pictures that fit the default time
- * limit need up to 270 MB, garbage of earlier ones included.
- */
-const MEMORY_BYTES = 384 * 1024 * 1024;
 
 const busy = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 const setBusy = (value: 0 | 1): void => {
@@ -55,7 +50,7 @@ void convertMetafileToSvg(new ArrayBuffer(0))
       workerData: {
         busy,
         baseBytes: process.memoryUsage.rss(),
-        limitBytes: MEMORY_BYTES,
+        limitBytes: EMF_MEMORY_BYTES,
       } satisfies EmfGuardData,
     });
     guard.unref(); /* or it would keep the process alive after the server is gone */

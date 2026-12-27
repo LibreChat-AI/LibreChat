@@ -45,12 +45,13 @@ export default function Sharing({
 }) {
   const localize = useLocalize();
   const { data: startup } = useGetStartupConfig();
+  const readsLive = Boolean(isLive && startup?.exhibitsLive);
   return (
     <>
       {startup?.exhibitsNotes && <Names artifactId={artifactId} isNamed={!hidesNames} />}
       <p className="text-text-secondary text-sm">{localize('com_ui_exhibit_share_copies')}</p>
-      {isLive && startup?.exhibitsLive && <Reads artifactId={artifactId} />}
-      <PublicLink artifactId={artifactId} kind={kind} shown={shown} />
+      {readsLive && <Reads artifactId={artifactId} />}
+      <PublicLink artifactId={artifactId} kind={kind} shown={shown} isLive={readsLive} />
     </>
   );
 }

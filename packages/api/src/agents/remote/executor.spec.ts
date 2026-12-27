@@ -415,7 +415,10 @@ describe('createRemoteAgentExecutor', () => {
       createRemoteUsageSettlement: jest.fn(),
       applyContextToAgent: async () => undefined,
       admitRemoteAgentRun: async () =>
-        ({ ok: true, value: { agent: primaryConfig, codeEnvironmentDecision: {} } }) as never,
+        ({
+          ok: true,
+          value: { agent: primaryConfig, codeEnvironmentDecision: {}, runtime: {} },
+        }) as never,
       setUpRemoteAgentRun: async () =>
         ({
           primaryConfig,

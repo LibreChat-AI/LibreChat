@@ -1,6 +1,8 @@
 import {
   ErrorTypes,
   isFailurePart,
+  PII_MARKER_TYPES,
+  PRIVATE_TEXT_MARKER,
   decideDestinationWrite,
   destinationPolicyVersion,
 } from 'librechat-data-provider';
@@ -42,6 +44,10 @@ interface Capture {
   readonly skipModel: () => void;
   readonly admissionState: () => boolean | undefined;
 }
+
+const newMarker = new RegExp(`\\[(${PII_MARKER_TYPES})_(\\d+)\\]`, 'g');
+const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
+const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 
 const captures = new WeakMap<object, Capture>();
 
@@ -285,10 +291,8 @@ export function createPrivateTextIngress(options: {
       const cipher = createPrivateTextCipher(options.getKey());
       const revision = cipher.revision([userId, tenantId, body.clientRequestId, body.text]);
       // A keyed, turn-specific namespace prevents unrelated historical placeholders aliasing.
-      const text = result.content.replace(
-        /\[(EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_(\d+)\]/g,
-        (marker, category: string, index: string) =>
-          body.text.includes(marker) ? marker : `[${category}_${index}_${revision}]`,
+      const text = result.content.replace(newMarker, (marker, category: string, index: string) =>
+        body.text.includes(marker) ? marker : `[${category}_${index}_${revision}]`,
       );
       const envelope = cipher.seal(body.text, [userId, tenantId, revision]);
       capture(req, { userId, tenantId, revision, text, envelope, cipher });
@@ -362,19 +366,14 @@ export function getPrivateTextInspectionTokens(
       return new Set();
     }
     for (const token of message.privateTextTokens ?? []) {
-      if (
-        /^\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_[a-f0-9]{32}\]$/.test(token) &&
-        message.text.includes(token)
-      ) {
+      if (wholeMarker.test(token) && message.text.includes(token)) {
         tokens.add(token);
         if (tokens.size > 4096) {
           return new Set();
         }
       }
     }
-    for (const match of message.text.matchAll(
-      /\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_([a-f0-9]{32})\]/g,
-    )) {
+    for (const match of message.text.matchAll(storedMarker)) {
       if (match[1] === message.privacyRevision) {
         tokens.add(match[0]);
         if (tokens.size > 4096) {

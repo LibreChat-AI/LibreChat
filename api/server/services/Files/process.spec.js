@@ -129,6 +129,7 @@ jest.mock('@librechat/api', () => {
     createToolValueReader: () => jest.fn(),
     readChatTurnState: jest.requireActual('../../../../packages/api/src/agents/chat/state')
       .readChatTurnState,
+    ...jest.requireActual('../../../../packages/api/src/files/owner'),
     ...jest.requireActual('../../../../packages/api/src/files/storage'),
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
@@ -154,7 +155,8 @@ jest.mock('@librechat/api', () => {
     getFileExtractionLogDetails,
     getSafeErrorMetadata,
     hasActiveFilePolicy,
-    inspectContent: jest.fn(),
+    abortOnClose: jest.fn(),
+    inspectLargeContent: jest.fn(),
     extractFileContent: jest.fn((input) => [input]),
     hasActiveFileFieldPolicy,
     contentFilterBlockResponse: jest.fn((finding) => ({
@@ -230,6 +232,8 @@ jest.mock('~/models', () => ({
   releaseFileDeletion: jest.fn().mockResolvedValue(true),
   clearFileEmbeddings: jest.fn().mockResolvedValue(true),
   findFileById: jest.fn(),
+  deleteFile: jest.fn(),
+  isAgentTriggerPrincipalActive: jest.fn().mockResolvedValue(true),
   getConvo: jest.fn(),
   getExpiredFiles: jest.fn(),
   releaseHeldFiles: jest.fn(),
@@ -312,7 +316,8 @@ const {
   filterFile,
 } = require('./process');
 const {
-  inspectContent,
+  abortOnClose,
+  inspectLargeContent,
   extractFileContent,
   processAudioFile,
   extractInspectableFileText,
@@ -469,7 +474,7 @@ describe('processAgentFileUpload', () => {
         .mockResolvedValue({ text: 'extracted text', bytes: 42, filepath: 'doc://result' }),
     });
     mergeFileConfig.mockReturnValue(makeFileConfig());
-    inspectContent.mockReturnValue(null);
+    inspectLargeContent.mockReturnValue(null);
   });
 
   describe('content filtering for extracted context', () => {
@@ -481,15 +486,20 @@ describe('processAgentFileUpload', () => {
     };
 
     it('blocks extracted document text before agent-resource and file persistence', async () => {
-      inspectContent.mockReturnValueOnce(extractedTextFinding);
+      const { signal } = new AbortController();
+      abortOnClose.mockReturnValueOnce(signal);
+      inspectLargeContent.mockReturnValueOnce(extractedTextFinding);
       const req = makeReq({ filters });
 
       await processAgentFileUpload({ req, res: mockRes, metadata: makeMetadata() });
 
       expect(extractFileContent).toHaveBeenCalledWith({ extractedText: 'extracted text' });
-      expect(inspectContent).toHaveBeenCalledWith([{ extractedText: 'extracted text' }], {
-        filters,
-      });
+      expect(abortOnClose).toHaveBeenCalledWith(mockRes);
+      expect(inspectLargeContent).toHaveBeenCalledWith(
+        [{ extractedText: 'extracted text' }],
+        { filters },
+        signal,
+      );
       expect(contentFilterBlockResponse).toHaveBeenCalledWith(extractedTextFinding);
       expect(mockRes.status).toHaveBeenCalledWith(400);
       expect(mockRes.json).toHaveBeenCalledWith({
@@ -503,7 +513,7 @@ describe('processAgentFileUpload', () => {
     });
 
     it('emits a metadata-safe SSE error when extracted text is blocked after streaming starts', async () => {
-      inspectContent.mockReturnValueOnce(extractedTextFinding);
+      inspectLargeContent.mockReturnValueOnce(extractedTextFinding);
       const req = makeReq({ filters });
       const sseStream = { sendError: jest.fn() };
 
@@ -535,7 +545,7 @@ describe('processAgentFileUpload', () => {
         source: 'file',
         field: 'transcript',
       };
-      inspectContent.mockReturnValueOnce(transcriptFinding);
+      inspectLargeContent.mockReturnValueOnce(transcriptFinding);
       mergeFileConfig.mockReturnValue(makeFileConfig({ sttSupportedMimeTypes: ['audio/webm'] }));
       const sttService = {};
       const { STTService } = require('~/server/services/Files/Audio/STTService');
@@ -605,7 +615,7 @@ describe('processAgentFileUpload', () => {
 
       await processAgentFileUpload({ req, res: mockRes, metadata: makeMetadata() });
 
-      expect(inspectContent).not.toHaveBeenCalled();
+      expect(inspectLargeContent).not.toHaveBeenCalled();
       expect(db.addAgentResourceFile).toHaveBeenCalledTimes(1);
       expect(db.createFile).toHaveBeenCalledTimes(1);
     });
@@ -620,7 +630,7 @@ describe('processAgentFileUpload', () => {
 
       await processAgentFileUpload({ req, res: mockRes, metadata: makeMetadata() });
 
-      expect(inspectContent).not.toHaveBeenCalled();
+      expect(inspectLargeContent).not.toHaveBeenCalled();
       expect(db.addAgentResourceFile).toHaveBeenCalledTimes(1);
       expect(db.createFile).toHaveBeenCalledTimes(1);
     });
@@ -3979,7 +3989,7 @@ describe('stored upload cleanup across storage-before-record paths', () => {
     mockRes.status.mockReturnThis();
     mockRes.json.mockReturnValue({});
     mergeFileConfig.mockReturnValue(makeFileConfig());
-    inspectContent.mockReturnValue(null);
+    inspectLargeContent.mockReturnValue(null);
     checkCapability.mockResolvedValue(true);
     uploadVectors.mockResolvedValue({ embedded: true, filename: 'embedded.bin' });
     deleteFile = jest.fn().mockResolvedValue(undefined);

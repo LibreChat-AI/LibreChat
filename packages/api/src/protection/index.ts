@@ -7,6 +7,7 @@ export * from './provenance';
 export * from './files';
 export * from './messageMutations';
 export * from './adapters/chat';
+export * from './adapters/event';
 export * from './adapters/nested';
 export * from './adapters/messages';
 export * from './adapters/submissions';

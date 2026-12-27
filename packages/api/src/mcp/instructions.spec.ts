@@ -70,7 +70,7 @@ describe('MCP instruction and access readers (real MCPManager and MCPServersRegi
       undefined,
     );
     const liveConnection = {
-      client: { getInstructions: () => 'Live request rules' },
+      getInstructions: () => 'Live request rules',
     } as unknown as MCPConnection;
     const options: t.MCPInstructionsOptions = {
       requestScopedConnections: {

@@ -433,3 +433,19 @@ describe('trash purge and composite file sweep shutdown lifecycle', () => {
     expect(claimTrashedFile).not.toHaveBeenCalled();
   });
 });
+
+it('says which files an upload still holds, but only when moving to Trash', async () => {
+  const { app, deps } = setup({ id: 'owner', tenantId: 'tenant' });
+  const getClaimedFiles = jest.fn(async () => [
+    { file_id: 'held', storageOperations: { provisioning: ['old'] } },
+  ]);
+  Object.assign(deps, { getClaimedFiles });
+  deps.trashFile.mockResolvedValue(false);
+  await request(app)
+    .post('/trash')
+    .send({ fileIds: ['held', 'gone'] })
+    .expect(200, { changed: [], failed: ['held', 'gone'], lockedFiles: [{ file_id: 'held' }] });
+  expect(getClaimedFiles.mock.calls).toEqual([
+    [{ userId: 'owner', tenantId: 'tenant', fileIds: ['held', 'gone'] }],
+  ]);
+});

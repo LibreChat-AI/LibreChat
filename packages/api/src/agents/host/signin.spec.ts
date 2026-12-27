@@ -125,6 +125,8 @@ beforeAll(async () => {
     ticketGraceMs: 1000,
     programPingMs: 15000,
     programIdleMs: 45000,
+    chargeAwayMs: 1000,
+    chargeFailedMs: 1000,
   };
   client = createRunSignInClient(settings);
 });

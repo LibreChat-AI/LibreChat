@@ -21,6 +21,16 @@ import type { SettingDefinition } from 'librechat-data-provider';
 import type { OpenAI } from 'openai';
 import type * as t from '~/types';
 import {
+  sanitizeModelName,
+  constructAzureURL,
+  isCanonicalAzureURL,
+  isCanonicalAzureV1URL,
+  getAzureDeploymentName,
+  constructAzureChatBasePath,
+  canDefaultToAzureResponses,
+  constructAzureInstanceBasePath,
+} from '~/utils/azure';
+import {
   PROMPT_CACHE_ADMIN_FIELDS,
   PROMPT_CACHE_WIRE_FIELDS,
   PROMPT_CACHE_LEVERS,
@@ -29,15 +39,6 @@ import {
   PROMPT_CACHE_EXPLICIT_LEVER,
   isPromptCacheLeverDropped,
 } from './promptCache';
-import {
-  sanitizeModelName,
-  constructAzureURL,
-  isCanonicalAzureURL,
-  isCanonicalAzureV1URL,
-  getAzureDeploymentName,
-  constructAzureChatBasePath,
-  constructAzureInstanceBasePath,
-} from '~/utils/azure';
 import { providerFromBaseURL } from '~/endpoints/custom/providers';
 import { isEnabled } from '~/utils/common';
 
@@ -196,7 +197,7 @@ export function limitsSamplingToNoEffort(
  * config time, so a Chat Completions request with tools fails unless the
  * effort is `none`, including when the user chose nothing. GPT-5.6 therefore
  * defaults to the Responses API, which carries the selected effort as
- * `reasoning.effort`.
+ * `reasoning.effort`. Azure rejects them only when an effort is sent.
  */
 const responsesApiRequiredPattern = /\bgpt-5\.6\b/;
 
@@ -1364,9 +1365,9 @@ export function getOpenAILLMConfig({
   }
 
   /**
-   * Default GPT-5.6 to the Responses API unless explicitly set, whatever the
-   * reasoning effort. Reads `llmConfig.model` (reflects `addParams` overrides).
-   * Limited to first-party OpenAI: OpenRouter, custom gateways (non-canonical
+   * Default GPT-5.6 to the Responses API unless explicitly set: on OpenAI whatever
+   * the reasoning effort, on Azure when an effort is sent. Reads `llmConfig.model`
+   * (reflects `addParams` overrides). OpenRouter, custom gateways (non-canonical
    * base URL), and `reasoningFormat: 'disabled'` keep their existing Chat
    * Completions path.
    */
@@ -1376,8 +1377,14 @@ export function getOpenAILLMConfig({
   const promptCacheKeyHost = firstPartyEndpoint || firstPartyXAI;
   const firstPartyResponsesModel =
     (firstPartyEndpoint && prefersResponsesApiByModel(llmConfig.model)) || cyber;
+  const sendsEffort =
+    !!reasoningEffort &&
+    reasoningEffort !== ReasoningEffort.none &&
+    !dropParams?.includes('reasoning_effort');
+  const azureNeedsResponses =
+    firstPartyAzure && sendsEffort && canDefaultToAzureResponses(baseURL, azure);
   if (
-    firstPartyOpenAI &&
+    (firstPartyOpenAI || azureNeedsResponses) &&
     reasoningFormat !== ReasoningParameterFormat.disabled &&
     llmConfig.useResponsesApi == null &&
     !responsesApiExplicitlyOptedOut &&

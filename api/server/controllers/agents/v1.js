@@ -25,6 +25,7 @@ const {
   getAgentListAccess,
   listAgentCategories,
   getAgentUploadTools,
+  getVisibleAgentServers,
   getAgentChatParameters,
   getAgentListAvatarRefreshKey,
   normalizeToolResourceFiles,
@@ -58,6 +59,7 @@ const {
   sanitizeAzureAgents,
   removeStagedUpload,
   supportsImageArea,
+  settleAll,
 } = require('@librechat/api');
 const {
   Tools,
@@ -86,6 +88,7 @@ const { filterFile, deleteAgentWithFiles } = require('~/server/services/Files/pr
 const { getCachedTools, getAppConfig } = require('~/server/services/Config');
 const {
   createMCPPermissionContext,
+  getAccessibleMCPServers,
   resolveConfigServers,
   userCanUseMCPServers,
 } = require('~/server/services/MCP');
@@ -348,6 +351,13 @@ const getAgentHandler = async (req, res, expandProperties) => {
       }
     }
 
+    /** Started here so that it runs beside the reads below. It never rejects. */
+    const visibleServers = getVisibleAgentServers(
+      expandProperties ? undefined : agent.mcpServerNames,
+      req.user,
+      { canUseServers: (user) => userCanUseMCPServers(user, req), getAccessibleMCPServers },
+    );
+
     // Check if agent is public
     const isPublic = await hasPublicPermission({
       resourceType: ResourceType.AGENT,
@@ -376,6 +386,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         model: agent.model,
         model_parameters: getAgentChatParameters(agent.model_parameters),
         tools: getAgentUploadTools(agent.tools),
+        mcpServerNames: await visibleServers,
         allow_parameter_overrides: agent.allow_parameter_overrides,
         allow_caller_instructions: agent.allow_caller_instructions,
         isPublic: agent.isPublic,
@@ -672,17 +683,10 @@ const duplicateAgentHandler = async (req, res) => {
       return fullActionId;
     };
 
-    const agentActions = await Promise.all(
-      sanitizedActions.map((action) =>
-        duplicateAction(action).catch((error) => {
-          logger.error('[/agents/:id/duplicate] Error duplicating Action:', error);
-        }),
-      ),
-    );
-    newAgentData.actions = agentActions;
-
     let newAgent;
     try {
+      /** One failed copy fails the whole duplicate, once every write has settled. */
+      newAgentData.actions = await settleAll(sanitizedActions.map(duplicateAction));
       newAgent = await persistAgentWithCopiedS3Avatar(
         {
           avatar: newAgentData.avatar,
@@ -696,7 +700,7 @@ const duplicateAgentHandler = async (req, res) => {
     } catch (error) {
       await db.deleteActions({ agentId: newAgentId, user: userId }).catch((cleanupError) => {
         logger.error(
-          '[/agents/:id/duplicate] Failed to clean up cloned Actions after Agent creation failed:',
+          '[/agents/:id/duplicate] Failed to clean up cloned Actions after the duplicate failed:',
           cleanupError,
         );
       });

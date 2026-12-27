@@ -2075,6 +2075,24 @@ describe('Message Operations', () => {
       expect(stored?.text).toBe('resumed');
       expect(stored?.attachments).toEqual([kept, download, { file_id: 'added' }, search]);
     });
+
+    it('appends the unsaved-file notice of another tool call that names the same file', async () => {
+      const conversationId = uuidv4();
+      const row = { messageId: 'shared', conversationId, user: 'user123', isCreatedByUser: false };
+      const notice = { type: 'a2a_dropped_file', filename: 'report.pdf' };
+      const first = { ...notice, toolCallId: 'call_1' };
+      const second = { ...notice, toolCallId: 'call_2' };
+      await saveMessage(mockCtx, { ...row, attachments: [first] });
+
+      await saveMessage(
+        mockCtx,
+        { ...row, attachments: [first, second] },
+        { appendAttachments: true },
+      );
+
+      const stored = await Message.findOne({ messageId: 'shared' }).lean();
+      expect(stored?.attachments).toEqual([first, second]);
+    });
   });
 
   describe('bulkSaveMessages', () => {

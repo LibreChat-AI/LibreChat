@@ -679,6 +679,7 @@ export const fileConfig = {
   retainedFileCleanup: false,
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
+  vectorUploadSettleHours: 24,
   endpoints: {
     default: {
       fileLimit: 10,
@@ -935,6 +936,9 @@ export const fileConfigSchema = z.object({
   /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
   vectorOwnershipTrackingStart: z.string().datetime().optional(),
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
+  /** Hours after which an embedding request the RAG API never answered counts as finished, so
+   *  its file can be deleted once the RAG API confirms that its vectors are gone. */
+  vectorUploadSettleHours: z.number().positive().optional(),
   endpoints: z.preprocess(
     omitRetiredEndpointKeys,
     z.record(z.string(), endpointFileConfigSchema).optional(),
@@ -1576,6 +1580,9 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
   }
   if (dynamic.vectorDeletionConcurrency !== undefined) {
     mergedConfig.vectorDeletionConcurrency = dynamic.vectorDeletionConcurrency;
+  }
+  if (dynamic.vectorUploadSettleHours !== undefined) {
+    mergedConfig.vectorUploadSettleHours = dynamic.vectorUploadSettleHours;
   }
 
   if (dynamic.defaultLLMDeliveryPath !== undefined) {

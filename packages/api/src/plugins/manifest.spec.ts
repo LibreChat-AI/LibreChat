@@ -1,8 +1,8 @@
-import { PLUGIN_MANIFEST_SCHEMA_ID } from './constants';
+import { AGENT_PLUGINS_VERSIONS, pluginSchemaId } from './constants';
 import { validateManifest } from './manifest';
 
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return { $schema: PLUGIN_MANIFEST_SCHEMA_ID, name: 'my-plugin', ...overrides };
+  return { $schema: pluginSchemaId('plugin', '1.0.0'), name: 'my-plugin', ...overrides };
 }
 
 describe('validateManifest', () => {
@@ -19,6 +19,16 @@ describe('validateManifest', () => {
   });
 
   describe('$schema selection', () => {
+    it.each(AGENT_PLUGINS_VERSIONS)('accepts a manifest written for %s', (version) => {
+      const result = validateManifest(manifest({ $schema: pluginSchemaId('plugin', version) }));
+      expect(result).toMatchObject({ status: 'ok', version, diagnostics: [] });
+    });
+
+    it('rejects the schema identifier of another document', () => {
+      const result = validateManifest(manifest({ $schema: pluginSchemaId('mcp', '1.1.0') }));
+      expect(result.diagnostics[0].code).toBe('manifest_unsupported_version');
+    });
+
     it('rejects a manifest with no $schema', () => {
       const result = validateManifest({ name: 'my-plugin' });
       expect(result.status).toBe('rejected');
@@ -34,6 +44,40 @@ describe('validateManifest', () => {
     });
   });
 
+  describe('fields added in 1.1.0', () => {
+    const added = {
+      displayName: 'My Plugin',
+      privacyPolicyUrl: 'https://example.com/privacy',
+      termsOfServiceUrl: 'https://example.com/terms',
+    };
+
+    it('keeps them for a 1.1.0 manifest', () => {
+      const result = validateManifest(
+        manifest({ $schema: pluginSchemaId('plugin', '1.1.0'), ...added }),
+      );
+      expect(result.diagnostics).toEqual([]);
+      expect(result).toMatchObject({ status: 'ok', manifest: added });
+    });
+
+    it('reports them as unknown in a 1.0.0 manifest', () => {
+      const result = validateManifest(manifest(added));
+      expect(result.status).toBe('ok');
+      expect(result.diagnostics.map((issue) => issue.code)).toEqual([
+        'manifest_unknown_field',
+        'manifest_unknown_field',
+        'manifest_unknown_field',
+      ]);
+    });
+  });
+
+  it('rejects a non-object extensions field in a 1.1.0 manifest', () => {
+    const result = validateManifest(
+      manifest({ $schema: pluginSchemaId('plugin', '1.1.0'), extensions: 'nope' }),
+    );
+    expect(result.status).toBe('rejected');
+    expect(result.diagnostics[0].code).toBe('manifest_invalid');
+  });
+
   describe('non-fatal exceptions', () => {
     it('reports and ignores unknown top-level fields', () => {
       const result = validateManifest(manifest({ mcpServers: {}, hooks: [] }));
@@ -45,7 +89,7 @@ describe('validateManifest', () => {
       expect(result.status === 'ok' && 'mcpServers' in result.manifest).toBe(false);
     });
 
-    it('reports and ignores a non-object extensions field', () => {
+    it('reports and ignores a non-object extensions field in a 1.0.0 manifest', () => {
       const result = validateManifest(manifest({ extensions: 'nope' }));
       expect(result.status).toBe('ok');
       expect(result.diagnostics[0].code).toBe('extensions_invalid');

@@ -4,6 +4,8 @@ import type { Server } from 'http';
 /** Container stop grace must exceed this: see `terminationGracePeriodSeconds` in the Helm chart's
  *  values.yaml and `stop_grace_period` on the API service in the Compose files. */
 const SHUTDOWN_TIMEOUT_MS = 60_000;
+/** How often a draining server closes the connections that carry no request at that moment. */
+const IDLE_SWEEP_MS = 500;
 const SIGNALS: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGQUIT', 'SIGHUP'];
 
 export type ShutdownPhase = 'pre-drain' | 'post-drain';
@@ -43,6 +45,25 @@ let shutdownController = new AbortController();
 export function getShutdownSignal(): AbortSignal {
   return shutdownController.signal;
 }
+
+/** Left of a shutdown when `createExitSignal` aborts. */
+const EXIT_MARGIN_MS = 5_000;
+
+/** Aborts shortly before a shutdown forces the exit, for work that must leave a trace by then. */
+export function createExitSignal(): AbortSignal {
+  const exiting = new AbortController();
+  shutdownController.signal.addEventListener(
+    'abort',
+    () => {
+      const timer = setTimeout(() => exiting.abort(), SHUTDOWN_TIMEOUT_MS - EXIT_MARGIN_MS);
+      timer.unref();
+      activeTimers.add(timer);
+    },
+    { once: true },
+  );
+  return exiting.signal;
+}
+
 let httpServer: Server | null = null;
 let serverClosePromise: Promise<void> | null = null;
 let forceExitTimer: NodeJS.Timeout | null = null;
@@ -389,7 +410,14 @@ function closeHttpServer(): Promise<void> {
       resolve();
       return;
     }
-    httpServer.close((err) => {
+    const closing = httpServer;
+    /** `close` drops idle connections only once. One that was in use then is kept open for its
+     *  next request, and an open page always has a next one, so the drain would never end. */
+    const sweep = setInterval(() => closing.closeIdleConnections(), IDLE_SWEEP_MS).unref();
+    activeTimers.add(sweep);
+    closing.close((err) => {
+      clearInterval(sweep);
+      activeTimers.delete(sweep);
       if (!err || (err as NodeJS.ErrnoException).code === 'ERR_SERVER_NOT_RUNNING') {
         resolve();
         return;

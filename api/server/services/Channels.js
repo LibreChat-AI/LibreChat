@@ -17,6 +17,7 @@ const {
   createChannelArtifactReader,
   createChannelArtifactService,
   createChannelInboundFileService,
+  createOwnedFileWriter,
   createChannelCleanupRuntime,
   createChannelSummaryService,
   createChannelSummaryTraceResolver,
@@ -102,7 +103,11 @@ const inboundFiles = createChannelInboundFileService({
   getConfig: policy.runConfig,
   getAgent: (id) => db.getAgent({ id }),
   getStrategyFunctions,
-  createFile: db.createFile,
+  createFile: createOwnedFileWriter({
+    createFile: db.createFile,
+    isOwnerActive: db.isAgentTriggerPrincipalActive,
+    removeRecord: db.deleteFile,
+  }),
   deleteFile: db.deleteFile,
   findFileById: db.findFileById,
 });

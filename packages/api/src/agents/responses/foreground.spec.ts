@@ -3,8 +3,7 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { Readable } from 'node:stream';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { ToolMessage } from '@librechat/agents/langchain/messages';
-import { formatAgentMessages, initializeModel, Providers } from '@librechat/agents';
+import { AIMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import {
   createModels,
   createMethods,
@@ -12,6 +11,14 @@ import {
   runAsSystem,
   CLIENT_MESSAGE_SELECT,
 } from '@librechat/data-schemas';
+import {
+  Providers,
+  initializeModel,
+  formatAgentMessages,
+  captureGeminiReplayParts,
+  restoreGeminiReplayParts,
+} from '@librechat/agents';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { Response as ResponsesBody, InputItem } from './types';
 import type { ServerRequest } from '~/types';
 import {
@@ -31,15 +38,18 @@ import {
 } from './service';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { buildResponseInputChain, resolveResponseContinuation } from './persistence';
+import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { createStoredForegroundResponseReader } from './stored';
 import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
 import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
+import { responseSignatures } from './types';
 
 const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
 
@@ -574,7 +584,7 @@ async function settleTerminal(
     ReturnType<typeof createResponseTerminal>,
     'beforeSettle' | 'afterSettle' | 'onSettlementError'
   >,
-  outcome: 'complete' | 'error' | 'aborted' = 'complete',
+  outcome: 'complete' | 'error' | 'refused' | 'aborted' = 'complete',
 ): Promise<void> {
   const manager = new GenerationJobManagerClass();
   manager.configure({
@@ -598,6 +608,17 @@ async function settleTerminal(
         isPrincipalActive: async () => true,
         execute: async (execution) => {
           if (outcome === 'error') throw new Error('provider failed');
+          if (outcome === 'refused')
+            throw new ContentFilterError({
+              detectorId: 'pii-pattern',
+              ruleId: 'bearer_header',
+              label: 'Bearer token',
+              source: 'message',
+              field: 'text',
+              provenance: 'tool',
+              fragmentId: 'message',
+              fragmentPath: '/text',
+            });
           if (outcome === 'aborted')
             await manager.abortJob(responseId, {
               expectedCreatedAt: execution.createdAt,
@@ -615,6 +636,19 @@ async function settleTerminal(
     await manager.destroy();
   }
 }
+
+it.each([
+  ['fails', 'error', 1],
+  ['is refused by the content policy', 'refused', 0],
+] as const)('keeps the turn of a stored run that %s: %s', async (_name, outcome, kept) => {
+  const response = result();
+  const context = createResponseContext({ model: 'agent', input: '' }, response.id);
+  const terminal = createResponseTerminal({ context, requestedStore: true, logger });
+  const saveFailed = jest.fn(async () => undefined);
+  terminal.open({ saveFailed, prepare: jest.fn(), afterCommit: jest.fn() });
+  await settleTerminal(terminal, outcome);
+  expect(saveFailed).toHaveBeenCalledTimes(kept);
+});
 
 it.each([true, false])(
   'publishes storage truth after settlement and keeps notification failure separate: requested=%s',
@@ -1128,5 +1162,56 @@ it('preserves an authorized document on the retained owner row and rechecks tras
       loadForegroundResponseHistory({ conversationId, userId: owner.userId }, db),
     ).rejects.toThrow();
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+it('gives Gemini the signatures of its stored answer in the next turn', async () => {
+  await scoped(async () => {
+    const native = [{ text: 'Works', thoughtSignature: 'signature' }];
+    const output = new AIMessage('Works');
+    captureGeminiReplayParts(output, native);
+    const signatures: GoogleThoughtSignatures = {};
+    collectGoogleThoughtSignatures(signatures, output);
+    const response: ResponsesBody = {
+      ...result(),
+      output: [
+        {
+          type: 'message',
+          id: 'msg_signed',
+          status: 'completed',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Works', annotations: [], logprobs: [] }],
+        },
+      ],
+      [responseSignatures]: signatures,
+    };
+    await mongoose.models.Message.create({
+      ...projectStoredResponseMessage(response, '00000000-0000-0000-0000-000000000000'),
+      messageId: responseId,
+      conversationId,
+      user: owner.userId,
+      tenantId: owner.tenantId,
+      isCreatedByUser: false,
+      endpoint: 'agents',
+    });
+    const previousMessages = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId },
+      db,
+    );
+    const submitted = convertInputToMessages('And now?');
+    const prompt = (provider: Providers) =>
+      prepareResponseRunPrompt({
+        primaryConfig: { id: 'agent', provider },
+        handoffAgents: [],
+        modelBoundAgents: [{ id: 'agent', provider }],
+        previousMessages,
+        requestInput: 'And now?',
+        submitted,
+        inputMessages: submitted,
+      }).formattedMessages.filter((message) => message.getType() === 'ai');
+    expect(prompt(Providers.GOOGLE).map((message) => restoreGeminiReplayParts(message))).toEqual([
+      native,
+    ]);
+    expect(JSON.stringify(prompt(Providers.ANTHROPIC))).not.toContain('signature');
   });
 });

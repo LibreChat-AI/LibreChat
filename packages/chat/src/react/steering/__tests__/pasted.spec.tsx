@@ -137,6 +137,7 @@ function setupSteering({
         composerDisabledRef: { current: false },
         filesLoading,
         canSteer,
+        stopping: false,
         canControlGeneration: true,
         duringRunActive: true,
         effectiveAction,

@@ -6,6 +6,7 @@ import type { Listener } from './leaks.mts';
 import { carrierFixtures, placeFixtures } from './places.mts';
 import { startExhibitServer } from './server.mts';
 import { listen, ROUTES } from './leaks.mts';
+import { reload } from './reload.mts';
 
 const REAL = { tag: '@chrome' };
 /** What a person has allowed is kept for each artifact, so each test has artifacts of its own. */
@@ -198,7 +199,7 @@ test(
     await expect(note.locator('html')).toHaveAttribute('data-theme', 'dark');
     expect(loads).toBe(1);
     server.setAccess(id, true);
-    await note.getByRole('button', { name: 'Retry' }).click();
+    await reload(tab, () => note.getByRole('button', { name: 'Retry' }).click());
     await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
     expect(loads).toBe(2);
   },
@@ -214,6 +215,9 @@ test('asks once for each place, whatever the page does', REAL, async ({ page: ta
   } catch (error) {
     throw new Error(`The page has not come to its end:\n${await state()}`, { cause: error });
   }
+  /** More than LibreChat has open at once (`MAX_OPEN`), or the page has not asked for enough. */
+  const loaded = await page(tab).locator('body').getAttribute('data-loaded');
+  expect(Number(loaded)).toBeGreaterThan(60);
   await expect(artifact(tab, 'note').getByText('Monday to Friday')).toBeVisible();
   expect(asked).toHaveLength(2);
   expect(asked.filter((ticket) => ticket.startsWith('made-up'))).toEqual([]);
@@ -335,7 +339,7 @@ test.describe('with live data', REAL, () => {
     await tab.getByRole('menuitem', { name: titles[second] }).click();
     const access = tab.getByRole('dialog', { name: 'What this page may read for you' });
     await access.getByRole('checkbox').check();
-    await access.getByRole('button', { name: 'Save' }).click();
+    await reload(tab, () => access.getByRole('button', { name: 'Save' }).click());
     await expect(artifact(tab, second).locator(`#${second}`)).toHaveText(/^\d+$/);
     await expect(artifact(tab, first).locator(`#${first}`)).toHaveText(/^\d+$/);
     await expect(bar(tab)).toHaveText(/^Live data, read at /);

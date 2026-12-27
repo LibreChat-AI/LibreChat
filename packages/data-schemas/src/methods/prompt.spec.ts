@@ -827,6 +827,19 @@ describe('Prompt method failure contracts', () => {
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
   });
 
+  it('keeps the group when deleting its revisions fails, so the same delete can be repeated', async () => {
+    const { groupId } = await createGroupWithPrompt('group delete retry');
+
+    jest.spyOn(Prompt, 'deleteMany').mockRejectedValueOnce(dbError);
+    await expect(methods.deletePromptGroup({ _id: groupId })).rejects.toBe(dbError);
+    expect(await PromptGroup.findById(groupId)).not.toBeNull();
+
+    await expect(methods.deletePromptGroup({ _id: groupId })).resolves.toEqual({
+      message: 'Prompt group deleted successfully',
+    });
+    expect(await Prompt.countDocuments({ groupId: new ObjectId(groupId) })).toBe(0);
+  });
+
   it('repairs an interrupted cleanup after the deleted group can no longer authorize a retry', async () => {
     const { groupId } = await createGroupWithPrompt('installed copy');
     const listingId = new ObjectId();
@@ -1414,6 +1427,7 @@ describe('Prompt revision ordering with equal createdAt', () => {
     const prompts = await methods.getPrompts({ groupId: new ObjectId(groupId) });
 
     expect(prompts.map((prompt) => String(prompt._id))).toEqual([highId, midId, lowId]);
+    expect(await methods.getPromptIds(groupId)).toEqual([highId, midId, lowId]);
   });
 
   it('deletePrompt promotes the newest remaining revision, breaking createdAt ties by _id', async () => {

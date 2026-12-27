@@ -56,6 +56,7 @@ import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactBuilder } from './builder';
 import type { ArtifactNotes } from './notes';
 import type { ArtifactStore } from './store';
+import type { PublicLinks } from './public';
 import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
@@ -151,6 +152,7 @@ export interface ArtifactServiceDeps {
   store: Pick<ArtifactStore, 'createReserver' | 'read'>;
   check: CheckArtifactAccess;
   builder: ArtifactBuilder;
+  links: Pick<PublicLinks, 'among'>;
   /** Tells who manages artifacts: they may archive and delete one without a grant on it. */
   hasCapability: HasCapabilityFn;
   grantPermission: GrantPermission;
@@ -482,8 +484,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   const manages = (user: CapabilityUser): Promise<boolean> =>
     deps.hasCapability(user, SystemCapabilities.MANAGE_ARTIFACTS);
 
-  async function list({ user }: ArtifactCaller, input: ListInput): Promise<TArtifactList> {
-    const { scope, withOwners, ...page } = input;
+  async function list({ user, config }: ArtifactCaller, input: ListInput): Promise<TArtifactList> {
+    const { scope, withOwners, withLinks, ...page } = input;
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
@@ -501,10 +503,20 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...(scope === 'shared' && { excludeAuthor: user.id }),
     });
     const ids = artifacts.map(({ _id }) => _id);
-    const [permissions, names, publicIds] = await Promise.all([
-      db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids),
+    const rights = db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids);
+    /** Only for the ones that the person may share, as nobody else may be told. */
+    const findLinked = async () => {
+      const known = await rights;
+      const shareable = artifacts.filter(
+        ({ _id }) => ((known.get(_id.toString()) ?? 0) & PermissionBits.SHARE) !== 0,
+      );
+      return deps.links.among(config, shareable);
+    };
+    const [permissions, names, publicIds, linked] = await Promise.all([
+      rights,
       withOwners ? db.getUserNames(artifacts.map(({ author }) => author.toString())) : null,
       withOwners ? db.findPublicResourceIds(ResourceType.ARTIFACT, PermissionBits.VIEW, ids) : null,
+      withLinks ? findLinked() : null,
     ]);
     const forEveryone = new Set(publicIds?.map(String));
     const data = artifacts.map((row): TArtifactEntry => {
@@ -512,10 +524,12 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       const author = row.author.toString();
       const isOwn = author === user.id;
       const owner = isOwn ? undefined : names?.get(author);
+      const bits = permissions.get(id) ?? 0;
       return {
-        ...toArtifact(row, permissions.get(id) ?? 0),
+        ...toArtifact(row, bits),
         ...(owner && { owner }),
         ...(!isOwn && forEveryone.has(id) && { everyone: true }),
+        ...(linked?.has(row.artifactId) && { isLinked: true }),
       };
     });
     const isManager =

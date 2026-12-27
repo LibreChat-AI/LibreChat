@@ -81,7 +81,12 @@ import {
   type SessionMethods,
 } from './session';
 import { createPasskeyMethods, type PasskeyMethods } from './passkey';
-import { createUserMethods, DEFAULT_SESSION_EXPIRY, type UserMethods } from './user';
+import {
+  createUserMethods,
+  UserNotDeletedError,
+  DEFAULT_SESSION_EXPIRY,
+  type UserMethods,
+} from './user';
 import { createTokenMethods, type TokenMethods } from './token';
 import { createTokenListMethods, type TokenListMethods } from './tokenList';
 import { createRoleMethods, RoleConflictError, RoleDeletionError } from './role';
@@ -89,6 +94,8 @@ import { createKeyMethods, type KeyDeps, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
+export type { FileClaims, FileClaimsQuery } from './fileStorage';
+export type { ArtifactLinkBasis, LinkPublisher } from './exhibit/link';
 export type { ServedArtifact, ServedArtifactKey, ServedArtifactFile } from './exhibit/serve';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
@@ -243,6 +250,7 @@ import {
   validateSkillName,
   validateSkillBody,
   validateRelativePath,
+  PACKAGE_PATH_CHARS,
   validateSkillFrontmatter,
   getCanonicalSkillFrontmatterKey,
   normalizeSkillFrontmatterKeys,
@@ -338,6 +346,7 @@ export {
   runAfterTransaction,
   RoleConflictError,
   RoleDeletionError,
+  UserNotDeletedError,
   MCPAuthorityProofError,
   MAX_MCP_AUTHORITY_TARGETS,
   REFRESH_TOKEN_ROTATED,
@@ -364,6 +373,7 @@ export {
   validateSkillName,
   validateSkillBody,
   validateRelativePath,
+  PACKAGE_PATH_CHARS,
   validateSkillFrontmatter,
   getCanonicalSkillFrontmatterKey,
   normalizeSkillFrontmatterKeys,

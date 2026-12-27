@@ -19,6 +19,7 @@ import {
   ResourceType,
   AccessRoleIds,
   PrincipalType,
+  PermissionBits,
   PermissionTypes,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
@@ -38,9 +39,9 @@ import type { LinkGrant } from './origin';
 import { createLinkHandlers, createLinkLimiters, createBaseConfigMiddleware } from './links';
 import { createPublicAccess, createPublicLinks, publicLinkCapabilities } from './public';
 import { createViewLinks, createViewTokens, createAddressReader } from './origin';
+import { createArtifactAccess, createArtifactFilter } from './access';
 import { createServedVersions } from './origin/versions';
 import { createArtifactMount } from './origin/mount';
-import { createArtifactAccess } from './access';
 import { createCheckHandlers } from './check';
 
 const DAY_MS = 86_400_000;
@@ -82,6 +83,16 @@ const openOn = (methods: AllMethods = db): OpenPublicLink =>
     check,
     isBanned: async (id) => banned.has(id),
   });
+const manage = (methods: AllMethods = db): PublicLinks =>
+  createPublicLinks({
+    env,
+    check,
+    getAppConfig,
+    db: methods,
+    filter: createArtifactFilter({ db: methods }),
+    isBanned: async (id) => banned.has(id),
+    logger: { error: jest.fn() },
+  });
 const check: ReturnType<typeof createArtifactAccess> = (...args) =>
   createArtifactAccess({
     db,
@@ -96,7 +107,7 @@ beforeAll(async () => {
   createModels(mongoose);
   db = createMethods(mongoose);
   base = await AppService({ config: {} });
-  links = createPublicLinks({ db, env, check, logger: { error: jest.fn() } });
+  links = manage();
 });
 
 afterAll(async () => {
@@ -236,19 +247,8 @@ describe('opening a public link', () => {
   });
 
   const artifacts = () => mongoose.models.Artifact;
-  /** Each of these alone closes a link for which everything else is in order. */
-  const reasons: [string, (shared: Shared) => unknown][] = [
-    ['artifacts are switched off', () => (enabled = false)],
-    ['public links are switched off', () => (publicLinks = { enabled: false })],
-    ['shared links are switched off', () => (env.ALLOW_SHARED_LINKS = 'false')],
-    ['the link was withdrawn', ({ id }) => db.withdrawArtifactLink(id)],
-    ['the artifact is archived', ({ id }) => db.setArtifactArchived(id, true)],
-    ['the artifact is being deleted', ({ id }) => db.tombstoneArtifact(id)],
-    ['the artifact is gone', ({ id }) => artifacts().deleteOne({ artifactId: id })],
-    [
-      'the version is gone',
-      ({ id }) => mongoose.models.ArtifactVersion.deleteOne({ artifactId: id, number: 1 }),
-    ],
+  /** Asked about when a link is opened, and when an artifact is marked as public. */
+  const aboutPerson: [string, (shared: Shared) => unknown][] = [
     ['the person is banned', ({ owner }) => banned.add(owner.id)],
     ['the person is gone', ({ owner }) => mongoose.models.User.deleteOne({ _id: owner.id })],
     [
@@ -280,12 +280,50 @@ describe('opening a public link', () => {
     ],
     ['the person lost the grant', () => db.deleteAclEntries({})],
   ];
+  /** Each of these alone closes a link for which everything else is in order. */
+  const reasons: [string, (shared: Shared) => unknown][] = [
+    ['artifacts are switched off', () => (enabled = false)],
+    ['public links are switched off', () => (publicLinks = { enabled: false })],
+    ['shared links are switched off', () => (env.ALLOW_SHARED_LINKS = 'false')],
+    ['the link was withdrawn', ({ id }) => db.withdrawArtifactLink(id)],
+    ['the artifact is archived', ({ id }) => db.setArtifactArchived(id, true)],
+    ['the artifact is being deleted', ({ id }) => db.tombstoneArtifact(id)],
+    ['the artifact is gone', ({ id }) => artifacts().deleteOne({ artifactId: id })],
+    [
+      'the version is gone',
+      ({ id }) => mongoose.models.ArtifactVersion.deleteOne({ artifactId: id, number: 1 }),
+    ],
+    ...aboutPerson,
+  ];
 
   it.each(reasons)('is refused when %s', async (_reason, change) => {
     const shared = await share();
     expect(await openOn()(shared.link.linkId)).not.toBeNull();
     await change(shared);
     expect(await openOn()(shared.link.linkId)).toBeNull();
+  });
+
+  it.each(aboutPerson)('is not said to be public when %s', async (reason, change) => {
+    const { id, resource, ...shared } = await share();
+    const reader = await join('reader');
+    await db.grantPermission(
+      PrincipalType.USER,
+      reader.id,
+      ResourceType.ARTIFACT,
+      resource,
+      PermissionBits.VIEW | PermissionBits.SHARE,
+      reader.id,
+    );
+    const artifact = { _id: new mongoose.Types.ObjectId(resource), artifactId: id };
+    const isMarked = async () => (await links.among(configNow(), [artifact])).has(id);
+    const seen = async () =>
+      unwrap(await links.get({ user: reader, config: configNow() }, id))?.isBlocked;
+    expect([await isMarked(), await seen()]).toEqual([true, undefined]);
+    await change({ id, resource, ...shared });
+    expect(await isMarked()).toBe(false);
+    if (reason !== 'the person lost the grant') {
+      expect(await seen()).toBe(true);
+    }
   });
 
   it('is not saved by the right to manage artifacts', async () => {
@@ -416,6 +454,49 @@ describe('managing a public link', () => {
     expect(await save(owner, id)).toEqual({ ok: false, error: { code: 'links_disabled' } });
     expect(await db.getArtifactLink(id)).toBeNull();
     expect(events).toEqual([]);
+  });
+
+  it('is named among other artifacts until it ends or links are switched off', async () => {
+    const { id, owner, resource } = await share();
+    const plain = await make(owner);
+    const among = () =>
+      links.among(
+        configNow(),
+        [{ id, resource }, plain].map((made) => ({
+          artifactId: made.id,
+          _id: new mongoose.Types.ObjectId(made.resource),
+        })),
+      );
+    expect(await among()).toEqual(new Set([id]));
+    /** The deployment shortens links that were made before. */
+    publicLinks = { enabled: true, maxDays: 1 };
+    await mongoose.models.ArtifactLink.updateOne(
+      {},
+      { $set: { endChosenAt: new Date(Date.now() - 2 * 86_400_000) } },
+    );
+    expect(await among()).toEqual(new Set());
+    publicLinks = { enabled: true };
+    expect((await among()).size).toBe(1);
+    publicLinks = { enabled: false };
+    expect((await among()).size).toBe(0);
+  });
+
+  it('is looked up for many artifacts with one read for each person', async () => {
+    const people = [await join('first'), await join('second')];
+    const made = [];
+    for (const person of [...people, ...people, ...people]) {
+      const { id, resource } = await make(person);
+      unwrap(await save(person, id));
+      made.push({ artifactId: id, _id: new mongoose.Types.ObjectId(resource) });
+    }
+    const reads = [
+      jest.spyOn(db, 'listArtifactLinks'),
+      jest.spyOn(db, 'listLinkPublishers'),
+      jest.spyOn(db, 'getUserPrincipals'),
+      jest.spyOn(db, 'getEffectivePermissionsForResources'),
+    ];
+    expect((await links.among(configNow(), made)).size).toBe(6);
+    expect(reads.map(({ mock }) => mock.calls.length)).toEqual([1, 1, 2, 2]);
   });
 
   it('can be ended by whoever manages artifacts, also while links are switched off', async () => {
@@ -953,7 +1034,7 @@ describe('the address a visitor loads an artifact from', () => {
       const deps = { limiterCache: sharedStore, removePorts: (req: express.Request) => req.ip };
       const { opens, refusals, changes } = createLinkLimiters(deps);
       const handlers = createLinkHandlers({
-        links: createPublicLinks({ db: methods, env, check, logger: { error: jest.fn() } }),
+        links: manage(methods),
         openLink: openOn(methods),
         findHidden: async (_caller, _id, number) => ({
           ok: true,

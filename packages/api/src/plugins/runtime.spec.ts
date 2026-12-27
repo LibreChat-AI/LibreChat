@@ -12,7 +12,7 @@ import {
 } from './runtime';
 import { getPluginHookSource, setPluginHookSource } from '~/agents/hooks';
 import { initializeDeploymentPlugins } from './deployment';
-import { PLUGIN_MANIFEST_SCHEMA_ID } from './constants';
+import { pluginSchemaId } from './constants';
 
 let base: string;
 let pluginsDir: string;
@@ -56,7 +56,7 @@ async function writePlugin(name: string, document: object = HOOKS_DOCUMENT): Pro
   await fs.promises.mkdir(path.join(root, 'ai.librechat', 'hooks'), { recursive: true });
   await fs.promises.writeFile(
     path.join(root, 'plugin.json'),
-    JSON.stringify({ $schema: PLUGIN_MANIFEST_SCHEMA_ID, name }),
+    JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0'), name }),
   );
   await fs.promises.writeFile(
     path.join(root, 'ai.librechat', 'hooks', 'hooks.json'),

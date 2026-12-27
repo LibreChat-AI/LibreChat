@@ -1190,6 +1190,9 @@ async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileT
         const response: f.FileTrashResult = await request.post(path, { fileIds: batch });
         result.changed.push(...response.changed);
         result.failed.push(...response.failed);
+        if (response.lockedFiles) {
+          result.lockedFiles = [...(result.lockedFiles ?? []), ...response.lockedFiles];
+        }
       } catch {
         result.failed.push(...batch);
       }

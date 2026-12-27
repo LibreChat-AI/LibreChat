@@ -47,9 +47,11 @@ export default function GenericGrantAccessDialog({
   disabled = false,
   buttonClassName,
   compact = false,
+  isLinked = false,
   canSharePublic: sharePublic,
   children,
   notice,
+  alone,
   extra,
   open,
   onOpenChange,
@@ -67,6 +69,8 @@ export default function GenericGrantAccessDialog({
   buttonClassName?: string;
   /** Draws the trigger as one of a bar's quiet actions. */
   compact?: boolean;
+  /** Anyone can open it with a public link. The trigger says so, whoever else has access. */
+  isLinked?: boolean;
   /**
    * Lets the caller share with everyone where no role permission says so: a resource whose
    * sharing is held by a system capability (an event connection, by `manage:events`).
@@ -75,6 +79,8 @@ export default function GenericGrantAccessDialog({
   children?: React.ReactNode;
   /** A note the dialog shows above the people it is shared with. */
   notice?: React.ReactNode;
+  /** Says who has access while no person or group is added, where that is not only the viewer. */
+  alone?: React.ReactNode;
   /** A section of the resource's own below the people, which saves by itself. */
   extra?: React.ReactNode;
   /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
@@ -346,7 +352,10 @@ export default function GenericGrantAccessDialog({
   } else if (knownShares != null) {
     audience = knownShares > 0 ? 'shared' : 'you';
   }
-  /** An artifact can have a public link besides these permissions, which the button does not know. */
+  if (isLinked) {
+    audience = 'linked';
+  }
+  /** A public link that could not be looked up, or is off for now, must not read as "only you". */
   if (resourceType === ResourceType.ARTIFACT && (audience === 'you' || audience === 'owner')) {
     audience = 'unsaid';
   }
@@ -455,7 +464,7 @@ export default function GenericGrantAccessDialog({
                 {listed.length === 0 ? (
                   !isPublic && (
                     <p className="text-text-secondary py-4 text-center text-sm">
-                      {localize('com_ui_share_only_you')}
+                      {alone ?? localize('com_ui_share_only_you')}
                     </p>
                   )
                 ) : (

@@ -43,6 +43,49 @@ describe('how a model call ended', () => {
   });
 });
 
+describe('a run without an answer', () => {
+  const silent: ModelOutput = {
+    content: '',
+    response_metadata: { finishReason: 'MALFORMED_FUNCTION_CALL' },
+  };
+  const whole: ModelOutput = { content: 'Whole', response_metadata: { finishReason: 'STOP' } };
+  const end = (...calls: [node: string, output: ModelOutput][]) => {
+    const ending = createRunEnding();
+    for (const [node, output] of calls) ending.record(output, { langgraph_node: `agent=${node}` });
+    return ending;
+  };
+
+  it.each([
+    ['MALFORMED_FUNCTION_CALL', 'model_tool_call_failed'],
+    ['OTHER', 'model_no_answer'],
+  ])('fails when the model stopped with %s', (finishReason, code) => {
+    const ending = end(['one', { content: '', response_metadata: { finishReason } }]);
+    expect(ending.failure()).toMatchObject({ code, status: 502 });
+    expect(ending.read()).toBeUndefined();
+  });
+
+  it('fails when only a hand-over came before', () => {
+    const handover: ModelOutput = { content: 'Over to two', tool_calls: [{ name: 'transfer' }] };
+    expect(end(['one', handover], ['two', silent]).failure()).toBeDefined();
+  });
+
+  it('does not fail when the agent went on, or another one answered', () => {
+    expect(end(['one', silent], ['one', whole]).failure()).toBeUndefined();
+    expect(end(['one', whole], ['two', silent]).failure()).toBeUndefined();
+  });
+
+  it('does not fail when the model wrote text before it stopped', () => {
+    expect(end(['one', { ...silent, content: 'Half' }]).failure()).toBeUndefined();
+  });
+
+  it('leaves a run that reached its step limit as it is', () => {
+    const ending = end(['one', silent]);
+    ending.accept(new GraphRecursionError('Recursion limit of 5'));
+    expect(ending.failure()).toBeUndefined();
+    expect(ending.read()).toBe('step_limit');
+  });
+});
+
 describe('how a run ended', () => {
   const cut: ModelOutput = { content: 'Half', response_metadata: { finish_reason: 'length' } };
   const whole: ModelOutput = { content: 'Whole', response_metadata: { finish_reason: 'stop' } };

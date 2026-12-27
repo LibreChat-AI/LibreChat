@@ -5099,6 +5099,8 @@ describe('endpoints.agents.host', () => {
       ticketGraceMs: 3_600_000,
       programPingMs: 15_000,
       programIdleMs: 45_000,
+      chargeAwayMs: 180_000,
+      chargeFailedMs: 30_000,
     });
   });
 
@@ -5111,6 +5113,8 @@ describe('endpoints.agents.host', () => {
     ['ticketGraceMs', { ...host, ticketGraceMs: -1 }],
     ['programPingMs', { ...host, programPingMs: 0 }],
     ['programIdleMs', { ...host, programIdleMs: 0 }],
+    ['chargeAwayMs', { ...host, chargeAwayMs: 300_001 }],
+    ['chargeFailedMs', { ...host, chargeFailedMs: 300_001 }],
     ['an unknown field', { ...host, token: 'in the file by mistake' }],
   ])('is refused over %s', (_field, value) => {
     expect(parse(value).success).toBe(false);

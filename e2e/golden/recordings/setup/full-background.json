@@ -517,6 +517,18 @@
         "content": [
           {
             "tool_call": {
+              "args": "{\"skillName\":\"golden-picked-background\"}",
+              "id": "<id:3>",
+              "name": "skill",
+              "output": "Skill \"golden-picked-background\" loaded. Follow the instructions below.",
+              "progress": 1,
+              "skillId": "<object:4>",
+              "type": "tool_call"
+            },
+            "type": "tool_call"
+          },
+          {
+            "tool_call": {
               "args": "{\"value\":\"one\"}",
               "id": "call_golden_101_1",
               "mcpServerName": "bound",
