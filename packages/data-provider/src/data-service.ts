@@ -151,6 +151,7 @@ import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews
 import * as permissions from './accessPermissions';
 import { setClientLimits } from './clientLimits';
 import { legacyFileListPage } from './file-list';
+import { failSecretRequest } from './secret';
 import * as endpoints from './api-endpoints';
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
@@ -1399,14 +1400,14 @@ export const createAgentSecret = ({
   agentId,
   ...secret
 }: ag.SaveAgentSecretRequest): Promise<ag.AgentSecret> =>
-  request.post(endpoints.agentSecrets(agentId), secret);
+  request.post(endpoints.agentSecrets(agentId), secret).catch(failSecretRequest);
 
 export const updateAgentSecret = ({
   agentId,
   name,
   ...secret
 }: ag.SaveAgentSecretRequest): Promise<ag.AgentSecret> =>
-  request.put(endpoints.agentSecrets(agentId, name), secret);
+  request.put(endpoints.agentSecrets(agentId, name), secret).catch(failSecretRequest);
 
 export const deleteAgentSecret = ({ agentId, name }: ag.AgentSecretRequest): Promise<void> =>
   request.delete(endpoints.agentSecrets(agentId, name));
@@ -1419,7 +1420,7 @@ export const saveOwnAgentSecret = ({
   name,
   ...secret
 }: ag.SaveOwnAgentSecretRequest): Promise<ag.OwnAgentSecret> =>
-  request.put(endpoints.ownAgentSecrets(agentId, name), secret);
+  request.put(endpoints.ownAgentSecrets(agentId, name), secret).catch(failSecretRequest);
 
 export const deleteOwnAgentSecret = ({ agentId, name }: ag.AgentSecretRequest): Promise<void> =>
   request.delete(endpoints.ownAgentSecrets(agentId, name));

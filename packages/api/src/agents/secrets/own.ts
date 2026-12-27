@@ -1,15 +1,10 @@
 import { z } from 'zod';
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import { isCommandSecretValue } from '@librechat/code/secrets';
-import type { OwnAgentSecret, OwnAgentSecretsResponse } from 'librechat-data-provider';
+import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { AgentSecretRecord, AllMethods, OwnAgentSecretRecord } from '@librechat/data-schemas';
+import type { OwnAgentSecret, OwnAgentSecretsResponse } from 'librechat-data-provider';
 import type { AgentSecretHandler, AgentSecretRequestContext } from './refusal';
-import {
-  handleSecrets,
-  requireSecrets,
-  requireStoredAgent,
-  SecretRefusal,
-} from './refusal';
+import { handleSecrets, requireSecrets, requireStoredAgent, SecretRefusal } from './refusal';
 import { encryptCredential } from '~/crypto/credentials';
 
 type ResourceId = Parameters<AllMethods['findEntriesByResource']>[1];
@@ -75,6 +70,9 @@ export function createOwnAgentSecretHandlers({
   }
 
   const usable = (rows: AgentSecretRecord[]) => rows.filter(({ uses }) => uses.coding);
+  /** On their own computer, the person who saved the agent's value uses that one. */
+  const isAsked = ({ setBy }: AgentSecretRecord, userId: string, own?: OwnAgentSecretRecord) =>
+    own != null || setBy !== userId;
 
   const forAgent = handleSecrets(async (req, res) => {
     const agent = requireStoredAgent(req);
@@ -85,7 +83,10 @@ export function createOwnAgentSecretHandlers({
     ]);
     const saved = new Map(own.map((row) => [row.name, row]));
     const body: OwnAgentSecretsResponse = {
-      secrets: usable(secrets).map((secret) => toOwn(agent, secret, saved.get(secret.name))),
+      secrets: usable(secrets).flatMap((secret) => {
+        const row = saved.get(secret.name);
+        return isAsked(secret, userId, row) ? [toOwn(agent, secret, row)] : [];
+      }),
     };
     return res.status(200).json(body);
   });
@@ -113,7 +114,7 @@ export function createOwnAgentSecretHandlers({
       const key = `${secret.agentId}:${secret.name}`;
       const row = saved.get(key);
       saved.delete(key);
-      return agent ? [toOwn(agent, secret, row)] : [];
+      return agent && isAsked(secret, userId, row) ? [toOwn(agent, secret, row)] : [];
     });
     /** What is left belongs to nothing the person can open now. They can still remove it. */
     const rest = [...saved.values()].map(({ agentId, name, updatedAt }) => {

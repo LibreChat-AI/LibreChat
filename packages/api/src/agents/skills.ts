@@ -18,6 +18,7 @@ import type { LCToolRegistry, LCTool, InjectedMessage } from '@librechat/agents'
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { CommandSecretsDescription } from '~/code/command';
 import type { CodeFileLocation } from '~/files/code/priming';
 import type { StoredReferences } from '~/skills/codeEnv';
 import type { CodeExecutionContext } from './execution';
@@ -588,6 +589,8 @@ export interface InjectSkillCatalogParams {
   workspaceNativeSandbox?: boolean;
   /** Background commands are sent detached; tell the model they overlap later commands. */
   workspaceDetachedCommands?: boolean;
+  /** The agent's secrets for commands; tell the model their names and hosts. */
+  workspaceSecrets?: CommandSecretsDescription;
   /** Current user ID — used to determine skill ownership for active-state resolution. */
   userId?: string;
   /** Per-user skill overrides: `{ [skillId]: boolean }`. Missing entries use the default. */
@@ -835,6 +838,7 @@ export async function injectSkillCatalog(
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
     workspaceDetachedCommands,
+    workspaceSecrets,
     userId,
     skillStates,
     defaultActiveOnShare = false,
@@ -1039,6 +1043,7 @@ export async function injectSkillCatalog(
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
     workspaceDetachedCommands,
+    workspaceSecrets,
   });
   workingDefs = codeExecResult.toolDefinitions;
 

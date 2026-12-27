@@ -2356,6 +2356,9 @@ export const codeEnvironmentUserConfigSchema = z
          * commands, so it stops holding its worktree while it runs. Omission allows it;
          * `false` keeps every command holding its worktree until it ends. */
         detachedCommands: z.boolean().optional(),
+        /** Send the secrets of an agent with its commands when the worker advertises them. Omission
+         * allows it; `false` keeps every secret away from this environment. */
+        commandSecrets: z.boolean().optional(),
         /** Permit explicit per-conversation checkout choices after every API replica supports
          * them. Omission preserves automatic worker isolation and hides the selector. */
         allowCheckoutSelection: z.boolean().optional().default(false),

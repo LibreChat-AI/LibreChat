@@ -1,17 +1,21 @@
 import { z } from 'zod';
 import { logger, projectFileRefs } from '@librechat/data-schemas';
 import { ErrorTypes, hasActivePiiFields, hasPermissions } from 'librechat-data-provider';
+import { isCommandSecretsRequestId, isSealedCommandSecrets } from '@librechat/code/secrets';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { SealedCommandSecrets } from '@librechat/code/secrets';
 import type { Router } from 'express';
 import type { AgentAccessRecord, AgentAccessUser, AuthorizeAgentDeps } from '../access';
 import type { ActionToken, ActionTokenReader } from '~/actions/tokens';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
+import type { CommandSecretName, SealAnswer } from '../secrets/types';
 import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { WorkerStatusReader } from '~/code/capabilities';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
+import { listCommandSecrets, sealAgentSecrets } from '../secrets/command';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -37,6 +41,12 @@ const NO_USER_KEY = JSON.stringify({ type: ErrorTypes.NO_USER_KEY });
 /** A search token is valid for five minutes, and a search may wait a while before it is sent. */
 const SEARCH_REUSE_MS = 3 * 60 * 1000;
 
+const workerQuestion = {
+  workerId: z.string().min(1),
+  environmentId: z.string().min(1).optional(),
+  baseUrl: z.string(),
+  bypassCache: z.boolean().optional(),
+};
 const actionQuestion = { agentId: z.string().min(1), actionId: z.string().min(1) };
 const secretRequest = runQuestion.extend({
   /** It names what is wanted. A sealed value is never part of it. */
@@ -55,12 +65,21 @@ const secretRequest = runQuestion.extend({
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
     z.object({ kind: z.literal('sandbox'), worker: z.string().min(1).optional() }),
     z.object({ kind: z.literal('settings') }),
+    z.object({ kind: z.literal('worker'), ...workerQuestion }),
+    z.object({ kind: z.literal('commandSecrets'), agentId: z.string().min(1) }),
     z.object({
-      kind: z.literal('worker'),
-      workerId: z.string().min(1),
-      environmentId: z.string().min(1).optional(),
-      baseUrl: z.string(),
-      bypassCache: z.boolean().optional(),
+      kind: z.literal('sealSecrets'),
+      agentId: z.string().min(1),
+      requestId: z.string().refine(isCommandSecretsRequestId),
+      worker: z.object(workerQuestion),
+      request: z.object({
+        workspaceId: z.string().min(1),
+        worktree: z.string().optional(),
+        cwd: z.string().optional(),
+        detached: z.boolean().optional(),
+        command: z.string(),
+        environmentAction: z.object({ name: z.string(), fingerprint: z.string() }).optional(),
+      }),
     }),
     z.object({
       kind: z.literal('search'),
@@ -86,6 +105,15 @@ const workerSchema = z.object({
       (value) => typeof value === 'object' && value !== null && 'status' in value,
     )
     .nullable(),
+});
+
+const secretNamesSchema: z.ZodType<{ names: CommandSecretName[] }> = z.object({
+  names: z.array(z.object({ name: z.string(), hosts: z.array(z.string()) })),
+});
+const sealSchema: z.ZodType<SealAnswer> = z.object({
+  sealed: z.custom<SealedCommandSecrets>(isSealedCommandSecrets).nullable(),
+  own: z.array(z.string()),
+  unavailable: z.array(z.string()),
 });
 
 /** The run process's side, for one run: a signature is used again for as long as it may be. */
@@ -125,6 +153,11 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     sandbox: (worker) => lend({ kind: 'sandbox', worker }),
     worker: async (question) =>
       workerSchema.parse(await want({ kind: 'worker', ...question })).status,
+    commands: {
+      list: async (agentId) =>
+        secretNamesSchema.parse(await want({ kind: 'commandSecrets', agentId })).names,
+      seal: async (question) => sealSchema.parse(await want({ kind: 'sealSecrets', ...question })),
+    },
     search: (entityId) => lend({ kind: 'search', entityId, project: entityId && getRunProject() }),
     servers: createRunServers(ask),
     approvals: createRunApprovals(ask),
@@ -142,7 +175,15 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
 }
 
 export interface RunSecretDependencies {
-  db: Pick<AllMethods, 'getActions' | 'getAgent' | 'getChatProjectGrant' | 'getUserKey'>;
+  db: Pick<
+    AllMethods,
+    | 'getActions'
+    | 'getAgent'
+    | 'getChatProjectGrant'
+    | 'getUserKey'
+    | 'listAgentSecrets'
+    | 'findCodingSecrets'
+  >;
   readValue: ToolValueReader;
   hasCapability: AuthorizeAgentDeps<AgentAccessRecord, AgentAccessUser>['hasCapability'];
   getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
@@ -291,6 +332,18 @@ export function addRunSecretCalls(
         const { endpoints } = await deps.getConfig(user);
         const environments = endpoints?.agents?.statefulCodeSessions?.environments;
         return { status: await deps.readWorker(want, environments) };
+      }
+      case 'commandSecrets': {
+        await requireAgent(admitted, want.agentId);
+        return { names: await listCommandSecrets(db, want.agentId) };
+      }
+      case 'sealSecrets': {
+        const [config] = await Promise.all([
+          deps.getConfig(user),
+          requireAgent(admitted, want.agentId),
+        ]);
+        const { readWorker } = deps;
+        return sealAgentSecrets({ db, readWorker }, { userId, config }, want);
       }
       case 'settings': {
         const { settings } = await deps.readGrant({ userId, tenantId: run.tenantId, user }, true);

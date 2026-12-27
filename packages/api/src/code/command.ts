@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS } from 'librechat-data-provider';
@@ -19,11 +20,14 @@ import type {
   WorkspaceExecuteCommandResult,
   WorkspaceLaneGit,
 } from './workspace';
+import type { CommandSecretName, SealAnswer } from '~/agents/secrets/types';
 import type { CodeExecutionContext } from '~/agents/execution';
+import type { CommandSealer } from '~/agents/secrets/command';
 import type { CodeBridgeFetch } from './bridge';
 import {
   fitWorkspaceCommandTimeoutToBudget,
   executeWorkspaceTool,
+  WorkspaceToolHttpError,
   WORKSPACE_COMMAND_DEFAULT_TIMEOUT_MS,
   WORKSPACE_COMMAND_MAX_TIMEOUT_MS,
   WORKSPACE_QUEUE_MAX_WAIT_MS,
@@ -351,11 +355,54 @@ export const ATTACHED_WORKSPACE_BASH_SCHEMA: NonNullable<LCTool['parameters']> =
   buildAttachedWorkspaceBashSchema(),
 );
 
+export interface CommandSecretsDescription {
+  names?: readonly CommandSecretName[];
+  /** Whether the selected computer can use them. */
+  supported: boolean;
+}
+
+function describeCommandSecrets(secrets?: CommandSecretsDescription): string {
+  if (!secrets?.names?.length) return '';
+  if (!secrets.supported) {
+    const names = secrets.names.map(({ name }) => name).join(', ');
+    return `\n\nThis agent has secrets that the selected computer cannot use: ${names}. Commands run without them.`;
+  }
+  const lines = secrets.names.map(({ name, hosts }) => `- $${name}: ${hosts.join(', ')}`);
+  return `\n\nSecrets: each variable below holds a placeholder. The real value replaces it only in the headers of a request that a command sends over HTTPS to one of the hosts listed with it, for example curl -H "Authorization: Bearer $${secrets.names[0].name}". You cannot read the value. Do not put the placeholder in a URL, a request body or a file. Output shows [secret] in place of a value.\n${lines.join('\n')}`;
+}
+
+/**
+ * Says which secrets a command did not get. The chat reads the first line, so its form is shared
+ * with `COMMAND_RESULT_TRAILER`.
+ */
+function formatMissingSecrets(
+  { own, unavailable }: Pick<SealAnswer, 'own' | 'unavailable'>,
+  { command, exitCode }: { command: string; exitCode: number | null },
+): string {
+  /** A command that does without them and succeeds needs no word about them. */
+  const isRelevant = (name: string) => exitCode !== 0 || command.includes(name);
+  const theirs = own.filter(isRelevant);
+  const others = unavailable.filter(isRelevant);
+  return [
+    ...(theirs.length > 0
+      ? [
+          `[own secrets needed: ${theirs.join(', ')}. Not set for this command. On their own computer, the person needs to save a value of their own for this agent. Never ask for the value in the chat.]`,
+        ]
+      : []),
+    ...(others.length > 0
+      ? [`[secrets not available: ${others.join(', ')}. Not set for this command.]`]
+      : []),
+  ]
+    .map((line) => `\n${line}`)
+    .join('');
+}
+
 export function buildAttachedWorkspaceBashDescription(
   enableToolOutputReferences: boolean,
   environment?: CodeWorkspaceDescriptor['environment'],
   nativeSandbox = false,
   detachedCommands = false,
+  secrets?: CommandSecretsDescription,
 ): string {
   const base = [
     ATTACHED_WORKSPACE_BASH_INTRO,
@@ -370,7 +417,8 @@ export function buildAttachedWorkspaceBashDescription(
     description +
     (environment
       ? `\n\nSelected project metadata (declared by the machine owner): ${JSON.stringify({ repo: environment.repo, ref: environment.ref })}. Named actions use the environmentAction parameter and the same approval rules as commands.`
-      : '')
+      : '') +
+    describeCommandSecrets(secrets)
   );
 }
 
@@ -529,6 +577,7 @@ export function createAttachedWorkspaceBashTool({
   onLaneGit,
   defaultCanExecute = true,
   additionalWorkspaces = [],
+  sealSecrets,
   fetchImpl,
 }: {
   baseUrl: string;
@@ -546,6 +595,8 @@ export function createAttachedWorkspaceBashTool({
   nativeSandbox?: boolean;
   /** The worker negotiated detached commands; a background invocation is sent `detached`. */
   detachedCommands?: boolean;
+  /** Seals the agent's secrets for one command. Absent where there are none or the worker cannot use them. */
+  sealSecrets?: CommandSealer;
   environment?: CodeWorkspaceDescriptor['environment'];
   gitIdentity?: AgentGitIdentity | null;
   /** Effective admin/upstream ceiling already intersected with the protocol hard cap. */
@@ -673,44 +724,63 @@ export function createAttachedWorkspaceBashTool({
       signal?.addEventListener('abort', onAbort, { once: true });
       logger.debug('[BYOMCommand] dispatch', { ...trace, aborted: signal?.aborted === true });
       try {
-        const result = await executeWorkspaceTool({
-          baseURL: baseUrl,
-          /** Passed as a supplier: a queued call outlives its minted token. */
-          authHeaders,
-          linkedWorktrees: lanes,
-          request: {
-            protocolVersion: 1,
-            operation: 'execute_command',
-            workspaceId: targetId,
-            ...(instance ? { workspaceInstanceId: instance } : {}),
-            command,
-            ...(action && environment
-              ? { environmentAction: { name: action, fingerprint: environment.fingerprint } }
-              : {}),
-            ...(cwd ? { cwd } : {}),
-            timeoutMs,
-            maxOutputBytes: DEFAULT_OUTPUT_BYTES,
-            ...(detached && background && action === undefined ? { detached: true } : {}),
-          },
-          ...(admission?.durableRequests === true && rawInput.timeoutMs == null
-            ? {
-                synchronousCommandFallback: {
-                  timeoutMs,
-                  minAdmissionMs: minCommandAdmissionMs,
-                  onSelected: (fallbackTimeoutMs) => {
-                    selectedTimeoutMs = fallbackTimeoutMs;
-                    selectedMaxTimeoutMs = fallbackTimeoutMs;
+        let missing: Pick<SealAnswer, 'own' | 'unavailable'> = { own: [], unavailable: [] };
+        const execute = (bypassCache?: boolean) =>
+          executeWorkspaceTool({
+            baseURL: baseUrl,
+            ...(sealSecrets && {
+              sealSecrets: async (wireRequest) => {
+                const requestId = randomUUID();
+                const answer = await sealSecrets(wireRequest, { requestId, bypassCache });
+                missing = answer;
+                return answer.sealed;
+              },
+            }),
+            /** Passed as a supplier: a queued call outlives its minted token. */
+            authHeaders,
+            linkedWorktrees: lanes,
+            request: {
+              protocolVersion: 1,
+              operation: 'execute_command',
+              workspaceId: targetId,
+              ...(instance ? { workspaceInstanceId: instance } : {}),
+              command,
+              ...(action && environment
+                ? { environmentAction: { name: action, fingerprint: environment.fingerprint } }
+                : {}),
+              ...(cwd ? { cwd } : {}),
+              timeoutMs,
+              maxOutputBytes: DEFAULT_OUTPUT_BYTES,
+              ...(detached && background && action === undefined ? { detached: true } : {}),
+            },
+            ...(admission?.durableRequests === true && rawInput.timeoutMs == null
+              ? {
+                  synchronousCommandFallback: {
+                    timeoutMs,
+                    minAdmissionMs: minCommandAdmissionMs,
+                    onSelected: (fallbackTimeoutMs) => {
+                      selectedTimeoutMs = fallbackTimeoutMs;
+                      selectedMaxTimeoutMs = fallbackTimeoutMs;
+                    },
                   },
-                },
-              }
-            : {}),
-          signal,
-          fetchImpl,
-          ...(maxQueueWaitMs == null ? {} : { maxQueueWaitMs }),
-          ...(codeApiMaxRetryWaitMs == null ? {} : { codeApiMaxRetryWaitMs }),
-          ...(maxRequestTimeoutMs == null ? {} : { maxRequestTimeoutMs }),
-          ...(maxRunTimeoutMs == null ? {} : { maxRunTimeoutMs }),
-          ...(admission == null ? {} : { admission }),
+                }
+              : {}),
+            signal,
+            fetchImpl,
+            ...(maxQueueWaitMs == null ? {} : { maxQueueWaitMs }),
+            ...(codeApiMaxRetryWaitMs == null ? {} : { codeApiMaxRetryWaitMs }),
+            ...(maxRequestTimeoutMs == null ? {} : { maxRequestTimeoutMs }),
+            ...(maxRunTimeoutMs == null ? {} : { maxRunTimeoutMs }),
+            ...(admission == null ? {} : { admission }),
+          });
+        /** The worker has a new key after a restart, and refuses before the command starts. */
+        const result = await execute().catch((error: unknown) => {
+          const isRefused =
+            sealSecrets != null &&
+            error instanceof WorkspaceToolHttpError &&
+            error.upstreamCode === 'SECRETS_UNAVAILABLE';
+          if (!isRefused || signal?.aborted === true) throw error;
+          return execute(true);
         });
         if (result.operation !== 'execute_command') {
           throw new Error('Attached workspace returned an unexpected command result.');
@@ -728,6 +798,7 @@ export function createAttachedWorkspaceBashTool({
               : '') +
             ' Keep cd for scripts that depend on shell state or need root access. This command was not rewritten; do not rerun it just to change cwd.]';
         }
+        content += formatMissingSecrets(missing, { command, exitCode: result.exitCode });
         return [content, {}];
       } finally {
         signal?.removeEventListener('abort', onAbort);

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
+import { parseCommandOutput } from 'librechat-data-provider';
 import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises';
 import { createBashProgrammaticToolCallingTool } from '@librechat/agents';
 import type { createBashProgrammaticToolCallingSchema } from '@librechat/agents';
@@ -2446,4 +2447,98 @@ test('the programmatic SDK receives the bounded ceiling and default even when wo
   const schema = tool.schema as ReturnType<typeof createBashProgrammaticToolCallingSchema>;
   expect(schema.properties.timeout.default).toBe(38750);
   expect(schema.properties.timeout.description).toContain('cap: 38750 milliseconds');
+});
+
+describe('the secrets of an agent for a command', () => {
+  const form = (id: string) => ({ version: 1 as const, senderKey: id, nonce: 'n', data: 'd' });
+  const sent = (fetchImpl: jest.Mock): WorkspaceExecuteCommandRequest[] =>
+    fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  const refused = () =>
+    Response.json({ error: 'Command secrets', code: 'SECRETS_UNAVAILABLE' }, { status: 409 });
+  const createBash = (
+    fetchImpl: jest.Mock,
+    sealSecrets: Parameters<typeof createAttachedWorkspaceBashTool>[0]['sealSecrets'],
+  ) =>
+    createAttachedWorkspaceBashTool({
+      baseUrl: 'https://code.example.com/v1',
+      authHeaders: () => ({}),
+      workspaceId: 'project-a',
+      linkedWorktrees: true,
+      fetchImpl,
+      sealSecrets,
+    });
+
+  test('are sealed for the command as it is sent to its lane', async () => {
+    const fetchImpl = jest.fn(async () => commandResponse());
+    const sealSecrets = jest.fn(async () => ({ sealed: form('one'), own: [], unavailable: [] }));
+    const output = await createBash(fetchImpl, sealSecrets).invoke({
+      command: 'npm test',
+      cwd: '.worktrees/fix-a/packages',
+    });
+    expect(sealSecrets).toHaveBeenCalledWith(
+      expect.objectContaining({ worktree: 'fix-a', cwd: 'packages', command: 'npm test' }),
+      { requestId: expect.stringMatching(/^[a-z0-9-]{36}$/), bypassCache: undefined },
+    );
+    expect(sent(fetchImpl)).toEqual([expect.objectContaining({ secrets: form('one') })]);
+    expect(output).toMatch(/\[exit code: 0\]$/);
+  });
+
+  test('leave a command without any as it was', async () => {
+    const fetchImpl = jest.fn(async () => commandResponse());
+    const none = async () => ({ sealed: null, own: [], unavailable: [] });
+    await createBash(fetchImpl, none).invoke({ command: 'ls' });
+    await createBash(fetchImpl, undefined).invoke({ command: 'ls' });
+    for (const request of sent(fetchImpl)) expect(request).not.toHaveProperty('secrets');
+  });
+
+  test('are sealed once more, under a new id and a fresh key, after the worker restarted', async () => {
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(refused())
+      .mockResolvedValueOnce(commandResponse({ stdout: 'done' }));
+    const sealSecrets = jest
+      .fn()
+      .mockResolvedValueOnce({ sealed: form('old'), own: [], unavailable: [] })
+      .mockResolvedValueOnce({ sealed: form('new'), own: [], unavailable: [] });
+    const bash = createBash(fetchImpl, sealSecrets);
+    await expect(bash.invoke({ command: 'npm test' })).resolves.toContain('done');
+    expect(sent(fetchImpl).map(({ secrets }) => secrets?.senderKey)).toEqual(['old', 'new']);
+    const [[, first], [, second]] = sealSecrets.mock.calls;
+    expect(second.bypassCache).toBe(true);
+    expect(second.requestId).not.toBe(first.requestId);
+
+    fetchImpl.mockImplementation(async () => refused());
+    sealSecrets.mockResolvedValue({ sealed: form('x'), own: [], unavailable: [] });
+    fetchImpl.mockClear();
+    await expect(bash.invoke({ command: 'npm test' })).rejects.toThrow('SECRETS_UNAVAILABLE');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  test('are named after the verdict where the command did without them', async () => {
+    const answer = { sealed: null, own: ['SHOP_TOKEN', 'CRM_KEY'], unavailable: ['OLD_KEY'] };
+    const run = async (command: string, exitCode: number) => {
+      const fetchImpl = jest.fn(async () => commandResponse({ exitCode }));
+      return parseCommandOutput(
+        await createBash(fetchImpl, async () => answer).invoke({ command }),
+      );
+    };
+    expect(await run('npm run deploy', 1)).toMatchObject({
+      exitCode: 1,
+      ownSecrets: ['SHOP_TOKEN', 'CRM_KEY'],
+      trailer: expect.stringContaining('[secrets not available: OLD_KEY.'),
+    });
+    expect((await run('curl -H "X-Key: $CRM_KEY" x', 0))?.ownSecrets).toEqual(['CRM_KEY']);
+    expect((await run('ls', 0))?.trailer).toBe('[exit code: 0]');
+  });
+
+  test('are described by name and host, or as unusable on this computer', () => {
+    const names = [{ name: 'SHOP_TOKEN', hosts: ['api.example.com', 'eu.example.com'] }];
+    const describeWith = (secrets?: Parameters<typeof buildAttachedWorkspaceBashDescription>[4]) =>
+      buildAttachedWorkspaceBashDescription(false, undefined, false, false, secrets);
+    expect(describeWith({ names, supported: true })).toContain(
+      '- $SHOP_TOKEN: api.example.com, eu.example.com',
+    );
+    expect(describeWith({ names, supported: false })).toContain('cannot use: SHOP_TOKEN');
+    expect(describeWith({ names: [], supported: true })).toBe(describeWith());
+  });
 });

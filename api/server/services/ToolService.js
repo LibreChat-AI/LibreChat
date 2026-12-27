@@ -63,6 +63,8 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  createCommandSecrets,
+  createWorkerStatusReader,
   loadWorkspaceLifecycleTools,
   WORKTREE_LIFECYCLE_TOOLS,
   resolveBashWorkspaceCapabilities,
@@ -143,9 +145,16 @@ const {
   setConvoLaneGit,
   getConvoLaneContext,
   reserveConvoLaneGitSeq,
+  listAgentSecrets,
+  findCodingSecrets,
 } = require('~/models');
 const { getFlowStateManager, getMCPServersRegistry } = require('~/config');
 const { getLogStores } = require('~/cache');
+
+const commandSecrets = createCommandSecrets({
+  db: { listAgentSecrets, findCodingSecrets },
+  readWorker: createWorkerStatusReader(getAppConfig),
+});
 
 const domainSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
 const encryptedActionMetadataFields = ['api_key', 'oauth_client_id', 'oauth_client_secret'];
@@ -499,12 +508,18 @@ async function loadToolDefinitionsWrapper({
         attachedEnvironmentOptOut,
       }),
     );
-  const resolvedCodeExecutionContext = await resolveCodeExecutionWorkspaceContext({
-    context: baseCodeExecutionContext,
-    requestedSelections: runtimeRequestBody?.codeWorkspaces,
-    persistedSelections: req.resolvedConversation?.codeWorkspaces,
-    environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
-    getAppConfig,
+  const resolvedCodeExecutionContext = await commandSecrets.describe({
+    agent,
+    config: req.config,
+    enabled: codeExecutionEnabled,
+    base: baseCodeExecutionContext,
+    resolved: resolveCodeExecutionWorkspaceContext({
+      context: baseCodeExecutionContext,
+      requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      persistedSelections: req.resolvedConversation?.codeWorkspaces,
+      environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
+      getAppConfig,
+    }),
   });
   const repositoryInstructionSource = prefetchRepositoryInstructions({
     loader: repositoryInstructionLoader,
@@ -1438,12 +1453,18 @@ async function loadAgentTools({
         attachedEnvironmentOptOut,
       }),
     );
-  const codeExecutionContext = await resolveCodeExecutionWorkspaceContext({
-    context: baseCodeExecutionContext,
-    requestedSelections: runtimeRequestBody?.codeWorkspaces,
-    persistedSelections: req.resolvedConversation?.codeWorkspaces,
-    environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
-    getAppConfig,
+  const codeExecutionContext = await commandSecrets.describe({
+    agent,
+    config: req.config,
+    enabled: codeExecutionEnabled,
+    base: baseCodeExecutionContext,
+    resolved: resolveCodeExecutionWorkspaceContext({
+      context: baseCodeExecutionContext,
+      requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      persistedSelections: req.resolvedConversation?.codeWorkspaces,
+      environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
+      getAppConfig,
+    }),
   });
 
   const repositoryInstructionSource = prefetchRepositoryInstructions({
@@ -1985,6 +2006,13 @@ async function loadToolsForExecution({
               linkedWorktrees: codeExecutionContext.codeWorkspace.linkedWorktrees,
               nativeSandbox: codeExecutionContext.codeWorkspace.nativeSandbox,
               detachedCommands: codeExecutionContext.codeWorkspace.detachedCommands,
+              sealSecrets: commandSecrets.sealer({
+                agent,
+                config: req.config,
+                userId: req.user.id,
+                context: codeExecutionContext,
+                known: provisionContext?.codeExecutionContext?.commandSecrets,
+              }),
               environment: codeExecutionContext.codeWorkspace.environment,
               gitIdentity: agent?.git_identity,
               maxTimeoutMs: resolveAttachedWorkspaceCommandTimeoutMax(

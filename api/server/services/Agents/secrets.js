@@ -3,7 +3,6 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   createToolValueReader,
   createActionTokenReader,
-  createAgentSecretReader,
   createWorkerStatusReader,
 } = require('@librechat/api');
 const { getEffectivePermissions, grantPermission } = require('~/server/services/PermissionService');
@@ -23,7 +22,6 @@ module.exports = {
   getEffectivePermissions,
   adopt: (...connection) => require('~/server/services/Events/sharing').adopt(...connection),
   readValue: createToolValueReader(db),
-  readAgentSecret: createAgentSecretReader(db),
   readWorker: createWorkerStatusReader(getAppConfig),
   readActionToken: createActionTokenReader({
     findToken: db.findToken,

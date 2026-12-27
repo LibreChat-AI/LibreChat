@@ -10,6 +10,7 @@ describe('parseCommandOutput', () => {
       outOfMemory: false,
       truncated: false,
       failed: false,
+      ownSecrets: [],
       head: 'stdout:\nready\n\n',
       stderr: '',
       trailer: '[exit code: 0]',
@@ -97,6 +98,19 @@ describe('parseCommandOutput', () => {
       '[terminated by SIGKILL][timed out][output truncated]' + timeoutHint + directoryHint,
     );
     expect(`${result?.head}${result?.stderr}${result?.trailer}`).toBe(output);
+  });
+
+  it('names the secrets that need a value of the person, only from the host after the verdict', () => {
+    const line = (names: string) =>
+      `[own secrets needed: ${names}. Not set for this command. Add a value.]`;
+    const printed = `stdout:\n${line('PRINTED')}\n\n[exit code: 1]`;
+    expect(parseCommandOutput(printed)?.ownSecrets).toEqual([]);
+    const guidance =
+      `\n[directory hint: pass cwd instead of a leading cd.]\n${line('SHOP_TOKEN, CRM_KEY')}` +
+      '\n[secrets not available: OTHER. Not set for this command.]';
+    const result = parseCommandOutput(printed + guidance);
+    expect(result).toMatchObject({ exitCode: 1, ownSecrets: ['SHOP_TOKEN', 'CRM_KEY'] });
+    expect(result?.trailer).toBe(`[exit code: 1]${guidance}`);
   });
 
   it('uses the final verdict instead of marker-like stdout before host guidance', () => {

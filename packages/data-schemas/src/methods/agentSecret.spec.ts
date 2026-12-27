@@ -8,14 +8,21 @@ import { createModels } from '~/models';
 let server: MongoMemoryServer;
 let methods: AgentSecretMethods;
 
-const key = { agentId: 'agent_1', slot: 'flux' };
-const input = { ...key, fields: ['FLUX_API_KEY'], value: 'sealed-one', setBy: 'editor-1' };
+const key = { agentId: 'agent_1', name: 'SHOP_TOKEN' };
+const settings = { hosts: ['api.example.com', 'eu.example.com'], uses: { coding: true } };
+const input = { ...key, ...settings, value: 'sealed-one', setBy: 'editor-1' };
+const mine = { ...key, userId: 'person-1', value: 'sealed-own', hosts: ['api.example.com'] };
+const valueOf = async (agentId = key.agentId) => {
+  const { secrets } = await methods.findCodingSecrets({ agentId, userId: 'person-1' });
+  return secrets.map(({ value }) => value);
+};
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
   await mongoose.models.AgentSecret.syncIndexes();
+  await mongoose.models.OwnAgentSecret.syncIndexes();
   methods = createAgentSecretMethods(mongoose);
 });
 
@@ -24,78 +31,159 @@ afterAll(async () => {
   await server.stop();
 });
 
-beforeEach(() => mongoose.models.AgentSecret.deleteMany({}));
+beforeEach(async () => {
+  await mongoose.models.AgentSecret.deleteMany({});
+  await mongoose.models.OwnAgentSecret.deleteMany({});
+});
 
-describe('the keys saved for an agent', () => {
-  it('are read with their value only by the lookup that uses one', async () => {
-    const saved = await methods.saveAgentSecret(input);
-    expect(saved).toMatchObject({ ...key, fields: ['FLUX_API_KEY'], setBy: 'editor-1' });
-    const listed = await methods.listAgentSecrets(key.agentId);
+describe('the secrets of an agent', () => {
+  it('are read with their value only by the lookup that uses them', async () => {
+    const saved = await methods.createAgentSecret({ ...input, note: 'From the shop' });
+    expect(saved).toMatchObject({ ...key, ...settings, note: 'From the shop', setBy: 'editor-1' });
+    const listed = await methods.listAgentSecrets([key.agentId]);
+    expect(listed).toEqual([expect.objectContaining({ ...key, note: 'From the shop' })]);
     expect(JSON.stringify([saved, listed])).not.toContain('sealed-one');
-    await expect(methods.findAgentSecretValue(key)).resolves.toBe('sealed-one');
+    expect(JSON.stringify([saved, listed])).not.toContain('_id');
+    await expect(valueOf()).resolves.toEqual(['sealed-one']);
+    await expect(valueOf('agent_2')).resolves.toEqual([]);
   });
 
-  it('belong to one agent and one tool', async () => {
-    await methods.saveAgentSecret(input);
-    await expect(methods.findAgentSecretValue({ ...key, agentId: 'agent_2' })).resolves.toBeNull();
-    await expect(methods.findAgentSecretValue({ ...key, slot: 'google' })).resolves.toBeNull();
-  });
-
-  it('are replaced as a whole', async () => {
-    await methods.saveAgentSecret({ ...input, fields: ['A', 'B'] });
-    await methods.saveAgentSecret({ ...input, fields: ['C'], value: 'sealed-two', setBy: 'e2' });
-    const [row, ...rest] = await methods.listAgentSecrets(key.agentId);
-    expect(rest).toEqual([]);
-    expect(row).toMatchObject({ fields: ['C'], setBy: 'e2' });
-    await expect(methods.findAgentSecretValue(key)).resolves.toBe('sealed-two');
-  });
-
-  it('stay one row when two editors save the first key at the same time', async () => {
+  it('have one row for each name, also when two editors add it at the same time', async () => {
     const values = Array.from({ length: 8 }, (_, index) => `sealed-${index}`);
-    await Promise.all(values.map((value) => methods.saveAgentSecret({ ...input, value })));
+    const saved = await Promise.all(
+      values.map((value) => methods.createAgentSecret({ ...input, value })),
+    );
+    expect(saved.filter((row) => row != null)).toHaveLength(1);
     await expect(mongoose.models.AgentSecret.countDocuments(key)).resolves.toBe(1);
-    expect(values).toContain(await methods.findAgentSecretValue(key));
   });
 
-  it('are deleted with the account that saved them, and the row says so', async () => {
-    await methods.saveAgentSecret(input);
-    await methods.saveAgentSecret({ ...input, slot: 'google', setBy: 'editor-2' });
+  it('are found for a command only where coding tools may use them', async () => {
+    await methods.createAgentSecret({ ...input, uses: { coding: false } });
+    await expect(valueOf()).resolves.toEqual([]);
+    await expect(methods.listAgentSecrets([key.agentId])).resolves.toHaveLength(1);
+  });
+
+  it('take a new value with its settings, and only where there is such a secret', async () => {
+    const next = { ...input, hosts: ['new.example.com'], value: 'sealed-two', setBy: 'editor-2' };
+    await expect(methods.replaceAgentSecret(next)).resolves.toBeNull();
+    await methods.createAgentSecret({ ...input, note: 'Old' });
+    const replaced = await methods.replaceAgentSecret(next);
+    expect(replaced).toMatchObject({ hosts: ['new.example.com'], setBy: 'editor-2' });
+    expect(replaced).not.toHaveProperty('note');
+    await expect(valueOf()).resolves.toEqual(['sealed-two']);
+  });
+
+  it.each([
+    ['another host', { hosts: [...settings.hosts, 'other.example.com'] }],
+    ['another host in place of one', { hosts: ['api.example.com', 'other.example.com'] }],
+  ])('go to %s without the value only for the one who saved it', async (_name, change) => {
+    await methods.createAgentSecret(input);
+    const wider = { ...key, ...settings, ...change };
+    await expect(methods.changeAgentSecret({ ...wider, actor: 'editor-2' })).resolves.toBeNull();
+    const [row] = await methods.listAgentSecrets([key.agentId]);
+    expect(row.hosts).toEqual(settings.hosts);
+    await expect(methods.changeAgentSecret({ ...wider, actor: 'editor-1' })).resolves.toMatchObject(
+      change,
+    );
+    await expect(valueOf()).resolves.toEqual(['sealed-one']);
+  });
+
+  it('are limited further by every editor, and turned on again only by the one who saved', async () => {
+    await methods.createAgentSecret(input);
+    const other = { ...key, actor: 'editor-2' };
+    const fewer = { hosts: ['api.example.com'], uses: { coding: true }, note: 'Mine' };
+    await expect(methods.changeAgentSecret({ ...other, ...fewer })).resolves.toMatchObject(fewer);
+    const off = { hosts: [], uses: { coding: false } };
+    await expect(methods.changeAgentSecret({ ...other, ...off })).resolves.toMatchObject(off);
+    const on = { hosts: [], uses: { coding: true } };
+    await expect(methods.changeAgentSecret({ ...other, ...on })).resolves.toBeNull();
+    await expect(
+      methods.changeAgentSecret({ ...key, ...settings, actor: 'editor-1' }),
+    ).resolves.toMatchObject(settings);
+  });
+
+  it('are removed with what people saved for them, and only as they were saved', async () => {
+    await methods.createAgentSecret(input);
+    await methods.saveOwnAgentSecret(mine);
+    await expect(methods.deleteAgentSecret({ ...key, value: 'sealed-0' })).resolves.toBe(false);
+    await expect(methods.listOwnAgentSecrets({ userId: 'person-1' })).resolves.toHaveLength(1);
+    await expect(methods.deleteAgentSecret({ ...key, value: 'sealed-one' })).resolves.toBe(true);
+    await expect(methods.deleteAgentSecret(key)).resolves.toBe(false);
+    await expect(methods.listOwnAgentSecrets({ userId: 'person-1' })).resolves.toEqual([]);
+  });
+
+  it('are copied without their value', async () => {
+    await methods.createAgentSecret({ ...input, note: 'From the shop' });
+    await methods.saveOwnAgentSecret(mine);
+    await expect(methods.copyAgentSecrets('agent_1', 'agent_2')).resolves.toBe(1);
+    await expect(methods.copyAgentSecrets('agent_3', 'agent_4')).resolves.toBe(0);
+    const [copy] = await methods.listAgentSecrets(['agent_2']);
+    expect(copy).toMatchObject({ name: key.name, ...settings, note: 'From the shop' });
+    expect(copy).not.toHaveProperty('setBy');
+    await expect(valueOf('agent_2')).resolves.toEqual([undefined]);
+    await expect(
+      methods.listOwnAgentSecrets({ userId: 'person-1', agentId: 'agent_2' }),
+    ).resolves.toEqual([]);
+    await expect(
+      methods.changeAgentSecret({ agentId: 'agent_2', name: key.name, ...settings, actor: 'e' }),
+    ).resolves.toBeNull();
+  });
+
+  it('lose the value with the account that saved it, and the row says so', async () => {
+    await methods.createAgentSecret(input);
+    await methods.createAgentSecret({ ...input, name: 'OTHER', setBy: 'editor-2' });
+    await methods.saveOwnAgentSecret({ ...mine, userId: 'editor-1' });
+    await methods.saveOwnAgentSecret(mine);
     await expect(methods.loseAgentSecretsOfUser('editor-1')).resolves.toBe(1);
 
     const raw = await mongoose.models.AgentSecret.findOne(key).select('+value').lean();
-    expect(raw).toMatchObject({ lost: 'account_deleted', fields: [] });
+    expect(raw).toMatchObject({ lost: 'account_deleted', ...settings });
     expect(raw).not.toHaveProperty('value');
     expect(raw).not.toHaveProperty('setBy');
-    await expect(methods.findAgentSecretValue(key)).resolves.toBeNull();
-    await expect(methods.findAgentSecretValue({ ...key, slot: 'google' })).resolves.toBe(
-      'sealed-one',
-    );
+    await expect(methods.listOwnAgentSecrets({ userId: 'editor-1' })).resolves.toEqual([]);
+    await expect(methods.listOwnAgentSecrets({ userId: 'person-1' })).resolves.toHaveLength(1);
 
-    const again = await methods.saveAgentSecret({ ...input, setBy: 'editor-2' });
+    const again = await methods.replaceAgentSecret({ ...input, setBy: 'editor-2' });
     expect(again).not.toHaveProperty('lost');
-  });
-
-  it('say whether there was one to remove', async () => {
-    await methods.saveAgentSecret(input);
-    await expect(methods.deleteAgentSecret(key)).resolves.toBe(true);
-    await expect(methods.deleteAgentSecret(key)).resolves.toBe(false);
-  });
-
-  it('are taken back only while they are still the ones that were saved', async () => {
-    await methods.saveAgentSecret({ ...input, value: 'sealed-two' });
-    await expect(methods.deleteAgentSecret({ ...key, value: 'sealed-one' })).resolves.toBe(false);
-    await expect(methods.findAgentSecretValue(key)).resolves.toBe('sealed-two');
-    await expect(methods.deleteAgentSecret({ ...key, value: 'sealed-two' })).resolves.toBe(true);
   });
 
   it('are kept apart for two tenants with the same agent id', async () => {
     const within = <T>(tenantId: string, work: () => Promise<T>) =>
       tenantStorage.run({ tenantId }, work);
-    await within('a', () => methods.saveAgentSecret({ ...input, value: 'sealed-a' }));
-    await within('b', () => methods.saveAgentSecret({ ...input, value: 'sealed-b' }));
-    await expect(within('a', () => methods.findAgentSecretValue(key))).resolves.toBe('sealed-a');
+    await within('a', () => methods.createAgentSecret({ ...input, value: 'sealed-a' }));
+    await within('b', () => methods.createAgentSecret({ ...input, value: 'sealed-b' }));
+    await within('a', () => methods.saveOwnAgentSecret(mine));
+    await within('b', () => methods.saveOwnAgentSecret(mine));
+    await expect(within('a', () => valueOf())).resolves.toEqual(['sealed-a']);
     await expect(within('b', () => methods.deleteAgentSecret(key))).resolves.toBe(true);
-    await expect(within('b', () => methods.findAgentSecretValue(key))).resolves.toBeNull();
-    await expect(within('a', () => methods.findAgentSecretValue(key))).resolves.toBe('sealed-a');
+    await expect(within('b', () => valueOf())).resolves.toEqual([]);
+    await expect(within('a', () => valueOf())).resolves.toEqual(['sealed-a']);
+    await expect(
+      within('a', () => methods.listOwnAgentSecrets({ userId: 'person-1' })),
+    ).resolves.toHaveLength(1);
+  });
+});
+
+describe('the value of a person for a secret of an agent', () => {
+  it('is replaced as a whole and found only for that person', async () => {
+    await methods.createAgentSecret(input);
+    const saves = ['sealed-a', 'sealed-b', 'sealed-c'].map((value) =>
+      methods.saveOwnAgentSecret({ ...mine, value }),
+    );
+    for (const row of await Promise.all(saves)) expect(row).not.toHaveProperty('value');
+    await expect(mongoose.models.OwnAgentSecret.countDocuments()).resolves.toBe(1);
+    await methods.saveOwnAgentSecret({ ...mine, hosts: ['eu.example.com'] });
+    const { own } = await methods.findCodingSecrets({ agentId: 'agent_1', userId: 'person-1' });
+    expect(own).toEqual([{ name: key.name, value: 'sealed-own', hosts: ['eu.example.com'] }]);
+    const others = await methods.findCodingSecrets({ agentId: 'agent_1', userId: 'editor-1' });
+    expect(others.own).toEqual([]);
+  });
+
+  it('is removed by that person, or taken back while it is still the one saved', async () => {
+    await methods.saveOwnAgentSecret(mine);
+    const own = { ...key, userId: 'person-1' };
+    await expect(methods.deleteOwnAgentSecret({ ...own, userId: 'x' })).resolves.toBe(false);
+    await expect(methods.deleteOwnAgentSecret({ ...own, value: 'other' })).resolves.toBe(false);
+    await expect(methods.deleteOwnAgentSecret(own)).resolves.toBe(true);
   });
 });

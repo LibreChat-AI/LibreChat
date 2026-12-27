@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { AGENT_SECRET_LIMITS, AgentCapabilities } from 'librechat-data-provider';
-import type { AgentSecretRefusal } from 'librechat-data-provider';
+import type { AgentSecretRefusal, TAgentSecretsConfig } from 'librechat-data-provider';
 import type { AppConfig, IAclEntry } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
@@ -47,7 +47,9 @@ export class SecretRefusal extends Error {
   }
 }
 
-export const getSecretLimits = ({ config }: Pick<AgentSecretRequestContext, 'config'>) =>
+export const getSecretLimits = ({
+  config,
+}: Pick<AgentSecretRequestContext, 'config'>): TAgentSecretsConfig =>
   config?.endpoints?.agents?.secrets ?? AGENT_SECRET_LIMITS;
 
 export const allowsSecrets = (config?: Pick<AppConfig, 'endpoints'>): boolean =>

@@ -2675,6 +2675,10 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
+  const workspaceSecrets = {
+    names: trustedCodeExecutionContext.commandSecrets,
+    supported: trustedCodeExecutionContext.codeWorkspace?.commandSecrets === true,
+  };
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2760,6 +2764,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
     const names = [...codeExecResult.toolNames];
@@ -3169,6 +3174,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
       skillStates: params.skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
       selectedByAgent,
