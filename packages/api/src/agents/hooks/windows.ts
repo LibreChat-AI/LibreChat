@@ -83,17 +83,32 @@ exit $program.ExitCode`;
   );
 }
 
+/**
+ * A script block forgets the exit status of the last program in it, which is how a hook blocks or
+ * reports an error, and that a program was not found. Read inside the block, right after its last
+ * statement, as bash would.
+ */
+const STATUS = `
+;if (-not $?) {
+  if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  if ($Error[0].CategoryInfo.Reason -eq 'CommandNotFoundException') { exit 127 }
+}`;
+
 export function windowsCommand(command: string, blocking: boolean): string {
   // A using directive or param block must remain first in the original script.
   // Forward pipeline input only for a reference in the outer scope. Otherwise
   // leave the redirected stream available to raw stdin readers.
   return `${setup(blocking)}
-$hook = [scriptblock]::Create(${literal(command)})
+$source = ${literal(command)}
+$hook = [scriptblock]::Create($source)
+$plain = $hook.Ast.EndBlock.Unnamed
+if ($plain) { $hook = [scriptblock]::Create($source + ${literal(STATUS)}) }
 if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $false)) {
   [Console]::In.ReadToEnd() | & $hook
 } else {
   & $hook
-}`;
+}
+if (-not $plain -and $LASTEXITCODE) { exit $LASTEXITCODE }`;
 }
 
 export function createWindowsReaper(child: ChildProcess, pid: number, grace: number) {
