@@ -10,6 +10,7 @@ const {
   createSharedForkAgentAccess,
   forkFileScope,
   getAllMessagesUpToParent,
+  getLineageRoots,
   transferNativeCopyProvenance,
 } = require('@librechat/api');
 const { logger, tenantStorage } = require('@librechat/data-schemas');
@@ -113,15 +114,11 @@ function getMessagesUpToTargetLevel(messages, targetMessageId) {
 
   const visited = new Set();
 
-  const rootMessages = parentToChildrenMap.get(Constants.NO_PARENT) || [];
-  let currentLevel = rootMessages.length > 0 ? [...rootMessages] : [targetMessage];
+  let currentLevel = getLineageRoots(messages, targetMessage);
   const results = new Set(currentLevel);
 
   // Check if the target message is at the root level
-  if (
-    currentLevel.some((msg) => msg.messageId === targetMessageId) &&
-    targetMessage.parentMessageId === Constants.NO_PARENT
-  ) {
+  if (currentLevel.some((msg) => msg.messageId === targetMessageId)) {
     return Array.from(results);
   }
 

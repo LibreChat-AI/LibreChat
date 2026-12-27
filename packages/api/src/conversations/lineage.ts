@@ -174,6 +174,35 @@ export function cloneLineage<T extends LineageSource>(
 }
 
 /**
+ * The messages the target's tree starts with: the first messages of the chat or, when a message
+ * above the target is missing, the messages left under that missing parent. A parent loop has no
+ * top, so its members start the tree together.
+ */
+export function getLineageRoots<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: readonly T[],
+  target: T,
+): T[] {
+  const messagesById = new Map(messages.map((message) => [message.messageId, message]));
+  const path = new Set<T>();
+  let top = target;
+  let current: T | undefined = target;
+  while (current != null && !path.has(current)) {
+    path.add(current);
+    top = current;
+    current = messagesById.get(current.parentMessageId ?? Constants.NO_PARENT);
+  }
+
+  if (current != null) {
+    const walked = [...path];
+    const loop = new Set(walked.slice(walked.indexOf(current)));
+    return messages.filter((message) => loop.has(message));
+  }
+
+  const above = top.parentMessageId ?? Constants.NO_PARENT;
+  return messages.filter((message) => (message.parentMessageId ?? Constants.NO_PARENT) === above);
+}
+
+/**
  * Retrieves the target message, its ancestors up to the root, and every sibling along that
  * path, excluding the target's own children. The first message listed under an id wins.
  */
