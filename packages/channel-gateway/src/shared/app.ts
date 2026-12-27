@@ -1,5 +1,5 @@
 import { SLACK_CHANNEL_LIFECYCLE_EVENTS } from 'librechat-data-provider';
-import type { SharedSlackGatewayBootstrap } from 'librechat-data-provider';
+import type { SharedSlackGatewayBootstrap, SharedSlackSigner } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SharedGatewayConfig } from '../config';
 import type { ShortcutPromptCache } from '../app';
@@ -136,8 +136,12 @@ export class SharedGatewayApp {
           return unsigned;
         }
         const settings = await client.bootstrap(signal);
-        const signer = async (appId: string | undefined, addressCheck: boolean, until = signal) => {
-          if (!signed) return { signed: false } as const;
+        const signer = async (
+          appId: string | undefined,
+          addressCheck: boolean,
+          until = signal,
+        ): Promise<SharedSlackSigner> => {
+          if (!signed) return { signed: false };
           return client.signer(
             {
               tenantId,
@@ -155,6 +159,12 @@ export class SharedGatewayApp {
         if (!appId) {
           const challenge = unnamed?.challenge;
           const found = await signer(undefined, challenge !== undefined);
+          if (!found.signed && found.held && challenge !== undefined) {
+            /* The app is still being created: Slack gets its answer, and nothing counts as checked. */
+            record.describe('url_verification');
+            record.decide('address_check_held');
+            return { status: 200, body: challenge };
+          }
           if (!found.signed || !found.appId) {
             /* Signed, yet no single app: two saved apps hold the secret. */
             record.decide('invalid_signature', found.signed ? 'shared_signing_secret' : undefined);

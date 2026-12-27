@@ -45,6 +45,7 @@ interface SlackWebhookSetup {
 export interface SlackWorkspaceHandlers {
   apps: RequestHandler;
   configureApp: RequestHandler;
+  openSetup: RequestHandler;
   removeApp: RequestHandler;
   list: RequestHandler;
   get: RequestHandler;
@@ -113,7 +114,9 @@ export function createSlackWorkspaceHandlers(deps: {
   publicBaseUrl: string;
   clientBaseUrl: string;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
+  now?: () => number;
 }): SlackWorkspaceHandlers {
+  const now = deps.now ?? Date.now;
   const binding = createOAuthBrowserBinding({
     cookie: SLACK_INSTALL_COOKIE,
     issuer: 'librechat:slack:oauth',
@@ -289,6 +292,19 @@ export function createSlackWorkspaceHandlers(deps: {
       const result = await deps.service.configureApp(principal, input.data);
       if (!result.ok) res.status(result.error.code === 'forbidden' ? 403 : 409).json(result);
       else res.json(result.value);
+    }),
+    /* Sent by the screen that creates the app, so that Slack's first address check is answered. */
+    openSetup: browser(async (_req, res, principal) => {
+      if (!(await deps.canManage(principal))) {
+        res.sendStatus(403);
+        return;
+      }
+      if (!(await deps.settings()).configured) {
+        res.sendStatus(404);
+        return;
+      }
+      await deps.storage.openSetup(new Date(now()));
+      res.sendStatus(204);
     }),
     removeApp: browser(async (req, res, principal) => {
       const body = z.object({ revision: identifier }).strict().safeParse(req.body);

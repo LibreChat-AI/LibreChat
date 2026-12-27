@@ -5,7 +5,8 @@ import { SLACK_REQUEST_MAX_BYTES } from './events';
 
 export interface WebhookReply {
   status: number;
-  body: object;
+  /** A string is sent as plain text. */
+  body: object | string;
   onFinish?: () => void;
 }
 export interface WebhookHeaders {
@@ -51,9 +52,13 @@ export class WebhookHTTPServer {
 
   async http(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const path = request.url?.split('?')[0] || '';
-    const send = (status: number, body: object) => {
-      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      response.end(JSON.stringify(body));
+    const send = (status: number, body: object | string) => {
+      const plain = typeof body === 'string';
+      response.writeHead(status, {
+        'Content-Type': `${plain ? 'text/plain' : 'application/json'}; charset=utf-8`,
+        ...(plain && { 'X-Content-Type-Options': 'nosniff' }),
+      });
+      response.end(plain ? body : JSON.stringify(body));
     };
     if (request.method === 'GET' && path === '/livez') {
       send(200, { status: 'ok' });

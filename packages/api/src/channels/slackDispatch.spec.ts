@@ -223,6 +223,7 @@ describe('shared Slack service routing', () => {
         'SlackWorkspace',
         'SlackInstall',
         'SlackInstallGeneration',
+        'SlackSetup',
         'SlackRoute',
         'SlackThreadRoute',
         'ResponseScope',
@@ -718,6 +719,68 @@ describe('shared Slack service routing', () => {
     expect(await verified()).toEqual({ A123: false });
     await post('/signer', signed('next-secret')).expect(200);
     expect(await verified()).toEqual({ A123: true });
+  });
+
+  /** A check of an app that is being created, sent by a gateway that can answer a kept one. */
+  const unsaved = async (check: object = signed('new-secret'), path = '/signer?heldChecks=1') =>
+    (await post(path, check).expect(200)).body;
+  const kept = () => scoped(() => storage.heldAddressChecks(new Date()));
+
+  it('keeps an address check only while its own organization is creating an app', async () => {
+    const early = signed('new-secret');
+    expect(await unsaved(early)).toEqual({ signed: false });
+    await scoped(() => storage.openSetup(new Date()));
+    const markup = '{"type":"url_verification","challenge":"<script>"}';
+    for (const refused of [
+      await unsaved(early, '/signer'),
+      await unsaved(signed('new-secret', { tenantId: 'org-b' })),
+      await unsaved({ ...signed('new-secret', { body: markup }), addressCheck: true }),
+      await unsaved({ ...early, appId: 'A123' }),
+      await unsaved(signed('new-secret', { age: 301 })),
+    ])
+      expect(refused).toEqual({ signed: false });
+    expect(await kept()).toEqual([]);
+    expect(await unsaved(early)).toEqual({ signed: false, held: true });
+    expect((await kept()).map((check) => check.signature)).toEqual([early.signature]);
+    for (let age = 1; age <= 8; age++) await unsaved(signed('flood', { age }));
+    expect((await kept()).map((check) => check.signature)).not.toContain(early.signature);
+    expect(await kept()).toHaveLength(8);
+  });
+
+  it('is silent again an hour after setup was opened', async () => {
+    await scoped(() => storage.openSetup(new Date(Date.now() - 61 * 60 * 1000)));
+    expect(await unsaved()).toEqual({ signed: false });
+  });
+
+  it('records a check whose secret was saved while it was being kept', async () => {
+    await scoped(() => storage.openSetup(new Date()));
+    const hold = storage.holdAddressCheck.bind(storage);
+    jest.spyOn(storage, 'holdAddressCheck').mockImplementationOnce(async (check) => {
+      await register('A123', 'new-secret');
+      return hold(check);
+    });
+    expect(await unsaved()).toEqual({ signed: true, appId: 'A123' });
+    expect(await verified()).toEqual({ A123: true });
+    expect(await kept()).toEqual([]);
+  });
+
+  it('drops a kept check that it refuses because two apps hold its secret', async () => {
+    await scoped(() => storage.openSetup(new Date()));
+    const hold = storage.holdAddressCheck.bind(storage);
+    jest.spyOn(storage, 'holdAddressCheck').mockImplementationOnce(async (check) => {
+      await register('A123', 'shared-secret');
+      await register('A456', 'shared-secret');
+      return hold(check);
+    });
+    expect(await unsaved(signed('shared-secret'))).toEqual({ signed: true });
+    expect(await kept()).toEqual([]);
+  });
+
+  it('keeps the signed bytes and not the text they arrived in', async () => {
+    await scoped(() => storage.openSetup(new Date()));
+    const check = signed('new-secret');
+    await unsaved({ ...check, body: `${check.body}\n${' '.repeat(5000)}` });
+    expect((await kept()).map(({ body }) => body)).toEqual([check.body]);
   });
 
   it('never takes one app for another when two hold the same secret', async () => {

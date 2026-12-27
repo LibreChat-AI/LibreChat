@@ -366,6 +366,11 @@ export function configureSlackApp(input: ConfigureSlackApp): Promise<SlackAppReg
   return request.put(`${endpoints.slackWorkspaces()}/apps`, input).catch(channelCredentialFailure);
 }
 
+/** Tells LibreChat that a Slack app is being created, so that it answers Slack's address check. */
+export function openSlackSetup(): Promise<void> {
+  return request.post(`${endpoints.slackWorkspaces()}/apps/setup`);
+}
+
 export function removeSlackApp(appId: string, revision: string): Promise<void> {
   return request.post(`${endpoints.slackWorkspaces()}/apps/${encodeURIComponent(appId)}/remove`, {
     revision,
