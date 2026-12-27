@@ -93,7 +93,7 @@ const {
   createProductTrackingMiddleware,
   protectSearchTelemetry,
   getAgentCheckpointer,
-  parseTrustedProxyHops,
+  configureProxyTrust,
   publicPageHeaders,
   createAzureReplacer,
   installSocksProxySupport,
@@ -172,7 +172,6 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 /** Allow PORT=0 to be used for automatic free port assignment */
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 /** Number of worker processes to spawn (simulating multiple pods) */
 const workers = Number(process.env.CLUSTER_WORKERS) || 4;
@@ -527,7 +526,7 @@ if (cluster.isMaster) {
     });
 
     app.disable('x-powered-by');
-    app.set('trust proxy', trustedProxy);
+    configureProxyTrust(app, { trustProxy: TRUST_PROXY, logger });
     app.set('json replacer', createAzureReplacer(process.env));
 
     /* Registered ahead of every route so health checks carry the headers too. */

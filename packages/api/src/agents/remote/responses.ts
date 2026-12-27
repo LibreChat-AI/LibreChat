@@ -704,6 +704,14 @@ export async function runRemoteResponse(
           skills: primedSkills.skills,
           input: request.input,
           instructions: request.instructions,
+          ...(keepsConversation && {
+            clock: {
+              config: appConfig,
+              turnStartedAt: runtime.turnStartedAt,
+              conversationCreatedAt: runtime.conversationCreatedAt,
+              body: runtime.requestBody,
+            },
+          }),
           chain: inputChain.messages,
           store: request.store,
           background,

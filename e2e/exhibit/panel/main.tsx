@@ -30,7 +30,8 @@ import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
 import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 import Draft from '~/components/Exhibit/Draft';
 import { initializeI18n } from '~/locales/i18n';
-import { opened, states } from './states.mts';
+import { ArtifactPreview } from '~/components/Artifacts/ArtifactPreview';
+import { BUNDLER, opened, states } from './states.mts';
 import { written } from './written.mts';
 import '@librechat/client/style.css';
 import '~/style.css';
@@ -125,6 +126,22 @@ function Versioned({ name, onClose }: { name: string; onClose: () => void }) {
         </pre>
       )}
     </div>
+  );
+}
+
+const quoted = { 'App.tsx': 'export default () => null;' };
+const bundler = { bundlerURL: BUNDLER };
+
+/** An artifact that is written into a message. The test decides what its frame shows. */
+function Quoted() {
+  return (
+    <ArtifactPreview
+      files={quoted}
+      fileKey="App.tsx"
+      sharedProps={{}}
+      template="react-ts"
+      startupConfig={bundler}
+    />
   );
 }
 
@@ -231,6 +248,11 @@ function App({ cases }: { cases: Case[] }) {
           {isDark ? 'Light' : 'Dark'}
         </button>
       </nav>
+      {name === 'quoted' && (
+        <div className="min-w-0 flex-1">
+          <Quoted />
+        </div>
+      )}
       {name && (item || isShelved(name) || written[name]) && (
         <div className="border-border-light min-w-0 flex-1 border-s">
           {written[name] && <Written key={name} name={name} onClose={close} />}

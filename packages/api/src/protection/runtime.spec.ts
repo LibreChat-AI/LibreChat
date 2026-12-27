@@ -1,5 +1,5 @@
 import { RE2JS, RE2Set } from 're2js';
-import { logger } from '@librechat/data-schemas';
+import { logger, FINDING_LOG } from '@librechat/data-schemas';
 import { FILTER_PII_STARTER_PATTERNS } from 'librechat-data-provider';
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { ContentFieldMap, ContentSource, TextContentFragment } from './types';
@@ -12,6 +12,7 @@ import { ContentTraversalLimitError } from './adapters/nested';
 import { extractChatContent } from './adapters/chat';
 
 jest.mock('@librechat/data-schemas', () => ({
+  FINDING_LOG: Symbol('contentFilterFinding'),
   logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 
@@ -234,10 +235,28 @@ describe('configured content inspection', () => {
     };
     expect(logger.info).toHaveBeenCalledWith(
       `[content-filter] Audit-only finding ${JSON.stringify(metadata)}`,
-      metadata,
+      { ...metadata, [FINDING_LOG]: true },
     );
     const calls = (logger.info as jest.Mock).mock.calls;
     expect(JSON.stringify(calls[calls.length - 1])).not.toContain(secret);
+  });
+
+  it('records every rule that matches the same text', () => {
+    (logger.info as jest.Mock).mockClear();
+    const filters: FiltersConfig = {
+      messages: {
+        pii: {
+          action: 'audit',
+          starterPatterns: ['sk_prefix', 'bearer_header'],
+          customPatterns: [BLOCK_PATTERN, { id: 'case', label: 'case number', regex: 'CASE-\\d+' }],
+        },
+      },
+    };
+    const text = 'CASE-7 and ORG-SECRET with Bearer contract-token';
+
+    expect(inspectContent([fragment('message', 'text', text)], { filters })).toBeNull();
+    const rules = (logger.info as jest.Mock).mock.calls.map(([, { ruleId }]) => ruleId);
+    expect(rules.sort()).toEqual(['bearer_header', 'case', 'org-token']);
   });
 
   it('continues past audit-only findings to enforce blocking policies', () => {

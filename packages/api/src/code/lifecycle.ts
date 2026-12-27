@@ -94,6 +94,9 @@ export async function reconcileCodeEnvironmentLifecycle({
       );
       /** Another replica moved the checkpoint first: this pass did nothing, so it is not idle. */
       if (captured.matchedCount !== 1) return false;
+      // Every cleanup scan starts from this collection. Later inserts belong to the next pass.
+      // Let the normal sweep reset a stale or missing lastId.
+      if (tail === null && checkpoint?.lastId === null) return true;
     }
     // Persist progress across leader changes and include old-replica writes on each sweep.
     const expiredReferenceCandidates = await CodeEnvironment.find({

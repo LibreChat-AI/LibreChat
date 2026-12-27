@@ -17,6 +17,14 @@ export const BLOCKED = 'BLOCKED';
 /** The same for a word that only memories are filtered for. */
 export const UNWANTED = 'UNWANTED';
 
+/** What a rule in `audit` reports, where a setup has one, and an address it finds. */
+export const REPORTED = {
+  rule: 'golden_address',
+  label: 'Golden address',
+  regex: '[a-z.]+@example\\.org',
+  address: 'ada.lovelace@example.org',
+} as const;
+
 /** The model spec and the agent it names, where a setup enforces model specs. */
 export const OFFERED = { spec: 'golden-offered', agent: 'agent_golden_offered' };
 
@@ -68,6 +76,14 @@ function createPrograms(log: string) {
   };
 }
 
+/** Rules that only report, for what a turn sends to the model. */
+function createReported() {
+  const { rule: id, label, regex } = REPORTED;
+  const customPatterns = [{ id, label, regex, category: 'email' }];
+  const pii = { action: 'audit', starterPatterns: [], customPatterns };
+  return { messages: { pii }, files: { pii }, toolArguments: { pii } };
+}
+
 /** MCP servers that a person signs in to. */
 const SIGNED_IN = new Set(['locked', 'renewed']);
 
@@ -88,6 +104,7 @@ export function createConfig(
     audited,
     limited,
     filtered,
+    reported,
     delegated,
     exhibits,
     signIn,
@@ -96,6 +113,7 @@ export function createConfig(
     code,
     hook,
     stable,
+    timed,
     enforced,
     stored,
     holds,
@@ -162,6 +180,7 @@ export function createConfig(
         },
       },
     }),
+    ...(reported && { filters: createReported() }),
     interface: {
       remoteAgents: { use: true, create: true },
       schedules: {
@@ -268,6 +287,7 @@ export function createConfig(
           },
         }),
         ...(stable && { promptCache: { stableContext: true } }),
+        ...(timed && { promptMessageTimestamps: true }),
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: {
           background: { enabled: true },

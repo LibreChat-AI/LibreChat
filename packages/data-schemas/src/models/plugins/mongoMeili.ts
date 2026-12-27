@@ -1098,7 +1098,11 @@ const createMeiliMongooseModel = ({
         let moreDocuments = true;
 
         while (moreDocuments) {
-          const batch = await index.getDocuments({ limit: batchSize, offset });
+          const batch = await index.getDocuments({
+            limit: batchSize,
+            offset,
+            fields: [primaryKey],
+          });
           if (batch.results.length === 0) {
             moreDocuments = false;
             break;

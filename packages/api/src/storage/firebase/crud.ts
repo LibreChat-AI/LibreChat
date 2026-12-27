@@ -9,12 +9,10 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 const defaultBasePath = 'images';
 
-class FirebaseDownloadURLError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'FirebaseDownloadURLError';
-  }
-}
+type BufferUpload = SaveBufferParams & {
+  /** The name was minted for this write, so an object left without a URL is removed. */
+  fresh?: boolean;
+};
 
 export interface FirebaseUploadDeps {
   /** Resolves the configured storage instance, or null when Firebase is not set up. */
@@ -23,7 +21,7 @@ export interface FirebaseUploadDeps {
 
 export interface FirebaseUploads {
   getFirebaseURL(params: { fileName: string; basePath?: string }): Promise<string | null>;
-  saveBufferToFirebase(params: SaveBufferParams): Promise<string>;
+  saveBufferToFirebase(params: BufferUpload): Promise<string>;
   uploadFileToFirebase(params: UploadFileParams): Promise<UploadResult>;
   deleteFirebaseObject(params: StoredObjectRef): Promise<void>;
 }
@@ -63,7 +61,8 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
     buffer,
     fileName,
     basePath = defaultBasePath,
-  }: SaveBufferParams): Promise<string> {
+    fresh = false,
+  }: BufferUpload): Promise<string> {
     const storage = getStorage();
     if (!storage) {
       throw new Error('Firebase is not initialized');
@@ -74,9 +73,10 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
 
     const downloadURL = await getFirebaseURL({ fileName, basePath: `${basePath}/${userId}` });
     if (!downloadURL) {
-      throw new FirebaseDownloadURLError(
-        '[saveBufferToFirebase] Firebase returned no download URL',
-      );
+      if (fresh) {
+        await deleteFirebaseObject({ userId, fileName, basePath });
+      }
+      throw new Error('[saveBufferToFirebase] Firebase returned no download URL');
     }
     return downloadURL;
   }
@@ -129,12 +129,10 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
         buffer: inputBuffer,
         fileName,
         basePath,
+        fresh: true,
       });
       return { filepath: downloadURL, bytes };
     } catch (err) {
-      if (err instanceof FirebaseDownloadURLError) {
-        await deleteFirebaseObject({ userId, fileName, basePath });
-      }
       logger.error('[uploadFileToFirebase] Error saving file buffer to Firebase:', err);
       try {
         if (file && file.path) {

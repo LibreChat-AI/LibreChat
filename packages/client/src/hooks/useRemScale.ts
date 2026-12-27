@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import { getRemScale, invalidateRemScale } from '~/utils/remScale';
 
+const listeners = new Set<() => void>();
+let observer: MutationObserver | undefined;
+
 /**
  * Watches the root element rather than the stored preference, so the value is
  * already correct on the render that follows a scale change, including one that
@@ -10,12 +13,24 @@ const subscribe = (onStoreChange: () => void): (() => void) => {
   if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
     return () => undefined;
   }
-  const observer = new MutationObserver(() => {
+  if (!observer) {
+    observer = new MutationObserver(() => {
+      invalidateRemScale();
+      listeners.forEach((notify) => notify());
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+    // The root may have changed between the first render and subscription.
     invalidateRemScale();
-    onStoreChange();
-  });
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
-  return () => observer.disconnect();
+  }
+  listeners.add(onStoreChange);
+  return () => {
+    listeners.delete(onStoreChange);
+    if (listeners.size === 0) {
+      observer?.disconnect();
+      observer = undefined;
+      invalidateRemScale();
+    }
+  };
 };
 
 /**
