@@ -539,11 +539,15 @@ export const useAutoSave = ({
      * conversation's record, which by then was their only copy.
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
-    if (startsRun || endsRun) {
+    /* Leaving a running chat for an idle one looks like its run ending, so only the chat that
+     * holds the copy can end it. */
+    if (startsRun) {
       carriedRef.current = {
         id: conversationDraftId ?? '',
-        text: startsRun ? (textAreaRef?.current?.value ?? '') : '',
+        text: textAreaRef?.current?.value ?? '',
       };
+    } else if (endsRun && carriedRef.current.id === conversationDraftId) {
+      carriedRef.current = { id: '', text: '' };
     }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&
