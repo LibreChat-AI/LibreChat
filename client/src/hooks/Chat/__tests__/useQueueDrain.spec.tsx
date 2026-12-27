@@ -1058,6 +1058,50 @@ describe('useQueueDrain', () => {
     ]);
   });
 
+  it.each(['queued', 'admitted'] as const)(
+    'holds a local message from before the stop when the server owns the next one, %s',
+    async (status) => {
+      const before = { ...queuedMessage('q1', 'before'), expectedPredecessorCreatedAt: 41 };
+      const after = {
+        ...queuedMessage('q2', 'after'),
+        clientRequestId: 'after-1',
+        expectedPredecessorCreatedAt: 41,
+        afterStop: true,
+        server: { id: 'server-turn', status: 'queued' as const, revision: 1 },
+      };
+      const { ask, setters } = setup(() => {
+        const store = getDefaultStore();
+        if (status === 'queued') {
+          store.set(queuedMessagesByConvoId(CONVO_ID), [before, after]);
+          return;
+        }
+        store.set(queuedMessagesByConvoId(CONVO_ID), [before]);
+        store.set(settledQueuedTurnReceiptsByConvoId(CONVO_ID), [
+          {
+            clientRequestId: 'after-1',
+            status: 'admitted',
+            effectivePredecessorCreatedAt: 41,
+            afterStop: true,
+          },
+        ]);
+      });
+
+      act(() => {
+        setters.setRunEnd!(runEnd({ outcome: 'aborted', generationCreatedAt: 41 }));
+      });
+      const held = { ...before, needsExplicitSend: true, heldByUser: true };
+      await waitFor(() => expect(setters.queueRef?.current?.[0]).toEqual(held));
+
+      act(() => {
+        getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [held]);
+        setters.setRunEnd!(runEnd({ outcome: 'completed', generationCreatedAt: 42 }));
+      });
+      await waitFor(() => expect(setters.runEnd).toBeNull());
+      expect(ask).not.toHaveBeenCalled();
+      expect(setters.queueRef?.current).toEqual([held]);
+    },
+  );
+
   it('keeps a message sent after one stop when a later run is stopped', async () => {
     const { ask, setters } = setup(() => {
       getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [

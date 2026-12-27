@@ -19,6 +19,7 @@ import {
   batchFileIds,
   pickDrainable,
   isSentAfterStop,
+  isStopPassed,
   holdBeforeStop,
   isBoundaryAdmitted,
   insertQueuedOrigin,
@@ -216,6 +217,18 @@ export default function useQueueDrain(
     }
 
     const shouldMigrate = end.startedAsNewConvo === true && conversationId !== Constants.NEW_CONVO;
+    const drainsAll = end.outcome === 'completed' || interruptArmed;
+    const settledReceipts = jotaiStore.get(settledQueuedTurnReceiptsByConvoId(conversationId));
+    if (!drainsAll) {
+      const owners = [
+        queuedMessagesByConvoId(conversationId),
+        ...(shouldMigrate ? [queuedMessagesByConvoId(Constants.NEW_CONVO)] : []),
+      ];
+      const rows = owners.flatMap((owner) => jotaiStore.get(owner));
+      if (isStopPassed(end, rows, settledReceipts)) {
+        owners.forEach((owner) => jotaiStore.set(owner, (queue) => holdBeforeStop(queue, end)));
+      }
+    }
     const allNewRows = shouldMigrate
       ? jotaiStore.get(queuedMessagesByConvoId(Constants.NEW_CONVO))
       : [];
@@ -227,9 +240,7 @@ export default function useQueueDrain(
      * must still outrank an ordinary follow-up captured under NEW_CONVO. */
     const merged = shouldMigrate ? mergeQueuedMessages(newConvoQueue, ownQueue) : ownQueue;
 
-    const drainsAll = end.outcome === 'completed' || interruptArmed;
     const shouldDrain = drainsAll || merged.some((item) => isSentAfterStop(item, end));
-    const settledReceipts = jotaiStore.get(settledQueuedTurnReceiptsByConvoId(conversationId));
     const pendingEnqueueIds = jotaiStore.get(pendingQueuedTurnEnqueueIdsByConvoId(conversationId));
     const consumedByServerAdmission = isBoundaryAdmitted(settledReceipts, end.generationCreatedAt);
     const consumeEnd = () => {
@@ -332,10 +343,7 @@ export default function useQueueDrain(
       jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);
     }
     if (remainder.length !== ownQueue.length || shouldMigrate || next != null) {
-      /** The end of the message sent now must not send what the stop holds. */
-      const kept =
-        next != null && !drainsAll ? remainder.map((item) => holdBeforeStop(item, end)) : remainder;
-      jotaiStore.set(queuedMessagesByConvoId(conversationId), kept);
+      jotaiStore.set(queuedMessagesByConvoId(conversationId), remainder);
     }
     return next != null && origin != null
       ? {

@@ -123,11 +123,33 @@ export const isSentAfterStop = (item: QueuedMessage, end: RunEnd): boolean =>
   end.generationCreatedAt != null &&
   item.expectedPredecessorCreatedAt === end.generationCreatedAt;
 
-/** Keeps a message queued before a stop for its sender once a later one goes past it. */
-export const holdBeforeStop = (item: QueuedMessage, end: RunEnd): QueuedMessage =>
-  isSentAfterStop(item, end) || item.needsExplicitSend === true
-    ? item
-    : { ...item, needsExplicitSend: true, heldByUser: true };
+/** Keeps what was queued before a stop for its sender once a later message goes past it: the end
+ *  of that message must not send it. A server-owned row is held by the server. */
+export function holdBeforeStop(queue: QueuedMessage[], end: RunEnd): QueuedMessage[] {
+  const isLoose = (item: QueuedMessage) =>
+    item.server == null &&
+    item.heldFirstTurn == null &&
+    item.needsExplicitSend !== true &&
+    !isSentAfterStop(item, end);
+  return queue.some(isLoose)
+    ? queue.map((item) =>
+        isLoose(item) ? { ...item, needsExplicitSend: true, heldByUser: true } : item,
+      )
+    : queue;
+}
+
+/** Whether a message sent after this stop goes past what was queued before it: one that still
+ *  waits, or one the server has already started. */
+export const isStopPassed = (
+  end: RunEnd,
+  queue: QueuedMessage[],
+  receipts: SettledQueuedTurnReceipt[],
+): boolean =>
+  end.outcome === 'aborted' &&
+  (queue.some((item) => isSentAfterStop(item, end)) ||
+    receipts.some(
+      (receipt) => receipt.afterStop === true && consumesBoundary(receipt, end.generationCreatedAt),
+    ));
 
 /**
  * The server-owned row the backend will admit behind a run that just

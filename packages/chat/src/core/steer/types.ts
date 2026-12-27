@@ -155,6 +155,8 @@ export type SettledQueuedTurnReceipt = {
   status: 'admitted' | 'admitted_pending_boundary' | 'indeterminate' | 'cancelled' | 'dead';
   effectivePredecessorCreatedAt?: number;
   rootPredecessor?: true;
+  /** Sent after the stop of the run it was queued behind. */
+  afterStop?: true;
   boundaryConsumed?: boolean;
 };
 

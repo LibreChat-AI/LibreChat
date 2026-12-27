@@ -62,6 +62,7 @@ function settledEvidenceForReceipt(
         effectivePredecessorCreatedAt: receipt.effectivePredecessorCreatedAt,
       }),
       ...(receipt.rootPredecessor === true && { rootPredecessor: true }),
+      ...(receipt.afterStop === true && { afterStop: true }),
     };
   }
   if (receipt.status === 'admitted') {
