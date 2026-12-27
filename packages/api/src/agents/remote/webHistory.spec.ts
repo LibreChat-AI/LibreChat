@@ -105,6 +105,25 @@ it('leaves out the files the agent does not send again, and says that there were
   expect(without.getOwnedFileContents).not.toHaveBeenCalled();
 });
 
+it('counts its files together with those of API callers for the size limit of a turn', async () => {
+  const limit = 1 / 1024;
+  const fileConfig = { endpoints: { [Providers.OPENAI]: { fileLimit: 1, totalSizeLimit: limit } } };
+  const { host, getDownloadStream } = createHost();
+  host.req.config = { ...host.req.config, fileConfig } as ServerRequest['config'];
+  const messages = [user('Look', attach(notes, picture))];
+  const free = 1024 - notes.bytes - picture.bytes;
+  const sent = (bytes: number) => [{ bytes, type: 'application/pdf' }];
+
+  const fits = await restoreWebMessages(messages, host, sent(free));
+  expect(fits.files).toHaveLength(2);
+  getDownloadStream.mockClear();
+  await expect(restoreWebMessages(messages, host, sent(free + 1))).rejects.toMatchObject({
+    limitType: 'bytes',
+    status: 413,
+  });
+  expect(getDownloadStream).not.toHaveBeenCalled();
+});
+
 it('names a file that is gone from storage and goes on', async () => {
   const { host, getDownloadStream } = createHost();
   getDownloadStream.mockRejectedValue(new AttachmentObjectNotFoundError('images/grey.png'));

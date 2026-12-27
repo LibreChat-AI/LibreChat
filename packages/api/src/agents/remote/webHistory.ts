@@ -7,6 +7,7 @@ import type { DocumentRecipient } from '~/files/encode/document';
 import type { WebMessageExtras } from '../responses/foreground';
 import type { InternalMessage } from '../responses/service';
 import type { StrategyFunctions } from '~/types/files';
+import type { AdmittedFileSize } from './documents';
 import type { PromptRow } from '../historyPrompt';
 import type { ServerRequest } from '~/types/http';
 import {
@@ -52,6 +53,7 @@ function hasExtras({ files, quotes, trigger }: WebMessageExtras): boolean {
 async function readFiles(
   messages: readonly WebMessageExtras[],
   { req, principal, primaryConfig: agent, getOwnedFileContents }: WebHistoryHost,
+  others: readonly AdmittedFileSize[],
 ): Promise<IMongoFile[][]> {
   if (agent.resendFiles === false) return [];
   const seen = new Set(agent.excludedFiles);
@@ -75,12 +77,16 @@ async function readFiles(
     skipTotalSizeLimit: true,
     preserveTextSources: true,
   });
-  assertAgentAttachmentLimits({
-    req,
-    endpoint,
-    attachments: files,
-    historicalFileIds: new Set(ids),
-  });
+  /** The files of API callers share the turn's size limit. How many a request may send was checked
+   *  with them, and earlier files don't count for that. */
+  if (files.length) {
+    assertAgentAttachmentLimits({
+      req,
+      endpoint,
+      attachments: [...files, ...others],
+      enforceAttachmentCount: false,
+    });
+  }
   const byId = new Map(files.map((file) => [file.file_id, file]));
   return idsByMessage.map((own) => own.flatMap((id) => byId.get(id) ?? []));
 }
@@ -128,14 +134,16 @@ async function encodeMedia(
 /**
  * Puts back into earlier messages of web chat what the model read with them there: their files,
  * quotes and events. Messages that came in through the API keep what `prepareStoredResponseFileTurn`
- * restored. `files` are those that were sent again, for the checks on what reaches the model.
+ * restored. `others` are the files of those and of the request itself, which count for the same size
+ * limit. `files` are those that were sent again, for the checks on what reaches the model.
  */
 export async function restoreWebMessages<T extends InternalMessage & WebMessageExtras>(
   messages: T[],
   host: WebHistoryHost,
+  others: readonly AdmittedFileSize[] = [],
 ): Promise<{ messages: T[]; files: IMongoFile[] }> {
   if (!messages.some(hasExtras)) return { messages, files: [] };
-  const files = await readFiles(messages, host);
+  const files = await readFiles(messages, host, others);
   const restored = await Promise.all(
     messages.map(async (row, i) => {
       if (!hasExtras(row)) return row;

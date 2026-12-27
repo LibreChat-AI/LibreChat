@@ -50,6 +50,9 @@ import { resolveVision } from '~/endpoints/vision';
 import { validateImage } from '~/files/validation';
 import { sniffImageMimeType } from '~/files/mime';
 
+/** What a file adds to the size limit of a turn. One sent several times counts each time. */
+export type AdmittedFileSize = { bytes: number; type?: string };
+
 export interface FileInputHost {
   req: ServerRequest;
   signal?: AbortSignal;
@@ -57,6 +60,8 @@ export interface FileInputHost {
   documentDigests?: Map<object, string>;
   /** Receives the files of function results that this request leaves out. */
   leftOut?: Set<object>;
+  /** Receives the sizes of the files that the request sends, once all of them are admitted. */
+  admittedFiles?: AdmittedFileSize[];
   /** File parts decoded from authenticated response history for this execution. */
   replayedParts?: ReadonlySet<object>;
   principal: FileOwnerScope;
@@ -717,6 +722,16 @@ export async function resolveRemoteInputFiles(
     }),
   ];
   if (!host || !(entries.length || notes.size)) return;
+  host.admittedFiles?.push(
+    ...entries.map(
+      ([
+        ,
+        {
+          file: { bytes, type },
+        },
+      ]) => ({ bytes, type }),
+    ),
+  );
 
   const ordered = { content: entries.map(([, { block }]) => block) };
   dedupeDocumentNames([ordered], activeRecipients(host));

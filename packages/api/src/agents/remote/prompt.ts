@@ -548,7 +548,7 @@ export async function prepareRemoteResponsePrompt<
     conversationId: params.conversationId,
     host: deps.files,
   });
-  const history = await restoreWebMessages(turn.previousMessages, deps.files);
+  const history = await restoreWebMessages(turn.previousMessages, deps.files, turn.files);
   const prompt = prepareResponseRunPrompt(
     {
       ...params,
