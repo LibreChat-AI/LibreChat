@@ -198,6 +198,8 @@ export interface Setup {
   filtered?: boolean;
   /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
   reported?: boolean;
+  /** Addresses in a person's own text are replaced before anything reads it. */
+  redacted?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
