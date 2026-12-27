@@ -8254,6 +8254,52 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         const response = mockRes.json.mock.calls[0][0];
         expect(response.instructionsPrompt).toEqual(instructionsPrompt);
       });
+
+      test('keeps the previous avatar and removes the replacement when persisting the agent fails', async () => {
+        const db = require('~/models');
+        const oldAvatar = {
+          filepath: '/images/user-1/agent-a1-avatar-1000.png?manual=false',
+          source: FileSources.local,
+        };
+        const newAvatarUrl = '/images/user-1/agent-a1-avatar-2000.png?manual=false';
+        const deleteFile = jest.fn().mockResolvedValue(undefined);
+        const processAvatar = jest.fn().mockResolvedValue(newAvatarUrl);
+        getStrategyFunctions.mockReturnValue({ processAvatar, deleteFile });
+
+        const agent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: mockReq.user.id,
+          name: 'Avatar Persist Failure Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          avatar: oldAvatar,
+        });
+        const updateSpy = jest
+          .spyOn(db, 'updateAgent')
+          .mockRejectedValueOnce(new Error('database write failed'));
+
+        mockReq.params = { agent_id: agent.id };
+        mockReq.file = { path: createTempAvatarFile(), originalname: 'avatar.png' };
+
+        try {
+          await uploadAgentAvatarHandler(mockReq, mockRes);
+        } finally {
+          updateSpy.mockRestore();
+        }
+
+        expect(mockRes.status).toHaveBeenCalledWith(500);
+        expect(deleteFile).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ filepath: oldAvatar.filepath }),
+        );
+        expect(deleteFile).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ filepath: newAvatarUrl }),
+        );
+        const persisted = await Agent.findOne({ id: agent.id }).lean();
+        expect(persisted.avatar).toEqual(oldAvatar);
+      });
     });
 
     describe('role gate (PROMPTS USE)', () => {

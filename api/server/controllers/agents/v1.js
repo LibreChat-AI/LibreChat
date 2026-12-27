@@ -6,6 +6,7 @@ const {
   updateAgent,
   refreshAgentS3AvatarUrl,
   persistAgentWithCopiedS3Avatar,
+  replaceAgentAvatar,
   toCreatedAgent,
   sendAgentRefusal,
   checkAgentContent,
@@ -1002,36 +1003,23 @@ const uploadAgentAvatarHandler = async (req, res) => {
       tenantId: req.user.tenantId,
     });
 
-    const image = {
-      filepath: avatarUrl,
-      source: fileStrategy,
-    };
-
-    let _avatar = existingAgent.avatar;
-
-    if (_avatar && _avatar.source) {
-      const { deleteFile } = getStrategyFunctions(_avatar.source);
-      try {
-        await deleteFile(req, {
-          filepath: _avatar.filepath,
-          user: req.user.id,
-          tenantId: req.user.tenantId,
-        });
-        await db.deleteFileByFilter({ user: req.user.id, filepath: _avatar.filepath });
-      } catch (error) {
-        logger.error('[/:agent_id/avatar] Error deleting old avatar', error);
-      }
-    }
-
-    const data = {
-      avatar: {
-        filepath: image.filepath,
-        source: image.source,
+    const updatedAgent = await replaceAgentAvatar({
+      req,
+      agentId: agent_id,
+      previous: existingAgent.avatar,
+      next: {
+        filepath: avatarUrl,
+        source: fileStrategy,
       },
-    };
-
-    const updatedAgent = await db.updateAgent({ id: agent_id }, data, {
-      updatingUserId: req.user.id,
+      userId: req.user.id,
+      tenantId: req.user.tenantId,
+      updateAgent: (data) =>
+        db.updateAgent({ id: agent_id }, data, {
+          updatingUserId: req.user.id,
+        }),
+      getAgent: () => db.getAgent({ id: agent_id }),
+      getDeleter: (source) => getStrategyFunctions(source)?.deleteFile,
+      deleteFileByFilter: db.deleteFileByFilter,
     });
     await attachOwnerContacts([updatedAgent]);
 

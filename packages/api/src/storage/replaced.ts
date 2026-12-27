@@ -101,3 +101,121 @@ export async function deleteReplacedAvatar({
   }
   await deleteStoredAvatar({ ...params, next });
 }
+
+export type StoredAgentAvatar = {
+  filepath?: string | null;
+  source?: string | null;
+};
+
+type AgentAvatarDeleter = (
+  req: unknown,
+  file: { file_id: string; filepath: string; user: string; tenantId?: string },
+) => Promise<unknown>;
+
+function getAvatarStoragePath(filepath: string): string {
+  const stored = readStoredPath(filepath);
+  if (stored) {
+    return stored.pathname;
+  }
+  const queryIdx = filepath.indexOf('?');
+  return queryIdx === -1 ? filepath : filepath.slice(0, queryIdx);
+}
+
+function isSameAgentAvatar(
+  first?: StoredAgentAvatar | null,
+  second?: StoredAgentAvatar | null,
+): boolean {
+  if (!first?.filepath || !second?.filepath || first.source !== second.source) {
+    return false;
+  }
+  return getAvatarStoragePath(first.filepath) === getAvatarStoragePath(second.filepath);
+}
+
+/**
+ * Persists a newly uploaded agent avatar before deleting the previous one.
+ *
+ * - Rejects before updating the agent or deleting the previous file when the replacement URL is missing.
+ * - If saving the agent fails, leaves the previous avatar untouched and deletes the newly uploaded
+ *   replacement only when the stored agent does not point to it.
+ * - Only after the agent write succeeds, deletes the previous avatar (when distinct from the
+ *   replacement); cleanup errors are logged and never turn a saved update into a failure.
+ */
+export async function replaceAgentAvatar<TAgent>({
+  req,
+  agentId,
+  previous,
+  next,
+  userId,
+  tenantId,
+  updateAgent,
+  getAgent,
+  getDeleter,
+  deleteFileByFilter,
+}: {
+  req: unknown;
+  agentId: string;
+  previous?: StoredAgentAvatar | null;
+  next: { filepath?: string | null; source: string };
+  userId: string;
+  tenantId?: string;
+  updateAgent: (data: { avatar: { filepath: string; source: string } }) => Promise<TAgent | null>;
+  getAgent?: () => Promise<{ avatar?: StoredAgentAvatar | null } | null>;
+  getDeleter: (source: string) => AgentAvatarDeleter | null | undefined;
+  deleteFileByFilter?: (filter: { user: string; filepath: string }) => Promise<unknown>;
+}): Promise<TAgent> {
+  if (!next.filepath || !next.source) {
+    throw new Error('Avatar upload returned no file path');
+  }
+
+  const nextAvatar = { filepath: next.filepath, source: next.source };
+  const sameAsPrevious = isSameAgentAvatar(previous, nextAvatar);
+  let updatedAgent: TAgent | null;
+
+  try {
+    updatedAgent = await updateAgent({ avatar: nextAvatar });
+    if (!updatedAgent) {
+      throw new Error('Failed to update agent avatar');
+    }
+  } catch (updateError) {
+    if (!sameAsPrevious) {
+      try {
+        const current = getAgent ? await getAgent() : null;
+        if (!isSameAgentAvatar(current?.avatar, nextAvatar)) {
+          await getDeleter(nextAvatar.source)?.(req, {
+            file_id: '',
+            filepath: nextAvatar.filepath,
+            user: userId,
+            tenantId,
+          });
+        }
+      } catch (cleanupError) {
+        logger.error(
+          `[replaceAgentAvatar] Error removing uncommitted replacement avatar (${agentId})`,
+          getSafeErrorMetadata(cleanupError),
+        );
+      }
+    }
+    throw updateError;
+  }
+
+  if (previous?.source && previous.filepath && !sameAsPrevious) {
+    try {
+      await getDeleter(previous.source)?.(req, {
+        file_id: '',
+        filepath: previous.filepath,
+        user: userId,
+        tenantId,
+      });
+      if (deleteFileByFilter) {
+        await deleteFileByFilter({ user: userId, filepath: previous.filepath });
+      }
+    } catch (error) {
+      logger.error(
+        `[replaceAgentAvatar] Error deleting old avatar (${agentId})`,
+        getSafeErrorMetadata(error),
+      );
+    }
+  }
+
+  return updatedAgent;
+}
