@@ -127,11 +127,12 @@ describe('duplicateAgentHandler — action domain extraction', () => {
       agent_id: originalAgentId,
       metadata: { domain: 'api.example.com' },
     });
-    const createAgent = jest
-      .spyOn(mongoose.models.Agent, 'create')
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Code environment is being removed'), { statusCode: 409 }),
-      );
+    const createAgent = jest.spyOn(mongoose.models.Agent, 'create').mockRejectedValueOnce(
+      Object.assign(new Error('Code environment is being removed'), {
+        name: 'CodeEnvironmentReferenceError',
+        statusCode: 409,
+      }),
+    );
     const req = {
       params: { id: agent.id },
       user: { id: userId.toString() },

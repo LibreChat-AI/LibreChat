@@ -455,6 +455,7 @@ export async function planActionSaveForRequest(
     getActions?: (
       query: { actionId: string[]; agentId: string },
       sensitive: boolean,
+      options?: { primary?: boolean },
     ) => Promise<SiblingActionForUpdate[]>;
   },
 ): Promise<(PlannedAgentActionUpdate & { isNew: boolean }) | null> {
@@ -471,6 +472,7 @@ export async function planActionSaveForRequest(
       const siblingActions = await deps.getActions(
         { actionId: siblingIds, agentId: saveParams.agentId },
         true,
+        { primary: true },
       );
       saveParams = { ...saveParams, siblingActions };
     }
@@ -506,6 +508,7 @@ export async function deleteActionAndCredentials(
     getActions: (
       query: { actionId: string; agentId: string },
       sensitive: boolean,
+      options?: { primary?: boolean },
     ) => Promise<
       Array<{
         action_id: string;
@@ -513,7 +516,7 @@ export async function deleteActionAndCredentials(
     >;
   },
 ): Promise<boolean> {
-  const actions = await deps.getActions({ actionId, agentId }, true);
+  const actions = await deps.getActions({ actionId, agentId }, true, { primary: true });
   if (!actions.some((action) => action.action_id === actionId)) return false;
   await Promise.all(buildActionOAuthTokenDeleteQueries(actionId).map(deps.deleteTokens));
   return Boolean(await deps.deleteAction({ actionId, agentId }));
@@ -538,6 +541,7 @@ export async function deleteActionForRequest(
     getActions: (
       query: { actionId: string | string[]; agentId: string },
       sensitive: boolean,
+      options?: { primary?: boolean },
     ) => Promise<
       Array<{
         action_id: string;
@@ -554,7 +558,9 @@ export async function deleteActionForRequest(
       .filter((ref): ref is { domain: string; actionId: string } => ref != null);
     const queryActionId =
       remainingRefs.length > 0 ? [actionId, ...remainingRefs.map((ref) => ref.actionId)] : actionId;
-    const existingActions = await deps.getActions({ actionId: queryActionId, agentId }, true);
+    const existingActions = await deps.getActions({ actionId: queryActionId, agentId }, true, {
+      primary: true,
+    });
     const actionById = new Map(existingActions.map((action) => [action.action_id, action]));
     const targetAction = actionById.get(actionId);
     const targetOwner = compileActionOwnership({

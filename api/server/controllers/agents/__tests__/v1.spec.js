@@ -229,6 +229,6 @@ describe('duplicateAgent', () => {
     await duplicateAgent(req, res);
 
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Database error' });
+    expect(res.json).toHaveBeenCalledWith({ error: 'Failed to duplicate agent' });
   });
 });

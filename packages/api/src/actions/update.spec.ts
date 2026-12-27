@@ -38,6 +38,7 @@ import {
   planAgentActionUpdate,
   getAgentActionWriteStatus,
   planActionSave,
+  planActionSaveForRequest,
   removeAgentActionRef,
 } from './update';
 
@@ -576,6 +577,7 @@ describe('action tool ownership across delete, update, and add', () => {
 
       if (op.kind === 'delete') {
         let updatedTools = storedTools;
+        const primaryReads: Array<boolean | undefined> = [];
         await deleteActionForRequest(
           {
             agentId: 'agent-1',
@@ -590,12 +592,14 @@ describe('action tool ownership across delete, update, and add', () => {
             },
             deleteAction: async () => true,
             deleteTokens: async () => undefined,
-            getActions: async ({ actionId }) => {
+            getActions: async ({ actionId }, _sensitive, options) => {
+              primaryReads.push(options?.primary);
               const ids = Array.isArray(actionId) ? actionId : [actionId];
               return storedDocs.filter((doc) => ids.includes(doc.action_id));
             },
           },
         );
+        expect(primaryReads.every((flag) => flag === true)).toBe(true);
         expect(updatedTools).toEqual(expectedTools);
         return;
       }
@@ -630,6 +634,33 @@ describe('action tool ownership across delete, update, and add', () => {
     } finally {
       mutableConstants.ENCODED_DOMAIN_LENGTH = originalLength;
     }
+  });
+
+  it('reads sibling ownership metadata from the primary when planning a save', async () => {
+    const getActions = jest.fn(async () => []);
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await planActionSaveForRequest(
+      {
+        agentId: 'agent-1',
+        agentActions: [`${weather}_action_a2`],
+        agentTools: [`getForecast_action_${weather}`],
+        incomingFunctions: [toolFor('getWeather')],
+        incomingMetadata: {
+          domain: 'https://weather.example.com',
+          raw_spec: specFor('https://weather.example.com', ['getWeather']),
+        },
+        encodedDomain: weather,
+        legacyDomain: legacyHttps,
+        createId: () => 'a1',
+      },
+      { actions: { allowedDomains: ['only-allowed.invalid'] } },
+      res as never,
+      { getActions },
+    );
+
+    expect(getActions).toHaveBeenCalledWith({ actionId: ['a2'], agentId: 'agent-1' }, true, {
+      primary: true,
+    });
   });
 });
 
