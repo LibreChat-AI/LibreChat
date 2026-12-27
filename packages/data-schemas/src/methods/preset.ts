@@ -151,12 +151,6 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       update.order = 0;
       delete unset.defaultPreset;
       delete unset.order;
-
-      /** One write demotes every other default, instead of a read then a by-id update. */
-      await Preset.updateMany(
-        { user, defaultPreset: true, ...(presetId != null && { presetId: { $ne: presetId } }) },
-        { $unset: { defaultPreset: '', order: '' } },
-      );
     } else if (defaultPreset === false) {
       delete update.defaultPreset;
       delete update.order;
@@ -168,10 +162,36 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
     if (Object.keys(unset).length > 0) {
       setter.$unset = unset;
     }
-    return await Preset.findOneAndUpdate({ presetId, user }, setter, {
+    const saved = await Preset.findOneAndUpdate({ presetId, user }, setter, {
       returnDocument: 'after',
       upsert: true,
     });
+
+    if (defaultPreset && saved?._id) {
+      const demoteFilter: Record<string, unknown> = {
+        user,
+        defaultPreset: true,
+        _id: { $ne: saved._id },
+      };
+      if (saved.updatedAt != null) {
+        demoteFilter.$or = [
+          { updatedAt: { $lt: saved.updatedAt } },
+          { updatedAt: { $exists: false } },
+          { updatedAt: null },
+        ];
+      }
+      try {
+        await Preset.updateMany(
+          demoteFilter,
+          { $unset: { defaultPreset: '', order: '' } },
+          { timestamps: false },
+        );
+      } catch (error) {
+        logger.error('[savePreset] Error demoting previous default presets', error);
+      }
+    }
+
+    return saved;
   }
 
   /**
