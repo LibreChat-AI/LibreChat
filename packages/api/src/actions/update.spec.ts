@@ -32,6 +32,7 @@ import { AuthTypeEnum, AuthorizationTypeEnum } from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
 import {
   buildActionOAuthTokenDeleteQueries,
+  deleteActionForRequest,
   legacyActionDomainEncode,
   listEditableAttachedActions,
   planAgentActionUpdate,
@@ -40,20 +41,27 @@ import {
   removeAgentActionRef,
 } from './update';
 
-const specFor = (serverUrl: string, operationId = 'echoMessage'): string =>
-  JSON.stringify({
+const specFor = (serverUrl: string, operationIds: string | string[] = 'echoMessage'): string => {
+  const ops = Array.isArray(operationIds) ? operationIds : [operationIds];
+  const paths: Record<
+    string,
+    { get: { operationId: string; responses: Record<number, { description: string }> } }
+  > = {};
+  for (const op of ops) {
+    paths[`/${op}`] = {
+      get: {
+        operationId: op,
+        responses: { 200: { description: 'OK' } },
+      },
+    };
+  }
+  return JSON.stringify({
     openapi: '3.0.0',
     info: { title: 'Action API', version: '1.0.0' },
     servers: [{ url: serverUrl }],
-    paths: {
-      '/echo': {
-        get: {
-          operationId,
-          responses: { 200: { description: 'OK' } },
-        },
-      },
-    },
+    paths,
   });
+};
 
 const toolFor = (name: string) => ({
   function: {
@@ -146,6 +154,46 @@ describe('planAgentActionUpdate', () => {
       'echoMessage_action_other---example---com',
     ]);
   });
+
+  it('keeps a shared same-domain operation when updating one sibling off that operation', () => {
+    const result = planAgentActionUpdate({
+      agentActions: ['api---example---com_action_action-1', 'api---example---com_action_action-2'],
+      agentTools: [
+        'getWeather_action_api---example---com',
+        'getStatus_action_api---example---com',
+        'getForecast_action_api---example---com',
+      ],
+      incomingFunctions: [toolFor('getWeather')],
+      incomingMetadata: {
+        domain: 'https://api.example.com',
+        raw_spec: specFor('https://api.example.com/v1', ['getWeather']),
+      },
+      actionId: 'action-1',
+      requestedActionId: 'action-1',
+      encodedDomain: 'api---example---com',
+      storedAction: {
+        metadata: {
+          domain: 'https://api.example.com',
+          raw_spec: specFor('https://api.example.com/v1', ['getWeather', 'getStatus']),
+        },
+      },
+      siblingActions: [
+        {
+          action_id: 'action-2',
+          metadata: {
+            domain: 'https://api.example.com',
+            raw_spec: specFor('https://api.example.com/v1', ['getForecast', 'getStatus']),
+          },
+        },
+      ],
+    });
+
+    expect(result.tools).toEqual([
+      'getStatus_action_api---example---com',
+      'getForecast_action_api---example---com',
+      'getWeather_action_api---example---com',
+    ]);
+  });
 });
 
 describe('buildActionOAuthTokenDeleteQueries', () => {
@@ -203,6 +251,138 @@ describe('removeAgentActionRef', () => {
     expect(
       removeAgentActionRef(['api_action_target', 'api_action_target-other'], 'target'),
     ).toEqual({ actions: ['api_action_target-other'], domain: 'api' });
+  });
+});
+
+describe('deleteActionForRequest', () => {
+  it('preserves sibling action tools on the same domain, including shared operations, and removes them when the last action is deleted', async () => {
+    const domain = 'api---example---com';
+    const stored = [
+      {
+        action_id: 'action-1',
+        metadata: {
+          domain: 'https://api.example.com',
+          raw_spec: specFor('https://api.example.com/v1', ['getWeather', 'getStatus']),
+        },
+      },
+      {
+        action_id: 'action-2',
+        metadata: {
+          domain: 'https://api.example.com',
+          raw_spec: specFor('https://api.example.com/v1', ['getForecast', 'getStatus']),
+        },
+      },
+    ];
+    let agentState = {
+      actions: [`${domain}_action_action-1`, `${domain}_action_action-2`],
+      tools: [
+        'web_search',
+        `getWeather_action_${domain}`,
+        `getForecast_action_${domain}`,
+        `getStatus_action_${domain}`,
+      ],
+    };
+    const deps = {
+      updateAgent: jest.fn(async (_query, data) => {
+        agentState = data;
+      }),
+      deleteAction: jest.fn(async ({ actionId }) => {
+        const index = stored.findIndex((item) => item.action_id === actionId);
+        if (index >= 0) stored.splice(index, 1);
+        return index >= 0;
+      }),
+      deleteTokens: jest.fn(async () => undefined),
+      getActions: jest.fn(async ({ actionId }) => {
+        const ids = Array.isArray(actionId) ? actionId : [actionId];
+        return stored.filter((item) => ids.includes(item.action_id));
+      }),
+    };
+
+    const first = await deleteActionForRequest(
+      {
+        agentId: 'agent-1',
+        actionId: 'action-1',
+        actions: agentState.actions,
+        tools: agentState.tools,
+        userId: 'user-1',
+      },
+      deps,
+    );
+
+    expect(first).toBe('deleted');
+    expect(agentState.actions).toEqual([`${domain}_action_action-2`]);
+    expect(agentState.tools).toEqual([
+      'web_search',
+      `getForecast_action_${domain}`,
+      `getStatus_action_${domain}`,
+    ]);
+
+    const second = await deleteActionForRequest(
+      {
+        agentId: 'agent-1',
+        actionId: 'action-2',
+        actions: agentState.actions,
+        tools: agentState.tools,
+        userId: 'user-1',
+      },
+      deps,
+    );
+
+    expect(second).toBe('deleted');
+    expect(agentState.actions).toEqual([]);
+    expect(agentState.tools).toEqual(['web_search']);
+  });
+
+  it('keeps shared-domain tools when a surviving sibling lacks a parseable OpenAPI spec', async () => {
+    const domain = 'api---example---com';
+    const stored = [
+      {
+        action_id: 'action-1',
+        metadata: {
+          domain: 'https://api.example.com',
+          raw_spec: specFor('https://api.example.com/v1', ['getWeather', 'getStatus']),
+        },
+      },
+      {
+        action_id: 'action-2',
+        metadata: {
+          domain: 'https://api.example.com',
+        },
+      },
+    ];
+    let agentState = {
+      actions: [`${domain}_action_action-1`, `${domain}_action_action-2`],
+      tools: ['web_search', `getWeather_action_${domain}`, `getStatus_action_${domain}`],
+    };
+
+    const outcome = await deleteActionForRequest(
+      {
+        agentId: 'agent-1',
+        actionId: 'action-1',
+        actions: agentState.actions,
+        tools: agentState.tools,
+        userId: 'user-1',
+      },
+      {
+        updateAgent: async (_query, data) => {
+          agentState = data;
+        },
+        deleteAction: async () => true,
+        deleteTokens: async () => undefined,
+        getActions: async ({ actionId }) => {
+          const ids = Array.isArray(actionId) ? actionId : [actionId];
+          return stored.filter((item) => ids.includes(item.action_id));
+        },
+      },
+    );
+
+    expect(outcome).toBe('deleted');
+    expect(agentState.actions).toEqual([`${domain}_action_action-2`]);
+    expect(agentState.tools).toEqual([
+      'web_search',
+      `getWeather_action_${domain}`,
+      `getStatus_action_${domain}`,
+    ]);
   });
 });
 

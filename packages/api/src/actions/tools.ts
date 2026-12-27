@@ -18,6 +18,7 @@ export type MergeAgentActionToolsParams = {
   previousEncodedDomain?: string;
   previousLegacyDomain?: string;
   previousRawSpec?: string;
+  preservedTools?: ReadonlySet<string>;
 };
 
 const httpMethods = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
@@ -120,6 +121,7 @@ export function mergeAgentActionTools({
   previousEncodedDomain,
   previousLegacyDomain,
   previousRawSpec,
+  preservedTools,
 }: MergeAgentActionToolsParams): string[] {
   const incomingNames = getFunctionNames(incomingFunctions);
   const domainsToReplace = getUniqueValues([
@@ -146,6 +148,10 @@ export function mergeAgentActionTools({
       return false;
     }
 
+    if (preservedTools?.has(tool)) {
+      return true;
+    }
+
     if (toolsToReplace.has(tool)) {
       return false;
     }
@@ -153,7 +159,10 @@ export function mergeAgentActionTools({
     return !actionIdsToReplace.some((id) => tool.includes(id));
   });
 
-  return retainedTools.concat(
-    incomingNames.map((name) => `${name}${actionDelimiter}${encodedDomain}`),
-  );
+  const retainedSet = new Set(retainedTools);
+  const incomingTools = incomingNames
+    .map((name) => `${name}${actionDelimiter}${encodedDomain}`)
+    .filter((tool) => !retainedSet.has(tool));
+
+  return retainedTools.concat(incomingTools);
 }

@@ -152,6 +152,7 @@ router.post(
         },
         appConfig,
         res,
+        { getActions: db.getActions },
       );
       if (!plannedUpdate) return;
       const action_id = plannedUpdate.actionId;
