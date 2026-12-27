@@ -16,7 +16,7 @@ export interface FirebaseUploadDeps {
 
 export interface FirebaseUploads {
   getFirebaseURL(params: { fileName: string; basePath?: string }): Promise<string | null>;
-  saveBufferToFirebase(params: SaveBufferParams): Promise<string | null>;
+  saveBufferToFirebase(params: SaveBufferParams): Promise<string>;
   uploadFileToFirebase(params: UploadFileParams): Promise<UploadResult>;
   deleteFirebaseObject(params: StoredObjectRef): Promise<void>;
 }
@@ -56,7 +56,7 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
     buffer,
     fileName,
     basePath = defaultBasePath,
-  }: SaveBufferParams): Promise<string | null> {
+  }: SaveBufferParams): Promise<string> {
     const storage = getStorage();
     if (!storage) {
       throw new Error('Firebase is not initialized');
@@ -65,7 +65,12 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
     const storageRef = ref(storage, `${basePath}/${userId}/${fileName}`);
     await uploadBytes(storageRef, buffer);
 
-    return await getFirebaseURL({ fileName, basePath: `${basePath}/${userId}` });
+    const downloadURL = await getFirebaseURL({ fileName, basePath: `${basePath}/${userId}` });
+    if (!downloadURL) {
+      await deleteFirebaseObject({ userId, fileName, basePath });
+      throw new Error('[saveBufferToFirebase] Firebase returned no download URL');
+    }
+    return downloadURL;
   }
 
   /**
@@ -117,10 +122,6 @@ export function createFirebaseUploads({ getStorage }: FirebaseUploadDeps): Fireb
         fileName,
         basePath,
       });
-      if (!downloadURL) {
-        await deleteFirebaseObject({ userId, fileName, basePath });
-        throw new Error('[uploadFileToFirebase] Firebase returned no download URL');
-      }
       return { filepath: downloadURL, bytes };
     } catch (err) {
       logger.error('[uploadFileToFirebase] Error saving file buffer to Firebase:', err);
