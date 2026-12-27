@@ -15,8 +15,8 @@ import {
 import { hasActiveFileFieldPolicy, UninspectableFileError } from '~/protection/files';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { SpreadsheetLimitError } from '~/files/documents/workbook';
+import { inspectLargeContent } from '~/protection/runtime';
 import { parseDocument } from '~/files/documents/crud';
-import { inspectContent } from '~/protection/runtime';
 import { parseTextNative } from '~/files/text';
 
 export const UPLOAD_FALLBACK_TEXT_PLANS = {
@@ -133,6 +133,8 @@ export type ResolveUploadFallbackParams = Omit<UploadFallbackTextRoute, 'mimeTyp
   req?: Pick<TurnCaller, 'config'>;
   filters?: FiltersConfig;
   extractors?: UploadFallbackTextExtractors;
+  /** Rejects with its reason when the upload is cancelled, instead of leaving the text out. */
+  signal?: AbortSignal;
 };
 
 /**
@@ -151,6 +153,7 @@ export async function resolveUploadFallback({
   req,
   filters,
   extractors = builtInExtractors,
+  signal,
   ...route
 }: ResolveUploadFallbackParams): Promise<UploadFallbackResult> {
   const plan = getUploadFallbackTextPlan({ ...route, mimeType: file.mimetype });
@@ -191,12 +194,17 @@ export async function resolveUploadFallback({
     if (
       filters != null &&
       hasActiveFileFieldPolicy(filters, ['extracted_text']) &&
-      inspectContent(extractFileContent({ extractedText: text }), { filters }) != null
+      (await inspectLargeContent(
+        extractFileContent({ extractedText: text }),
+        { filters },
+        signal,
+      )) != null
     ) {
       return skip('extracted text matched a content policy');
     }
     return { text };
   } catch (error) {
+    signal?.throwIfAborted();
     return skip('extraction failed', error);
   }
 }
