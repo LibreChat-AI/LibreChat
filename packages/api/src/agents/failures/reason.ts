@@ -15,6 +15,7 @@ import { preflightCode, mcpFailure, MCPRefusal } from '../authority/readiness';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { isMCPInitializationError } from '~/mcp/errors';
 import { getProviderStatus } from '~/utils/errors';
+import { isProviderRateLimit } from './sentence';
 
 const TOOL_FAILURES: Record<Exclude<ScheduleMCPStatus, 'ready'>, ChannelRunFailureCode> = {
   mcp_reauth_required: 'tool_sign_in',
@@ -62,7 +63,7 @@ function providerFailure(upstream: object): ChannelRunFailureCode | undefined {
     return 'model_unavailable';
   if (status === 413 || (upstream as { code?: unknown }).code === 'context_length_exceeded')
     return 'input_too_long';
-  if (status === 429 || (status != null && status >= 500)) return 'model_busy';
+  if (isProviderRateLimit(upstream) || (status != null && status >= 500)) return 'model_busy';
   return getModelStreamFailure(upstream) ? 'model_busy' : undefined;
 }
 

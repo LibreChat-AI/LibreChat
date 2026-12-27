@@ -191,6 +191,18 @@ describe('LangChain provider error text', () => {
       );
     });
 
+    it('drops the status a tagged error opens with when it carries none', () => {
+      const error = Object.assign(new Error('404 The model is not served here.'), {
+        lc_error_code: 'MODEL_NOT_FOUND',
+      });
+      expect(resolveLangChainError(error, { includeProviderMessage: true })).toBe(
+        JSON.stringify({
+          type: ErrorTypes.MODEL_NOT_FOUND,
+          info: 'The model is not served here.',
+        }),
+      );
+    });
+
     it('leaves codes without localized copy to the provider message', () => {
       const error = Object.assign(new Error('failed'), { lc_error_code: 'OUTPUT_PARSING_FAILURE' });
       expect(resolveLangChainError(error)).toBeUndefined();

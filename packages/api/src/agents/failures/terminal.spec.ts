@@ -1,6 +1,10 @@
 import { errors } from 'undici';
 import { ProviderTextProtectionError } from '@librechat/agents';
-import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import {
+  ErrorTypes,
+  ViolationTypes,
+  DEFAULT_MAX_PROVIDER_ERROR_CHARS,
+} from 'librechat-data-provider';
 import {
   getUpstreamModelErrorMetadata,
   getUserFacingRequestError,
@@ -820,4 +824,233 @@ it.each([
     expect(shown).toContain('[REDACTED]');
     expect(shown).not.toContain('made-up');
   }
+});
+
+/** The shapes each provider library throws, captured from the libraries against a local server. */
+describe('provider errors a reader is shown', () => {
+  const rateLimit = ErrorTypes.MODEL_RATE_LIMIT;
+
+  function show(failure: object, protectionEnabled = false): string {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled,
+    });
+    observer.modelCallback.handleLLMError(failure);
+    return observer.getUserFacingError(
+      new Error('graph failed', { cause: failure }),
+      () => 'fallback',
+    );
+  }
+
+  function payload(text: string): Record<string, unknown> {
+    return JSON.parse(text.slice(text.indexOf('{')));
+  }
+
+  const failure = (message: string, fields: object = {}) =>
+    Object.assign(new Error(message), fields);
+  const anthropic = (type: string, message: string) =>
+    JSON.stringify({ type: 'error', error: { type, message }, request_id: 'req_01' });
+
+  it.each([
+    [
+      'Google, which tags nothing',
+      failure('[GoogleGenerativeAI Error]: Resource has been exhausted.', { status: 429 }),
+      'Resource has been exhausted.',
+    ],
+    [
+      'Anthropic, whose message is its whole body',
+      failure(`429 ${anthropic('rate_limit_error', 'Number of requests has exceeded.')}`, {
+        status: 429,
+        lc_error_code: 'MODEL_RATE_LIMIT',
+      }),
+      'Number of requests has exceeded.',
+    ],
+    [
+      'Vertex, which puts the body behind a sentence of its own',
+      failure(
+        'Google request failed with status code 429: {"error":{"code":429,"message":"Quota exceeded.","status":"RESOURCE_EXHAUSTED"}}',
+        { response: { status: 429 } },
+      ),
+      'Quota exceeded.',
+    ],
+    [
+      'Bedrock, which keeps the status elsewhere',
+      failure('Too many requests, please wait before trying again.', {
+        name: 'ThrottlingException',
+        $metadata: { httpStatusCode: 429 },
+      }),
+      'Too many requests, please wait before trying again.',
+    ],
+    [
+      'Bedrock in the middle of an answer, which has no status',
+      failure('Too many requests, mid-stream.', { name: 'ThrottlingException' }),
+      'Too many requests, mid-stream.',
+    ],
+    [
+      'OpenAI in the middle of an answer',
+      failure('Rate limit reached mid-stream.', { code: 'rate_limit_exceeded' }),
+      'Rate limit reached mid-stream.',
+    ],
+    [
+      'a gateway that answers with a bare string',
+      failure('429 "Budget exceeded for this team"', { status: 429 }),
+      'Budget exceeded for this team',
+    ],
+    [
+      'a gateway that names the status and explains beside it',
+      failure('429 {"statusCode":429,"error":"Too Many Requests","message":"Budget spent."}', {
+        status: 429,
+      }),
+      'Budget spent.',
+    ],
+    [
+      'Vertex answering in plain words',
+      failure('Google request failed with status code 429: Slow down.', {
+        response: { status: 429 },
+      }),
+      'Slow down.',
+    ],
+    [
+      'a sentence that starts with a number, with no status',
+      failure('500 requests a minute were sent.', { code: 'rate_limit_exceeded' }),
+      '500 requests a minute were sent.',
+    ],
+    [
+      'a spent quota named by its type alone',
+      failure('You are out of quota.', { type: 'insufficient_quota' }),
+      'You are out of quota.',
+    ],
+  ])('says a rate limit in the provider sentence: %s', (_name, error, sentence) => {
+    expect(payload(show(error))).toEqual({ type: rateLimit, info: sentence });
+  });
+
+  it.each([
+    [
+      'an overloaded Anthropic',
+      failure(`529 ${anthropic('overloaded_error', 'Overloaded')}`, { status: 529 }),
+      'Overloaded',
+    ],
+    [
+      'Anthropic in the middle of an answer',
+      failure(anthropic('overloaded_error', 'Overloaded')),
+      'Overloaded',
+    ],
+    [
+      'a 400 whose sentence is the point',
+      failure(`400 ${anthropic('invalid_request_error', 'Your credit balance is too low.')}`, {
+        status: 400,
+      }),
+      'Your credit balance is too low.',
+    ],
+    [
+      'Google',
+      failure('[GoogleGenerativeAI Error]: API key not valid.', { status: 400 }),
+      'API key not valid.',
+    ],
+    [
+      'Vertex with a list body',
+      failure('Google request failed with status code 500: [{"error":{"message":"Internal."}}]', {
+        response: { status: 500 },
+      }),
+      'Internal.',
+    ],
+    [
+      'a 400 that reports its own deserialization error',
+      failure('400 {"error":{"message":"Deserialization error: stop must be a list"}}', {
+        status: 400,
+      }),
+      'Deserialization error: stop must be a list',
+    ],
+  ])('shows only the provider sentence: %s', (_name, error, sentence) => {
+    expect(payload(show(error))).toMatchObject({
+      type: ErrorTypes.UPSTREAM_MODEL_ERROR,
+      message: sentence,
+    });
+  });
+
+  it.each([
+    ['an HTML page', failure('502 <html><head></head></html>', { status: 502 })],
+    [
+      'an HTML page from Vertex',
+      failure('Google request failed with status code 502: <!DOCTYPE html><html></html>', {
+        response: { status: 502 },
+      }),
+    ],
+    [
+      'a placeholder of the AWS library',
+      failure('UnknownError', { $metadata: { httpStatusCode: 429 } }),
+    ],
+    [
+      'no body',
+      failure('429 status code (no body)', { status: 429, lc_error_code: 'MODEL_RATE_LIMIT' }),
+    ],
+    [
+      'a body the AWS library could not parse',
+      failure(
+        "Unexpected token '<' is not valid JSON\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object.",
+        {
+          $metadata: { httpStatusCode: 502 },
+        },
+      ),
+    ],
+    [
+      'an empty body from Vertex',
+      failure('Google request failed with status code 429: ', { response: { status: 429 } }),
+    ],
+    ['no body and no status', failure('(no status code or body)', { code: 'rate_limit_exceeded' })],
+    ['a very long HTML page', failure(`502 <html>${'a'.repeat(40_000)}</html>`, { status: 502 })],
+    [
+      'a very long HTML page from Vertex',
+      failure(`Google request failed with status code 502: <html>${'a'.repeat(40_000)}</html>`, {
+        response: { status: 502 },
+      }),
+    ],
+  ])('shows no detail for %s', (_name, error) => {
+    const shown = payload(show(error));
+    expect(shown.info).toBeUndefined();
+    expect(shown.message).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'JSON that is not a provider error',
+      '429 {"detail":"Budget exceeded"}',
+      '{"detail":"Budget exceeded"}',
+    ],
+    ['broken JSON', '429 {"error":{"message":"cut', '{"error":{"message":"cut'],
+  ])('keeps %s as it was', (_name, message, detail) => {
+    expect(payload(show(failure(message, { status: 429 })))).toEqual({
+      type: rateLimit,
+      info: detail,
+    });
+  });
+
+  it('bounds a very long body without parsing it', () => {
+    const body = `429 {"error":{"message":"${'x'.repeat(100_000)}"}}`;
+    const info = payload(show(failure(body, { status: 429 }))).info as string;
+    expect(info.length).toBeLessThanOrEqual(DEFAULT_MAX_PROVIDER_ERROR_CHARS);
+    expect(info.startsWith('{')).toBe(true);
+  });
+
+  it('keeps provider text out while a content policy is active', () => {
+    const error = failure(`429 ${anthropic('rate_limit_error', 'Echoed prompt.')}`, {
+      status: 429,
+    });
+    expect(payload(show(error, true))).toEqual({ type: rateLimit });
+  });
+
+  it('redacts the sentence it shows, and nothing else of the body reaches the reader', () => {
+    const error = failure(
+      `401 {"error":{"message":"Rejected key sk-made-up-0000 for this team"},"headers":{"authorization":"Bearer made-up-1111"}}`,
+      { status: 401 },
+    );
+    const text = getUserFacingGenerationError(error, undefined, 'fallback');
+    expect(text).toBe('Rejected key sk-[REDACTED] for this team');
+  });
+
+  it('does not call a refusal of its own a provider rate limit', () => {
+    const own = failure('Too many shared links', { status: 429 });
+    expect(getUserFacingRequestError('Failed', own as Error)).toBe('Failed: Too many shared links');
+  });
 });
