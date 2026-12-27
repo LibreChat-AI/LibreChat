@@ -28,6 +28,8 @@ const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
 const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
 
+/** What the gateway of a Slack connection shows for itself. */
+export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -381,6 +383,7 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
+      ...(this.setup.redacted && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
     };
     this.boot = this.setup.root

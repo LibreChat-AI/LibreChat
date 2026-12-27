@@ -275,6 +275,7 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
+        ...(redacted && { channels: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',

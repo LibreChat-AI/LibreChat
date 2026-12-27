@@ -169,6 +169,8 @@ export interface ChannelRunAdmission {
   actor: ChannelRunActor;
   /** May be empty only when `files` is non-empty. */
   input: string;
+  /** Set by LibreChat where `input` could not be protected, so the run is refused without it. */
+  withheld?: true;
   files?: ChannelInboundFileRef[];
   /** Count of additional files dropped at ingress beyond `CHANNEL_INBOUND_MAX_FILES`. */
   overflowFiles?: number;
