@@ -1,12 +1,14 @@
 import type { AgentKeyChoice } from 'librechat-data-provider';
 import { ToolInputError } from '~/tools/format';
 
-export type AgentCredentialErrorCode =
-  | 'key_needed'
-  | 'key_unreadable'
-  | 'keys_disabled'
-  | 'server_changed'
-  | 'server_not_allowed';
+export const agentCredentialErrorCodes = [
+  'key_needed',
+  'key_unreadable',
+  'keys_disabled',
+  'server_changed',
+  'server_not_allowed',
+] as const;
+export type AgentCredentialErrorCode = (typeof agentCredentialErrorCodes)[number];
 
 const MESSAGES: Record<AgentCredentialErrorCode, Record<AgentKeyChoice, string>> = {
   key_needed: {

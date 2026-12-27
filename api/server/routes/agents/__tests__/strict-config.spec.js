@@ -36,6 +36,7 @@ jest.mock('~/server/middleware', () => ({
 }));
 jest.mock('../actions', () => require('express').Router());
 jest.mock('../tools', () => require('express').Router());
+jest.mock('../secrets', () => require('express').Router());
 jest.mock('../channels', () => require('express').Router());
 
 function app() {

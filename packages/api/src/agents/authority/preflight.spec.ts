@@ -228,6 +228,8 @@ it('checks a server with the key of each agent that has its own, and with no oth
   expect(readKey).not.toHaveBeenCalled();
   const agents = (await deps.getAppConfig({}))?.endpoints?.agents;
   agents?.capabilities?.push(AgentCapabilities.tool_keys);
+  /** What the person saved is not read, so it cannot get in the way either. */
+  deps.findPluginAuthsByKeys = () => Promise.reject(new Error('unreadable'));
   await expect(check()).resolves.toEqual([{ server: 'warehouse', status: 'ready' }]);
   expect(deps.connect).toHaveBeenCalledTimes(1);
   expect(deps.connect).toHaveBeenCalledWith(

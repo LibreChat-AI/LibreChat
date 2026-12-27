@@ -27,9 +27,8 @@ const {
   buildToolClassification,
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
-  getMissingCustomUserVars,
   createServerKeyReader,
-  createAgentServerBinder,
+  createAgentServerLoader,
   getCodeApiAuthHeaders,
   openActionMetadata,
   getReplayablePendingMCPOAuthStart,
@@ -660,13 +659,6 @@ async function loadToolDefinitionsWrapper({
     });
   }
 
-  const bindServer = createAgentServerBinder({
-    agent,
-    config: appConfig,
-    userMCPAuthMap,
-    readServerKey: createServerKeyReader({ findAgentSecretValue }),
-  });
-
   const flowsCache = getLogStores(CacheKeys.FLOWS);
   const flowManager = getFlowStateManager(flowsCache);
   const pendingOAuthServers = new Set();
@@ -737,6 +729,29 @@ async function loadToolDefinitionsWrapper({
    *  spellings itself (direct identity first, alias fallback), so this
    *  closure must look up EXACTLY the name it is given. */
   const approvalMetadata = createMCPToolApprovalMetadata();
+  const agentServers = createAgentServerLoader({
+    load,
+    agent,
+    config: appConfig,
+    userMCPAuthMap,
+    readServerKey: createServerKeyReader({ findAgentSecretValue }),
+    findConfig: (serverName) =>
+      getMCPServersRegistry().getServerConfig(
+        serverName,
+        req.user.id,
+        configServers,
+        req.user?.role,
+        { idOnTheSource: req.user?.idOnTheSource },
+      ),
+    onServer: ({ serverName, serverConfig, customUserVars }) =>
+      approvalMetadata.capture({
+        serverName,
+        config: serverConfig,
+        user: req.user,
+        body: runtimeRequestBody,
+        customUserVars,
+      }),
+  });
   const signInAttended = canSignInDuringRun({ req, res, streamId, unattended });
   const oauthDeferral = createMCPOAuthDeferral({
     tools: defsFilteredTools,
@@ -765,57 +780,11 @@ async function loadToolDefinitionsWrapper({
       return true;
     };
 
-    let serverConfig;
-    let server;
-    try {
-      serverConfig = await getMCPServersRegistry().getServerConfig(
-        serverName,
-        userId,
-        configServers,
-        req.user?.role,
-        { idOnTheSource: req.user?.idOnTheSource },
-      );
-      if (serverConfig) {
-        server = await bindServer(serverName, serverConfig);
-        serverConfig = server.serverConfig;
-      }
-    } catch (error) {
-      logger.warn(
-        '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
-      );
-      load.failed(serverName, error);
+    const server = await agentServers.find(serverName);
+    if (!server) {
       return null;
     }
-
-    if (!serverConfig) {
-      logger.warn(
-        '[Tool Definitions] Skipping one MCP server because its configuration is unavailable',
-      );
-      load.unconfigured(serverName);
-      return null;
-    }
-
-    if (server.isRefused) {
-      load.incomplete(serverName);
-      return null;
-    }
-
-    const customUserVars = server.authMap?.[`${Constants.mcp_prefix}${serverName}`];
-    approvalMetadata.capture({
-      serverName,
-      config: serverConfig,
-      user: req.user,
-      body: runtimeRequestBody,
-      customUserVars,
-    });
-    const missingUserVars = getMissingCustomUserVars(serverConfig, customUserVars);
-    if (missingUserVars.length > 0) {
-      logger.warn('[Tool Definitions] Skipping one MCP server with missing user configuration', {
-        missingVariableCount: missingUserVars.length,
-      });
-      load.incomplete(serverName);
-      return null;
-    }
+    const { serverConfig, connection } = server;
 
     if (mcpAvailableTools[serverName]) {
       return mcpAvailableTools[serverName];
@@ -854,8 +823,7 @@ async function loadToolDefinitionsWrapper({
       flowManager,
       serverName,
       configServers,
-      ...(serverConfig.agentKey && { serverConfig }),
-      userMCPAuthMap: server.authMap,
+      ...connection,
       requestBody: runtimeRequestBody,
       requestScopedConnections,
       upstreamTokenProvider,
@@ -874,8 +842,8 @@ async function loadToolDefinitionsWrapper({
     if (oauthDeferral.hasSignInDecision(serverName)) {
       return null;
     }
-    const { serverConfig, authMap, isRefused } = await bindServer(serverName);
-    if (isRefused) {
+    const connection = await agentServers.reconnect(serverName);
+    if (!connection) {
       return null;
     }
 
@@ -896,8 +864,7 @@ async function loadToolDefinitionsWrapper({
       flowManager,
       serverName,
       configServers,
-      ...(serverConfig?.agentKey && { serverConfig }),
-      userMCPAuthMap: authMap,
+      ...connection,
       requestBody: runtimeRequestBody,
       requestScopedConnections,
       upstreamTokenProvider,

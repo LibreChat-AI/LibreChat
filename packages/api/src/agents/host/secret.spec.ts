@@ -10,6 +10,7 @@ import type { RunSecretDependencies } from './secret';
 import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
 import type { RunSecrets } from './context';
+import { createServerKeyReader, digestServerTarget } from '../credentials/server';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
 import { AgentCredentialError } from '~/agents/credentials/errors';
 import { createAgentSecretReader } from '../credentials/store';
@@ -234,13 +235,20 @@ describe('the key of an agent for a tool', () => {
 });
 
 describe('the key of an agent for an MCP server', () => {
-  const question = { agentId: 'agent-1', server: 'files' };
-  const found = { type: 'streamable-http', url: 'https://files.example.test' } as const;
+  const found = {
+    type: 'streamable-http',
+    url: 'https://files.example.test',
+    requiresOAuth: false,
+    customUserVars: { KEY: { title: 'Key', description: '' } },
+  } as const;
+  const question = { agentId: 'agent-1', server: 'files', target: digestServerTarget(found) };
 
   it('is read for the server as the web process finds it, not as the run describes it', async () => {
     deps.resolveServers.mockResolvedValue({ files: found });
     deps.readServerKey.mockResolvedValueOnce({ KEY: 'made-up' });
-    await expect(run((ask) => ask.serverValues(question))).resolves.toEqual({ KEY: 'made-up' });
+    await expect(run((ask) => ask.serverValues(question))).resolves.toEqual({
+      values: { KEY: 'made-up' },
+    });
     expect(deps.readServerKey).toHaveBeenCalledWith({
       agentId: 'agent-1',
       serverName: 'files',
@@ -251,7 +259,24 @@ describe('the key of an agent for an MCP server', () => {
   it('is none where the server has changed since', async () => {
     deps.resolveServers.mockResolvedValue({ files: found });
     deps.readServerKey.mockRejectedValueOnce(new AgentCredentialError('server_changed', 'agent'));
-    await expect(run((ask) => ask.serverValues(question))).resolves.toBeNull();
+    await expect(run((ask) => ask.serverValues(question))).resolves.toEqual({
+      code: 'server_changed',
+    });
+  });
+
+  it('is not given to a run that would send it where the server was before', async () => {
+    const moved = { ...found, url: 'https://moved.example.test' };
+    deps.resolveServers.mockResolvedValue({ files: moved });
+    const read = createServerKeyReader({ findAgentSecretValue: jest.fn() });
+    const ask = { agentId: 'agent-1', serverName: 'files' };
+    await expect(run(() => read({ ...ask, server: found }))).rejects.toMatchObject({
+      code: 'server_changed',
+    });
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+    deps.readServerKey.mockResolvedValueOnce({ KEY: 'made-up-new' });
+    await expect(run(() => read({ ...ask, server: moved }))).resolves.toEqual({
+      KEY: 'made-up-new',
+    });
   });
 
   it('is refused for a server that the user cannot reach', async () => {

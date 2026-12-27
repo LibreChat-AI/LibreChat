@@ -15,8 +15,9 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
+import { AgentCredentialError, agentCredentialErrorCodes } from '../credentials/errors';
 import { agentSecretValuesSchema } from '../credentials/store';
-import { AgentCredentialError } from '../credentials/errors';
+import { digestServerTarget } from '../credentials/server';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -67,6 +68,7 @@ const secretRequest = runQuestion.extend({
       kind: z.literal('serverValues'),
       agentId: z.string().min(1),
       server: z.string().min(1),
+      target: z.string().min(1),
     }),
     z.object({ kind: z.literal('action'), ...actionQuestion }),
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
@@ -91,6 +93,10 @@ type Want = z.infer<typeof secretRequest>['want'];
 
 const valueSchema = z.object({ value: z.string().nullable() });
 const agentValuesSchema = z.object({ values: agentSecretValuesSchema.nullable() });
+const serverValuesSchema = z.union([
+  z.object({ values: agentSecretValuesSchema }),
+  z.object({ code: z.enum(agentCredentialErrorCodes) }),
+]);
 /** By name, or by the stored form for the credentials of the settings. */
 const credentialsSchema = z.record(z.string(), z.string());
 const actionTokenSchema: z.ZodType<ActionToken | null> = z
@@ -138,7 +144,7 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     agentValues: async (question) =>
       agentValuesSchema.parse(await want({ kind: 'agentValues', ...question })).values,
     serverValues: async (question) =>
-      agentValuesSchema.parse(await want({ kind: 'serverValues', ...question })).values,
+      serverValuesSchema.parse(await want({ kind: 'serverValues', ...question })),
     action: async (question) =>
       credentialsSchema.parse(await want({ kind: 'action', ...question })),
     actionToken: async (question, signal) =>
@@ -284,17 +290,19 @@ export function addRunSecretCalls(
         return { values: await deps.readAgentSecret({ agentId, slot }) };
       }
       case 'serverValues': {
-        const { agentId, server: serverName } = want;
+        const { agentId, server: serverName, target } = want;
         const [servers] = await Promise.all([
           deps.resolveServers(userId, user),
           requireAgent(admitted, agentId),
         ]);
         const { [serverName]: server } = servers;
         if (!server) throw new RunRefusal('server_not_allowed', runId);
+        /** The run may still use the server as it was before an editor saved the key again. */
+        if (digestServerTarget(server) !== target) return { code: 'server_changed' };
         try {
           return { values: await deps.readServerKey({ agentId, serverName, server }) };
         } catch (error) {
-          if (error instanceof AgentCredentialError) return { values: null };
+          if (error instanceof AgentCredentialError) return { code: error.code };
           throw error;
         }
       }

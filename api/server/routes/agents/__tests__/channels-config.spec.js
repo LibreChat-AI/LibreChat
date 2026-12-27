@@ -35,6 +35,7 @@ jest.mock('~/server/middleware', () => {
 jest.mock('../middleware', () => ({ checkRemoteAgentsFeature: (_req, _res, next) => next() }));
 jest.mock('../actions', () => require('express').Router());
 jest.mock('../tools', () => require('express').Router());
+jest.mock('../secrets', () => require('express').Router());
 jest.mock('~/server/services/SlackWorkspaceBindings', () => ({
   create: (_req, res) => res.sendStatus(204),
   read: (_req, res) => res.sendStatus(204),

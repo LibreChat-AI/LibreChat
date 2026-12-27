@@ -88,19 +88,20 @@ export function createServerToolLister(
 ): ListServerTools {
   const connect: ListServerTools = async (user, serverName, serverConfig, signal) => {
     const key = `${Constants.mcp_prefix}${serverName}`;
-    const auth = await getPluginAuthMap({
-      userId: user.id,
-      pluginKeys: [key],
-      throwError: true,
-      findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
-    });
     const customUserVars = serverConfig.agentKey
       ? await loadAgentServerKey({
           serverName,
           server: serverConfig,
           readServerKey: deps.readServerKey,
         })
-      : auth[key];
+      : (
+          await getPluginAuthMap({
+            userId: user.id,
+            pluginKeys: [key],
+            throwError: true,
+            findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
+          })
+        )[key];
     if (getMissingCustomUserVars(serverConfig, customUserVars).length > 0) return null;
     const context = createMCPRequestContext();
     // Nobody is asked to sign in, nor is a sign-in made ready for them.
@@ -313,7 +314,8 @@ export async function expandGroups(
       return null;
     }
   };
-  const listed = new Map<string, { items: string[]; unclear: string[] } | null>();
+  /** What each server listed, by its name and then by the agent it was asked for. */
+  const listed = new Map<string, Map<string, { items: string[]; unclear: string[] }>>();
   const readServers = async (): Promise<void> => {
     const { listTools } = deps;
     const names = [...new Set(servers.values())];
@@ -345,25 +347,27 @@ export async function expandGroups(
         agents,
         input.config,
       );
-      const lists = await Promise.all(
-        units.map(({ serverConfig = config }) =>
-          answer(
-            (signal) => listTools(user, name, serverConfig, signal),
+      const byAgent = new Map<string, { items: string[]; unclear: string[] }>();
+      listed.set(name, byAgent);
+      await Promise.all(
+        units.map(async (unit) => {
+          const tools = await answer(
+            (signal) => listTools(user, name, unit.serverConfig ?? config, signal),
             'An MCP server did not list its tools',
-          ),
-        ),
+          );
+          if (!tools) return;
+          // A tool may be named like the marker of the whole server, which would allow every tool.
+          const own = tools.filter((key) => {
+            const item = read(key);
+            return item.kind === 'mcp' && item.tool !== Constants.mcp_server;
+          });
+          const list = {
+            items: own.flatMap((key) => nameTool(key, name) ?? []),
+            unclear: own.filter((key) => nameTool(key, name) == null),
+          };
+          for (const owner of unit.owners) byAgent.set(owner, list);
+        }),
       );
-      const tools = [...new Set(lists.flatMap((list) => list ?? []))];
-      if (lists.some((list) => list == null)) return;
-      // A tool may be named like the marker of the whole server, which would allow every tool.
-      const own = tools.filter((key) => {
-        const item = read(key);
-        return item.kind === 'mcp' && item.tool !== Constants.mcp_server;
-      });
-      listed.set(name, {
-        items: own.flatMap((key) => nameTool(key, name) ?? []),
-        unclear: own.filter((key) => nameTool(key, name) == null),
-      });
     });
   };
   const skilled = selections
@@ -398,7 +402,7 @@ export async function expandGroups(
         const ids = skills?.byAgent.get(agentId);
         items = ids === null ? null : (ids ?? []).map(skillItem);
       } else {
-        const answered = listed.get(servers.get(group)!);
+        const answered = listed.get(servers.get(group)!)?.get(agentId);
         items = answered?.items ?? null;
         for (const key of answered?.unclear ?? []) left.add(key);
       }

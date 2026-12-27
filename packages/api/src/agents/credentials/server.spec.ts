@@ -7,7 +7,8 @@ import {
   getServerFields,
   createServerKeyReader,
 } from './server';
-import { createAgentServerBinder, loadCurrentUserVars, withAgentServerKeys } from '~/mcp/auth';
+import { loadCurrentUserVars, withAgentServerKeys } from '~/mcp/auth';
+import { createAgentServerLoader } from './loader';
 
 /** The package reads its key while it loads, so a made-up one has to be there before. */
 jest.mock('@librechat/data-schemas', () => {
@@ -113,38 +114,86 @@ describe('a server that is bound to an agent', () => {
     expect(findPluginAuthsByKeys).not.toHaveBeenCalled();
   });
 
-  it('is refused where agent keys are turned off', async () => {
-    const config = { endpoints: { agents: { capabilities: [AgentCapabilities.tools] } } };
-    const bindServer = createAgentServerBinder({
-      agent,
-      config: config as unknown as Parameters<typeof createAgentServerBinder>[0]['config'],
-      readServerKey: readerOf(await sealServerKey(server, values)),
-    });
-    await expect(bindServer('files', server)).resolves.toMatchObject({ isRefused: true });
-  });
-
-  it('leaves the values that the agents of a run share as they are', async () => {
+  describe('while the tools of an agent are loaded', () => {
     const shared = { mcp_files: { KEY: 'made-up-person-key' }, mcp_other: { KEY: 'b' } };
-    const before = structuredClone(shared);
-    const readServerKey = readerOf(await sealServerKey(server, values));
-    const bindServer = createAgentServerBinder({
-      agent,
-      config: undefined,
-      readServerKey,
-      userMCPAuthMap: shared,
-    });
-    const { authMap, serverConfig } = await bindServer('files', server);
-    expect(authMap).toEqual({ ...before, mcp_files: values });
-    expect(serverConfig?.agentKey).toEqual({ agentId: 'agent_1', allowed: true });
-    await expect(bindServer('files')).resolves.toMatchObject({ authMap });
-    await expect(bindServer('other', server)).resolves.toMatchObject({ authMap: shared });
+    const load = { failed: jest.fn(), unconfigured: jest.fn(), incomplete: jest.fn() };
+    const create = (params: Partial<Parameters<typeof createAgentServerLoader>[0]>) =>
+      createAgentServerLoader({
+        load,
+        agent,
+        userMCPAuthMap: shared,
+        findConfig: async () => server,
+        readServerKey: readerOf(null),
+        ...params,
+      });
 
-    const bound = [{ serverName: 'files', config: serverConfig ?? server }];
-    await expect(withAgentServerKeys(shared, bound, readServerKey)).resolves.toEqual(authMap);
-    await expect(withAgentServerKeys(shared, bound, readerOf(null))).resolves.toEqual({
-      ...before,
-      mcp_files: {},
+    beforeEach(() => Object.values(load).forEach((mock) => mock.mockReset()));
+
+    it('takes the place of the values of the person, for this agent alone', async () => {
+      const before = structuredClone(shared);
+      const readServerKey = jest.fn(readerOf(await sealServerKey(server, values)));
+      const servers = create({ readServerKey });
+      const found = await servers.find('files');
+      const own = { ...before, mcp_files: values };
+      expect(found).toMatchObject({
+        customUserVars: values,
+        serverConfig: { agentKey: { agentId: 'agent_1', allowed: true } },
+        connection: { userMCPAuthMap: own },
+      });
+      expect(found?.connection.serverConfig).toBe(found?.serverConfig);
+      await expect(servers.reconnect('files')).resolves.toEqual(found?.connection);
+      expect(readServerKey).toHaveBeenCalledTimes(1);
+
+      const bound = [{ serverName: 'files', config: found?.serverConfig ?? server }];
+      await expect(withAgentServerKeys(shared, bound, readServerKey)).resolves.toEqual(own);
+      await expect(withAgentServerKeys(shared, bound, readerOf(null))).resolves.toEqual({
+        ...before,
+        mcp_files: {},
+      });
+      expect(shared).toEqual(before);
     });
-    expect(shared).toEqual(before);
+
+    it('changes nothing for a server without a choice', async () => {
+      const readServerKey = jest.fn();
+      const servers = create({ readServerKey });
+      await expect(servers.find('other')).resolves.toEqual({
+        serverConfig: server,
+        customUserVars: { KEY: 'b' },
+        connection: { userMCPAuthMap: shared },
+      });
+      await expect(servers.reconnect('other')).resolves.toEqual({ userMCPAuthMap: shared });
+      expect(readServerKey).not.toHaveBeenCalled();
+    });
+
+    it('leaves the server out where there is no key, also when it connects again', async () => {
+      const servers = create({});
+      await expect(servers.reconnect('files')).resolves.toBeNull();
+      await expect(servers.find('files')).resolves.toBeNull();
+      expect(load.incomplete).toHaveBeenCalledWith('files');
+    });
+
+    it('leaves the server out where agent keys are turned off', async () => {
+      const config = { endpoints: { agents: { capabilities: [AgentCapabilities.tools] } } };
+      const servers = create({
+        config: config as unknown as Parameters<typeof createAgentServerLoader>[0]['config'],
+        readServerKey: readerOf(await sealServerKey(server, values)),
+      });
+      await expect(servers.find('files')).resolves.toBeNull();
+    });
+
+    it('says why there are no tools without a configuration or without the registry', async () => {
+      await expect(create({ findConfig: async () => null }).find('files')).resolves.toBeNull();
+      expect(load.unconfigured).toHaveBeenCalledWith('files');
+      const error = new Error('unavailable');
+      const failing = create({ findConfig: () => Promise.reject(error) });
+      await expect(failing.find('files')).resolves.toBeNull();
+      expect(load.failed).toHaveBeenCalledWith('files', error);
+    });
+
+    it('leaves out a server that lacks a value of the person', async () => {
+      const servers = create({ userMCPAuthMap: {} });
+      await expect(servers.find('other')).resolves.toBeNull();
+      expect(load.incomplete).toHaveBeenCalledWith('other');
+    });
   });
 });

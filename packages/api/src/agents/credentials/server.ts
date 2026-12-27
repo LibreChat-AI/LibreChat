@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { Constants } from 'librechat-data-provider';
 import type { AgentToolKeys, AgentSecretField } from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
@@ -105,6 +106,10 @@ export function getServerTarget(server: ParsedServerConfig): string {
   );
 }
 
+/** Names a target without what is in it, for a process that asks another one for the values. */
+export const digestServerTarget = (server: ParsedServerConfig): string =>
+  createHash('sha256').update(getServerTarget(server)).digest('hex');
+
 const serverKeySchema = z.object({ target: z.string(), values: z.record(z.string(), z.string()) });
 
 /** The target is sealed with the values, so neither can be exchanged on its own. */
@@ -132,9 +137,10 @@ export function createServerKeyReader({
     if (!takesAgentKey(server)) throw new AgentCredentialError('server_not_allowed', 'agent');
     const run = getRunSecrets();
     if (run) {
-      const values = await run.serverValues({ agentId, server: serverName });
-      if (values == null) throw new AgentCredentialError('key_needed', 'agent');
-      return values;
+      const target = digestServerTarget(server);
+      const answer = await run.serverValues({ agentId, server: serverName, target });
+      if ('code' in answer) throw new AgentCredentialError(answer.code, 'agent');
+      return answer.values;
     }
     const sealed = await findAgentSecretValue({ agentId, slot: getServerSlot(serverName) });
     if (sealed == null) throw new AgentCredentialError('key_needed', 'agent');

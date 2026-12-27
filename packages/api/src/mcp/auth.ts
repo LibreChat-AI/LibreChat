@@ -10,7 +10,6 @@ import type { ServerKeyReader } from '~/agents/credentials/server';
 import type { ParsedServerConfig } from './types';
 import { getMissingCustomUserVars, splitMCPToolKey } from './utils';
 import { AgentCredentialError } from '~/agents/credentials/errors';
-import { bindAgentKey } from '~/agents/credentials/server';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getPluginAuthMap } from '~/agents/auth';
@@ -62,7 +61,7 @@ export async function loadAgentServerKey({
 }
 
 /** The same, or nothing where the agent has no key that can be used. */
-async function findAgentServerKey(
+export async function findAgentServerKey(
   params: Parameters<typeof loadAgentServerKey>[0],
 ): Promise<Record<string, string> | undefined> {
   try {
@@ -96,52 +95,6 @@ export async function withAgentServerKeys(
     }),
   );
   return { ...userMCPAuthMap, ...Object.fromEntries(entries) };
-}
-
-/** One server as an agent uses it while its tools are loaded. */
-export interface AgentServer {
-  /** The agent's copy where it has a key of its own, else the configuration that was passed in. */
-  serverConfig?: ParsedServerConfig;
-  authMap?: Record<string, Record<string, string>>;
-  /** Whether the agent's own key is missing or cannot be used, so that it has no tools of this server. */
-  isRefused: boolean;
-}
-
-/**
- * Binds the servers of one agent while its tools are loaded, and reads each key once. Without a
- * configuration it returns what the server was bound to before.
- */
-export function createAgentServerBinder({
-  agent,
-  config,
-  readServerKey,
-  userMCPAuthMap,
-}: {
-  agent: Parameters<typeof bindAgentKey>[1]['agent'];
-  config: Parameters<typeof bindAgentKey>[1]['config'];
-  readServerKey: ServerKeyReader;
-  userMCPAuthMap?: Record<string, Record<string, string>>;
-}): (serverName: string, server?: ParsedServerConfig) => Promise<AgentServer> {
-  const servers = new Map<string, Promise<AgentServer>>();
-  const shared: AgentServer = { authMap: userMCPAuthMap, isRefused: false };
-
-  async function load(serverName: string, server: ParsedServerConfig): Promise<AgentServer> {
-    const values = await findAgentServerKey({ serverName, server, readServerKey });
-    if (!values) return { serverConfig: server, isRefused: true };
-    const authMap = { ...userMCPAuthMap, [`${Constants.mcp_prefix}${serverName}`]: values };
-    return { serverConfig: server, authMap, isRefused: false };
-  }
-
-  return async (serverName, server) => {
-    if (!server) return servers.get(serverName) ?? shared;
-    const known = servers.get(serverName);
-    if (known) return known;
-    const bound = bindAgentKey(server, { serverName, agent, config });
-    if (!bound.agentKey) return { ...shared, serverConfig: server };
-    const loading = load(serverName, bound);
-    servers.set(serverName, loading);
-    return loading;
-  };
 }
 
 /**

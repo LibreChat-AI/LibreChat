@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ResourceType, ToolApprovalGrantStorage } from 'librechat-data-provider';
+import type { AgentCredentialErrorCode } from '../credentials/errors';
 import type { Located, LocateQuestion } from '../events/locate';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { AutomationCall } from '../automations/call';
@@ -56,13 +57,14 @@ export interface RunSecrets {
     slot: string;
   }) => Promise<Record<string, string> | null>;
   /**
-   * The key saved for an MCP server of an agent that the person may run, or nothing where there is
-   * none for the server as the web process knows it.
+   * The key saved for an MCP server of an agent that the person may run, or why there is none.
+   * `target` is the digest of where the run sends it, which has to be where it was saved for.
    */
   serverValues: (question: {
     agentId: string;
     server: string;
-  }) => Promise<Record<string, string> | null>;
+    target: string;
+  }) => Promise<{ values: Record<string, string> } | { code: AgentCredentialErrorCode }>;
   /** The credentials of an action, which belong to its author. */
   action: (question: { agentId: string; actionId: string }) => Promise<Record<string, string>>;
   /** The person's token for an action, or nothing where they have to sign in. */

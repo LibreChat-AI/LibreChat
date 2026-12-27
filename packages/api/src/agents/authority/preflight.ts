@@ -397,12 +397,33 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       Array.from(new Set([...configNames, ...Object.keys(servers)])),
     );
     throwIfAborted();
-    const auth = await getPluginAuthMap({
-      userId: user.id,
-      pluginKeys: [...selected.keys()].map((server) => `${Constants.mcp_prefix}${server}`),
-      throwError: true,
-      findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
-    });
+    const units = [...selected].flatMap(([server, required]) =>
+      splitByKey(
+        {
+          server,
+          required,
+          serverConfig: servers[server],
+          owners: serverAgentIds.get(server) ?? new Set<string>(),
+          tools: toolAgentIds.get(server) ?? new Map<string, Set<string>>(),
+        },
+        agents,
+        effectiveConfig,
+      ),
+    );
+    /** The person's values are only read for the servers that are used with them. */
+    const personal = new Set(
+      units.flatMap(({ server, serverConfig }) =>
+        serverConfig?.agentKey ? [] : [`${Constants.mcp_prefix}${server}`],
+      ),
+    );
+    const auth: Record<string, Record<string, string>> = personal.size > 0
+      ? await getPluginAuthMap({
+          userId: user.id,
+          pluginKeys: [...personal],
+          throwError: true,
+          findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
+        })
+      : {};
     const upstreamTokenProviderResolver = credentials.tokens?.(user, identity, signal);
     const upstreamTokenProvider = upstreamTokenProviderResolver
       ? null
@@ -576,19 +597,6 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
           }
         }),
       );
-    const units = [...selected].flatMap(([server, required]) =>
-      splitByKey(
-        {
-          server,
-          required,
-          serverConfig: servers[server],
-          owners: serverAgentIds.get(server) ?? new Set<string>(),
-          tools: toolAgentIds.get(server) ?? new Map<string, Set<string>>(),
-        },
-        agents,
-        effectiveConfig,
-      ),
-    );
     const outcomes = (
       await Promise.all(
         units.map(async (unit): Promise<ScheduleMCPOutcome[]> => {
