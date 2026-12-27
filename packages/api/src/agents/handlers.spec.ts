@@ -7837,6 +7837,7 @@ describe('createToolExecuteHandler', () => {
         };
         const updateSkill = jest.fn();
         const createSkillSuggestion = jest.fn();
+        const discardSkillRevision = jest.fn(async () => undefined);
         const learningReq = {
           user: { id: author.toString(), _id: author, role: 'USER' },
           body: {},
@@ -7863,7 +7864,7 @@ describe('createToolExecuteHandler', () => {
               }),
               recoverSkillRevision: jest.fn(async () => false),
               commitSkillRevision: jest.fn(async () => true),
-              discardSkillRevision: jest.fn(async () => undefined),
+              discardSkillRevision,
               trimSkillRevisions: jest.fn(async () => 0),
               countAutomaticSkillRevisions: jest.fn(async () => 0),
               createSkillSuggestion,
@@ -7906,6 +7907,10 @@ describe('createToolExecuteHandler', () => {
         expect(result.status).toBe('error');
         expect(updateSkill).not.toHaveBeenCalled();
         expect(createSkillSuggestion).not.toHaveBeenCalled();
+        /** A pending row left behind would still use up an automatic edit. */
+        expect(discardSkillRevision.mock.calls).toEqual(
+          stopAt === 'record' ? [[expect.objectContaining({ attemptId: '1' })]] : [],
+        );
       },
     );
 

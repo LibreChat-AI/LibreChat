@@ -3857,10 +3857,8 @@ async function writeSkillMd({
     diff = '';
   }
   signal?.throwIfAborted();
-  const write = async (revisionAttempt?: string) => {
-    /** Recording the pre-image takes its own writes, and a Stop can land during them. */
-    signal?.throwIfAborted();
-    return updateSkill({
+  const write = (revisionAttempt?: string) =>
+    updateSkill({
       id: skill._id.toString(),
       expectedVersion: skill.version,
       update: {
@@ -3875,7 +3873,6 @@ async function writeSkillMd({
           : {}),
       },
     });
-  };
   const result =
     reviewed && revisions && userId
       ? await withSkillRevision(
@@ -3903,6 +3900,7 @@ async function writeSkillMd({
               ...reviewed.origin,
             },
             revisions: reviewed.revisions,
+            signal,
           },
           write,
         )
