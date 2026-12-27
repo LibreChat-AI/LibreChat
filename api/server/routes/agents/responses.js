@@ -22,6 +22,7 @@
 const express = require('express');
 const { listModels } = require('~/server/controllers/agents/responses');
 const { authenticateBackgroundResponses } = require('~/server/services/Responses');
+const redaction = require('~/server/services/Agents/redaction');
 const runIngress = require('~/server/services/Agents/host');
 const { agentRunLimiters } = require('~/server/middleware');
 const { background, response } = require('./execution');
@@ -75,7 +76,13 @@ router.use(callerAccess);
  *   "usage": { ... }
  * }
  */
-router.post('/', ...agentRunLimiters, runIngress.handOver('responses'), ...response);
+router.post(
+  '/',
+  ...agentRunLimiters,
+  redaction.responses,
+  runIngress.handOver('responses'),
+  ...response,
+);
 router.post('/:id/cancel', background.cancel);
 
 /**

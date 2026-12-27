@@ -25,6 +25,7 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ResponseRequest } from '~/agents/responses/types';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ListCall, SendCall, Call } from './request';
+import type { RemoteTextRedaction } from '~/protection';
 import type { TaskJob, TaskReader } from './stream';
 import type { TaskDetails } from './task';
 import type { ServedAgent } from './card';
@@ -72,6 +73,8 @@ export interface A2AServerDeps {
   /** The address of the web app, for links to a chat. */
   appOrigin?: string;
   getAgent: (query: { id: string }) => Promise<AgentRecord | null>;
+  /** Replaces private details in what the caller says, before anything reads or stores it. */
+  redact: RemoteTextRedaction['message'];
   getEffectivePermissions: (query: AccessQuery) => Promise<number>;
   tasks: ResponseTasks;
   /** Background responses, which every task is. */
@@ -482,6 +485,7 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     const owner = ownerOf(req);
     const exchange = exchangeOf(req);
     const { message } = call;
+    message.text = await deps.redact(req, message.text);
     const request: ResponseRequest = {
       model: owner.agentId,
       input: message.text,

@@ -4,9 +4,13 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDecipheriv, hkdfSync, randomUUID } from 'node:crypto';
 import type { Document } from 'mongodb';
-import { HOSTED, REDIS_URI } from './server.mts';
+import type { Route } from './remote.mts';
+import type { Json } from './json.mts';
+import { ask, ENTRIES, over, PATHS, Remote, ROUTES } from './remote.mts';
 import { Case, setup } from './harness.mts';
-import { at, text } from './json.mts';
+import { at, parse, text } from './json.mts';
+import { A2A, message, state } from './a2a.mts';
+import { REDIS_URI } from './server.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -14,12 +18,16 @@ import { Chat } from './chat.mts';
  * the address is in no request to the model, no stored row, no Redis command and no line of the
  * log. Its writer still sees it.
  */
-const harness = setup({ redacted: true });
+const harness = setup({ redacted: true, replicated: true, redis: true });
+const remote = new Remote(harness);
 const chat = new Chat(harness);
+const a2a = new A2A(harness);
 
 const ADDRESS = 'ada.lovelace@example.org';
 const FOUND = `Write to ${ADDRESS}`;
 const MARKED = /^Write to \[EMAIL_1_([0-9a-f]{32})\]$/;
+/** A caller of the API gets one marker per address, the same in every request. */
+const MARKER = /\[EMAIL_1_[a-p]{16}\]/g;
 
 /** Every Redis command of the server, whose keys all begin with its prefix. */
 const commands: string[] = [];
@@ -27,7 +35,6 @@ let redis: Redis | undefined;
 let monitor: Redis | undefined;
 
 before(async () => {
-  if (!HOSTED) return;
   redis = new Redis(REDIS_URI);
   monitor = await redis.monitor();
   monitor.on('monitor', (_time: string, args: string[]) => {
@@ -76,7 +83,7 @@ async function assertHidden(answers: unknown): Promise<void> {
     'an answer': JSON.stringify(answers),
     'a request to the model': JSON.stringify(harness.provider.attempts),
     'the log': fs.readFileSync(harness.server.log, 'utf8'),
-    ...(HOSTED && { Redis: commands.join('\n') }),
+    Redis: commands.join('\n'),
     ...Object.fromEntries(stored.map(([name, found]) => [name, JSON.stringify(found)])),
   };
   for (const [place, content] of Object.entries(places)) {
@@ -198,5 +205,136 @@ test('a stored key that does not open refuses the message and stays as it is', a
     assert.equal(text(kept, 'sealedKey'), damaged);
   } finally {
     await keys.updateOne({ userId: id }, { $set: { sealedKey } });
+  }
+});
+
+/** Asks an API route, and reads what it says beside its answer. */
+async function call(route: Route, body: Json, headers: Record<string, string> = {}) {
+  const options = { token: harness.owner.key, body, headers };
+  const response = await harness.client.request(PATHS[route], options);
+  const { status } = response;
+  const replaced = response.headers.get('x-librechat-redactions');
+  return { status, replaced, body: await response.text() };
+}
+
+/** The marker of the address in the last request to the model. */
+function marker(): string {
+  const [first, ...others] = JSON.stringify(harness.provider.attempts.at(-1)).match(MARKER) ?? [];
+  assert.ok(first, 'no marker reached the model');
+  assert.deepEqual([...new Set(others)], others.length ? [first] : []);
+  return first;
+}
+
+for (const { route, mode } of ENTRIES) {
+  test(`${route}, ${mode}: a history in which the address comes twice`, async () => {
+    const agent = await agentThatSays('Fine', 'Fine');
+    const history = [
+      { role: 'user', content: FOUND },
+      { role: 'assistant', content: 'What about?' },
+      { role: 'user', content: `Ask ${ADDRESS} yourself` },
+    ];
+    const extra = { stream: mode === 'stream', store: true };
+    const body =
+      route === 'completions'
+        ? { model: agent, messages: history, ...extra }
+        : { model: agent, input: history, ...extra };
+    const answers = [await call(route, body)];
+    const first = marker();
+    answers.push(await call(route, ask(route, agent, FOUND, extra)));
+    assert.equal(marker(), first);
+    assert.deepEqual(
+      answers.map(({ status, replaced }) => [status, replaced]),
+      [
+        [200, '2'],
+        [200, '1'],
+      ],
+    );
+    await harness.store.settled(() => chat.idle());
+    assert.ok((await rows('messages', { text: `Write to ${first}` })).length > 0);
+    await assertHidden(answers);
+  });
+}
+
+test('a background response, asked for twice with one key', async () => {
+  const agent = await agentThatSays('Fine');
+  const body = ask('responses', agent, FOUND, { background: true });
+  const headers = { 'Idempotency-Key': 'golden-redacted' };
+  const sent = await call('responses', body, headers);
+  const id = text(parse(sent.body), 'id');
+  const ended = await remote.poll(id, over);
+  assert.equal(at(ended.body, 'status'), 'completed');
+  const again = await call('responses', body, headers);
+  assert.equal(text(parse(again.body), 'id'), id);
+  assert.deepEqual([sent.replaced, again.replaced], ['1', '1']);
+  marker();
+  await harness.store.settled(() => chat.idle());
+  await assertHidden([sent, ended, again]);
+});
+
+test('an event, and the turn it starts', async () => {
+  const agent = await agentThatSays('Fine');
+  const token = harness.owner.key;
+  const accepted = await harness.client.expect('/api/agents/v1/events', {
+    token,
+    headers: { 'Idempotency-Key': 'golden-redacted-event' },
+    body: {
+      mode: 'fire',
+      event: { id: 'golden-event', type: 'golden.ready', occurredAt: 1, payload: { item: 7 } },
+      input: FOUND,
+      target: { agentId: agent },
+    },
+  });
+  const path = `/api/agents/v1/events/${text(accepted, 'id')}`;
+  const deadline = Date.now() + 30_000;
+  let delivery: unknown;
+  while (at(delivery, 'run', 'endedAt') === undefined) {
+    if (Date.now() > deadline) throw new Error(`Not delivered: ${JSON.stringify(delivery)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    delivery = await harness.client.expect(path, { token });
+  }
+  marker();
+  await harness.store.settled(() => chat.idle());
+  await assertHidden([accepted, delivery]);
+});
+
+test('a message of another agent, sent twice', async () => {
+  const agent = await agentThatSays('Fine');
+  const sent = message('golden-redacted', FOUND);
+  const { attempts } = harness.provider;
+  const before = attempts.length;
+  const first = await a2a.call(agent, 'SendMessage', sent);
+  assert.equal(state(at(first, 'task')), 'COMPLETED');
+  const again = await a2a.call(agent, 'SendMessage', sent);
+  assert.equal(text(again, 'task', 'id'), text(first, 'task', 'id'));
+  assert.equal(attempts.length, before + 1);
+  marker();
+  await harness.store.settled(() => chat.idle());
+  await assertHidden([first, again]);
+});
+
+test('text over the limit is refused before anything stores it or sends it on', async () => {
+  const agent = await agentThatSays();
+  const { attempts } = harness.provider;
+  const before = attempts.length;
+  const long = `${FOUND} ${'and wait '.repeat(8_000)}`;
+  const answers: unknown[] = [];
+  for (const route of ROUTES) {
+    const refused = await call(route, ask(route, agent, long));
+    assert.equal(refused.status, 400);
+    assert.equal(at(parse(refused.body), 'error', 'code'), 'content_filter_block');
+    answers.push(refused);
+  }
+  const queued = await call('responses', ask('responses', agent, long, { background: true }));
+  assert.equal(queued.status, 400);
+  const refused = await a2a.call(agent, 'SendMessage', message('golden-long', long));
+  assert.equal(at(refused, 'message'), 'The message was refused.');
+  assert.equal(attempts.length, before);
+  await assertHidden([...answers, queued, refused]);
+});
+
+test('an API request without an address asks for no key', async () => {
+  const agent = await agentThatSays('Fine', 'Fine');
+  for (const route of ROUTES) {
+    assert.deepEqual(await keyReads(() => call(route, ask(route, agent, 'Hello'))), []);
   }
 });
