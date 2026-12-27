@@ -103,6 +103,7 @@ const LOGIN = {
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
+  CHANNEL_SERVICE_TOKEN: undefined,
   GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
