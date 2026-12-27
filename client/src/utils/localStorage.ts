@@ -53,6 +53,13 @@ export function getLocalStorageItems() {
   };
 }
 
+/** Draft words that storage had no room to move to their key, by that key, while the page is
+ *  open. `drafts.ts` reads and writes them; they go wherever stored drafts are dropped. */
+export const unstoredDrafts = new Map<string, string>();
+
+/** The account the words in `unstoredDrafts` were typed under. */
+let heldFor: string | undefined;
+
 /** Drops every composer draft. These hold whatever the user typed, and a paste held as a file
  * keeps its entire text in the files draft, so they outlive a sign-out and the browser tab keeps
  * its identity across an in-app account switch: the ordinary draft restore could otherwise hand
@@ -61,6 +68,7 @@ export function getLocalStorageItems() {
  * login mutation at all. */
 export function clearComposerDraftStorage() {
   clearFileSearchChoices();
+  unstoredDrafts.clear();
   Object.keys(localStorage).forEach((key) => {
     if (
       key.startsWith(LocalStorageKeys.FILES_DRAFT) ||
@@ -117,6 +125,11 @@ export function claimLocalStorage(userId?: string | null): boolean {
   if (!userId) {
     return false;
   }
+  /* Held words are this tab's: another tab may have claimed storage first, wiping nothing here. */
+  if (heldFor !== undefined && heldFor !== userId) {
+    unstoredDrafts.clear();
+  }
+  heldFor = userId;
   try {
     const owner = localStorage.getItem(STORAGE_OWNER_KEY);
     if (owner === userId) {
@@ -140,6 +153,7 @@ export function claimLocalStorage(userId?: string | null): boolean {
 }
 
 export function clearAllConversationStorage() {
+  unstoredDrafts.clear();
   const keys = Object.keys(localStorage);
   keys.forEach((key) => {
     if (

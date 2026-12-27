@@ -19,6 +19,8 @@ import {
   isFilesDraftOwnedByThisTab,
   isNewConversationDraftId,
   isPendingDraftId,
+  isUnstoredDraft,
+  keepDraft,
   mayWriteComposerText,
   migrateFilesDraft,
   migrateTextDraft,
@@ -92,6 +94,10 @@ export const useAutoSave = ({
   const filesRef = useRef(files);
   filesRef.current = files;
   const preservedTextRef = useRef<{ id: string; text: string } | null>(null);
+  /** By draft id, the words the field held when a run started under them, which that draft holds a
+   * copy of until its chat is shown without a run. `left` once another chat was shown: the field
+   * was refilled since, maybe without them. */
+  const carriedRef = useRef(new Map<string, { text: string; left: boolean }>());
   const readTextToSave = useCallback(
     (id: string, field = textAreaRef?.current) =>
       preservedTextRef.current?.id === id ? preservedTextRef.current.text : (field?.value ?? ''),
@@ -262,7 +268,8 @@ export const useAutoSave = ({
       const draftText = applyPendingPastesToDraft(getDraft(id) ?? '', pendingPastes);
 
       if (pendingPastes.length > 0) {
-        setDraft({ id, value: draftText });
+        /* The paste records these words came from are already gone. */
+        keepDraft({ id, value: draftText });
       }
       setValue('text', draftText);
     },
@@ -349,7 +356,7 @@ export const useAutoSave = ({
       const draft = getFilesDraft(activeStorageId);
       const owned = isFilesDraftOwnedByThisTab(draft);
       return {
-        text: getDraft(activeStorageId) === text,
+        text: getDraft(activeStorageId) === text && !isUnstoredDraft(activeStorageId),
         files: Array.from(attached).every(
           ([id, file]) =>
             owned &&
@@ -363,10 +370,28 @@ export const useAutoSave = ({
   /** Only autosave knows whether a foreign tab kept this composer on the
    * pending key. Submission consumes that actual key under its ownership guard. */
   const consumeDraft = useCallback(() => {
-    if (activeStorageId) {
-      clearAllDrafts(activeStorageId);
+    if (!activeStorageId) {
+      return;
     }
-  }, [activeStorageId]);
+    clearAllDrafts(activeStorageId);
+    if (activeStorageId !== pendingDraftId) {
+      return;
+    }
+    /* A run that started under words still in the field left their copy under the conversation's
+     * own key, which would bring them back as unsent once the run ends. */
+    const own = conversationDraftId ?? '';
+    const saved = getDraft(own) ?? '';
+    const sent = textAreaRef?.current?.value ?? '';
+    const copy = carriedRef.current.get(own);
+    /* Edited or not, what goes out of a chat that was never left is the carried words. After a
+     * visit elsewhere they have to still begin with them, or an unsent draft would be taken. */
+    if (
+      saved !== '' &&
+      (saved === sent || (saved === copy?.text && (!copy.left || sent.startsWith(saved))))
+    ) {
+      setDraft({ id: own, value: '' });
+    }
+  }, [activeStorageId, pendingDraftId, conversationDraftId, textAreaRef]);
   useEffect(() => {
     // This useEffect is responsible for setting up and cleaning up the auto-save functionality
     // for the text area input. It saves the text to localStorage with a debounce to prevent
@@ -467,6 +492,11 @@ export const useAutoSave = ({
     // It handles both text and file drafts, ensuring that the user's input is preserved
     // across different conversations.
 
+    carriedRef.current.forEach((copy, id) => {
+      if (id !== conversationDraftId) {
+        copy.left = true;
+      }
+    });
     if (!saveDrafts || conversationId == null || conversationId === '') {
       return;
     }
@@ -519,6 +549,12 @@ export const useAutoSave = ({
      * conversation's record, which by then was their only copy.
      */
     const keepsWords = startsRun && (textAreaRef?.current?.value ?? '') !== '';
+    if (startsRun) {
+      const text = textAreaRef?.current?.value ?? '';
+      carriedRef.current.set(conversationDraftId ?? '', { text, left: false });
+    } else if (conversationId) {
+      carriedRef.current.delete(conversationId);
+    }
     const sameComposerPhase =
       currentDraft?.conversationId === (_conversationId ?? Constants.NEW_CONVO) &&
       (keepsWords || (filesRef.current.size > 0 && (startsRun || endsRun)));
@@ -605,21 +641,19 @@ export const useAutoSave = ({
         } else if (pendingOwned) {
           pendingDestinationRef.current = null;
           pendingOwnerRef.current = null;
-          /** Move the pending text draft to the new conversationId, then let the composer correct
-           * it when leaving `pendingDraftId` directly. Both describe the same composer and the
-           * record is a debounced copy of it, so when they disagree the record is simply older,
-           * and restoring it would roll the user's last keystrokes back mid-sentence. An empty
-           * composer defers to the record instead: a steer consumes the text and clears the
-           * composer programmatically, and run end must not undo that. */
-          migrateTextDraft(pendingDraftId, conversationId);
-          const liveText = fromPending ? (textAreaRef?.current?.value ?? '') : '';
-          if (liveText !== '' && getDraft(conversationId) !== liveText) {
-            setDraft({ id: conversationId, value: liveText });
-          }
+          /** Move the pending text draft to the new conversationId, with the composer's words when
+           * leaving `pendingDraftId` directly. Both describe the same composer and the record is a
+           * debounced copy of it, so when they disagree the record is simply older, and restoring
+           * it would roll the user's last keystrokes back mid-sentence. An empty composer defers
+           * to the record instead: a steer consumes the text and clears the composer
+           * programmatically, and run end must not undo that. */
+          const liveText = fromPending ? readTextToSave(pendingDraftId) : '';
+          migrateTextDraft(pendingDraftId, conversationId, liveText);
           filesDraftId = migrateFilesDraft(pendingDraftId, conversationId);
         } else if (fromPending) {
-          if (textAreaRef?.current?.value) {
-            setDraft({ id: conversationId, value: textAreaRef.current.value });
+          const words = readTextToSave(pendingDraftId);
+          if (words) {
+            keepDraft({ id: conversationId, value: words });
           }
           /** Nothing is taken from the record, but this tab's own queued attachments still have
            * to survive the switch. The map is cleared at the top of this effect, so persist them
@@ -715,6 +749,7 @@ export const useAutoSave = ({
     saveText,
     setFiles,
     setValue,
+    readTextToSave,
   ]);
 
   useEffect(() => {

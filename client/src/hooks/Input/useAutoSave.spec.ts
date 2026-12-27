@@ -394,10 +394,9 @@ describe('useAutoSave — conversation switching', () => {
     );
 
     expect(mockSetValue).toHaveBeenLastCalledWith('text', 'before recovered pasted text after');
-    expect(mockSetDraft).toHaveBeenCalledWith({
-      id: 'convo-1',
-      value: 'before recovered pasted text after',
-    });
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+      encodeBase64('before recovered pasted text after'),
+    );
     expect(getFilesDraft('convo-1')).toEqual({ fileIds: [], pendingPastes: {} });
   });
 
@@ -453,10 +452,9 @@ describe('useAutoSave — conversation switching', () => {
     );
 
     expect(mockSetValue).toHaveBeenLastCalledWith('text', 'before recovered pasted text after');
-    expect(mockSetDraft).toHaveBeenCalledWith({
-      id: 'convo-1',
-      value: 'before recovered pasted text after',
-    });
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+      encodeBase64('before recovered pasted text after'),
+    );
   });
 
   it('rebases two pending replacements so the earlier paste is not restored stale', () => {
@@ -1065,6 +1063,114 @@ describe('useAutoSave — typing as a run finishes', () => {
     mockSetDraft.mockReset();
   });
 
+  /** The conversation's key is longer than the pending one, so storage that is full refuses the
+   * move. The words stay with the conversation, and once sent they do not come back. */
+  it('keeps the words when storage has no room to move them after a run', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textAreaRef.current!.value = value;
+    });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-1`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    const { result, rerender } = renderHook(
+      (props: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({ ...props, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: true } },
+    );
+    act(() => {
+      type(textAreaRef, 'typed while it ran');
+      jest.advanceTimersByTime(30);
+    });
+
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('typed while it ran');
+
+    /** Visiting another conversation and coming back. */
+    act(() => rerender({ conversationId: 'convo-2', isSubmitting: false }));
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('typed while it ran');
+
+    act(() => {
+      textAreaRef.current!.value = '';
+      result.current.consumeDraft();
+    });
+    act(() => rerender({ conversationId: 'convo-2', isSubmitting: false }));
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('');
+
+    setItem.mockRestore();
+    mockSetValue.mockReset();
+    (clearAllDrafts as jest.Mock).mockReset();
+  });
+
+  /** After a reload, recovering a paste moves its text from the attachment record to the draft. */
+  it('keeps recovered pasted text when storage has no room for it in the draft', () => {
+    const textAreaRef = makeTextAreaRef();
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textAreaRef.current!.value = value;
+    });
+    actualUtils.setDraft({ id: 'convo-paste', value: 'see ' });
+    setFilesDraft('convo-paste', {
+      fileIds: ['paste-file'],
+      pendingPastes: { 'paste-file': { text: 'the log', selectionStart: 4 } },
+    });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-paste` && value.length > 8) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+
+    const { rerender } = renderHook(
+      ({ conversationId }: { conversationId: string }) =>
+        useAutoSave({ conversationId, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-paste' } },
+    );
+    expect(textAreaRef.current!.value).toBe('see the log');
+    act(() => rerender({ conversationId: 'convo-2' }));
+    act(() => rerender({ conversationId: 'convo-paste' }));
+    expect(textAreaRef.current!.value).toBe('see the log');
+
+    actualUtils.clearDraft('convo-paste');
+    setItem.mockRestore();
+    mockSetValue.mockReset();
+  });
+
+  /** A URL prompt takes the field for a moment, and the reader's words are only in the draft. */
+  it('keeps the words a URL prompt replaced when the run ends', () => {
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      (props: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({ ...props, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-url', isSubmitting: true } },
+    );
+    act(() => {
+      type(textAreaRef, 'my own words');
+      jest.advanceTimersByTime(30);
+    });
+    act(() => result.current.preserveText());
+    textAreaRef.current!.value = 'URL prompt';
+
+    act(() => rerender({ conversationId: 'convo-url', isSubmitting: false }));
+
+    expect(actualUtils.getDraft('convo-url')).toBe('my own words');
+  });
+
   /** A send empties the composer before its run starts. Words still in it when a run starts were
    * not sent: the reader reran a reply from its row, or a run started somewhere else reached this
    * conversation. Restoring the (empty) pending record over them took them out of the field, and
@@ -1104,6 +1210,232 @@ describe('useAutoSave — typing as a run finishes', () => {
     /** And they are the conversation's draft again once it ends. */
     expect(actualUtils.getDraft('convo-1')).toBe('not sent yet');
     expect(mockSetValue).not.toHaveBeenCalledWith('text', '');
+  });
+
+  it.each([
+    'drafted before the rerun',
+    'drafted before the rerun, then finished',
+    'rewritten before it was queued',
+  ])('does not bring back words queued during a rerun: %s', (queued) => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ isSubmitting }: { isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId: 'convo-1',
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'drafted before the rerun');
+      jest.advanceTimersByTime(50);
+      rerender({ isSubmitting: true });
+    });
+    /** The run re-keyed the composer, so its newest listener is the one still attached. */
+    const [, listen] = (textAreaRef.current!.addEventListener as unknown as jest.Mock).mock.calls
+      .filter(([event]) => event === 'input')
+      .at(-1)!;
+    act(() => {
+      textAreaRef.current!.value = queued;
+      listen({ target: { value: queued } });
+      jest.advanceTimersByTime(50);
+    });
+    expect(actualUtils.getDraft(actualUtils.getPendingDraftId(0))).toBe(queued);
+    act(() => {
+      result.current.consumeDraft();
+      textAreaRef.current!.value = '';
+    });
+    act(() => {
+      rerender({ isSubmitting: false });
+    });
+
+    expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    expect(mockSetValue).toHaveBeenLastCalledWith('text', '');
+  });
+
+  it('keeps the draft of another chat that reads like the one a rerun carried', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'looks good');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    actualUtils.setDraft({ id: 'convo-2', value: 'looks good' });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'something else';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-2')).toBe('looks good');
+  });
+
+  it('forgets the words a rerun carried once it has ended', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'continue');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: false });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: false });
+    });
+    /** A run started elsewhere is found under way on the way back. */
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'continue with the next step';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('continue');
+  });
+
+  it.each([false, true])(
+    'drops the rerun copy after another chat was opened while the run went on (it runs too: %s)',
+    (runs) => {
+      (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+      const textAreaRef = makeTextAreaRef();
+      const { result, rerender } = renderHook(
+        ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+          useAutoSave({
+            isSubmitting,
+            conversationId,
+            textAreaRef,
+            files: new Map(),
+            setFiles: jest.fn(),
+          }),
+        { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+      );
+      act(() => {
+        type(textAreaRef, 'drafted before the rerun');
+        jest.advanceTimersByTime(50);
+        rerender({ conversationId: 'convo-1', isSubmitting: true });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-2', isSubmitting: false });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-2', isSubmitting: runs });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-1', isSubmitting: true });
+      });
+      act(() => {
+        textAreaRef.current!.value = 'drafted before the rerun, then finished';
+        result.current.consumeDraft();
+      });
+
+      expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    },
+  );
+
+  it('keeps a draft once the run that copied it has ended out of sight', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'continue');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    /** Its run ends while another chat is shown, then it is read again and left. */
+    for (const conversationId of ['convo-2', 'convo-1', 'convo-2']) {
+      act(() => {
+        rerender({ conversationId, isSubmitting: false });
+      });
+    }
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'continue with the next step';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('continue');
+  });
+
+  it('keeps an unsent draft when other words are queued after a visit elsewhere', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'important draft');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: false });
+    });
+    /** A send there consumes the temporary key both chats use. */
+    actualUtils.clearAllDrafts(actualUtils.getPendingDraftId(0));
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'a quick question';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('important draft');
   });
 
   it('still restores the pending draft when a run starts under an empty composer', () => {
@@ -1472,7 +1804,11 @@ describe('useAutoSave — side-by-side pending drafts', () => {
     expect(getFilesDraft(Constants.NEW_CONVO).pendingPastes['pane-0-file']?.text).toBe(
       'pane 0 paste',
     );
-    expect(getFilesDraft(`${Constants.NEW_CONVO}:1`)).toEqual({ fileIds: [], pendingPastes: {} });
+    /** Writing the recovered text also claims a new chat's record for this tab. */
+    expect(getFilesDraft(`${Constants.NEW_CONVO}:1`)).toMatchObject({
+      fileIds: [],
+      pendingPastes: {},
+    });
   });
 });
 

@@ -11,7 +11,14 @@ import {
 } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import { getAskAnswerDraftId, getPauseDraftId, forceResize, getDraft, setDraft } from '~/utils';
+import {
+  getDraft,
+  setDraft,
+  keepDraft,
+  forceResize,
+  getPauseDraftId,
+  getAskAnswerDraftId,
+} from '~/utils';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useOptionalChatFormContext } from '~/Providers';
 import { useCachedMessages } from '~/data-provider';
@@ -150,7 +157,7 @@ export default function useKeptPauseText(
     /* Written to the chat's own draft rather than left to autosave: the run is still ending here,
      * so autosave listens under its temporary key and a reload would find nothing. */
     if (saveDrafts && !temporary) {
-      setDraft({ id: scope, value: text });
+      keepDraft({ id: scope, value: text });
     }
     if (textAreaRef?.current) {
       /** A value set from code raises no event. This has autosave store it under the key it
