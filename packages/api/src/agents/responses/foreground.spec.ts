@@ -35,6 +35,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { createStoredForegroundResponseReader } from './stored';
 import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
@@ -574,7 +575,7 @@ async function settleTerminal(
     ReturnType<typeof createResponseTerminal>,
     'beforeSettle' | 'afterSettle' | 'onSettlementError'
   >,
-  outcome: 'complete' | 'error' | 'aborted' = 'complete',
+  outcome: 'complete' | 'error' | 'refused' | 'aborted' = 'complete',
 ): Promise<void> {
   const manager = new GenerationJobManagerClass();
   manager.configure({
@@ -598,6 +599,17 @@ async function settleTerminal(
         isPrincipalActive: async () => true,
         execute: async (execution) => {
           if (outcome === 'error') throw new Error('provider failed');
+          if (outcome === 'refused')
+            throw new ContentFilterError({
+              detectorId: 'pii-pattern',
+              ruleId: 'bearer_header',
+              label: 'Bearer token',
+              source: 'message',
+              field: 'text',
+              provenance: 'tool',
+              fragmentId: 'message',
+              fragmentPath: '/text',
+            });
           if (outcome === 'aborted')
             await manager.abortJob(responseId, {
               expectedCreatedAt: execution.createdAt,
@@ -615,6 +627,19 @@ async function settleTerminal(
     await manager.destroy();
   }
 }
+
+it.each([
+  ['fails', 'error', 1],
+  ['is refused by the content policy', 'refused', 0],
+] as const)('keeps the turn of a stored run that %s: %s', async (_name, outcome, kept) => {
+  const response = result();
+  const context = createResponseContext({ model: 'agent', input: '' }, response.id);
+  const terminal = createResponseTerminal({ context, requestedStore: true, logger });
+  const saveFailed = jest.fn(async () => undefined);
+  terminal.open({ saveFailed, prepare: jest.fn(), afterCommit: jest.fn() });
+  await settleTerminal(terminal, outcome);
+  expect(saveFailed).toHaveBeenCalledTimes(kept);
+});
 
 it.each([true, false])(
   'publishes storage truth after settlement and keeps notification failure separate: requested=%s',

@@ -33,6 +33,7 @@ import {
   pausedOutput,
   stoppedOutput,
   stoppedResponse,
+  failedResponse,
   withoutOpenCalls,
   responseOutputText,
   seedResponseAggregator,
@@ -217,6 +218,8 @@ export interface ResponseExecutionRuntime {
     | 'resume'
     | 'retainTerminalPersistence'
   >;
+  /** The response of a run that failed, with what it had written and why it ended. */
+  failed: (response: Response, error: unknown) => Response & { status: 'failed' };
   processRun: (
     run: Pick<Run<IState>, 'processStream' | 'resume'>,
     ...args: Parameters<Run<IState>['processStream']>
@@ -397,6 +400,7 @@ export function createResponseExecutionRuntime(
     return mergeResponseFiles(paused?.attachments ?? [], files);
   }
   let candidate: TerminalResponse | undefined;
+  let failedTurn: { response: TerminalResponse; turnJSON: string } | undefined;
   const completion = admission
     ? createResponseCompletion({
         storage: admission.storage,
@@ -580,8 +584,9 @@ export function createResponseExecutionRuntime(
           // Normal manager teardown aborts the local signal too; only durable outcome/intent classifies Stop.
           const cancelled =
             identity.outcome === 'aborted' || current.cancellationRequestedAt != null;
+          const kept = cancelled ? undefined : failedTurn;
           const result: TerminalResponse = candidate ?? {
-            ...(previous() ?? buildPendingBackgroundResponse(current)),
+            ...(kept?.response ?? previous() ?? buildPendingBackgroundResponse(current)),
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
@@ -643,6 +648,7 @@ export function createResponseExecutionRuntime(
             status: final.status,
             responseJSON: JSON.stringify(final),
             ...(paused?.stoppedTurnJSON != null && { turnJSON: paused.stoppedTurnJSON }),
+            ...(!candidate && kept && { turnJSON: kept.turnJSON }),
             ...(checkpoint ??
               (admission.resume && current.review?.checkpointConfigJSON
                 ? {
@@ -686,21 +692,42 @@ export function createResponseExecutionRuntime(
     admission.record = result;
     candidate = prepared;
   }
+  /** What a run that ends early has written so far, with what was saved when it paused. */
+  function written(record: StoredResponseRecord, aggregator: ResponseAggregator) {
+    const pending = buildPendingBackgroundResponse(record);
+    // What was saved at a pause still has the call that the run paused for.
+    const { output, [responseSubagents]: subagents } = composeResponse({
+      ...pending,
+      output: stoppedOutput(buildAggregatedOutput(aggregator), finishedCalls),
+      [responseSubagents]: copySubagentBuffers(aggregator.subagents),
+    });
+    return { pending, output: withoutOpenCalls(output), subagents };
+  }
+  /** The end of a failed run is stored once it has settled. Its turn is composed before that,
+   *  while its files are still tracked. */
+  async function keepFailed(
+    error: unknown,
+    prepareTurn: (response: Response) => Promise<string>,
+  ): Promise<void> {
+    if (!admission || !live) return;
+    const { pending, output, subagents } = written(admission.record, live);
+    const response = {
+      ...failedResponse(
+        previous() ?? pending,
+        output,
+        storedFailure(error, continuation.describeFailure),
+      ),
+      [responseSubagents]: subagents,
+    };
+    failedTurn = { response, turnJSON: await prepareTurn(response) };
+  }
   /**
    * Once a stopped run has drained, its canceller may end the response as well, and only this
    * process has the output. Saving it before the drain makes either of them end with it.
    */
   async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
-    const pending = buildPendingBackgroundResponse(admission.record);
-    const written = stoppedOutput(buildAggregatedOutput(live), finishedCalls);
-    // What was saved at a pause still has the call that the run paused for.
-    const { output: composed, [responseSubagents]: subagents } = composeResponse({
-      ...pending,
-      output: written,
-      [responseSubagents]: copySubagentBuffers(live.subagents),
-    });
-    const output = withoutOpenCalls(composed);
+    const { pending, output, subagents } = written(admission.record, live);
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
@@ -722,6 +749,13 @@ export function createResponseExecutionRuntime(
                 agentsConfig?.remoteApi?.background?.stoppedOutputTimeoutMs ??
                   STOPPED_OUTPUT_TIMEOUT_MS,
                 'Saving stopped output timed out',
+              ),
+            keepFailed: (error, prepareTurn) =>
+              withTimeout(
+                keepFailed(error, prepareTurn),
+                agentsConfig?.remoteApi?.background?.stoppedOutputTimeoutMs ??
+                  STOPPED_OUTPUT_TIMEOUT_MS,
+                'Keeping a failed turn timed out',
               ),
             afterSettle: async (execution, error) => {
               await settle(execution, error);
@@ -1131,6 +1165,12 @@ export function createResponseExecutionRuntime(
         options,
       );
     },
+    failed: (response, error) =>
+      failedResponse(
+        response,
+        stoppedOutput(response.output),
+        storedFailure(error, continuation.describeFailure),
+      ),
     answerPreview(execution) {
       const jobs = continuation.jobs;
       if (!admission || !jobs?.updateMetadata) return;

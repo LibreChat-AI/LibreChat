@@ -105,7 +105,30 @@
     }
   ],
   "stored": {
-    "conversations": [],
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "golden-main",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
     "keyRuns": [
       {
         "agentId": "<agent main>",
@@ -114,7 +137,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 0,
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "outputTokens": 0,
         "reason": "golden_refused",
         "runId": "<resp:1>",
@@ -123,7 +146,78 @@
         "user": "<user>"
       }
     ],
-    "messages": [],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Hi",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Hi",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "error": "400 The provider said no (Response id: <resp:1>)",
+            "type": "error"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": true,
+        "finish_reason": "failed",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "responseReceipt": {
+            "background": true,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": {
+              "code": "execution_failed",
+              "message": "400 The provider said no (Response id: <resp:1>)",
+              "type": "server_error"
+            },
+            "keyId": "<object:3>",
+            "outputLayout": [],
+            "previousResponseId": null,
+            "status": "failed",
+            "usage": null
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Agent",
+        "text": "",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
     "usage": []
   }
 }

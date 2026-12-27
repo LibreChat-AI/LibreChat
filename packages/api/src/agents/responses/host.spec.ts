@@ -316,7 +316,17 @@ async function fixture(
             resolveTitle: () => naming?.title ?? null,
             traceFields: async () => ({ langfuseSampled: false }),
           };
-          turn.open(input, deps);
+          turn.open(
+            {
+              ...input,
+              written: () =>
+                buildAggregatedResponse(
+                  createResponseContext(envelope.payload, runtime.responseId),
+                  aggregator,
+                ),
+            },
+            deps,
+          );
           const text = await generate(
             execution.signal,
             runtime.toolContext(execution),
@@ -2163,7 +2173,7 @@ describe('a stopped run keeps its output', () => {
     });
   });
 
-  it('does not keep the output of a run that failed', async () => {
+  it('keeps what a run had written that failed, and says why it ended', async () => {
     const f = await fixture();
     f.setGenerate(async (_signal, _context, _execution, aggregator) => {
       aggregator.addText('Half an answer');
@@ -2174,8 +2184,24 @@ describe('a stopped run keeps its output', () => {
       .auth(f.credential.key, { type: 'bearer' })
       .send({ model: 'agent', input: 'Fail', background: true, store: true });
 
-    expect((await f.readUntil(created.body.id, 'failed')).body.output).toEqual([]);
-    expect(await rows()).toEqual([]);
+    const { body } = await f.readUntil(created.body.id, 'failed');
+    expect(body.output).toMatchObject([
+      { status: 'incomplete', content: [{ text: 'Half an answer' }] },
+    ]);
+    const saved = await rows();
+    expect(saved).toHaveLength(2);
+    expect(saved[0]).toMatchObject({ text: 'Fail', isCreatedByUser: true });
+    expect(saved[1]).toMatchObject({
+      messageId: created.body.id,
+      parentMessageId: saved[0].messageId,
+      content: [
+        { type: 'text', text: 'Half an answer' },
+        { type: 'error', error: body.error.message },
+      ],
+      finish_reason: 'failed',
+    });
+    while (!f.announceReply.mock.calls.length) await new Promise((next) => setTimeout(next, 10));
+    expect(f.announceReply).toHaveBeenCalledTimes(1);
   });
 
   const empty = () => new AgentRunBalanceError();
@@ -2260,6 +2286,36 @@ describe('a stopped run keeps its output', () => {
     expect(saved[1].content).toHaveLength(1);
   });
 
+  it('keeps what a run had written before it paused, if its process dies after it went on', async () => {
+    const f = await fixture();
+    const { id, owner } = await ownerPause(f.credential.id, undefined, beforePause, true);
+    await GenerationJobManager.getJobStore().updateJob(id, {
+      status: 'running',
+      providerDrained: true,
+    });
+
+    await scoped(() => f.host.failResponse(owner, id));
+
+    const { body } = await f.client
+      .get(`/api/agents/v1/responses/${id}`)
+      .auth(f.credential.key, { type: 'bearer' })
+      .expect(200);
+    expect(body).toMatchObject({
+      status: 'failed',
+      output: [{ content: [{ text: 'Before I go on' }] }],
+    });
+    const saved = await rows();
+    expect(saved).toHaveLength(2);
+    expect(saved[1]).toMatchObject({
+      messageId: id,
+      content: [
+        { type: 'text', text: 'Before I go on' },
+        { type: 'error', error: body.error.message },
+      ],
+      finish_reason: 'failed',
+    });
+  });
+
   it.each([
     ['ends', 'failed', 'review_expired'],
     ['can be stopped', 'cancelled', undefined],
@@ -2291,7 +2347,10 @@ describe('a stopped run keeps its output', () => {
       expect(body.output).toMatchObject([{ content: [{ text: 'Before I go on' }] }]);
       expect((await rows())[1]).toMatchObject({
         messageId: id,
-        content: [{ type: 'text', text: 'Before I go on' }],
+        content: [
+          { type: 'text', text: 'Before I go on' },
+          ...(code ? [{ type: 'error', error: body.error.message }] : []),
+        ],
         finish_reason: status,
       });
       expect(f.errors).toEqual([]);

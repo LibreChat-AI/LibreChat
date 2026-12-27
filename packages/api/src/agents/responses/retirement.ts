@@ -220,10 +220,12 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         ? { status: 'failed' as const, error: refusal.error }
         : { status: 'cancelled' as const };
     /** What the end of a run says that was stopped or refused, and the turn it leaves in the chat.
-     * A run that was stopped or waited too long did not fail, so what it had written is kept. */
+     * What a run had written when it paused is kept if it was stopped, waited too long, or its
+     * process died. */
     function ended(current: StoredResponseRecord) {
       const ending = outcome(current);
-      const kept = ending.status === 'cancelled' || ending.error === REVIEW_EXPIRED;
+      const kept =
+        ending.status === 'cancelled' || ending.error === REVIEW_EXPIRED || refusal?.lost === true;
       const response = {
         ...buildPendingBackgroundResponse(current),
         model: current.agentId,

@@ -61,6 +61,12 @@ import {
   responseContextMeta,
 } from '../responses/types';
 import {
+  buildResponse,
+  emitResponseCreated,
+  createResponseTracker,
+  emitResponseInProgress,
+} from '../responses/handlers';
+import {
   UNTITLED_RESPONSE,
   bindStoredClientResults,
   loadForegroundResponseHistory,
@@ -71,11 +77,6 @@ import {
   createRemoteToolOptions,
   createRemoteUsageSettlement,
 } from './run';
-import {
-  emitResponseCreated,
-  createResponseTracker,
-  emitResponseInProgress,
-} from '../responses/handlers';
 import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
@@ -765,6 +766,7 @@ export async function runRemoteResponse(
       });
 
       const aggregator = isStreaming ? null : helpers.createResponseAggregator();
+      const tracker = helpers.createResponseTracker();
       responseRuntime.seedAggregator(aggregator);
 
       const turnInput = {
@@ -813,6 +815,10 @@ export async function runRemoteResponse(
           ...turnInput,
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
+          written: () =>
+            aggregator
+              ? helpers.buildAggregatedResponse(context, aggregator)
+              : buildResponse(context, tracker),
         },
         {
           ...turnStorage,
@@ -987,7 +993,6 @@ export async function runRemoteResponse(
         );
 
       if (aggregator == null) {
-        const tracker = helpers.createResponseTracker();
         output.beginStream();
 
         const handlerConfig: StreamHandlerConfig = {
