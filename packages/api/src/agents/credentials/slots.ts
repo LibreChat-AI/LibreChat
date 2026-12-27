@@ -6,6 +6,7 @@ import type {
   TCustomConfig,
   TPlugin,
 } from 'librechat-data-provider';
+import type { WebSearchEnv } from '~/web/web';
 import { toolkitParent } from '~/tools/toolkits/mapping';
 import { getOwnWebSearchFields } from '~/web/own';
 
@@ -51,9 +52,13 @@ export const getOwnField = (authField: string): string => authField.split('||')[
 /** What makes up the key of a slot, or nothing where the slot takes none. */
 export function getSlotFields(
   slot: string,
-  { manifest, webSearch }: { manifest: ToolManifest; webSearch: TCustomConfig['webSearch'] },
+  {
+    env,
+    manifest,
+    webSearch,
+  }: { env: WebSearchEnv; manifest: ToolManifest; webSearch: TCustomConfig['webSearch'] },
 ): AgentSecretField[] | undefined {
-  if (slot === Tools.web_search) return getOwnWebSearchFields(webSearch);
+  if (slot === Tools.web_search) return getOwnWebSearchFields(webSearch, env);
   const auth = own(manifest, slot)?.authConfig;
   if (!auth?.length) return undefined;
   return auth.map(({ authField }) => {

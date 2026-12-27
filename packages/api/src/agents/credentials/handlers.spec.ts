@@ -66,6 +66,7 @@ beforeAll(async () => {
   db = createMethods(mongoose);
   read = createAgentSecretReader(db);
   const deps: AgentSecretHandlerDeps = {
+    env: {},
     manifest,
     recordAuditEntry,
     db: {

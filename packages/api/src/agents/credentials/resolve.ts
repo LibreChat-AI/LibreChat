@@ -4,7 +4,7 @@ import { AgentCapabilities, Tools, defaultAgentCapabilities } from 'librechat-da
 import type { AgentKeyChoice, AgentToolKeys, TCustomConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AgentSecretReader, AgentSecretValues } from './store';
-import type { WebSearchAuthResult } from '~/web/web';
+import type { WebSearchAuthResult, WebSearchEnv } from '~/web/web';
 import type { ToolValueReader } from '~/tools/value';
 import type { WebSearchOwner } from '~/web/own';
 import type { Redactor } from './redact';
@@ -36,6 +36,7 @@ export interface ToolCredentialsParams {
   config?: Pick<AppConfig, 'endpoints'> | null;
   readAgentSecret: AgentSecretReader;
   readUserValue: ToolValueReader;
+  env: WebSearchEnv;
 }
 
 export interface ToolCredentials {
@@ -107,6 +108,7 @@ export function createToolCredentials({
   config,
   readAgentSecret,
   readUserValue,
+  env,
 }: ToolCredentialsParams): ToolCredentials {
   const redactors = new Map<string, Redactor>();
   const chosen = (toolName: string) =>
@@ -188,7 +190,9 @@ export function createToolCredentials({
     let owner: WebSearchOwner;
     if (choice === 'agent') {
       const plain = new Set(
-        getOwnWebSearchFields(settings).flatMap((field) => (field.sensitive ? [] : [field.name])),
+        getOwnWebSearchFields(settings, env).flatMap((field) =>
+          field.sensitive ? [] : [field.name],
+        ),
       );
       owner = {
         kind: choice,
@@ -197,7 +201,7 @@ export function createToolCredentials({
     } else {
       owner = { kind: choice, read: readUser };
     }
-    const result = await loadOwnWebSearchAuth({ owner, userId, config: settings });
+    const result = await loadOwnWebSearchAuth({ owner, userId, config: settings, env });
     if (result.authenticated) return result;
     const isUnreadable = result.gaps.some(({ reason }) => reason === 'unavailable');
     throw new AgentCredentialError(isUnreadable ? 'key_unreadable' : 'key_needed', choice);

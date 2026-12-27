@@ -19,6 +19,7 @@ import type { Request, Response } from 'express';
 import type { RecordAuditEntry } from '~/admin/audit';
 import type { ServerRequest } from '~/types/http';
 import type { AgentSecretValues } from './store';
+import type { WebSearchEnv } from '~/web/web';
 import type { ToolManifest } from './slots';
 import { getCredentialChoice, getCredentialSlot, getSlotFields } from './slots';
 import { createAdminAuditEmitter } from '~/admin/audit';
@@ -53,6 +54,7 @@ export interface AgentSecretHandlerDeps {
   >;
   /** The built-in tools by their key, with the fields each one takes. */
   manifest: ToolManifest;
+  env: WebSearchEnv;
   recordAuditEntry?: RecordAuditEntry;
 }
 
@@ -117,13 +119,14 @@ function countAudience(entries: IAclEntry[]): AgentSecretAudience {
  */
 export function createAgentSecretHandlers({
   db,
+  env,
   manifest,
   recordAuditEntry,
 }: AgentSecretHandlerDeps): AgentSecretHandlers {
   const audit = createAdminAuditEmitter({ recordAuditEntry, logPrefix: '[agentSecrets]' });
 
   const describe = (req: AgentSecretRequestContext, slot: string) =>
-    getSlotFields(slot, { manifest, webSearch: req.config?.webSearch });
+    getSlotFields(slot, { env, manifest, webSearch: req.config?.webSearch });
 
   function toStatus({
     req,
@@ -189,6 +192,7 @@ export function createAgentSecretHandlers({
         owner: { kind: 'agent', values },
         userId: req.user?.id ?? '',
         config: req.config?.webSearch,
+        env,
       });
       if (!authenticated) {
         const fields = gaps.flatMap(({ field }) => (field ? [field] : []));
