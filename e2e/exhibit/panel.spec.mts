@@ -3,7 +3,7 @@ import type { FrameLocator, Locator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Fixture } from './versions.mts';
 import { startExhibitServer } from './server.mts';
-import { BUNDLER } from './panel/states.mts';
+import { BUNDLER, FOCUSING } from './panel/states.mts';
 import { traceDisplay } from './trace.mts';
 import { liveFixtures } from './live.mts';
 import { fixtures } from './versions.mts';
@@ -28,10 +28,7 @@ const page = (body: string): Fixture => ({
   files: { 'index.html': `<!doctype html><html><body>${body}</body></html>` },
 });
 
-/** Keeps its own field focused and logs its keys. */
-const focusing = page(
-  `<input aria-label="Own"><script>addEventListener('keydown', ({ key }) => console.log('page key ' + key), true); setInterval(() => { window.focus(); document.querySelector('input').focus(); }, 50);</script>`,
-);
+const focusing = page(FOCUSING);
 
 let server: ExhibitServer;
 
@@ -304,7 +301,7 @@ test.describe('while a person types beside an artifact', { tag: '@chrome' }, () 
   const SECRET = 'abcdefghijklmnopqrst';
   const settings = (tab: Page, state: string) =>
     tab.goto(`${server.url}/panel/?state=${state}&settings`);
-  const away = (tab: Page) => tab.getByText('The artifact is closed for now');
+  const away = (tab: Page) => tab.getByText(/^The (artifact|interactive view) is closed for now$/);
   const keysOf = (tab: Page): string[] => {
     const keys: string[] = [];
     tab.on('console', (message) => {
@@ -322,13 +319,18 @@ test.describe('while a person types beside an artifact', { tag: '@chrome' }, () 
       await expect(place).toBeFocused({ timeout: 500 });
     }).toPass();
 
-  /** One of the library, and one that is written into a message. */
+  /** One of the library, one that is written into a message, and the interactive view of a tool. */
   const VIEWS = [
     { state: 'shelved-focusing', frame: 'section iframe', shown: artifact },
     {
       state: 'quoted',
       frame: 'iframe[title="Sandpack Preview"]',
       shown: (tab: Page) => tab.frameLocator('iframe[title="Sandpack Preview"]'),
+    },
+    {
+      state: 'viewed',
+      frame: 'iframe[title^="MCP HTML Resource"]',
+      shown: (tab: Page) => tab.frameLocator('iframe[title^="MCP HTML Resource"]'),
     },
   ];
   test.beforeEach(async ({ page: tab }) => {

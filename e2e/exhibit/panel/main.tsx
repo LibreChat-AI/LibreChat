@@ -31,7 +31,9 @@ import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 import Draft from '~/components/Exhibit/Draft';
 import { initializeI18n } from '~/locales/i18n';
 import { ArtifactPreview } from '~/components/Artifacts/ArtifactPreview';
-import { BUNDLER, opened, states } from './states.mts';
+import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
+import UIResourceRenderer from '~/components/MCPUIResource/Renderer';
+import { BUNDLER, FOCUSING, opened, states } from './states.mts';
 import { written } from './written.mts';
 import '@librechat/client/style.css';
 import '~/style.css';
@@ -145,6 +147,20 @@ function Quoted() {
   );
 }
 
+const policy = { mcpApps: { enabled: true, legacyHtmlEnabled: true } };
+const resource = { resourceId: 'view', uri: 'ui://view', mimeType: 'text/html', text: FOCUSING };
+
+/** The interactive view of a tool, in a paragraph of a message. */
+function Viewed() {
+  return (
+    <MCPAppsPolicyProvider startupConfig={policy} ready userId="user">
+      <p>
+        <UIResourceRenderer resource={resource} />
+      </p>
+    </MCPAppsPolicyProvider>
+  );
+}
+
 const store = createStore();
 /** What a model writes in 50 ms. `?at=` stops after that many characters. */
 const PACE = 60;
@@ -251,6 +267,11 @@ function App({ cases }: { cases: Case[] }) {
       {name === 'quoted' && (
         <div className="min-w-0 flex-1">
           <Quoted />
+        </div>
+      )}
+      {name === 'viewed' && (
+        <div className="min-w-0 flex-1">
+          <Viewed />
         </div>
       )}
       {name && (item || isShelved(name) || written[name]) && (
