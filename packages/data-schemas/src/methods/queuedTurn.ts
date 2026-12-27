@@ -41,6 +41,12 @@ const ADMISSION_STARTED_LANE_INDEX = 'agent_queued_turn_admission_started_lane';
 const ACTIVE_CAPACITY_INDEX = 'agent_queued_turn_active_capacity';
 const NAMESPACE_EXISTS = 48;
 
+/** A turn that waits for its sender because the run before it was stopped. */
+const HELD_BY_STOP = {
+  status: 'dead' as const,
+  'terminalReceipt.failure.code': 'PREDECESSOR_ABORTED',
+};
+
 interface DuplicateKeyError {
   code?: number;
 }
@@ -127,6 +133,8 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   deliveryReservation?: { queuedTurnId: string; deliveryKey: string };
   reasoningOverride?: TReasoningOverride;
   expectedPredecessorCreatedAt?: number;
+  /** The sender had already stopped the predecessor when this turn was queued. */
+  afterStop?: boolean;
   priority?: boolean;
   availableAt?: Date;
   /** Marks the row as promoted from an unapplied steer. Written with the row,
@@ -775,6 +783,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     ...(turn.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: turn.expectedPredecessorCreatedAt,
     }),
+    ...(turn.afterStop === true && { afterStop: true }),
     attempts: turn.attempts,
     availableAt: turn.availableAt,
     ...(turn.deliveryKey != null && { deliveryKey: turn.deliveryKey }),
@@ -840,6 +849,7 @@ function toActiveRecord(turn: IAgentQueuedTurn): AgentQueuedTurnActiveRecord {
     ...(record.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: record.expectedPredecessorCreatedAt,
     }),
+    ...(record.afterStop === true && { afterStop: true }),
     attempts: record.attempts,
     availableAt: record.availableAt,
     ...(record.deliveryKey != null && { deliveryKey: record.deliveryKey }),
@@ -1315,6 +1325,9 @@ export function createAgentQueuedTurnMethods(
               ...normalized,
               // Randomized server-side state is outside the replay fingerprint.
               openidSession: input.openidSession,
+              /** Outside it too: a replica that does not know the field must still
+               * recognize a retry instead of refusing it as a different turn. */
+              ...(input.afterStop === true && { afterStop: true }),
               fingerprint: requestFingerprint,
               laneId: writer.laneId,
               activeSlot,
@@ -1941,6 +1954,37 @@ export function createAgentQueuedTurnMethods(
     return current?.steerSource?.handoffAt != null;
   }
 
+  /** Settles what was queued before a stop, once that stop has held a turn ahead of `turn`.
+   * Those turns wait for their sender like the held one, so they neither keep back a turn
+   * sent after the stop nor run on their own behind it. */
+  async function holdTurnsBeforeStop(
+    laneScope: QueryFilter<IAgentQueuedTurnDocument>,
+    turn: IAgentQueuedTurn,
+    settledAt: Date,
+  ): Promise<void> {
+    const ahead = { ...laneScope, sequence: { $lt: turn.sequence } };
+    if ((await Turn().exists({ ...ahead, ...HELD_BY_STOP })) == null) {
+      return;
+    }
+    await Turn().updateMany(
+      { ...ahead, status: 'queued', afterStop: { $ne: true } },
+      {
+        $set: {
+          status: 'dead',
+          terminalReceipt: {
+            outcome: 'dead',
+            settledAt,
+            failure: {
+              code: HELD_BY_STOP['terminalReceipt.failure.code'],
+              message: 'The preceding generation was aborted. Review this turn before sending it.',
+            },
+          },
+        },
+        $unset: { activeSlot: 1 },
+      },
+    );
+  }
+
   async function claimNextAgentQueuedTurn(
     input: AgentQueuedTurnConversationScope & {
       queuedTurnId: string;
@@ -2037,11 +2081,19 @@ export function createAgentQueuedTurnMethods(
     if (unfinishedReservation != null) {
       return { outcome: 'blocked', claim: null };
     }
+    const afterStop = expected.afterStop === true;
+    if (afterStop && expected.status === 'queued') {
+      await holdTurnsBeforeStop(laneScope, expected, input.now);
+    }
     const head =
       expected.status === 'claimed'
         ? expected
         : await Turn()
-            .findOne({ ...laneScope, status: { $in: ['queued', 'dead'] } })
+            .findOne({
+              ...laneScope,
+              status: { $in: ['queued', 'dead'] },
+              ...(afterStop && { $nor: [HELD_BY_STOP] }),
+            })
             .sort({ priority: -1, sequence: 1 })
             .lean<IAgentQueuedTurn>();
     if (
@@ -2117,6 +2169,7 @@ export function createAgentQueuedTurnMethods(
    * could acquire. Rows that need recovery or a user decision (a reservation,
    * an expired claim, an indeterminate admission, a dead row ahead of the
    * head) block that head and answer false, so callers never wait on them.
+   * Turns a stop holds block the ones queued before it, not one sent after it.
    *
    * The reads are ordered so that no blocker is older than the turn it blocks.
    * The active lane is read first, in one query over the capacity index. Its
@@ -2147,12 +2200,12 @@ export function createAgentQueuedTurnMethods(
     });
     type LaneRow = Pick<
       IAgentQueuedTurn,
-      'status' | 'priority' | 'sequence' | 'availableAt' | 'claimUntil'
+      'status' | 'priority' | 'sequence' | 'availableAt' | 'claimUntil' | 'afterStop'
     >;
     const readActiveLane = () =>
       Turn()
         .find({ ...scope, activeSlot: { $exists: true } })
-        .select('status priority sequence availableAt claimUntil')
+        .select('status priority sequence availableAt claimUntil afterStop')
         .lean<LaneRow[]>();
     /** The hint only pins the stable key. When it is refused (the index is
      * not built yet, or an engine rejects the hint), a planner-chosen read
@@ -2163,33 +2216,52 @@ export function createAgentQueuedTurnMethods(
       .catch(() => readActiveLane());
     const now = input.now.getTime();
     let head: LaneRow | undefined;
+    let afterStop: LaneRow | undefined;
     for (const row of active) {
       if (row.status === 'claimed' && row.claimUntil != null && row.claimUntil.getTime() > now) {
         return true;
       }
-      if (row.status === 'queued' && (head == null || precedes(row, head))) {
+      if (row.status !== 'queued') {
+        continue;
+      }
+      if (head == null || precedes(row, head)) {
         head = row;
+      }
+      if (row.afterStop === true && (afterStop == null || precedes(row, afterStop))) {
+        afterStop = row;
       }
     }
     if (head == null || head.availableAt.getTime() > now) {
       return false;
     }
-    const earlier = { sequence: { $lt: head.sequence ?? Number.MAX_SAFE_INTEGER } };
-    const blocker = await Turn().exists({
-      ...scope,
-      $or: [
-        { status: 'reserving' },
-        { status: 'claimed', claimUntil: { $not: { $gt: input.now } } },
-        { status: 'dead', 'terminalReceipt.failure.code': 'ADMISSION_INDETERMINATE' },
-        {
-          status: 'dead',
-          ...(head.priority === true
-            ? { priority: true, ...earlier }
-            : { $or: [{ priority: true }, earlier] }),
-        },
-      ],
-    });
-    return blocker == null;
+    const isBlocked = async (row: LaneRow): Promise<boolean> => {
+      const earlier = { sequence: { $lt: row.sequence ?? Number.MAX_SAFE_INTEGER } };
+      const blocker = await Turn().exists({
+        ...scope,
+        ...(row.afterStop === true && { $nor: [HELD_BY_STOP] }),
+        $or: [
+          { status: 'reserving' },
+          { status: 'claimed', claimUntil: { $not: { $gt: input.now } } },
+          { status: 'dead', 'terminalReceipt.failure.code': 'ADMISSION_INDETERMINATE' },
+          {
+            status: 'dead',
+            ...(row.priority === true
+              ? { priority: true, ...earlier }
+              : { $or: [{ priority: true }, earlier] }),
+          },
+        ],
+      });
+      return blocker != null;
+    };
+    if (!(await isBlocked(head))) {
+      return true;
+    }
+    return (
+      afterStop != null &&
+      afterStop !== head &&
+      afterStop.availableAt.getTime() <= now &&
+      !(await isBlocked(afterStop))
+    );
   }
 
   async function releaseAgentQueuedTurn(

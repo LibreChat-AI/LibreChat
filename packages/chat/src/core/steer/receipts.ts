@@ -184,6 +184,7 @@ export function reconcileServerQueuedTurns(
         ...(receipt.expectedPredecessorCreatedAt != null && {
           expectedPredecessorCreatedAt: receipt.expectedPredecessorCreatedAt,
         }),
+        ...(receipt.afterStop === true && { afterStop: true }),
         ...(files != null && files.length > 0 && { files }),
         ...(receipt.quotes != null && receipt.quotes.length > 0 && { quotes: receipt.quotes }),
         ...(receipt.manualSkills != null &&

@@ -115,23 +115,32 @@ export const isAdmissibleQueuedTurn = (item: QueuedMessage): boolean =>
   item.clientRequestId != null &&
   (item.server.status === 'queued' || item.server.status === 'claimed');
 
+/** Whether a stopped run's end sends this message: it was sent after the stop of that
+ *  same run, so the stop cannot have been meant for it. */
+export const isSentAfterStop = (item: QueuedMessage, end: RunEnd): boolean =>
+  item.afterStop === true &&
+  end.outcome === 'aborted' &&
+  end.generationCreatedAt != null &&
+  item.expectedPredecessorCreatedAt === end.generationCreatedAt;
+
 /**
  * The server-owned row the backend will admit behind a run that just
  * completed cleanly: the first durably enqueued row that has not settled.
  * Rows ahead of it never stand in for the successor: a local row cannot
  * drain while the server owns the boundary, and a rejected or still-sending
- * server row is not what the backend will admit. A Stop or an error leaves
- * every chip in place.
+ * server row is not what the backend will admit. An error leaves every chip in
+ * place, and so does a Stop, except the messages sent after it.
  */
 export function selectQueuedTurnReveal(end: RunEnd, queue: QueuedMessage[]): QueuedMessage | null {
-  if (
-    end.outcome !== 'completed' ||
-    end.responseMessageId == null ||
-    end.generationCreatedAt == null
-  ) {
+  if (end.responseMessageId == null || end.generationCreatedAt == null) {
     return null;
   }
-  return queue.find(isAdmissibleQueuedTurn) ?? null;
+  return (
+    queue.find(
+      (item) =>
+        isAdmissibleQueuedTurn(item) && (end.outcome === 'completed' || isSentAfterStop(item, end)),
+    ) ?? null
+  );
 }
 
 /** The row a run end sends, the rows left behind, and where the sent row sat,

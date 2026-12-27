@@ -193,6 +193,80 @@ describe('agent queued turn methods', () => {
     expect(await Turn.countDocuments()).toBe(1);
   });
 
+  it('keeps that a turn was sent after a stop, and replays it from a replica without the field', async () => {
+    const input = enqueueInput({ expectedPredecessorCreatedAt: 42 });
+    const { turn } = await methods.enqueueAgentQueuedTurn({ ...input, afterStop: true });
+    expect(turn.afterStop).toBe(true);
+    await expect(methods.enqueueAgentQueuedTurn(input)).resolves.toMatchObject({
+      replayed: true,
+      turn: { queuedTurnId: turn.queuedTurnId, afterStop: true },
+    });
+    await expect(methods.listActiveAgentQueuedTurns(input)).resolves.toEqual([
+      expect.objectContaining({ afterStop: true }),
+    ]);
+    await expect(
+      methods.claimNextAgentQueuedTurn(claimInput(turn.queuedTurnId)),
+    ).resolves.toMatchObject({ outcome: 'acquired', claim: { afterStop: true } });
+    expect(await Turn.countDocuments()).toBe(1);
+  });
+
+  describe('turns sent after a stop', () => {
+    const stopped = { code: 'PREDECESSOR_ABORTED', message: 'review this turn' };
+    const enqueue = async (clientRequestId: string, afterStop = false) =>
+      (await methods.enqueueAgentQueuedTurn(enqueueInput({ clientRequestId, afterStop }))).turn
+        .queuedTurnId;
+    const claim = (id: string) => methods.claimNextAgentQueuedTurn(claimInput(id));
+    const hold = async (id: string, failure = stopped) => {
+      await expect(claim(id)).resolves.toMatchObject({ outcome: 'acquired' });
+      await methods.releaseAgentQueuedTurn({
+        ...claimInput(id),
+        disposition: 'dead',
+        settledAt: START,
+        failure,
+      });
+    };
+    const pending = () =>
+      methods.hasPendingAgentQueuedTurn({
+        userId: user.toString(),
+        tenantId: 'tenant-1',
+        conversationId: 'conversation-1',
+        now: START,
+      });
+    const statuses = async () =>
+      (await Turn.find().sort({ sequence: 1 }).lean()).map((turn) => turn.status);
+
+    it('go past the ones that stop holds, which all stay for their sender', async () => {
+      const [first, second] = [await enqueue('first'), await enqueue('second')];
+      const [next, last] = [await enqueue('next', true), await enqueue('last', true)];
+      await expect(claim(next)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      expect(await statuses()).toEqual(['queued', 'queued', 'queued', 'queued']);
+
+      await hold(first);
+      await expect(claim(second)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      await expect(pending()).resolves.toBe(true);
+      await expect(claim(last)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      await expect(claim(next)).resolves.toMatchObject({
+        outcome: 'acquired',
+        claim: { clientRequestId: 'next' },
+      });
+      expect(await statuses()).toEqual(['dead', 'dead', 'claimed', 'queued']);
+      const held = await Turn.findById(second).lean();
+      expect(held?.terminalReceipt).toMatchObject({
+        outcome: 'dead',
+        failure: { code: 'PREDECESSOR_ABORTED' },
+      });
+      expect(held).not.toHaveProperty('activeSlot');
+    });
+
+    it('still wait behind one held for another reason', async () => {
+      const first = await enqueue('first');
+      const next = await enqueue('next', true);
+      await hold(first, { code: 'PREDECESSOR_FAILED', message: 'review this turn' });
+      await expect(claim(next)).resolves.toEqual({ outcome: 'blocked', claim: null });
+      await expect(pending()).resolves.toBe(false);
+    });
+  });
+
   it('keeps the original encrypted session private to the active admission across retries', async () => {
     const input = enqueueInput({ openidSession: 'original' });
     const { turn } = await methods.enqueueAgentQueuedTurn(input);

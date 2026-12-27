@@ -1028,6 +1028,44 @@ describe('useQueueDrain', () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  it('sends only what was typed after the stop once the stopped run ends', async () => {
+    const before = { ...queuedMessage('q1', 'before'), expectedPredecessorCreatedAt: 41 };
+    const after = {
+      ...queuedMessage('q2', 'after'),
+      expectedPredecessorCreatedAt: 41,
+      afterStop: true,
+    };
+    const { ask, setters } = setup(() => {
+      getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [before, after]);
+    });
+
+    act(() => {
+      setters.setRunEnd!(runEnd({ outcome: 'aborted', generationCreatedAt: 41 }));
+    });
+    await waitFor(() => expect(ask).toHaveBeenCalledWith({ text: 'after' }, expect.anything()));
+
+    act(() => {
+      setters.setRunEnd!(runEnd({ outcome: 'aborted', generationCreatedAt: 41 }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(setters.queueRef?.current).toEqual([before]);
+  });
+
+  it('keeps a message sent after one stop when a later run is stopped', async () => {
+    const { ask, setters } = setup(() => {
+      getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [
+        { ...queuedMessage('q1', 'second'), expectedPredecessorCreatedAt: 41, afterStop: true },
+      ]);
+    });
+
+    act(() => {
+      setters.setRunEnd!(runEnd({ outcome: 'aborted', generationCreatedAt: 42 }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it('drains on abort when the interrupt & send flag is armed, then disarms', async () => {
     const { ask, setters } = setup(() => {
       getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [

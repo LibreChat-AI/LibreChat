@@ -102,6 +102,9 @@ export type QueuedMessage = {
   recoverySteerId?: string;
   /** Generation observed before this queued follow-up became eligible. */
   expectedPredecessorCreatedAt?: number;
+  /** Sent when the reader had already stopped the run it waits behind. That stop is over
+   *  with, so the run's aborted end sends the message instead of leaving it for a click. */
+  afterStop?: boolean;
   files?: TMessage['files'];
   /** Quote chips consumed from the composer at enqueue time; passed to `ask`
    *  as `overrideQuotes` on drain so they pair with THIS message. */
