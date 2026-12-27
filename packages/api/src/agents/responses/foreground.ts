@@ -19,6 +19,7 @@ import type {
   Usage,
   ResponseAccounting,
   FunctionCallItem,
+  ResponseStatus,
 } from './types';
 import type { TurnConversationRequest, ConversationWriteContext } from '~/conversations/save';
 import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
@@ -536,7 +537,7 @@ export function createResponseTerminal<
   logger: Diagnostics;
   completion?: ResponseTerminalCompletion<Execution>;
 }): Omit<ForegroundResponseTerminal<Saved>, 'afterSettle'> & {
-  afterSettle: (execution: Execution, error: unknown) => Promise<void>;
+  afterSettle: (execution: Execution, error: unknown) => Promise<ResponseStatus | void>;
 } {
   let staged: ForegroundTerminalFrame<Saved> | undefined;
   let opened: OpenResponseTurn | undefined;
@@ -638,7 +639,7 @@ export function createResponseTerminal<
       // Account/conversation cleanup must still see this generation until all data writes finish.
       execution.track(persist(staged));
     },
-    async afterSettle(execution: Execution, error: unknown): Promise<void> {
+    async afterSettle(execution: Execution, error: unknown): Promise<ResponseStatus | void> {
       if (completion) {
         const canonical = await completion.afterSettle(execution, error);
         // A run that was stopped before it wrote anything has no reply to announce.
@@ -657,7 +658,7 @@ export function createResponseTerminal<
         }
         staged = undefined;
         phase = 'done';
-        return;
+        return canonical ? canonical.status : undefined;
       }
       if (!staged) return;
       if (phase !== 'prepared' || error != null || execution.terminalOutcome !== 'complete') {

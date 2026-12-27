@@ -223,6 +223,26 @@ function publishedReceipt(
   );
 }
 
+/** Whether `staged` speaks for the same attempt, and the same owner of it, as `receipt`. */
+function sameAttempt(staged: ResponseTerminalReceipt, receipt: ResponseTerminalReceipt): boolean {
+  return (
+    staged.providerExecutionId === receipt.providerExecutionId && staged.ownerId === receipt.ownerId
+  );
+}
+
+/** Whether another finisher has staged or published an end of exactly this execution. */
+function takenOver(
+  previous: StoredResponseRecord,
+  current: StoredResponseRecord,
+  receipt: ResponseTerminalReceipt,
+): boolean {
+  const staged = current.pendingTerminal;
+  const further = staged
+    ? sameAttempt(staged, receipt)
+    : terminal(current) && !current.preparedTerminal;
+  return further && sameExecution(previous, current, receipt);
+}
+
 function redactRetirement(record: ResponseCompletionRecord): ResponseCompletionRecord {
   return {
     ...record,
@@ -317,7 +337,14 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
       if (prepared) {
         assertReceipt(record, prepared);
         const outcome = await deps.confirmExecution(record, prepared);
-        if (outcome == null) return record;
+        if (outcome == null) {
+          /* Publishing releases the job, so only the stored response tells whether another
+           * finisher got here first. */
+          const current = await deps.storage.read(record, record.responseId);
+          if (current) return takenOver(record, current, prepared) ? finish(current) : record;
+          const retired = await readRetirement(record, prepared);
+          return retired ? redactRetirement(retired) : record;
+        }
         const response = JSON.parse(prepared.responseJSON) as Record<string, unknown>;
         const cancelled = outcome === 'aborted' || record.cancellationRequestedAt != null;
         const failed = outcome === 'error' && ['completed', 'incomplete'].includes(prepared.status);
@@ -423,6 +450,18 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
       throw new Error('Response terminal receipt publication conflicted');
     // The run's own output can land here after its time limit; it then ends the response.
     if (terminal(current) || (!prepared && current.preparedTerminal)) return finish(current);
+    // Another finisher staged the end of this execution first and is still publishing it.
+    if (current.pendingTerminal && sameAttempt(current.pendingTerminal, receipt))
+      return finish(current);
+    // A Stop arrived since this proposal was read, and it changes how the response ends.
+    if (
+      prepared &&
+      current.preparedTerminal &&
+      sameResponseTerminalReceipt(current.preparedTerminal, prepared) &&
+      record.cancellationRequestedAt == null &&
+      current.cancellationRequestedAt != null
+    )
+      return finish(current);
     throw new Error('Response terminal receipt publication conflicted');
   }
   return {
