@@ -125,7 +125,7 @@ export function createRunCharges(
   }: Pick<RunHostSettings, 'web' | 'queueTimeoutMs' | 'chargeAwayMs' | 'chargeFailedMs'>,
   /** Aborts when this process has to exit soon. A charge that waits then is logged, a new one is tried once. */
   exiting: AbortSignal,
-  pauses = PAUSES_MS,
+  pauses: readonly number[] = PAUSES_MS,
 ): RemoteCharges {
   async function send(body: string): Promise<unknown> {
     let response: globalThis.Response;
