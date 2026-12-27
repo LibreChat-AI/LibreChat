@@ -202,6 +202,20 @@ export function getLineageRoots<T extends Omit<LineageSource, 'createdAt'>>(
   return messages.filter((message) => (message.parentMessageId ?? Constants.NO_PARENT) === above);
 }
 
+/** Whether both messages exist and descend from different trees of the history. */
+export function inSeparateTrees<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: readonly T[],
+  firstId: string,
+  secondId: string,
+): boolean {
+  const first = messages.find((message) => message.messageId === firstId);
+  const second = messages.find((message) => message.messageId === secondId);
+  if (first == null || second == null) {
+    return false;
+  }
+  return !getLineageRoots(messages, second).includes(getLineageRoots(messages, first)[0]);
+}
+
 /**
  * Retrieves the target message, its ancestors up to the root, and every sibling along that
  * path, excluding the target's own children. The first message listed under an id wins.

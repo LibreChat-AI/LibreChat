@@ -175,8 +175,8 @@ function splitAtTargetLevel(messages, targetMessageId) {
     return [];
   }
 
-  // Initialize the search with root messages
-  const rootMessages = parentToChildrenMap.get(Constants.NO_PARENT) || [];
+  // Initialize the search with the roots of the target's tree
+  const rootMessages = getLineageRoots(messages, targetMessage);
   let currentLevel = [...rootMessages];
   let currentLevelIndex = 0;
   const levelMap = {};
@@ -192,6 +192,9 @@ function splitAtTargetLevel(messages, targetMessageId) {
     for (const node of currentLevel) {
       const children = parentToChildrenMap.get(node.messageId) || [];
       for (const child of children) {
+        if (levelMap[child.messageId] !== undefined) {
+          continue;
+        }
         nextLevel.push(child);
         levelMap[child.messageId] = currentLevelIndex + 1;
       }
@@ -211,7 +214,7 @@ function splitAtTargetLevel(messages, targetMessageId) {
   const filteredMessages = messages
     .map((msg) => {
       const messageLevel = levelMap[msg.messageId];
-      if (messageLevel < targetLevel) {
+      if (messageLevel === undefined || messageLevel < targetLevel) {
         return null;
       } else if (messageLevel === targetLevel) {
         return {

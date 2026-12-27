@@ -693,6 +693,22 @@ describe('forking a history with a message whose parent is missing', () => {
       apart,
     );
   });
+
+  test.each([
+    [ForkOptions.DIRECT_PATH, ['B', 'C', 'E'], ['B']],
+    [ForkOptions.INCLUDE_BRANCHES, ['B', 'C', 'E'], ['B']],
+    [ForkOptions.TARGET_LEVEL, ['B', 'C', 'D', 'E'], ['B', 'D']],
+    [ForkOptions.DEFAULT, [], []],
+  ])('%s after a split never copies a message outside it', async (option, within, outside) => {
+    const split = { targetMessageId: 'B', splitAtTarget: true, option };
+    await expect(fork(rooted, { ...split, latestMessageId: 'E' })).resolves.toEqual(within);
+    await expect(
+      fork([...rooted, ...orphaned], { ...split, latestMessageId: 'E' }),
+    ).resolves.toEqual(within);
+    await expect(
+      fork([...rooted, ...orphaned], { ...split, latestMessageId: 'U' }),
+    ).resolves.toEqual(outside);
+  });
 });
 
 describe('duplicateConversation', () => {
