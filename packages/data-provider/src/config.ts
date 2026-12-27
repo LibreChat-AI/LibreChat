@@ -2889,6 +2889,16 @@ export const agentsEndpointSchema = baseEndpointSchema
           programPingMs: z.number().int().min(1000).max(300000).default(15000),
           /** After how long without a sign of the other side the connection and the program end. */
           programIdleMs: z.number().int().min(2000).max(600000).default(45000),
+          /**
+           * How long the run process goes on trying to record what an answer cost while the web
+           * process does not answer, such as during its restart: 60 seconds to stop, and its start.
+           */
+          chargeAwayMs: z.number().int().min(1000).max(300000).default(180000),
+          /**
+           * How long it goes on once the web process has answered that it could not record it. The
+           * end of the answer waits for this.
+           */
+          chargeFailedMs: z.number().int().min(1000).max(300000).default(30000),
         })
         .strict()
         .optional(),
