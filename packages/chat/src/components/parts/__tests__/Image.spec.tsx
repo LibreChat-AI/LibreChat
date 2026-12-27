@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MediaBaseContext } from '../../../react/parts/media';
 import Image, { _resetImageCaches } from '../Image';
 
@@ -38,8 +38,20 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('../DialogImage', () => ({
   __esModule: true,
-  default: ({ isOpen, src }: { isOpen: boolean; src: string }) =>
-    isOpen ? <div data-testid="dialog-image" data-src={src} /> : null,
+  default: ({
+    isOpen,
+    src,
+    downloadImage,
+  }: {
+    isOpen: boolean;
+    src: string;
+    downloadImage: () => void;
+  }) =>
+    isOpen ? (
+      <div data-testid="dialog-image" data-src={src}>
+        <button onClick={downloadImage}>Save</button>
+      </div>
+    ) : null,
 }));
 
 describe('Image', () => {
@@ -275,6 +287,38 @@ describe('Image', () => {
       // Clicking should immediately show it
       fireEvent.click(screen.getByRole('button'));
       expect(screen.getByTestId('dialog-image')).toBeInTheDocument();
+    });
+  });
+
+  describe('download', () => {
+    const { fetch } = global;
+    const { createObjectURL, revokeObjectURL } = URL;
+
+    afterEach(() => {
+      global.fetch = fetch;
+      Object.assign(URL, { createObjectURL, revokeObjectURL });
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['chart.png', 'image/webp', 'chart.webp'],
+      ['chart.png', 'image/png', 'chart.png'],
+    ])('saves %s that arrives as %s under %s', async (altText, type, expected) => {
+      const blob = new Blob(['x'], { type });
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, blob: async () => blob });
+      Object.assign(URL, { createObjectURL: () => 'blob:chart', revokeObjectURL: jest.fn() });
+      const saved: string[] = [];
+      jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        saved.push(this.download);
+      });
+
+      render(<Image {...defaultProps} altText={altText} />);
+      fireEvent.click(screen.getByRole('button'));
+      fireEvent.click(screen.getByText('Save'));
+
+      await waitFor(() => expect(saved).toEqual([expected]));
     });
   });
 
