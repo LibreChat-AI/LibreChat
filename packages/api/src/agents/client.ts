@@ -20,6 +20,7 @@ import type { MessageContentComplex, TokenCounter } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Agent, TMessage } from 'librechat-data-provider';
 import type { KeptSideCallOptions } from './sideCall';
+import type { EventTrigger } from './events/turn';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~/utils';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
@@ -292,7 +293,7 @@ const EVENT: AddedContext = Object.freeze({ recount: true, memoryCopy: true });
  */
 export function appendEvent(
   formattedMessage: FormattedMessageWithContent,
-  trigger?: TMessage['trigger'] | null,
+  trigger?: EventTrigger | null,
 ): AddedContext {
   const block = describeEvent(trigger);
   if (block == null) {

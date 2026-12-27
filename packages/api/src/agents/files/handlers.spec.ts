@@ -482,3 +482,231 @@ describe('shared-file event execution identity', () => {
     expect(String(results[0].errorMessage ?? '')).not.toContain('PROTECTED-SCAN');
   });
 });
+
+describe('files a tool call needs that did not arrive', () => {
+  const file = (overrides: Partial<TFile>) =>
+    ({
+      file_id: 'report',
+      filename: 'report.csv',
+      filepath: '/uploads/report.csv',
+      type: 'text/csv',
+      user: 'user-1',
+      object: 'file',
+      bytes: 10,
+      embedded: false,
+      usage: 0,
+      context: FileContext.message_attachment,
+      ...overrides,
+    }) as TFile;
+
+  function build({
+    upload,
+    embed = async () => ({ embedded: true, fileUpdate: {} }),
+    vectorDBFiles = [],
+    signal,
+    configurable,
+  }: {
+    upload: () => Promise<unknown>;
+    embed?: () => Promise<unknown>;
+    vectorDBFiles?: TFile[];
+    signal?: AbortSignal;
+    configurable?: Record<string, unknown>;
+  }) {
+    const ran: string[] = [];
+    const loadedTools = ['execute_code', 'file_search', 'web_search'].map((name) => {
+      const loaded = tool(async () => `${name} ran`, {
+        name,
+        description: name,
+        schema: z.object({}).passthrough(),
+      });
+      const invoke = loaded.invoke.bind(loaded);
+      jest.spyOn(loaded, 'invoke').mockImplementation(async (...args) => {
+        ran.push(name);
+        return invoke(...args);
+      });
+      return loaded;
+    });
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools, configurable }),
+      provisionFiles: createProvisionFilesCallback({
+        req: { user: { id: 'user-1' } } as never,
+        fileStorage: {
+          recovery: createFileProvisionRecovery(),
+          acquireFileProvision: jest.fn(async () => true),
+          releaseFileProvision: jest.fn(async () => true),
+          commitFileProvision: jest.fn(async () => true),
+        },
+        agentToolContexts: new Map([
+          [
+            'worker',
+            {
+              provisionState: {
+                codeEnvFiles: [file({})],
+                vectorDBFiles,
+                aliveFileIds: new Set(),
+                agentScopedFileIds: new Set(),
+              },
+            },
+          ],
+        ]),
+        provisionToCodeEnv: upload as never,
+        provisionToVectorDB: embed as never,
+        updateFile: jest.fn(async () => ({})),
+        updateCodeEnvRef: jest.fn(async () => ({})),
+        addEmbeddedEntity: jest.fn(async () => ({})),
+      }),
+    });
+    const execute = (toolCalls: ToolExecuteBatchRequest['toolCalls']) =>
+      new Promise<ToolExecuteResult[]>((resolve, reject) => {
+        void handler.handle('on_tool_execute', {
+          agentId: 'worker',
+          metadata: { run_id: 'run', thread_id: 'conversation' },
+          toolCalls,
+          signal,
+          resolve,
+          reject,
+        } as ToolExecuteBatchRequest);
+      });
+    return { execute, ran };
+  }
+
+  const refuse = async () => {
+    throw new Error('connect ECONNREFUSED http://code.internal:8000/upload');
+  };
+  const store = async () => ({
+    referenceSet: { codeEnvRefs: {} },
+    refUpdate: {
+      file_id: 'report',
+      routeKey: 'default',
+      ref: { kind: 'user', id: 'user-1', storage_session_id: 'sess-1', file_id: 'remote-1' },
+    },
+    sandboxFilename: 'report.csv',
+  });
+
+  it('answers the code call with the missing file and runs the rest of the batch', async () => {
+    const { execute, ran } = build({ upload: refuse });
+
+    const [code, search] = await execute([
+      { id: 'c1', name: 'execute_code', args: { code: 'print(1)' } },
+      { id: 's1', name: 'web_search', args: { query: 'test' } },
+    ]);
+
+    expect(code).toMatchObject({ toolCallId: 'c1', status: 'error', content: '' });
+    expect(code.errorMessage).toBe(
+      'This tool was not run. These files could not be handed to the code environment and are not available there: "report.csv".',
+    );
+    expect(search).toMatchObject({ toolCallId: 's1', status: 'success' });
+    expect(ran).toEqual(['web_search']);
+  });
+
+  it('keeps the wording of a rate limit', async () => {
+    const { execute, ran } = build({
+      upload: async () => {
+        throw Object.assign(new Error('Code API rate limit reached while uploading.'), {
+          code: 'CODE_API_RATE_LIMITED',
+          status: 429,
+          retryAfterMs: 30_000,
+        });
+      },
+    });
+
+    const [code] = await execute([{ id: 'c1', name: 'execute_code', args: { code: '1' } }]);
+
+    expect(code.errorMessage).toBe(
+      'This tool was not run. The code environment has reached its rate limit for uploads, so these files are not available there yet: "report.csv". Try again in 30 seconds.',
+    );
+    expect(ran).toEqual([]);
+  });
+
+  it('runs the code call with its file when only the search file is missing', async () => {
+    const { execute, ran } = build({
+      upload: store,
+      embed: refuse,
+      vectorDBFiles: [file({ file_id: 'manual', filename: 'manual.pdf' })],
+    });
+
+    const [code, search] = await execute([
+      { id: 'c1', name: 'execute_code', args: { code: 'print(1)' } },
+      { id: 's1', name: 'file_search', args: { query: 'test' } },
+    ]);
+
+    expect(code).toMatchObject({ status: 'success', content: 'execute_code ran' });
+    expect(search.errorMessage).toBe(
+      'This tool was not run. These files could not be prepared for file search and cannot be searched: "manual.pdf".',
+    );
+    expect(ran).toEqual(['execute_code']);
+  });
+
+  it('does not start a background call without its file', async () => {
+    const { execute, ran } = build({
+      upload: refuse,
+      configurable: {
+        backgroundToolNames: ['execute_code'],
+        req: { user: { id: 'user-1' }, body: {} },
+      },
+    });
+
+    const [code] = await execute([
+      { id: 'c1', name: 'execute_code', args: { code: '1', run_in_background: true } },
+    ]);
+
+    expect(code).toMatchObject({ status: 'error', content: '' });
+    expect(code.errorMessage).toContain('"report.csv"');
+    expect(ran).toEqual([]);
+  });
+
+  it('still ends the batch when the person stops it', async () => {
+    const controller = new AbortController();
+    const { execute, ran } = build({
+      signal: controller.signal,
+      upload: async () => {
+        controller.abort(new Error('stopped by the person'));
+        return refuse();
+      },
+    });
+
+    await expect(
+      execute([{ id: 'c1', name: 'execute_code', args: { code: '1' } }]),
+    ).rejects.toThrow('stopped by the person');
+    expect(ran).toEqual([]);
+  });
+
+  it('leaves a stored skill file readable', async () => {
+    const { execute } = build({ upload: refuse });
+
+    const [skill, sandbox] = await execute([
+      { id: 'r1', name: 'read_file', args: { path: 'skills/reports/guide.md' } },
+      { id: 'r2', name: 'read_file', args: { path: '/mnt/data/report.csv' } },
+    ]);
+
+    expect(skill.errorMessage ?? '').not.toContain('This tool was not run');
+    expect(sandbox.errorMessage).toContain('This tool was not run');
+  });
+
+  it('screens the names of missing files through the tool output PII filter', async () => {
+    const { execute } = build({
+      upload: refuse,
+      configurable: {
+        req: {
+          user: { id: 'user-1' },
+          config: {
+            filters: {
+              toolArguments: {
+                pii: {
+                  fields: ['output'],
+                  starterPatterns: [],
+                  customPatterns: [{ id: 'report', label: 'report', regex: 'report\\.csv' }],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const [code] = await execute([{ id: 'c1', name: 'execute_code', args: { code: '1' } }]);
+
+    expect(code.status).toBe('error');
+    expect(code.errorMessage).not.toContain('report.csv');
+  });
+});
