@@ -46,6 +46,35 @@ describe('resolveSharingUpdate', () => {
     });
   });
 
+  it('leaves the lookups alone for a scope that was already on and is sent again', () => {
+    const update = {
+      [PermissionTypes.AGENTS]: { [Permissions.SHARE]: false, [Permissions.SHARE_GROUPS]: true },
+    };
+    const inherited = { [Permissions.SHARE]: true };
+    const explicit = { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true };
+
+    for (const stored of [inherited, explicit]) {
+      expect(
+        resolveSharingUpdate({ ...lookupsOff, [PermissionTypes.AGENTS]: stored }, update),
+      ).toEqual({ ok: true, value: update });
+    }
+  });
+
+  it('turns on only the lookups of the scope that was off', () => {
+    const result = resolveSharingUpdate(
+      {
+        ...lookupsOff,
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: false },
+      },
+      { [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true } },
+    );
+
+    expect(result.ok && result.value[PermissionTypes.PEOPLE_PICKER]).toEqual({
+      [Permissions.VIEW_GROUPS]: true,
+      [Permissions.VIEW_ROLES]: true,
+    });
+  });
+
   it('refuses an update that turns a scope on and its lookup off', () => {
     const result = resolveSharingUpdate(lookupsOff, {
       [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true },
@@ -114,5 +143,25 @@ describe('getSharingPreconditions', () => {
         },
       ),
     ).toEqual({ [`${PermissionTypes.PEOPLE_PICKER}.${Permissions.VIEW_USERS}`]: true });
+  });
+
+  it('ties a scope that was already on and is sent again to still being on', () => {
+    const update = {
+      [PermissionTypes.AGENTS]: { [Permissions.SHARE]: false, [Permissions.SHARE_GROUPS]: true },
+    };
+    const share = `${PermissionTypes.AGENTS}.${Permissions.SHARE}`;
+    const groups = `${PermissionTypes.AGENTS}.${Permissions.SHARE_GROUPS}`;
+
+    expect(
+      getSharingPreconditions(
+        {
+          [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+        },
+        update,
+      ),
+    ).toEqual({ [groups]: true });
+    expect(
+      getSharingPreconditions({ [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true } }, update),
+    ).toEqual({ [groups]: null, [share]: true });
   });
 });
