@@ -590,6 +590,7 @@ describe('Slack workspace installation', () => {
         service,
         storage,
         audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
+        readConfig: async () => ({}) as AppConfig,
         canManage,
         browserSessions: createDiscordBrowserSessionStorage(db),
         sessionSecret: 'slack-workspace-test-secret',
@@ -1239,6 +1240,174 @@ describe('Slack workspace installation', () => {
       expect(result.headers.location).toContain('error=slack_forbidden');
       expect(request).toHaveBeenCalledTimes(1);
       expect((await scoped(() => storage.list())).workspaces).toEqual([]);
+    },
+  );
+
+  it.each([
+    { action: 'list', label: 'YAML open, env closed', yaml: false, env: 'true', allowed: true },
+    { action: 'list', label: 'YAML closed, env open', yaml: true, env: 'false', allowed: false },
+    {
+      action: 'list',
+      label: 'config unreadable',
+      yaml: 'error' as const,
+      env: 'false',
+      allowed: false,
+    },
+    {
+      action: 'installer',
+      label: 'YAML open, env closed',
+      yaml: false,
+      env: 'true',
+      allowed: true,
+    },
+    {
+      action: 'installer',
+      label: 'YAML closed, env open',
+      yaml: true,
+      env: 'false',
+      allowed: false,
+    },
+    {
+      action: 'installer',
+      label: 'config unreadable',
+      yaml: 'error' as const,
+      env: 'false',
+      allowed: false,
+    },
+  ])(
+    'applies the organization audit policy on $action when audit is down ($label)',
+    async ({ action, yaml, env, allowed }) => {
+      const savedEnv = process.env.AUDIT_LOG_FAIL_CLOSED;
+      process.env.AUDIT_LOG_FAIL_CLOSED = env;
+      try {
+        await scoped(async () =>
+          storage.configureApp(
+            {
+              appId: 'A123',
+              clientId: '123.456',
+              encryptedClientSecret: await encryptCredential('test-client-secret'),
+              encryptedSigningSecret: await encryptCredential('test-signing-secret'),
+            },
+            principal.id,
+          ),
+        );
+        type ReadOptions = Parameters<
+          Parameters<typeof createSlackWorkspaceRuntime>[0]['readAppConfig']
+        >[0];
+        const readCalls: Array<ReadOptions> = [];
+        const baseAppConfig = {
+          endpoints: {
+            agents: {
+              channels: { enabled: true, transport: 'webhook', slackApp: { enabled: true } },
+            },
+          },
+        };
+        const readAppConfig = jest.fn(async (options?: ReadOptions) => {
+          readCalls.push(options);
+          if (options?.baseOnly) return baseAppConfig as AppConfig;
+          if (yaml === 'error') throw new Error('config unavailable');
+          return { ...baseAppConfig, config: { audit: { failClosed: yaml } } } as AppConfig;
+        });
+        const runtime = createSlackWorkspaceRuntime({
+          storage,
+          audit: {
+            recordAuditEntry: async () => {
+              throw new Error('audit unavailable');
+            },
+            logger: { error: jest.fn() },
+          },
+          browserSessions: createDiscordBrowserSessionStorage(db),
+          sessionSecret: 'slack-workspace-test-secret',
+          readAppConfig,
+          findUser: async () => ({ tenantId: 'org-a', role: 'ADMIN' }),
+          isPrincipalActive: async () => true,
+          hasCapability: async () => true,
+          publicBaseUrl: 'https://chat.example/base',
+          clientBaseUrl: 'https://client.example/librechat',
+          fetch: async () =>
+            reply({
+              ...grant,
+              scope: [...slackWorkspaceBotScopes(false), 'assistant:write'].join(','),
+            }),
+          logError: jest.fn(),
+        });
+
+        if (action === 'list') {
+          const addedUser = new mongoose.Types.ObjectId().toString();
+          await scoped(() =>
+            db.models.User.create([
+              { _id: principal.id, email: 'admin@example.com' },
+              { _id: addedUser, email: 'added@example.com' },
+            ]),
+          );
+          const flow = await scoped(async () => {
+            await storage.startInstall({
+              stateHash: 'audit-policy-flow',
+              userId: principal.id,
+              appId: 'A123',
+              clientId: '123.456',
+              expiresAt: new Date(Date.now() + 60_000),
+            });
+            return storage.claimInstall('audit-policy-flow', principal.id, new Date());
+          });
+          const installed = await scoped(() =>
+            storage.completeInstall(
+              'audit-policy-flow',
+              flow!.callbackId,
+              {
+                appId: 'A123',
+                teamId: 'T123',
+                teamName: 'Acme',
+                botUserId: 'U999',
+                scopes: [...slackWorkspaceBotScopes(false)],
+                encryptedBotToken: 'enc-token',
+              },
+              new Date(),
+            ),
+          );
+          if (!installed.ok) throw new Error(installed.code);
+          const { workspaceId, revision } = installed.workspace;
+          const res = await http(runtime)
+            .put(`/workspaces/${workspaceId}/managers`)
+            .set('x-test-user', 'yes')
+            .set('x-test-tenant', 'org-a')
+            .send({ revision, userIds: [principal.id, addedUser] });
+          expect(res.status).toBe(allowed ? 200 : 503);
+          const managers = (await scoped(() => storage.botManagers(workspaceId)))!.managers.map(
+            (m) => m.id,
+          );
+          expect(managers.includes(addedUser)).toBe(allowed);
+          expect(readCalls).toEqual(
+            expect.arrayContaining([expect.objectContaining({ tenantId: 'org-a' })]),
+          );
+          return;
+        }
+
+        const started = await http(runtime)
+          .post('/workspaces/connect')
+          .set('x-test-user', 'yes')
+          .set('x-test-tenant', 'org-a')
+          .set('Cookie', refreshCookie)
+          .send({ appId: 'A123' })
+          .expect(200);
+        const result = await http(runtime)
+          .get('/api/channels/workspaces/oauth/callback')
+          .set('Cookie', browserCookies(started).join('; '))
+          .query({ state: new URL(started.body.url).searchParams.get('state'), code: 'test-code' })
+          .expect(302);
+        const orgRead = readCalls.find((opts) => opts && !opts.baseOnly);
+        expect(orgRead).toEqual({ tenantId: 'org-a' });
+        if (allowed) {
+          expect(result.headers.location).toContain('/oauth/success');
+          expect((await scoped(() => storage.list())).workspaces).toHaveLength(1);
+        } else {
+          expect(result.headers.location).not.toContain('/oauth/success');
+          expect((await scoped(() => storage.list())).workspaces).toEqual([]);
+        }
+      } finally {
+        if (savedEnv === undefined) delete process.env.AUDIT_LOG_FAIL_CLOSED;
+        else process.env.AUDIT_LOG_FAIL_CLOSED = savedEnv;
+      }
     },
   );
 

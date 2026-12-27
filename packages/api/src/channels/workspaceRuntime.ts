@@ -131,6 +131,7 @@ export function createSlackWorkspaceRuntime(
     ...deps,
     service,
     canManage,
+    readConfig: deps.readAppConfig,
     settings: async () => {
       const [{ channels }, addressed] = await Promise.all([
         readSettings(),

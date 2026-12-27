@@ -2,17 +2,23 @@ import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type {
+  AppConfig,
+  SlackWorkspaceStorage,
+  DiscordBrowserSessionStorage,
+} from '@librechat/data-schemas';
+import type {
   SlackWorkspace,
   SlackAppRegistration,
   SlackWorkspaceManifest,
 } from 'librechat-data-provider';
-import type { SlackWorkspaceStorage, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
+import type { GetAppConfigOptions } from '~/app/service';
 import type { SlackManagerAudit } from './managers';
 import type { ServerRequest } from '~/types/http';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { createOAuthBrowserBinding, oauthBrowserClaimsSchema } from '~/oauth/browser';
+import { getAppConfigOptionsFromUser } from '~/app/service';
 import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -102,6 +108,7 @@ export function createSlackWorkspaceHandlers(deps: {
   service: SlackWorkspaceService;
   storage: SlackWorkspaceStorage;
   audit: SlackManagerAudit;
+  readConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   settings: () => Promise<{
     configured: boolean;
     /** The gateway's setting, against which stored installations are checked for missing scopes. */
@@ -121,6 +128,19 @@ export function createSlackWorkspaceHandlers(deps: {
   now?: () => number;
 }): SlackWorkspaceHandlers {
   const now = deps.now ?? Date.now;
+  /** Loads app config using the same user-then-tenant fallback as `configMiddleware`. */
+  const readAuditConfig = async (
+    user: ServerRequest['user'] | undefined,
+    tenantId: string | undefined,
+  ): Promise<AppConfig> => {
+    if (!user) return deps.readConfig({ tenantId });
+    try {
+      return await deps.readConfig(getAppConfigOptionsFromUser(user, tenantId));
+    } catch (error) {
+      deps.logError(getSafeErrorMetadata(error));
+      return deps.readConfig({ tenantId });
+    }
+  };
   const binding = createOAuthBrowserBinding({
     cookie: SLACK_INSTALL_COOKIE,
     issuer: 'librechat:slack:oauth',
@@ -248,8 +268,10 @@ export function createSlackWorkspaceHandlers(deps: {
         res.status(409).json({ error: 'workspace_changed' });
         return;
       }
+      const serverReq = req as ServerRequest;
+      serverReq.config ??= await readAuditConfig(serverReq.user, principal.tenantId);
       const result = await auditSlackManagers({
-        req: req as ServerRequest,
+        req: serverReq,
         resourceId: current.resourceId,
         previous: current.managers.map(({ id }) => id),
         userIds: input.data.userIds,
@@ -490,6 +512,7 @@ export function createSlackWorkspaceHandlers(deps: {
               code,
               () => binding.live(req, claims),
               async (resourceId, userId, save) => {
+                const config = await readAuditConfig(undefined, claimed.tenantId);
                 let installed: Awaited<ReturnType<typeof save>> = null;
                 await auditSlackManagers({
                   // The browser session owns this claimed flow; the public callback has no JWT user.
@@ -497,6 +520,8 @@ export function createSlackWorkspaceHandlers(deps: {
                     ...req,
                     headers: req.headers,
                     ip: req.ip,
+                    socket: req.socket,
+                    config,
                     user: { id: userId, tenantId: claimed.tenantId },
                   } as ServerRequest,
                   resourceId,
