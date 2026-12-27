@@ -1,5 +1,7 @@
 import type { ChatMessage } from './types';
+import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { prepareOpenAIRunPrompt } from '../remote/prompt';
+import { showSentReasoning } from './sentReasoning';
 import { validateRequest } from './service';
 
 const call = (id: string, name = 'lookup') => ({
@@ -63,6 +65,50 @@ describe('Chat Completions tool history', () => {
     });
     expect(prompt.formattedMessages[5]).toMatchObject({ tool_call_id: 'a', content: '' });
     expect(assistant.content).toBe('Checking');
+  });
+
+  describe('reasoning that the caller sends back with a tool call', () => {
+    const primaryConfig = { id: 'agent-test', endpoint: 'openAI', historicalToolNames: ['lookup'] };
+    const history = (extra: Partial<ChatMessage>): ChatMessage[] => [
+      { role: 'user', content: 'Question' },
+      { role: 'assistant', content: 'Checking', tool_calls: [call('a')], ...extra },
+      first,
+      { role: 'user', content: 'Continue' },
+    ];
+    const prompt = (messages: ChatMessage[], replaysReasoning?: boolean) =>
+      prepareOpenAIRunPrompt({ messages, primaryConfig, handoffAgents: [], replaysReasoning })
+        .formattedMessages[1];
+
+    it.each(['reasoning_content', 'reasoning'])(
+      'goes back to a model that wants it (%s)',
+      (key) => {
+        const messages = history({ [key]: 'A tool helps.' });
+        expect(validateRequest({ model: 'agent-test', messages }).valid).toBe(true);
+        expect(prompt(messages, true).additional_kwargs.reasoning_content).toBe('A tool helps.');
+        expect(JSON.stringify(prompt(messages))).not.toContain('A tool helps.');
+      },
+    );
+
+    it('is left out where it is no text or belongs to no call', () => {
+      const wrong: ChatMessage[] = JSON.parse(JSON.stringify(history({ reasoning_content: '' })));
+      expect(prompt(wrong, true).additional_kwargs).not.toHaveProperty('reasoning_content');
+      const answer: ChatMessage = { role: 'assistant', content: 'Hi', reasoning_content: 'Greet.' };
+      expect(showSentReasoning([answer])).toEqual([answer]);
+    });
+
+    it('is seen by the content filters', () => {
+      const pattern = { id: 'secret', label: 'secret', regex: 'swordfish' };
+      const filters = { messages: { pii: { starterPatterns: [], customPatterns: [pattern] } } };
+      const check = (messages: ChatMessage[]) => () =>
+        assertModelBoundContent({ filters, submittedMessages: showSentReasoning(messages) });
+      expect(check(history({ reasoning_content: 'It is swordfish.' }))).toThrow();
+      expect(check(history({ reasoning_content: 'A tool helps.' }))).not.toThrow();
+    });
+
+    it('changes nothing for a request without any', () => {
+      const messages = history({});
+      expect(showSentReasoning(messages)).toBe(messages);
+    });
   });
 
   it('preserves ordinary typed messages and assistant text alongside a tool call', () => {
