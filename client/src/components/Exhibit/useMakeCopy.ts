@@ -20,9 +20,16 @@ function messageOf(error: unknown): TranslationKeys {
   if (isArtifactBlocked(error)) {
     return 'com_ui_exhibit_copy_blocked';
   }
-  return artifactError(error)?.code === 'artifact_limit'
-    ? 'com_ui_exhibit_copy_limit'
-    : 'com_ui_exhibit_copy_error';
+  switch (artifactError(error)?.code) {
+    case 'artifact_limit':
+      return 'com_ui_exhibit_copy_limit';
+    case 'not_found':
+      return 'com_ui_exhibit_gone';
+    case 'version_not_found':
+      return 'com_ui_exhibit_pruned';
+    default:
+      return 'com_ui_exhibit_copy_error';
+  }
 }
 
 /** Makes an artifact of the person's own from one version of this one, and says how it went. */
@@ -37,7 +44,7 @@ export default function useMakeCopy(artifact: TArtifact, version: number) {
   });
   /**
    * Names one copy. Kept only while the server has not answered, so that trying again after a lost
-   * connection does not make a second one. A copy that failed there has used up its name.
+   * connection does not make a second one. After any answer, the next try is a new copy.
    */
   const key = useRef<string | null>(null);
 
