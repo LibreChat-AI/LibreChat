@@ -15,9 +15,12 @@ import type { RequestHandler } from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { AgentSecretHandlerDeps, AgentSecretRequestContext } from './handlers';
+import type { ListServerTools } from '~/agents/authority/groups';
+import type { ParsedServerConfig } from '~/mcp/types';
 import type { AgentSecretReader } from './store';
 import { createAgentSecretHandlers } from './handlers';
 import { createAgentSecretReader } from './store';
+import { createServerKeyReader } from './server';
 
 /** The package reads its key while it loads, so a made-up one has to be there before. */
 jest.mock('@librechat/data-schemas', () => {
@@ -42,6 +45,13 @@ const manifest: Record<string, TPlugin> = {
     'AZURE_AI_SEARCH_API_KEY',
   ]),
 };
+const files = {
+  type: 'streamable-http',
+  url: 'https://files.example.test/mcp',
+  requiresOAuth: false,
+  headers: { Authorization: 'Bearer {{KEY}}' },
+  customUserVars: { KEY: { title: 'Key', description: '' } },
+} as unknown as ParsedServerConfig;
 const azure = {
   AZURE_AI_SEARCH_SERVICE_ENDPOINT: 'https://search.example.test',
   AZURE_AI_SEARCH_INDEX_NAME: 'products',
@@ -56,6 +66,9 @@ let db: ReturnType<typeof createMethods>;
 let read: AgentSecretReader;
 let config: AgentSecretRequestContext['config'];
 let beforeSave: (() => Promise<unknown>) | undefined;
+let servers: Record<string, ParsedServerConfig>;
+let mayUseServers: boolean;
+const listTools = jest.fn<ReturnType<ListServerTools>, Parameters<ListServerTools>>();
 const recordAuditEntry = jest.fn<Promise<void>, unknown[]>(async () => undefined);
 
 beforeAll(async () => {
@@ -67,6 +80,12 @@ beforeAll(async () => {
   const deps: AgentSecretHandlerDeps = {
     manifest,
     recordAuditEntry,
+    mcp: {
+      listTools,
+      canUse: async () => mayUseServers,
+      resolve: async () => servers,
+      readKey: createServerKeyReader(db),
+    },
     db: {
       ...db,
       saveAgentSecret: async (input) => {
@@ -103,6 +122,9 @@ beforeEach(async () => {
   recordAuditEntry.mockClear();
   beforeSave = undefined;
   config = undefined;
+  mayUseServers = true;
+  servers = { 'My files': files };
+  listTools.mockReset().mockResolvedValue(['read_mcp_My_files']);
   const user = await mongoose.models.User.create({
     name: 'Made-up Editor',
     email: 'editor@example.test',
@@ -240,6 +262,28 @@ describe('saving a key', () => {
     });
   });
 
+  it('keeps to the limit where two editors save a first key at the same time', async () => {
+    config = {
+      endpoints: { agents: { toolKeys: { maxPerAgent: 1, maxValueLength: 100 } } },
+    } as unknown as typeof config;
+    let waiting = 0;
+    let release: () => void = () => undefined;
+    const both = new Promise<void>((resolve) => (release = resolve));
+    beforeSave = async () => {
+      if (++waiting === 2) release();
+      await both;
+    };
+    const answers = await Promise.all([
+      send<{ code?: string }>('PUT', 'flux', { FLUX_API_KEY: secret }),
+      send<{ code?: string }>('PUT', 'azure-ai-search', azure),
+    ]);
+    const kept = answers.filter(({ status }) => status === 200);
+    const refused = answers.filter(({ body }) => body.code === 'too_many_keys');
+    expect(refused.length).toBeGreaterThan(0);
+    expect(kept.length + refused.length).toBe(2);
+    await expect(mongoose.models.AgentSecret.countDocuments()).resolves.toBe(kept.length);
+  });
+
   it('is refused where agent keys are turned off, while removing one still works', async () => {
     await send('PUT', 'flux', { FLUX_API_KEY: secret });
     config = {
@@ -275,6 +319,54 @@ describe('saving a key', () => {
       status: 500,
       body: { code: 'internal_error', error: 'The request could not be completed' },
     });
+  });
+});
+
+describe('a key for an MCP server', () => {
+  const slot = 'mcp_My files';
+  const put = (KEY = secret) => send<AgentSecretStatus>('PUT', encodeURIComponent(slot), { KEY });
+
+  it('is saved for the server as it is now, and answers with the tools it opens', async () => {
+    await db.updateAgent({ id: AGENT }, { tools: ['flux', 'read_mcp_My_files'] });
+    const { status, body } = await put();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ slot, attached: true, tools: ['read_mcp_My_files'] });
+    const [user, name, bound] = listTools.mock.calls[0];
+    expect([user.id, name]).toEqual([editor, 'My files']);
+    expect(bound.agentKey).toEqual({ agentId: AGENT, allowed: true });
+    await expect(slotOf(slot)).resolves.toMatchObject({
+      fields: [{ name: 'KEY', required: true, sensitive: true }],
+      secret: { fields: ['KEY'] },
+    });
+    await expect(
+      createServerKeyReader(db)({ agentId: AGENT, serverName: 'My files', server: files }),
+    ).resolves.toEqual({ KEY: secret });
+  });
+
+  it('stays saved where the server does not answer, and says so', async () => {
+    listTools.mockRejectedValue(new Error(`refused ${secret}`));
+    await expect(put()).resolves.toMatchObject({ status: 200, body: { tools: null } });
+    await expect(mongoose.models.AgentSecret.countDocuments()).resolves.toBe(1);
+  });
+
+  it('is shown as not used once the server has another address or is gone', async () => {
+    await put();
+    await expect(slotOf(slot)).resolves.not.toHaveProperty('problem');
+    servers = { 'My files': { ...files, url: 'https://other.example.test/mcp' } as typeof files };
+    await expect(slotOf(slot)).resolves.toMatchObject({ problem: 'server_changed' });
+    servers = {};
+    await expect(slotOf(slot)).resolves.toMatchObject({ problem: 'server_not_allowed' });
+  });
+
+  it.each([
+    ['signs the person in', () => (servers = { 'My files': { ...files, requiresOAuth: true } })],
+    ['the editor cannot reach', () => (servers = {})],
+    ['the editor may not use', () => (mayUseServers = false)],
+  ])('is not taken for a server that %s', async (_name, prepare) => {
+    prepare();
+    await expect(put()).resolves.toMatchObject({ status: 400, body: { code: 'unknown_slot' } });
+    expect(listTools).not.toHaveBeenCalled();
+    await expect(mongoose.models.AgentSecret.countDocuments()).resolves.toBe(0);
   });
 });
 
@@ -362,6 +454,31 @@ describe('an agent with a key', () => {
     await db.updateAgent({ id: AGENT }, { tool_keys: {} });
     await db.revertAgentVersion({ id: AGENT }, 0);
     await expect(slotOf('azure-ai-search')).resolves.toMatchObject({ choice: 'agent' });
+  });
+
+  it.each([
+    ['the agent is deleted', () => db.deleteAgent({ id: AGENT })],
+    ['the account of its only owner is deleted', () => db.deleteUserAgents(editor)],
+  ])('leaves no key that is saved while %s', async (_name, erase) => {
+    const { Agent, AgentSecret } = mongoose.models;
+    /** The last moment at which a save still finds the agent. */
+    const spies = (['deleteOne', 'deleteMany'] as const).map((name) => {
+      const run = Agent[name].bind(Agent);
+      return jest.spyOn(Agent, name).mockImplementationOnce((filter) => {
+        const saving = db.saveAgentSecret({
+          agentId: AGENT,
+          slot: 'flux',
+          fields: [],
+          value: 'sealed',
+          setBy: editor,
+        });
+        return saving.then(() => run(filter)) as unknown as ReturnType<typeof run>;
+      });
+    });
+    await erase();
+    for (const spy of spies) spy.mockRestore();
+    await expect(Agent.countDocuments({ id: AGENT })).resolves.toBe(0);
+    await expect(AgentSecret.countDocuments()).resolves.toBe(0);
   });
 
   it('is deleted together with its keys, and other agents keep theirs', async () => {

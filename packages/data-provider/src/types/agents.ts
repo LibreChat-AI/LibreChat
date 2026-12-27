@@ -1339,6 +1339,10 @@ export interface AgentSecretStatus {
   secret?: AgentSecretSummary;
   /** Why a key that was saved is gone. */
   lost?: 'account_deleted';
+  /** Why a key that is saved is not used: its MCP server has another address or other headers now. */
+  problem?: 'server_changed' | 'server_not_allowed' | 'key_unreadable';
+  /** The tools that an MCP server lists for a key that was just saved, or `null` without an answer. */
+  tools?: string[] | null;
 }
 
 /** Who may run the agent, and so spends its keys. */

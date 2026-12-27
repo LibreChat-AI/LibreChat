@@ -15,7 +15,7 @@ import {
   createGrantItemReader,
   MAX_RUN_GRANT_ITEM_LENGTH,
 } from 'librechat-data-provider';
-import type { AgentGraphNode, IUser } from '@librechat/data-schemas';
+import type { AgentGraphNode, AppConfig, IUser } from '@librechat/data-schemas';
 import type { RunGrantToolSelection } from 'librechat-data-provider';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { SkillAccessDeps } from '~/skills/access';
@@ -32,7 +32,9 @@ import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
 import { detachOnAbort } from '~/utils/promises';
 import { getPluginAuthMap } from '~/agents/auth';
+import { loadAgentServerKey } from '~/mcp/auth';
 import { grantItemKey } from './policy';
+import { splitByKey } from './units';
 
 /** How long a server may take to say which tools it has, where the deployment sets nothing. */
 export const LIST_TIMEOUT_MS = 3_000;
@@ -76,7 +78,7 @@ export interface GroupDeps {
  * lends the server the sign-in the owner stored for runs: nothing is allowed yet.
  */
 export function createServerToolLister(
-  deps: Pick<PreflightDeps, 'connect' | 'findPluginAuthsByKeys'> & {
+  deps: Pick<PreflightDeps, 'connect' | 'findPluginAuthsByKeys' | 'readServerKey'> & {
     getCachedTools: (
       userId: string,
       serverName: string,
@@ -92,7 +94,13 @@ export function createServerToolLister(
       throwError: true,
       findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
     });
-    const customUserVars = auth[key];
+    const customUserVars = serverConfig.agentKey
+      ? await loadAgentServerKey({
+          serverName,
+          server: serverConfig,
+          readServerKey: deps.readServerKey,
+        })
+      : auth[key];
     if (getMissingCustomUserVars(serverConfig, customUserVars).length > 0) return null;
     const context = createMCPRequestContext();
     // Nobody is asked to sign in, nor is a sign-in made ready for them.
@@ -252,6 +260,8 @@ export async function expandGroups(
     serverNames: readonly string[];
     /** How long each server may take to answer, in milliseconds. */
     timeoutMs?: number;
+    /** Whether agents may use keys of their own is read from here. */
+    config?: Pick<AppConfig, 'endpoints'> | null;
     /** What the operator wrote for one server, inspected. Empty where the registry has it. */
     inspect: (name: string) => Promise<Record<string, ParsedServerConfig>>;
     /** The owner's servers as a run would use them, given the ones inspected. */
@@ -324,11 +334,27 @@ export async function expandGroups(
     await mapWithConcurrency(ready, LIST_CONCURRENCY, async (name) => {
       const config = configs?.[name];
       if (!config) return;
-      const tools = await answer(
-        (signal) => listTools(user, name, config, signal),
-        'An MCP server did not list its tools',
+      /** An agent with a key of its own may be given other tools than the person. */
+      const owners = new Set(
+        selections.flatMap(({ agentId, tools }) =>
+          tools.some((key) => servers.get(key) === name) ? [agentId] : [],
+        ),
       );
-      if (!tools) return;
+      const units = splitByKey(
+        { server: name, serverConfig: config, required: [], owners, tools: new Map() },
+        agents,
+        input.config,
+      );
+      const lists = await Promise.all(
+        units.map(({ serverConfig = config }) =>
+          answer(
+            (signal) => listTools(user, name, serverConfig, signal),
+            'An MCP server did not list its tools',
+          ),
+        ),
+      );
+      const tools = [...new Set(lists.flatMap((list) => list ?? []))];
+      if (lists.some((list) => list == null)) return;
       // A tool may be named like the marker of the whole server, which would allow every tool.
       const own = tools.filter((key) => {
         const item = read(key);

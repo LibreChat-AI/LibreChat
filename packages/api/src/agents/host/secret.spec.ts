@@ -11,6 +11,7 @@ import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
 import type { RunSecrets } from './context';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
+import { AgentCredentialError } from '~/agents/credentials/errors';
 import { createAgentSecretReader } from '../credentials/store';
 import { encryptSensitiveValue } from '~/actions/crypto';
 import { ToolValueNotFoundError } from '~/tools/value';
@@ -52,6 +53,8 @@ const deps = {
   },
   readValue: mocked<RunSecretDependencies['readValue']>(),
   readAgentSecret: mocked<RunSecretDependencies['readAgentSecret']>(),
+  readServerKey: mocked<RunSecretDependencies['readServerKey']>(),
+  resolveServers: mocked<RunSecretDependencies['resolveServers']>(),
   hasCapability: mocked<RunSecretDependencies['hasCapability']>(),
   getEffectivePermissions: mocked<RunSecretDependencies['getEffectivePermissions']>(),
   readActionToken: mocked<RunSecretDependencies['readActionToken']>(),
@@ -227,6 +230,46 @@ describe('the key of an agent for a tool', () => {
     deps.readAgentSecret.mockResolvedValueOnce({ FLUX_API_KEY: 'made-up' });
     await expect(run(() => read(question))).resolves.toEqual({ FLUX_API_KEY: 'made-up' });
     expect(findAgentSecretValue).not.toHaveBeenCalled();
+  });
+});
+
+describe('the key of an agent for an MCP server', () => {
+  const question = { agentId: 'agent-1', server: 'files' };
+  const found = { type: 'streamable-http', url: 'https://files.example.test' } as const;
+
+  it('is read for the server as the web process finds it, not as the run describes it', async () => {
+    deps.resolveServers.mockResolvedValue({ files: found });
+    deps.readServerKey.mockResolvedValueOnce({ KEY: 'made-up' });
+    await expect(run((ask) => ask.serverValues(question))).resolves.toEqual({ KEY: 'made-up' });
+    expect(deps.readServerKey).toHaveBeenCalledWith({
+      agentId: 'agent-1',
+      serverName: 'files',
+      server: found,
+    });
+  });
+
+  it('is none where the server has changed since', async () => {
+    deps.resolveServers.mockResolvedValue({ files: found });
+    deps.readServerKey.mockRejectedValueOnce(new AgentCredentialError('server_changed', 'agent'));
+    await expect(run((ask) => ask.serverValues(question))).resolves.toBeNull();
+  });
+
+  it('is refused for a server that the user cannot reach', async () => {
+    deps.resolveServers.mockResolvedValue({});
+    await expect(run((ask) => ask.serverValues(question))).rejects.toMatchObject({
+      code: 'server_not_allowed',
+    });
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+  });
+
+  it('is refused to a user who may not run the agent', async () => {
+    deps.resolveServers.mockResolvedValue({ files: found });
+    deps.getEffectivePermissions.mockResolvedValue(0);
+    deps.hasCapability.mockResolvedValue(false);
+    await expect(run((ask) => ask.serverValues(question))).rejects.toMatchObject({
+      code: 'agent_not_allowed',
+    });
+    expect(deps.readServerKey).not.toHaveBeenCalled();
   });
 });
 

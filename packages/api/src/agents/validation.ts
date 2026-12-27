@@ -8,7 +8,6 @@ import {
   MemoryScope,
   MemoryAccess,
   SkillsScope,
-  Constants,
   getMaxSubagents,
   agentGitIdentitySchema,
   automationLimitsSchema,
@@ -308,17 +307,9 @@ const agentInstructionsPromptFieldSchema: z.ZodOptional<
 /** More slots than an agent has tools that take a key. */
 const MAX_KEY_SLOTS = 200;
 
-/** Whose key each tool uses, by slot. MCP servers have no slot, so a choice for one is refused. */
+/** Whose key each tool uses, by slot. The slot of an MCP server is `mcp_` and its name. */
 export const agentToolKeysSchema: z.ZodRecord<z.ZodString, EnumOf<'agent' | 'user'>> = z
-  .record(
-    z
-      .string()
-      .min(1)
-      .max(256)
-      .regex(/^[^$]/)
-      .refine((slot) => !slot.startsWith(Constants.mcp_prefix), 'MCP servers take no choice'),
-    z.enum(['agent', 'user']),
-  )
+  .record(z.string().min(1).max(256).regex(/^[^$]/), z.enum(['agent', 'user']))
   .refine((slots) => Object.keys(slots).length <= MAX_KEY_SLOTS, 'Too many choices');
 
 /** Fields shared by the agent create and update schemas. */

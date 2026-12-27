@@ -38,6 +38,12 @@ export interface ToolCredentials {
   has: (toolName: string) => boolean;
   /** The chosen key for a built-in tool, or nothing where there is no choice. */
   values: (toolName: string, authFields: string[]) => Promise<AgentSecretValues | undefined>;
+  /** The chosen key for a built-in tool, or what `loadDefault` finds where there is no choice. */
+  load: <T extends object>(
+    toolName: string,
+    authFields: string[],
+    loadDefault: () => Promise<T>,
+  ) => Promise<AgentSecretValues | T>;
   /** Web search with the chosen keys alone. Only for an agent that has a choice for it. */
   webSearch: (config: TCustomConfig['webSearch']) => Promise<WebSearchAuthResult>;
   /** Removes the agent's key from what a tool hands out while it still runs. */
@@ -211,6 +217,8 @@ export function createToolCredentials({
   return {
     has: (toolName) => chosen(toolName) != null,
     values,
+    load: async (toolName, authFields, loadDefault) =>
+      (await values(toolName, authFields)) ?? loadDefault(),
     webSearch,
     redactArguments: (toolName, callback) => {
       const redact = redactors.get(getCredentialSlot(toolName));

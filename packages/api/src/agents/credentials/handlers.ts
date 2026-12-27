@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import {
   Tools,
+  Constants,
   PrincipalType,
   ResourceType,
   PermissionBits,
   TOOL_KEY_LIMITS,
+  buildServerNameAliases,
 } from 'librechat-data-provider';
 import type {
   AgentToolKeys,
@@ -14,16 +16,23 @@ import type {
   AgentSecretsResponse,
   AgentSecretStatus,
 } from 'librechat-data-provider';
-import type { AgentSecretRecord, AllMethods, IAclEntry } from '@librechat/data-schemas';
+import type { AgentSecretRecord, AllMethods, IAclEntry, IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { ListServerTools } from '~/agents/authority/groups';
+import type { ParsedServerConfig } from '~/mcp/types';
 import type { RecordAuditEntry } from '~/admin/audit';
 import type { ServerRequest } from '~/types/http';
 import type { AgentSecretValues } from './store';
+import type { ServerKeyReader } from './server';
 import type { ToolManifest } from './slots';
 import { getCredentialChoice, getCredentialSlot, getSlotFields } from './slots';
+import { getServerFields, getServerSlot, sealServerKey } from './server';
 import { createAdminAuditEmitter } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { detachOnAbort } from '~/utils/promises';
 import { loadOwnWebSearchAuth } from '~/web/own';
+import { AgentCredentialError } from './errors';
+import { splitMCPToolKey } from '~/mcp/utils';
 import { allowsToolKeys } from './allowed';
 import { sealAgentSecret } from './store';
 
@@ -53,6 +62,18 @@ export interface AgentSecretHandlerDeps {
   >;
   /** The built-in tools by their key, with the fields each one takes. */
   manifest: ToolManifest;
+  /** MCP servers, for the keys of an agent that uses them. Absent, they take none. */
+  mcp?: {
+    /** Whether the editor may use MCP servers at all. */
+    canUse: (req: AgentSecretRequestContext) => Promise<boolean>;
+    /** The servers that this person can reach, by name. */
+    resolve: (
+      userId: string,
+      user: IUser,
+    ) => Promise<Record<string, ParsedServerConfig | undefined>>;
+    readKey: ServerKeyReader;
+    listTools: ListServerTools;
+  };
   recordAuditEntry?: RecordAuditEntry;
 }
 
@@ -94,6 +115,30 @@ class SecretRefusal extends Error {
   }
 }
 
+type Servers = ReadonlyMap<string, ParsedServerConfig | undefined>;
+const NO_SERVERS: Servers = new Map();
+
+const isServerSlot = (slot: string): boolean => slot.startsWith(Constants.mcp_prefix);
+const getServerName = (slot: string): string => slot.slice(Constants.mcp_prefix.length);
+
+/** The slots of an agent's tools. Those of one MCP server share the slot of the server. */
+function getAttachedSlots({ tools = [] }: StoredAgent, servers: Servers): Set<string> {
+  const names = [...servers.keys()];
+  const aliases = buildServerNameAliases(names);
+  return new Set(
+    tools.map((tool) => {
+      const [, name] = tool.includes(Constants.mcp_delimiter)
+        ? splitMCPToolKey(tool, [...names, ...aliases.keys()])
+        : [];
+      if (!name) return getCredentialSlot(tool);
+      return getServerSlot(servers.has(name) ? name : (aliases.get(name) ?? name));
+    }),
+  );
+}
+
+/** How long a server may take to list its tools for a new key, where the deployment sets no time. */
+const LIST_TIMEOUT_MS = 10_000;
+
 const saveBody = z.object({ fields: z.record(z.string(), z.string()) }).strict();
 
 function countAudience(entries: IAclEntry[]): AgentSecretAudience {
@@ -118,12 +163,64 @@ function countAudience(entries: IAclEntry[]): AgentSecretAudience {
 export function createAgentSecretHandlers({
   db,
   manifest,
+  mcp,
   recordAuditEntry,
 }: AgentSecretHandlerDeps): AgentSecretHandlers {
   const audit = createAdminAuditEmitter({ recordAuditEntry, logPrefix: '[agentSecrets]' });
 
-  const describe = (req: AgentSecretRequestContext, slot: string) =>
-    getSlotFields(slot, { manifest, webSearch: req.config?.webSearch });
+  async function getServers({ user }: AgentSecretRequestContext): Promise<Servers> {
+    return new Map(user && mcp ? Object.entries(await mcp.resolve(user.id, user)) : []);
+  }
+
+  function describe(
+    req: AgentSecretRequestContext,
+    slot: string,
+    servers: Servers,
+  ): AgentSecretField[] | undefined {
+    if (!isServerSlot(slot)) {
+      return getSlotFields(slot, { manifest, webSearch: req.config?.webSearch });
+    }
+    const server = servers.get(getServerName(slot));
+    return server && getServerFields(server);
+  }
+
+  /** Why the key of a server is not used, which only the stored value tells. */
+  async function findProblem(
+    agentId: string,
+    slot: string,
+    servers: Servers,
+  ): Promise<AgentSecretStatus['problem']> {
+    const serverName = getServerName(slot);
+    const server = servers.get(serverName);
+    if (!server || !mcp) return 'server_not_allowed';
+    try {
+      await mcp.readKey({ agentId, serverName, server });
+      return undefined;
+    } catch (error) {
+      const code = error instanceof AgentCredentialError ? error.code : 'key_unreadable';
+      return code === 'server_changed' || code === 'server_not_allowed' ? code : 'key_unreadable';
+    }
+  }
+
+  /** Asks the server itself, so that the editor sees whether the key works and for which tools. */
+  async function listTools(
+    req: AgentSecretRequestContext,
+    agentId: string,
+    slot: string,
+    server: ParsedServerConfig,
+  ): Promise<string[] | null> {
+    const { user, config } = req;
+    if (!user || !mcp) return null;
+    const timeoutMs = config?.mcpSettings?.catalogRecovery?.discoveryTimeoutMs ?? LIST_TIMEOUT_MS;
+    const signal = AbortSignal.timeout(timeoutMs);
+    const own = { ...server, agentKey: { agentId, allowed: true } };
+    try {
+      return await detachOnAbort(mcp.listTools(user, getServerName(slot), own, signal), signal);
+    } catch (error) {
+      logger.warn('[agentSecrets] An MCP server did not answer', getSafeErrorMetadata(error));
+      return null;
+    }
+  }
 
   function toStatus({
     req,
@@ -131,21 +228,26 @@ export function createAgentSecretHandlers({
     slot,
     row,
     names,
+    servers,
+    problem,
   }: {
     req: AgentSecretRequestContext;
     agent: StoredAgent;
     slot: string;
     row?: AgentSecretRecord;
     names: Map<string, string>;
+    servers: Servers;
+    problem?: AgentSecretStatus['problem'];
   }): AgentSecretStatus {
     const { setBy, updatedAt, lost, fields = [] } = row ?? {};
     const choice = getCredentialChoice(agent.tool_keys, slot);
     const name = setBy && names.get(setBy);
     return {
       slot,
-      attached: agent.tools?.some((tool) => getCredentialSlot(tool) === slot) ?? false,
-      fields: describe(req, slot) ?? [],
+      attached: getAttachedSlots(agent, servers).has(slot),
+      fields: describe(req, slot, servers) ?? [],
       ...(choice && { choice }),
+      ...(problem && { problem }),
       ...(lost && { lost }),
       ...(row &&
         !lost && {
@@ -235,14 +337,36 @@ export function createAgentSecretHandlers({
       db.findEntriesByResource(ResourceType.AGENT, agent._id),
       db.findEntriesByResource(ResourceType.REMOTE_AGENT, agent._id),
     ]);
-    const names = await db.getUserNames([...new Set(rows.flatMap(({ setBy }) => setBy ?? []))]);
     const saved = new Map(rows.map((row) => [row.slot, row]));
-    const attached = (agent.tools ?? []).map(getCredentialSlot);
-    const slots = [...new Set([...attached, ...saved.keys()])].filter(
-      (slot) => saved.has(slot) || describe(req, slot) != null,
+    const usesServers =
+      agent.tools?.some((tool) => tool.includes(Constants.mcp_delimiter)) ||
+      rows.some(({ slot }) => isServerSlot(slot));
+    const [names, servers] = await Promise.all([
+      db.getUserNames([...new Set(rows.flatMap(({ setBy }) => setBy ?? []))]),
+      usesServers ? getServers(req) : NO_SERVERS,
+    ]);
+    const slots = [...new Set([...getAttachedSlots(agent, servers), ...saved.keys()])].filter(
+      (slot) => saved.has(slot) || describe(req, slot, servers) != null,
+    );
+    const problems = new Map(
+      await Promise.all(
+        rows
+          .filter(({ slot, lost }) => isServerSlot(slot) && !lost)
+          .map(async ({ slot }) => [slot, await findProblem(agent.id, slot, servers)] as const),
+      ),
     );
     const body: AgentSecretsResponse = {
-      slots: slots.map((slot) => toStatus({ req, agent, slot, row: saved.get(slot), names })),
+      slots: slots.map((slot) =>
+        toStatus({
+          req,
+          agent,
+          slot,
+          names,
+          servers,
+          row: saved.get(slot),
+          problem: problems.get(slot),
+        }),
+      ),
       audience: countAudience([...chatEntries, ...apiEntries]),
     };
     return res.status(200).json(body);
@@ -253,29 +377,42 @@ export function createAgentSecretHandlers({
     const { slot } = req.params;
     const setBy = req.user?.id;
     if (!allowsToolKeys(req.config)) throw new SecretRefusal('agent_keys_disabled');
-    const known = describe(req, slot);
+    const canUse = !isServerSlot(slot) || (await mcp?.canUse(req)) === true;
+    const servers = isServerSlot(slot) && canUse ? await getServers(req) : NO_SERVERS;
+    const known = describe(req, slot, servers);
     if (known == null || !setBy) throw new SecretRefusal('unknown_slot');
+    const server = isServerSlot(slot) ? servers.get(getServerName(slot)) : undefined;
     const [values, rows] = await Promise.all([
       readFields(req, slot, known),
       db.listAgentSecrets(agent.id),
     ]);
-    if (
-      rows.length >= getLimits(req).maxPerAgent &&
-      !rows.some((existing) => existing.slot === slot)
-    ) {
-      throw new SecretRefusal('too_many_keys');
-    }
+    const { maxPerAgent } = getLimits(req);
+    const isNew = !rows.some((existing) => existing.slot === slot);
+    if (isNew && rows.length >= maxPerAgent) throw new SecretRefusal('too_many_keys');
+    const format = req.config?.credentials?.writeFormat;
+    const value = server
+      ? await sealServerKey(server, values, format)
+      : await sealAgentSecret(values, format);
     const row = await db.saveAgentSecret({
       slot,
       setBy,
+      value,
       agentId: agent.id,
       fields: Object.keys(values),
-      value: await sealAgentSecret(values, req.config?.credentials?.writeFormat),
     });
-    /** A deletion of the agent that ran at the same time has not seen this key. */
-    if ((await db.getAgent({ id: agent.id })) == null) {
-      await db.deleteAgentSecret({ agentId: agent.id, slot });
-      throw new SecretRefusal('agent_not_found');
+    /**
+     * What ran at the same time has not seen this key: a deletion of the agent, or a save for
+     * another tool that also found room for one more. Only this key is taken back, not one that
+     * another editor has put in its place since.
+     */
+    const [current, stored] = await Promise.all([
+      db.getAgent({ id: agent.id }),
+      isNew ? db.listAgentSecrets(agent.id) : rows,
+    ]);
+    const isOver = isNew && stored.length > maxPerAgent;
+    if (current == null || isOver) {
+      await db.deleteAgentSecret({ agentId: agent.id, slot, value });
+      throw new SecretRefusal(current == null ? 'agent_not_found' : 'too_many_keys');
     }
     await audit(req, {
       action: 'agent_secret.set',
@@ -283,8 +420,12 @@ export function createAgentSecretHandlers({
       target: { type: 'agent_secret', id: `${agent.id}:${slot}`, name: agent.name ?? agent.id },
       metadata: { slot, fields: Object.keys(values).join(',') },
     });
-    const names = await db.getUserNames([setBy]);
-    return res.status(200).json(toStatus({ req, agent, slot, row, names }));
+    const [names, tools] = await Promise.all([
+      db.getUserNames([setBy]),
+      server && listTools(req, agent.id, slot, server),
+    ]);
+    const status = toStatus({ req, agent, slot, row, names, servers });
+    return res.status(200).json(tools === undefined ? status : { ...status, tools });
   });
 
   const remove = handle(async (req, res) => {
@@ -299,7 +440,8 @@ export function createAgentSecretHandlers({
         metadata: { slot },
       });
     }
-    return res.status(200).json(toStatus({ req, agent, slot, names: new Map() }));
+    const servers = isServerSlot(slot) ? await getServers(req) : NO_SERVERS;
+    return res.status(200).json(toStatus({ req, agent, slot, names: new Map(), servers }));
   });
 
   return { list, save, remove };

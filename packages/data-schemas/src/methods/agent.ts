@@ -1024,6 +1024,8 @@ export interface AgentGraphNode {
   skills?: IAgent['skills'];
   skills_enabled?: IAgent['skills_enabled'];
   skills_scope?: IAgent['skills_scope'];
+  /** Whose key each tool uses: a server that uses the agent's own is reached with that one. */
+  tool_keys?: IAgent['tool_keys'];
 }
 
 export interface AgentGraphAccess {
@@ -1851,6 +1853,7 @@ export function createAgentMethods(
         model: 1,
         tools: 1,
         mcpServerNames: 1,
+        tool_keys: 1,
         agent_ids: 1,
         edges: 1,
         subagents: 1,
@@ -1868,6 +1871,7 @@ export function createAgentMethods(
           | 'model'
           | 'tools'
           | 'mcpServerNames'
+          | 'tool_keys'
           | 'agent_ids'
           | 'edges'
           | 'subagents'
@@ -2536,6 +2540,8 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
+      /** A key can be saved up to here. A later save finds no agent and takes its key back. */
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
@@ -2667,6 +2673,7 @@ export function createAgentMethods(
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       for (const [tenantId, agentIds] of idsByTenant) {
+        await removeAgentSecrets(agentIds, tenantId);
         await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
         await purgeUsage(mongoose, 'agent', agentIds, tenantId);
       }

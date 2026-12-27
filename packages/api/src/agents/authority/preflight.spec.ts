@@ -205,6 +205,32 @@ async function setup(
   return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage, deps };
 }
 
+it('checks a server with the key of each agent that has its own, and with no other', async () => {
+  const { deps, servers, preflight } = await setup();
+  const asking = {
+    ...servers.warehouse,
+    requiresOAuth: false,
+    customUserVars: { KEY: { title: 'Key', description: '' } },
+  };
+  Object.assign(servers, { warehouse: asking });
+  const nodes = deps.getAgentGraphNodes;
+  deps.getAgentGraphNodes = async (...args) =>
+    (await nodes(...args)).map((node) => ({ ...node, tool_keys: { mcp_warehouse: 'agent' } }));
+  const check = () => preflight('agent_a', principal, { identity, concurrency: 2 });
+  await expect(check()).rejects.toMatchObject({ code: 'mcp_configuration_missing' });
+  expect(deps.connect).not.toHaveBeenCalled();
+
+  deps.readServerKey = async ({ agentId }) => ({ KEY: `made-up-${agentId}` });
+  await expect(check()).resolves.toEqual([{ server: 'warehouse', status: 'ready' }]);
+  expect(deps.connect).toHaveBeenCalledTimes(1);
+  expect(deps.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      customUserVars: { KEY: 'made-up-agent_a' },
+      serverConfig: expect.objectContaining({ agentKey: { agentId: 'agent_a', allowed: true } }),
+    }),
+  );
+});
+
 it("checks the servers an API key's grant allows, with no schedule to name", async () => {
   const { preflight, probed } = await setup();
   await expect(preflight('agent_a', principal, { identity, concurrency: 2 })).resolves.toEqual([

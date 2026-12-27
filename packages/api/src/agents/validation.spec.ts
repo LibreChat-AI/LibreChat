@@ -1062,7 +1062,7 @@ describe('whose key a tool of an agent uses', () => {
   const parse = (tool_keys: unknown) => agentUpdateSchema.safeParse({ tool_keys });
 
   it('is kept as it was sent, and can be cleared', () => {
-    const tool_keys = { flux: 'agent', web_search: 'user' };
+    const tool_keys = { flux: 'agent', web_search: 'user', mcp_files: 'agent' };
     expect(parse(tool_keys)).toMatchObject({ success: true, data: { tool_keys } });
     expect(parse({})).toMatchObject({ success: true, data: { tool_keys: {} } });
   });
@@ -1070,7 +1070,6 @@ describe('whose key a tool of an agent uses', () => {
   it.each([
     ['another choice', { flux: 'server' }],
     ['a key in place of a choice', { flux: { FLUX_API_KEY: 'made-up' } }],
-    ['an MCP server', { mcp_files: 'agent' }],
     ['a name that reads as an operator', { $where: 'agent' }],
     ['a name without end', { ['x'.repeat(257)]: 'agent' }],
     [

@@ -25,6 +25,9 @@ const getSelections = () =>
 
 const isApiKey = (key: TWebSearchKeys): boolean => key.endsWith('ApiKey');
 
+/** A setting that is neither a key nor an address, such as the version of a service's API. */
+const isOption = (key: TWebSearchKeys): boolean => !isApiKey(key) && !webSearchUrlApiKeys.has(key);
+
 /** A Tavily address is only taken from someone else where the operator asks people for one. */
 function getOpenVariable(key: TWebSearchKeys, config: WebSearchConfig): string | undefined {
   const variable = extractVariableName(config?.[key] ?? '');
@@ -102,6 +105,11 @@ export async function loadOwnWebSearchAuth({
 
   const scoped: WebSearchConfig = Object.assign({}, config);
   for (const key of webSearchKeys) {
+    if (isOption(key)) {
+      const name = extractVariableName(config?.[key] ?? '');
+      if (name != null) readers.set(name, async () => process.env[name] ?? null);
+      continue;
+    }
     const isOptIn = USER_PROVIDED_OPT_IN_URL_KEYS.has(key);
     const variable = isOptIn
       ? getOpenVariable(key, config)

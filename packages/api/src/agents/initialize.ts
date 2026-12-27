@@ -192,6 +192,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { readUpstreamSource } from '~/auth/openid/upstream';
 import { registerSubscribeTools } from './events/subscribe';
 import { getCodeFileLocation } from '~/files/code/priming';
+import { getCredentialChoice } from './credentials/slots';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
 import { registerScheduleTools } from '~/schedules/tools';
@@ -204,6 +205,7 @@ import { keepsSkillReferences } from '~/skills/codeEnv';
 import { deferByDefault } from './automations/settings';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
+import { getServerSlot } from './credentials/server';
 import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { markProjectFile } from '~/files/rag/owner';
@@ -2933,7 +2935,10 @@ export async function initializeAgent(
      *  servers by their normalized form. */
     const ephemeralServerNames = new Set<string>();
     for (const [serverName, serverConfig] of Object.entries(appConfig?.mcpConfig ?? {})) {
-      if (serverConfig != null && requiresEphemeralUserConnection(serverConfig)) {
+      if (serverConfig == null) continue;
+      /** One that the agent uses with a key of its own is reached over the run's connection too. */
+      const isOwn = getCredentialChoice(agent.tool_keys, getServerSlot(serverName)) === 'agent';
+      if (isOwn || requiresEphemeralUserConnection(serverConfig)) {
         ephemeralServerNames.add(normalizeServerName(serverName));
       }
     }
