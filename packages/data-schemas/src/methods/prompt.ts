@@ -376,10 +376,13 @@ export function createPromptMethods(
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
     const sources = await prepareGroupDeletion([_id]);
+    /** While the group exists a failed request can be sent again, so its revisions go first. */
+    await Prompt.deleteMany(groupQuery);
     const response = await PromptGroup.deleteOne(query);
     const deleted = (response?.deletedCount ?? 0) > 0;
     if (deleted) await purgeByTenant(mongoose, 'prompt', sources);
 
+    /** Catches a revision saved while the group still existed. */
     await Prompt.deleteMany(groupQuery);
     await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [_id]);
 
@@ -1031,22 +1034,29 @@ export function createPromptMethods(
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
 
     const query: Record<string, unknown> = { _id: promptId, groupId };
-    const { deletedCount } = await Prompt.deleteOne(query);
+    const readRevisions = () =>
+      Prompt.find({ groupId }).select('_id').sort({ createdAt: 1, _id: 1 }).lean();
 
-    const remainingPrompts = await Prompt.find({ groupId })
-      .select('_id')
-      .sort({ createdAt: 1, _id: 1 })
-      .lean();
-    /** A retry after a failed last-revision cleanup finds the revision gone and the group empty, and finishes it. */
-    if (deletedCount === 0 && remainingPrompts.length > 0) {
-      throw new Error('Failed to delete the prompt');
+    let remainingPrompts = await readRevisions();
+    /** A request for a revision is authorized and accepted through that revision, so the only one
+     *  left is removed after its group, and a failure in between leaves the request repeatable. */
+    const last =
+      remainingPrompts.length === 1 && remainingPrompts[0]._id.toString() === promptId.toString();
+    if (!last) {
+      const { deletedCount } = await Prompt.deleteOne(query);
+      remainingPrompts = await readRevisions();
+      /** A group that already lost its revisions is finished here. */
+      if (deletedCount === 0 && remainingPrompts.length > 0) {
+        throw new Error('Failed to delete the prompt');
+      }
     }
 
-    if (remainingPrompts.length === 0) {
+    if (last || remainingPrompts.length === 0) {
       const sources = await prepareGroupDeletion([groupId]);
       await PromptGroup.deleteOne({ _id: groupId });
       await purgeByTenant(mongoose, 'prompt', sources);
       await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [groupId]);
+      if (last) await Prompt.deleteOne(query);
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
