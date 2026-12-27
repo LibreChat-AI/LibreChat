@@ -7,6 +7,8 @@ import {
   CodeUploadsNotConfiguredError,
   UnsupportedProviderAudioError,
   UnsupportedTextEncodingError,
+  DocumentReadError,
+  DocumentServiceError,
 } from '~/files/upload/errors';
 import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
@@ -122,6 +124,8 @@ export function resolveUploadErrorMessage(
   if (
     error instanceof UnsupportedProviderAudioError ||
     error instanceof UnsupportedTextEncodingError ||
+    error instanceof DocumentReadError ||
+    error instanceof DocumentServiceError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;

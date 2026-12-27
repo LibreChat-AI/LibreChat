@@ -248,9 +248,13 @@ export async function signImage(params: {
 export function getClientFileConfig(
   fileConfig?: TFileConfig | null,
 ): TFileConfig | null | undefined {
-  if (!fileConfig?.imageGeneration?.contentCredentials) {
+  if (!fileConfig) {
     return fileConfig;
   }
-  const { contentCredentials: _hidden, ...imageGeneration } = fileConfig.imageGeneration;
-  return { ...fileConfig, imageGeneration };
+  const { extractionService: _service, ...visible } = fileConfig;
+  if (!visible.imageGeneration?.contentCredentials) {
+    return visible;
+  }
+  const { contentCredentials: _hidden, ...imageGeneration } = visible.imageGeneration;
+  return { ...visible, imageGeneration };
 }

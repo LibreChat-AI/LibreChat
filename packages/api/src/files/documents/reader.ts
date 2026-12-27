@@ -1,0 +1,111 @@
+import { readFile } from 'node:fs/promises';
+import { excelMimeTypes } from 'librechat-data-provider';
+import type { PdfPageCountLimits } from 'librechat-data-provider';
+import type { DocumentFile, ParseDocumentParams } from './crud';
+import type { MistralOCRUploadResult } from '~/types';
+import type { OfficeHtmlOptions } from './html';
+import { bufferToOfficeHtml, isOfficePreviewCdnDisabled, officeHtmlBucket } from './html';
+import { DocumentReadError, DocumentServiceError } from '../upload/errors';
+import { parseDocument as parseInProcess } from './crud';
+import { parsePdfInProcess } from '../pdf-process';
+import { SpreadsheetLimitError } from './workbook';
+import { getDocumentService } from './service';
+import { ExtractionError } from './client';
+
+const ODS = 'application/vnd.oasis.opendocument.spreadsheet';
+/** Starting a process and sending the document, on top of the time that counting may take. */
+const PAGE_COUNT_OVERHEAD_MS = 5_000;
+
+const isSpreadsheet = (mimeType: string): boolean =>
+  excelMimeTypes.test(mimeType) || mimeType === ODS;
+
+/** The errors that uploads already know, wherever the document was read. */
+function toReadError(error: unknown, mimeType: string): unknown {
+  if (!(error instanceof ExtractionError)) {
+    return error;
+  }
+  if (error.code === 'UNAVAILABLE' || error.code === 'BUSY') {
+    return new DocumentServiceError(error.code);
+  }
+  if (isSpreadsheet(mimeType) && /_LIMIT$|^DEADLINE$/.test(error.code)) {
+    return new SpreadsheetLimitError();
+  }
+  return new DocumentReadError(error.code);
+}
+
+/** The text of an uploaded document. Same contract as the parser in `./crud`. */
+export async function parseDocument({
+  signal,
+  ...params
+}: Omit<ParseDocumentParams, 'read'> & {
+  signal?: AbortSignal;
+}): Promise<MistralOCRUploadResult> {
+  const client = getDocumentService();
+  if (!client) {
+    return parseInProcess(params);
+  }
+  const read = async ({ path, mimetype }: DocumentFile): Promise<string> => {
+    try {
+      return await client.text(await readFile(path), mimetype, signal);
+    } catch (error) {
+      if (error instanceof ExtractionError && error.code === 'EMPTY_OUTPUT') {
+        return '';
+      }
+      throw toReadError(error, mimetype);
+    }
+  };
+  return parseInProcess({ ...params, read });
+}
+
+/** The HTML preview of an office document, or `null` for a file that has none. */
+export async function renderOfficePreview(
+  buffer: Buffer,
+  name: string,
+  mimeType: string,
+  options?: OfficeHtmlOptions,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const client = getDocumentService();
+  if (!client) {
+    return options
+      ? bufferToOfficeHtml(buffer, name, mimeType, options)
+      : bufferToOfficeHtml(buffer, name, mimeType);
+  }
+  const bucket = officeHtmlBucket(name, mimeType);
+  if (!bucket) {
+    return null;
+  }
+  const { metafileLimits } = options ?? {};
+  return client.preview(
+    buffer,
+    bucket,
+    { metafileLimits, offline: isOfficePreviewCdnDisabled() },
+    signal,
+  );
+}
+
+/**
+ * How many pages a PDF has, or `null` when it cannot be read.
+ * @throws {DocumentServiceError} when nobody could look at it, so nothing is known about the PDF.
+ */
+export async function readPdfPageCount(
+  input: Buffer,
+  limits: PdfPageCountLimits,
+): Promise<number | null> {
+  const client = getDocumentService();
+  if (!client) {
+    return parsePdfInProcess(input, limits);
+  }
+  try {
+    return await client.pages(
+      input,
+      AbortSignal.timeout(limits.timeoutMs + PAGE_COUNT_OVERHEAD_MS),
+    );
+  } catch (error) {
+    const known = toReadError(error, 'application/pdf');
+    if (known instanceof DocumentReadError) {
+      return null;
+    }
+    throw known;
+  }
+}

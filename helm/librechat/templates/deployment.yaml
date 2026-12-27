@@ -40,8 +40,11 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      {{- if .Values.initContainers }}
+      {{- if or .Values.initContainers .Values.extraction.enabled }}
       initContainers:
+        {{- if .Values.extraction.enabled }}
+        {{- include "librechat.extraction.initContainer" . | nindent 8 }}
+        {{- end }}
         {{- range $key, $value := .Values.initContainers }}
         {{- if . }}
         - name: {{ $key }}
@@ -80,6 +83,9 @@ spec:
           {{- end }}
           {{- if .Values.agentHost.enabled }}
           {{- include "librechat.agentHost.tokenMount" . | nindent 10 }}
+          {{- end }}
+          {{- if .Values.extraction.enabled }}
+          {{- include "librechat.extraction.tokenMount" . | nindent 10 }}
           {{- end }}
           {{- if .Values.volumeMounts }}
           {{- toYaml .Values.volumeMounts | nindent 10 }}
@@ -129,6 +135,9 @@ spec:
                   key: {{ include "redis.secretPasswordKey" .Subcharts.redis | quote }}
           {{- end }}
           {{- end }}
+        {{- if .Values.extraction.enabled }}
+        {{- include "librechat.extraction.container" . | nindent 8 }}
+        {{- end }}
       volumes:
       {{- if or .Values.librechat.configYamlContent .Values.librechat.existingConfigYaml }}
       - name: config-yaml
@@ -146,6 +155,9 @@ spec:
       {{- end }}
       {{- if .Values.agentHost.enabled }}
       {{- include "librechat.agentHost.tokenVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if .Values.extraction.enabled }}
+      {{- include "librechat.extraction.volumes" . | nindent 6 }}
       {{- end }}
       {{- if .Values.volumes }}
       {{- toYaml .Values.volumes | nindent 6 }}

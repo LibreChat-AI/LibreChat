@@ -298,3 +298,129 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- $title -}}
 {{- end }}
+
+{{/*
+The service that reads uploaded documents, as a second container of a pod. The two talk over the
+pod's own loopback address, and the token between them is made when the pod starts, so there is
+no Secret to create. Used by the web process and by the agent host.
+*/}}
+{{- define "librechat.extraction.image" -}}
+{{- $image := .Values.extraction.image -}}
+{{- if $image.registry }}{{ $image.registry }}/{{ end }}{{ $image.repository }}:{{ $image.tag }}
+{{- end }}
+
+{{/* The file LibreChat reads the token from. In a directory of its own, because a volume is open to everyone. */}}
+{{- define "librechat.extraction.tokenFile" -}}
+/run/extraction/client/token
+{{- end }}
+
+{{- define "librechat.extraction.verifierFile" -}}
+/run/extraction-verifier/service/token.sha256
+{{- end }}
+
+{{- define "librechat.extraction.securityContext" -}}
+allowPrivilegeEscalation: false
+capabilities:
+  drop: [ALL]
+privileged: false
+readOnlyRootFilesystem: true
+runAsGroup: 10001
+runAsNonRoot: true
+runAsUser: 10001
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{/* An empty directory in place of the pod's access to the cluster. */}}
+{{- define "librechat.extraction.noClusterToken" -}}
+- name: extraction-empty
+  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+  readOnly: true
+{{- end }}
+
+{{- define "librechat.extraction.initContainer" -}}
+- name: extraction-init
+  image: {{ include "librechat.extraction.image" . | quote }}
+  imagePullPolicy: {{ .Values.extraction.image.pullPolicy }}
+  args: [node, dist/provision.js]
+  env:
+    - name: EXTRACTION_TOKEN_FILE
+      value: {{ include "librechat.extraction.tokenFile" . }}
+    - name: EXTRACTION_VERIFIER_FILE
+      value: {{ include "librechat.extraction.verifierFile" . }}
+  securityContext:
+    {{- include "librechat.extraction.securityContext" . | nindent 4 }}
+  resources:
+    {{- toYaml .Values.extraction.resources | nindent 4 }}
+  volumeMounts:
+    - name: extraction-token
+      mountPath: /run/extraction
+    - name: extraction-verifier
+      mountPath: /run/extraction-verifier
+    {{- include "librechat.extraction.noClusterToken" . | nindent 4 }}
+{{- end }}
+
+{{/* No readiness probe: LibreChat stays available while documents cannot be read. */}}
+{{- define "librechat.extraction.container" -}}
+- name: extraction
+  image: {{ include "librechat.extraction.image" . | quote }}
+  imagePullPolicy: {{ .Values.extraction.image.pullPolicy }}
+  env:
+    - name: EXTRACTION_HOST
+      value: 127.0.0.1
+    - name: EXTRACTION_PORT
+      value: {{ include "librechat.extraction.port" . | quote }}
+    - name: EXTRACTION_VERIFIER_FILE
+      value: {{ include "librechat.extraction.verifierFile" . }}
+    - name: EXTRACTION_CONCURRENCY
+      value: {{ int .Values.extraction.concurrency | quote }}
+    {{- with .Values.extraction.env }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  securityContext:
+    {{- include "librechat.extraction.securityContext" . | nindent 4 }}
+  livenessProbe:
+    exec:
+      command: [/opt/extraction/native/gateway, node, dist/health.js]
+    initialDelaySeconds: 10
+    periodSeconds: 30
+    timeoutSeconds: 5
+    failureThreshold: 4
+  resources:
+    {{- toYaml .Values.extraction.resources | nindent 4 }}
+  volumeMounts:
+    - name: extraction-verifier
+      mountPath: /run/extraction-verifier
+      readOnly: true
+    - name: extraction-jobs
+      mountPath: /jobs
+    {{- include "librechat.extraction.noClusterToken" . | nindent 4 }}
+{{- end }}
+
+{{- define "librechat.extraction.port" -}}
+{{- int .Values.extraction.port -}}
+{{- end }}
+
+{{- define "librechat.extraction.tokenMount" -}}
+- name: extraction-token
+  mountPath: /run/extraction
+  readOnly: true
+{{- end }}
+
+{{- define "librechat.extraction.volumes" -}}
+- name: extraction-token
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
+- name: extraction-verifier
+  emptyDir:
+    medium: Memory
+    sizeLimit: 1Mi
+- name: extraction-jobs
+  emptyDir:
+    medium: Memory
+    sizeLimit: 256Mi
+- name: extraction-empty
+  emptyDir:
+    sizeLimit: 1Mi
+{{- end }}

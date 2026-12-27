@@ -5,11 +5,16 @@ on:
     paths: &paths
       - 'docker-compose.yml'
       - 'docker-compose.agent-host.yml'
+      - 'docker-compose.langfuse-fanout.yml'
+      - 'docker-compose.override.yml.example'
+      - 'deploy-compose.yml'
+      - 'deploy-compose.langfuse-fanout.yml'
       - 'agent-host.env.example'
       - 'docs/agent-host.md'
       - 'Dockerfile'
       - 'packages/api/src/agents/host/secrets.ts'
       - '.github/scripts/test-agent-host-compose.mjs'
+      - '.github/scripts/test-extraction-compose.mjs'
       - '.github/workflows/agent-host.yml'
       - 'helm/librechat/**'
   push:
@@ -39,6 +44,10 @@ jobs:
           ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
       - uses: azure/setup-helm@v5
       - name: Render the chart
-        run: node helm/librechat/tests/agent_host_render_test.mjs
+        run: |
+          node helm/librechat/tests/agent_host_render_test.mjs
+          node helm/librechat/tests/extraction_render_test.mjs
       - name: Render the Compose files
-        run: node .github/scripts/test-agent-host-compose.mjs
+        run: |
+          node .github/scripts/test-agent-host-compose.mjs
+          node .github/scripts/test-extraction-compose.mjs
