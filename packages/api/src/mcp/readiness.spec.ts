@@ -111,6 +111,27 @@ describe('MCP status observations', () => {
     expect(usable).toMatchObject({ authorizationState: 'authorized' });
     expect(usable).not.toHaveProperty('signInEnded');
   });
+  it('asks for the sign-in again on a server that was only found to need one at runtime', async () => {
+    const runtime: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.test/{{LIBRECHAT_USER_ID}}',
+      startup: false,
+    };
+    const read = (signInEnded: boolean) =>
+      resolveMCPConnectionStatus('user', 'server', runtime, new Map(), new Map(), new Set(), {
+        ...dependencies,
+        hasAuthorization: async () => ({ authorized: false, signInEnded }),
+      });
+    expect(await read(true)).toMatchObject({
+      requiresOAuth: true,
+      authorizationState: 'needs_authorization',
+      signInEnded: true,
+    });
+    expect(await read(false)).toMatchObject({
+      requiresOAuth: false,
+      authorizationState: 'not_required',
+    });
+  });
   it('asks nobody to sign in while nothing can tell if they are', async () => {
     const status = await resolve(
       new Map(),

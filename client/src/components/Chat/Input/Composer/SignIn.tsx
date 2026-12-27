@@ -1,7 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react';
+import { useAtom } from 'jotai';
 import { X } from 'lucide-react';
-import { atom, useAtom } from 'jotai';
-import { useRecoilValue } from 'recoil';
 import { useTranslation } from 'react-i18next';
 import { Constants } from 'librechat-data-provider';
 import { Button, IconButton } from '@librechat/client';
@@ -13,22 +12,22 @@ import {
 } from '~/data-provider';
 import { useCatalogReady, useLocalize, useMCPServerManager } from '~/hooks';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
-import { ephemeralAgentByConvoId } from '~/store';
+import { mcpClosedSignInsAtom } from '~/store/mcp';
 import { isEphemeralAgent } from '~/common';
 import { cn } from '~/utils';
 
-/** Servers whose line was closed. One leaves the list once its sign-in works again, so the line
- *  returns if that sign-in ends later. */
-const closedAtom = atom<readonly string[]>([]);
 const none: string[] = [];
 
 /** One line above the message box while a sign-in to an MCP server that this chat uses has ended. */
 function SignIn({
   conversation,
+  chosen,
   showTools,
   onDone,
 }: {
   conversation: TConversation | null;
+  /** The servers of a chat without an agent, chosen in the message box or set by its model spec. */
+  chosen?: string[];
   /** Whether the message box offers its own tools, and so has the servers' status loaded. */
   showTools: boolean;
   /** Called when the line is closed or its last sign-in is done, to give focus back. */
@@ -36,7 +35,7 @@ function SignIn({
 }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
-  const [closed, setClosed] = useAtom(closedAtom);
+  const [closed, setClosed] = useAtom(mcpClosedSignInsAtom);
   /** The server whose dialog is open. */
   const [server, setServer] = useState<string | null>(null);
 
@@ -44,8 +43,7 @@ function SignIn({
   const agentId = conversation?.agent_id;
   const hasAgent = !showTools && !!agentId && !isEphemeralAgent(agentId);
   const { data: agent } = useGetAgentByIdQuery(agentId, { enabled: hasAgent });
-  const chosen = useRecoilValue(ephemeralAgentByConvoId(conversationId))?.mcp;
-  const used = (hasAgent ? agent?.mcpServerNames : showTools && chosen) || none;
+  const used = (hasAgent ? agent?.mcpServerNames : chosen) ?? none;
 
   const { data: startupConfig } = useGetStartupConfig();
   const usesDefaults = !conversation?.spec && !!startupConfig?.modelSpecs?.list?.length;
@@ -53,7 +51,7 @@ function SignIn({
 
   /** Fills the cache that the manager reads. The tools of the message box do so elsewhere. */
   const ready = useCatalogReady('mcpServers');
-  useMCPConnectionStatusQuery({ enabled: ready && hasAgent && used.length > 0 });
+  useMCPConnectionStatusQuery({ enabled: ready && !showTools && used.length > 0 });
   const { connectServer, connectionViews, availableMCPServersMap } = useMCPServerManager({
     conversationId,
     storageContextKey,

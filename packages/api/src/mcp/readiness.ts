@@ -104,6 +104,9 @@ export async function resolveMCPConnectionStatus(
           authorizationState = 'authorized';
         } else if (authorization.signInEnded) {
           signInEnded = true;
+          /** The stored sign-in shows that the server asks for one, even if its config does not say so. */
+          requiresOAuth = true;
+          authorizationState = 'needs_authorization';
         }
       }
     }

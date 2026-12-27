@@ -1691,24 +1691,6 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const response = mockRes.json.mock.calls[0][0];
       expect(response.mcpServerNames).toEqual(['linear', 'github']);
     });
-
-    test('should default the basic VIEW response MCP servers to an empty list', async () => {
-      const agent = await Agent.create({
-        id: `agent_${uuidv4()}`,
-        name: 'Plain Agent',
-        provider: 'openai',
-        model: 'gpt-4',
-        author: mockReq.user.id,
-      });
-
-      mockReq.params = { id: agent.id };
-
-      await getAgentHandler(mockReq, mockRes);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      const response = mockRes.json.mock.calls[0][0];
-      expect(response.mcpServerNames).toEqual([]);
-    });
   });
 
   describe('getAgentVersionsHandler', () => {

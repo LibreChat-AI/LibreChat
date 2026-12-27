@@ -1,12 +1,11 @@
-import { Provider } from 'jotai';
-import { RecoilRoot } from 'recoil';
+import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import type { MCPServerStatus, MCPServersListResponse } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import { getMCPConnectionView } from '~/hooks/MCP/connection';
-import { ephemeralAgentByConvoId } from '~/store';
+import { resetMCPStateAtom } from '~/store/mcp';
 import SignIn from '../SignIn';
 
 let mockAgent: { mcpServerNames: string[] } | undefined;
@@ -72,18 +71,23 @@ const server = (serverName: string, title: string) => ({
   title,
 });
 
-function show({ agentId, mcp = ['linear', 'github'] }: { agentId?: string; mcp?: string[] } = {}) {
+let session = createStore();
+
+function show({
+  agentId,
+  mcp = ['linear', 'github'],
+  showTools = agentId == null,
+}: { agentId?: string; mcp?: string[]; showTools?: boolean } = {}) {
   const conversation: Partial<TConversation> = { conversationId: 'c1', agent_id: agentId };
   /** A fresh object each time: the component is memoized, and its hooks are mocked. */
   const tree = () => (
-    <Provider>
-      <RecoilRoot initializeState={({ set }) => set(ephemeralAgentByConvoId('c1'), { mcp })}>
-        <SignIn
-          conversation={{ ...conversation } as TConversation}
-          showTools={agentId == null}
-          onDone={onDone}
-        />
-      </RecoilRoot>
+    <Provider store={session}>
+      <SignIn
+        conversation={{ ...conversation } as TConversation}
+        chosen={mcp}
+        showTools={showTools}
+        onDone={onDone}
+      />
     </Provider>
   );
   const { rerender } = render(tree());
@@ -96,6 +100,7 @@ const signIn = (name: string) =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  session = createStore();
   mockAgent = undefined;
   mockReady = true;
   mockViews = {};
@@ -159,6 +164,13 @@ describe('SignIn', () => {
     expect(line()).toHaveTextContent('com_ui_mcp_sign_in_ended:GitHub');
   });
 
+  it('covers the servers of a model spec that hides the tools of the message box', () => {
+    mockViews = { linear: ended() };
+    show({ showTools: false });
+    expect(line()).toHaveTextContent('com_ui_mcp_sign_in_ended:Linear');
+    expect(mockStatusQuery).toHaveBeenLastCalledWith(true);
+  });
+
   it('signs in from the line, which then goes away', async () => {
     mockViews = { linear: ended() };
     const update = show();
@@ -201,6 +213,15 @@ describe('SignIn', () => {
     update();
     expect(line()).toBeEmptyDOMElement();
     expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it('shows the line to the next person after one who closed it signs out', async () => {
+    mockViews = { linear: ended() };
+    show();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_dismiss' }));
+    expect(line()).toBeEmptyDOMElement();
+    act(() => session.set(resetMCPStateAtom));
+    expect(line()).toHaveTextContent('com_ui_mcp_sign_in_ended:Linear');
   });
 
   it('stays closed until the sign-in works and ends once more', async () => {
