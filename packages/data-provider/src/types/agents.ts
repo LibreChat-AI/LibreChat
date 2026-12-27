@@ -1219,6 +1219,8 @@ export type Agent = {
   /** Links these instructions to a native prompt group revision instead of inline text. */
   instructionsPrompt?: AgentInstructionsPrompt | RestrictedAgentInstructionsPrompt | null;
   tools?: string[];
+  /** The MCP servers that the agent's tools come from. */
+  mcpServerNames?: string[];
   tool_kwargs?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   provider: AgentProvider;

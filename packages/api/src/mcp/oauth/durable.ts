@@ -1,6 +1,7 @@
 import type { TokenMethods, IUser } from '@librechat/data-schemas';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { StoredAuthorization } from './tokens';
 import { getMissingCustomUserVars, isUserSourced } from '~/mcp/utils';
 import { getServerCustomUserVars } from '~/mcp/auth';
 import { isMCPDomainAllowed } from '~/auth/domain';
@@ -47,21 +48,21 @@ function toBinding(config: ParsedServerConfig): ParsedServerConfig {
 }
 
 /**
- * Whether the person holds a stored sign-in for this server, on whichever replica it was made.
+ * What is stored of the person's sign-in for this server, on whichever replica it was made.
  * Undefined as long as there is no Graph token to find out with, which says nothing about it.
  */
-export async function hasDurableMCPAuthorization(
+export async function readDurableMCPAuthorization(
   userId: string,
   serverName: string,
   config: ParsedServerConfig,
   context: DurableAuthorizationContext,
   deps: DurableAuthorizationDeps,
-): Promise<boolean | undefined> {
+): Promise<StoredAuthorization | undefined> {
   const { user } = context;
   const saved = context.userMCPAuthMap ?? (await context.loadUserMCPAuthMap?.());
   const customUserVars = getServerCustomUserVars(saved, serverName);
   if (getMissingCustomUserVars(config, customUserVars).length > 0) {
-    return false;
+    return { authorized: false, signInEnded: false };
   }
 
   const dbSourced = isUserSourced(config);
@@ -78,7 +79,7 @@ export async function hasDurableMCPAuthorization(
   const { allowedDomains, allowedAddresses } = await (context.loadMCPAllowlists?.() ??
     deps.resolveAllowlists({ userId, role: user?.role }));
   if (url && !(await isMCPDomainAllowed(runtime, allowedDomains, allowedAddresses))) {
-    return false;
+    return { authorized: false, signInEnded: false };
   }
   return MCPTokenStorage.hasStoredAuthorization({
     userId,
@@ -93,4 +94,11 @@ export async function hasDurableMCPAuthorization(
         runtime.oauth,
       ),
   });
+}
+
+/** Whether the person holds a usable stored sign-in for this server. Undefined if unknown. */
+export async function hasDurableMCPAuthorization(
+  ...args: Parameters<typeof readDurableMCPAuthorization>
+): Promise<boolean | undefined> {
+  return (await readDurableMCPAuthorization(...args))?.authorized;
 }

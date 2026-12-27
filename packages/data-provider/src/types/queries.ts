@@ -328,6 +328,8 @@ export interface MCPServerStatus {
     | 'authorized'
     | 'needs_authorization'
     | 'error';
+  /** A stored sign-in exists but can no longer be used. Only set with `needs_authorization`. */
+  signInEnded?: true;
   /** Shared credential/catalog generation observed by the status endpoint. */
   authorizationGeneration?: string;
 }
