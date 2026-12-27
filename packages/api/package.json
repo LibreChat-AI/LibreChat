@@ -81,6 +81,8 @@
     "@babel/preset-env": "^7.29.5",
     "@babel/preset-typescript": "^7.21.0",
     "@langchain/langgraph": "1.7.10",
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@types/bun": "^1.2.15",
     "@types/express": "^5.0.0",
