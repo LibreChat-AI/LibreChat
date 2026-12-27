@@ -10450,14 +10450,19 @@ describe('createToolExecuteHandler', () => {
     const sources = ['body', 'cached', 'streamed', 'sandbox'] as const;
     const text = Array.from({ length: 660 }, (_, i) => `catalogue line ${i + 1}`).join('\n');
 
-    function readFixture(source: (typeof sources)[number], content = text, req?: never) {
+    function readFixture(
+      source: (typeof sources)[number],
+      content = text,
+      req?: never,
+      filePath?: string,
+    ) {
       const paths = {
         body: 'skills/codegraph/SKILL.md',
         cached: 'skills/codegraph/assets/shapes.sql',
         streamed: 'skills/codegraph/assets/shapes.sql',
         sandbox: '/mnt/data/catalogue.sql',
       };
-      const path = paths[source];
+      const path = filePath ?? paths[source];
       const getSkillByName = jest.fn(async () => ({
         _id: '507f1f77bcf86cd799439011' as unknown as never,
         name: 'codegraph',
@@ -10465,7 +10470,7 @@ describe('createToolExecuteHandler', () => {
         fileCount: 1,
         version: 1,
       }));
-      const getSkillFileByPath = jest.fn(async () => ({
+      const getSkillFileByPath = jest.fn(async (_skillId: unknown, _path: string) => ({
         file_id: 'revision-a',
         mimeType: 'text/plain',
         bytes: Buffer.byteLength(content),
@@ -10510,7 +10515,7 @@ describe('createToolExecuteHandler', () => {
         ]);
         return result;
       };
-      return { path, read, getDownloadStream, updateSkillFileContent };
+      return { path, read, getDownloadStream, getSkillFileByPath, updateSkillFileContent };
     }
 
     it.each(sources)(
@@ -10539,6 +10544,15 @@ describe('createToolExecuteHandler', () => {
         }
       },
     );
+
+    it('looks up a plugin file by the name it came with', async () => {
+      const relativePath = 'references/Prüfliste (2).md';
+      const path = `skills/codegraph/${relativePath}`;
+      const { read, getSkillFileByPath } = readFixture('cached', text, undefined, path);
+      const result = await read({ max_lines: 1 });
+      expect(result.status).toBe('success');
+      expect(getSkillFileByPath).toHaveBeenCalledWith(expect.anything(), relativePath);
+    });
 
     it.each(sources)('preserves a no-range full read for %s text', async (source) => {
       const { read, path } = readFixture(source);

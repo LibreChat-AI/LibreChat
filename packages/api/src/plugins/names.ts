@@ -1,4 +1,9 @@
-import { MCP_SERVER_TITLE_PATTERN, normalizeServerName } from 'librechat-data-provider';
+import { validateSkillName } from '@librechat/data-schemas';
+import {
+  SKILL_NAME_MAX_LENGTH,
+  normalizeServerName,
+  MCP_SERVER_TITLE_PATTERN,
+} from 'librechat-data-provider';
 import type { MCPOptions } from 'librechat-data-provider';
 import type { PluginMcpServer } from './types';
 
@@ -58,6 +63,36 @@ export function nameServers(
     }
     return { ...server, key, options: { ...server.options, title: server.name } };
   });
+}
+
+function isSkillName(name: string): boolean {
+  return validateSkillName(name).length === 0;
+}
+
+/**
+ * The name a plugin skill has in LibreChat: its own, unless another plugin has it already or it is
+ * a word of the app such as `help`. Then the plugin name goes in front, or, where that makes no
+ * valid skill name, a number behind.
+ */
+export function nameSkill(name: string, pluginName: string, claimed: ReadonlySet<string>): string {
+  const fits = (candidate: string) => isSkillName(candidate) && !claimed.has(candidate);
+  if (fits(name)) {
+    return name;
+  }
+  const qualified = `${pluginName.replace(/[^a-z0-9-]/g, '-')}-${name}`;
+  if (fits(qualified)) {
+    return qualified;
+  }
+  const number = (base: string, count: number) => {
+    const suffix = `-${count}`;
+    return `${base.slice(0, SKILL_NAME_MAX_LENGTH - suffix.length)}${suffix}`;
+  };
+  const base = isSkillName(number(name, 2)) ? name : `skill-${name}`;
+  let count = 2;
+  while (claimed.has(number(base, count))) {
+    count += 1;
+  }
+  return number(base, count);
 }
 
 type ServerRecord = Record<string, MCPOptions>;

@@ -1,6 +1,6 @@
 import { normalizeServerName } from 'librechat-data-provider';
 import type { PluginMcpServer } from './types';
-import { mergePluginServers, nameServers } from './names';
+import { mergePluginServers, nameServers, nameSkill } from './names';
 import { MCP_PLUGIN_SOURCE } from '~/utils/env';
 
 function server(name: string): PluginMcpServer {
@@ -54,6 +54,23 @@ describe('nameServers', () => {
     const result = keys(['a b', 'a/b', 'a_b', '销售', ' ', '__proto__'], ['acme-a_b']);
     expect(new Set(result).size).toBe(result.length);
     expect(result.map(normalizeServerName)).toEqual(result);
+  });
+});
+
+describe('nameSkill', () => {
+  const long = 'a'.repeat(64);
+
+  it.each([
+    ['review', 'acme', [], 'review'],
+    ['review', 'acme', ['review'], 'acme-review'],
+    ['help', 'acme', [], 'acme-help'],
+    ['review', 'acme.tools', ['review'], 'acme-tools-review'],
+    ['review', 'acme', ['review', 'acme-review'], 'review-2'],
+    ['review', 'acme', ['review', 'acme-review', 'review-2'], 'review-3'],
+    [long, 'acme', [long], `${'a'.repeat(62)}-2`],
+    ['claude', 'acme', ['acme-claude'], 'skill-claude-2'],
+  ])('calls %s of %s, with %j taken, %s', (name, plugin, claimed, expected) => {
+    expect(nameSkill(name, plugin, new Set(claimed))).toBe(expected);
   });
 });
 
