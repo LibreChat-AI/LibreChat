@@ -374,4 +374,13 @@ describe('inSeparateTrees', () => {
     expect(inSeparateTrees(messages, 'a', 'b')).toBe(false);
     expect(inSeparateTrees(messages, 'b', 'c')).toBe(false);
   });
+
+  it('treats an empty parent link as a first message', () => {
+    const messages = [
+      { messageId: 'a', parentMessageId: ROOT },
+      { messageId: 'b', parentMessageId: '' },
+    ];
+
+    expect(inSeparateTrees(messages, 'a', 'b')).toBe(false);
+  });
 });
