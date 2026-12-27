@@ -218,7 +218,7 @@ export const isCodeInterpreterUpload = (value?: boolean | string | null): boolea
   value === true || value === 'true';
 
 /**
- * The name a file carries inside the code sandbox.
+ * The name a file carries inside the code sandbox, and the name it is downloaded under.
  *
  * Image uploads are converted to the configured output type while the record keeps the
  * original filename, so the extension has to follow the stored bytes or the sandbox

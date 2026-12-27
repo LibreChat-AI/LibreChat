@@ -20,6 +20,8 @@ export type AttachmentDownloadTarget = {
   fileId?: string;
   user?: string;
   source?: string;
+  /** The format that is stored, which can differ from the one the name ends in. */
+  type?: string;
 };
 
 /** Deferred preview state for a code-execution file. */

@@ -53,6 +53,8 @@ describe('prepareOpenAIRunPrompt', () => {
       [{ role: 'user', content: 'Hello' }],
       {},
       new Set(['search']),
+      undefined,
+      undefined,
     );
     expect(primaryConfig.instructions).toBe('You are a librarian.');
 
