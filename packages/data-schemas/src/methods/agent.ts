@@ -2536,6 +2536,8 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
+      /** A key can be saved up to here. A later save finds no agent and takes its key back. */
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
@@ -2667,6 +2669,7 @@ export function createAgentMethods(
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       for (const [tenantId, agentIds] of idsByTenant) {
+        await removeAgentSecrets(agentIds, tenantId);
         await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
         await purgeUsage(mongoose, 'agent', agentIds, tenantId);
       }

@@ -240,6 +240,28 @@ describe('saving a key', () => {
     });
   });
 
+  it('keeps to the limit where two editors save a first key at the same time', async () => {
+    config = {
+      endpoints: { agents: { toolKeys: { maxPerAgent: 1, maxValueLength: 100 } } },
+    } as unknown as typeof config;
+    let waiting = 0;
+    let release: () => void = () => undefined;
+    const both = new Promise<void>((resolve) => (release = resolve));
+    beforeSave = async () => {
+      if (++waiting === 2) release();
+      await both;
+    };
+    const answers = await Promise.all([
+      send<{ code?: string }>('PUT', 'flux', { FLUX_API_KEY: secret }),
+      send<{ code?: string }>('PUT', 'azure-ai-search', azure),
+    ]);
+    const kept = answers.filter(({ status }) => status === 200);
+    const refused = answers.filter(({ body }) => body.code === 'too_many_keys');
+    expect(refused.length).toBeGreaterThan(0);
+    expect(kept.length + refused.length).toBe(2);
+    await expect(mongoose.models.AgentSecret.countDocuments()).resolves.toBe(kept.length);
+  });
+
   it('is refused where agent keys are turned off, while removing one still works', async () => {
     await send('PUT', 'flux', { FLUX_API_KEY: secret });
     config = {
@@ -362,6 +384,31 @@ describe('an agent with a key', () => {
     await db.updateAgent({ id: AGENT }, { tool_keys: {} });
     await db.revertAgentVersion({ id: AGENT }, 0);
     await expect(slotOf('azure-ai-search')).resolves.toMatchObject({ choice: 'agent' });
+  });
+
+  it.each([
+    ['the agent is deleted', () => db.deleteAgent({ id: AGENT })],
+    ['the account of its only owner is deleted', () => db.deleteUserAgents(editor)],
+  ])('leaves no key that is saved while %s', async (_name, erase) => {
+    const { Agent, AgentSecret } = mongoose.models;
+    /** The last moment at which a save still finds the agent. */
+    const spies = (['deleteOne', 'deleteMany'] as const).map((name) => {
+      const run = Agent[name].bind(Agent);
+      return jest.spyOn(Agent, name).mockImplementationOnce((filter) => {
+        const saving = db.saveAgentSecret({
+          agentId: AGENT,
+          slot: 'flux',
+          fields: [],
+          value: 'sealed',
+          setBy: editor,
+        });
+        return saving.then(() => run(filter)) as unknown as ReturnType<typeof run>;
+      });
+    });
+    await erase();
+    for (const spy of spies) spy.mockRestore();
+    await expect(Agent.countDocuments({ id: AGENT })).resolves.toBe(0);
+    await expect(AgentSecret.countDocuments()).resolves.toBe(0);
   });
 
   it('is deleted together with its keys, and other agents keep theirs', async () => {

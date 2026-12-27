@@ -81,6 +81,13 @@ describe('the keys saved for an agent', () => {
     await expect(methods.deleteAgentSecret(key)).resolves.toBe(false);
   });
 
+  it('are taken back only while they are still the ones that were saved', async () => {
+    await methods.saveAgentSecret({ ...input, value: 'sealed-two' });
+    await expect(methods.deleteAgentSecret({ ...key, value: 'sealed-one' })).resolves.toBe(false);
+    await expect(methods.findAgentSecretValue(key)).resolves.toBe('sealed-two');
+    await expect(methods.deleteAgentSecret({ ...key, value: 'sealed-two' })).resolves.toBe(true);
+  });
+
   it('are kept apart for two tenants with the same agent id', async () => {
     const within = <T>(tenantId: string, work: () => Promise<T>) =>
       tenantStorage.run({ tenantId }, work);

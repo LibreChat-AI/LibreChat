@@ -13,6 +13,8 @@ const {
   loadMCPTools,
   getMCPAgentTools,
   createToolCredentials,
+  createWebSearchLoader,
+  createAuthenticatedToolLoader,
   createAgentSecretReader,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
@@ -36,7 +38,6 @@ const {
   DELETE_MEMORY_TOOL_NAME,
   createAskUserQuestionTool,
   ASK_USER_QUESTION_TOOL_NAME,
-  resolveWebSearchSSRFAgents,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
@@ -46,7 +47,6 @@ const {
   readChatTurnState,
 } = require('@librechat/api');
 const {
-  AuthType,
   Tools,
   Constants,
   Permissions,
@@ -151,43 +151,7 @@ const resolveSubscribeTool = createSubscribeToolResolver({
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
 /** @typedef {import('@librechat/agents/langchain/tools').Tool} Tool */
 
-/**
- * Initializes a tool with authentication values for the given user, supporting alternate authentication fields.
- * Authentication fields can have alternates separated by "||", and the first defined variable will be used.
- *
- * @param {string} userId The user ID for which the tool is being loaded.
- * @param {Array<string>} authFields Array of strings representing the authentication fields. Supports alternate fields delimited by "||".
- * @param {ToolConstructor} ToolConstructor The constructor function for the tool to be initialized.
- * @param {Object} options Optional parameters to be passed to the tool constructor alongside authentication values.
- * @param {(authFields: string[]) => Promise<Record<string, string> | undefined>} [readChosen] Reads the key that the agent chose for the tool, if it has such a choice.
- * @returns {() => Promise<Tool>} An Async function that, when called, asynchronously initializes and returns an instance of the tool with authentication.
- */
-const loadToolWithAuth = (
-  userId,
-  authFields,
-  ToolConstructor,
-  options = {},
-  readChosen = async () => undefined,
-) => {
-  return async function () {
-    const chosen = await readChosen(authFields);
-    const authValues = chosen ?? (await loadAuthValues({ userId, authFields }));
-    const userProvidedAuthFields = new Set(
-      authFields
-        .flatMap((authField) => authField.split('||'))
-        .filter((authField) => {
-          const value = chosen ? undefined : process.env[authField];
-          return !value || value.trim() === '' || value === AuthType.USER_PROVIDED;
-        }),
-    );
-    return new ToolConstructor({
-      ...options,
-      ...authValues,
-      userId,
-      userProvidedAuthFields,
-    });
-  };
-};
+const loadToolWithAuth = createAuthenticatedToolLoader({ loadAuthValues, env: process.env });
 
 /**
  * @param {string} toolKey
@@ -259,9 +223,9 @@ const loadTools = async ({
       }),
     image_gen_oai: async (_toolContextMap, dynamicToolContextMap) => {
       const authFields = getAuthFields('image_gen_oai');
-      const authValues =
-        (await credentials.values('image_gen_oai', authFields)) ??
-        (await loadAuthValues({ userId: user, authFields }));
+      const authValues = await credentials.load('image_gen_oai', authFields, () =>
+        loadAuthValues({ userId: user, authFields }),
+      );
       const imageFiles = options.tool_resources?.[EToolResources.image_edit]?.files ?? [];
       const toolContext = buildImageToolContext({
         imageFiles,
@@ -286,9 +250,9 @@ const loadTools = async ({
     },
     gemini_image_gen: async (_toolContextMap, dynamicToolContextMap) => {
       const authFields = getAuthFields('gemini_image_gen');
-      const authValues =
-        (await credentials.values('gemini_image_gen', authFields)) ??
-        (await loadAuthValues({ userId: user, authFields, throwError: false }));
+      const authValues = await credentials.load('gemini_image_gen', authFields, () =>
+        loadAuthValues({ userId: user, authFields, throwError: false }),
+      );
       const imageFiles = options.tool_resources?.[EToolResources.image_edit]?.files ?? [];
       const toolContext = buildImageToolContext({
         imageFiles,
@@ -513,39 +477,18 @@ const loadTools = async ({
       };
       continue;
     } else if (tool === Tools.web_search) {
-      const { onSearchResults, onGetHighlights } = options?.[Tools.web_search] ?? {};
-      const buildSearchTool = ({ authResult }) => {
-        const { httpAgent, httpsAgent } = resolveWebSearchSSRFAgents(
-          authResult,
-          webSearch?.allowedAddresses,
-        );
-        return async () => {
+      const load = await createWebSearchLoader({
+        credentials,
+        config: webSearch,
+        callbacks: options?.[Tools.web_search],
+        loadDefault: () =>
+          loadWebSearchAuth({ userId: user, loadAuthValues, webSearchConfig: webSearch }),
+        createTool: (params) => {
           setWebSearchContext(options.req, toolContextMap, dynamicToolContextMap);
-          return createSearchTool({
-            ...authResult,
-            httpAgent,
-            httpsAgent,
-            onSearchResults: credentials.redactArguments(tool, onSearchResults),
-            onGetHighlights: credentials.redactArguments(tool, onGetHighlights),
-            logger,
-          });
-        };
-      };
-      if (credentials.has(tool)) {
-        requestedTools[tool] = async () =>
-          buildSearchTool(await credentials.webSearch(webSearch))();
-        continue;
-      }
-      const result = await loadWebSearchAuth({
-        userId: user,
-        loadAuthValues,
-        webSearchConfig: webSearch,
+          return createSearchTool({ ...params, logger });
+        },
       });
-      if (!result.authenticated) {
-        logger.warn('[handleTools] Skipping web search because authentication is incomplete.');
-        continue;
-      }
-      requestedTools[tool] = buildSearchTool(result);
+      if (load) requestedTools[tool] = load;
       continue;
     } else if (tool === ASK_USER_QUESTION_TOOL_NAME) {
       requestedTools[tool] = async () => createAskUserQuestionTool();

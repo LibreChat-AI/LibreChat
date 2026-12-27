@@ -259,23 +259,30 @@ export function createAgentSecretHandlers({
       readFields(req, slot, known),
       db.listAgentSecrets(agent.id),
     ]);
-    if (
-      rows.length >= getLimits(req).maxPerAgent &&
-      !rows.some((existing) => existing.slot === slot)
-    ) {
-      throw new SecretRefusal('too_many_keys');
-    }
+    const { maxPerAgent } = getLimits(req);
+    const isNew = !rows.some((existing) => existing.slot === slot);
+    if (isNew && rows.length >= maxPerAgent) throw new SecretRefusal('too_many_keys');
+    const value = await sealAgentSecret(values, req.config?.credentials?.writeFormat);
     const row = await db.saveAgentSecret({
       slot,
       setBy,
+      value,
       agentId: agent.id,
       fields: Object.keys(values),
-      value: await sealAgentSecret(values, req.config?.credentials?.writeFormat),
     });
-    /** A deletion of the agent that ran at the same time has not seen this key. */
-    if ((await db.getAgent({ id: agent.id })) == null) {
-      await db.deleteAgentSecret({ agentId: agent.id, slot });
-      throw new SecretRefusal('agent_not_found');
+    /**
+     * What ran at the same time has not seen this key: a deletion of the agent, or a save for
+     * another tool that also found room for one more. Only this key is taken back, not one that
+     * another editor has put in its place since.
+     */
+    const [current, stored] = await Promise.all([
+      db.getAgent({ id: agent.id }),
+      isNew ? db.listAgentSecrets(agent.id) : rows,
+    ]);
+    const isOver = isNew && stored.length > maxPerAgent;
+    if (current == null || isOver) {
+      await db.deleteAgentSecret({ agentId: agent.id, slot, value });
+      throw new SecretRefusal(current == null ? 'agent_not_found' : 'too_many_keys');
     }
     await audit(req, {
       action: 'agent_secret.set',

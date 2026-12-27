@@ -57,6 +57,25 @@ describe('web search with keys of its own', () => {
     expect(text).not.toContain('operator');
   });
 
+  it.each([
+    ['set in the configuration', 'v1'],
+    ['set as a variable', '${FIRECRAWL_VERSION}'],
+  ])('keeps the version of the service that the deployment has %s', async (_name, version) => {
+    process.env.FIRECRAWL_VERSION = 'v1';
+    const settings = { ...config, firecrawlVersion: version };
+    const keys = { serperApiKey: 'a-key', firecrawlApiKey: 'b-key' };
+    await expect(ofAgent(keys, settings)).resolves.toMatchObject({
+      authenticated: true,
+      authResult: { firecrawlVersion: 'v1' },
+    });
+    const person = await loadOwnWebSearchAuth({
+      owner: { kind: 'user', read: async (name) => (/SERPER|FIRECRAWL/.test(name) ? 'key' : null) },
+      userId: 'user-1',
+      config: { ...settings, firecrawlApiKey: '${FIRECRAWL_API_KEY}' },
+    });
+    expect(person.authResult.firecrawlVersion).toBe('v1');
+  });
+
   it('keeps the search library from reading a key of the deployment', async () => {
     const { authResult } = await ofAgent({ serperApiKey: 'a-key', firecrawlApiKey: 'b-key' });
     expect(authResult).toMatchObject({

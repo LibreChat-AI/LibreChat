@@ -329,6 +329,7 @@ export function projectAgentManagementResponse(
     conversation_starters: source.conversation_starters,
     tool_resources: source.tool_resources,
     tool_options: source.tool_options,
+    tool_keys: source.tool_keys,
     subagents: source.subagents,
     support_contact: source.support_contact,
     category: source.category,

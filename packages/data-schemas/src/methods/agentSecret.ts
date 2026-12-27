@@ -13,8 +13,8 @@ export interface AgentSecretMethods {
   findAgentSecretValue: (key: AgentSecretKey) => Promise<string | null>;
   /** What is saved for an agent, without any value. */
   listAgentSecrets: (agentId: string) => Promise<AgentSecretRecord[]>;
-  /** Whether there was a row to delete. */
-  deleteAgentSecret: (key: AgentSecretKey) => Promise<boolean>;
+  /** Whether there was a row to delete. With `value`, only the key that was saved as that value. */
+  deleteAgentSecret: (key: AgentSecretKey & { value?: string }) => Promise<boolean>;
   /** Deletes every key that this account saved, and notes why for the agents' other editors. */
   loseAgentSecretsOfUser: (userId: string) => Promise<number>;
 }
@@ -60,8 +60,16 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     return model().find({ agentId }).select(RECORD).sort({ slot: 1 }).lean<AgentSecretRecord[]>();
   }
 
-  async function deleteAgentSecret({ agentId, slot }: AgentSecretKey): Promise<boolean> {
-    const { deletedCount } = await model().deleteOne({ agentId, slot });
+  async function deleteAgentSecret({
+    agentId,
+    slot,
+    value,
+  }: AgentSecretKey & { value?: string }): Promise<boolean> {
+    const { deletedCount } = await model().deleteOne({
+      agentId,
+      slot,
+      ...(value != null && { value }),
+    });
     return deletedCount > 0;
   }
 

@@ -284,6 +284,16 @@ describe('Agent Management contract', () => {
       ).toBe(false);
     });
 
+    it('says whose key each tool uses, as it was written', () => {
+      const tool_keys = { flux: 'agent' as const, web_search: 'user' as const };
+      const { tool_keys: written } = agentManagementUpdateSchema.parse({ tool_keys });
+      const response = projectAgentManagementResponse({ ...persistedAgent, tool_keys: written });
+      expect(response.tool_keys).toEqual(tool_keys);
+      expect(projectAgentManagementListResponse({ data: [response] }).data[0].tool_keys).toEqual(
+        tool_keys,
+      );
+    });
+
     it('allowlists supported configuration and stable metadata', () => {
       const response = projectAgentManagementResponse(persistedAgent);
 
