@@ -46,8 +46,7 @@ const {
   createMCPStructuredTool,
   buildMCPDomainValidationConfig,
   OpenIDReauthRequiredError,
-  MCPAuthenticationRefreshError,
-  MCPAuthenticationRejectedError,
+  isMCPToolFailure,
   ScheduledMCPBearerError,
   createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
@@ -1263,13 +1262,12 @@ function createToolInstance({
         serverName,
       });
 
-      /** Carries the actionable re-auth message; the substring heuristic below would misreport it as an OAuth configuration problem */
+      /** Preserve typed failures before applying the OAuth message heuristic. */
       if (
         error instanceof ScheduledMCPBearerError ||
         error instanceof RunGrantPolicyError ||
         error instanceof OpenIDReauthRequiredError ||
-        error instanceof MCPAuthenticationRefreshError ||
-        error instanceof MCPAuthenticationRejectedError
+        isMCPToolFailure(error)
       ) {
         throw error;
       }

@@ -1,4 +1,5 @@
 import path from 'path';
+import { inspect } from 'util';
 import { logger } from '@librechat/data-schemas';
 import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
@@ -521,6 +522,122 @@ describe('createCustomConfigLoader remote fetch failures', () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
     await expect(loaderFor(refused)()).resolves.toBeNull();
   });
+});
+
+describe('createCustomConfigLoader source errors', () => {
+  const originalConfigPath = process.env.CONFIG_PATH;
+  const secret = 'opaque-config-credential-canary';
+  const address = 'https://config.example/librechat.yaml';
+
+  beforeEach(() => {
+    process.env.CONFIG_PATH = address;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (originalConfigPath === undefined) delete process.env.CONFIG_PATH;
+    else process.env.CONFIG_PATH = originalConfigPath;
+  });
+
+  it.each([
+    [
+      'a line that does not parse',
+      async () => `cache: true\napiKey: '${secret}' x\nversion: 1.3.0\n`,
+      `Failed to parse the YAML config from ${address}, line 2, column 43: bad indentation of a mapping entry`,
+    ],
+    [
+      'a reason that names part of a value',
+      async () => `cache: true\napiKey: *${secret}\n`,
+      `Failed to parse the YAML config from ${address}, line 2, column 41: unidentified alias`,
+    ],
+    [
+      'a reason that spans lines',
+      async () => `cache: true\napiKey: !a%0A${secret} x\n`,
+      `Failed to parse the YAML config from ${address}, line 2, column 47: unknown tag`,
+    ],
+    [
+      'an HTTP error that returns the file',
+      async () => {
+        throw Object.assign(new Error('Request failed with status code 500'), {
+          response: { status: 500, data: `apiKey: ${secret}` },
+        });
+      },
+      `Failed to fetch the remote config file from ${address}, HTTP 500`,
+    ],
+  ])('says where and why without the content for %s', async (_case, fetchRemote, expected) => {
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    const load = createCustomConfigLoader({
+      loadLocal: loadYaml,
+      defaultConfigPath: fixture('valid'),
+      fetchRemote,
+    });
+
+    const failure = await load(true, { mode: 'reload' }).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(ConfigReloadError);
+    expect(failure).toMatchObject({ message: expected });
+    expect(error).toHaveBeenCalledWith(expected);
+    expect(inspect([failure, error.mock.calls], { depth: Infinity })).not.toContain(secret);
+  });
+
+  it.each([
+    [`HTTPS://config.example/librechat.yaml?private_token=${secret}`, address],
+    [`ftp://user:${secret}@config.example/librechat.yaml`, 'ftp://config.example/librechat.yaml'],
+    [`config.example/librechat.yaml?token=${secret}`, 'the CONFIG_PATH value'],
+    [`config.example/librechat.yaml#private_token=${secret}`, 'the CONFIG_PATH value'],
+    [`/srv/librechat.yaml#private_token=${secret}`, 'the CONFIG_PATH value'],
+    [`user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    [`//user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    [`u:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    [`${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    ['/home/admin@corp/librechat.yaml', '/home/admin@corp/librechat.yaml'],
+    ['C:\\librechat\\librechat.yaml', 'C:\\librechat\\librechat.yaml'],
+  ])('names %s safely when it is read as a file', async (configPath, name) => {
+    process.env.CONFIG_PATH = configPath;
+    const load = createCustomConfigLoader({
+      loadLocal: () => Object.assign(new Error(`open '${configPath}'`), { code: 'ENOENT' }),
+      defaultConfigPath: fixture('valid'),
+    });
+
+    const failure = await load(false, { storageSelection: true }).catch((cause: unknown) => cause);
+
+    expect(failure).toMatchObject({
+      message: `Deployment config unavailable for storage selection. Config file YAML format is invalid: ${name}, ENOENT`,
+    });
+    expect(inspect(failure, { depth: Infinity })).not.toContain(secret);
+  });
+
+  it.each([
+    [
+      'refused',
+      { response: { status: 404 } },
+      `Deployment config unavailable for storage selection. Failed to fetch the remote config file from ${address}, HTTP 404`,
+    ],
+    [
+      'timed out',
+      { code: 'ECONNABORTED' },
+      `Timed out fetching the remote config file from ${address}`,
+    ],
+  ])(
+    'names a remote file without its credentials when the fetch is %s',
+    async (_case, fields, expected) => {
+      process.env.CONFIG_PATH = `https://user:${secret}@config.example/librechat.yaml?private_token=${secret}#${secret}`;
+      const load = createCustomConfigLoader({
+        loadLocal: loadYaml,
+        defaultConfigPath: fixture('valid'),
+        fetchRemote: async (url) => {
+          throw Object.assign(new Error('Request failed'), fields, { config: { url } });
+        },
+      });
+
+      const failure = await load(false, { storageSelection: true }).catch(
+        (cause: unknown) => cause,
+      );
+
+      expect(failure).toMatchObject({ message: expected });
+      expect(inspect(failure, { depth: Infinity })).not.toContain(secret);
+    },
+  );
 });
 
 describe('createCustomConfigLoader onLoad', () => {

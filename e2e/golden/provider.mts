@@ -121,6 +121,13 @@ export class Provider {
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    /* Both come from `boot.cjs`: a browser has joined a run, and a run asks whether one has. */
+    if (req.method === 'GET' && (req.url === '/v1/joined' || req.url === '/v1/followed')) {
+      if (req.url === '/v1/joined') this.followed?.open();
+      await this.followed?.opened;
+      res.writeHead(204).end();
+      return;
+    }
     this.bearers.push(req.headers.authorization);
     if (req.method === 'GET' && req.url === `${STOCK}?item=tea`) {
       res.writeHead(200, { 'Content-Type': 'application/json' });

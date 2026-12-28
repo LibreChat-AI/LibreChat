@@ -22,7 +22,7 @@ export interface InstallRow {
   state: InstallState;
   attempts?: number;
   grantVersion?: string;
-  error?: { code: string };
+  error?: { code: string; kind?: ListingKind };
   /** On a skill dependency's row: the agent copy ids that need it switched on. */
   activatedBy?: string[];
   /** The version an update is writing onto the copy, until the row moves to it. */
@@ -103,7 +103,7 @@ export interface InstallDb {
     attempts?: number;
     /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
     dependencies?: Record<string, string> | null;
-    error?: { code: string };
+    error?: InstallRow['error'];
   }) => Promise<InstallRow | null>;
   /**
    * Adds the agent copy `agentId` to the owners of the user's skill install: `created` when it
