@@ -5,27 +5,13 @@ import type { ToolEndCallbackMetadata } from '~/agents/handlers';
 import type { MCPAttachmentEmitter } from '~/mcp/fileTransfer';
 import type { SaveBase64ImageParams } from './images';
 import type { Artifacts } from '~/mcp/types';
+import { imageSaveFailure, withImageNotice } from './feedback';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getImageAttachmentContent } from './resize';
-import { imageSaveFailure } from '~/agents/tools';
 import { getProviderImage } from './credentials';
 import { isRemoteImageUrl } from '~/mcp/parsers';
 import { isMcpImageToolName } from './watermark';
 import { getEditSource } from './area/artifact';
-
-/** A blank line separates the host notice (including any saved IDs) from
- * the MCP result already admitted by the tool output filter. */
-export function withImageNotice(notice: string, name: string, content: unknown): string {
-  if (!isMcpImageToolName(name)) return notice;
-  let text = typeof content === 'string' ? content : '';
-  if (Array.isArray(content)) {
-    text = content
-      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text)
-      .join('\n');
-  }
-  return text ? notice + '\n\n' + text : notice;
-}
 
 /** Wait only for this call's images. A failed save must replace the tool's claim
  * that the user saw the picture before the model gets its next turn. */

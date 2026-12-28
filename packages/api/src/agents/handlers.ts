@@ -114,7 +114,6 @@ import {
   LIST_WORKSPACE_FILES_TOOL_NAME,
   MODEL_ONLY_ARTIFACT_KEY,
   SEARCH_WORKSPACE_TOOL_NAME,
-  imageSaveFailure,
   isModelOnlyArtifact,
   isCodeFileToolName,
   isCodeSessionToolName,
@@ -215,6 +214,7 @@ import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities'
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { imageSaveFailure, withImageNotice } from '~/files/feedback';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -235,7 +235,6 @@ import { checkBackgroundTask } from './backgroundWait';
 import { isMcpImageToolName } from '~/files/watermark';
 import { createToolPreparation } from './preparation';
 import { resolveDownloadPath } from '~/storage/path';
-import { withImageNotice } from '~/files/delivery';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
