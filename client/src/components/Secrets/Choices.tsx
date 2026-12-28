@@ -2,7 +2,7 @@ import { useId, useRef, useState } from 'react';
 import { Button, Dropdown } from '@librechat/client';
 import type { AgentSecret, AgentSecretField, AgentSecretTool } from 'librechat-data-provider';
 import type { Uses } from './uses';
-import { findSecret, findUse, isLacking, switchField, useSaveUses } from './uses';
+import { findGone, findSecret, findUse, isLacking, switchField, useSaveUses } from './uses';
 import { useAgentSecretsQuery } from '~/data-provider';
 import { BLOCKED_TEXT, useFieldTitle } from './text';
 import { useAgentPanelContext } from '~/Providers';
@@ -171,6 +171,27 @@ export default function Choices({
             onUse?.();
           }}
         />
+      ))}
+      {findGone(tool, secrets).map(({ secret, place }) => (
+        <div key={place.field} className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span className="min-w-0 flex-1 basis-40 text-sm wrap-anywhere">{place.field}</span>
+            <span className="text-text-secondary text-sm wrap-anywhere">{secret.name}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              aria-label={localize('com_ui_secret_field_off_name', { 0: place.field })}
+              disabled={saving != null}
+              onClick={() => change(secret, switchField(secret, place, false), null)}
+            >
+              {localize('com_ui_secret_field_off')}
+            </Button>
+          </div>
+          <p className="text-status-error min-h-4 text-xs">
+            {localize('com_ui_secret_field_gone')}
+          </p>
+        </div>
       ))}
       <Button
         type="button"

@@ -22,6 +22,17 @@ export const findUse = ({ uses }: AgentSecret, place: Place): AgentSecretFieldUs
 export const findSecret = (secrets: AgentSecret[], place: Place): AgentSecret | undefined =>
   secrets.find((secret) => findUse(secret, place) != null);
 
+/** What secrets still fill though the tool no longer asks for it. It can only be switched off. */
+export function findGone(tool: AgentSecretTool, secrets: AgentSecret[]) {
+  if (tool.blocked != null && tool.blocked !== 'no_key') return [];
+  return secrets.flatMap((secret) =>
+    (secret.uses.fields ?? [])
+      .filter((use) => use.tool === tool.tool)
+      .filter(({ field }) => tool.fields.every(({ name }) => name !== field))
+      .map(({ field }) => ({ secret, place: { tool: tool.tool, field } })),
+  );
+}
+
 /** The uses of a secret once it fills a field, or no longer does. */
 export function switchField(secret: AgentSecret, place: Place, on: boolean): Uses {
   const others = (secret.uses.fields ?? [])

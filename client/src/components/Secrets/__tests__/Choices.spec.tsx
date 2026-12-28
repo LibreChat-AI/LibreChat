@@ -104,6 +104,17 @@ describe('the secrets in the settings of a tool', () => {
     expect(screen.getByText(/^Choose a secret here too/)).toBeVisible();
   });
 
+  it.each([
+    ['another', crane],
+    ['nothing', { ...crane, fields: [], blocked: 'no_key' as const }],
+  ])('are taken from a field once the server asks for %s', async (_name, tool) => {
+    const old = { tool: 'mcp_crane', field: 'OLD_KEY' };
+    const user = show(tool, [{ ...secret, uses: { coding: false, fields: [old] } }]);
+    await user.click(await screen.findByRole('button', { name: 'Switch off OLD_KEY' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0][0]).toMatchObject({ name: 'REGISTRY_TOKEN', uses: { fields: [] } });
+  });
+
   it('are none for a server that signs people in', async () => {
     show({ ...crane, fields: [], blocked: 'signs_in' }, [secret]);
     expect(await screen.findByText(/^Each person signs in to this server/)).toBeVisible();
@@ -147,5 +158,7 @@ describe('the line of a tool in the list', () => {
       uses: { coding: false, fields: [{ ...station, changed: true as const }] },
     };
     expect(line(single, [changed])).toEqual({ alert: true, text: 'The server changed' });
+    const old = { ...secret, uses: { coding: false, fields: [{ ...station, field: 'OLD_KEY' }] } };
+    expect(line(single, [old])).toEqual({ alert: true, text: 'Check its secrets' });
   });
 });

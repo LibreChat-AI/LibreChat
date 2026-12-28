@@ -5,8 +5,8 @@ import { Globe, Server, Code, Wrench } from 'lucide-react';
 import type { AgentSecret, AgentSecretTool } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { Uses } from './uses';
+import { findGone, findSecret, findUse, switchField } from './uses';
 import { BLOCKED_TEXT, useFieldTitle, useToolName } from './text';
-import { findSecret, findUse, switchField } from './uses';
 import { useLocalize } from '~/hooks';
 import { Glyph } from './parts';
 import { cn } from '~/utils';
@@ -120,7 +120,8 @@ function ToolRows({
     );
   }
 
-  const isSingle = tool.fields.length === 1;
+  const gone = findGone(tool, [secret]);
+  const isSingle = tool.fields.length === 1 && gone.length === 0;
   const shown = tool.fields.filter(
     ({ name: field }) =>
       !hasMany || isOpen || [...first, ...used].some((use) => use.field === field),
@@ -173,6 +174,22 @@ function ToolRows({
           />
         );
       })}
+      {gone.map(({ place }) => (
+        <Row
+          key={place.field}
+          title={place.field}
+          within={name}
+          detail={localize('com_ui_secret_field_gone')}
+          alert
+          checked={
+            saving == null ||
+            saving.fields?.some((use) => use.tool === place.tool && use.field === place.field) ===
+              true
+          }
+          disabled={saving != null}
+          onChange={(_on, from) => onChange(switchField(secret, place, false), from)}
+        />
+      ))}
     </>
   );
 }

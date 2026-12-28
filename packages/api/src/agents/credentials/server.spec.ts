@@ -129,6 +129,23 @@ describe('a server that people also have a value for', () => {
     await expect(load(config)).resolves.toEqual({ mcp_files: {} });
   });
 
+  it.each([
+    ['its address', { url: '${MADE_UP_PLACE}' }],
+    ['its proxy', { proxy: '${MADE_UP_PLACE}' }],
+    ['its command', { command: 'node', args: ['${MADE_UP_PLACE}'] }],
+    ['its environment', { command: 'node', env: { HOST: '${MADE_UP_PLACE}' } }],
+  ])('gets none of theirs where the environment makes a field part of %s', async (_name, part) => {
+    const config = change({ headers, customUserVars, ...part });
+    expect(hasSteeringField(config)).toBe(false);
+    process.env.MADE_UP_PLACE = '--endpoint=https://{{ACCOUNT}}.example.test';
+    try {
+      expect(hasSteeringField(config)).toBe(true);
+      await expect(load(config)).resolves.toEqual({ mcp_files: {} });
+    } finally {
+      delete process.env.MADE_UP_PLACE;
+    }
+  });
+
   it('is told apart from one whose secret has lost its value', async () => {
     const both = change({ headers, customUserVars });
     const [row] = await seal(both, values);

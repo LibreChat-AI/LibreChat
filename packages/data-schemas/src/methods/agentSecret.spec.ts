@@ -257,8 +257,51 @@ describe('secrets that fill the fields of tools', () => {
     await methods.createAgentSecret({ ...input, name: 'OTHER', ...using(files) });
     await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
     const [other, first] = await methods.listAgentSecrets([key.agentId]);
-    expect(other.uses.fields).toEqual([files]);
-    expect(first.uses.fields).toEqual([search]);
+    expect(other.uses.fields).toEqual([expect.objectContaining(files)]);
+    expect(first.uses.fields).toEqual([expect.objectContaining(search)]);
+  });
+
+  it('are one for each field, whoever chose at the same time', async () => {
+    const names = ['FIRST', 'SECOND', 'THIRD'];
+    for (const name of names) await methods.createAgentSecret({ ...input, name, ...using() });
+    for (let round = 0; round < 20; round += 1) {
+      const answers = await Promise.all(
+        names.map((name) =>
+          methods.changeAgentSecret({ ...key, name, ...using(files, search), actor: 'editor-1' }),
+        ),
+      );
+      expect(answers).not.toContain(null);
+      for (const { tool } of [files, search]) await expect(find(tool)).resolves.toHaveLength(1);
+      const rows = await methods.listAgentSecrets([key.agentId]);
+      expect(rows.flatMap(({ uses }) => uses.fields ?? [])).toHaveLength(2);
+      await expect(named()).resolves.toEqual(['mcp_files', 'tavily_search_results_json']);
+      const off = names[round % names.length];
+      await methods.changeAgentSecret({ ...key, name: off, ...using(), actor: 'editor-1' });
+    }
+  });
+
+  it('do not take a field back with a save that only kept it', async () => {
+    const first = await methods.createAgentSecret({ ...input, ...using(files) });
+    await methods.createAgentSecret({ ...input, name: 'OTHER', ...using(files) });
+    const kept = await methods.changeAgentSecret({
+      ...key,
+      hosts: [],
+      uses: { coding: false, fields: first?.uses.fields },
+      actor: 'editor-1',
+    });
+    expect(kept?.uses.fields).toEqual([]);
+    await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
+  });
+
+  it('fill a field with the later choice while the earlier one is still there', async () => {
+    for (const [name, rank] of [
+      ['OTHER', 2],
+      [key.name, 1],
+    ] as const) {
+      const uses = { coding: false, fields: [{ ...files, rank }] };
+      await mongoose.models.AgentSecret.create({ ...input, name, hosts: [], uses });
+    }
+    await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
   });
 
   it('keep naming the tool where the value is lost or was not copied', async () => {

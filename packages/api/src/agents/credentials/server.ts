@@ -5,13 +5,13 @@ import type { AgentSecretField } from 'librechat-data-provider';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { AgentSecretValues } from './store';
 import type { SecretAgent } from './slots';
+import { carriesPerson, hasPlaceholder } from '~/mcp/utils';
 import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from '~/agents/host/context';
 import { getOptionalUserVars } from '~/mcp/optional';
 import { getSecretOwner, usesSecret } from './slots';
 import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
-import { carriesPerson } from '~/mcp/utils';
 
 /** The slot of an MCP server, by the name it has in the configuration. */
 export const getServerSlot = (serverName: string): string => `${Constants.mcp_prefix}${serverName}`;
@@ -109,9 +109,15 @@ export function digestServerTarget(server: ParsedServerConfig): string {
  * person are then never combined, or one of them could direct the value of the other.
  */
 export function hasSteeringField(server: ParsedServerConfig): boolean {
-  const { url, proxy, command, args, env }: Record<string, unknown> = { ...server };
-  const text = JSON.stringify([url, proxy, command, args, env]);
-  return Object.keys(server.customUserVars ?? {}).some((name) => text.includes(`{{${name}}}`));
+  const fields = Object.keys(server.customUserVars ?? {});
+  const test = (text: string) => fields.some((name) => text.includes(`{{${name}}}`));
+  return [
+    server.url,
+    'proxy' in server ? server.proxy : undefined,
+    'command' in server ? server.command : undefined,
+    'args' in server ? server.args : undefined,
+    'env' in server ? server.env : undefined,
+  ].some((value) => hasPlaceholder(value, { test }));
 }
 
 /** Whether a person can still have to add a value where the agent has a secret for another one. */

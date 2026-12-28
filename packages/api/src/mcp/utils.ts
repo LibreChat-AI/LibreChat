@@ -360,7 +360,8 @@ function hasRuntimeContextPlaceholder(value: PlaceholderValue): boolean {
   );
 }
 
-function hasPlaceholder(value: PlaceholderValue, pattern: Pick<RegExp, 'test'>): boolean {
+/** Also as the environment fills it in, which happens before anything else is put in its place. */
+export function hasPlaceholder(value: PlaceholderValue, pattern: Pick<RegExp, 'test'>): boolean {
   if (typeof value === 'string') {
     return pattern.test(value) || pattern.test(extractEnvVariable(value));
   }

@@ -8,6 +8,8 @@ export interface AgentSecretFieldUse {
    * else, so a server that has moved since does not receive it.
    */
   target?: string;
+  /** Higher for a later choice. Where two secrets were chosen for one field, the higher one stays. */
+  rank?: number;
 }
 
 /** A secret that an agent's editors saved, one row for each name. */

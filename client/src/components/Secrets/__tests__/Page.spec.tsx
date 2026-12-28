@@ -310,6 +310,18 @@ describe('the secrets of an agent', () => {
       await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
       expect(update.mock.calls[0][0].uses.fields).toEqual([{ ...files, renew: true }]);
     });
+
+    it('switches off what a server no longer asks for', async () => {
+      const old = { tool: 'mcp_files', field: 'OLD_KEY' };
+      const user = await open([{ ...secret, uses: { coding: true, fields: [files, old] } }]);
+      expect(screen.getByRole('switch', { name: 'Harbor Files: Key' })).toBeChecked();
+      const gone = screen.getByRole('switch', { name: 'Harbor Files: OLD_KEY' });
+      expect(gone).toBeChecked();
+      expect(gone).toHaveAccessibleDescription('No longer asked for here. Switch it off.');
+      await user.click(gone);
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      expect(update.mock.calls[0][0].uses).toEqual({ coding: true, fields: [files] });
+    });
   });
 
   it('has no switch to use without a host', async () => {

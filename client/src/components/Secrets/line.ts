@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import type { AgentSecretsResponse } from 'librechat-data-provider';
-import { findSecret, findUse, isLacking } from './uses';
+import { findGone, findSecret, findUse, isLacking } from './uses';
 import { useLocalize } from '~/hooks';
 
 export interface SecretLine {
@@ -18,14 +18,18 @@ export function useSecretLine(
   return useCallback(
     (key) => {
       const tool = data?.tools.find((item) => item.tool === key);
-      if (data == null || tool == null || tool.fields.length === 0) return undefined;
+      if (data == null || tool == null) return undefined;
       const { secrets } = data;
+      const isGone = findGone(tool, secrets).length > 0;
+      if (tool.fields.length === 0 && !isGone) return undefined;
       const uses = tool.fields.flatMap(({ name }) => {
         const place = { tool: key, field: name };
         const secret = findSecret(secrets, place);
         return secret ? [{ secret, changed: findUse(secret, place)?.changed === true }] : [];
       });
-      if (uses.length === 0) return {};
+      if (uses.length === 0) {
+        return isGone ? { alert: true, text: localize('com_ui_secret_line_gone') } : {};
+      }
       const lost = uses.find(({ secret }) => !secret.saved);
       if (lost) {
         return {

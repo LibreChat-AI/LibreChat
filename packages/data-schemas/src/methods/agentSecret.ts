@@ -60,6 +60,23 @@ function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error != null && 'code' in error && error.code === 11000;
 }
 
+type Place = Pick<AgentSecretFieldUse, 'tool' | 'field'>;
+/** That a secret fills a field, with the name of the secret. */
+type Claim = AgentSecretFieldUse & { name: string };
+
+const isSame = (a: Place, b: Place): boolean => a.tool === b.tool && a.field === b.field;
+
+/**
+ * Whether another secret was chosen for the same field later. Two chosen at the same time have the
+ * same rank, and then the name decides, so that everybody who looks finds the same one.
+ */
+const isBeaten = (claim: Claim, claims: Claim[]): boolean =>
+  claims.some((other) => {
+    if (!isSame(other, claim)) return false;
+    const ahead = (other.rank ?? 0) - (claim.rank ?? 0);
+    return ahead > 0 || (ahead === 0 && other.name > claim.name);
+  });
+
 export function createAgentSecretMethods(mongoose: typeof import('mongoose')): AgentSecretMethods {
   const secrets = (): Model<IAgentSecret> => mongoose.models.AgentSecret;
   const own = (): Model<IOwnAgentSecret> => mongoose.models.OwnAgentSecret;
@@ -75,13 +92,16 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     );
   };
 
-  async function findUsedTools(agentId: string): Promise<Set<string>> {
+  async function findClaims(agentId: string): Promise<Claim[]> {
     const rows = await secrets()
       .find({ agentId, 'uses.fields.0': { $exists: true } })
-      .select('-_id uses.fields')
-      .lean<Pick<IAgentSecret, 'uses'>[]>();
-    return new Set(rows.flatMap(({ uses }) => uses.fields?.map(({ tool }) => tool) ?? []));
+      .select('-_id name uses.fields')
+      .lean<Pick<IAgentSecret, 'name' | 'uses'>[]>();
+    return rows.flatMap(({ name, uses }) => uses.fields?.map((use) => ({ ...use, name })) ?? []);
   }
+
+  const findUsedTools = async (agentId: string): Promise<Set<string>> =>
+    new Set((await findClaims(agentId)).map(({ tool }) => tool));
 
   /**
    * Brings the agent's list of tools in step with its secrets after they changed. A tool that is
@@ -112,34 +132,51 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     );
   }
 
-  /** A field has one secret, so choosing another takes it from the one before. */
-  async function releaseFields(
-    { agentId, name }: AgentSecretKey,
-    fields: AgentSecretFieldUse[],
-  ): Promise<void> {
-    if (fields.length === 0) return;
-    const chosen = fields.map(({ tool, field }) => ({ tool, field }));
-    await secrets().updateMany(
-      {
-        agentId,
-        name: { $ne: name },
-        $or: chosen.map((use) => ({ 'uses.fields': { $elemMatch: use } })),
-      },
-      { $pull: { 'uses.fields': { $or: chosen } } },
+  /**
+   * A field has one secret, so choosing another takes it from the one before. Only a choice that a
+   * later one has beaten is taken, and only as it was found: of two editors who choose at the same
+   * time, neither takes away what the other one keeps. Answers what was taken.
+   */
+  async function releaseFields(agentId: string, fields: Place[]): Promise<Claim[]> {
+    if (fields.length === 0) return [];
+    const claims = await findClaims(agentId);
+    const beaten = claims.filter(
+      (claim) => fields.some((place) => isSame(place, claim)) && isBeaten(claim, claims),
     );
+    await Promise.all(
+      beaten.map(({ name, tool, field, rank }) =>
+        secrets().updateOne(
+          { agentId, name },
+          { $pull: { 'uses.fields': { tool, field, rank: rank ?? null } } },
+        ),
+      ),
+    );
+    return beaten;
   }
 
   /** Writes a secret between naming its tools and settling the list. */
-  async function withTools<T>(
-    { agentId, name, uses: { fields } }: AgentSecretKey & Pick<IAgentSecret, 'uses'>,
-    write: () => Promise<T | null>,
+  async function withTools<T extends Pick<IAgentSecret, 'uses'>>(
+    { agentId, name, uses }: AgentSecretKey & Pick<IAgentSecret, 'uses'>,
+    write: (uses: IAgentSecret['uses']) => Promise<T | null>,
   ): Promise<T | null> {
-    if (fields == null) return write();
-    await nameTools(agentId, [...new Set(fields.map(({ tool }) => tool))]);
+    const { fields } = uses;
+    if (fields == null) return write(uses);
+    const [claims] = await Promise.all([
+      fields.length > 0 ? findClaims(agentId) : [],
+      nameTools(agentId, [...new Set(fields.map(({ tool }) => tool))]),
+    ]);
+    /** One that is only kept stays as old as it is, and does not come back over a later choice. */
+    const ranked = fields.map((use) => {
+      if (use.rank != null) return use;
+      const before = claims.filter((claim) => isSame(claim, use)).map(({ rank }) => rank ?? 0);
+      return { ...use, rank: Math.max(0, ...before) + 1 };
+    });
     try {
-      const written = await write();
-      if (written != null) await releaseFields({ agentId, name }, fields);
-      return written;
+      const written = await write({ ...uses, fields: ranked });
+      if (written == null) return null;
+      const lost = (await releaseFields(agentId, fields)).filter((claim) => claim.name === name);
+      const kept = written.uses.fields?.filter((use) => !lost.some((claim) => isSame(claim, use)));
+      return { ...written, uses: { ...written.uses, fields: kept } };
     } finally {
       await settleTools(agentId);
     }
@@ -153,11 +190,12 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
   async function createAgentSecret(input: SaveAgentSecretInput): Promise<AgentSecretRecord | null> {
     const { note, ...row } = input;
     try {
-      const created = await withTools(input, () =>
-        secrets().create({ ...row, ...(note && { note }), setAt: new Date() }),
-      );
+      const created = await withTools(input, async (uses) => {
+        const stored = { ...row, uses, ...(note && { note }), setAt: new Date() };
+        return (await secrets().create(stored)).toObject();
+      });
       if (created == null) return null;
-      const { agentId, name, hosts, uses, setBy, setAt, createdAt, updatedAt } = created.toObject();
+      const { agentId, name, hosts, uses, setBy, setAt, createdAt, updatedAt } = created;
       return {
         agentId,
         name,
@@ -179,16 +217,16 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     input: SaveAgentSecretInput,
   ): Promise<AgentSecretRecord | null> {
     const { agentId, name, value, setBy } = input;
-    const { $set, $unset } = settings(input);
-    return withTools(input, () =>
-      secrets()
+    return withTools(input, (uses) => {
+      const { $set, $unset } = settings({ ...input, uses });
+      return secrets()
         .findOneAndUpdate(
           { agentId, name },
           { $set: { ...$set, value, setBy, setAt: new Date() }, $unset: { ...$unset, lost: 1 } },
           { returnDocument: 'after', projection: RECORD },
         )
-        .lean<AgentSecretRecord>(),
-    );
+        .lean<AgentSecretRecord>();
+    });
   }
 
   async function changeAgentSecret(
@@ -205,12 +243,13 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
         })),
       }),
     };
-    return withTools(input, () =>
+    return withTools(input, (ranked) =>
       secrets()
-        .findOneAndUpdate({ agentId, name, $or: [{ setBy: actor }, narrower] }, settings(input), {
-          returnDocument: 'after',
-          projection: RECORD,
-        })
+        .findOneAndUpdate(
+          { agentId, name, $or: [{ setBy: actor }, narrower] },
+          settings({ ...input, uses: ranked }),
+          { returnDocument: 'after', projection: RECORD },
+        )
         .lean<AgentSecretRecord>(),
     );
   }
@@ -268,11 +307,15 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
       .select('-_id name lost uses.fields +value')
       .sort({ name: 1 })
       .lean<Pick<IAgentSecret, 'name' | 'lost' | 'uses' | 'value'>[]>();
-    return rows.flatMap(({ name, value, lost, uses }) =>
+    const claims = rows.flatMap(({ name, value, lost, uses }) =>
       (uses.fields ?? [])
         .filter((use) => use.tool === tool)
-        .map(({ field, target }) => ({ name, value, lost, field, target })),
+        .map((use) => ({ ...use, name, value, lost })),
     );
+    /** The other one is about to be taken away by the save that found it. */
+    return claims
+      .filter((claim) => !isBeaten(claim, claims))
+      .map(({ name, value, lost, field, target }) => ({ name, value, lost, field, target }));
   }
 
   async function findValues(

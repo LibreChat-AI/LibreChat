@@ -17,6 +17,7 @@ const agentSecretSchema: Schema<IAgentSecret> = new Schema(
               tool: { type: String, required: true },
               field: { type: String, required: true },
               target: { type: String },
+              rank: { type: Number },
             },
             { _id: false },
           ),
