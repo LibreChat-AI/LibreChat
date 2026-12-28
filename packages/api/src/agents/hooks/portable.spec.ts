@@ -89,11 +89,16 @@ describe('readPortableAnswer', () => {
     });
   });
 
-  it.each([1, 2, 127, null])('takes no decision from exit status %j', (code) => {
+  it.each([
+    [1, 'exited with status 1'],
+    [2, 'exited with status 2'],
+    [127, 'exited with status 127'],
+    [null, 'was ended before it could answer'],
+  ])('takes no decision from exit status %j', (code, message) => {
     const result = readPortableAnswer('PreToolUse', finished('{"decision":"allow"}', code));
     expect(result).toEqual({
       ok: false,
-      error: { code: 'exit_status', message: `exited with status ${code}` },
+      error: { code: 'exit_status', message },
     });
   });
 });
@@ -181,6 +186,18 @@ wait();`,
   it('reports a program that does not exist', async () => {
     const result = await run({ command: path.join(root, 'absent'), args: [] });
     expect(result).toMatchObject({ ok: false, error: { code: 'not_started' } });
+  });
+
+  it('says when the event cannot be written as JSON, and starts nothing', async () => {
+    const result = await runPortableHook({
+      event: 'PreToolUse',
+      input: { ...common, ...tool, tool_input: { amount: BigInt(1) } },
+      handler: { command: path.join(root, 'absent'), args: [] },
+      root,
+      env: process.env,
+      timeoutMs: 5_000,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'input_invalid' } });
   });
 
   it('ends a handler that takes too long', async () => {

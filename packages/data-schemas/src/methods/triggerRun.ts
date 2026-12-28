@@ -574,17 +574,7 @@ export type TriggerRunStopping = {
   jobCreatedAt?: Date;
 };
 
-type RecentField =
-  | 'delivery'
-  | 'status'
-  | 'firedAt'
-  | 'error'
-  | 'withheld'
-  | 'conversationId'
-  | 'reply'
-  | 'stopped'
-  | 'manualAdmitted';
-const RECENT: readonly RecentField[] = [
+const RECENT = [
   'delivery',
   'status',
   'firedAt',
@@ -594,19 +584,11 @@ const RECENT: readonly RecentField[] = [
   'manualAdmitted',
   'reply',
   'stopped',
-];
+] as const;
+type RecentField = (typeof RECENT)[number];
 
 /** What a sweep is handed of a stranded run. */
-type StrandedField =
-  | 'status'
-  | 'owner'
-  | 'tenantId'
-  | 'firedAt'
-  | 'revision'
-  | 'conversationId'
-  | 'jobCreatedAt'
-  | 'manualAdmitted';
-const STRANDED: readonly StrandedField[] = [
+const STRANDED = [
   'status',
   'owner',
   'tenantId',
@@ -615,7 +597,8 @@ const STRANDED: readonly StrandedField[] = [
   'conversationId',
   'jobCreatedAt',
   'manualAdmitted',
-];
+] as const;
+type StrandedField = (typeof STRANDED)[number];
 
 export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerRuns {
   const Run = () => mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;

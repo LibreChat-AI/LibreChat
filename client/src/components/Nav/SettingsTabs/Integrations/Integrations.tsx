@@ -180,6 +180,14 @@ export default function Integrations() {
         ...named('github').map((one) => one.name ?? one.account.name),
       ]),
     ).join(', ') || undefined;
+  const sharedOnly =
+    named('github').length > 0 &&
+    githubAccounts.length === 0 &&
+    !integrations.isError &&
+    integrations.data != null &&
+    !pull.isError &&
+    (pullProvider !== 'github' || (pull.data != null && !pullConnected));
+  const canConnect = signsIn || (pullShown && pullProvider === 'github');
   const githubAttention =
     attention('github') ??
     (githubAccounts.some((one) => one.status !== 'active')
@@ -214,7 +222,14 @@ export default function Integrations() {
       key: 'github',
       name: localize('com_ui_pr_provider_github'),
       icon: <Mark Icon={GithubIcon} />,
-      detail: githubNames,
+      detail: sharedOnly
+        ? localize(
+            canConnect
+              ? 'com_ui_integrations_github_shared_connect'
+              : 'com_ui_integrations_github_shared',
+            { names: githubNames },
+          )
+        : githubNames,
       connected:
         named('github').length > 0 ||
         githubAccounts.length > 0 ||

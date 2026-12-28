@@ -1,3 +1,5 @@
+import type { SkillScope } from './skills';
+
 /**
  * Augments a loadTools result with skill-specific configurable properties.
  *
@@ -45,6 +47,8 @@ export interface SkillConfigurableContext {
    * which is the same signal as `accessibleSkillIds.length === 0`.
    */
   activeSkillNames?: Set<string>;
+  /** The running agent's skill scope, for the check a `skill` or `read_file` call makes. */
+  skillScope?: SkillScope;
   /** True when skills/{skillName}/... write paths are enabled for this run. */
   skillAuthoringAvailable?: boolean;
   /** Host file-authoring names registered by initializeAgent for this run. */
@@ -110,6 +114,7 @@ export function enrichWithSkillConfigurable(
       accessibleSkillIds: context.accessibleSkillIds,
       skillPrimedIdsByName: context.skillPrimedIdsByName,
       activeSkillNames: context.activeSkillNames,
+      skillScope: context.skillScope,
       skillAuthoringAvailable: context.skillAuthoringAvailable,
       fileAuthoringToolNames: context.fileAuthoringToolNames,
     },

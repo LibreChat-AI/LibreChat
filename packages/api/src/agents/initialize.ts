@@ -7,7 +7,6 @@ import {
   Constants,
   ErrorTypes,
   EModelEndpoint,
-  skillItem,
   EToolResources,
   canToolResourceConsume,
   paramEndpoints,
@@ -60,6 +59,7 @@ import type {
   ResolvedSkillCatalog,
   TListSkillsByAccess,
   TGetSkillByName,
+  SkillScope,
 } from './skills';
 import type {
   ServerRequest,
@@ -136,6 +136,12 @@ import {
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
 import {
+  grantedSkillIds,
+  withholdSkills,
+  narrowGrantedTools,
+  omittedSignInServers,
+} from '~/agents/authority/execution';
+import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
   retainAgentInferenceInput,
@@ -148,11 +154,6 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
-import {
-  withholdSkills,
-  narrowGrantedTools,
-  omittedSignInServers,
-} from '~/agents/authority/execution';
 import {
   CodeInterpreterSpreadsheetUnavailableError,
   isFatalAgentInitializationError,
@@ -959,6 +960,10 @@ export type InitializedAgent = Agent & {
    * that should be routed to the bash fallback) without an extra DB lookup.
    */
   activeSkillNames?: Set<string>;
+  /** Carried to the tool handlers, which decide at each call whether a skill may be used. */
+  skillScope?: SkillScope;
+  /** The skills the catalog showed the model. */
+  shownSkillIds?: string[];
   /** Number of skills in the catalog (used to determine if SkillTool should be registered) */
   skillCount?: number;
   /**
@@ -1371,23 +1376,12 @@ export async function initializeAgent(
    * tool is not registered, so the model is not offered what it would only be refused.
    */
   const { accessibleSkillIds: usableSkillIds = [] } = params;
-  const skillsGranted =
-    narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
-  const grantedSkills = new Set(
-    skillsGranted
-      ? []
-      : narrowGrantedTools(
-          params.req,
-          inputAgent.id,
-          usableSkillIds.map((id) => skillItem(String(id))),
-        ),
-  );
-  if (!skillsGranted && grantedSkills.size === 0 && usableSkillIds.length > 0)
+  const granted = grantedSkillIds(params.req, inputAgent.id, usableSkillIds);
+  const skillsGranted = granted == null;
+  if (granted?.length === 0 && usableSkillIds.length > 0) {
     withholdSkills(params.req);
-  /** All of them, or the ones the grant names. */
-  const accessibleSkillIds = skillsGranted
-    ? params.accessibleSkillIds
-    : usableSkillIds.filter((id) => grantedSkills.has(skillItem(String(id))));
+  }
+  const accessibleSkillIds = granted ?? params.accessibleSkillIds;
   /** Decided here from the agent being set up, so one agent's picks never reach another. */
   const selectedByAgent = hasSelectedSkills(agent);
   const { user, appConfig } = runtime;
@@ -1673,9 +1667,7 @@ export async function initializeAgent(
       [
         ...(manualSkillPrimes ?? []),
         ...(alwaysApplySkillPrimes ?? []),
-        ...(resolvedSkillCatalog?.activeSkills.filter(
-          (skill) => skill.disableModelInvocation !== true,
-        ) ?? []),
+        ...(resolvedSkillCatalog?.listedSkills ?? []),
       ],
       appConfig?.filters,
     );
@@ -3145,6 +3137,7 @@ export async function initializeAgent(
    */
   let executableSkillIds = accessibleSkillIds;
   let activeSkillNames: Set<string> | undefined;
+  let shownSkillIds: string[] | undefined;
   /**
    * Authoring runs go through catalog injection even with nothing accessible:
    * `injectSkillCatalog` owns the `skill` tool registration, and a model that
@@ -3186,6 +3179,7 @@ export async function initializeAgent(
     skillCount = skillResult.skillCount;
     executableSkillIds = skillResult.activeSkillIds;
     activeSkillNames = skillResult.activeSkillNames;
+    shownSkillIds = skillResult.shownSkillIds;
     recordCapabilityToolNames(AgentCapabilities.skills, skillResult.toolNames);
   }
 
@@ -3529,6 +3523,8 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
+    skillScope: { ids: accessibleSkillIds?.map(String) ?? [], selectedByAgent },
+    shownSkillIds,
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(
       tagStoredReferences(tagPrimeLocation(alwaysApplySkillPrimes)),

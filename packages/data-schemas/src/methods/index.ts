@@ -66,6 +66,8 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
+import { createProcessPresenceMethods, type ProcessPresenceMethods } from './processPresence';
+export type { ProcessPresenceMethods };
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -137,7 +139,12 @@ export type {
   ChannelSummaryScope,
   ChannelSummaryRow,
 } from './channelSummary';
-export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
+export type {
+  AgentKeyRunIdentity,
+  AgentKeyRunEnd,
+  AgentKeyRunMethods,
+  ProcessKeyRun,
+} from './agentKeyRun';
 export type {
   ChannelRunStorage,
   ChannelExecutionContext,
@@ -416,6 +423,7 @@ export type AllMethods = {
   RunBudgetMethods &
   AgentKeyRunMethods &
   ResourceLockMethods &
+  ProcessPresenceMethods &
   PasskeyMethods &
   UserTextKeyMethods &
   RoleMethods &
@@ -711,6 +719,7 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createProcessPresenceMethods(mongoose),
     ...createRunBudgetMethods(mongoose),
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),

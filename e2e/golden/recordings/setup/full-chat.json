@@ -971,7 +971,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-chat: About picked\n- golden-always-chat: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-chat: About always\n- golden-picked-chat: About picked",
           "role": "system"
         },
         {
@@ -1007,7 +1007,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-chat: About picked\n- golden-always-chat: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-chat: About always\n- golden-picked-chat: About picked",
           "role": "system"
         },
         {

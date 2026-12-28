@@ -218,6 +218,7 @@ function credentialOf(
 export type PullRequestUserToken = ((
   userId: string,
   settings: PullRequestSettings,
+  preview?: boolean,
 ) => Promise<string | null>) & {
   reject?: (userId: string, settings: PullRequestSettings, token: string) => Promise<void>;
 };

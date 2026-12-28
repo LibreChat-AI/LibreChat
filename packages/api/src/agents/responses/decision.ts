@@ -16,9 +16,9 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJob } from '~/types/stream';
 import type { DecisionHold } from '../balance';
 import { resolveAskUserQuestionResume, resolveToolApprovalResume } from '../hitl/resume';
+import { responseTenantId, responseProcessId } from './scope';
 import { canonicalResponseJSON } from './background';
 import { publishResponseDispatch } from './outbox';
-import { responseTenantId } from './scope';
 
 export type ResponseDecisionResolution =
   | {
@@ -60,6 +60,8 @@ export interface ResponseDecisionDependencies {
   onDispatchError?: (error: unknown) => void;
   storage: ResponseStorage;
   jobs: Pick<GenerationJobManagerClass, 'getJob'>;
+  /** The process holding the paused runs whose decisions arrive here. */
+  processId?: () => Promise<string | undefined>;
   /** The owner's current config while the original credential still has access, else `false`. */
   authorize: (record: StoredResponseRecord) => Promise<AppConfig | false>;
   /** Holds the cost of resuming against the owner's balance, for the worker of this intent. */
@@ -250,6 +252,7 @@ export function createResponseDecisionSubmission(
             actionId: decision.actionId,
             previousProviderExecutionId: review.providerExecutionId,
             providerExecutionId: randomUUID(),
+            processId: await responseProcessId(record, deps.processId),
             fingerprint,
             decisionJSON,
             resolutionJSON,

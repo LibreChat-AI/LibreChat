@@ -1,8 +1,9 @@
-import mongoose from 'mongoose';
+import mongoose, { Mongoose } from 'mongoose';
 import { createModels, createMethods } from '..';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { ResourceLockMethods, ResourceLockAcquireData, ResourceLockReleaseData } from '..';
 import type { LeaseHarness } from '~/contracts/lease';
+import { createProcessPresenceMethods } from './processPresence';
 import { createResourceLockModel } from '~/models/resourceLock';
 import { describeLeaseConformance } from '~/contracts/lease';
 import { createResourceLockMethods } from './resourceLock';
@@ -363,4 +364,44 @@ describe('resource lease Mongo adapter', () => {
       expect(await harness.read(lock.key)).toBeNull();
     },
   );
+});
+
+describe('process presence', () => {
+  const connection = new Mongoose();
+  let database: MongoMemoryServer;
+  beforeAll(async () => {
+    database = await MongoMemoryServer.create();
+    await connection.connect(database.getUri());
+  });
+  afterAll(async () => {
+    await connection.disconnect();
+    await database.stop();
+  });
+
+  it('calls only a recorded process gone, once its lease and the grace ran out', async () => {
+    const presence = createProcessPresenceMethods(connection);
+
+    await presence.renewProcessPresence('died', -1_000);
+    await presence.renewProcessPresence('late', -1);
+    await presence.renewProcessPresence('lives', 60_000);
+    await presence.removeGoneProcess('lives', 0);
+
+    expect(await presence.isProcessGone('lives', 0)).toBe(false);
+    expect(await presence.isProcessGone('never-recorded', 0)).toBe(false);
+    expect(await presence.isProcessGone('late', 500)).toBe(false);
+    expect(await presence.isProcessGone('died', 500)).toBe(true);
+    expect(await presence.listGoneProcesses(500)).toEqual(['died']);
+    // Silent for longer than its lease, it says so when it comes back.
+    expect(await presence.renewProcessPresence('died', 60_000)).toBe(false);
+    expect(await presence.isProcessGone('died', 0)).toBe(false);
+  });
+
+  it('keeps what a later renewal wrote when an earlier one arrives after it', async () => {
+    const presence = createProcessPresenceMethods(connection);
+    expect(await presence.renewProcessPresence('old', 60_000)).toBe(false);
+
+    expect(await presence.renewProcessPresence('old', -1)).toBe(true);
+
+    expect(await presence.isProcessGone('old', 0)).toBe(false);
+  });
 });

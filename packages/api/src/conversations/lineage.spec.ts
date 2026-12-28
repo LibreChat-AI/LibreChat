@@ -8,6 +8,7 @@ import {
   orderMessageLineage,
   orderParentTimestamps,
   getAllMessagesUpToParent,
+  inSeparateTrees,
 } from './lineage';
 
 const BASE = Date.UTC(2024, 0, 1);
@@ -359,5 +360,27 @@ describe('getAllMessagesUpToParent', () => {
 
     expect(elapsedMs).toBeLessThan(1000);
     expect(branch).toHaveLength(length);
+  });
+});
+
+describe('inSeparateTrees', () => {
+  it('keeps the members of a parent loop and their replies in one tree', () => {
+    const messages = [
+      { messageId: 'a', parentMessageId: 'b' },
+      { messageId: 'b', parentMessageId: 'a' },
+      { messageId: 'c', parentMessageId: 'a' },
+    ];
+
+    expect(inSeparateTrees(messages, 'a', 'b')).toBe(false);
+    expect(inSeparateTrees(messages, 'b', 'c')).toBe(false);
+  });
+
+  it('treats an empty parent link as a first message', () => {
+    const messages = [
+      { messageId: 'a', parentMessageId: ROOT },
+      { messageId: 'b', parentMessageId: '' },
+    ];
+
+    expect(inSeparateTrees(messages, 'a', 'b')).toBe(false);
   });
 });

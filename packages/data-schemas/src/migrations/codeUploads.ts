@@ -591,7 +591,10 @@ export async function recoverStuckCodeUploads(
         },
       ];
 
-      if (!explicitlyTargeted && !normalized.includeSearch) {
+      if (!explicitlyTargeted && normalized.includeSearch && !normalized.includeUnclassified) {
+        // A file can lose its last code or search marker after the scan.
+        updateConditions.push({ $or: [CODE_MARKERS_FILTER, { $nor: [NO_SEARCH_MARKERS_FILTER] }] });
+      } else if (!explicitlyTargeted && !normalized.includeSearch) {
         updateConditions.push(NO_SEARCH_MARKERS_FILTER);
         if (classification === 'code') {
           updateConditions.push(CODE_MARKERS_FILTER);

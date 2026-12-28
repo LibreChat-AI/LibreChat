@@ -6,6 +6,7 @@ import type { GetAppConfigOptions } from '~/app/service';
 import type { IntegrationService } from './service';
 import type { GitHubIntegration } from './settings';
 import { resolveGitHubIntegration } from './settings';
+import { RefreshNeeded } from '~/pulls/oauth';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -20,7 +21,11 @@ export function createIntegrationEventTokens(deps: {
   env: Env;
 }): {
   token: IntegrationEventToken;
-  forConnection: (connection: Connection, host: string) => Promise<string | null>;
+  forConnection: (
+    connection: Connection,
+    host: string,
+    preview?: boolean,
+  ) => Promise<string | null>;
 } {
   /** `integrations` is operator configuration: the base config, read without a database query. */
   async function client(
@@ -47,12 +52,22 @@ export function createIntegrationEventTokens(deps: {
     return { ok: true, token: result.token };
   };
 
-  async function read(connection: Connection, host: string): Promise<string | null> {
+  async function read(
+    connection: Connection,
+    host: string,
+    preview?: boolean,
+  ): Promise<string | null> {
     const gh = await client(connection.tenantId, host, connection.removing);
     if (gh == null || connection.integration == null) return null;
-    const result = await deps.service.token(connection.createdBy, connection.integration, gh);
+    const result = await deps.service.token(
+      connection.createdBy,
+      connection.integration,
+      gh,
+      preview,
+    );
     if (result.ok) return result.account.features.events ? result.token : null;
     if (result.error.code === 'pending') {
+      if (preview) throw new RefreshNeeded();
       throw new Error('The integration account is being refreshed');
     }
     return null;
@@ -61,9 +76,11 @@ export function createIntegrationEventTokens(deps: {
   return {
     token,
     /** In the connection's own tenant, whichever job asks. */
-    forConnection: (connection, host) =>
+    forConnection: (connection, host, preview) =>
       connection.tenantId == null
-        ? read(connection, host)
-        : tenantStorage.run({ tenantId: connection.tenantId }, () => read(connection, host)),
+        ? read(connection, host, preview)
+        : tenantStorage.run({ tenantId: connection.tenantId }, () =>
+            read(connection, host, preview),
+          ),
   };
 }

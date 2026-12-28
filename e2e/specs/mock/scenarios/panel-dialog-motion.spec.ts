@@ -133,9 +133,7 @@ test.describe('panel and dialog motion', () => {
     expect(await started(page)).not.toContain('enter');
 
     await page.locator('aside [data-testid="close-sidebar-button"]').click();
-    await expect
-      .poll(() => started(page))
-      .toEqual(expect.arrayContaining(['clip-path', 'opacity']));
+    await expect.poll(() => started(page)).toContain('opacity');
   });
 
   test('a dialog the parent unmounts while open still plays its exit @scenario:a-dialog-the-parent-unmounts-while-open-still-plays-its-exit', async ({

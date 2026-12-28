@@ -8,12 +8,17 @@ import {
   SCHEDULE_AGENT_LABEL,
   SUBSCRIBE,
   UNSUBSCRIBE,
-  SUBSCRIBE_AGENT_LABEL,
+  subscribeReason,
   CREATE_AGENT_TOOL_NAME,
 } from 'librechat-data-provider';
 import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
-import { resolveRunApproval, createAutomationReview, removeRunTools } from './approval';
+import {
+  createFollowCheck,
+  resolveRunApproval,
+  createAutomationReview,
+  removeRunTools,
+} from './approval';
 import { registerSubscribeTools } from '~/agents/events/subscribe';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { registerScheduleTools } from '~/schedules/tools';
@@ -139,6 +144,71 @@ describe('subscribe beside schedule', () => {
     expect(allowed.removed).not.toContain(SUBSCRIBE);
   });
 
+  it.each([
+    [false, 'ask'],
+    [true, 'deny'],
+  ] as const)(
+    'checks the final follow against the preview (rewrite: %s)',
+    async (rewrite, decision) => {
+      const agent = await both();
+      const item = 'acme/widget#42';
+      const proposals = new Map<string, Record<string, unknown>>();
+      const review = createAutomationReview(
+        [SUBSCRIBE],
+        () => agent,
+        undefined,
+        async ({ args }) => ({ terms: { days: args.days, actors: 'write', bots: false } }),
+        'chat',
+        undefined,
+        proposals,
+      );
+      const wiring = buildHITLRunWiring(
+        { enabled: true },
+        {},
+        [],
+        rewrite ? [{ hook: () => ({ updatedInput: { item, days: 5 } }) }] : [],
+        undefined,
+        review,
+      );
+      wiring!.hooks.register('PreToolUse', { final: true, hooks: [createFollowCheck(proposals)] });
+      const result = await executeHooks({
+        registry: wiring!.hooks,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-1',
+          toolName: SUBSCRIBE,
+          toolUseId: 'new',
+          toolInput: { item, days: 2 },
+        },
+      });
+      expect(result).toMatchObject({ decision });
+    },
+  );
+
+  it('drops a copied approval key when a new follow is explicitly allowed', async () => {
+    const policy = { enabled: true, allow: [SUBSCRIBE] };
+    const agent = await both(policy);
+    const review = createAutomationReview(
+      [],
+      () => agent,
+      undefined,
+      async () => null,
+    );
+    const wiring = buildHITLRunWiring(policy, {}, [], [], undefined, review);
+    const result = await executeHooks({
+      registry: wiring!.hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run-1',
+        toolName: SUBSCRIBE,
+        toolUseId: 'new',
+        toolInput: { item: 'acme/widget#42', days: 3, approvalKey: 'a'.repeat(64) },
+      },
+    });
+    expect(result.decision).toBe('allow');
+    expect(result.updatedInput).toEqual({ item: 'acme/widget#42', days: 3 });
+  });
+
   it('holds nothing that writes under a grant unless the operator allows that family', async () => {
     const decide = async (config: object) =>
       resolveRunApproval({
@@ -165,13 +235,47 @@ describe('subscribe beside schedule', () => {
     expect(names(agent)).toEqual(expect.arrayContaining([CREATE_SCHEDULE, UNSUBSCRIBE]));
   });
 
-  it('words its own question', () => {
-    const review = createAutomationReview([SUBSCRIBE], () => ({ name: 'Release helper' }));
+  it('rebuilds only the reviewed questions when a refused sibling becomes viable', async () => {
+    const agent = await both();
+    const replay = new Map([['pending', undefined]]);
+    const review = createAutomationReview(
+      [SUBSCRIBE],
+      () => agent,
+      undefined,
+      async ({ args }) =>
+        args.item === 'pending'
+          ? { error: { code: 'refresh_needed', message: 'Refresh' } }
+          : { terms: { actors: 'write', bots: false, days: 2 } },
+      'chat',
+      replay,
+    );
+    const run = (toolUseId: string) =>
+      review?.(
+        { toolName: SUBSCRIBE, toolUseId, toolInput: { item: toolUseId } } as never,
+        new AbortController().signal,
+      );
+    expect(await run('pending')).toMatchObject({ decision: 'ask' });
+    expect(await run('new')).toMatchObject({ decision: 'deny' });
+    replay.clear();
+    expect(await run('pending')).toMatchObject({ decision: 'deny' });
+    expect(await run('new')).toMatchObject({ decision: 'ask' });
+  });
+
+  it('asks only after checking the follow and names the terms', async () => {
+    const agent = await both();
+    const terms = { days: 2, bots: false, actors: 'write' as const };
+    const review = createAutomationReview(
+      [SUBSCRIBE],
+      () => ({ ...agent, name: 'Release helper' }),
+      undefined,
+      async () => ({ terms }),
+    );
     const ask = (toolName: string) =>
       review?.({ toolName, toolInput: {} } as never, new AbortController().signal);
-    expect(ask(SUBSCRIBE)).toMatchObject({
+    expect(await ask(SUBSCRIBE)).toMatchObject({
       decision: 'ask',
-      reason: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+      reason: subscribeReason('Release helper', terms),
+      updatedInput: { days: 2 },
     });
     expect(ask(CREATE_SCHEDULE)).toEqual({});
     expect(createAutomationReview([CREATE_AGENT_TOOL_NAME], () => undefined)).toBeUndefined();

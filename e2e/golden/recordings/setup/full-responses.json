@@ -197,7 +197,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-responses: About picked\n- golden-always-responses: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-responses: About always\n- golden-picked-responses: About picked",
           "role": "system"
         },
         {
@@ -232,7 +232,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-responses: About picked\n- golden-always-responses: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-responses: About always\n- golden-picked-responses: About picked",
           "role": "system"
         },
         {

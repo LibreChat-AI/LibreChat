@@ -5,6 +5,7 @@ import { createMethods, createModels } from '@librechat/data-schemas';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { PrimeInvokedSkillsDeps } from '../skillFiles';
+import { buildSkillPrimeContentParts } from '../skills';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { primeInvokedSkills } from '../skillFiles';
 import { primeResumeSkills } from './skills';
@@ -57,9 +58,11 @@ function primeWith(accessibleSkillIds: Types.ObjectId[]) {
       payload,
       skillNames,
       accessibleSkillIds,
+      /* Access is narrowed by the ids here; the use check has its own table. */
+      checkSkillUse: () => ({ user: async () => null, accept: async () => true }),
       codeEnvAvailable: true,
-      getSkillByName: async (name, ids) => {
-        const skill = await methods.getSkillByName(name, ids);
+      getSkillByName: async (name, ids, options) => {
+        const skill = await methods.getSkillByName(name, ids, options);
         return skill ? { ...skill, fileCount: 1 } : null;
       },
       listSkillFiles: async () => [
@@ -109,6 +112,30 @@ describe('primeResumeSkills against current skill access', () => {
     expect(primedSkillIds(sessions)).toEqual(
       [ids.earlier.toString(), ids.paused.toString()].sort(),
     );
+  });
+
+  it('keeps the user pick when a model-only skill has the same name', async () => {
+    const name = 'same-name';
+    const create = async (frontmatter: Record<string, boolean>) => {
+      const { skill } = await methods.createSkill({
+        name,
+        description: 'A skill shared with the user',
+        body: 'Instructions',
+        author: new mongoose.Types.ObjectId().toString(),
+        authorName: 'Owner',
+        frontmatter,
+      });
+      return skill._id as Types.ObjectId;
+    };
+    const manual = await create({ 'disable-model-invocation': true });
+    const automatic = await create({ 'user-invocable': false });
+    const sessions = await primeResumeSkills({
+      seedContent: buildSkillPrimeContentParts([{ name, body: 'Instructions' }], {
+        runId: 'paused',
+      }),
+      prime: primeWith([manual, automatic]),
+    });
+    expect(primedSkillIds(sessions)).toEqual([manual.toString()]);
   });
 
   it("restores the paused turn's skills for a job paused without stored names", async () => {

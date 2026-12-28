@@ -7,7 +7,7 @@ import type {
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
 import type { ToolRating, TMessageContentParts } from 'librechat-data-provider';
-import type { ToolExecuteOptions } from '~/agents/handlers';
+import type { SkillHost, ToolExecuteOptions } from '~/agents/handlers';
 import type { ToolRater } from '~/agents/rating/rater';
 import { createMemoryTool, createDeleteMemoryTool } from '~/agents/memory';
 import { createAttachedWorkspaceBashTool } from '~/code/command';
@@ -57,7 +57,8 @@ type Invoke = (args: unknown, config: { signal?: AbortSignal }) => Promise<objec
 function handlerFor(
   usage: ToolExecuteOptions['turnUsage'],
   tools: Record<string, Invoke | object>,
-  options: Partial<ToolExecuteOptions> & { configurable?: Record<string, unknown> } = {},
+  options: Partial<ToolExecuteOptions> &
+    SkillHost & { configurable?: Record<string, unknown> } = {},
 ) {
   const { configurable, ...rest } = options;
   const loadedTools = Object.entries(tools).map(([name, tool]) =>
@@ -169,7 +170,8 @@ describe('how a tool call ended', () => {
     it('names the tools the agent was given when loading fails', async () => {
       const { usage, stored, write } = recorder();
       const loadTools = loading(() => Promise.reject(new Error('Tracker is down')));
-      await expect(run(handlerFor(usage, {}, { loadTools }), calls)).rejects.toThrow('is down');
+      const results = await run(handlerFor(usage, {}, { loadTools }), calls);
+      expect(results.map((result) => result.status)).toEqual(['error', 'error']);
       const line = ' 1 unstarted';
       expect(await stored()).toEqual([calls[0].name + line, UNKNOWN_TOOL + line]);
       expect(JSON.stringify(write.mock.calls)).not.toContain('secret_words');

@@ -28,6 +28,7 @@ import {
   replySender,
 } from './rerun';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { createProgressWriter } from '../../react/stream/progress';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
@@ -531,8 +532,10 @@ function Recovery({
         sender: model ? replySender(messages, { endpoint, model }) : undefined,
       };
     };
+    const progress = createProgressWriter(store);
     const applier = createEventApplier({
       schedule: onFrame,
+      onEffect: progress.apply,
       author,
       turn: () => (foreign ? undefined : opened?.turn.submission),
       onAttachment({ data, submission }) {
@@ -797,6 +800,7 @@ function Recovery({
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
+        progress.reset();
         /* A settled start ran without a frame, and its answer is read below. */
         if (!shows && !isSettled) void withdraw();
         if (!began) {
@@ -851,6 +855,7 @@ function Recovery({
       lifetime.abort();
       follow.dispose();
       applier.reset();
+      progress.reset();
     };
   }, [backend, client, id, refetch, refreshing, seed, sessionKey, store]);
   /** The same functions for the life of the chat: every row reads them, so new ones would

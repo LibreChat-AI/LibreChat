@@ -3,10 +3,11 @@
  */
 import React from 'react';
 import copy from 'copy-to-clipboard';
+import { ImageDelivery } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ToolContentPendingContext } from '../../../react/parts/disclosure';
+import { imageVerdict, isError } from '../../../core/parts/output';
 import { initEnglish } from '../../../__fixtures__/i18n';
-import { isError } from '../../../core/parts/output';
 import OutputRenderer from '../OutputRenderer';
 
 jest.mock('../CopyButton', () => ({
@@ -37,6 +38,20 @@ beforeAll(initEnglish);
 describe('OutputRenderer', () => {
   beforeEach(() => {
     (copy as jest.Mock).mockClear();
+  });
+
+  it.each<[string, string, RegExp]>([
+    [ImageDelivery.failed, 'com_ui_image_not_saved', /No image was shown/],
+    [ImageDelivery.partial, 'com_ui_image_partial_save', /Some images could not be saved/],
+  ])('localizes the row and detail for %s without model instructions', (prefix, key, detail) => {
+    const output =
+      prefix +
+      'Do not retry the tool automatically.\ngenerated_image_id: id\n\nTicket 123 created\n\nOpen';
+    expect(imageVerdict(output, (name) => name)).toBe(key);
+    render(<OutputRenderer text={output} />);
+    expect(screen.getByText(detail)).toBeVisible();
+    expect(screen.getByText('Ticket 123 created Open')).toBeVisible();
+    expect(screen.queryByText(/Do not retry|generated_image_id/)).not.toBeInTheDocument();
   });
 
   it('pins the copy control to the top corner and keeps text clear of it', () => {

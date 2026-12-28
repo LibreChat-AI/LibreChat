@@ -142,6 +142,19 @@ modes, across thirty-six memory shards and ten Redis shards. A nightly whose hea
 has a green push run on `dev` runs the Redis shards alone, because that push run passed the same
 memory shards; a manual dispatch always runs both.
 
+### Agent runs in a process of their own
+
+`npm run e2e:hosted` runs `specs/hosted` against two processes, a web process and one that executes
+agent runs (`endpoints.agents.host`, see [docs/agent-host.md](../docs/agent-host.md)). It needs
+Redis (`REDIS_URI`, `redis://127.0.0.1:6379` by default). `setup/start-server-hosted.js` gives each
+process its own MongoDB login, keeps the web process's secrets from the other one, and serves a
+small control address with which a spec stops, kills and starts either of them. So the specs share
+one start and run one after the other. The logs of both processes are in
+`specs/.test-results/hosted`.
+
+In CI this is the `web and run process` job. On a pull request it only runs when agent runs, the
+two processes or the test itself changed.
+
 ### Finding the merge that broke `dev`
 
 Merges to `dev` run the pull request profile at most once an hour, on the newest commit, so one run

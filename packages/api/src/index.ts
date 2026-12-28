@@ -148,6 +148,7 @@ export * from './plugins';
 export * from './endpoints';
 /* Files */
 export * from './files';
+export { deliverImages } from './files/delivery';
 /* Images */
 export * from './images';
 /* Storage */

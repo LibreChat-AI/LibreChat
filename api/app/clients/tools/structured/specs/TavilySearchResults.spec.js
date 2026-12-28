@@ -5,6 +5,7 @@ const { getEnvProxyDispatcher } = require('@librechat/api');
 jest.mock('undici');
 jest.mock('@librechat/api', () => ({
   getEnvProxyDispatcher: jest.fn(),
+  createTavilySearchSchema: jest.requireActual('@librechat/api').createTavilySearchSchema,
   runToolRequest: jest.requireActual('@librechat/api').runToolRequest,
   toolRequestBudget: jest.requireActual('@librechat/api').toolRequestBudget,
 }));

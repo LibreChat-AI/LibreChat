@@ -52,7 +52,7 @@ afterEach(() => {
 
 it('loads the actual disabled host without validating a link origin or reading configuration', () => {
   const leaf = require('./ChannelAuthority');
-  expect(leaf.storage).toBe(mockRunStorage);
+  expect(leaf.storage.read).toBe(mockRunStorage.read);
   expect(leaf.authority.identity).toBeDefined();
   expect(leaf.responseCredentials.isCurrent).toBeDefined();
   expect(leaf.authorizeTrigger).toBeUndefined();

@@ -7051,11 +7051,20 @@ export type TToolCallPreviewsConfig = z.infer<typeof toolCallPreviewsConfigSchem
 
 export const DEFAULT_PLUGIN_MAX_LINKED_FILES = 10_000;
 
+/** What a plugin guard that crashed, gave no usable answer or ran out of time means for the call. */
+export const pluginGuardFailureSchema = z.enum(['allow', 'ask', 'deny']);
+
+export type PluginGuardFailure = z.infer<typeof pluginGuardFailureSchema>;
+
+export const DEFAULT_PLUGIN_GUARD_FAILURE: PluginGuardFailure = 'ask';
+
 /** The Agent Plugins packages an operator installs in `DEPLOYMENT_PLUGINS_DIR`. */
 export const agentPluginsConfigSchema = z
   .object({
     /** Files and folders the skills of one plugin may read through symlinks inside the package. */
     maxLinkedFiles: z.number().int().min(0).max(1_000_000).default(DEFAULT_PLUGIN_MAX_LINKED_FILES),
+    /** `ask` refuses the call where nobody can be asked. A plugin may demand more, never less. */
+    onGuardFailure: pluginGuardFailureSchema.default(DEFAULT_PLUGIN_GUARD_FAILURE),
   })
   .strict();
 

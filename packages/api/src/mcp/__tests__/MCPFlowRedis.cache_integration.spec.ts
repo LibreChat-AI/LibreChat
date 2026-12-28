@@ -88,6 +88,39 @@ describe('MCP OAuth flow state across Redis-backed instances', () => {
     await expect(podB.claimCallback(flowId, observed)).resolves.toBe('completed');
   });
 
+  it.each(['completeFlowIfCurrent', 'settleFlowIfCurrent', 'failFlowIfCurrent'] as const)(
+    'preserves empty arrays across replicas during %s',
+    async (method) => {
+      const flowId = createFlowId();
+      const metadata = {
+        state: 'state',
+        description: 'literal "[]" and trailing slash \\',
+        allowedDomains: [],
+        headers: {},
+      };
+      await podA.initFlow(flowId, FLOW_TYPE, metadata);
+      const { createdAt } = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+      const marker = '__librechat_empty_array_0__';
+      const result = { values: [[], {}, marker] };
+
+      const args = [flowId, FLOW_TYPE, createdAt, metadata.state] as const;
+      if (method === 'failFlowIfCurrent') {
+        await podB.failFlowIfCurrent(...args, marker);
+        await expect(podA.getFlowState(flowId, FLOW_TYPE)).resolves.toMatchObject({
+          metadata,
+          error: marker,
+        });
+      } else {
+        const writer = new FlowStateManager<typeof result>(podBStore, { ttl: FLOW_TTL, ci: true });
+        await writer[method](...args, result);
+        await expect(podA.getFlowState(flowId, FLOW_TYPE)).resolves.toMatchObject({
+          metadata,
+          result,
+        });
+      }
+    },
+  );
+
   it('converts a pending locator once and leaves only a replay receipt across replicas', async () => {
     const state = randomUUID();
     const type = 'mcp_oauth_state';
