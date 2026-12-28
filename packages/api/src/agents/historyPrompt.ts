@@ -48,18 +48,6 @@ export function addMessageExtras(
   return event;
 }
 
-/** Media stands beside the parts of a stored question. The formatter keeps the text only of a
- *  question that is one string, and one of an API request is stored as parts. An empty text part
- *  is left out, as the formatter does: strict providers refuse the request over it. */
-function keepParts(message: PromptRow, stored: HistoryRow['content']): void {
-  const { content } = message;
-  if (!Array.isArray(stored) || !Array.isArray(content) || content === stored) return;
-  const own = stored.filter(
-    (part) => !('text' in part) || typeof part.text !== 'string' || part.text.trim() !== '',
-  );
-  message.content = [...own, ...content.filter((part) => !stored.includes(part))];
-}
-
 function positiveCount(count: number): number {
   return Number.isFinite(count) && count > 0 ? count : 0;
 }
@@ -115,7 +103,6 @@ export function createHistoryPrompt({
 
   function base(row: HistoryRow): PromptRow {
     const message = formatMessage({ message: row, userName, assistantName }) as PromptRow;
-    keepParts(message, row.content);
     const id = row.messageId ?? row.id;
     if (typeof id === 'string' && id.length > 0) message.messageId = id;
     return message;
