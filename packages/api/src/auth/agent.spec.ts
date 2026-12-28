@@ -277,7 +277,11 @@ describe('createSSRFSafeProxyAgent', () => {
           dispatcher: agent,
           signal: controller.signal,
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(
+        mode === 'cancel'
+          ? { name: 'AbortError' }
+          : { cause: expect.objectContaining({ message: 'Proxy tunnel timed out' }) },
+      );
       // No third tunnel can start. Cancellation stops after the in-flight tunnel.
       expect(connections).toBe(mode === 'cancel' ? 1 : 2);
       jest.useRealTimers();
