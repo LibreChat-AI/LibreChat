@@ -40,22 +40,28 @@ const MARKER = /\[EMAIL_1_[a-p]{16}\]/g;
 
 /** Every Redis command of the server, whose keys all begin with its prefix. */
 const commands: string[] = [];
-let redis: Redis | undefined;
-let monitor: Redis | undefined;
+let monitor: Promise<Redis> | undefined;
+
+async function watch(): Promise<Redis> {
+  const redis = new Redis(REDIS_URI);
+  try {
+    return await redis.monitor();
+  } finally {
+    redis.disconnect();
+  }
+}
 
 before(async () => {
-  redis = new Redis(REDIS_URI);
-  monitor = await redis.monitor();
-  monitor.on('monitor', (_time: string, args: string[]) => {
+  monitor = watch();
+  (await monitor).on('monitor', (_time: string, args: string[]) => {
     const command = args.join(' ');
     if (command.includes(harness.server.prefix)) commands.push(command);
   });
 });
 
-after(() => {
-  monitor?.disconnect();
-  redis?.disconnect();
-});
+/* This runs while the monitor still connects when the server did not start, and a connection that
+ * is left open keeps the file from ending. */
+after(async () => (await monitor)?.disconnect());
 
 const rows = (name: string, filter: Document = {}) =>
   harness.store.db.collection(name).find(filter).sort({ createdAt: 1 }).toArray();
