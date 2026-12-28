@@ -244,8 +244,7 @@ export async function encodeAndFormatImages(
         imageBuffer,
         imageBuffer.length,
         limitsProvider,
-        // As in the replay filter, zero imposes no admin cap. Provider limits still apply.
-        configuredFileSizeLimit || undefined,
+        configuredFileSizeLimit,
         { endpoint: effectiveEndpoint, vertex },
       );
       if (validation.limit != null) {

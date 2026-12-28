@@ -523,7 +523,8 @@ export async function validateImage(
   configuredFileSizeLimit?: number,
   route: ProviderRoute = {},
 ): Promise<ImageValidationResult> {
-  let limit = configuredFileSizeLimit;
+  // As in the replay filter, zero imposes no admin cap. Provider limits still apply.
+  let limit = configuredFileSizeLimit || undefined;
   if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
     limit ??= provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
   } else if (provider === Providers.ANTHROPIC) {
