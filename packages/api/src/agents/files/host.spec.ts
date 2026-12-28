@@ -23,6 +23,7 @@ import type { RunFileToolContext } from './host';
 import type { ServerRequest } from '~/types';
 import { createRunFileHost, resolveRunFileCodeExecutionContext } from './host';
 import { createFileProvisionRecovery } from '../../files/operations';
+import { allowSkillUse } from '~/skills/learning.helper';
 import { createToolExecuteHandler } from '../handlers';
 import * as sessionModule from './session';
 
@@ -416,12 +417,23 @@ describe('run file execution host', () => {
       });
       const handler = createToolExecuteHandler({
         runFiles: h.host.session,
+        checkSkillUse: allowSkillUse,
+        getSkillByName: async (name, [id]) => ({
+          _id: id,
+          name,
+          body: 'Stored instructions',
+          version: 1,
+          fileCount: 0,
+        }),
         provisionFiles: async () => {
           if (failure === 'provisioning') throw new Error('/private/storage');
         },
         loadTools: async () => {
           if (!h.host.getContext('worker', identity())) throw new Error('Missing execution');
-          return { loadedTools: [lookup] };
+          return {
+            loadedTools: [lookup],
+            configurable: { codeEnvAvailable: false, accessibleSkillIds: ['skill-id'] },
+          };
         },
       });
       const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
@@ -436,17 +448,42 @@ describe('run file execution host', () => {
             { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
             { id: 'search', name: EToolResources.file_search, args: {} },
             { id: 'lookup', name: 'lookup', args: {} },
+            { id: 'skill', name: 'read_file', args: { path: 'my-skill/SKILL.md' } },
           ],
           resolve,
           reject,
         } as ToolExecuteBatchRequest & { executionContext: SubagentExecutionContext });
       });
       if (failure === 'unregistered child') {
-        expect(results.map((result) => result.status)).toEqual(['error', 'error', 'error']);
+        expect(results.map((result) => result.status)).toEqual([
+          'error',
+          'error',
+          'error',
+          'error',
+        ]);
         expect(results[2].errorMessage).toMatch(/agent could not be verified/);
         return;
       }
-      expect(results.map((result) => result.status)).toEqual(['error', 'error', 'success']);
+      expect(results.map((result) => result.status)).toEqual([
+        'error',
+        'error',
+        'success',
+        'success',
+      ]);
+      expect(results[3].content).toContain('Stored instructions');
+      if (failure === 'expired' || failure === 'timer') {
+        const { session } = h.host;
+        expect(session.recordFiles?.('worker', identity(), [file('mcp-output')])).toEqual([]);
+        const child = {
+          executionContext: identity(),
+          memberAgentIds: ['worker'],
+          signal: h.signal,
+          resumed: false,
+        };
+        const answer = { content: 'Done' };
+        await expect(session.complete(child, answer)).resolves.toEqual(answer);
+        await expect(session.list('parent')).rejects.toThrow('expired');
+      }
       expect(results[0].errorMessage).toMatch(/files/i);
       expect(JSON.stringify(results)).not.toContain('/private');
     },

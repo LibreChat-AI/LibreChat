@@ -404,9 +404,12 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     codeExecutionContext?: RunArtifactDescriptor['codeExecutionContext'],
   ): Promise<boolean> {
     if (!manifest || !context) return false;
-    const actor = actorFor(agentId, context);
-    const key = JSON.stringify(actor);
+    const actor = actorFor(agentId, context, 'tools');
     const incomingFiles = (artifact.files ?? []).filter((file) => file.inherited !== true);
+    // Stored skills can return an image or edit metadata without any sandbox output.
+    if (incomingFiles.length === 0) return true;
+    lifetime.signal.throwIfAborted();
+    const key = JSON.stringify(actor);
     const operationSignal = codeSignals.get(key);
     const captureSignal = operationSignal
       ? AbortSignal.any([lifetime.signal, operationSignal])
@@ -457,11 +460,16 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     incoming: readonly TFile[],
   ): TFile[] {
     if (!manifest || !context || incoming.length === 0) return [];
-    const actor = actorFor(agentId, context);
+    const actor = actorFor(agentId, context, 'tools');
     const recorded: TFile[] = [];
-    for (const file of incoming) {
-      const entry = manifest.recordFile(actor, file);
-      if (entry) recorded.push(entry);
+    try {
+      for (const file of incoming) {
+        const entry = manifest.recordFile(actor, file);
+        if (entry) recorded.push(entry);
+      }
+    } catch (error) {
+      if (ended || !(error instanceof RunFileExpiredError)) throw error;
+      return [];
     }
     return recorded;
   }
@@ -537,11 +545,19 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
 
   async function complete(input: RunFilePreparation, result: { content: string }) {
     if (!manifest) return result;
-    const memberFiles = await Promise.all(
-      input.memberAgentIds.map((agentId) =>
-        manifest!.getFiles(actorFor(agentId, input.executionContext), input.signal),
-      ),
+    const actors = input.memberAgentIds.map((agentId) =>
+      actorFor(agentId, input.executionContext, 'tools'),
     );
+    let memberFiles: TFile[][];
+    try {
+      memberFiles = await Promise.all(
+        actors.map((actor) => manifest!.getFiles(actor, input.signal)),
+      );
+    } catch (error) {
+      input.signal.throwIfAborted();
+      if (ended || !(error instanceof RunFileExpiredError)) throw error;
+      return result;
+    }
     const ancestry = input.executionContext.ancestry;
     const executionId = ancestry[ancestry.length - 1]?.subagentRunId;
     const published = [

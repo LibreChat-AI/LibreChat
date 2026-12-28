@@ -8555,7 +8555,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 };
 
                 const executeWithFileScope = (sandboxContext?: SandboxSessionContext) =>
-                  runFileSharingActive && usesCodeFiles && runFiles != null && agentId != null
+                  runFileSharingActive &&
+                  usesCodeFiles &&
+                  !storedSkill(tc) &&
+                  runFiles != null &&
+                  agentId != null
                     ? runFiles.withCodeExecution(
                         agentId,
                         executionContext,
