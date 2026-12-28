@@ -303,6 +303,20 @@ it('keeps both kinds of gateway when two servers record them at the same time', 
   await expect(first.read()).resolves.toEqual({ seen: true, addressed: true, outdated: true });
 });
 
+it('shares its check-ins with a server that has not been updated yet', async () => {
+  const cache = new Keyv();
+  const pulse = createSlackGatewayPulse(cache, jest.fn());
+  /* The two entries a server of the release before writes and reads. */
+  await cache.set('gateway', Date.now());
+  await cache.set('gateway:tenant-addresses', Date.now());
+  await expect(pulse.read()).resolves.toEqual({ seen: true, addressed: true, outdated: false });
+  await cache.clear();
+  pulse.beat({ tenantAddresses: true });
+  await new Promise(setImmediate);
+  await expect(cache.get('gateway')).resolves.toEqual(expect.any(Number));
+  await expect(cache.get('gateway:tenant-addresses')).resolves.toEqual(expect.any(Number));
+});
+
 it('reads what the gateways that check in can do, judged by one clock', async () => {
   const values = new Map<string, number>();
   let now = 1_000_000;

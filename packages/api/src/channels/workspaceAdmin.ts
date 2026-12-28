@@ -99,34 +99,36 @@ export interface SlackGatewayPulse {
   read(): Promise<SlackGatewayState>;
 }
 
-/** When a gateway of each kind last checked in: one entry each, so no write reads the other's. */
-const GATEWAY_KEYS = { current: 'gateway:beat:current', old: 'gateway:beat:old' };
-
 export function createSlackGatewayPulse(
   cache: Pick<Keyv, 'get' | 'set'>,
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void,
   now: () => number = Date.now,
 ): SlackGatewayPulse {
-  const last = new Map<keyof typeof GATEWAY_KEYS, number>();
+  const last = new Map<string, number>();
+  const stamp = (key: string) => {
+    const at = now();
+    if (at - (last.get(key) ?? 0) < GATEWAY_BEAT_MS) return;
+    last.set(key, at);
+    cache.set(key, at, GATEWAY_STALE_MS).catch((error: unknown) => {
+      last.delete(key);
+      logError(getSafeErrorMetadata(error));
+    });
+  };
+  const fresh = async (key: string) => {
+    const at = await cache.get(key);
+    return typeof at === 'number' && now() - at < GATEWAY_STALE_MS;
+  };
   return {
     beat(features) {
-      const kind = features?.tenantAddresses ? 'current' : 'old';
-      const at = now();
-      if (at - (last.get(kind) ?? 0) < GATEWAY_BEAT_MS) return;
-      last.set(kind, at);
-      cache.set(GATEWAY_KEYS[kind], at, GATEWAY_STALE_MS).catch((error: unknown) => {
-        last.delete(kind);
-        logError(getSafeErrorMetadata(error));
-      });
+      /* Servers of the release before write and read the first two keys: their names stay. */
+      stamp('gateway');
+      stamp(features?.tenantAddresses ? 'gateway:tenant-addresses' : 'gateway:old');
     },
     async read() {
-      const beats = await Promise.all([
-        cache.get<number>(GATEWAY_KEYS.current),
-        cache.get<number>(GATEWAY_KEYS.old),
-      ]);
-      const time = now();
-      const [current, old] = beats.map((at) => at != null && time - at < GATEWAY_STALE_MS);
-      return { seen: current || old, addressed: current, outdated: old };
+      const [seen, addressed, outdated] = await Promise.all(
+        ['gateway', 'gateway:tenant-addresses', 'gateway:old'].map(fresh),
+      );
+      return { seen, addressed, outdated };
     },
   };
 }
