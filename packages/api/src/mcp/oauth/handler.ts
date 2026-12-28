@@ -658,6 +658,30 @@ export class MCPOAuthHandler {
     return config?.skip_offline_access_consent_prompt === true;
   }
 
+  /**
+   * RFC 9728 lets the protected-resource document publish a narrower scope set
+   * than the authorization server, and servers like Grist list `offline_access`
+   * only in the AS metadata. When the client will use the refresh token grant,
+   * append that scope so the dynamic registration and the sign-in request both
+   * ask for it — without it no refresh token is issued and users re-consent on
+   * every access-token expiry. A scope list that already names it is untouched.
+   */
+  private static withOfflineAccessScope(
+    scopes: string[] | undefined,
+    metadata: Pick<OAuthMetadata, 'grant_types_supported' | 'scopes_supported'>,
+  ): string[] | undefined {
+    if (!scopes || scopes.includes('offline_access')) {
+      return scopes;
+    }
+    if (!metadata.scopes_supported?.includes('offline_access')) {
+      return scopes;
+    }
+    if (!(metadata.grant_types_supported || ['authorization_code']).includes('refresh_token')) {
+      return scopes;
+    }
+    return [...scopes, 'offline_access'];
+  }
+
   private static readConfiguredPrompts(authorizationEndpoint?: string): string[] {
     if (!authorizationEndpoint) {
       return [];
@@ -899,7 +923,12 @@ export class MCPOAuthHandler {
       clientMetadata.token_endpoint_auth_method = selectedAuthMethod;
     }
 
-    const availableScopes = resourceMetadata?.scopes_supported || metadata.scopes_supported;
+    // An explicitly configured scope pins both requests; the augmentation only
+    // fills the default, discovered-scope path.
+    const baseScopes = resourceMetadata?.scopes_supported || metadata.scopes_supported;
+    const availableScopes = config?.scope
+      ? baseScopes
+      : this.withOfflineAccessScope(baseScopes, metadata);
     if (availableScopes) {
       clientMetadata.scope = availableScopes.join(' ');
     }
@@ -1299,8 +1328,10 @@ export class MCPOAuthHandler {
       /** Authorization Scope */
       const scope =
         config?.scope ||
-        resourceMetadata?.scopes_supported?.join(' ') ||
-        metadata.scopes_supported?.join(' ');
+        this.withOfflineAccessScope(
+          resourceMetadata?.scopes_supported || metadata.scopes_supported,
+          metadata,
+        )?.join(' ');
 
       logger.debug(`[MCPOAuth] Starting authorization with scope: ${scope}`);
 
