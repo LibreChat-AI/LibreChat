@@ -7,8 +7,8 @@ import {
 } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { LoadedSkillStates, LoadSkillStatesParams } from './skillStates';
-import type { ResolveSkillActiveParams, SkillScope } from '~/agents/skills';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { SkillScope } from '~/agents/skills';
 import { loadSkillStates, toSkillStatesRecord, resolveDefaultActiveOnShare } from './skillStates';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveSkillActive } from '~/agents/skills';
@@ -95,7 +95,7 @@ export async function loadSkillAccess<TId>(
 
 /** A skill a lookup found, as far as the use check reads it. */
 export interface SkillCandidate {
-  _id: ResolveSkillActiveParams['skill']['_id'];
+  _id: { toString(): string };
   author?: { toString(): string };
   deployment?: boolean;
   deletingAt?: Date;
@@ -214,7 +214,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       }
       const active = resolveSkillActive({
         skill: {
-          _id: skill._id,
+          _id: id,
           author: skill.author?.toString() ?? '',
           deployment: skill.deployment,
           marketplace: skill.marketplace,
