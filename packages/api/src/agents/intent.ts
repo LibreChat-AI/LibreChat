@@ -221,6 +221,12 @@ function isIntentLabelProperty(property: JsonSchemaType | undefined): boolean {
   );
 }
 
+/** Whether the tool itself takes an `intent` argument, which is not the label of a call. */
+export function ownsIntentParam({ parameters }: Pick<LCTool, 'parameters'>): boolean {
+  const property = parameters?.properties?.[INTENT_ARG];
+  return property != null && !isIntentLabelProperty(property);
+}
+
 /** Returns a copy of the def without the intent LABEL property (marker-guarded). */
 function removeIntentParam(def: LCTool): LCTool {
   const params = def.parameters;

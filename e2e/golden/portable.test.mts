@@ -18,7 +18,7 @@ import { Chat } from './chat.mts';
  * unfinished goes on with every reason. An admin's hook asks about the tool, so runs pause.
  */
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-portable-'));
-const harness = setup({ plugins: 'portable', hook: path.join(home, 'built.jsonl') });
+const harness = setup({ plugins: 'portable', hook: path.join(home, 'built.jsonl'), code: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -338,4 +338,49 @@ test('tools are judged and reviewed, and a pause keeps who asked', { timeout }, 
   assert.deepEqual(stops(), [false, false, true, true]);
   const [judged] = seen('PreToolUse', conversation);
   assert.deepEqual(judged.input.tool_input, { value: 'danger' });
+  const echo = (value: string) => ({ name: 'mcp', input: { name: 'echo', arguments: { value } } });
+  assert.deepEqual(judged.input.tool_profile, echo('danger'));
+  const reviewed = seen('PostToolUse', conversation).at(-1)?.input;
+  assert.deepEqual(reviewed?.tool_profile, {
+    ...echo('fine'),
+    result: { content: [{ type: 'text', text: reviewed?.tool_result }] },
+  });
+});
+
+test('hooks learn what the built-in tools of an agent do', { timeout }, async () => {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const tools = ['execute_code'];
+  const child = await run.agent('child', { model: 'child', tools });
+  const agent = await run.agent('main', {
+    tools,
+    subagents: { enabled: true, allowSelf: true, agent_ids: [child] },
+  });
+  const use = (name: string, args: Json): Turn => ({ tools: [{ name, args }] });
+  const list = (folder: string): Turn => use('bash_tool', { command: `ls ${folder}` });
+  run.script(
+    'main',
+    use('bash_tool', { command: 'echo "$1"', args: ['one'] }),
+    use('create_file', { path: 'notes/a.md', content: 'One' }),
+    use('read_file', { path: '/mnt/data/notes/a.md' }),
+    use('subagent', { description: 'Look', subagent_type: child }),
+    { text: ['Done'] },
+  );
+  run.script('child', list('child'), { text: ['Seen'] });
+  const conversation = await talk(chat.turn(agent, 'Look around'));
+  const told = seen('PreToolUse', conversation).map(({ input }) => [
+    input.tool_name,
+    input.tool_profile,
+  ]);
+  const file = '/mnt/data/notes/a.md';
+  assert.deepEqual(told, [
+    ['bash_tool', { name: 'shell', input: { command: `bash -c 'echo "$1"' -- 'one'` } }],
+    [
+      'create_file',
+      { name: 'file.modify', input: { operations: [{ kind: 'write', path: file }] } },
+    ],
+    ['read_file', { name: 'file.read', input: { path: file } }],
+    ['subagent', undefined],
+    ['bash_tool', { name: 'shell', input: { command: 'ls child' } }],
+  ]);
 });

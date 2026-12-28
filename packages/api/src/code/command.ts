@@ -439,7 +439,8 @@ function quoteShellArgument(value: string): string {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
-function commandWithArguments(command: string, args: string[] | undefined): string {
+/** The whole text that the shell gets for a command and its arguments. */
+export function commandWithArguments(command: string, args: string[] | undefined): string {
   if (!args?.length) return command;
   return `bash -c ${quoteShellArgument(command)} -- ${args.map(quoteShellArgument).join(' ')}`;
 }

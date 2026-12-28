@@ -27,6 +27,7 @@ import type { LoadedPlugin } from './types';
 import {
   commandExecutorCapabilities,
   createGuardFailureRule,
+  AGENT_FOLDER,
   createCommandExecutor,
   getHookLimitMs,
   askPortableHooks,
@@ -45,8 +46,6 @@ import { getPluginHookOnceStore } from './once';
 import { isEnabled } from '~/utils/common';
 
 const KEY_SEPARATOR = '\u0000';
-/** The folder of the agent where its code runs. No folder of this machine stands for it. */
-const AGENT_FOLDER = '/mnt/data';
 
 /**
  * Compact stable digest of a handler declaration. The declaration indexes
@@ -226,6 +225,7 @@ export interface RegisterDeploymentPluginHooksOptions {
    */
   askDecisionSupported?: boolean;
   names?: ToolNames;
+  profiler?: PluginHookSourceOptions['profiler'];
   readEarlier?: PluginHookSourceOptions['readEarlier'];
 }
 
@@ -260,6 +260,7 @@ export function registerDeploymentPluginHooks(
     plugins: getPortablePlugins(...PORTABLE_RUN_EVENTS),
     readEarlier: options.readEarlier,
     registry: options.registry,
+    profiler: options.profiler,
     onGuardFailure,
   });
   for (const plugin of getExecutableHookPlugins()) {
