@@ -255,9 +255,9 @@ export interface StoredAuthorization {
 
 export class MCPRefreshState {
   /** Different binding scopes may still be reading the same grant when rotation finishes. */
-  readonly readers = new Map<string, { count: number; generation: number }>();
+  readonly readers: Map<string, { count: number; generation: number }> = new Map();
   /** Block reuse immediately, but only report a lost sign-in if persistence fails. */
-  readonly spent = new Map<string, { fingerprint: string; pending: boolean }>();
+  readonly spent: Map<string, { fingerprint: string; pending: boolean }> = new Map();
 }
 
 export class MCPTokenStore {
@@ -2418,4 +2418,4 @@ export class MCPTokenStore {
 }
 
 /** The application shares one store across callbacks, status checks and connections. */
-export const MCPTokenStorage = new MCPTokenStore(new MCPRefreshState());
+export const MCPTokenStorage: MCPTokenStore = new MCPTokenStore(new MCPRefreshState());
