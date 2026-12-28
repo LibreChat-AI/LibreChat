@@ -110,7 +110,9 @@ function Watching({
                     <bdi>{text}</bdi>
                   </span>
                 )}
-                {watch.paused != null && <span> {localize(watchPauses[watch.paused])}</span>}
+                {watch.paused != null && (
+                  <span className="block">{localize(watchPauses[watch.paused])}</span>
+                )}
               </span>
               <button
                 type="button"

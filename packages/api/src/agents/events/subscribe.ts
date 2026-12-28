@@ -189,7 +189,7 @@ async function findConnection(
   { provider, reference, watch }: Referred,
   kind: string,
   preview?: boolean,
-): Promise<{ connection: Connection; found: Followed } | 'none' | 'unavailable' | 'refresh'> {
+): Promise<{ connection: Connection; found: Followed | null } | 'none' | 'unavailable'> {
   if (watch == null) return 'none';
   const { id, role, tenantId } = user;
   const owner = reference.split('/', 1)[0].toLowerCase();
@@ -198,7 +198,7 @@ async function findConnection(
     .filter((entry) => entry.provider === provider && entry.status === 'active')
     .sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)));
   let isDown = false;
-  let refresh = false;
+  let renewable: Connection | undefined;
   let asked = 0;
   for (const connection of active) {
     if (asked === ASKED) break;
@@ -217,7 +217,9 @@ async function findConnection(
       isDown ||= found.error.code === 'limited';
     } catch (error) {
       if (preview && error instanceof RefreshNeeded) {
-        refresh = true;
+        // The person's sight and the connection's saved hook coverage are known.
+        // Prefer live credentials, leaving rotation and the repository check to execution.
+        renewable ??= connection;
         continue;
       }
       if (!(error instanceof ProviderError)) throw error;
@@ -225,7 +227,7 @@ async function findConnection(
     }
   }
   if (isDown) return 'unavailable';
-  return refresh ? 'refresh' : 'none';
+  return renewable ? { connection: renewable, found: null } : 'none';
 }
 
 /** Those of the provider's events the arguments ask for, or the types it has for this kind. */
@@ -340,12 +342,6 @@ async function subscribe(
 
   const match = await findConnection(deps, user, { ...named, reference }, kind, run.preview);
   if (match === 'unavailable') return refuse('unavailable', UNSEEN.unavailable);
-  if (match === 'refresh') {
-    return refuse(
-      'refresh_needed',
-      'The person who manages the GitHub event connection needs to refresh its sign-in under Settings, Integrations. Then try again.',
-    );
-  }
   if (match === 'none') {
     return refuse(
       'not_connected',
@@ -367,9 +363,10 @@ async function subscribe(
     enabled: true,
     ...(limits.maxPerHour != null && { cap: { perHour: limits.maxPerHour } }),
   } as const;
-  const subscription = run.preview
-    ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
-    : await deps.subscriptions.adopt(userId, draft, setup.maxPerUser);
+  const subscription =
+    run.preview || !found
+      ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
+      : await deps.subscriptions.adopt(userId, draft, setup.maxPerUser);
   if (subscription === 'limit') {
     return refuse(
       'person_limit_reached',
@@ -380,7 +377,7 @@ async function subscribe(
     const link = subscriptionLink(deps, subscription.id);
     return refuse('turned_off', `Following from chats is turned off for you. To allow it: ${link}`);
   }
-  if (run.preview || subscription == null) {
+  if (run.preview || subscription == null || !found) {
     const { actors, bots } = subscription ?? draft;
     const actorless = events.types?.every((type) =>
       service.actorless?.some((event) => event === type),

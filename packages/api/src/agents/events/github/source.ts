@@ -116,7 +116,14 @@ function tokenWatching(client: TokenClient, store: TokenStore): Watching {
   return {
     async find(installation, reference, kind, preview) {
       const ref = parsePullRequest(reference);
-      const held = ref == null ? null : await store.held(installation, undefined, preview);
+      const held =
+        ref == null
+          ? null
+          : await store.held(
+              installation,
+              undefined,
+              preview ? (hooks) => covers(hooks, ref.repo) : undefined,
+            );
       if (
         ref == null ||
         held == null ||
@@ -150,10 +157,9 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
       ...(deps.now && { now: deps.now }),
     });
   const tokens = deps.tokens;
-  const store = tokens && {
+  const store: TokenStore | undefined = tokens && {
     ...tokens,
-    held: (id: string, _host?: string, preview?: boolean) =>
-      tokens.held(id, settings.host, preview),
+    held: (id, _host, preview) => tokens.held(id, settings.host, preview),
   };
   const person = createTokenClient(
     { host: settings.host, timeoutMs: settings.timeoutMs, pages: settings.hookPages },

@@ -327,17 +327,13 @@ describe('before asking to follow', () => {
     });
   });
 
-  it('tries another connection when a shared sign-in needs refreshing', async () => {
+  it('leaves rotation of a covered, renewable connection to execution', async () => {
     await connect('1');
-    const { preview, find } = await open();
-    find.mockRejectedValueOnce(new RefreshNeeded());
-    expect(await preview()).toMatchObject({
-      decision: 'deny',
-      reason: expect.stringContaining('refresh_needed'),
-    });
-    await connect('2', 'other');
+    const { preview, find, held, made } = await open();
     find.mockRejectedValueOnce(new RefreshNeeded());
     expect(await preview()).toMatchObject({ decision: 'ask' });
+    expect(await held()).toEqual([]);
+    expect(await made()).toEqual([]);
   });
 
   it('checks sight again after a successful read-only preview', async () => {

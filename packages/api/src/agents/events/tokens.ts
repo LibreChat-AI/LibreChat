@@ -347,13 +347,14 @@ export function createTokenStore(deps: {
     async held(id, host, preview) {
       const stored = await deps.connections.held(id);
       if (stored == null) return null;
+      if (preview && (stored.connection.removing || !preview(stored.hooks))) return null;
       // A legacy link may retain its original token. The account now owns access.
       if (stored.connection.integration == null && stored.token != null)
         return { ...stored, token: stored.token };
       let token: string | null = null;
       try {
         if (stored.connection.integration != null && deps.integration != null && host != null) {
-          token = await deps.integration(stored.connection, host, preview);
+          token = await deps.integration(stored.connection, host, preview != null);
         }
       } finally {
         if (!preview && token == null) await deps.connections.deferHooks(id);

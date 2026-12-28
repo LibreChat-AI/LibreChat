@@ -433,7 +433,12 @@ export interface Replying {
  */
 export interface TokenStore {
   /** A token connection with its token, secret, webhooks and wanted revision; `null` when gone. */
-  held(id: string, host?: string, preview?: boolean): Promise<HeldToken | null>;
+  held(
+    id: string,
+    host?: string,
+    /** A read-only follow check only needs a credential for a repository covered by the hooks. */
+    preview?: (hooks: StoredHook[]) => boolean,
+  ): Promise<HeldToken | null>;
   canChangeHooks?(id: string): Promise<boolean>;
   /**
    * Saves a token connection's webhooks as a pass left them, and marks `revision` applied when it
