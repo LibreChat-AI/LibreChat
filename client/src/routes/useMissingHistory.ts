@@ -31,11 +31,9 @@ export default function useMissingHistory(conversationId: string, enabled: boole
   const messagesKey = useMemo(() => [QueryKeys.messages, conversationId], [conversationId]);
   const statusKey = useMemo(() => streamStatusQueryKey(conversationId), [conversationId]);
   const readError = useCallback(() => {
+    if (!enabled) return null;
     const state = client.getQueryState(messagesKey);
-    return enabled &&
-      state?.status === 'error' &&
-      state.fetchStatus === 'idle' &&
-      state.data == null
+    return state?.status === 'error' && state.fetchStatus === 'idle' && state.data == null
       ? state.error
       : null;
   }, [client, enabled, messagesKey]);

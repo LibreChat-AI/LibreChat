@@ -215,6 +215,20 @@ describe('logout retry', () => {
     document.cookie = 'session_hint=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
   });
 
+  it('keeps a later logout pending when a retry from the previous session finishes', async () => {
+    const answer = Promise.withResolvers<void>();
+    document.cookie = 'session_hint=1800000000000~:alice; path=/';
+    markLogoutPending();
+    retryLogout(() => answer.promise);
+
+    document.cookie = 'session_hint=1900000000000~:bob; path=/';
+    markLogoutPending();
+    answer.resolve();
+    await flush();
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
   it('lets later sign-ins continue at once after a 401 when the hint is malformed', async () => {
     document.cookie = 'session_hint=%E0%A4%A; path=/';
     markLogoutPending();

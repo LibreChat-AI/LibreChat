@@ -2400,7 +2400,12 @@ export class MCPManager extends UserConnectionManager {
                         arguments: effectiveArguments,
                       },
                     },
-                    { timeout: connection!.timeout, ...options, ...limits },
+                    {
+                      timeout: connection!.timeout,
+                      ...options,
+                      ...limits,
+                      onprogress: options?.onprogress ?? limits.onprogress,
+                    },
                   ),
                 ),
               ),

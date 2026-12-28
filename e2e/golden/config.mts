@@ -112,6 +112,7 @@ export function createConfig(
     reported,
     redacted,
     fixed,
+    slack,
     delegated,
     exhibits,
     signIn,
@@ -276,6 +277,7 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
+        ...(slack && { channels: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',

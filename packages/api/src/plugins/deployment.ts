@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '@librechat/data-schemas';
-import type { MCPOptions, TCustomConfig } from 'librechat-data-provider';
+import type { MCPOptions, PluginGuardFailure, TCustomConfig } from 'librechat-data-provider';
 import type { LoadedPlugin, PluginDiagnostic } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { DeploymentSkill } from '~/skills';
@@ -73,6 +73,8 @@ export class DeploymentPluginRegistry {
   constructor(
     private readonly directory: string | null,
     loaded: LoadedPlugin[] = [],
+    /** The operator's rule for a guard that fails. */
+    readonly onGuardFailure: PluginGuardFailure | undefined = undefined,
   ) {
     for (const plugin of loaded) {
       this.add(plugin);
@@ -232,7 +234,11 @@ export async function loadPluginsFromDirectory(
     }
   }
 
-  const nextRegistry = new DeploymentPluginRegistry(directory, loaded);
+  const nextRegistry = new DeploymentPluginRegistry(
+    directory,
+    loaded,
+    options.config?.onGuardFailure,
+  );
   nextRegistry.addRejection(rejections);
   return nextRegistry;
 }

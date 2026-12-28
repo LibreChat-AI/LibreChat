@@ -39,7 +39,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const backgroundSignIn = require('./BackgroundSignIn');
 const readSlackProfile = require('./SlackProfile');
 const db = require('~/models');
-const { storage, authority, responseCredentials, policy } = require('./ChannelAuthority');
+const { storage, text, authority, responseCredentials, policy } = require('./ChannelAuthority');
 const { channelName, permalink } = require('./SlackWorkspaceAdmin');
 const {
   readBackgroundResponse,
@@ -119,6 +119,7 @@ const runs = createChannelRunHandlers({
   inboundFiles,
   assistantContext,
   storage,
+  text,
   guard: handlers.service,
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   getLeaseMs: async () => (await getChannelConfig()).leaseMs,

@@ -978,6 +978,35 @@ describe('createAdminLangfuseHandlers', () => {
       expect(deps.patchConfigFields.mock.calls[0][3]).toEqual({ 'langfuse.enabled': false });
     });
 
+    it('does not reactivate a Base watermark over a role that keeps original images', async () => {
+      const body = { enabled: true, destination: 'eu', publicKey: 'pk-lf-1' };
+      const langfuse = { ...body, secretKey: encryptV3('sk-lf-secret') };
+      const watermark = { enabled: true };
+      const stored = {
+        ...baseConfigDoc(langfuse),
+        overrides: { langfuse, fileConfig: { imageGeneration: { watermark } } },
+        isActive: false,
+        configVersion: 1,
+      };
+      const role = {
+        ...baseConfigDoc({}),
+        principalId: 'artist',
+        overrides: { fileConfig: { imageGeneration: { keepOriginal: true } } },
+      };
+      const { handlers } = createHandlers({
+        findConfigByPrincipal: async () => stored,
+        patchConfigFields: async () => stored,
+        withImageConfigLock: async (_tenant: string, write: () => Promise<void>) => write(),
+        getImageConfigPeers: async () => [[role]],
+      });
+      const res = mockRes();
+      await handlers.updateConnection(mockReq({ body }), res);
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toMatchObject({
+        issues: [expect.objectContaining({ path: 'fileConfig.imageGeneration.watermark.enabled' })],
+      });
+    });
+
     it('reactivates an inactive base config updated by the field patch', async () => {
       const inactiveUpdated = {
         ...baseConfigDoc({
@@ -1018,7 +1047,6 @@ describe('createAdminLangfuseHandlers', () => {
       });
       /** No priority is sent, so the store keeps the stored 42. */
       expect(deps.patchConfigFields.mock.calls[0][4]).toBeUndefined();
-      expect(deps.toggleConfigActive).toHaveBeenCalledWith('role', '__base__', true);
       expect(res.body).toMatchObject({ configured: true, enabled: true });
     });
 

@@ -7,6 +7,7 @@ import type { RunAutomationDependencies } from './automation';
 import type { RunViolationDependencies } from './violation';
 import type { RunApprovalDependencies } from './approvals';
 import type { RunQuestionDependencies } from './question';
+import type { RunBindingDependencies } from './binding';
 import type { RunServerDependencies } from './servers';
 import type { RunAnswerDependencies } from './answer';
 import type { RunSignInDependencies } from './signin';
@@ -25,6 +26,7 @@ import { requireServiceToken } from './intake';
 import { createTicketLedger } from './ledger';
 import { createRunAnswers } from './question';
 import { addRunServerCalls } from './servers';
+import { addRunBindingCall } from './binding';
 import { addRunSignInCalls } from './signin';
 import { addRunSecretCalls } from './secret';
 import { addRunChargeCalls } from './charge';
@@ -132,6 +134,7 @@ export interface RunQueueRouterDependencies {
   secrets?: RunSecretDependencies;
   approvals?: RunApprovalDependencies;
   owners?: RunOwnDependencies;
+  bindings?: RunBindingDependencies;
   servers?: Omit<RunServerDependencies, keyof RunSignInDependencies>;
   events?: RunAnswerDependencies & RunFindDependencies;
   /** Executes the calls of the tools for schedules and subscriptions. */
@@ -158,6 +161,7 @@ export function createRunQueueRouter({
   secrets,
   approvals,
   owners,
+  bindings,
   servers,
   events,
   automations,
@@ -218,6 +222,7 @@ export function createRunQueueRouter({
     if (secrets) addRunSecretCalls(router, answer, secrets);
     if (approvals) addRunApprovalCalls(router, answer, approvals);
     if (owners) addRunOwnCall(router, answer, owners);
+    if (bindings) addRunBindingCall(router, answer, bindings);
     if (events) {
       addRunAnswerCall(router, answer, events);
       addRunFindCall(router, answer, events);

@@ -1,17 +1,20 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   SUBSCRIBE,
   scheduleReason,
   CREATE_SCHEDULE,
   AgentCapabilities,
-  SUBSCRIBE_AGENT_LABEL,
+  followTermsSchema,
+  subscribeReason,
 } from 'librechat-data-provider';
 import type {
   Agent,
   TAgentsEndpoint,
   TAutomationLimits,
   TToolApprovalPolicy,
+  ToolApprovalGrantBinding,
 } from 'librechat-data-provider';
-import type { HookCallback, LCTool } from '@librechat/agents';
+import type { HookCallback, LCTool, PreToolUseHookOutput } from '@librechat/agents';
 import type { AgentBuilderRunApproval } from '~/agents/builder';
 import type { ToolHolder } from '~/agents/holders';
 import {
@@ -29,9 +32,12 @@ import {
   SCHEDULE_WRITE_TOOL_NAMES,
   SCHEDULE_TOOL_DESCRIPTIONS,
 } from '~/schedules/names';
+import { DEFAULT_HOOK_TIMEOUT_MS, HOOK_TIMEOUT_GRACE_MS } from '~/agents/hitl/hooks';
+import { getToolApprovalExecutionScope } from '~/tools/approval';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
 import { resolveScheduleToolLimits } from './settings';
+import { withTimeout } from '~/utils/promise';
 
 type Roots = readonly (ToolHolder | null | undefined)[];
 
@@ -59,7 +65,7 @@ export interface AutomationToolFamily {
   writes: readonly string[];
   descriptions: Readonly<Record<string, string>>;
   /** Words the question about a call of `asks`. */
-  reason: (
+  reason?: (
     agent: string,
     call: {
       input: Record<string, unknown>;
@@ -92,7 +98,6 @@ export const SUBSCRIBE_FAMILY: AutomationToolFamily = {
   asks: SUBSCRIBE,
   writes: SUBSCRIBE_WRITE_TOOL_NAMES,
   descriptions: SUBSCRIBE_TOOL_DESCRIPTIONS,
-  reason: (agent) => `${SUBSCRIBE_AGENT_LABEL}${agent}`,
   isOwn: isSubscribeTool,
 };
 
@@ -150,6 +155,90 @@ export function resolveRunApproval(input: RunApprovalInput): AgentBuilderRunAppr
   };
 }
 
+export type PreviewFollow = (input: {
+  agentId: string;
+  conversationId?: string;
+  args: Record<string, unknown>;
+  limits?: TAutomationLimits;
+  signal: AbortSignal;
+}) => Promise<object | null>;
+
+const ask = (reason?: string): PreToolUseHookOutput => ({
+  decision: 'ask',
+  allowedDecisions: ['approve', 'reject', 'respond'],
+  ...(reason && { reason }),
+});
+
+async function reviewFollow(
+  preview: PreviewFollow,
+  agent: string,
+  input: Parameters<PreviewFollow>[0],
+  resuming: boolean,
+) {
+  try {
+    // Finish before the SDK converts a timed-out hook into an unverified question.
+    const reply = await withTimeout(
+      preview(input),
+      DEFAULT_HOOK_TIMEOUT_MS - HOOK_TIMEOUT_GRACE_MS,
+    );
+    const terms = followTermsSchema.safeParse(reply && 'terms' in reply && reply.terms);
+    if (terms.success) {
+      // Adding a newly viable call would invalidate every reviewed proposal in this batch.
+      if (resuming) {
+        return { decision: 'deny' as const, reason: 'This follow was not reviewed. Ask again.' };
+      }
+      // Preserve the approved upper bound even if an operator raises the limit during the pause.
+      return {
+        ...ask(subscribeReason(agent, terms.data)),
+        updatedInput: {
+          ...input.args,
+          days: terms.data.days,
+          ...(reply && 'approvalKey' in reply && { approvalKey: reply.approvalKey }),
+        },
+      };
+    }
+    if (reply && ('error' in reply || 'following' in reply)) {
+      return { decision: 'deny' as const, reason: JSON.stringify(reply) };
+    }
+  } catch {
+    // No provider or broker diagnostics belong in the model's answer.
+  }
+  return {
+    decision: 'deny' as const,
+    reason: 'The service cannot be reached at the moment. Try again later.',
+  };
+}
+
+type FollowProposals = Map<string, Record<string, unknown>>;
+
+type ToolInput = Parameters<HookCallback<'PreToolUse'>>[0];
+
+const callKey = ({ runId, executingAgentId, executionContext, toolUseId }: ToolInput) =>
+  JSON.stringify([
+    runId,
+    executingAgentId,
+    getToolApprovalExecutionScope(executionContext),
+    toolUseId,
+  ]);
+
+/** The SDK applies the last host rewrite after all ordinary hooks have run in parallel.
+ * Its final phase can refuse a changed proposal but cannot replace its arguments. */
+export function createFollowCheck(proposals: FollowProposals): HookCallback<'PreToolUse'> {
+  return (call) => {
+    if (call.toolName !== SUBSCRIBE) return {};
+    const key = callKey(call);
+    const proposed = proposals.get(key);
+    if (!proposed) return {};
+    proposals.delete(key);
+    if (isDeepStrictEqual(call.toolInput, proposed)) return {};
+    return {
+      decision: 'deny',
+      reason:
+        'A tool rule changed the follow after its details were checked. Nothing was followed.',
+    };
+  };
+}
+
 /**
  * Words the question for a new automation, or undefined for a run that asks about none: it names
  * the agent that will run and an end that the server adds, which the call's arguments do not. It
@@ -160,22 +249,71 @@ export function createAutomationReview(
   asks: readonly string[],
   agentOf: (
     agentId: string | undefined,
-  ) => Pick<Partial<Agent>, 'name' | 'tool_options'> | undefined,
+  ) => (Pick<Partial<Agent>, 'id' | 'name' | 'tool_options'> & ToolHolder) | undefined,
   config?: RunApprovalInput['config'],
+  preview?: PreviewFollow,
+  conversationId?: string,
+  replay?: ReadonlyMap<string, ToolApprovalGrantBinding | undefined>,
+  proposals?: FollowProposals,
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
-  if (families.length === 0) return undefined;
-  return ({ toolName, toolInput: input, executingAgentId }) => {
+  if (families.length === 0 && !preview) return undefined;
+  return (call, signal) => {
+    const { toolName, toolInput: input, executingAgentId, toolUseId, executionContext } = call;
     const family = families.find((candidate) => candidate.asks === toolName);
-    if (family == null) return {};
+    if (family == null) {
+      // A new call under a remembered or configured allow needs no past approval.
+      if (
+        toolName === SUBSCRIBE &&
+        input.approvalKey != null &&
+        !replay?.has(toolUseId) &&
+        SUBSCRIBE_FAMILY.isOwn(agentOf(executingAgentId)?.toolRegistry?.get(toolName))
+      ) {
+        const { approvalKey: _previous, ...args } = input;
+        return { updatedInput: args };
+      }
+      return {};
+    }
     const agent = agentOf(executingAgentId);
     const name = agent?.name || executingAgentId;
     const limits = agent?.tool_options?.[family.capability]?.limits;
-    return {
-      decision: 'ask',
-      allowedDecisions: ['approve', 'reject', 'respond'],
-      ...(name && { reason: family.reason(name, { input, config, limits }) }),
-    };
+    if (family === SUBSCRIBE_FAMILY) {
+      if (!agent?.id || !preview || !family.isOwn(agent.toolRegistry?.get(toolName))) {
+        return { decision: 'deny', reason: 'Subscriptions are unavailable for this agent.' };
+      }
+      // Resume rebuilds the interrupt to consume the person's answer. Keep it an ask,
+      // including for rejection. Execution rechecks access and can refresh a sign-in.
+      const binding = replay?.get(toolUseId);
+      if (
+        replay?.has(toolUseId) &&
+        (!binding ||
+          (binding.agentId === agent.id &&
+            binding.toolName === toolName &&
+            binding.executionScope === getToolApprovalExecutionScope(executionContext)))
+      ) {
+        return ask();
+      }
+      // A new call may repeat a previous tool result. Only the preview may supply its key.
+      const { approvalKey: _previous, ...args } = input;
+      return reviewFollow(
+        preview,
+        name || agent.id,
+        {
+          agentId: agent.id,
+          conversationId,
+          args,
+          limits,
+          signal,
+        },
+        Boolean(replay?.size),
+      ).then((result) => {
+        if ('updatedInput' in result && result.updatedInput) {
+          proposals?.set(callKey(call), structuredClone(result.updatedInput));
+        }
+        return result;
+      });
+    }
+    return ask(name && family.reason?.(name, { input, config, limits }));
   };
 }
 

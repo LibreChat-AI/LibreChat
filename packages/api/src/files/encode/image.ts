@@ -13,11 +13,17 @@ import type { RequestBody, StrategyFunctions } from '~/types';
 import type { MissingAttachmentHandler } from './utils';
 import type { TurnCaller } from '~/agents/scope';
 import {
+  getFileStream,
+  AttachmentSizeError,
+  skipMissingAttachment,
+  getConfiguredFileSizeLimit,
+} from './utils';
+import {
   getOutboundTimeoutMs,
   outboundRequestBudget,
   configuredRequestBudget,
 } from '~/utils/timeouts';
-import { getFileStream, skipMissingAttachment, getConfiguredFileSizeLimit } from './utils';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { validateImage } from '~/files/validation';
 import { sniffImageMimeType } from '~/files/mime';
 import { runGuardedEncode } from './memoryGuard';
@@ -99,14 +105,16 @@ export async function encodeAndFormatImages(
   params: {
     provider?: string;
     endpoint?: string;
+    agentEndpoint?: string | null;
     imageDetail?: Agents.ImageDetail;
     onMissingFile?: MissingAttachmentHandler;
   },
   { getStrategyFunctions, httpClient }: ImageEncodingDependencies,
   mode?: string,
 ): Promise<ImageResult> {
-  const { provider, endpoint, onMissingFile } = params;
-  const effectiveEndpoint = endpoint ?? provider;
+  const { provider, onMissingFile } = params;
+  const endpoint = params.agentEndpoint ?? params.endpoint;
+  const effectiveEndpoint = endpoint === EModelEndpoint.agents ? provider : (endpoint ?? provider);
   const promises: Array<ImageEntry | Promise<ImageEntry>> = [];
   const encodingMethods: Record<string, ImageStrategy> = {};
   const result: ImageResult = { files: [], image_urls: [] };
@@ -192,12 +200,17 @@ export async function encodeAndFormatImages(
   const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, {
     provider: provider as Providers,
     endpoint: effectiveEndpoint,
+    explicit: true,
   });
-  /** The Google endpoint may be served by Vertex AI, which takes larger files. */
+
+  // A named gateway has no known provider limit. Google can route to Vertex AI.
   const limitsProvider =
     provider === Providers.VERTEXAI && effectiveEndpoint === EModelEndpoint.google
       ? provider
       : (effectiveEndpoint ?? '');
+  const vertex =
+    effectiveEndpoint === EModelEndpoint.anthropic &&
+    usesVertexAI(req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig);
 
   for (const [file, imageContent] of formattedImages) {
     if (missingFiles.has(file)) {
@@ -227,16 +240,18 @@ export async function encodeAndFormatImages(
     if (!isURL) {
       const imageBuffer = Buffer.from(imageContent, 'base64');
       mediaType = sniffImageMimeType(imageBuffer) ?? file.type;
-      if (file.height && file.width) {
-        const validation = await validateImage(
-          imageBuffer,
-          imageBuffer.length,
-          limitsProvider,
-          configuredFileSizeLimit,
-        );
-        if (!validation.isValid) {
-          throw new Error(`Image validation failed for ${file.filename}: ${validation.error}`);
-        }
+      const validation = await validateImage(
+        imageBuffer,
+        imageBuffer.length,
+        limitsProvider,
+        configuredFileSizeLimit,
+        { endpoint: effectiveEndpoint, vertex },
+      );
+      if (validation.limit != null) {
+        throw new AttachmentSizeError(file.file_id, file.filename, validation.limit);
+      }
+      if (!validation.isValid) {
+        throw new Error(`Image validation failed for ${file.filename}: ${validation.error}`);
       }
     }
 

@@ -31,6 +31,7 @@ import { RunRefusal, runQuestion } from './question';
 import { createRunAutomation } from './automation';
 import { signCodeApiToken } from '~/auth/codeapi';
 import { createRunApprovals } from './approvals';
+import { createRunBinding } from './binding';
 import { createRunServers } from './servers';
 import { signRagToken } from '~/crypto/jwt';
 import { createRunAnswer } from './answer';
@@ -190,6 +191,7 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
     servers: createRunServers(ask),
     approvals: createRunApprovals(ask),
     own: createRunOwn(ask),
+    binding: createRunBinding(ask),
     answer: createRunAnswer(ask),
     find: createRunFind(ask),
     automate: createRunAutomation(ask),

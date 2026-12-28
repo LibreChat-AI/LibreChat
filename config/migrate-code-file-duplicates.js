@@ -133,27 +133,28 @@ async function migrateCodeFileDuplicates({ dryRun = true, batchSize = 100 } = {}
         ).lean();
         const taken = new Set(scopeNames.map((file) => file.filename));
 
-        const renames = stale.map((file) => ({
-          file_id: file.file_id,
-          _id: file._id,
-          from: group._id.filename,
-          to: nextAvailableName(group._id.filename, taken),
-        }));
-
-        if (!dryRun) {
-          for (const rename of renames) {
-            await File.updateOne({ _id: rename._id }, { $set: { filename: rename.to } });
+        const renames = results.details.length < DETAIL_SAMPLE_LIMIT ? [] : null;
+        for (const file of stale) {
+          const to = nextAvailableName(group._id.filename, taken);
+          if (!dryRun) {
+            const result = await File.updateOne(
+              { _id: file._id, filename: group._id.filename },
+              { $set: { filename: to } },
+            );
+            if (result.modifiedCount !== 1) {
+              continue;
+            }
           }
-        }
-
-        results.filesRenamed += renames.length;
-        if (results.details.length < DETAIL_SAMPLE_LIMIT) {
-          results.details.push({
-            filename: group._id.filename,
-            conversationId: group._id.conversationId,
-            count: group.count,
-            renames: renames.map(({ file_id, to }) => ({ file_id, to })),
-          });
+          results.filesRenamed++;
+          if (renames?.length === 0) {
+            results.details.push({
+              filename: group._id.filename,
+              conversationId: group._id.conversationId,
+              count: group.count,
+              renames,
+            });
+          }
+          renames?.push({ file_id: file.file_id, to });
         }
       } catch (error) {
         results.errors++;

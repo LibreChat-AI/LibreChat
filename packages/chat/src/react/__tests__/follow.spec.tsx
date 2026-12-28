@@ -3,13 +3,21 @@
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Constants, StepTypes, StepEvents, ContentTypes, QueryKeys } from 'librechat-data-provider';
+import {
+  Constants,
+  StepTypes,
+  StepEvents,
+  ContentTypes,
+  QueryKeys,
+  ToolCallTypes,
+} from 'librechat-data-provider';
 import type { TMessage, ChatEvent } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatStream, ChatTransport, ChatStreamStatus } from '../../core';
 import type { FollowChatOptions } from '../follow';
 import { MAX_RETRIES, getReconnectDelay } from '../../core';
 import { ABSENT_RETRIES, useFollowChat } from '../follow';
+import { useToolProgress } from '../stream/progress';
 
 type TestStream = ChatStream & { push(event: ChatEvent): void; closed: boolean };
 
@@ -206,6 +214,63 @@ describe('useFollowChat', () => {
 
     expect(result.current.status).toBe('ready');
     expect(textOf(result.current.messages)).toEqual(['Hello, stored']);
+  });
+
+  it('keeps how far a running tool is until the tool, the run or the view ends', async () => {
+    const { transport, streams } = createTransport(running);
+    const { unmount } = setup({ transport });
+    const shown = renderHook(() => useToolProgress('task-1:assistant', 'call-1'));
+    const report = (progress: number): ChatEvent => ({
+      type: 'step',
+      data: {
+        event: StepEvents.ON_TOOL_PROGRESS,
+        data: { tool_call_id: 'call-1', runId: 'task-1:assistant', progress, total: 12 },
+      },
+    });
+    const call = { id: 'call-1', name: 'export', type: ToolCallTypes.TOOL_CALL as const };
+    const started: ChatEvent = {
+      type: 'step',
+      data: {
+        event: StepEvents.ON_RUN_STEP,
+        data: {
+          id: 's1',
+          runId: 'task-1:assistant',
+          index: 1,
+          type: StepTypes.TOOL_CALLS,
+          stepDetails: { type: StepTypes.TOOL_CALLS, tool_calls: [{ ...call, args: '' }] },
+          usage: null,
+        },
+      },
+    };
+    const completed: ChatEvent = {
+      type: 'step',
+      data: {
+        event: StepEvents.ON_RUN_STEP_COMPLETED,
+        data: {
+          result: { id: 's1', index: 1, tool_call: { ...call, args: '{}', output: 'done' } },
+        },
+      },
+    };
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => streams[0].push(snapshot('Hel')));
+    act(() => streams[0].push(started));
+    act(() => streams[0].push(report(5)));
+    await settle();
+    expect(shown.result.current).toMatchObject({ progress: 5, total: 12 });
+    act(() => streams[0].push(completed));
+    await settle();
+    shown.rerender();
+    expect(shown.result.current).toBeNull();
+
+    act(() => streams[0].push(report(6)));
+    await settle();
+    shown.rerender();
+    expect(shown.result.current).toMatchObject({ progress: 6 });
+    act(() => streams[0].push(final('Hello')));
+    await settle();
+    shown.rerender();
+    expect(shown.result.current).toBeNull();
+    unmount();
   });
 
   it('says when the list is settled: after a read, and with the frame a generation ended on', async () => {

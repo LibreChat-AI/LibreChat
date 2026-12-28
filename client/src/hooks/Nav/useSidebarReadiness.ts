@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
-import { notifyManager, useQueryClient } from '@tanstack/react-query';
+import { hashQueryKey, notifyManager, useQueryClient } from '@tanstack/react-query';
 import {
   Constants,
   QueryKeys,
@@ -14,7 +14,7 @@ import {
   getConfigDefaults,
 } from 'librechat-data-provider';
 import type { TEndpointsConfig, TStartupConfig } from 'librechat-data-provider';
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import type { TAuthContext } from '~/common';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { AuthContext } from '~/hooks/AuthContext';
@@ -40,6 +40,23 @@ export interface RailReadiness {
 
 export type SearchEnabledStatus = 'pending' | 'enabled' | 'disabled';
 
+/** TanStack v4 hashes the same key for each entry in an exact search. */
+function findQuery<T>(client: QueryClient, key: QueryKey) {
+  const cache = client.getQueryCache();
+  let hash: string | undefined;
+  for (const query of cache.getAll()) {
+    // A custom hash can match before the default entry, even for a different key.
+    if (query.options.queryKeyHashFn != null) {
+      return cache.find<T>(key, { exact: true });
+    }
+    hash ??= hashQueryKey(key);
+    if (query.queryHash === hash) {
+      return cache.get<T>(hash);
+    }
+  }
+  return undefined;
+}
+
 /**
  * Observes whether a React Query entry is still performing its first load without
  * triggering a fetch. Returns `false` once cached data settles, once a first fetch
@@ -51,7 +68,7 @@ export function isQueryInitialPending(
   queryKey: readonly unknown[],
   expectActive = false,
 ): boolean {
-  const query = queryClient.getQueryCache().find(queryKey, { exact: true });
+  const query = findQuery(queryClient, queryKey);
   if (
     query == null ||
     query.state.status !== 'loading' ||
@@ -97,7 +114,7 @@ function isRoleInitialPending(
   if (!roleName || auth.roles[roleName] != null) {
     return false;
   }
-  const roleQuery = queryClient.getQueryCache().find([QueryKeys.roles, roleName], { exact: true });
+  const roleQuery = findQuery(queryClient, [QueryKeys.roles, roleName]);
   return (
     isQueryInitialPending(queryClient, [QueryKeys.roles, roleName], true) ||
     (roleQuery?.state.status === 'success' && roleQuery.state.data != null)
@@ -175,9 +192,7 @@ export function useRailReadiness({
     const rolePending = isRoleInitialPending(queryClient, auth);
     const configKey = startupConfigKey(Boolean(auth.user));
     const startupPending = isQueryInitialPending(queryClient, configKey, true);
-    const endpointsQuery = queryClient
-      .getQueryCache()
-      .find<TEndpointsConfig>([QueryKeys.endpoints], { exact: true });
+    const endpointsQuery = findQuery<TEndpointsConfig>(queryClient, [QueryKeys.endpoints]);
     const endpointsPending = isQueryInitialPending(queryClient, [QueryKeys.endpoints], true);
     const endpointsConfig = endpointsQuery?.state.data;
     const agentsPermissions = role?.permissions?.[PermissionTypes.AGENTS];
@@ -197,7 +212,7 @@ export function useRailReadiness({
       return 0;
     }
 
-    const startupConfig = queryClient.getQueryData<TStartupConfig>(configKey);
+    const startupConfig = findQuery<TStartupConfig>(queryClient, configKey)?.state.data;
 
     let parametersReady = true;
     const interfaceConfig = startupConfig?.interface ?? defaultInterface;
@@ -211,9 +226,10 @@ export function useRailReadiness({
         const userProvidesKey = Boolean(endpointConfig?.userProvide);
         if (isEligibleParamEndpoint) {
           if (userProvidesKey) {
-            const keyQuery = queryClient
-              .getQueryCache()
-              .find<{ expiresAt?: string }>([QueryKeys.name, endpoint], { exact: true });
+            const keyQuery = findQuery<{ expiresAt?: string }>(queryClient, [
+              QueryKeys.name,
+              endpoint,
+            ]);
             const keyReadyInCache = Boolean(
               keyQuery != null &&
                 keyQuery.getObserversCount() > 0 &&
@@ -240,7 +256,7 @@ export function useRailReadiness({
           const convoId = chatMatch[1];
           const convoQuery =
             convoId !== Constants.NEW_CONVO
-              ? queryClient.getQueryCache().find([QueryKeys.conversation, convoId], { exact: true })
+              ? findQuery(queryClient, [QueryKeys.conversation, convoId])
               : undefined;
           const convoSettledWithoutEndpoint =
             convoId !== Constants.NEW_CONVO &&
@@ -261,9 +277,7 @@ export function useRailReadiness({
     const needsMcpDiscovery =
       mcpPermissions?.[Permissions.USE] === true && mcpPermissions?.[Permissions.CREATE] !== true;
     if (needsMcpDiscovery && !isInsightsRoute && !mcpReleasedRef.current.released) {
-      const mcpQuery = queryClient
-        .getQueryCache()
-        .find<Record<string, unknown>>([QueryKeys.mcpServers], { exact: true });
+      const mcpQuery = findQuery<Record<string, unknown>>(queryClient, [QueryKeys.mcpServers]);
       /** Keep Insights held across both catalog warmup (query created while disabled)
        *  and the initial fetch so deferred discovery never renders Insights and retracts it. */
       const mcpDiscoveryPending =
@@ -324,9 +338,7 @@ export function useSearchEnabledStatus(): SearchEnabledStatus {
     if (search.enabled === false) {
       return 'disabled';
     }
-    const query = queryClient.getQueryCache().find<boolean>([QueryKeys.searchEnabled], {
-      exact: true,
-    });
+    const query = findQuery<boolean>(queryClient, [QueryKeys.searchEnabled]);
     if (query == null) {
       return 'disabled';
     }

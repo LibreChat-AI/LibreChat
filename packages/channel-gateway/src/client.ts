@@ -69,6 +69,7 @@ export const slackHomeAgentSchema = z.object({
 });
 
 export const slackHomeSnapshotSchema = z.object({
+  missingAgent: z.boolean().optional(),
   linked: z.boolean(),
   accountLabel: z.string().max(256).optional(),
   botToken: z.string().startsWith('xoxb-').min(6).max(512).optional(),
@@ -101,6 +102,7 @@ export const slackAgentSwitchResultSchema = z.discriminatedUnion('ok', [
   }),
   z.object({
     ok: z.literal(false),
+    missingAgent: z.boolean().optional(),
     error: z.enum(['unlinked', 'not_found', 'ambiguous', 'unauthorized', 'single_agent']),
     agents: z.array(slackHomeAgentSchema).max(100).optional(),
   }),

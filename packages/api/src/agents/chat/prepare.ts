@@ -174,6 +174,7 @@ export interface ChatRunDeps
         | 'payload'
         | 'skillNames'
         | 'resolvedSkills'
+        | 'agentId'
         | 'accessibleSkillIds'
         | 'skillAuthoringAvailable'
         | 'executionProfiles'
@@ -641,9 +642,8 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     },
   });
 
-  /** History priming uses the user's full ACL-accessible skill set (not
-   *  per-agent scoped) because prior turns may reference skills no longer
-   *  in any active agent's scope; the ACL check is the security gate. Each
+  /** History priming applies the run grant to the user's skills. Earlier turns
+   *  can reference skills outside the current agent's selection. Each
    *  selected Code API deployment receives its own upload, and only session
    *  partitions routed to that deployment receive those storage pointers. */
   const executionProfiles = collectCodeExecutionProfileRoutes(agents, {
@@ -660,6 +660,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
           skillNames,
           resolvedSkills: turnSkills.resolvedSkills,
           signal,
+          agentId: primaryConfig.id,
           accessibleSkillIds,
           skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,
           executionProfiles,

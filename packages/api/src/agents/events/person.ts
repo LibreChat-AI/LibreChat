@@ -16,6 +16,7 @@ import {
 import { readPullRequestSettings } from '~/pulls/handler';
 import { eventSettings, sightTtlMs } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { RefreshNeeded } from '~/pulls/oauth';
 import { ProviderError } from './provider';
 import { describe } from './providers';
 
@@ -31,7 +32,9 @@ export type Person = AppConfigUserLike & { id: string };
  */
 export type Unseen = 'unset' | 'unlinked' | 'hidden' | 'unavailable';
 
-export type Sight = { ok: true; value: Seen } | { ok: false; error: { code: Unseen } };
+export type Sight =
+  | { ok: true; value: Seen }
+  | { ok: false; error: { code: Unseen; recovery?: 'refresh' | 'reconnect' } };
 
 /** A person's own sign-in at a provider. */
 export interface Account {
@@ -44,6 +47,7 @@ export interface Account {
 export type Accounts = (
   person: Person,
   settings: EventSettings,
+  preview?: boolean,
 ) => Promise<Account | 'unset' | 'unlinked'>;
 
 type GetAppConfig = (options: GetAppConfigOptions) => Promise<AppConfig>;
@@ -63,7 +67,12 @@ export interface PeopleDeps {
 /** What a provider shows a person themselves, asked with their own sign-in and never the app's. */
 export interface People {
   /** The item as the person sees it now. */
-  see: (person: Person, provider: AgentEventProvider, target: Sought) => Promise<Sight>;
+  see: (
+    person: Person,
+    provider: AgentEventProvider,
+    target: Sought,
+    preview?: boolean,
+  ) => Promise<Sight>;
   /** Whether the person has an account to be asked as, without asking the provider. */
   linked: (
     person: Person,
@@ -106,6 +115,7 @@ export function createPeople(deps: PeopleDeps): People {
     provider: AgentEventProvider,
     target: Sought,
     settings: EventSettings | null,
+    preview?: boolean,
   ): Promise<Sight> {
     const accounts = deps.accounts[provider];
     const source = settings && deps.providers.get(provider, settings);
@@ -115,12 +125,20 @@ export function createPeople(deps: PeopleDeps): People {
       let account: Awaited<ReturnType<Accounts>>;
       let seen: Reply<Seen>;
       try {
-        account = await accounts(person, settings);
+        account = await accounts(person, settings, preview);
         if (typeof account === 'string') return refused(account);
         seen = await source.see(account.token, target);
         if (seen.ok) return seen;
-        if (seen.error.code === 'credential') await account.reject();
+        if (seen.error.code === 'credential') {
+          if (preview) {
+            return { ok: false, error: { code: 'unlinked', recovery: 'reconnect' } };
+          }
+          await account.reject();
+        }
       } catch (error) {
+        if (preview && error instanceof RefreshNeeded) {
+          return { ok: false, error: { code: 'unavailable', recovery: 'refresh' } };
+        }
         logger.warn('[events] A person could not be asked about at a provider', {
           provider,
           ...(error instanceof ProviderError ? { code: error.code } : getSafeErrorMetadata(error)),
@@ -144,8 +162,8 @@ export function createPeople(deps: PeopleDeps): People {
   }
 
   return {
-    async see(person, provider, target) {
-      return look(person, provider, target, eventSettings(await configured(), deps.env));
+    async see(person, provider, target, preview) {
+      return look(person, provider, target, eventSettings(await configured(), deps.env), preview);
     },
     async linked(person, provider) {
       const settings = eventSettings(await configured(), deps.env);
@@ -192,7 +210,7 @@ export function createGitHubAccounts(deps: {
   token: PullRequestUserToken;
 }): Accounts {
   const { env, token } = deps;
-  return async (person, { github }) => {
+  return async (person, { github }, preview) => {
     const settings = await readPullRequestSettings(deps.getAppConfig, person);
     if (
       github == null ||
@@ -205,7 +223,7 @@ export function createGitHubAccounts(deps: {
     ) {
       return 'unset';
     }
-    const held = await token(person.id, settings);
+    const held = await token(person.id, settings, preview);
     if (held == null) return 'unlinked';
     return { token: held, reject: async () => token.reject?.(person.id, settings, held) };
   };

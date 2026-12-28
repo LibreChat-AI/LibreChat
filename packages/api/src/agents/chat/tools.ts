@@ -6,6 +6,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type {
   ToolEndCallback,
+  SkillHost,
   ToolExecuteOptions,
   ToolEndCallbackData,
   EventActorDetachedActionLifecycle,
@@ -100,26 +101,29 @@ export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
     Pick<BackgroundCompletion, 'recoverDeadClaim'>;
   emitAttachment: ToolExecuteOptions['emitAttachment'];
   emitPtcProgress: ToolExecuteOptions['emitPtcProgress'];
-  skillTools: Omit<
-    ToolExecuteOptions,
-    | 'scheduledMCPExecution'
-    | 'runContext'
-    | 'runSignal'
-    | 'foregroundRunId'
-    | 'attachedCommandStepIds'
-    | 'skillCalls'
-    | 'ordinaryToolCancellation'
-    | 'backgroundCompletionResultMaxChars'
-    | 'loadTools'
-    | 'toolEndCallback'
-    | 'eventActorDetachedAction'
-    | 'persistBackgroundCodeResult'
-    | 'backgroundToolCompletion'
-    | 'emitAttachment'
-    | 'emitPtcProgress'
-    | 'onSkillResolved'
-    | 'provisionFiles'
-  >;
+  emitToolProgress: ToolExecuteOptions['emitToolProgress'];
+  skillTools: SkillHost &
+    Omit<
+      ToolExecuteOptions,
+      | 'scheduledMCPExecution'
+      | 'runContext'
+      | 'runSignal'
+      | 'foregroundRunId'
+      | 'attachedCommandStepIds'
+      | 'skillCalls'
+      | 'ordinaryToolCancellation'
+      | 'backgroundCompletionResultMaxChars'
+      | 'loadTools'
+      | 'toolEndCallback'
+      | 'eventActorDetachedAction'
+      | 'persistBackgroundCodeResult'
+      | 'backgroundToolCompletion'
+      | 'emitAttachment'
+      | 'emitPtcProgress'
+      | 'emitToolProgress'
+      | 'onSkillResolved'
+      | 'provisionFiles'
+    >;
   primer: Pick<WorkspaceAttachmentDeps, 'getAuthHeaders' | 'digestFile' | 'recordImport'>;
   createRunFiles: (input: {
     contexts: Map<string, TToolContext>;
@@ -327,6 +331,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     },
     emitAttachment: deps.emitAttachment,
     emitPtcProgress: deps.emitPtcProgress,
+    emitToolProgress: deps.emitToolProgress,
     onSkillResolved: (skill, { agentId }) => {
       if (agentId === run.primaryConfig().id) {
         invokedSkillIdentities.set(skill.id, skill);

@@ -25,8 +25,11 @@ export const markLogoutPending = (): void => {
   }
 };
 
-export const clearLogoutPending = (): void => {
+export const clearLogoutPending = (hint?: string): void => {
   try {
+    if (hint !== undefined && localStorage.getItem(LOGOUT_PENDING_KEY) !== hint) {
+      return;
+    }
     localStorage.removeItem(LOGOUT_PENDING_KEY);
   } catch {
     /* Storage is unavailable. */
@@ -90,6 +93,22 @@ const abortOtherRetries = (): void => {
 
 let retry: { done: Promise<void>; controller: AbortController } | undefined;
 
+/** Sign-ins wait for the original logout just as they wait for a retry. */
+export function trackLogout(controller: AbortController, response: Promise<unknown>): void {
+  const done = response.then(
+    () => undefined,
+    () => undefined,
+  );
+  const entry = { done, controller };
+  retry = entry;
+  shareRetry(done, controller);
+  void done.then(() => {
+    if (retry === entry) {
+      retry = undefined;
+    }
+  });
+}
+
 /**
  * Sends the logout again and settles the mark from the answer. The retry carries no bearer, so a
  * current server answers 401 after its logout route has cleared the session cookies. The retry
@@ -100,6 +119,7 @@ let retry: { done: Promise<void>; controller: AbortController } | undefined;
  */
 export const retryLogout = (request: (signal: AbortSignal) => Promise<unknown>): void => {
   const controller = new AbortController();
+  const hint = currentHint();
   /** A failure while settling keeps the mark; `done` must still resolve, or every later sign-in
    * would wait the full time and the failure would surface as an unhandled rejection. */
   const settle = (answer: () => void): void => {
@@ -113,7 +133,7 @@ export const retryLogout = (request: (signal: AbortSignal) => Promise<unknown>):
     () =>
       settle(() => {
         if (!controller.signal.aborted) {
-          clearLogoutPending();
+          clearLogoutPending(hint);
         }
       }),
     (error?: { response?: { status?: number } }) =>
@@ -122,18 +142,11 @@ export const retryLogout = (request: (signal: AbortSignal) => Promise<unknown>):
           return;
         }
         if (currentHint() === '') {
-          clearLogoutPending();
+          clearLogoutPending(hint);
         }
       }),
   );
-  const entry = { done, controller };
-  retry = entry;
-  shareRetry(done, controller);
-  void done.then(() => {
-    if (retry === entry) {
-      retry = undefined;
-    }
-  });
+  trackLogout(controller, done);
 };
 
 /**

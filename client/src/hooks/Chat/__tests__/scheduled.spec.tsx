@@ -413,6 +413,64 @@ it('reads again when the page starts receiving an answer during the read', async
   expect(texts()).toEqual(['question', 'own', 'answer']);
 });
 
+/** Keeps the next read of the messages open until the test answers it. */
+const holdRead = () => {
+  let finish: (messages: TMessage[]) => void = () => undefined;
+  reads.mockImplementationOnce(() => new Promise<TMessage[]>((resolve) => (finish = resolve)));
+  return (messages: TMessage[]) => finish(messages);
+};
+
+it('keeps a mark that arrives as the read before it is done', async () => {
+  const view = await open();
+  const finish = holdRead();
+  await elsewhere(CHAT);
+
+  const { client } = view;
+  const invalidate = client.invalidateQueries.bind(client);
+  let marked = false;
+  /** The lists are asked for right after the mark is cleared, before the page renders again. */
+  jest.spyOn(client, 'invalidateQueries').mockImplementation((...args: unknown[]) => {
+    if (!marked && JSON.stringify(args[0]).includes(QueryKeys.allConversations)) {
+      marked = true;
+      announceScheduleChange(new QueryClient(), [CHAT]);
+    }
+    return invalidate(...(args as Parameters<typeof invalidate>));
+  });
+  finish([...stored]);
+  await pass(0);
+  expect(marked).toBe(true);
+
+  stored = [...stored, message('answer')];
+  await elsewhere(CHAT);
+  await pass(0);
+  expect(texts()).toEqual(['question', 'answer']);
+});
+
+it('reads again for a mark that arrives during a read', async () => {
+  await open();
+  const finish = holdRead();
+  await elsewhere(CHAT);
+  const older = [...stored];
+
+  stored = [...stored, message('answer')];
+  await elsewhere(CHAT);
+  finish(older);
+  await pass(0);
+  expect(texts()).toEqual(['question', 'answer']);
+});
+
+it('reads again for a mark that arrives while the chat is first loading', async () => {
+  const finish = holdRead();
+  await open();
+  const older = [...stored];
+
+  stored = [...stored, message('answer')];
+  await elsewhere(CHAT);
+  finish(older);
+  await pass(0);
+  expect(texts()).toEqual(['question', 'answer']);
+});
+
 it('shows the answer in each of two tabs', async () => {
   scheduled = { running: true };
   await open();
@@ -462,6 +520,11 @@ describe('when the messages cannot be read after a run', () => {
     await endWithFailedRead();
     await pass((READ_RETRY_LIMIT + 5) * READ_RETRY_MS);
     expect(reads).toHaveBeenCalledTimes(2 + READ_RETRY_LIMIT);
+
+    /** A new mark starts anew: its read, and as many tries as the first one had. */
+    await elsewhere(CHAT);
+    await pass((READ_RETRY_LIMIT + 5) * READ_RETRY_MS);
+    expect(reads).toHaveBeenCalledTimes(2 * (1 + READ_RETRY_LIMIT) + 1);
 
     recover();
     focusManager.setFocused(false);

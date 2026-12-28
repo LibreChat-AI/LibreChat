@@ -94,6 +94,7 @@ export type DeploymentSkill = {
 type SkillLookupOptions = {
   preferUserInvocable?: boolean;
   preferModelInvocable?: boolean;
+  accept?: (skill: SkillDetailRow) => Promise<boolean>;
 };
 
 type SkillSummaryRow = {
@@ -143,6 +144,8 @@ type ListSkillsByAccessParams = {
   search?: string;
   limit: number;
   cursor?: string | null;
+  /** See `ListSkillsByAccessParams.listed` in data-schemas. */
+  listed?: { author?: string; on: string[]; off: string[]; allOn: boolean; without?: string[] };
 };
 
 type ListSkillsByAccessResult = {
@@ -294,6 +297,10 @@ export class DeploymentSkillRegistry {
     return this.list().map((skill) => skill._id);
   }
 
+  idByName(name: string): string | undefined {
+    return this.skillsByName.get(name)?._id.toString();
+  }
+
   hasId(id: SkillId | undefined): boolean {
     return id != null && this.skillsById.has(id.toString());
   }
@@ -346,7 +353,11 @@ export class DeploymentSkillRegistry {
         );
       })
       .filter((skill) => isAfterCursor(skill, cursor))
-      .sort(compareBySkillCursor);
+      .sort(
+        params.listed
+          ? (a, b) => Number(a.name > b.name) - Number(a.name < b.name)
+          : compareBySkillCursor,
+      );
   }
 
   listAlwaysApply(params: ListAlwaysApplyParams): DeploymentSkill[] {
@@ -412,6 +423,10 @@ export function mergeDeploymentSkillIds(ids: Array<SkillId>): Types.ObjectId[] {
     merged.push(oid);
   }
   return merged;
+}
+
+export function getDeploymentSkillIdByName(name: string): string | undefined {
+  return registry.idByName(name);
 }
 
 export function isDeploymentSkillId(id: SkillId | undefined): boolean {
@@ -551,7 +566,9 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
     ): Promise<SkillDetailRow | null> => {
       const deployment = registry.getByName(name, accessibleIds, options);
       if (deployment) {
-        return toSkillDetailRow(deployment);
+        const row = toSkillDetailRow(deployment);
+        /* It keeps its name: one the user may not use does not hand it to a stored skill. */
+        return !options?.accept || (await options.accept(row)) ? row : null;
       }
       const dbSkill = base.getSkillByName
         ? await base.getSkillByName(name, stripDeploymentIds(accessibleIds), options)
@@ -561,6 +578,9 @@ export function createDeploymentSkillMethods<T extends DeploymentSkillBaseMethod
     listSkillsByAccess: async (
       params: ListSkillsByAccessParams,
     ): Promise<ListSkillsByAccessResult> => {
+      if (params.listed) {
+        return listForModel(params, params.listed, base.listSkillsByAccess);
+      }
       const dbResult = base.listSkillsByAccess
         ? await base.listSkillsByAccess({
             ...params,
@@ -1055,6 +1075,35 @@ function validateUniqueNames(skills: DeploymentSkill[]): void {
     }
     seen.add(skill.name);
   }
+}
+
+/** The model's skill list with the deployment skills in it, which come first. */
+async function listForModel(
+  params: ListSkillsByAccessParams,
+  listed: NonNullable<ListSkillsByAccessParams['listed']>,
+  listStored: DeploymentSkillBaseMethods['listSkillsByAccess'],
+): Promise<ListSkillsByAccessResult> {
+  const limit = Math.min(Math.max(1, params.limit || 20), 100);
+  const stored = listStored
+    ? await listStored({
+        ...params,
+        accessibleIds: stripDeploymentIds(params.accessibleIds),
+        listed: { ...listed, without: [...registry.namesByAccess(params.accessibleIds)] },
+      })
+    : { skills: [], has_more: false, after: null };
+  const off = new Set(listed.off);
+  const deployment = registry
+    .listByAccess(params)
+    .filter((skill) => !off.has(skill._id.toString()))
+    .map(toSkillSummaryRow);
+  const invocable = (skill: SkillSummaryRow) => skill.disableModelInvocation !== true;
+  const rows = [...deployment, ...stored.skills];
+  const callable = rows.filter(invocable);
+  return {
+    skills: [...callable, ...rows.filter((skill) => !invocable(skill))].slice(0, limit),
+    has_more: callable.length > limit || stored.has_more,
+    after: null,
+  };
 }
 
 function mergeSkillPage({

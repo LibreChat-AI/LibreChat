@@ -521,4 +521,42 @@ describe('registerDeploymentPluginHooks', () => {
     const log = await fs.promises.readFile(path.join(dataDir, 'oncely', 'once.log'), 'utf8');
     expect(log.trim().split('\n')).toHaveLength(3);
   });
+
+  it.each([
+    { onGuardFailure: undefined, askDecisionSupported: true, decision: 'ask' },
+    { onGuardFailure: undefined, askDecisionSupported: false, decision: 'deny' },
+    { onGuardFailure: 'deny' as const, askDecisionSupported: true, decision: 'deny' },
+    { onGuardFailure: 'allow' as const, askDecisionSupported: true, decision: undefined },
+  ])(
+    'answers for a guard that crashed by the setting ($onGuardFailure, $askDecisionSupported)',
+    async ({ onGuardFailure, askDecisionSupported, decision }) => {
+      const crash = { type: 'command', command: 'exit 1', commandWindows: 'exit 1' };
+      await writePlugin('broken', {
+        hooks: { PreToolUse: [{ hooks: [{ type: 'command' }, crash] }] },
+      });
+      const registry = await initializeDeploymentPlugins({
+        projectRoot: base,
+        env: { DEPLOYMENT_PLUGINS_DIR: pluginsDir, DEPLOYMENT_PLUGIN_DATA_DIR: dataDir },
+        hookCapabilities: getDeploymentPluginHookCapabilities({ DEPLOYMENT_PLUGIN_HOOKS: 'true' }),
+        config: onGuardFailure && { maxLinkedFiles: 0, onGuardFailure },
+      });
+      expect(registry.diagnostics()).toMatchObject([
+        { code: 'hooks_invalid', message: expect.stringContaining('PreToolUse.0.hooks.0') },
+      ]);
+
+      const hooks = new HookRegistry();
+      registerDeploymentPluginHooks({ registry: hooks, askDecisionSupported });
+      const result = await executeHooks({
+        registry: hooks,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-1',
+          toolName: 'deploy',
+          toolInput: {},
+          toolUseId: 'call-1',
+        },
+      });
+      expect(result.decision).toBe(decision);
+    },
+  );
 });

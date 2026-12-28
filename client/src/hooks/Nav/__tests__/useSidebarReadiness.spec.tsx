@@ -80,6 +80,23 @@ const startupWithParams = {
 } as unknown as TStartupConfig;
 
 describe('isQueryInitialPending', () => {
+  it('uses the first matching hash until that entry is removed', () => {
+    const client = createClient();
+    const cache = client.getQueryCache();
+    const key = [QueryKeys.roles, 'Reviewer'];
+    const custom = cache.build(client, {
+      queryKey: [QueryKeys.roles, 'REVIEWER'],
+      queryKeyHashFn: (parts) => JSON.stringify(parts).toLowerCase(),
+    });
+    custom.setState({ fetchStatus: 'fetching' });
+    cache.build(client, { queryKey: key, initialData: {} });
+
+    expect(isQueryInitialPending(client, key)).toBe(true);
+    expect(isQueryInitialPending(client, [QueryKeys.roles, 'Writer'])).toBe(false);
+    cache.remove(custom);
+    expect(isQueryInitialPending(client, key)).toBe(false);
+  });
+
   it('returns false when query is absent, settled, disabled, or failed', async () => {
     const client = createClient();
     expect(isQueryInitialPending(client, ['missing'], true)).toBe(false);

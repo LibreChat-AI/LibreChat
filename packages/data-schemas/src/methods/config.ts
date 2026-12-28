@@ -38,9 +38,12 @@ import {
   CONFIG_KEY_ENCODING_VERSION,
 } from './encoding';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { createResourceLockMethods } from './resourceLock';
 import { isBaseConfigPrincipal } from '~/app/precedence';
 import { isFieldNameRejection } from '~/utils/fields';
 import { principalClauses } from '~/utils/principal';
+import { createUserGroupMethods } from './userGroup';
+import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
 /** A config document as MongoDB returns it, before the binding decodes it. */
@@ -456,8 +459,133 @@ function toPrincipal(
 export function createConfigMethods(mongoose: typeof import('mongoose')) {
   const store = createConfigStore(mongoose);
   const operations = createConfigOperations(store);
+  const locks = createResourceLockMethods(mongoose);
 
   return {
+    /** Two profiles in one partition can affect the same image, even across servers. */
+    withImageConfigLock<T>(
+      tenantId: string | undefined,
+      write: (fence: () => Promise<void>) => Promise<T>,
+    ): Promise<T> {
+      return withStoredLease(locks, 'image-config:' + JSON.stringify(tenantId ?? null), write, {
+        busy: () => new ConfigRevisionConflictError(),
+        unavailable: () => {
+          throw new Error('Image configuration lock unavailable');
+        },
+        releaseFailure: () => logger.warn('Could not release image configuration lock'),
+      });
+    },
+
+    /** Distinct sets of active image profiles that apply together with this write.
+     * Only individual overrides and members of configured groups can add a layer
+     * to a role. A Base write also includes everyone covered by configured roles. */
+    async getImageConfigPeers(
+      principalType: PrincipalType,
+      principalId: string,
+    ): Promise<ConfigRecord[][]> {
+      const partition = tenantPartitionFilter('configStore.imageProfiles');
+      const clauses: object[] = [partition];
+      if (principalType === PrincipalType.USER) {
+        const principals = await createUserGroupMethods(mongoose).getUserPrincipals({
+          userId: principalId,
+        });
+        const peers = principals.filter(
+          ({ principalType: type }) => type === PrincipalType.ROLE || type === PrincipalType.GROUP,
+        );
+        if (!peers.length) return [[]];
+        clauses.push({
+          $or: principalClauses(
+            peers.map((peer) => ({
+              principalType: peer.principalType,
+              principalId: peer.principalId?.toString(),
+            })),
+          ),
+        });
+      }
+      const documents = await mongoose.models.Config.find({
+        $and: clauses,
+        isActive: true,
+        $or: [
+          { 'overrides.fileConfig.imageGeneration': { $exists: true } },
+          { tombstones: /^fileConfig(?:\.imageGeneration(?:\.|$)|$)/ },
+        ],
+      })
+        .select(
+          'principalType principalId priority isActive keyEncoding principalModel overrides.fileConfig.imageGeneration tombstones',
+        )
+        .lean<StoredConfig[]>();
+      const profiles = documents
+        .filter(
+          (doc) =>
+            !isBaseConfigPrincipal(doc) &&
+            !(doc.principalType === principalType && String(doc.principalId) === principalId),
+        )
+        .map(toRecord);
+      if (principalType === PrincipalType.USER) return [profiles];
+      if (!profiles.length) return [];
+      const base = isBaseConfigPrincipal({ principalType, principalId });
+      const byId = new Map(
+        profiles.map((profile) => [profile.principalType + '/' + profile.principalId, profile]),
+      );
+      const ids = (type: PrincipalType) =>
+        profiles.filter((p) => p.principalType === type).map((p) => p.principalId);
+      const groups = ids(PrincipalType.GROUP);
+      if (principalType === PrincipalType.GROUP) groups.push(principalId);
+      const members = new Map<string, string[]>();
+      if (groups.length) {
+        const rows = await mongoose.models.Group.find({ ...partition, _id: { $in: groups } })
+          .select('memberIds')
+          .lean<{ _id: Types.ObjectId; memberIds?: string[] }[]>();
+        for (const group of rows) {
+          for (const member of group.memberIds ?? []) {
+            const memberships = members.get(member) ?? [];
+            memberships.push(group._id.toString());
+            members.set(member, memberships);
+          }
+        }
+      }
+      const users = ids(PrincipalType.USER);
+      const keys = [...members.keys()];
+      const filter = {
+        $and: [partition],
+        ...(!base && principalType === PrincipalType.ROLE ? { role: principalId } : {}),
+        $or: [
+          { _id: { $in: [...users, ...keys.filter((key) => /^[a-f0-9]{24}$/i.test(key))] } },
+          { idOnTheSource: { $in: keys } },
+          ...(base ? [{ role: { $in: ids(PrincipalType.ROLE) } }] : []),
+        ],
+      };
+      const rows = await mongoose.models.User.find(filter)
+        .select('role idOnTheSource')
+        .lean<{ _id: Types.ObjectId; role?: string; idOnTheSource?: string }[]>()
+        .cursor();
+      // Check every role on its own, just as on a role write. The next member
+      // may have no group or individual overrides. Also cover empty profiles.
+      const standalone = base ? new Set(profiles) : undefined;
+      const sets = new Map<string, ConfigRecord[]>();
+      for await (const row of rows) {
+        const id = row._id.toString();
+        const memberships = members.get(row.idOnTheSource || id) ?? [];
+        if (principalType === PrincipalType.GROUP && !memberships.includes(principalId)) continue;
+        const applicable = [
+          'role/' + row.role,
+          'user/' + id,
+          ...memberships.map((group) => 'group/' + group),
+        ]
+          .map((key) => byId.get(key))
+          .filter((profile): profile is ConfigRecord => profile != null);
+        if (standalone) {
+          for (const profile of applicable) {
+            if (profile.principalType !== PrincipalType.ROLE) standalone.delete(profile);
+          }
+        }
+        if (principalType === PrincipalType.GROUP || applicable.length)
+          sets.set(applicable.map((p) => p._id).join(','), applicable);
+      }
+      if (standalone) for (const profile of standalone) sets.set(profile._id, [profile]);
+      return [...sets.values()];
+    },
+
     /** The documents the store lists, in merge precedence order (`compareConfigPrecedence`). */
     listAllConfigs: (
       filter?: { isActive?: boolean },

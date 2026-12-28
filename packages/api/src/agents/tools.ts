@@ -120,6 +120,15 @@ export function requiresCodeExecutionCapabilities(names: readonly string[]): boo
   );
 }
 
+/** Whether a tool works in a code environment, which a shared-file run holds to its own. */
+export function isRunFileCodeTool(name: string): boolean {
+  return (
+    requiresCodeExecutionCapabilities([name]) ||
+    isCodeFileToolName(name) ||
+    name === AgentConstants.SKILL_TOOL
+  );
+}
+
 /** Tools that consume shared code, search, or image resources need current file records. */
 export function isFileResourceToolName(name: string): boolean {
   return (

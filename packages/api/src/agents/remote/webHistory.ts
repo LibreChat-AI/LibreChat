@@ -24,6 +24,7 @@ import { extractFileContext } from '~/files/context';
 import { addMessageExtras } from '../historyPrompt';
 import { sortMessageFiles } from '../files/media';
 import { countTokens } from '~/utils/tokenizer';
+import { readTextPolicy } from '../policy';
 
 /** The agent that answers, with what its setup settled about the files of earlier turns. */
 export type WebHistoryAgent = DocumentRecipient & {
@@ -169,7 +170,7 @@ export async function restoreWebMessages<T extends InternalMessage & WebMessageE
       const message = formatMessage({
         message: { role: row.role, content: row.content, documents: media },
       }) as PromptRow;
-      addMessageExtras(message, { ...row, ...context }, row.files);
+      addMessageExtras(message, { ...row, ...context }, row.files, readTextPolicy(host.req.config));
       return { ...row, content: message.content };
     }),
   );

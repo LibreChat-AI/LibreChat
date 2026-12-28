@@ -23,11 +23,15 @@
  * fix and would require a distributed lock (e.g., Redis SETNX) around registration.
  */
 
+import { Keyv } from 'keyv';
 import type { OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { IUser } from '@librechat/data-schemas';
 import type { OAuthTestServer } from './helpers/oauthTestServer';
+import type { MCPOAuthTokens } from '~/mcp/oauth';
 import { InMemoryTokenStore, createOAuthMCPServer } from './helpers/oauthTestServer';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPOAuthHandler, MCPTokenStorage } from '~/mcp/oauth';
+import { FlowStateManager } from '~/flow/manager';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -108,6 +112,124 @@ describe('MCPOAuthHandler - client registration reuse on reconnection', () => {
   });
 
   describe('Client reuse via findToken on reconnection', () => {
+    it.each(['redirect', 'exchange'])(
+      'uses resource scopes on retry after invalid_scope at %s',
+      async (stage) => {
+        server = await createOAuthMCPServer({
+          issueRefreshTokens: true,
+          resourceScopes: ['read'],
+          scopesSupported: ['read', 'offline_access'],
+          rejectOfflineAccess: 'exchange',
+        });
+        const flows = new FlowStateManager<MCPOAuthTokens>(new Keyv(), {
+          ttl: 30000,
+          retainedFailureTypes: ['mcp_oauth'],
+          ci: true,
+        });
+        const signIn = MCPConnectionFactory.openStoredSignIn(
+          { serverName: 'test-server', serverConfig: { type: 'streamable-http', url: server.url } },
+          { user: { id: 'user-1' } as IUser, flowManager: flows, useOAuth: true },
+        );
+        const url = new URL((await signIn.begin())!);
+        const first = url.searchParams;
+        expect(first.get('scope')).toBe('read offline_access');
+        const id = MCPOAuthHandler.generateFlowId('user-1', 'test-server');
+        if (stage === 'exchange') {
+          const response = await fetch(url, { redirect: 'manual' });
+          const code = new URL(response.headers.get('location')!).searchParams.get('code')!;
+          await expect(MCPOAuthHandler.completeOAuthFlow(id, code, flows, {})).rejects.toThrow(
+            'invalid_scope',
+          );
+        } else {
+          const flow = await flows.getFlowState(id, 'mcp_oauth');
+          await flows.failFlowIfCurrent(
+            id,
+            'mcp_oauth',
+            flow!.createdAt,
+            first.get('state')!,
+            'invalid_scope',
+          );
+        }
+        const retry = new URL((await signIn.begin())!).searchParams;
+        await flows.failFlow(id, 'mcp_oauth', 'cancelled');
+        expect(retry.get('scope')).toBe('read');
+        expect(retry.has('prompt')).toBe(false);
+        const resumed = new URL((await signIn.begin())!).searchParams;
+        await flows.failFlow(id, 'mcp_oauth', 'invalid_scope');
+        expect(resumed.get('scope')).toBe('read');
+        const fresh = new URL((await signIn.begin())!).searchParams;
+        await flows.failFlow(id, 'mcp_oauth', 'cancelled');
+        expect(fresh.get('scope')).toBe('read offline_access');
+      },
+    );
+
+    it.each([false, true])(
+      'keeps sign-in working when upgrading a resource-only client (refused: %s)',
+      async (rejectOfflineAccess) => {
+        server = await createOAuthMCPServer({
+          issueRefreshTokens: true,
+          rejectOfflineAccess: rejectOfflineAccess ? 'registration' : undefined,
+          resourceScopes: ['read'],
+          scopesSupported: ['read', 'write', 'offline_access'],
+        });
+        const url = server.url;
+        const store = new InMemoryTokenStore();
+        const start = (config?: Parameters<typeof MCPOAuthHandler.initiateOAuthFlow>[4]) =>
+          MCPOAuthHandler.initiateOAuthFlow(
+            'test-server',
+            url,
+            'user-1',
+            {},
+            config,
+            undefined,
+            store.findToken,
+          );
+        const save = ({ flowMetadata: flow }: Awaited<ReturnType<typeof start>>) =>
+          MCPTokenStorage.storeTokens({
+            userId: 'user-1',
+            serverName: 'test-server',
+            tokens: { access_token: 'test-token', token_type: 'Bearer' },
+            createToken: store.createToken,
+            updateToken: store.updateToken,
+            findToken: store.findToken,
+            clientInfo: flow.clientInfo,
+            metadata: MCPOAuthHandler.buildStoredClientMetadata(
+              flow.metadata,
+              flow.resourceMetadata,
+              flow.serverUrl,
+              flow.clientSource,
+            ),
+          });
+
+        const fixed = await start({ client_id: 'configured' });
+        expect(new URL(fixed.authorizationUrl).searchParams.get('scope')).toBe('read');
+        const original = await start({ scope: '' });
+        expect(new URL(original.authorizationUrl).searchParams.get('scope')).toBe('read');
+        await save(original);
+
+        const upgraded = await start();
+        const params = new URL(upgraded.authorizationUrl).searchParams;
+        const id = params.get('client_id')!;
+        if (rejectOfflineAccess) {
+          expect(id).toBe(original.flowMetadata.clientInfo?.client_id);
+          expect(params.get('scope')).toBe('read');
+          expect(params.has('prompt')).toBe(false);
+          return;
+        }
+        expect(id).not.toBe(original.flowMetadata.clientInfo?.client_id);
+        expect(server.registeredClients.get(id)?.scope).toBe('read offline_access');
+        expect(params.get('scope')).toBe('read offline_access');
+        expect(params.get('prompt')).toBe('consent');
+        await save(upgraded);
+
+        const next = await start({ skip_offline_access_consent_prompt: true });
+        const reconnect = new URL(next.authorizationUrl).searchParams;
+        expect(reconnect.get('client_id')).toBe(id);
+        expect(reconnect.get('scope')).toBe('read offline_access');
+        expect(reconnect.has('prompt')).toBe(false);
+      },
+    );
+
     it('should reuse an existing client registration when findToken returns stored client info', async () => {
       server = await createOAuthMCPServer({ tokenTTLMs: 60000 });
       const tokenStore = new InMemoryTokenStore();

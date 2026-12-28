@@ -1,5 +1,18 @@
 import { getRunStepDurationLabels, getElapsedDurationLabels } from '../duration';
 
+it('follows numbering system changes and fallback locales across settled and elapsed labels', () => {
+  for (const language of ['ar-EG', 'ar-EG-u-nu-latn', undefined, 'zz-ZZ', 'ar-EG']) {
+    const formatter = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
+    expect(getRunStepDurationLabels(1400, language).values).toEqual({ 0: formatter.format(1.4) });
+    expect(getElapsedDurationLabels(90_000, language)).toEqual({
+      key: 'com_ui_duration_minutes',
+      values: { 0: formatter.format(1), 1: formatter.format(30) },
+      announcedKey: 'com_ui_elapsed_announced_minutes',
+      announcedValues: { count: 2, value: formatter.format(2) },
+    });
+  }
+});
+
 describe('getRunStepDurationLabels', () => {
   describe('under ten seconds', () => {
     it('keeps one decimal, where the tenth still distinguishes two durations', () => {

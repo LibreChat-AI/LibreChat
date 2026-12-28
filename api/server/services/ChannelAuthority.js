@@ -23,6 +23,7 @@ module.exports = createChannelApplicationAuthority({
     findUser: db.findUser,
     isPrincipalActive: db.isAgentTriggerPrincipalActive,
   }),
+  textKeys: { store: db, getKey: () => process.env.CREDS_KEY ?? '' },
   channels: db,
   identityStorage: createChannelIdentityStorage(mongoose),
   homeStorage: createSlackHomeStorage(mongoose),

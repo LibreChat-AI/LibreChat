@@ -1,4 +1,8 @@
-import { hasToolCallErrorPrefix, stripToolCallErrorPrefix } from 'librechat-data-provider';
+import {
+  ImageDelivery,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
+} from 'librechat-data-provider';
 
 /** The feedback a call gets when its input fails schema validation: the SDK
  *  returns it to the model as a plain `Error:` block closed by this sentence,
@@ -111,6 +115,14 @@ export function extractText(raw: string, variant: OutputVariant = 'default'): Ex
  *  that decide a panel is worth showing use it, so the two cannot disagree. */
 export function hasRenderableOutput(raw?: string | null): boolean {
   return extractText(raw ?? '').text.length > 0;
+}
+
+export function imageVerdict(
+  output: string | null | undefined,
+  localize: (key: 'com_ui_image_not_saved' | 'com_ui_image_partial_save') => string,
+): string | undefined {
+  if (output?.startsWith(ImageDelivery.failed)) return localize('com_ui_image_not_saved');
+  if (output?.startsWith(ImageDelivery.partial)) return localize('com_ui_image_partial_save');
 }
 
 /** The opening line of an error, for a peek row that has one line to spend. */

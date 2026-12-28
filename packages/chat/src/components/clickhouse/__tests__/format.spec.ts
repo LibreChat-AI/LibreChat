@@ -83,6 +83,16 @@ describe('formatValue', () => {
     expect(formatValue(1234.5, labels)).toMatch(/^1.?234.5$/);
   });
 
+  it('keeps signs, precision and exponent notation across a batch of cells', () => {
+    for (const value of [-0, 0, 1234567.890123, 0.0000012345678901234567, 1e20]) {
+      expect(formatValue(value, labels)).toBe(
+        value.toLocaleString(undefined, { maximumFractionDigits: 20 }),
+      );
+    }
+    expect(formatValue(1e-7, labels)).toBe('1e-7');
+    expect(formatValue(1e21, labels)).toBe('1e+21');
+  });
+
   it('keeps text and writes an object as JSON, whatever its keys are', () => {
     expect(formatValue('hello', labels)).toBe('hello');
     expect(formatValue({ a: 1 }, labels)).toBe('{"a":1}');

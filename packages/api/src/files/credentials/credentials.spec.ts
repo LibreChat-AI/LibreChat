@@ -255,6 +255,15 @@ describe('Content Credentials on generated images', () => {
     });
   });
 
+  it('signs the labelled result when a stored conflict prevents keeping the original', async () => {
+    const image = await prepare(original, 'flux', {
+      keepOriginal: true,
+      watermark: { enabled: true },
+      contentCredentials: { enabled: true },
+    });
+    await expect(readRecord(image.buffer)).resolves.toMatchObject({ state: 'Valid' });
+  });
+
   it('leaves images alone when off, for MCP by default, and with keepOriginal', async () => {
     const off = await prepare(original, 'flux', { percentage: 100 });
     const plain = off.buffer;
