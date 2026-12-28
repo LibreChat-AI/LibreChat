@@ -720,7 +720,7 @@ describe('getUserFacingGenerationError', () => {
     ).toBe(JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }));
   });
 
-  it('keeps the host-authored message of a content policy block under protection', () => {
+  it('keeps what a content filter found next to its sentence under protection', () => {
     const error = new ContentFilterError({
       detectorId: 'pii-pattern',
       ruleId: 'bearer_header',
@@ -731,9 +731,19 @@ describe('getUserFacingGenerationError', () => {
       fragmentId: 'generated-file',
       fragmentPath: '/content',
     });
-    expect(
-      getUserFacingGenerationError(new Error('wrapped', { cause: error }), protectedConfig, 'x'),
-    ).toBe('Submitted content contains a Bearer token. Remove it and try again.');
+    const text = getUserFacingGenerationError(
+      new Error('wrapped', { cause: error }),
+      protectedConfig,
+      'x',
+    );
+    expect(JSON.parse(text)).toEqual({
+      error: 'content_filter_block',
+      message: 'Submitted content contains a Bearer token. Remove it and try again.',
+      source: 'file',
+      field: 'content',
+      rule: 'bearer_header',
+      started: true,
+    });
   });
 });
 
