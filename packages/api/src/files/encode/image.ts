@@ -105,20 +105,16 @@ export async function encodeAndFormatImages(
   params: {
     provider?: string;
     endpoint?: string;
+    agentEndpoint?: string | null;
     imageDetail?: Agents.ImageDetail;
     onMissingFile?: MissingAttachmentHandler;
   },
   { getStrategyFunctions, httpClient }: ImageEncodingDependencies,
   mode?: string,
 ): Promise<ImageResult> {
-  const { provider, endpoint, onMissingFile } = params;
+  const { provider, onMissingFile } = params;
+  const endpoint = params.agentEndpoint ?? params.endpoint;
   const effectiveEndpoint = endpoint === EModelEndpoint.agents ? provider : (endpoint ?? provider);
-  // A named gateway uses its own fileConfig but the backing client's image limits.
-  const limitsProvider =
-    effectiveEndpoint === EModelEndpoint.anthropic ||
-    (effectiveEndpoint === EModelEndpoint.google && provider !== Providers.VERTEXAI)
-      ? effectiveEndpoint
-      : (provider ?? effectiveEndpoint ?? '');
   const promises: Array<ImageEntry | Promise<ImageEntry>> = [];
   const encodingMethods: Record<string, ImageStrategy> = {};
   const result: ImageResult = { files: [], image_urls: [] };
@@ -207,6 +203,11 @@ export async function encodeAndFormatImages(
     explicit: true,
   });
 
+  // A named gateway has no known provider limit. Google can route to Vertex AI.
+  const limitsProvider =
+    provider === Providers.VERTEXAI && effectiveEndpoint === EModelEndpoint.google
+      ? provider
+      : (effectiveEndpoint ?? '');
   const vertex =
     effectiveEndpoint === EModelEndpoint.anthropic &&
     usesVertexAI(req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig);
@@ -243,7 +244,8 @@ export async function encodeAndFormatImages(
         imageBuffer,
         imageBuffer.length,
         limitsProvider,
-        configuredFileSizeLimit,
+        // As in the replay filter, zero imposes no admin cap. Provider limits still apply.
+        configuredFileSizeLimit || undefined,
         { endpoint: effectiveEndpoint, vertex },
       );
       if (validation.limit != null) {

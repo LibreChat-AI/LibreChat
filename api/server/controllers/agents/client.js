@@ -1916,7 +1916,8 @@ class AgentClient extends BaseClient {
       attachments,
       {
         provider: this.options.agent.provider,
-        endpoint: this.options.agent.endpoint ?? this.options.endpoint,
+        endpoint: this.options.endpoint,
+        agentEndpoint: this.options.agent.endpoint,
         imageDetail: this.options.imageDetail,
         onMissingFile,
       },

@@ -100,7 +100,7 @@ describe('provider attachment limits alongside fileConfig', () => {
     ).resolves.toHaveProperty('image_urls.length', 1);
   });
 
-  it('uses the hosted image limit on Vertex and native Anthropic gateways', async () => {
+  it('applies the smaller Claude limit on Vertex but only written limits on named gateways', async () => {
     const content = png.subarray(0, 6 * MB);
     const send = (endpoint: string, req = reqWith(unrelated)) =>
       encodeAndFormatImages(
@@ -113,7 +113,11 @@ describe('provider attachment limits alongside fileConfig', () => {
 
     await expect(send('anthropic')).resolves.toHaveProperty('image_urls.length', 1);
     await expect(send('anthropic', onVertex)).rejects.toThrow('is over the 5 MB limit');
-    await expect(send('Gateway')).rejects.toThrow('is over the 5 MB limit');
+    await expect(send('Gateway')).resolves.toHaveProperty('image_urls.length', 1);
+    const unlimited = reqWith({ endpoints: { Gateway: { fileSizeLimit: 0 } } });
+    await expect(send('Gateway', unlimited)).resolves.toHaveProperty('image_urls.length', 1);
+    const configured = reqWith({ endpoints: { Gateway: { fileSizeLimit: 4 } } });
+    await expect(send('Gateway', configured)).rejects.toThrow('is over the 4 MB limit');
   });
 
   it('holds Anthropic on Vertex AI to its smaller request', async () => {
