@@ -35,6 +35,8 @@ interface CompletionOutput {
   complete(
     usage: CompletionUsage,
     finish: ChatCompletionChoice['finish_reason'],
+    /** The context and the cost of the run, for a stored answer. */
+    record?: StorageArgs[7],
   ): Promise<ChatCompletionResponse | undefined>;
 }
 
@@ -88,7 +90,7 @@ export function createChatCompletionOutput(input: {
         writeSSE(writer, createChunk(context, { reasoning: value }));
       }
     },
-    async complete(usage, finish) {
+    async complete(usage, finish, record) {
       if (!aggregator) return;
       const completion = buildNonStreamingResponse(
         context,
@@ -109,6 +111,7 @@ export function createChatCompletionOutput(input: {
           input.storage,
           signal,
           input.keyId,
+          record,
         );
       }
       return completion;

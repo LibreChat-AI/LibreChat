@@ -50,6 +50,7 @@ cache: true
 #   onGuardFailure: ask # What happens to a tool call when a plugin's guard crashes, gives no usable
 #                       # answer or takes too long: `ask` the person (refused where nobody can be
 #                       # asked), `deny` or `allow`. A plugin can demand more for its guard, never less.
+#                       # A guard whose shell cannot start is refused under every setting.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
@@ -2892,8 +2893,9 @@ endpoints:
 #       action: audit # `block` (default), `audit`, or opt-in `redact`
 #       # `redact` needs the field `text` and a valid CREDS_KEY. A match in an edit, a file, a quote,
 #       # an API request, a scheduled run or another field is blocked. The sender keeps seeing the
-#       # original, which is stored encrypted with CREDS_KEY and deleted with the message; changing
-#       # that key makes stored originals unreadable. The model, shares and exports get the marker.
+#       # original, which is stored encrypted and deleted with the message. Every user has a key of
+#       # their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored originals
+#       # unreadable until the old value is back. The model, shares and exports get the marker.
 #       # maxCharacters: 65536 # bounded total inspected text per transformation session
 #       # maxMatches: 256 # bounded matches per transformation session
 #       # Custom patterns may set category: email, phone, name, payment_card, bank_account,

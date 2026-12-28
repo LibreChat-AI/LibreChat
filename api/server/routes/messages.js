@@ -136,6 +136,7 @@ router.post(
   createPrivateTextView({
     read: db.getPrivateMessageTexts,
     getKey: () => process.env.CREDS_KEY ?? '',
+    store: db,
   }),
 );
 

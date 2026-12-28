@@ -43,11 +43,16 @@ import {
   completeOpenAIToolCalls,
 } from '../openai/handlers';
 import {
+  createRemoteRun,
+  createRemoteMeter,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
+} from './run';
+import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
 } from '~/middleware/modelBoundContent';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
-import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { createOwnedToolEndHandler, createToolExecuteHandler } from '../handlers';
 import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
@@ -549,6 +554,7 @@ export async function runRemoteChat(
       }
 
       const collectedUsage: UsageMetadata[] = [];
+      const meter = createRemoteMeter(request, setup, services, deps);
       const runFiles = runFileTurn?.bind({
         contexts: agentToolContexts,
         createdAt: execution.createdAt,
@@ -619,7 +625,9 @@ export async function runRemoteChat(
             const usage = getModelEndUsage(data?.output);
             if (usage) {
               const agentContext = graph?.getAgentContext?.(metadata);
-              collectedUsage.push(deps.contextualizeModelUsage(usage, metadata, agentContext));
+              const used = deps.contextualizeModelUsage(usage, metadata, agentContext);
+              collectedUsage.push(used);
+              meter?.add(used, { output: data?.output, runId: responseId });
             }
           },
         },
@@ -663,6 +671,7 @@ export async function runRemoteChat(
             resolvedFiles: modelBoundFiles,
           }),
           collectedUsage,
+          meter,
           options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
           settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
@@ -676,7 +685,7 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage, finish);
+      const result = await completion.complete(usage, finish, run.readUsage());
 
       // Finalize response
       const duration = Date.now() - receivedAt;

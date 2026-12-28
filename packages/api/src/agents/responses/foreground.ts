@@ -35,6 +35,7 @@ import type { McpIdentityAgent } from '../mcpIdentity';
 import type { SkillPrimeContentPart } from '../skills';
 import type { EventTrigger } from '../events/turn';
 import type { InternalMessage } from './service';
+import type { UsageRecord } from '../meter';
 import {
   ResponsePersistenceError,
   selectResponseHistory,
@@ -43,11 +44,11 @@ import {
   pendingResponseCalls,
 } from './persistence';
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
+import { responseContextMeta, responseSignatures, responseUsageRecord } from './types';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
-import { responseContextMeta, responseSignatures } from './types';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
@@ -367,7 +368,7 @@ export function projectStoredResponseMessage(
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
-  metadata: {
+  metadata: UsageRecord & {
     thoughtSignatures?: GoogleThoughtSignatures;
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
@@ -392,6 +393,7 @@ export function projectStoredResponseMessage(
     parentMessageId,
     metadata: {
       ...(response[responseSignatures] && { thoughtSignatures: response[responseSignatures] }),
+      ...response[responseUsageRecord],
       responseReceipt: {
         ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),

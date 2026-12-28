@@ -9,9 +9,9 @@ import type { PluginHookHandler } from './schema';
 import type { ProcessResult } from './process';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { describeExit, runProcess } from './process';
 import { PluginHookFailure } from './guard';
 import { windowsCommand } from './windows';
-import { runProcess } from './process';
 
 const MAX_REASON_LENGTH = 2_000;
 const MAX_ADDITIONAL_CONTEXT_LENGTH = 32_768;
@@ -29,7 +29,8 @@ const STOP_DECISIONS: ReadonlySet<string> = new Set<StopDecision>(['continue', '
 const TOOL_INPUT_DECISIONS: ReadonlySet<string> = new Set([...TOOL_DECISIONS, 'approve', 'block']);
 const STOP_INPUT_DECISIONS: ReadonlySet<string> = STOP_DECISIONS;
 const STDOUT_CONTEXT_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'UserPromptSubmit']);
-const PASSTHROUGH_ENV_VARS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ'] as const;
+/** PowerShell needs `PATHEXT` to find and run programs. */
+const PASSTHROUGH_ENV_VARS = ['PATH', 'PATHEXT', 'HOME', 'LANG', 'LC_ALL', 'TZ'] as const;
 
 interface EventTraits {
   /** Whether the matcher queries a runtime tool name, enabling alias translation. */
@@ -552,7 +553,7 @@ function parseCompletion(
     return { preventContinuation: true, ...(reason && { stopReason: reason }) };
   }
   if (completion.code !== 0) {
-    throw new PluginHookFailure(`exited with status ${completion.code}`);
+    throw new PluginHookFailure(describeExit(completion.code));
   }
   const stdout = completion.stdout.trim();
   if (!stdout) {

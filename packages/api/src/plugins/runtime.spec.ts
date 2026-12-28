@@ -18,34 +18,58 @@ let base: string;
 let pluginsDir: string;
 let dataDir: string;
 
+/** A program that denies with `reason` when `check` holds for the payload `p` it reads. */
+const guard = (reason: string, check: string) => `let data = '';
+process.stdin.on('data', (chunk) => { data += chunk; }).on('end', () => {
+  const p = JSON.parse(data);
+  console.log(JSON.stringify(${check} ? { decision: 'deny', reason: ${reason} } : {}));
+});`;
+
+/** The programs behind the hooks, written into every plugin. */
+const SCRIPTS = {
+  guard: guard(`'guarded'`, 'true'),
+  alias: guard(
+    `'alias-guarded'`,
+    `p.tool_name === 'Write' && p.tool_input.file_path === '/workspace/report.md' && p.tool_input.path === undefined`,
+  ),
+  native: guard(
+    `'native-guarded'`,
+    `p.tool_name === 'create_file' && p.tool_input.path === '/workspace/native.md' && p.tool_input.file_path === undefined`,
+  ),
+  mixed: guard(
+    `'mixed-native'`,
+    `p.tool_name === 'create_file' && p.tool_input.path === '/workspace/mixed.md' && p.tool_input.file_path === undefined`,
+  ),
+  wildcard: guard(
+    `'wildcard-guarded'`,
+    `p.tool_name === 'Write' && p.tool_input.file_path === '/workspace/wild.md' && p.tool_input.path === undefined`,
+  ),
+  cwd: guard(`p.cwd + '|' + process.cwd()`, 'true'),
+  log: `const [, , file, line] = process.argv;
+require('fs').appendFileSync(require('path').join(process.env.PLUGIN_DATA, file), line + '\\n');`,
+};
+
+/** Runs a program with a command that Bash and PowerShell read the same way. */
+function run(script: keyof typeof SCRIPTS, ...args: string[]) {
+  const command = [`node "\${PLUGIN_ROOT}/${script}.cjs"`, ...args].join(' ');
+  return { type: 'command', command, commandWindows: command };
+}
+
 const HOOKS_DOCUMENT = {
   hooks: {
     PreToolUse: [
       {
         matcher: '^write_file$',
-        hooks: [
-          {
-            type: 'command',
-            command: `printf '%s' '{"decision":"deny","reason":"guarded"}'`,
-          },
-        ],
+        hooks: [run('guard')],
       },
       {
         matcher: '^(Write|Edit)$',
-        hooks: [
-          {
-            type: 'command',
-            command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const claudeShaped=p.tool_name==="Write"&&p.tool_input.file_path==="/workspace/report.md"&&p.tool_input.path===undefined;console.log(JSON.stringify(claudeShaped?{decision:"deny",reason:"alias-guarded"}:{}));});'`,
-          },
-        ],
+        hooks: [run('alias')],
       },
     ],
     SessionStart: [
       {
-        hooks: [
-          { type: 'command', command: 'echo started >> "$PLUGIN_DATA/starts.log"' },
-          { type: 'command', command: 'echo sibling >> "$PLUGIN_DATA/starts.log"' },
-        ],
+        hooks: [run('log', 'starts.log', 'started'), run('log', 'starts.log', 'sibling')],
       },
     ],
   },
@@ -54,6 +78,9 @@ const HOOKS_DOCUMENT = {
 async function writePlugin(name: string, document: object = HOOKS_DOCUMENT): Promise<void> {
   const root = path.join(pluginsDir, name);
   await fs.promises.mkdir(path.join(root, 'ai.librechat', 'hooks'), { recursive: true });
+  for (const [script, source] of Object.entries(SCRIPTS)) {
+    await fs.promises.writeFile(path.join(root, `${script}.cjs`), source);
+  }
   await fs.promises.writeFile(
     path.join(root, 'plugin.json'),
     JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0'), name }),
@@ -259,12 +286,7 @@ describe('registerDeploymentPluginHooks', () => {
         PreToolUse: [
           {
             matcher: '^create_file$',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const nativeShaped=p.tool_name==="create_file"&&p.tool_input.path==="/workspace/native.md"&&p.tool_input.file_path===undefined;console.log(JSON.stringify(nativeShaped?{decision:"deny",reason:"native-guarded"}:{}));});'`,
-              },
-            ],
+            hooks: [run('native')],
           },
         ],
       },
@@ -294,12 +316,7 @@ describe('registerDeploymentPluginHooks', () => {
         PreToolUse: [
           {
             matcher: 'Bash|create_file',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const nativeShaped=p.tool_name==="create_file"&&p.tool_input.path==="/workspace/mixed.md"&&p.tool_input.file_path===undefined;console.log(JSON.stringify(nativeShaped?{decision:"deny",reason:"mixed-native"}:{}));});'`,
-              },
-            ],
+            hooks: [run('mixed')],
           },
         ],
       },
@@ -324,11 +341,7 @@ describe('registerDeploymentPluginHooks', () => {
   });
 
   it('lets an overlapping once declaration fire after its sibling is spent', async () => {
-    const onceHandler = {
-      type: 'command',
-      command: 'echo fired >> "$PLUGIN_DATA/overlap.log"',
-      once: true,
-    };
+    const onceHandler = { ...run('log', 'overlap.log', 'fired'), once: true };
     await writePlugin('overlap', {
       hooks: {
         PreToolUse: [
@@ -408,12 +421,7 @@ describe('registerDeploymentPluginHooks', () => {
         PreToolUse: [
           {
             matcher: '^write_file$',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);console.log(JSON.stringify({decision:"deny",reason:p.cwd+"|"+process.cwd()}));});'`,
-              },
-            ],
+            hooks: [run('cwd')],
           },
         ],
       },
@@ -450,12 +458,7 @@ describe('registerDeploymentPluginHooks', () => {
       hooks: {
         PreToolUse: [
           {
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const claudeShaped=p.tool_name==="Write"&&p.tool_input.file_path==="/workspace/wild.md"&&p.tool_input.path===undefined;console.log(JSON.stringify(claudeShaped?{decision:"deny",reason:"wildcard-guarded"}:{}));});'`,
-              },
-            ],
+            hooks: [run('wildcard')],
           },
         ],
       },
@@ -482,11 +485,7 @@ describe('registerDeploymentPluginHooks', () => {
   });
 
   it('persists once-only state per declaration across runs of the same conversation', async () => {
-    const onceHandler = {
-      type: 'command',
-      command: 'echo fired >> "$PLUGIN_DATA/once.log"',
-      once: true,
-    };
+    const onceHandler = { ...run('log', 'once.log', 'fired'), once: true };
     await writePlugin('oncely', {
       hooks: {
         PreToolUse: [

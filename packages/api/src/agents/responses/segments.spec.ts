@@ -8,6 +8,7 @@ import type {
 } from 'librechat-data-provider';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { Response, OutputItem, RunSummary, Usage } from './types';
+import type { UsageRecord } from '../meter';
 import {
   responseCauses,
   responseRatings,
@@ -16,6 +17,7 @@ import {
   responseSignatures,
   responseContextMeta,
   responseToolRound,
+  responseUsageRecord,
   responsePrivateReasoning,
 } from './types';
 import {
@@ -466,6 +468,52 @@ describe('how a run counted and shortened its context', () => {
   it('is refused when what was stored is something else', () => {
     const stored = JSON.parse('{"contextMeta":{"calibrationRatio":"high"}}');
     expect(() => readResponseProjectionState(reply(), stored)).toThrow(RangeError);
+  });
+});
+
+describe('the context and the cost of a reply', () => {
+  const usage = (cost?: number) => ({
+    input: 10,
+    output: 5,
+    cacheWrite: 1,
+    cacheRead: 2,
+    ...(cost != null && { cost }),
+  });
+  const reply = (record?: UsageRecord) => {
+    const value = response([message('text', 'Done.')], 1, '0.1');
+    if (record) value[responseUsageRecord] = record;
+    return value;
+  };
+  const restore = (from: Response) => {
+    const value: Response = JSON.parse(JSON.stringify(from));
+    readResponseProjectionState(
+      value,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(from) ?? {})),
+    );
+    return value;
+  };
+  const join = (before?: UsageRecord, after?: UsageRecord) =>
+    combineResponseSegments(restore(reply(before)), reply(after), 'resume')[responseUsageRecord];
+
+  it('are stored where web chat stores them, and shown to no caller', () => {
+    const record = { usage: usage(0.5), summaryUsedTokens: 40 };
+    expect(projectStoredResponseMessage(reply(record), 'parent').metadata).toMatchObject(record);
+    expect(JSON.stringify(reply(record))).not.toContain('summaryUsedTokens');
+  });
+
+  it('add up over a pause', () => {
+    const whole = { input: 20, output: 10, cacheWrite: 2, cacheRead: 4 };
+    const paused = { usage: usage(0.5), summaryUsedTokens: 40 };
+    expect(join(paused, { usage: usage(0.25) })).toEqual({
+      usage: { ...whole, cost: 0.75 },
+      summaryUsedTokens: 40,
+    });
+    expect(join(paused, { usage: usage() })?.usage).toEqual(whole);
+    expect(join(paused)).toEqual(paused);
+  });
+
+  it('give no price for a reply whose first part has none', () => {
+    expect(join(undefined, { usage: usage(0.25) })).toEqual({ usage: usage() });
   });
 });
 

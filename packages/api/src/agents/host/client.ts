@@ -26,6 +26,15 @@ export const RUN_OUTCOME_UNKNOWN = 'agent_run_outcome_unknown';
 
 const RETRY_AFTER_SECONDS = '1';
 
+/**
+ * How the run process refuses a record of a version it does not know: status 503 with
+ * `{ error: { code } }`. The other process can be of an older release, so neither may change.
+ */
+const UNSUPPORTED_RUN_HANDOVER = 'unsupported_run_handover';
+
+/** The refusal of a record is far shorter. An answer that may be longer is not held back for it. */
+const REFUSAL_BYTES = 1024;
+
 /** Headers of one connection, which the caller's own connection sets for itself. */
 const CONNECTION_HEADERS = new Set([
   'connection',
@@ -73,15 +82,58 @@ function copyHeaders(headers: IncomingHttpHeaders, res: Response): void {
   }
 }
 
-/** Writes the host's bytes as they arrive, no faster than the caller reads them. */
-function relay(answer: IncomingMessage, res: Response, done: () => void): void {
+function begin(answer: IncomingMessage, res: Response): void {
   releaseAgentStartup(res.req);
   res.status(answer.statusCode ?? 502);
   copyHeaders(answer.headers, res);
+}
+
+/** Writes the host's bytes as they arrive, no faster than the caller reads them. */
+function relay(answer: IncomingMessage, res: Response, done: () => void): void {
+  begin(answer, res);
   res.flushHeaders();
   answer.pipe(res);
   answer.once('end', done);
   /** Cut off, not ended: an ended answer would look complete to the caller. */
+  answer.once('error', () => {
+    res.destroy();
+    done();
+  });
+}
+
+function isOtherVersion(body: string): boolean {
+  try {
+    return JSON.parse(body)?.error?.code === UNSUPPORTED_RUN_HANDOVER;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Passes on the answer to a chat turn that was not taken. While one of the two processes is already
+ * updated, the other refuses the record before it reads the turn. Nothing has started then, so the
+ * browser is asked to wait and send it again, as when no host is there. Any other refusal can come
+ * from the turn itself and stays as it is.
+ */
+function relayRefusal(
+  answer: IncomingMessage,
+  res: Response,
+  protocol: RunHandoverProtocol,
+  done: () => void,
+): void {
+  const chunks: Buffer[] = [];
+  answer.on('data', (chunk: Buffer) => chunks.push(chunk));
+  answer.once('end', () => {
+    const body = Buffer.concat(chunks);
+    if (isOtherVersion(body.toString())) {
+      logger.warn('[agent host] A turn waits until both processes run the same release');
+      refuseUnavailable(res, protocol);
+    } else {
+      begin(answer, res);
+      res.end(body);
+    }
+    done();
+  });
   answer.once('error', () => {
     res.destroy();
     done();
@@ -131,7 +183,12 @@ export function sendRun(
     });
     upstream.once('response', (answer) => {
       onAnswer?.(answer.headers);
-      relay(answer, res, resolve);
+      const refused =
+        isTurn(protocol) &&
+        answer.statusCode === 503 &&
+        Number(answer.headers['content-length']) <= REFUSAL_BYTES;
+      if (refused) relayRefusal(answer, res, protocol, resolve);
+      else relay(answer, res, resolve);
     });
     upstream.once('error', (error) => {
       if (left || res.headersSent) {

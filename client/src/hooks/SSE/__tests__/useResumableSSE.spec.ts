@@ -3738,6 +3738,38 @@ describe('useResumableSSE', () => {
     jest.useRealTimers();
   });
 
+  it('gives up after two minutes of a server that is not ready, and says why', async () => {
+    jest.useFakeTimers();
+    const post = request.post as jest.Mock;
+    const refusal = { code: 'SERVER_NOT_READY', error: 'Agent runs are unavailable right now.' };
+    post.mockRejectedValue({
+      response: { status: 503, data: refusal, headers: { 'retry-after': '1' } },
+    });
+    const submission = buildSubmission();
+
+    const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+
+    await flushMicrotasks();
+    for (let i = 0; i < 119; i++) {
+      await advanceRetryTimer(1000);
+    }
+    expect(post).toHaveBeenCalledTimes(120);
+    expect(mockErrorHandler).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 10; i++) {
+      await advanceRetryTimer(1000);
+    }
+    expect(post).toHaveBeenCalledTimes(121);
+    const ids = post.mock.calls.map(([, payload]) => payload.clientRequestId);
+    expect(new Set(ids).size).toBe(1);
+    expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockErrorHandler.mock.calls[0][0].data)).toContain(refusal.error);
+    expect(mockSSEInstances).toHaveLength(0);
+    post.mockReset();
+    unmount();
+    jest.useRealTimers();
+  });
+
   it('cancels startup readiness retries on cleanup before opening a stream', async () => {
     jest.useFakeTimers();
     (request.post as jest.Mock)
