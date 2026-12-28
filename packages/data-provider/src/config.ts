@@ -1761,6 +1761,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .strict()
     .prefault({}),
   enabled: z.boolean().default(false),
+  /** Require a matching verified Slack email before a new account link can be activated. */
+  requireSlackLinkEmailMatch: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),
   transport: channelGatewayPolicySchema.shape.transport.default(

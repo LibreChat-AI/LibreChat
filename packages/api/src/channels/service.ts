@@ -390,6 +390,7 @@ export function createChannelHandlers(deps: ChannelDependencies): {
         transport: config?.transport,
         gatewayUrl: config?.gatewayUrl,
         nativeSessions: config?.nativeSessions,
+        requireSlackLinkEmailMatch: config?.requireSlackLinkEmailMatch,
       }),
     );
   });

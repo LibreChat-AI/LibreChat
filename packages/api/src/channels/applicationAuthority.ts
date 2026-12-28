@@ -14,7 +14,12 @@ import { createChannelText } from './privateText';
 export interface ChannelApplicationAuthorityDependencies
   extends Omit<
     ChannelAuthorityDependencies,
-    'channels' | 'getConfig' | 'getLifetimes' | 'getAgentPermissions' | 'publicBaseUrl'
+    | 'channels'
+    | 'getConfig'
+    | 'getLifetimes'
+    | 'getAgentPermissions'
+    | 'publicBaseUrl'
+    | 'requireSlackLinkEmailMatch'
   > {
   channels: Pick<AgentChannelMethods, 'getAgentChannelMetadata' | 'getActiveAgentChannel'>;
   storage: ChannelRunStorage;
@@ -73,6 +78,8 @@ export function createChannelApplicationAuthority(
         ),
       onError: deps.onLinkReplyError ?? (() => {}),
     },
+    readSlackProfile: deps.readSlackProfile,
+    requireSlackLinkEmailMatch: async () => (await deps.policy.config()).requireSlackLinkEmailMatch,
     findUser: deps.findUser,
     getRole: deps.getRole,
     isPrincipalActive: deps.isPrincipalActive,
