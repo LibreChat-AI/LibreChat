@@ -2269,7 +2269,7 @@ describe('streamed preview of the answer so far', () => {
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 
-  test.each(['msg_too_long', 'streaming_mode_mismatch'])(
+  test.each(['msg_too_long', 'streaming_mode_mismatch', 'invalid_chunks'])(
     'delivers one normal answer when Slack rejects finalization with %s',
     async (error) => {
       const f = fixture();
@@ -2428,66 +2428,39 @@ describe('streamed preview of the answer so far', () => {
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 
-  test('falls back to plain markdown_text streaming when Slack rejects task chunks', async () => {
-    const f = fixture();
-    f.bundle.delivery.preview = {
-      mode: 'auto',
-      taskDisplayMode: 'timeline',
-      intervalMs: 250,
-      appendsPerMinute: 60,
-      startsPerMinute: 10,
-      statusIntervalMs: 10_000,
-    };
-    let step = 0;
-    f.hooks.advance = () => {
-      step++;
-      if (step === 1) {
-        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
-        f.state.live = {
-          text: 'Hello',
-          length: 5,
-          activity: 'tools',
-          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
-        };
-      } else if (step === 2) {
-        f.state.snapshot = {
-          status: 'running',
-          text: '',
-          responseId: 'resp_test',
-          elapsedMs: 1200,
-        };
-        f.state.live = {
-          text: 'Hello world',
-          length: 11,
-          activity: 'writing',
-          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'complete' }],
-        };
-      } else {
-        f.state.state = 'delivering';
-        delete f.state.live;
-        f.state.snapshot = {
-          status: 'completed',
-          text: 'Hello world!',
-          responseId: 'resp_test',
-          elapsedMs: 2200,
-        };
-      }
-    };
-    f.hooks.slack = async (method, body) => {
-      if (method === 'chat.startStream' && body.get('chunks'))
-        return json({ ok: false, error: 'invalid_arg_name' });
-      if (method === 'chat.startStream' || method === 'chat.stopStream')
-        return slackOK({ channel: 'C1', ts: '555.001' });
-      return slackOK({ channel: 'C1', ts: '123.800' });
-    };
-    await f.execute();
-    const starts = calls(f, 'chat.startStream');
-    expect(starts).toHaveLength(2);
-    expect(starts[0].body.get('chunks')).toBeTruthy();
-    expect(starts[1].body.get('chunks')).toBeNull();
-    expect(starts[1].body.get('markdown_text')).toBe('Hello world');
-    expect(f.state.state).toBe('delivered');
-  }, 20_000);
+  test.each(['invalid_arg_name', 'invalid_chunks'])(
+    'falls back to plain markdown_text streaming after %s',
+    async (error) => {
+      const f = fixture();
+      writes(f, ['Hello', 'Hello world', 'Hello world again'], 'Hello world again!');
+      const advance = f.hooks.advance;
+      f.hooks.advance = () => {
+        advance?.();
+        if (f.state.live)
+          f.state.live.tasks = [
+            {
+              id: 'tc-1',
+              name: 'search_docs',
+              status: f.state.live.text === 'Hello' ? 'in_progress' : 'complete',
+            },
+          ];
+      };
+      f.hooks.slack = async (method, body) => {
+        if (method === 'chat.startStream' && body.get('chunks')) return json({ ok: false, error });
+        if (method === 'chat.startStream' || method === 'chat.stopStream')
+          return slackOK({ channel: 'C1', ts: '555.001' });
+        return slackOK({ channel: 'C1', ts: '123.800' });
+      };
+      await f.execute();
+      const starts = calls(f, 'chat.startStream');
+      expect(starts[0].body.get('chunks')).toBeTruthy();
+      expect(starts[1].body.get('markdown_text')).toBe('Hello world');
+      expect(calls(f, 'chat.appendStream')[0].body.get('markdown_text')).toBe(' again');
+      expect(calls(f, 'chat.stopStream')[0].body.get('markdown_text')).toBe('!');
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
 
   test('appends task_update chunks when a stream starts with text preamble before calling a tool', async () => {
     const f = fixture();

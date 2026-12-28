@@ -65,7 +65,9 @@ const APP_SETTING_FAILURES = new Set([
   'missing_agent_session_stopped_event_subscription',
   'missing_scope',
 ]);
+const chunkRejections = new Set(['invalid_arguments', 'invalid_arg_name', 'invalid_chunks']);
 const fallbackStreamErrors = new Set([
+  ...chunkRejections,
   'streaming_mode_mismatch',
   'message_not_in_streaming_state',
   'message_not_owned_by_app',
@@ -73,8 +75,6 @@ const fallbackStreamErrors = new Set([
   'invalid_attachments',
   'msg_blocks_too_long',
   'msg_too_long',
-  'invalid_arguments',
-  'invalid_arg_name',
   'unknown_method',
   'method_not_supported_for_channel_type',
 ]);
@@ -868,7 +868,8 @@ export class ChannelWorker {
               } else {
                 if (
                   inPlace.taskDisplayMode &&
-                  (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
+                  (inPlace.tasks.length || inPlace.tail) &&
+                  chunkRejections.has(error.platform)
                 )
                   this.previews.refuseChunks(run.admission.actor.teamId, Date.now());
                 await this.stopPreview(run, bundle, signal);
@@ -1065,7 +1066,7 @@ export class ChannelWorker {
           if (
             stream.taskDisplayMode &&
             error instanceof SlackWriteError &&
-            (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
+            chunkRejections.has(error.platform)
           ) {
             // Only a new stream can switch to plain markdown.
             this.previews.refuseChunks(team, now);
@@ -1144,11 +1145,7 @@ export class ChannelWorker {
         externalMessageKey: `${started.channel}:${started.ts}`,
       };
     } catch (error) {
-      if (
-        taskMode &&
-        error instanceof SlackWriteError &&
-        (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
-      ) {
+      if (taskMode && error instanceof SlackWriteError && chunkRejections.has(error.platform)) {
         // Workspace does not accept task_update/plan_update stream chunks yet; degrade to plain text.
         this.previews.refuseChunks(team, now);
         this.log.info('stream_task_chunks_unsupported', { reason: error.platform });

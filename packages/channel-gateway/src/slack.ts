@@ -127,6 +127,7 @@ const methods = new Set([
 const diagnosticCodes = new Set([
   'invalid_arguments',
   'invalid_arg_name',
+  'invalid_chunks',
   'invalid_post_type',
   'invalid_json',
   'invalid_blocks',
@@ -179,8 +180,10 @@ const diagnosticCodes = new Set([
 /** Only explicit method/authorization rejections prove that Slack did not execute a write. */
 const permanentRejections = new Set([
   'cant_delete_message',
+  'streaming_mode_mismatch',
   'invalid_arguments',
   'invalid_arg_name',
+  'invalid_chunks',
   'invalid_post_type',
   'invalid_json',
   'missing_scope',
