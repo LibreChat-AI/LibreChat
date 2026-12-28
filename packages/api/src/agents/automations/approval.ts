@@ -225,13 +225,25 @@ export function createAutomationReview(
   replay?: ReadonlyMap<string, ToolApprovalGrantBinding | undefined>,
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
-  if (families.length === 0) return undefined;
+  if (families.length === 0 && !preview) return undefined;
   return (
     { toolName, toolInput: input, executingAgentId, toolUseId, executionContext },
     signal,
   ) => {
     const family = families.find((candidate) => candidate.asks === toolName);
-    if (family == null) return {};
+    if (family == null) {
+      // A new call under a remembered or configured allow needs no past approval.
+      if (
+        toolName === SUBSCRIBE &&
+        input.approvalKey != null &&
+        !replay?.has(toolUseId) &&
+        SUBSCRIBE_FAMILY.isOwn(agentOf(executingAgentId)?.toolRegistry?.get(toolName))
+      ) {
+        const { approvalKey: _previous, ...args } = input;
+        return { updatedInput: args };
+      }
+      return {};
+    }
     const agent = agentOf(executingAgentId);
     const name = agent?.name || executingAgentId;
     const limits = agent?.tool_options?.[family.capability]?.limits;

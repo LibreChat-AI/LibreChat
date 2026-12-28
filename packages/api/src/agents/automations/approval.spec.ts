@@ -139,6 +139,30 @@ describe('subscribe beside schedule', () => {
     expect(allowed.removed).not.toContain(SUBSCRIBE);
   });
 
+  it('drops a copied approval key when a new follow is explicitly allowed', async () => {
+    const policy = { enabled: true, allow: [SUBSCRIBE] };
+    const agent = await both(policy);
+    const review = createAutomationReview(
+      [],
+      () => agent,
+      undefined,
+      async () => null,
+    );
+    const wiring = buildHITLRunWiring(policy, {}, [], [], undefined, review);
+    const result = await executeHooks({
+      registry: wiring!.hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run-1',
+        toolName: SUBSCRIBE,
+        toolUseId: 'new',
+        toolInput: { item: 'acme/widget#42', days: 3, approvalKey: 'a'.repeat(64) },
+      },
+    });
+    expect(result.decision).toBe('allow');
+    expect(result.updatedInput).toEqual({ item: 'acme/widget#42', days: 3 });
+  });
+
   it('holds nothing that writes under a grant unless the operator allows that family', async () => {
     const decide = async (config: object) =>
       resolveRunApproval({
