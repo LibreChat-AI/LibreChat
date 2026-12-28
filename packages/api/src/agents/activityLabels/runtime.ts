@@ -337,12 +337,25 @@ export function stringifyActivityEvidence(value: unknown, limit: number): string
  * stamping) and whether they succeeded (for failure tinting). No tool-type
  * tally — see {@link ActivityLabelBatchMeta}.
  */
+/**
+ * True when the user answered this call's approval card with a comment
+ * instead of approving: the tool never ran and `toolOutput` is the user's
+ * text. The `@librechat/agents` entry carries `approvalDecision: 'respond'`
+ * for these; read it structurally so this module keeps working (and simply
+ * never matches) against SDK versions that do not surface the field yet.
+ */
+function isUserResponded(entry: BatchEntry): boolean {
+  return (entry as BatchEntry & { approvalDecision?: string }).approvalDecision === 'respond';
+}
+
 export function classifyBatch(entries: BatchEntry[]): ActivityLabelBatchMeta {
   const toolCallIds: string[] = [];
   let failures = 0;
   for (const entry of entries) {
     toolCallIds.push(entry.toolUseId);
-    if (entry.status === 'error') {
+    /** A user reply is not a success: the call did not execute, so it must
+     *  never count toward an `ok` batch (failure tinting keys on this). */
+    if (entry.status === 'error' || isUserResponded(entry)) {
       failures += 1;
     }
   }
@@ -376,6 +389,7 @@ export const ACTIVITY_INSTRUCTION: string = [
   'Good: "Confirmed /mnt/data resets between calls". "Traced the leak to formatAgentMessages". "Found 3 failing auth tests".',
   'Bad: "Ran 1 command". "Used bash_tool twice". "Executed ls /mnt/data". "Searched the codebase".',
   'If every call failed, say what failed and why, plainly.',
+  'Entries marked NOT EXECUTED did not run — the user replied instead — so never say they happened.',
   'A "Previous headers" list may precede the batch: never restate one — if this batch continues that activity, say only what is new.',
   'Never name the tools, never count them, never echo the arguments: the cards below the header already show all three.',
   'Write 4 to 9 words, sentence case, no trailing punctuation, no quotes or markdown.',
@@ -431,7 +445,9 @@ export function buildPrompt(
     const outcome =
       entry.status === 'error'
         ? `ERROR: ${truncate(entry.error ?? 'unknown error', charLimit)}`
-        : truncate(stringifyActivityEvidence(entry.toolOutput, charLimit), charLimit);
+        : isUserResponded(entry)
+          ? `NOT EXECUTED, the user replied: ${truncate(stringifyActivityEvidence(entry.toolOutput, charLimit), charLimit)}`
+          : truncate(stringifyActivityEvidence(entry.toolOutput, charLimit), charLimit);
     const line = `- ${entry.toolName}(${input}) → ${outcome}`;
     lines.push(line);
     used += line.length;

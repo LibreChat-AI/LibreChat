@@ -59,6 +59,29 @@ describe('classifyBatch', () => {
     expect(meta.status).toBe('failed');
   });
 
+  /** A comment reply executes nothing: the user's text arrives as a
+   *  successful-looking output, so without the decision marker the batch
+   *  would read `ok` and the label would claim the action happened. */
+  it('never counts user-responded entries toward ok', () => {
+    const responded = {
+      toolName: 'create_agent',
+      toolInput: {},
+      toolUseId: 'b',
+      status: 'success',
+      toolOutput: 'could you do it in english?',
+      approvalDecision: 'respond',
+    } as unknown as PostToolBatchHookInput['entries'][number];
+    expect(classifyBatch([responded]).status).toBe('failed');
+    const executed = {
+      toolName: 'web_search',
+      toolInput: {},
+      toolUseId: 'a',
+      status: 'success',
+      toolOutput: 'results',
+    };
+    expect(classifyBatch([executed, responded]).status).toBe('partial');
+  });
+
   /** A tool-type tally could only echo the cards under the header, so the
    *  metadata deliberately has no place to put one. */
   it('carries no tool-type tally', () => {
@@ -105,6 +128,22 @@ describe('buildPrompt', () => {
     expect(prompt).toContain('do not restate these');
     /** Outputs are the whole reason this runs after the batch. */
     expect(prompt).toContain('empty');
+  });
+
+  it('marks user-responded entries as NOT EXECUTED instead of a normal outcome', () => {
+    const responded = {
+      toolName: 'create_agent',
+      toolInput: { subject: 'math tutor' },
+      toolUseId: 'b',
+      status: 'success',
+      toolOutput: 'could you do it in english?',
+      approvalDecision: 'respond',
+    } as unknown as PostToolBatchHookInput['entries'][number];
+    const prompt = buildPrompt([responded], 600);
+    expect(prompt).toContain(
+      'NOT EXECUTED, the user replied: could you do it in english?'
+    );
+    expect(prompt).not.toContain('\u2192 could you do it in english?');
   });
 
   it('uses the caller instruction verbatim when one is supplied', () => {
