@@ -66,8 +66,8 @@ export interface KeptCallOptions extends Shared {
   maxTimeoutMs: number;
   /** Holds the connection open, and gives back what lets go of it. */
   hold: () => () => Promise<void>;
-  /** Notes what the person may do now, and gives back a check whether that still holds. */
-  watch: () => Promise<() => Promise<boolean>>;
+  /** Notes how things stand when the call starts, and gives back a check whether that still holds. */
+  watch: () => () => Promise<boolean>;
 }
 
 const PREFIX = 'librechat-call:';
@@ -77,6 +77,8 @@ const CANCEL: ElicitResult = { action: 'cancel' };
 
 const ANSWER = 'mcp_call_answer';
 const RESULT = 'mcp_call_result';
+/** Left by the process that took an answer when its run stopped. */
+const STOP = 'mcp_call_stop';
 
 /** The longest delay a timer takes. The clock of the call ends it, not the client's own. */
 const NEVER = 2 ** 31 - 1;
@@ -170,6 +172,16 @@ const running = new WeakMap<object, Set<KeptCall>>();
 /** The call whose response the client is reading. */
 const current = new AsyncLocalStorage<KeptCall>();
 
+interface Step {
+  /** A stop of the step that waits for the call. */
+  signal?: AbortSignal;
+  /** A stop of the run, which also counts while the call waits for its next answer. */
+  run?: AbortSignal;
+  report?: RequestOptions['onprogress'];
+}
+
+const NOT_ALLOWED = 'because the user may no longer use it, or its settings changed';
+
 interface Asked {
   question: Question;
   reply: (result: ElicitResult) => void;
@@ -196,8 +208,13 @@ export class KeptCall {
   private expiry?: NodeJS.Timeout;
   private listening?: AbortController;
 
-  private keeping?: Promise<boolean>;
+  /** Resolves to why the call cannot wait for a person, if it cannot. */
+  private keeping?: Promise<string | undefined>;
+  private isAllowed?: () => Promise<boolean>;
   private letGo: (() => unknown)[] = [];
+  private looking?: NodeJS.Timeout;
+  private readonly stopRun = () =>
+    this.endBecause('because the run that waited for it was stopped');
 
   constructor(private readonly options: KeptCallOptions) {
     const { timeoutMs, maxTimeoutMs } = options;
@@ -207,7 +224,7 @@ export class KeptCall {
   }
 
   start(send: Send): void {
-    const { connection } = this.options;
+    const { connection, watch } = this.options;
     const calls = running.get(connection) ?? new Set();
     running.set(connection, calls.add(this));
     this.clock.start();
@@ -227,6 +244,7 @@ export class KeptCall {
       }),
     );
     this.outcome.then(settle, settle);
+    this.isAllowed = watch();
   }
 
   /** Added to the result, for the model. */
@@ -245,11 +263,12 @@ export class KeptCall {
     }
     this.clock.stop();
     this.keeping ??= this.keep();
-    if (!(await this.keeping)) {
+    const obstacle = await this.keeping;
+    if (obstacle) {
       this.goOn();
       this.note(
-        `The server "${owner.serverName}" wanted to ask the user something. Too many other calls ` +
-          'wait for their answer, so this question was not shown.',
+        `The server "${owner.serverName}" wanted to ask the user something. ${obstacle}, so this ` +
+          'question was not shown.',
       );
       return CANCEL;
     }
@@ -304,14 +323,14 @@ export class KeptCall {
     round: number,
     owner: CallOwner,
     answer: ToolInputAnswer,
-    signal?: AbortSignal,
-    report?: RequestOptions['onprogress'],
+    { signal, run, report }: Step = {},
   ): Promise<Outcome> {
     const { shown } = this;
     if (shown?.round !== round || !isSame(owner, this.options.owner)) {
       return Promise.reject(createLostError(owner));
     }
     this.hide();
+    this.follow(run);
     shown.reply(toAnswerParams({ answer }).inputResponses?.[KEY] ?? CANCEL);
     return this.next(signal, report);
   }
@@ -336,6 +355,13 @@ export class KeptCall {
     this.end(new KeptCallError(serverName, toolName, reason));
   }
 
+  private follow(run: AbortSignal | undefined): void {
+    if (!run) return;
+    run.addEventListener('abort', this.stopRun, { once: true });
+    this.letGo.push(() => run.removeEventListener('abort', this.stopRun));
+    if (run.aborted) this.stopRun();
+  }
+
   /** The time of the server runs again once nobody has to answer it. */
   private goOn(): void {
     if (this.asked.length === 0 && !this.isEnded && !this.isSettled) this.clock.start();
@@ -345,6 +371,7 @@ export class KeptCall {
     this.isEnded = true;
     this.clock.stop();
     this.hide();
+    clearInterval(this.looking);
     for (const { reply } of [...this.asked]) reply(CANCEL);
     kept.delete(this.id);
     for (const release of this.letGo.splice(0)) {
@@ -386,39 +413,28 @@ export class KeptCall {
   }
 
   /** Holds on to the call beyond the step that sent it, if the person has room for one more. */
-  private async keep(): Promise<boolean> {
-    const { access, hold, watch } = this.options;
+  private async keep(): Promise<string | undefined> {
+    const { access, hold } = this.options;
     try {
       const lease = await this.takePlace();
-      if (!lease) return false;
-      this.letGo.push(lease.release);
-      if (this.isEnded) {
-        this.finish();
-        return false;
-      }
-      this.letGo.push(hold());
+      if (!lease) return 'Too many other calls wait for their answer';
+      this.letGo.push(lease.release, hold());
       kept.set(this.id, this);
-      const { signal } = access;
       const shutdown = getShutdownSignal();
-      const stop = () => this.end(signal?.reason);
       const close = () => this.endBecause('because LibreChat is restarting');
-      signal?.addEventListener('abort', stop, { once: true });
       shutdown.addEventListener('abort', close, { once: true });
-      this.letGo.push(() => {
-        signal?.removeEventListener('abort', stop);
-        shutdown.removeEventListener('abort', close);
-      });
-      if (signal?.aborted) stop();
+      this.letGo.push(() => shutdown.removeEventListener('abort', close));
       if (shutdown.aborted) close();
-      const isAllowed = await watch();
-      const checks = setInterval(() => void this.check(lease, isAllowed), CHECK_MS);
+      this.follow(access.signal);
+      if (!(await this.isAllowed?.())) this.endBecause(NOT_ALLOWED);
+      const checks = setInterval(() => void this.check(lease), CHECK_MS);
       checks.unref();
       this.letGo.push(() => clearInterval(checks));
       if (this.isEnded) this.finish();
-      return !this.isEnded;
+      return undefined;
     } catch (error) {
       this.logFailure('keep', error);
-      return false;
+      return 'LibreChat could not keep the call open';
     }
   }
 
@@ -433,15 +449,31 @@ export class KeptCall {
     return null;
   }
 
-  private async check(lease: FlowLease, isAllowed: () => Promise<boolean>): Promise<void> {
+  private async check(lease: FlowLease): Promise<void> {
     try {
-      await lease.renew?.();
-      if (this.shown && !(await isAllowed())) {
-        this.endBecause('because the user may no longer use it, or its settings changed');
+      if ((await lease.renew?.()) === false) {
+        this.endBecause('because another call took its place');
+      } else if (this.shown && !(await this.isAllowed?.())) {
+        this.endBecause(NOT_ALLOWED);
       }
     } catch (error) {
       this.logFailure('check', error);
     }
+  }
+
+  /** Ends the call when the run of the process that took its answer stops. */
+  private lookForStop(flows: KeptCallFlows, name: string): void {
+    clearInterval(this.looking);
+    if (this.isEnded) return;
+    const look = async () => {
+      if (!(await flows.getFlowState(name, STOP))) return;
+      this.stopRun();
+      await flows.deleteFlow(name, STOP);
+    };
+    this.looking = setInterval(() => {
+      look().catch((error: unknown) => this.logFailure('look after', error));
+    }, LOOK_MS);
+    this.looking.unref();
   }
 
   /** Takes the answer from another process, and leaves there what the call comes to. */
@@ -463,6 +495,7 @@ export class KeptCall {
       } finally {
         await flows.deleteFlow(name, ANSWER);
       }
+      this.lookForStop(flows, name);
       const message = await this.answer(round, owner, answer).then(
         (outcome): Message => ({ outcome }),
         (error: unknown): Message => ({
@@ -528,27 +561,28 @@ export const isKeptCall = (state: string | undefined): state is string =>
 export async function answerKeptCall(
   state: string,
   answer: ToolInputAnswer,
-  {
-    signal,
-    report,
-    maxTimeoutMs,
-    ...shared
-  }: Shared & {
-    signal?: AbortSignal;
-    report?: RequestOptions['onprogress'];
-    maxTimeoutMs: number;
-  },
+  { signal, run, report, maxTimeoutMs, ...shared }: Shared & Step & { maxTimeoutMs: number },
 ): Promise<Outcome> {
   const { owner, flows } = shared;
   const [, id = '', number] = NAME.exec(state) ?? [];
   const call = kept.get(id);
-  if (call) return call.answer(Number(number), owner, answer, signal, report);
+  if (call) return call.answer(Number(number), owner, answer, { signal, run, report });
 
   const name = `${id}:${number}`;
   const seal = createSeal(shared, name);
   if (!flows || !seal) throw createLostError(owner);
-  await flows.initFlow(name, RESULT);
+  signal?.throwIfAborted();
+  run?.throwIfAborted();
+  const stop = () => {
+    flows.initFlow(name, STOP).catch((error: unknown) => {
+      logger.warn('[MCP] Could not stop a waiting call', getSafeErrorMetadata(error));
+    });
+  };
+  /** Stays while the call waits for its next answer, when no step is there to stop. */
+  run?.addEventListener('abort', stop, { once: true });
+  let message: Message;
   try {
+    await flows.initFlow(name, RESULT);
     const isLeft = await flows.completeFlow(name, ANSWER, seal.seal(ANSWER, answer));
     if (!isLeft) throw createLostError(owner);
     const isTaken = await waitFor(flows, name, ANSWER, { limit: TAKEN_MS, signal, gone: true });
@@ -558,12 +592,18 @@ export async function answerKeptCall(
     }
     const found = await waitFor(flows, name, RESULT, { limit: maxTimeoutMs, signal });
     if (found?.result == null) throw createLostError(owner);
-    const message: Message = JSON.parse(seal.open(RESULT, found.result));
-    if ('error' in message) throw new Error(message.error);
-    return message.outcome;
+    message = JSON.parse(seal.open(RESULT, found.result));
+  } catch (error) {
+    run?.removeEventListener('abort', stop);
+    stop();
+    throw error;
   } finally {
     await flows.deleteFlow(name, RESULT);
   }
+  if ('outcome' in message && isInputRequiredResult(message.outcome)) return message.outcome;
+  run?.removeEventListener('abort', stop);
+  if ('error' in message) throw new Error(message.error);
+  return message.outcome;
 }
 
 /** Ends a call whose question or answer goes no further. */
@@ -576,7 +616,7 @@ export function dropKeptCall(state: string | undefined): void {
 export function endKeptCalls(userId: string, serverName?: string): void {
   for (const call of [...kept.values()]) {
     if (call.belongsTo(userId, serverName)) {
-      call.endBecause('because the user may no longer use it, or its settings changed');
+      call.endBecause(NOT_ALLOWED);
     }
   }
 }

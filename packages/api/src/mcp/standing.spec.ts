@@ -1,4 +1,4 @@
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
+import { PermissionBits, ResourceType, appendAgentIdSuffix } from 'librechat-data-provider';
 import type { StandingDependencies } from './standing';
 import type { MCPKeepAccess } from './questions';
 import { withStanding } from './standing';
@@ -16,6 +16,7 @@ function create(more: Partial<Record<keyof StandingDependencies, jest.Mock>> = {
   const mocks = {
     findUser: jest.fn(async () => ({ role: 'EDITOR', idOnTheSource: 'entra' })),
     getAgent: jest.fn(async () => ({ _id: 'object-id' })),
+    hasCapability: jest.fn(async () => false),
     canUseServers: jest.fn(async () => true),
     checkPermission: jest.fn(async () => true),
     ...more,
@@ -30,7 +31,9 @@ describe('whether a person may still use a waiting call', () => {
   it('reads the account, the role and the access to the agent again', async () => {
     const { deps, mocks } = create();
     await expect(ask(deps)).resolves.toBe(true);
-    expect(mocks.canUseServers).toHaveBeenCalledWith({ id: 'person', role: 'EDITOR' });
+    expect(mocks.canUseServers).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'person', role: 'EDITOR' }),
+    );
     expect(mocks.checkPermission).toHaveBeenCalledWith({
       userId: 'person',
       role: 'EDITOR',
@@ -50,9 +53,25 @@ describe('whether a person may still use a waiting call', () => {
     await expect(ask(create(more).deps)).resolves.toBe(false);
   });
 
-  it('asks about no agent for a chat without a saved one', async () => {
+  it('lets somebody who manages all agents use one that is not shared with them', async () => {
+    const { deps } = create({
+      hasCapability: jest.fn(async () => true),
+      checkPermission: jest.fn(async () => false),
+    });
+    await expect(ask(deps)).resolves.toBe(true);
+  });
+
+  it('finds the saved agent of a second one in the same chat', async () => {
     const { deps, mocks } = create();
-    await expect(ask(deps, { ...keep, agentId: 'ephemeral' })).resolves.toBe(true);
+    await expect(
+      ask(deps, { ...keep, agentId: appendAgentIdSuffix('agent_one', 1) }),
+    ).resolves.toBe(true);
+    expect(mocks.getAgent).toHaveBeenCalledWith({ id: 'agent_one' });
+  });
+
+  it.each(['ephemeral', undefined])('asks about no agent for %s', async (agentId) => {
+    const { deps, mocks } = create();
+    await expect(ask(deps, { ...keep, agentId })).resolves.toBe(true);
     expect(mocks.getAgent).not.toHaveBeenCalled();
     expect(mocks.checkPermission).not.toHaveBeenCalled();
   });

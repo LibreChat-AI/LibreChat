@@ -1,20 +1,20 @@
-import { ResourceType, PermissionBits, isEphemeralAgentId } from 'librechat-data-provider';
+import { isEphemeralAgentId, stripAgentIdSuffix } from 'librechat-data-provider';
 import type { AllMethods, IUser } from '@librechat/data-schemas';
+import type { AuthorizeAgentDeps } from '~/agents/access';
 import type { MCPQuestionAccess } from './questions';
+import { authorizeAgent } from '~/agents/access';
+
+type Person = Pick<IUser, 'id' | 'role' | 'idOnTheSource'>;
+type AgentAccess = AuthorizeAgentDeps<{ _id: unknown }, Person>;
+type PermissionQuery = Parameters<AgentAccess['checkPermission']>[0];
 
 export interface StandingDependencies {
   findUser: AllMethods['findUser'];
   getAgent: AllMethods['getAgent'];
+  hasCapability: AgentAccess['hasCapability'];
   /** Whether the person's role may use MCP servers. */
   canUseServers: (user: Pick<IUser, 'id' | 'role'>) => Promise<boolean>;
-  checkPermission: (question: {
-    userId: string;
-    role?: string;
-    idOnTheSource?: string | null;
-    resourceType: ResourceType;
-    resourceId: string;
-    requiredPermission: number;
-  }) => Promise<boolean>;
+  checkPermission: (query: PermissionQuery & Pick<IUser, 'idOnTheSource'>) => Promise<boolean>;
 }
 
 /**
@@ -24,30 +24,29 @@ export interface StandingDependencies {
 export function withStanding(
   question: MCPQuestionAccess | undefined,
   userId: string | undefined,
-  { findUser, getAgent, canUseServers, checkPermission }: StandingDependencies,
+  { findUser, getAgent, hasCapability, canUseServers, checkPermission }: StandingDependencies,
 ): MCPQuestionAccess | undefined {
   if (!question?.keep || !userId) return question;
-  const { agentId } = question.keep;
+  const agentId = stripAgentIdSuffix(question.keep.agentId ?? '');
   const isAllowed = async (): Promise<boolean> => {
-    const [person, agent] = await Promise.all([
-      findUser({ _id: userId }, 'role idOnTheSource'),
-      agentId && !isEphemeralAgentId(agentId) ? getAgent({ id: agentId }) : undefined,
+    const found = await findUser({ _id: userId }, 'role idOnTheSource tenantId');
+    if (!found) return false;
+    const { role, idOnTheSource } = found;
+    const user = { id: userId, role, idOnTheSource, tenantId: found.tenantId };
+    const [mayUseServers, agent] = await Promise.all([
+      canUseServers(user),
+      isEphemeralAgentId(agentId)
+        ? { ok: true }
+        : authorizeAgent(
+            { user, agentId, required: 'VIEW' },
+            {
+              hasCapability,
+              getAgent: (id) => getAgent({ id }),
+              checkPermission: (query) => checkPermission({ ...query, idOnTheSource }),
+            },
+          ),
     ]);
-    if (!person || agent === null) return false;
-    const { role, idOnTheSource } = person;
-    const answers = await Promise.all([
-      canUseServers({ id: userId, role }),
-      agent == null ||
-        checkPermission({
-          role,
-          userId,
-          idOnTheSource,
-          resourceType: ResourceType.AGENT,
-          resourceId: String(agent._id),
-          requiredPermission: PermissionBits.VIEW,
-        }),
-    ]);
-    return answers.every(Boolean);
+    return mayUseServers && agent.ok;
   };
   return { ...question, keep: { ...question.keep, isAllowed } };
 }

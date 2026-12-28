@@ -378,8 +378,11 @@ export class MCPManager extends UserConnectionManager {
     await super.disconnectUserConnections(userId, options);
   }
 
-  /** Notes what the person may use now, and gives back a check whether that is still so. */
-  private async watchAccess({
+  /**
+   * Notes the server's settings and the person's sign-in now, and gives back a check whether they
+   * are still the same and the person may still use the server and the agent.
+   */
+  private watchAccess({
     user,
     config,
     serverName,
@@ -391,7 +394,7 @@ export class MCPManager extends UserConnectionManager {
     serverName: string;
     flowManager: Pick<FlowStateManager, 'getLeaseGeneration'>;
     isAllowed?: () => Promise<boolean>;
-  }): Promise<() => Promise<boolean>> {
+  }): () => Promise<boolean> {
     const userId = user.id;
     const leaseId = getMCPOAuthLeaseId(userId, serverName, user.tenantId);
     const read = async () => {
@@ -403,10 +406,12 @@ export class MCPManager extends UserConnectionManager {
       ]);
       return { signIn, values, server: current && getMCPAppToolsPublicationGeneration(current) };
     };
-    const [before, wasAllowed] = await Promise.all([read(), isAllowed?.()]);
+    const start = read();
+    /** Reported by the check. Most calls ask nothing and never need it. */
+    start.catch(() => undefined);
     return async () => {
-      const [now, isStillAllowed] = await Promise.all([read(), isAllowed?.()]);
-      return isDeepStrictEqual(now, before) && (!wasAllowed || isStillAllowed === true);
+      const [before, now, mayUse] = await Promise.all([start, read(), isAllowed?.() ?? true]);
+      return mayUse && isDeepStrictEqual(now, before);
     };
   }
 
@@ -2511,6 +2516,7 @@ export class MCPManager extends UserConnectionManager {
                 answerKeptCall(keptState, reply.answer, {
                   owner,
                   signal,
+                  run: keep?.signal,
                   flows: keptCalls,
                   key: readTextKey(),
                   report: onprogress,

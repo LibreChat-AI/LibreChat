@@ -75,6 +75,7 @@ const {
 } = require('~/config');
 const db = require('~/models');
 const { findToken, createToken, updateToken, deleteTokens } = db;
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission } = require('./PermissionService');
 const { getGraphApiToken } = require('./GraphTokenService');
 const { exchangeOboToken } = require('./OboTokenService');
@@ -1206,6 +1207,7 @@ function createToolInstance({
           question: withStanding(question, userId, {
             findUser: db.findUser,
             getAgent: db.getAgent,
+            hasCapability,
             canUseServers: userCanUseMCPServers,
             checkPermission,
           }),

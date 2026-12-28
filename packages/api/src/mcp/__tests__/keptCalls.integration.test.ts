@@ -421,6 +421,52 @@ describe('the end of an open call', () => {
     await until(() => cancelled === 1);
   });
 
+  it('comes when access is already gone at the first question', async () => {
+    await expect(call({ keep: createKeep({ isAllowed: async () => false }) })).rejects.toThrow(
+      /the user may no longer use it/,
+    );
+    await until(() => cancelled === 1);
+  });
+
+  it('comes when the person signed out while the tool ran, before it asked', async () => {
+    let goOn = () => undefined as void;
+    tool = async (ask) => {
+      await new Promise<void>((resolve) => (goOn = resolve));
+      return text(await ask());
+    };
+    const waiting = call({ keep: createKeep() });
+    waiting.catch(() => undefined);
+    await until(() => calls.length === 1);
+    await flowManager.acquireLease(getMCPOAuthLeaseId(user.id, serverName), {
+      advanceGeneration: true,
+    });
+    goOn();
+    await expect(waiting).rejects.toThrow(/the user may no longer use it/);
+    await until(() => cancelled === 1);
+  });
+
+  it('comes when another call took its place', async () => {
+    const acquire = flowManager.acquireLease.bind(flowManager);
+    jest.spyOn(flowManager, 'acquireLease').mockImplementation(async (...args) => {
+      const lease = await acquire(...args);
+      return lease && { ...lease, renew: async () => false };
+    });
+    await open();
+    await until(() => cancelled === 1);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('comes with a stop of the run that took the answer, also at the next question', async () => {
+    tool = async (ask) => text([await ask(), await ask()]);
+    const keep = createKeep();
+    const { state } = await open(keep);
+    const run = new AbortController();
+    await open({ ...keep, signal: run.signal }, { answer: accept('one'), state });
+    expect(cancelled).toBe(0);
+    run.abort();
+    await until(() => cancelled === 1, 500);
+  });
+
   it('is told while the tool goes on after an answer', async () => {
     tool = async (ask) => {
       await ask();
@@ -463,6 +509,42 @@ describe('an answer that another process took', () => {
     const result = await elsewhere(requestState, accept('two'), shared(keep.callId));
     expect(JSON.stringify(result)).toMatch(/one[^]*two/);
     expect(calls).toHaveLength(1);
+  });
+
+  it('ends the call when the run there stops while the tool works', async () => {
+    tool = async (ask) => {
+      await ask();
+      return new Promise(() => undefined);
+    };
+    const keep = createKeep();
+    const { state = '' } = await open(keep);
+    const step = new AbortController();
+    const waiting = elsewhere(state, accept('one'), {
+      ...shared(keep.callId),
+      signal: step.signal,
+    });
+    waiting.catch(() => undefined);
+    await pause(2_500);
+    expect(cancelled).toBe(0);
+    step.abort();
+    await expect(waiting).rejects.toThrow();
+    await until(() => cancelled === 1);
+  });
+
+  it('ends the call when the run there stops while its next question waits', async () => {
+    tool = async (ask) => text([await ask(), await ask()]);
+    const keep = createKeep();
+    const { state = '' } = await open(keep);
+    const run = new AbortController();
+    const next = await elsewhere(state, accept('one'), {
+      ...shared(keep.callId),
+      run: run.signal,
+    });
+    expect(next).toMatchObject({ resultType: 'input_required' });
+    await pause(1_500);
+    expect(cancelled).toBe(0);
+    run.abort();
+    await until(() => cancelled === 1);
   });
 
   it('leaves nothing readable behind, and nothing at all afterwards', async () => {
