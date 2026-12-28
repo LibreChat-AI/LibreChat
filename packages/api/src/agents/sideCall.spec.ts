@@ -174,6 +174,30 @@ describe('side calls without a settings block', () => {
 });
 
 describe('settings reach the provider', () => {
+  it('keeps Azure title settings within the side-call schema', async () => {
+    process.env.AZURE_API_KEY = 'azure-title-key';
+    process.env.AZURE_OPENAI_API_INSTANCE_NAME = 'trusted-instance';
+    process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME = 'title-deployment';
+    process.env.AZURE_OPENAI_API_VERSION = '2024-10-21';
+    delete process.env.AZURE_OPENAI_BASEURL;
+
+    const options = await title('azureOpenAI', 'gpt-4o-mini', {
+      all: {
+        titleModelParameters: {
+          temperature: 0.2,
+          azureOpenAIBasePath: 'https://unexpected.example',
+          apiKey: 'unexpected-key',
+        },
+      },
+    });
+
+    expect(options.temperature).toBe(0.2);
+    const configured = await title('azureOpenAI', 'gpt-4o-mini', {
+      all: { titleModelParameters: { temperature: 0.2 } },
+    });
+    expect(options).toEqual(configured);
+  });
+
   it('sends effort, temperature and sampling to a custom endpoint and keeps the label cap', async () => {
     const block = {
       reasoning_effort: ReasoningEffort.none,
