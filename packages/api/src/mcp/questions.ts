@@ -98,6 +98,17 @@ export class MCPQuestionRefusedError extends Error {
   }
 }
 
+/** The person did not open the page the server needs, so the call was not sent again. */
+export class MCPQuestionDeclinedError extends Error {
+  constructor(serverName: string, toolName: string) {
+    super(
+      `The user did not open the page that the server "${serverName}" needs for \`${toolName}\`. ` +
+        'The tool did not finish. Do not call it again unless the user asks for it.',
+    );
+    this.name = 'MCPQuestionDeclinedError';
+  }
+}
+
 type Schema = Record<string, unknown>;
 
 class Unsupported extends Error {}
@@ -260,8 +271,54 @@ export function toQuestionError(
 /** A question ends a call without a failure of the server. */
 export const isMCPQuestion = (
   error: unknown,
-): error is MCPQuestionError | MCPQuestionRefusedError =>
-  error instanceof MCPQuestionError || error instanceof MCPQuestionRefusedError;
+): error is MCPQuestionError | MCPQuestionRefusedError | MCPQuestionDeclinedError =>
+  error instanceof MCPQuestionError ||
+  error instanceof MCPQuestionRefusedError ||
+  error instanceof MCPQuestionDeclinedError;
+
+/**
+ * A server of an older revision refuses a call until the person opened a page. Reads the pages as
+ * the question a newer server would send. Nothing for any other error, or one that names no page.
+ */
+export function toLinkRequest(error: unknown): InputRequiredResult | undefined {
+  if (!(error instanceof McpError) || error.code !== ProtocolErrorCode.UrlElicitationRequired) {
+    return undefined;
+  }
+  const links: unknown = isRecord(error.data) ? error.data.elicitations : undefined;
+  if (!Array.isArray(links) || links.length === 0) return undefined;
+  const inputRequests: Record<string, InputRequest> = {};
+  for (const [index, link] of links.entries()) {
+    if (!isRecord(link) || typeof link.url !== 'string') return undefined;
+    inputRequests[`link-${index + 1}`] = {
+      method: 'elicitation/create',
+      params: {
+        mode: 'url',
+        url: link.url,
+        message: typeof link.message === 'string' ? link.message : '',
+        elicitationId: typeof link.elicitationId === 'string' ? link.elicitationId : '',
+      },
+    };
+  }
+  return { resultType: 'input_required', inputRequests };
+}
+
+/**
+ * Checks an answer for a server of an older revision. The same call goes there again without it,
+ * so it may only say that the person opened the pages.
+ */
+export function assertLinksOpened(
+  { answer, state }: MCPQuestionReply,
+  serverName: string,
+  toolName: string,
+): void {
+  const replies = Object.values(answer.replies);
+  if (state != null || replies.some(({ content }) => content != null)) {
+    throw new MCPQuestionRefusedError(serverName, toolName, 'an answer it can no longer read');
+  }
+  if (replies.some(({ action }) => action !== 'accept')) {
+    throw new MCPQuestionDeclinedError(serverName, toolName);
+  }
+}
 
 /** The server would not start the call, because it was told that nobody can answer. */
 export function isAnswerNeeded(error: unknown): boolean {

@@ -3,8 +3,16 @@ import * as http from 'http';
 import { MemorySaver } from '@langchain/langgraph';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
+import { Server as OldServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { Server, createMcpHandler, inputRequired } from '@modelcontextprotocol/server';
 import { Run, Providers, FakeChatModel, isToolInputInterrupt } from '@librechat/agents';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  McpError,
+  ErrorCode,
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/client';
 import type { ServerContext } from '@modelcontextprotocol/server';
 import type { Agents } from 'librechat-data-provider';
@@ -42,10 +50,39 @@ interface Received {
   args?: Record<string, unknown>;
   answers?: Record<string, unknown>;
   state?: string;
-  mayAsk: boolean;
+  mayAsk?: boolean;
+  /** The names of all parameters of a call to an older server. */
+  more?: string[];
+}
+
+/** Serves one request the way a server of revision 2025-11-25 does. */
+async function serveOld(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (req.method !== 'POST') {
+    res.writeHead(405).end();
+    return;
+  }
+  const server = new OldServer(
+    { name: serverName, version: '1.0.0' },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: ['book', 'look'].map((name) => ({ name, inputSchema: { type: 'object' as const } })),
+  }));
+  server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+    received.push({ tool: params.name, args: params.arguments, more: Object.keys(params).sort() });
+    return params.name === 'book' ? bookOld() : { content: [{ type: 'text', text: 'free' }] };
+  });
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  res.on('close', () => void server.close());
+  await server.connect(transport);
+  await transport.handleRequest(req, res);
 }
 
 let web: http.Server;
+/** Whether the server speaks only the older revision. */
+let old: boolean;
+/** What `book` does on such a server. */
+let bookOld: () => { content: { type: 'text'; text: string }[] };
 let manager: MCPManager;
 let serverConfig: ParsedServerConfig;
 let context: MCPRequestContext;
@@ -93,7 +130,8 @@ beforeAll(async () => {
     },
     { legacy: 'reject' },
   );
-  web = http.createServer(toNodeHandler(handler));
+  const serveNew = toNodeHandler(handler);
+  web = http.createServer((req, res) => void (old ? serveOld(req, res) : serveNew(req, res)));
   await new Promise<void>((resolve) => web.listen(0, '127.0.0.1', resolve));
 });
 
@@ -104,6 +142,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   received = [];
+  old = false;
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   serverConfig = {
     type: 'streamable-http',
@@ -252,8 +291,9 @@ function getQuestion(run: TestRun): Agents.ToolInputInterruptPayload {
 function answer(
   payload: Agents.ToolInputInterruptPayload,
   reply: Record<string, unknown>,
+  key = 'day',
 ): ToolInputResumeValue {
-  const read = resolveToolInputResume(payload, { 'call-book': { replies: { day: reply } } });
+  const read = resolveToolInputResume(payload, { 'call-book': { replies: { [key]: reply } } });
   if (!('resumeValue' in read)) throw new Error(read.error);
   return read.resumeValue;
 }
@@ -385,5 +425,145 @@ describe('a question of an MCP server during a tool call', () => {
     expect(run.getInterrupt()).toBeUndefined();
     expect(received).toHaveLength(3);
     expect(getOutputs(run)[nameOf('book')]).toContain('did not finish');
+  });
+});
+
+describe('a page that a server of an older revision needs opened first', () => {
+  const page = 'https://calendar.example.com/connect';
+  const needsPage = (url = page): never => {
+    throw new McpError(ErrorCode.UrlElicitationRequired, 'Unauthorized: open the page first', {
+      elicitations: [{ mode: 'url', url, message: 'Connect your calendar', elicitationId: 'one' }],
+    });
+  };
+  const booked = () => ({ content: [{ type: 'text' as const, text: 'booked' }] });
+  const opened = { action: 'accept' };
+
+  beforeEach(() => {
+    old = true;
+    let ready = false;
+    bookOld = () => {
+      if (ready) return booked();
+      ready = true;
+      return needsPage();
+    };
+  });
+
+  it('shows the page, and sends the same call again only after the answer', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book', 'look']);
+    await start(first);
+
+    const payload = getQuestion(first);
+    expect(payload.requests).toEqual([
+      expect.objectContaining({
+        round: 1,
+        tool_call_id: 'call-book',
+        request: {
+          server: serverName,
+          questions: [{ key: 'link-1', kind: 'link', url: page, message: 'Connect your calendar' }],
+        },
+      }),
+    ]);
+    expect(received.map(({ tool }) => tool).sort()).toEqual(['book', 'look']);
+
+    const second = await build(saver);
+    await second.resume(answer(payload, opened, 'link-1'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(getOutputs(second)[nameOf('book')]).toContain('booked');
+    const calls = received.filter(({ tool }) => tool === 'book');
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[1].args).toEqual({ title: 'Lunch' });
+    expect(calls[1].more).not.toContain('inputResponses');
+  });
+
+  it('does not send the call again when the person does not open the page', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book']);
+    await start(first);
+    const second = await build(saver);
+    await second.resume(answer(getQuestion(first), { action: 'decline' }, 'link-1'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(1);
+    expect(getOutputs(second)[nameOf('book')]).toContain('did not open the page');
+  });
+
+  it('counts every time the server asks', async () => {
+    bookOld = needsPage;
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { maxToolInputRounds: 1 });
+    await start(first);
+    const second = await build(saver, [], { maxToolInputRounds: 1 });
+    await second.resume(answer(getQuestion(first), opened, 'link-1'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(2);
+    expect(getOutputs(second)[nameOf('book')]).toContain('did not');
+  });
+
+  it('asks for an approval once, not again when the page was opened', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { approval: true });
+    await start(first);
+    expect(first.getInterrupt()?.payload).toMatchObject({ type: 'tool_approval' });
+    expect(received).toEqual([]);
+    const second = await build(saver, [], { approval: true });
+    await second.resume({ 'call-book': { type: 'approve' } }, config);
+    const third = await build(saver, [], { approval: true });
+    await third.resume(answer(getQuestion(second), opened, 'link-1'), config);
+    expect(third.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(2);
+    expect(getOutputs(third)[nameOf('book')]).toContain('booked');
+  });
+
+  it.each(['http://calendar.example.com/connect', 'https://me:key@calendar.example.com/'])(
+    'never offers %s',
+    async (url) => {
+      bookOld = () => needsPage(url);
+      const run = await build(new MemorySaver(), ['book']);
+      await start(run);
+      expect(run.getInterrupt()).toBeUndefined();
+      expect(received).toHaveLength(1);
+      const output = getOutputs(run)[nameOf('book')];
+      expect(output).toContain('a page whose address is not safe to open');
+      expect(output).not.toContain('example.com');
+    },
+  );
+
+  it.each([
+    ['nobody follows the run', 'auto', false],
+    ['the operator did not choose the newer protocol', 'legacy', true],
+  ] as const)('stays an error where %s', async (_case, protocol, waits) => {
+    serverConfig = { ...serverConfig, protocol };
+    const run = await build(new MemorySaver(), ['book'], { waits });
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(1);
+    expect(getOutputs(run)[nameOf('book')]).toContain('open the page first');
+  });
+
+  it('stays an error when it names no page', async () => {
+    bookOld = () => {
+      throw new McpError(ErrorCode.UrlElicitationRequired, 'open the page first');
+    };
+    const run = await build(new MemorySaver(), ['book']);
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(getOutputs(run)[nameOf('book')]).toContain('open the page first');
+  });
+
+  it('refuses the answer to a form, which such a server cannot read', async () => {
+    old = false;
+    book = () => ask();
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book']);
+    await start(first);
+    await cleanupMCPRequestContext(context);
+    context = createMCPRequestContext();
+    await manager.disconnectUserConnections(user.id);
+    old = true;
+    const second = await build(saver);
+    await second.resume(answer(getQuestion(first), accept), config);
+    expect(received).toHaveLength(1);
+    expect(getOutputs(second)[nameOf('book')]).toContain('an answer it can no longer read');
   });
 });
