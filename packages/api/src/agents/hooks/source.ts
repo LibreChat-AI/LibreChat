@@ -32,6 +32,17 @@ export type SubmissionChecker = (
   signal: AbortSignal,
 ) => Promise<SubmissionVerdict>;
 
+/** A message that another process has checked. */
+export interface HostedSubmission extends SubmissionCheck {
+  /** The hooks which that process knows, by the names of their plugins. */
+  hooks: string[];
+}
+
+export type SubmissionHost = (
+  check: HostedSubmission,
+  signal: AbortSignal,
+) => Promise<SubmissionVerdict>;
+
 /** The plugins that read messages, and what it means when none of them answers. */
 export interface SubmissionPlugins {
   unanswered: PluginAnswer[];

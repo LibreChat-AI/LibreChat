@@ -4,10 +4,11 @@ import type { PluginNote } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
   PluginAnswer,
+  SubmissionHost,
   SubmissionCheck,
-  SubmissionChecker,
   SubmissionPlugins,
   SubmissionVerdict,
+  HostedSubmission,
 } from './source';
 import type { TextContentFragment } from '~/protection/types';
 import type { SubmissionRefusal } from './refusal';
@@ -18,6 +19,7 @@ import { getPluginHookSource } from './source';
 import { tightenGuardFailure } from './guard';
 
 export type {
+  SubmissionHost,
   SubmissionCheck,
   PluginAnswer,
   SubmissionVerdict,
@@ -67,26 +69,45 @@ export function judgeSubmission(
   };
 }
 
-let remote: SubmissionChecker | undefined;
+/** One name for each hook that reads messages. */
+const nameHooks = (plugins: SubmissionPlugins | undefined): string[] =>
+  (plugins?.unanswered ?? []).flatMap(({ plugin, failures }) => failures.map(() => plugin)).sort();
+
+let remote: SubmissionHost | undefined;
 
 /** Has messages checked in another process from now on, or in this one again. */
-export function setSubmissionHost(next: SubmissionChecker | undefined): void {
+export function setSubmissionHost(next: SubmissionHost | undefined): void {
   remote = next;
 }
 
-/** For the agent host, which other processes ask. */
-export const checkSubmissionHere: SubmissionChecker = async (check, signal) =>
-  (await getPluginHookSource()?.checkSubmission?.(check, signal)) ?? { ok: true, context: [] };
+/**
+ * For the agent host, which other processes ask. `undefined` when it does not have the hooks that
+ * the other process expects, as during an update: then nobody has read the message.
+ */
+export async function checkSubmissionHere(
+  { hooks, ...check }: HostedSubmission,
+  signal: AbortSignal,
+): Promise<SubmissionVerdict | undefined> {
+  const source = getPluginHookSource();
+  const known = nameHooks(source?.submissionPlugins?.());
+  const expected = [...hooks].sort();
+  if (known.length !== expected.length || known.some((name, i) => name !== expected[i])) {
+    return undefined;
+  }
+  return source?.checkSubmission?.(check, signal);
+}
 
 async function checkSubmission(check: SubmissionCheck): Promise<SubmissionVerdict | undefined> {
   const source = getPluginHookSource();
   const plugins = source?.submissionPlugins?.();
-  const ask = remote ?? source?.checkSubmission;
-  if (plugins === undefined || ask === undefined) {
+  const here = source?.checkSubmission;
+  if (plugins === undefined || (remote ?? here) === undefined) {
     return undefined;
   }
+  const signal = AbortSignal.timeout(plugins.limitMs);
   try {
-    return await ask(check, AbortSignal.timeout(plugins.limitMs));
+    return await (remote?.({ ...check, hooks: nameHooks(plugins) }, signal) ??
+      here?.(check, signal));
   } catch (error) {
     logger.error('[pluginHooks] A message could not be checked', getSafeErrorMetadata(error));
     return judgeSubmission(plugins.unanswered, { ...check, ...plugins });

@@ -26,7 +26,17 @@ const PORTS = { from: 20_000, to: 32_768 };
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
-const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
+const KEPT = [
+  'PATH',
+  'HOME',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'SYSTEMROOT',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'PATHEXT',
+];
 
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
@@ -403,7 +413,7 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private async launchHost(outdated = false): Promise<boolean> {
+  private async launchHost(outdated = false, extra: NodeJS.ProcessEnv = {}): Promise<boolean> {
     if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
@@ -411,6 +421,7 @@ export class Server {
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
     Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
     if (outdated) this.hostEnv.GOLDEN_OUTDATED = 'true';
+    Object.assign(this.hostEnv, extra);
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
@@ -418,10 +429,12 @@ export class Server {
   /**
    * Starts it again after `killHost`. The server knows its address, so the port has to be free.
    * `outdated`: as one of another release, which does not know the version of the hand-overs.
+   * `extra`: settings that differ from those of the web process.
    */
-  async startHost(outdated = false): Promise<void> {
+  async startHost(outdated = false, extra?: NodeJS.ProcessEnv): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
-    if (!(await this.launchHost(outdated))) throw new Error(`Its port was taken:\n${this.tail()}`);
+    if (!(await this.launchHost(outdated, extra)))
+      throw new Error(`Its port was taken:\n${this.tail()}`);
   }
 
   /** With `plugins`: where their programs may write. */

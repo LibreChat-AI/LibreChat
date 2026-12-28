@@ -91,13 +91,16 @@ for (const [name, way] of Object.entries(ways)) {
 for (const [name, way] of Object.entries(ways)) {
   test(`${name}: a plugin reads what the content rules leave`, { timeout }, async () => {
     const agent = await agentThatSays('Fine');
-    /* Where they block instead of replacing, there is nothing to read. */
+    const before = reads().length;
     await way
       .start(agent, `Write to ${ADDRESS}`)
       .then((begun) => begun.ends())
       .catch(() => undefined);
     await harness.store.settled(() => chat.idle());
     assert.ok(!JSON.stringify(reads()).includes(ADDRESS), 'the plugin read the original');
+    /* Where the rules block instead of replacing, nothing is sent and there is nothing to read. */
+    const sent = harness.provider.attempts.length > 0;
+    assert.ok(!sent || reads().length > before, 'sent although the plugin did not read it');
   });
 }
 
@@ -247,3 +250,21 @@ test('edit and save, and a message saved without a run', { timeout }, async () =
   assert.equal((await edit(BROKEN)).status, 400);
   assert.equal((await edit(BROKEN, { sendUnchecked: true })).status, 200);
 });
+
+/** Last, because it leaves the agent host without the plugin. */
+test(
+  'an agent host without the plugin lets nothing through',
+  { timeout, skip: !HOSTED },
+  async () => {
+    const agent = await agentThatSays('Fine');
+    await harness.server.killHost();
+    await harness.server.startHost(false, { DEPLOYMENT_PLUGIN_HOOKS: 'false' });
+    const before = reads().length;
+    const { reply } = await chat.start(chat.turn(agent, 'Hello there'));
+    assert.equal(reply.status, 400, JSON.stringify(reply.body));
+    assert.equal(at(reply.body, 'code'), 'plugin_check_failed');
+    assert.equal(at(reply.body, 'canSend'), true);
+    assert.equal(reads().length, before);
+    await assertGone('Hello there');
+  },
+);

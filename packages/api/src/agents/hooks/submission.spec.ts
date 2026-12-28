@@ -1,5 +1,10 @@
 import { logger } from '@librechat/data-schemas';
-import type { SubmissionChecker, SubmissionPlugins, PluginAnswer } from './submission';
+import type {
+  PluginAnswer,
+  SubmissionHost,
+  SubmissionChecker,
+  SubmissionPlugins,
+} from './submission';
 import {
   judgeSubmission,
   admitSubmission,
@@ -186,12 +191,17 @@ describe('admitSubmission', () => {
   it('runs no plugin in this process once another one checks', async () => {
     const here = jest.fn();
     install(here);
-    setSubmissionHost(async () => ({ ok: true, context: [{ plugin: 'a', text: 'note' }] }));
+    const host = jest.fn<ReturnType<SubmissionHost>, Parameters<SubmissionHost>>(async () => ({
+      ok: true,
+      context: [{ plugin: 'a', text: 'note' }],
+    }));
+    setSubmissionHost(host);
     await expect(admitSubmission({ ...check, text: 'hello' }, undefined)).resolves.toEqual({
       ok: true,
       pluginContext: [{ plugin: 'a', text: 'note' }],
     });
     expect(here).not.toHaveBeenCalled();
+    expect(host.mock.calls[0][0]).toEqual({ ...check, prompt: 'hello', hooks: ['Release guard'] });
   });
 });
 
