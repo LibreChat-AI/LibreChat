@@ -251,13 +251,15 @@ export function createAutomationReview(
       ) {
         return ask();
       }
+      // A new call may repeat a previous tool result. Only the preview may supply its key.
+      const { approvalKey: _previous, ...args } = input;
       return reviewFollow(
         preview,
         name || agent.id,
         {
           agentId: agent.id,
           conversationId,
-          args: input,
+          args,
           limits,
           signal,
         },

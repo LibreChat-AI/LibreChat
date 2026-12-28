@@ -4668,7 +4668,7 @@
   "com_ui_approval_subscribe_events": "Events",
   "com_ui_approval_subscribe_events_all": "All event types",
   "com_ui_approval_subscribe_conditions": "Trigger conditions apply",
-  "com_ui_approval_subscribe_checks": "Checks have no sender",
+  "com_ui_approval_subscribe_checks": "Includes checks without a sender",
   "com_ui_approval_subscribe_from": "From",
   "com_ui_approval_subscribe_write": "People with write access and bots",
   "com_ui_approval_subscribe_people_write": "People with write access only, no bots",

@@ -95,7 +95,7 @@ function Watching({
               className="border-border-light bg-surface-secondary text-text-secondary inline-flex max-w-full items-center gap-1.5 rounded-xl border py-0.5 ps-2.5 pe-0.5 text-xs"
             >
               <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="flex min-w-0 flex-wrap gap-x-1.5 wrap-anywhere">
+              <span className="flex min-w-0 flex-wrap gap-x-1.5 py-0.5 wrap-anywhere">
                 {watch.url ? (
                   <a
                     href={watch.url}

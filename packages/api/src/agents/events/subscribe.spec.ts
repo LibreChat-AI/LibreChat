@@ -482,6 +482,10 @@ describe('subscribe', () => {
       'Events by people who may not write to the repository.',
     );
     expect((await subscribe(proposal.updatedInput)).error?.code).toBe('follow_changed');
+    // A model can repeat the arguments of a previous call when asking again.
+    const retry = await preview(proposal.updatedInput);
+    expect(retry.decision).toBe('ask');
+    expect(retry.updatedInput?.approvalKey).not.toBe(proposal.updatedInput?.approvalKey);
     const rules = [{ field: 'actor', op: 'is_not' as const, value: 'helper[bot]' }];
     expect(await change({ when: { match: 'all', rules } })).toBe(
       'Events by people who may not write to the repository, and that do not meet the conditions the person set at the link.',
