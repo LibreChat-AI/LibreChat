@@ -2,6 +2,7 @@ import { logger, stoppedByPerson } from '@librechat/data-schemas';
 import {
   grantLifetime,
   runMissedReasons,
+  runRefusedReasons,
   decideScheduleWaitSchema,
   createSchedulePayloadSchema,
   updateSchedulePayloadSchema,
@@ -10,6 +11,7 @@ import type {
   TSchedule,
   ConfirmRunGrant,
   RunMissedReason,
+  RunRefusedReason,
   TScheduleMCPWait,
   ScheduledMCPIdentity,
   ScheduledMCPEnrollment,
@@ -39,6 +41,7 @@ import { hasEnd, onceAt, readCadence, storeCadence, computeNextRunAt } from './c
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { grantLength, RunGrantError } from '~/agents/authority/service';
 import { preflightCode } from '~/agents/authority/preflight';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 export { computeCreateDigest } from './write';
 
@@ -62,6 +65,8 @@ export interface SchedulesHandlersDeps extends ScheduleWriteDeps {
   ) => Promise<FireResult | null>;
   /** Looks for due runs at once, where this process is the one that starts them. */
   wake?: () => void;
+  /** Which of these deliveries wait for a process that takes their run. */
+  listAwayDeliveries?: (deliveryKeys: readonly string[]) => Promise<string[]>;
   /**
    * Soft-deletes a schedule with quiescing: stops new claims, aborts in-flight
    * runs, and erases once drained. See ScheduleDeleteResult for the honest states.
@@ -111,10 +116,12 @@ export type WireSchedule = Pick<
     | 'waiting'
     | 'mcpWait'
   > & {
-    lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: RunMissedReason };
+    lastRun?: NonNullable<ISchedule['lastRun']> & { reason?: UnrunReason };
     /** See `TSchedule.inFlight`: the generating occurrences, from their own run rows. */
     inFlight?: Array<{ conversationId: string }>;
   };
+
+type UnrunReason = RunMissedReason | RunRefusedReason;
 
 /** Only generating occurrences are read for the list. `ScheduleRun` is indexed by
  *  status, not by user, and `started` rows are bounded globally by the capacity
@@ -148,11 +155,12 @@ function inFlightBySchedule(runs: readonly IScheduleRun[]): Map<string, ISchedul
   return grouped;
 }
 
-/** The reason code of a missed run. Its row and card keep it where a failed run keeps
+/** The reason code of a missed or refused run. Its row and card keep it where a failed run keeps
  *  text, so it is sent only when it is one of the known codes. */
-function missedReasonOf(status: string, error?: string): RunMissedReason | undefined {
-  if (status !== 'missed') return undefined;
-  return runMissedReasons.find((reason) => reason === error);
+function unrunReasonOf(status: string, error?: string): UnrunReason | undefined {
+  if (status === 'missed') return runMissedReasons.find((reason) => reason === error);
+  if (status === 'error') return runRefusedReasons.find((reason) => reason === error);
+  return undefined;
 }
 
 /** Whether the run a schedule has due is still to start. The one before it may be going. */
@@ -200,7 +208,7 @@ function accessTimes({
 }
 
 function toWireLastRun(lastRun: ISchedule['lastRun']): WireSchedule['lastRun'] {
-  const reason = lastRun && missedReasonOf(lastRun.status, lastRun.error);
+  const reason = lastRun && unrunReasonOf(lastRun.status, lastRun.error);
   return reason ? { ...lastRun!, reason } : lastRun;
 }
 
@@ -948,6 +956,20 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     res.json(toWireSchedule(decided, limits));
   }
 
+  /** The deliveries of the runs on this page that no process has taken yet: one read at most. */
+  async function readWaiting(runs: readonly IScheduleRun[]): Promise<ReadonlySet<string>> {
+    const keys = runs.flatMap((run) =>
+      run.status === 'started' && run.deliveryKey != null ? [run.deliveryKey] : [],
+    );
+    if (keys.length === 0 || deps.listAwayDeliveries == null) return new Set();
+    try {
+      return new Set(await deps.listAwayDeliveries(keys));
+    } catch (error) {
+      logger.warn('[schedules] could not tell which runs wait', getSafeErrorMetadata(error));
+      return new Set();
+    }
+  }
+
   /**
    * One page of the caller's runs across all their schedules, newest first, for the
    * Automations activity list. Owner-scoped like the list; the tenant comes from the
@@ -974,12 +996,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       });
       const last = rows.length === size ? rows[rows.length - 1] : undefined;
       const next = last != null ? encodeRunCursor(last) : undefined;
+      const waiting = await readWaiting(rows);
       res.json({
         runs: rows.map((run) => {
           const reason =
             run.status === 'skipped_overlap' && run.error === 'previous_waiting'
               ? run.error
-              : missedReasonOf(run.status, run.error);
+              : unrunReasonOf(run.status, run.error);
           return {
             id: String(run._id),
             scheduleId: run.scheduleId,
@@ -987,9 +1010,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
             ...(run.firedAt != null && { firedAt: new Date(run.firedAt).toISOString() }),
             // A run's stored `error` can hold exception text from a failed enqueue or preflight,
             // so it is never sent: the status is the code the list shows, with the reason code
-            // of a missed or passed over run.
+            // of a missed, refused or passed over run.
             status: run.status,
             ...(reason && { reason }),
+            ...(run.deliveryKey != null &&
+              waiting.has(run.deliveryKey) && { waiting: true as const }),
             ...(stoppedByPerson(run) && { stopped: true }),
             ...(run.conversationId != null && { conversationId: run.conversationId }),
             ...(run.durationMs != null && { durationMs: run.durationMs }),

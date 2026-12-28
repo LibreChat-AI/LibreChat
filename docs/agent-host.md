@@ -209,6 +209,25 @@ Some releases change what the web process sends with a run. While only one of th
 updated, the run process then refuses runs before anything starts. A chat message waits in the
 browser and is sent again by itself for up to two minutes. API requests get a 503 with `Retry-After`.
 
+### Runs that wait
+
+Scheduled runs, runs of events, messages queued in a chat and background responses wait while it is
+certain that they have not started: no connection to the run process could be made, it was not ready
+yet, or it runs another release. They are tried again, after a few seconds at first and once or twice
+a minute later, and start when a run process takes them. Meanwhile the chat and the run history show
+"Waiting", and a queued message or a background response can be cancelled.
+
+- `startWithinMinutes` (60, at most 720) in `endpoints.agents.host` is how long they wait. After that
+  a scheduled run or an event counts as missed, "Not started in time", and a background response ends
+  as failed with the code `not_started_in_time`. An earlier latest start of a schedule or of
+  events applies as well. With 0 nothing waits, and a run is given up after a few seconds.
+- A run whose connection broke after it was sent may have started. It does not wait in this way.
+- While it waits, a scheduled run keeps its place among the runs that may go at the same time.
+
+**When you update from a release without this setting,** queued runs wait for up to 60 minutes instead
+of being given up after a few seconds. A web process of the older release goes on giving up early
+until it is updated too.
+
 ## Health and metrics
 
 `/livez` answers as soon as the run process listens. `/readyz` also needs Redis, the indexes that the

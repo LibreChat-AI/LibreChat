@@ -27,9 +27,11 @@ import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { PROJECT_RESOURCES_CHANGED } from '~/projects/turn';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { SESSION_START_SOURCE } from '../sessions/origin';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 import { PLACE_REFUSED, waits } from './wait';
+import { wasNotTaken } from '../host/taken';
 
 const DEFAULT_FIRE_TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BODY_BYTES = 64 * 1024;
@@ -100,6 +102,9 @@ export type AgentTriggerContinuePreparation =
       /** Compensates a durable pre-admission claim only when the host knows
        * that no generation was admitted. Ambiguous outcomes retain the claim. */
       releaseOnDefiniteFailure?: (error?: AgentTriggerExecutionError) => MaybePromise<void>;
+      /** Gives the source back while the run waits for a run process, so that it can be cancelled.
+       * A source without this one keeps its claim, which the next attempt finds again. */
+      releaseWhileWaiting?: () => MaybePromise<void>;
       /** Commits the source handoff after generation admission. Failure is
        * outcome-ambiguous: the same delivery retries with the same request id. */
       /** Durable possible-handoff marker written immediately before transport. */
@@ -116,6 +121,8 @@ export interface AgentTriggerExecutionErrorOptions {
   retryable: boolean;
   /** Release the delivery lease without consuming its logical retry budget. */
   deferWithoutAttempt?: boolean;
+  /** No run process took the run, so this attempt surely did not start it. */
+  notTaken?: boolean;
   code?: string;
   status?: number;
   retryAfter?: string;
@@ -135,6 +142,7 @@ export class AgentTriggerExecutionError extends Error {
   readonly certainty: AgentTriggerFailureCertainty;
   readonly retryable: boolean;
   readonly deferWithoutAttempt: boolean;
+  readonly notTaken: boolean;
   readonly code?: string;
   readonly status?: number;
   readonly retryAfter?: string;
@@ -148,6 +156,7 @@ export class AgentTriggerExecutionError extends Error {
     this.certainty = options.certainty;
     this.retryable = options.retryable;
     this.deferWithoutAttempt = options.deferWithoutAttempt === true;
+    this.notTaken = options.notTaken === true;
     this.code = options.code;
     this.status = options.status;
     this.retryAfter = options.retryAfter;
@@ -240,6 +249,7 @@ export interface AgentTriggerExecutionHost {
       signal?: AbortSignal;
       attempt?: number;
       requeued?: boolean;
+      inDoubt?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
       completionSettleUntil?: Date;
@@ -1088,6 +1098,7 @@ async function startRun(
             PASSING_REFUSALS.includes(code ?? '')) ||
           (fixed && response.status === 409 && errorCode(payload) === 'PARENT_NOT_READY'),
         deferWithoutAttempt: deferredContinue,
+        notTaken: wasNotTaken(response),
         code:
           placeRefusal(envelope, response.status, payload) ??
           code ??
@@ -1166,6 +1177,21 @@ async function startRun(
     }
     return result;
   } catch (error) {
+    if (
+      preparation?.status === 'ready' &&
+      error instanceof AgentTriggerExecutionError &&
+      error.notTaken &&
+      context.inDoubt !== true
+    ) {
+      try {
+        await preparation.releaseWhileWaiting?.();
+      } catch (releaseError) {
+        logger.warn('[agent-triggers] a waiting run keeps its claim', {
+          deliveryKey: context.idempotencyKey,
+          ...getSafeErrorMetadata(releaseError),
+        });
+      }
+    }
     if (
       preparation?.status === 'ready' &&
       preparation.releaseOnDefiniteFailure != null &&

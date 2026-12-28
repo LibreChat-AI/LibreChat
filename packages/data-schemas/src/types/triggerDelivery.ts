@@ -166,6 +166,16 @@ export interface AgentTriggerWait {
   parkedUntil?: Date;
 }
 
+/**
+ * Since when no run process took the run of a delivery. Like `wait` it is written by the worker
+ * that holds the delivery, and speaks for one requeue generation.
+ */
+export interface AgentTriggerAway {
+  since: Date;
+  /** The `requeueCount` this was written for. */
+  requeues: number;
+}
+
 /** The delivery queued last in a lane, and how its wait stands while it has one. */
 export interface AgentTriggerLaneTail {
   status: AgentTriggerDeliveryStatus;
@@ -266,6 +276,10 @@ export interface IAgentTriggerDelivery {
   expiresAt?: Date;
   requeueCount?: number;
   wait?: AgentTriggerWait;
+  /** Set while its run waits for a run process, and left as it is by any other attempt. */
+  away?: AgentTriggerAway;
+  /** When its source wants the run to have started at the latest. */
+  startBy?: Date;
   /** Fairness cursor for bounded recovery of rows stranded before lane publication. */
   stagingRecoveryAt?: Date;
   /** Durable proof that successful settlement still owes lane cleanup publication. */

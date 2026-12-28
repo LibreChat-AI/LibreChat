@@ -756,9 +756,13 @@ function QueueRow({
             {localize('com_ui_queue_held')}
           </span>
         )}
-        {revealed && (
+        {(revealed || message.server?.waiting) && (
           <span className="text-text-secondary shrink-0 text-xs">
-            {localize('com_ui_queued_turn_starting')}
+            {localize(
+              message.server?.waiting
+                ? 'com_ui_queued_turn_waiting'
+                : 'com_ui_queued_turn_starting',
+            )}
           </span>
         )}
         {!revealed && (

@@ -64,14 +64,14 @@ export function waits(envelope: unknown): boolean {
 }
 
 /** What a delivery's wait is judged by. */
-interface Waiting {
+export interface Waiting {
   attempts: number;
   requeueCount?: number;
   wait?: AgentTriggerWait;
   history?: ReadonlyArray<{
     attempt: number;
     outcome: string;
-    error?: Pick<AgentTriggerDeliveryFailure, 'certainty'>;
+    error?: Pick<AgentTriggerDeliveryFailure, 'certainty' | 'status'>;
   }>;
 }
 
@@ -84,7 +84,7 @@ export function waitOf(delivery: Waiting, now: number, windowMs: number): AgentT
  * Whether an attempt may have started the run without saying so: a server that went away while
  * it tried, or an answer that never came. Only trying again settles it, with the same key.
  */
-function inDoubt({ attempts, history, wait }: Waiting): boolean {
+export function inDoubt({ attempts, history, wait }: Waiting): boolean {
   if (attempts === 0 || wait?.clear === attempts) return false;
   const last = history?.[history.length - 1];
   return !(

@@ -65,6 +65,56 @@ beforeEach(async () => {
   await Promise.all([Schedule().deleteMany({}), ScheduleRun().deleteMany({})]);
 });
 
+describe('a fired occurrence that nothing took in time', () => {
+  const settle = async (overrides: Record<string, unknown> = {}) => {
+    await seed(overrides);
+    /** Moved on by the fire, and with no run left where it runs once. */
+    const last = overrides.cadence != null;
+    await Schedule().collection.updateOne(
+      { id: 'sched-1' },
+      last ? { $unset: { nextRunAt: 1 } } : { $set: { nextRunAt: next } },
+    );
+    await ScheduleRun().collection.insertOne({
+      scheduleId: 'sched-1',
+      user,
+      scheduledFor: due,
+      firedAt: due,
+      status: 'started',
+      conversationId: 'reserved',
+      configRevision: 0,
+    });
+    await methods.recordRunOutcome({
+      scheduleId: 'sched-1',
+      scheduledFor: due,
+      status: 'missed',
+      error: 'not_started',
+      clearConversationId: true,
+      autoDisableAfterFailures: 1,
+    });
+    const [run] = await rows();
+    expect(run).toMatchObject({ status: 'missed', error: 'not_started', bookkept: true });
+    expect(run.conversationId).toBeUndefined();
+    return stored();
+  };
+
+  it('is a missed run and no failure of the schedule', async () => {
+    expect(await settle()).toMatchObject({
+      enabled: true,
+      failureCount: 2,
+      runCount: 4,
+      lastRun: { status: 'missed', error: 'not_started' },
+    });
+  });
+
+  it('ends a schedule that runs once as missed', async () => {
+    const once = await settle({
+      cadence: { frequency: 'cron', expression: '0 9 1 12 *', at: due },
+    });
+    expect(once).toMatchObject({ enabled: false, disabledReason: 'missed', failureCount: 2 });
+    expect(once?.finishedAt).toEqual(expect.any(Date));
+  });
+});
+
 describe('a missed occurrence', () => {
   it('is kept by the write that moves the schedule on, then recorded once', async () => {
     await seed();
