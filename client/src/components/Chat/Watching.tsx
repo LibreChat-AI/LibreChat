@@ -80,7 +80,7 @@ function Watching({
     <div className="mx-auto w-full max-w-3xl px-4 pb-2 xl:max-w-4xl">
       <ul
         aria-label={localize('com_ui_events_watches')}
-        className="flex max-h-[25dvh] flex-wrap gap-2 overflow-y-auto"
+        className="flex max-h-[25dvh] flex-wrap items-center gap-2 overflow-y-auto"
       >
         {watches.map((watch) => {
           // A paused watch is named, not claimed: nothing about it arrives until it resumes.
@@ -95,7 +95,7 @@ function Watching({
               className="border-border-light bg-surface-secondary text-text-secondary inline-flex max-w-full items-center gap-1.5 rounded-xl border py-0.5 ps-2.5 pe-0.5 text-xs"
             >
               <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 wrap-anywhere">
+              <span className="flex min-w-0 flex-wrap gap-x-1.5 wrap-anywhere">
                 {watch.url ? (
                   <a
                     href={watch.url}
@@ -110,9 +110,7 @@ function Watching({
                     <bdi>{text}</bdi>
                   </span>
                 )}
-                {watch.paused != null && (
-                  <span className="block">{localize(watchPauses[watch.paused])}</span>
-                )}
+                {watch.paused != null && <span>{localize(watchPauses[watch.paused])}</span>}
               </span>
               <button
                 type="button"
