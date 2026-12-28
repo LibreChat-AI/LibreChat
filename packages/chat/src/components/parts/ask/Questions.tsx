@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef } from 'react';
-import { cn, Input, Button, useLocalize } from '@librechat/client';
+import { cn, TextareaAutosize, Button, useLocalize } from '@librechat/client';
 import { TriangleAlert, MessageCircleQuestion } from 'lucide-react';
 import type { Agents } from 'librechat-data-provider';
 import type { KeyboardEvent, ReactNode } from 'react';
@@ -56,7 +56,7 @@ export default function AskUserQuestions({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stepRef = useRef<HTMLFieldSetElement>(null);
-  const answerRef = useRef<HTMLInputElement>(null);
+  const answerRef = useRef<HTMLTextAreaElement>(null);
   /** Set only when a choice click or an Enter is about to swap the step out
    *  from under focus, which would otherwise drop focus to <body> mid-batch. */
   const refocusRef = useRef(false);
@@ -292,11 +292,11 @@ export default function AskUserQuestions({
               {question.header != null && question.header !== '' && (
                 <p className="mb-1 text-xs font-medium">{question.header}</p>
               )}
-              <p id={promptId} className="text-text-primary text-sm font-medium wrap-anywhere">
+              <p id={promptId} className="text-text-primary text-sm font-medium wrap-anywhere whitespace-pre-wrap">
                 {question.question}
               </p>
               {question.description != null && question.description.length > 0 && (
-                <p className="mt-0.5 text-sm wrap-anywhere">{question.description}</p>
+                <p className="mt-0.5 text-sm wrap-anywhere whitespace-pre-wrap">{question.description}</p>
               )}
             </div>
           </div>
@@ -369,9 +369,9 @@ export default function AskUserQuestions({
                 className="flex flex-col"
               />
             )}
-            <Input
+            <TextareaAutosize
               ref={answerRef}
-              variant="tray"
+              focusOutline="hidden"
               value={text}
               disabled={form.locked}
               onChange={(event) => form.setText(question, event.target.value)}
@@ -407,7 +407,11 @@ export default function AskUserQuestions({
                 }
                 confirmStep();
               }}
+              minRows={2}
+              maxRows={12}
               placeholder={otherLabel ?? localize('com_ui_your_answer')}
+              variant="filled"
+              className="w-full resize-none"
               aria-label={`${question.question} ${localize('com_ui_your_answer')}`}
             />
           </fieldset>
