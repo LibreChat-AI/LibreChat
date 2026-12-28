@@ -71,7 +71,7 @@ interface FileTrashMethods {
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   /** `untouched` says the attempt removed nothing, which returns the file to plain Trash. */
   retryTrashedFile(record: TrashRecord, untouched?: boolean): Promise<void>;
-  failTrashedFiles(fileIds: string[]): Promise<void>;
+  failTrashedFiles(targets: Target[]): Promise<void>;
   claimTrashedFile(now: Date, target?: Target, leaseHours?: number): Promise<TrashRecord | null>;
 }
 
@@ -370,9 +370,15 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
    * For a delete that did not claim these files through Trash and failed after removing part of
    * them: those in Trash are marked like a failed purge, so restore is not offered for them.
    */
-  async function failTrashedFiles(fileIds: string[]): Promise<void> {
+  async function failTrashedFiles(targets: Target[]): Promise<void> {
+    if (targets.length === 0) return;
+    /* A `file_id` is not unique across people, so each record is matched with its owner. */
     await files().updateMany(
-      { file_id: { $in: fileIds }, trashedAt: { $ne: null }, purgeStartedAt: null },
+      {
+        $or: targets.map((target) => ({ ...owner(target), file_id: target.fileId })),
+        trashedAt: { $ne: null },
+        purgeStartedAt: null,
+      },
       { $set: { purgeStartedAt: new Date(), purgeRetryable: true } },
       { timestamps: false },
     );

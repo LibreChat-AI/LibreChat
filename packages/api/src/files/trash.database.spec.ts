@@ -255,6 +255,22 @@ it('withholds restore when a delete from outside Trash removed part of a file', 
   await request(server).delete('/trash/notes').expect(204);
 });
 
+it('leaves the record of another person who holds the same file_id restorable', async () => {
+  const server = app(true);
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+  const files = await File.find({ file_id: 'notes' }).lean();
+  const other = new mongoose.Types.ObjectId();
+  await addFile({ user: other, trashedAt: new Date(), purgeAfter: new Date(Date.now() + day) });
+  codeRefuses = true;
+
+  await deleter(true)({ files } as never);
+
+  const theirs = await File.findOne({ user: other }).lean();
+  expect(theirs?.purgeStartedAt ?? null).toBeNull();
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+});
+
 it.each([
   [
     'a delete from outside Trash that ended without an answer',
