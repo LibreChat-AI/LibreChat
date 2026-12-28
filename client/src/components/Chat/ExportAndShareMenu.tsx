@@ -1,7 +1,7 @@
 import { useState, useId } from 'react';
 import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import { DropdownPopup, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import { Button, DropdownPopup, TooltipAnchor, useMediaQuery } from '@librechat/client';
 import type { MenuItemProps } from '~/common';
 import useChatOptions from '~/hooks/Sharing/useChatOptions';
 import { useLocalize } from '~/hooks';
@@ -49,12 +49,13 @@ export default function ExportAndShareMenu({
             description={description}
             render={
               <Ariakit.MenuButton
+                render={<Button type="button" size="icon" variant="header-action" />}
                 id="export-menu-button"
                 aria-label={description}
-                className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control duration-theme-fast relative inline-flex size-9 shrink-0 items-center justify-center border transition-colors ease-out disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
+                className="relative size-9 shrink-0"
               >
                 <Ellipsis
-                  className="icon-md text-text-primary"
+                  className="text-text-primary size-4"
                   aria-hidden="true"
                   focusable="false"
                 />

@@ -103,3 +103,30 @@ it('keeps best-effort agent cleanup failure distinct from confirmed metadata del
   });
   expect(JSON.stringify(deps.logger.error.mock.calls)).not.toContain('private database detail');
 });
+
+it('names the failed files that an upload still holds', async () => {
+  const getClaimedFiles = jest.fn(async () => [
+    { file_id: 'kept', storageOperations: { provisioning: ['old'] } },
+  ]);
+  const result = await finalizeFileDeletion(
+    { ...params, tenantId: 'tenant', settleHours: 24 },
+    { ...setup(), getClaimedFiles },
+  );
+  expect(result).toEqual({
+    deletedFileIds: ['gone'],
+    failedFileIds: ['kept'],
+    lockedFiles: [{ file_id: 'kept' }],
+  });
+  expect(getClaimedFiles).toHaveBeenCalledWith({
+    userId: 'owner',
+    tenantId: 'tenant',
+    fileIds: ['kept'],
+  });
+});
+
+it('does not look for locks when every file was deleted', async () => {
+  const deps = { ...setup(), getClaimedFiles: jest.fn() };
+  deps.deleteFiles.mockResolvedValue({ deletedFileIds: ['gone', 'kept'], failedFileIds: [] });
+  await finalizeFileDeletion(params, deps);
+  expect(deps.getClaimedFiles).not.toHaveBeenCalled();
+});

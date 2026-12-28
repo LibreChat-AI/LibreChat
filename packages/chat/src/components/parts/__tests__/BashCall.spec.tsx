@@ -747,7 +747,12 @@ describe('BashCall exit status', () => {
 
   it.each([
     ['stdout:\nsleeping\n\n[terminated by SIGKILL][timed out]', 'timed out'],
+    ['stdout:\nsleeping\n\n[terminated by SIGKILL][timed out after 5m 0s]', 'timed out'],
     ['Command completed with no output.\n[terminated by SIGTERM]', 'terminated by SIGTERM'],
+    [
+      'stderr:\nbuilding\n\n[exit code: 137][killed: out of memory, peak memory about 3.1 GB]',
+      'out of memory',
+    ],
   ])('names the reason for a stopped command: %s', (output, reason) => {
     renderSettled(output);
     expect(screen.getByTestId('progress-text')).toHaveTextContent(`Ran command · ${reason}`);

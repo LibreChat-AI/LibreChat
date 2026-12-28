@@ -6,7 +6,7 @@ import { golden, setup } from './harness.mts';
 import { MODELS } from './config.mts';
 import { arrived, ask, askAboutFile, ENTRIES, pdfs, received, Remote, ROUTES } from './remote.mts';
 import { Gate } from './timeline.mts';
-import { text } from './json.mts';
+import { at, text } from './json.mts';
 
 /** Chat Completions and Responses, each as one JSON answer and as a stream. */
 const harness = setup();
@@ -30,6 +30,13 @@ for (const entry of ENTRIES) {
       { text: ['Done'] },
     );
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
+  golden(harness, name('step-limit'), async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'], recursion_limit: 3 });
+    const look = (value: string) => ({ tools: [{ name: 'echo_mcp_plain', args: { value } }] });
+    run.script('main', look('one'), look('two'));
+    return { answer: await remote.run(entry, ask(route, agent, 'Look around')) };
   });
 
   golden(harness, name('mcp-parent-header'), async (run) => {
@@ -97,6 +104,12 @@ for (const entry of ENTRIES) {
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
   });
 
+  golden(harness, name('no-answer'), async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { finish: 'MALFORMED_FUNCTION_CALL' });
+    return { answer: await remote.run(entry, ask(route, agent, 'Say something')) };
+  });
+
   golden(harness, name('question'), async (run) => {
     const agent = await run.agent('main', { tools: ['ask_user_question'] });
     run.script(
@@ -119,10 +132,17 @@ for (const entry of ENTRIES) {
     }
     const stream = await remote.open(route, question);
     /* The picture is saved beside the run, so the answer waits for it to keep one order. */
-    await arrived(stream, '/images/');
+    await arrived(stream, '_img_');
     saved.open();
     await stream.ended;
-    return { answer: received(stream) };
+    const answer = received(stream);
+    if (route !== 'responses') return { answer };
+    const event = stream.frames.find((frame) => frame.event === 'librechat:attachment');
+    const token = harness.owner.key;
+    const { status, type } = await harness.client.send(text(event, 'data', 'attachment', 'url'), {
+      token,
+    });
+    return { answer, download: { status, type } };
   });
 
   golden(harness, name('error-before-first-token'), async (run) => {
@@ -550,6 +570,18 @@ golden(harness, 'responses-json/stored', async (run) => {
   return { answer, read: await remote.get(`/responses/${text(answer.body, 'id')}`) };
 });
 
+/* The settings that an answer reports are those of its run, also when it is read again. */
+golden(harness, 'responses-json/settings', async (run) => {
+  const agent = await run.agent('main', { model_parameters: { temperature: 0.2 } });
+  run.script('main', { text: ['Done'] });
+  const body = ask('responses', agent, 'Hello', { store: true, max_output_tokens: 500 });
+  const answer = await remote.post('responses', body);
+  const read = await remote.get(`/responses/${text(answer.body, 'id')}`);
+  for (const key of ['temperature', 'max_output_tokens'])
+    assert.equal(at(read.body, key), at(answer.body, key), key);
+  return { answer, read };
+});
+
 /* Claude's signed thinking is only good for the model that wrote it. The second turn sends it back;
  * the third runs on another model, so on the visible history alone. */
 golden(harness, 'responses-json/model-changed', async (run) => {
@@ -592,6 +624,7 @@ for (const route of ROUTES) {
       ...questions.map(() => ({ reasoning: 'Let me see.', text: ['Noted'] })),
       { text: ['Three questions were asked.'] },
       { reasoning: 'Easy.', text: ['That is all'] },
+      ...(route === 'responses' ? [{ text: ['Still all'] }] : []),
     );
     const messages: Json[] = [];
     let previous: Json = {};
@@ -609,7 +642,9 @@ for (const route of ROUTES) {
     };
     for (const question of questions) await turn(question);
     await run.change(agent, { model_parameters: { maxContextTokens: 1500 } });
-    return { answer: await turn('And now?') };
+    const answer = await turn('And now?');
+    /** A stored reply keeps the summary, so the next turn makes none. */
+    return { answer, ...(route === 'responses' && { next: await turn('Sure?') }) };
   });
 }
 

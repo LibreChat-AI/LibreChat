@@ -112,7 +112,27 @@ class FakeAudioContext {
   }
 
   createAnalyser() {
-    return { minDecibels: 0, frequencyBinCount: 32, getByteFrequencyData: jest.fn() };
+    return new FakeAnalyser();
+  }
+}
+
+/** Refuses what the Web Audio spec has a real analyser refuse: a floor that does not sit
+ *  under its ceiling. */
+class FakeAnalyser {
+  frequencyBinCount = 32;
+  getByteFrequencyData = jest.fn();
+  maxDecibels = -30;
+  private floor = -100;
+
+  get minDecibels() {
+    return this.floor;
+  }
+
+  set minDecibels(value: number) {
+    if (value >= this.maxDecibels) {
+      throw new DOMException('minDecibels must be below maxDecibels', 'IndexSizeError');
+    }
+    this.floor = value;
   }
 }
 
@@ -131,7 +151,11 @@ let originalRequestAnimationFrame: typeof window.requestAnimationFrame;
 let originalCancelAnimationFrame: typeof window.cancelAnimationFrame;
 let frameId = 0;
 
-function setup({ autoSendText = -1 }: { autoSendText?: number } = {}) {
+function setup({
+  autoSendText = -1,
+  decibelValue = -45,
+}: { autoSendText?: number; decibelValue?: number } = {}) {
+  localStorage.setItem('decibelValue', JSON.stringify(decibelValue));
   const setText = jest.fn();
   const onTranscriptionComplete = jest.fn();
   const onTranscriptionSettled = jest.fn();
@@ -213,6 +237,40 @@ describe('useSpeechToTextExternal', () => {
 
     expect(FakeMediaRecorder.instances).toHaveLength(1);
     expect(FakeMediaRecorder.instances[0].mimeType).toBe('audio/mp4');
+  });
+
+  /* -30 dB is the top of the sensitivity slider and the analyser's default ceiling;
+     librechat.yaml accepts any number above it. */
+  it.each([-30, 0])('records with the silence threshold at %i dB', async (decibelValue) => {
+    const { result } = setup({ decibelValue });
+
+    await start(result.current.externalStartRecording);
+
+    expect(toastsShown()).toEqual([]);
+    expect(result.current.isListening).toBe(true);
+    expect(FakeMediaRecorder.instances[0].state).toBe('recording');
+  });
+
+  it('records for one field at a time, and frees the microphone however a take ends', async () => {
+    const first = setup();
+    const second = setup();
+    await start(first.result.current.externalStartRecording);
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(false);
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+    expect(toastsShown()).toEqual([{ message: textOf('com_ui_speech_in_use'), status: 'warning' }]);
+
+    act(() => first.result.current.externalAbortRecording());
+    mockGetUserMedia.mockRejectedValueOnce(new Error('denied'));
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(false);
+
+    await start(first.result.current.externalStartRecording);
+    expect(first.result.current.isListening).toBe(true);
+    first.unmount();
+    await start(second.result.current.externalStartRecording);
+    expect(second.result.current.isListening).toBe(true);
+    second.unmount();
   });
 
   /* A webview can expose `getUserMedia` without `MediaRecorder`. Asking for the
@@ -488,6 +546,143 @@ describe('useSpeechToTextExternal', () => {
       { message: textOf('com_ui_speech_already_recording'), status: 'warning' },
       { message: textOf('com_ui_speech_not_recording'), status: 'error' },
     ]);
+  });
+
+  it('waits 15 seconds for speech to start, and 3 once it paused', async () => {
+    jest.useFakeTimers();
+    let frame: FrameRequestCallback = () => undefined;
+    window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+      frame = callback;
+      return 1;
+    });
+    let level = 0;
+    jest.spyOn(FakeAudioContext.prototype, 'createAnalyser').mockImplementation(() =>
+      Object.assign(new FakeAnalyser(), {
+        getByteFrequencyData: jest.fn((data: Uint8Array) => void data.fill(level)),
+      }),
+    );
+    const { result } = setup();
+    const listenFor = (seconds: number) => {
+      act(() => {
+        jest.advanceTimersByTime(seconds * 1000);
+        frame(0);
+      });
+      return result.current.isListening;
+    };
+
+    await start(result.current.externalStartRecording);
+    expect(listenFor(14)).toBe(true);
+    expect(listenFor(2)).toBe(false);
+
+    await start(result.current.externalStartRecording);
+    level = 200;
+    expect(listenFor(1)).toBe(true);
+    level = 0;
+    expect(listenFor(2)).toBe(true);
+    expect(listenFor(2)).toBe(false);
+  });
+
+  /* A provider answers near-silence with a confident phrase, which lands as a message
+     nobody spoke. The monitor's threshold sits above soft speech, so a take it heard
+     nothing in is judged by what the recording holds. */
+  describe('a take the silence monitor heard nothing in', () => {
+    const tone = (amplitude: number) =>
+      Float32Array.from({ length: 22050 }, (_, index) => amplitude * Math.sin(index / 10));
+
+    const decodeAs = (decode: () => Promise<Float32Array>) => {
+      global.OfflineAudioContext = class {
+        async decodeAudioData() {
+          const samples = await decode();
+          return {
+            length: samples.length,
+            sampleRate: 22050,
+            numberOfChannels: 1,
+            getChannelData: () => samples,
+          };
+        }
+      } as unknown as typeof OfflineAudioContext;
+    };
+
+    const recordUnheard = async (
+      hook: ReturnType<typeof setup>['result'],
+      begin: () => void = hook.current.externalStartRecording,
+    ) => {
+      let frame: FrameRequestCallback = () => undefined;
+      window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+        frame = callback;
+        return 1;
+      });
+      await start(begin);
+      act(() => frame(0));
+      const take = new Blob(['take'], { type: 'audio/webm' });
+      act(() => FakeMediaRecorder.instances[0].emitData(take));
+    };
+
+    beforeAll(() => {
+      Blob.prototype.arrayBuffer ??= () => Promise.resolve(new ArrayBuffer(4));
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(globalThis, 'OfflineAudioContext');
+    });
+
+    it('is not sent when the recording is silent', async () => {
+      decodeAs(async () => tone(0.001));
+      const { result, onTranscriptionSettled } = setup();
+      await recordUnheard(result);
+
+      await act(async () => result.current.externalStopRecording());
+
+      expect(mockProcessAudio).not.toHaveBeenCalled();
+      expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
+      expect(result.current.isLoading).toBe(false);
+      expect(toastsShown()).toEqual([
+        { message: textOf('com_ui_speech_no_speech'), status: 'warning' },
+      ]);
+    });
+
+    it.each([
+      ['holds soft speech', async () => tone(0.01)],
+      ['cannot be decoded', () => Promise.reject(new Error('EncodingError'))],
+    ])('is still sent when the recording %s', async (_name, decode) => {
+      decodeAs(decode);
+      const { result } = setup();
+      await recordUnheard(result);
+
+      await act(async () => result.current.externalStopRecording());
+
+      expect(mockProcessAudio).toHaveBeenCalledTimes(1);
+      expect(toastsShown()).toEqual([]);
+    });
+
+    it('waits in the composer when nobody turned the microphone on', async () => {
+      decodeAs(async () => tone(0.01));
+      const { result, setText, onTranscriptionComplete } = setup({ autoSendText: 0 });
+      await recordUnheard(result, () => result.current.externalStartRecording(1, true));
+      await act(async () => result.current.externalStopRecording());
+
+      const [, { onSuccess }] = mockProcessAudio.mock.calls[0];
+      jest.useFakeTimers();
+      act(() => onSuccess({ text: 'Thank you.' }));
+      act(() => jest.runAllTimers());
+
+      expect(setText).toHaveBeenCalledWith('Thank you.', 1);
+      expect(onTranscriptionComplete).not.toHaveBeenCalled();
+    });
+
+    it('is not sent when it is dropped while the recording is being read', async () => {
+      decodeAs(async () => tone(0.01));
+      const { result } = setup();
+      await recordUnheard(result);
+
+      await act(async () => {
+        result.current.externalStopRecording();
+        result.current.externalAbortRecording();
+      });
+
+      expect(mockProcessAudio).not.toHaveBeenCalled();
+      expect(result.current.isLoading).toBe(false);
+    });
   });
 
   /* A key the UI language has no translation for yet reads as English, never as the key. */

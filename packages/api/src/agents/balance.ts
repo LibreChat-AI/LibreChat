@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { ViolationTypes } from 'librechat-data-provider';
 import type { AppConfig, StoredResponseRecord } from '@librechat/data-schemas';
-import type { Agents } from 'librechat-data-provider';
+import type { Agent, Agents } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
 import type {
   HeldBalance,
@@ -10,6 +10,7 @@ import type {
   TakeOverBalanceDeps,
 } from '~/middleware/checkBalance';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { BalanceAgentLookup } from './a2a/context';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import {
@@ -21,11 +22,15 @@ import { isPendingActionStale } from '~/stream/interfaces/IJobStore';
 import { createErrorResponse } from './openai/service';
 import { readResumeJob } from '~/schedules/resume';
 import { updateChatTurnState } from './chat/state';
+import { isUnbilledA2AAgent } from './a2a/context';
 import { getBalanceConfig } from '~/app/config';
 import { AgentRunBalanceError } from './errors';
 import { countTokens } from '~/utils/tokenizer';
 
-export type AgentRunBalanceDeps = Omit<CheckBalanceDeps & TakeOverBalanceDeps, 'balanceConfig'>;
+export type AgentRunBalanceDeps = Omit<CheckBalanceDeps & TakeOverBalanceDeps, 'balanceConfig'> & {
+  /** Loads the current agent at the moment of the balance check. */
+  getAgent?: BalanceAgentLookup;
+};
 
 interface Owner {
   /** Reaches `logViolation` when a run is refused, and keeps what the run holds. */
@@ -33,7 +38,7 @@ interface Owner {
   res: unknown;
   /** The run's owner, whose balance pays for it. */
   user: string;
-  appConfig?: Pick<AppConfig, 'balance'>;
+  appConfig?: Pick<AppConfig, 'balance' | 'endpoints'>;
 }
 
 export interface AgentRunBalanceParams extends Owner {
@@ -41,6 +46,8 @@ export interface AgentRunBalanceParams extends Owner {
   agent: {
     model?: string | null;
     endpoint?: string | null;
+    /** A remote agent's run costs nothing here, so it is never held for. */
+    sdk_runtime?: Agent['sdk_runtime'];
     endpointTokenConfig?: unknown;
     instructions?: string | null;
     model_parameters?: { model?: unknown };
@@ -223,8 +230,13 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
   };
 
   /** Holds credits, not tokens. One is refused only when nothing is left after any due refill. */
-  const reserveCredits = (owner: Owner, credits = 1, handoverId?: string) =>
-    reserve(owner, { amount: credits }, { getMultiplier: () => 1 }, handoverId);
+  const reserveCredits = (owner: Owner, credits?: number, handoverId?: string) =>
+    reserve(
+      owner,
+      { amount: credits != null && credits > 0 ? credits : 1 },
+      { getMultiplier: () => 1 },
+      handoverId,
+    );
 
   const isExhausted = async (owner: Owner): Promise<boolean> => {
     try {
@@ -240,6 +252,11 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
   return {
     async admit({ agent, prompt, ...owner }) {
       if (!getBalanceConfig(owner.appConfig)?.enabled) return undefined;
+      if (await isUnbilledA2AAgent(agent, owner.appConfig)) {
+        // A pause records it, so that an exhausted balance does not keep the user from answering.
+        updateChatTurnState(owner.req, { heldCredits: 0 });
+        return undefined;
+      }
       const model =
         agent.model ??
         (typeof agent.model_parameters?.model === 'string'
@@ -269,6 +286,13 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
       const user = req.user?.id;
       if (!background || !user || getBackgroundResponseWorkerRecord(req) != null) return next();
       try {
+        const attached =
+          'agent' in req ? (req as { agent?: Pick<Agent, 'sdk_runtime'> }).agent : undefined;
+        const model =
+          'model' in body && typeof (body as { model?: unknown }).model === 'string'
+            ? (body as { model: string }).model
+            : undefined;
+        if (await isUnbilledA2AAgent(attached ?? model, req.config, deps.getAgent)) return next();
         if (!(await isExhausted({ req, res, user, appConfig: req.config }))) return next();
       } catch (error) {
         return next(error);
@@ -295,6 +319,13 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         }
         if (!job || !isPausedFor(req, job)) return resume(req, res, next);
         const paused = job;
+        try {
+          if (await isUnbilledA2AAgent(paused.metadata.agent_id, req.config, deps.getAgent)) {
+            return resume(req, res, next);
+          }
+        } catch (error) {
+          return next(error);
+        }
         const credits = paused.metadata.pendingAction?.heldCredits;
         await withBalanceReservations(async (holds) => {
           try {
@@ -311,10 +342,15 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         });
       },
     holdDecision: async ({ record, intentId, ...owner }) => {
+      if (!getBalanceConfig(owner.appConfig)?.enabled) return { ok: true, release: nothingHeld };
+      if (await isUnbilledA2AAgent(record.agentId, owner.appConfig, deps.getAgent)) {
+        return { ok: true, release: nothingHeld };
+      }
       const credits = pausedCredits(record);
+      const positive = credits != null && credits > 0 ? credits : undefined;
       try {
-        const held = await reserveCredits(owner, credits, credits ? intentId : undefined);
-        if (credits) return { ok: true, release: held?.release ?? nothingHeld };
+        const held = await reserveCredits(owner, positive, positive ? intentId : undefined);
+        if (positive) return { ok: true, release: held?.release ?? nothingHeld };
         // Nothing to hand over: the worker estimates the cost and holds it, as a new run does.
         await held?.release();
         return { ok: true, release: nothingHeld };

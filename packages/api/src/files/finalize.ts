@@ -4,7 +4,12 @@ import type {
   FileDeletionSnapshot,
 } from '@librechat/data-schemas';
 import type { FileDeletionOutcome } from './deletion';
+import type { FileLockDeps } from './locks';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { findFileLocks } from './locks';
+
+export type FinalizedDeletion = FileDeletionOutcome &
+  Required<Pick<FileDeletionOutcome, 'deletedFileIds' | 'failedFileIds'>>;
 
 /** Finalizes only confirmed metadata deletions, preserving failed snapshots for retry. */
 export async function finalizeFileDeletion(
@@ -13,14 +18,20 @@ export async function finalizeFileDeletion(
     failedFileIds,
     files,
     userId,
+    tenantId,
+    settleHours,
   }: {
     deletedFileIds: string[];
     failedFileIds: string[];
     files: FileDeletionSnapshot[];
     userId: string;
+    tenantId?: string;
+    /** `fileConfig.vectorUploadSettleHours` of the request. */
+    settleHours?: number;
   },
   {
     deleteFiles,
+    getClaimedFiles,
     removeAgentResourceFilesFromAllAgents,
     logger,
   }: {
@@ -29,13 +40,23 @@ export async function finalizeFileDeletion(
       user?: string,
       options?: DeleteFilesOptions,
     ) => Promise<DeleteFilesResult>;
+    getClaimedFiles?: FileLockDeps['getClaimedFiles'];
     removeAgentResourceFilesFromAllAgents: (params: { file_ids: string[] }) => Promise<unknown>;
     logger: { error: (message: string, metadata: unknown) => void };
   },
-): Promise<Required<FileDeletionOutcome>> {
+): Promise<FinalizedDeletion> {
   const failed = new Set(failedFileIds);
   const pending = [...new Set(deletedFileIds)].filter((id) => !failed.has(id));
-  if (pending.length === 0) return { deletedFileIds: [], failedFileIds: [...failed] };
+  const finish = async (deletedFileIds: string[]): Promise<FinalizedDeletion> => {
+    const outcome = { deletedFileIds, failedFileIds: [...failed] };
+    if (failed.size === 0 || !getClaimedFiles) return outcome;
+    const lockedFiles = await findFileLocks(
+      { userId, tenantId, fileIds: outcome.failedFileIds, settleHours },
+      { getClaimedFiles, logger },
+    );
+    return lockedFiles.length > 0 ? { ...outcome, lockedFiles } : outcome;
+  };
+  if (pending.length === 0) return finish([]);
 
   let confirmed: string[];
   try {
@@ -71,5 +92,5 @@ export async function finalizeFileDeletion(
       logger.error('Error cleaning up orphaned agent file references', getSafeErrorMetadata(error));
     }
   }
-  return { deletedFileIds: confirmed, failedFileIds: [...failed] };
+  return finish(confirmed);
 }

@@ -31,12 +31,11 @@ import {
 } from '~/hooks';
 import { matchesMcpServer, mcpAllToken, mcpServerToken } from '../../items/selectors';
 import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
+import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
-import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import ApprovalOption from '../../../ApprovalOption';
 import { useAgentPanelContext } from '~/Providers';
-import { getIconForItem } from '../../items/icons';
 import OptionToggle from '../../../OptionToggle';
 import MCPToolItem from '../../../MCPToolItem';
 import { Collapse } from '~/components/ui';
@@ -67,17 +66,18 @@ function getStatusDisplay(
   serverStatus: MCPServerStatus | undefined,
   isInitializing: boolean,
   isConfigured: boolean,
-  view?: MCPConnectionView,
+  view: MCPConnectionView | undefined,
+  waiting: boolean,
 ): StatusDisplay | undefined {
   if (!serverStatus && !isInitializing && !isConfigured) {
     return { labelKey: 'com_ui_tools_mcp_status_unconfigured', dotClass: 'bg-status-neutral' };
   }
-  const labelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
+  const labelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view, waiting);
   if (!labelKey) return;
   return {
     labelKey,
     dotClass: cn(
-      getMCPStatusColor(getMCPDisplayStatus(serverStatus, view), isInitializing),
+      getMCPStatusColor(getMCPDisplayStatus(serverStatus, view), isInitializing, waiting),
       (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
     ),
   };
@@ -96,10 +96,8 @@ export default function McpSection({ item }: Props) {
     initializeServer,
     isConnectionDeferred,
     resetConnectionDeferred,
-    getOAuthUrl,
   } = useMCPServerManager();
   const [oauthOpen, setOauthOpen] = useState(false);
-  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
   const [prevReadyForAgent, setPrevReadyForAgent] = useState(false);
   const [autoSelectPending, setAutoSelectPending] = useState(false);
   const { mcpServersMap, mcpToolsLoading } = useAgentPanelContext();
@@ -110,7 +108,9 @@ export default function McpSection({ item }: Props) {
     programmaticToolsEnabled,
     backgroundToolsEnabled,
     toolIntentsEnabled,
-  } = useAgentCapabilities(agentsConfig?.capabilities);
+    defaultDeferLoadingEnabled,
+  } = useAgentCapabilities(agentsConfig?.capabilities, agentsConfig?.defaultDeferLoading);
+  const applyDeferDefault = useDeferDefault(defaultDeferLoadingEnabled);
   const codeInterpreterSelected = useWatch({ control, name: AgentCapabilities.execute_code });
   const programmaticToolsAvailable =
     codeEnabled && programmaticToolsEnabled && codeInterpreterSelected === true;
@@ -133,7 +133,7 @@ export default function McpSection({ item }: Props) {
     toggleBackgroundAll,
     toggleIntentAll,
     setToolApprovalMode,
-  } = useMCPToolOptions();
+  } = useMCPToolOptions({ deferByDefault: defaultDeferLoadingEnabled });
 
   const serverName = item.server.serverName;
   const serverToken = mcpServerToken(serverName);
@@ -141,6 +141,7 @@ export default function McpSection({ item }: Props) {
   /** Live server data — `item.server` is a snapshot from card click and goes stale once
    * the MCP query refetches (e.g., after a server connects), so read from the live map. */
   const liveServer = mcpServersMap.get(serverName) ?? item.server;
+  const displayName = liveServer.metadata?.name?.trim() || item.name?.trim() || serverName;
   /** Sorted by display name (case-insensitive, `tool2` before `tool10`) instead of the
    * arbitrary order the server's `tools/list` returned them in. */
   const tools = useMemo(
@@ -319,9 +320,22 @@ export default function McpSection({ item }: Props) {
     (next: string[]) => {
       const current = (getValues('tools') ?? []) as string[];
       const otherTools = current.filter((tool) => !isServerSelection(tool));
+      /** The wildcard already granted every tool, so converting it adds none. */
+      if (!current.includes(serverAllToken)) {
+        const attached = new Set(current.map(toCurrentToolId));
+        applyDeferDefault(next.filter((toolId) => !attached.has(toolId)));
+      }
       setValue('tools', [...otherTools, serverToken, ...next], { shouldDirty: true });
     },
-    [getValues, isServerSelection, serverToken, setValue],
+    [
+      getValues,
+      isServerSelection,
+      serverToken,
+      serverAllToken,
+      toCurrentToolId,
+      applyDeferDefault,
+      setValue,
+    ],
   );
 
   /** Servers without a visible per-tool catalog attach through the runtime wildcard.
@@ -376,6 +390,7 @@ export default function McpSection({ item }: Props) {
     isInitializing,
     liveServer.isConfigured,
     statusIconProps?.view,
+    statusIconProps?.canCancel === true,
   );
   /** A connected server's tools arrive with the (cold-cache) MCP tools fetch, and
    * the server is also briefly toolless while initializing — show a skeleton in
@@ -397,7 +412,6 @@ export default function McpSection({ item }: Props) {
     setPrevReadyForAgent(isReadyForAgent);
     if (isReadyForAgent) {
       setOauthOpen(false);
-      setOauthUrl(null);
     }
   }
 
@@ -445,7 +459,7 @@ export default function McpSection({ item }: Props) {
 
   /** Connect inline from this first dialog. Servers with custom user variables are
    * routed to the config dialog (which sets the vars and initializes); others
-   * connect directly. `autoOpenOAuth=false` surfaces the URL in our OAuth dialog
+   * connect directly. `autoOpenOAuth=false` shows the link in the server's dialog
    * (continue / copy / QR) instead of the browser silently opening a tab. */
   const handleConnect = async (e: MouseEvent) => {
     setAutoSelectPending(true);
@@ -465,7 +479,6 @@ export default function McpSection({ item }: Props) {
         return;
       }
       if (res.oauthRequired && res.oauthUrl) {
-        setOauthUrl(res.oauthUrl);
         setOauthOpen(true);
       }
     } catch {
@@ -476,7 +489,6 @@ export default function McpSection({ item }: Props) {
   const handleCancel = (e: MouseEvent) => {
     setAutoSelectPending(false);
     setOauthOpen(false);
-    setOauthUrl(null);
     statusIconProps?.onCancel(e);
   };
 
@@ -507,7 +519,7 @@ export default function McpSection({ item }: Props) {
                   aria-hidden="true"
                 />
                 <span className="text-text-primary text-sm font-medium">
-                  {localize(statusDisplay.labelKey, { 0: serverName })}
+                  {localize(statusDisplay.labelKey)}
                 </span>
               </div>
             )}
@@ -537,7 +549,7 @@ export default function McpSection({ item }: Props) {
               {isBusy && !canCancel && <Spinner className="size-4" />}
               {canCancel
                 ? localize('com_ui_cancel')
-                : localize('com_nav_mcp_connect_server', { 0: serverName })}
+                : localize('com_nav_mcp_connect_server', { 0: displayName })}
             </Button>
           </div>
         </div>
@@ -704,12 +716,14 @@ export default function McpSection({ item }: Props) {
       </div>
 
       {configDialogProps && <MCPConfigDialog {...configDialogProps} />}
-      <McpOAuthDialog
-        open={oauthOpen && !isReadyForAgent}
-        onOpenChange={setOauthOpen}
+      <MCPConfigDialog
         serverName={serverName}
-        oauthUrl={oauthUrl ?? getOAuthUrl(serverName) ?? ''}
-        iconUrl={getIconForItem(item).iconUrl}
+        isOpen={oauthOpen && !isReadyForAgent}
+        onOpenChange={setOauthOpen}
+        onCancel={() => {
+          setAutoSelectPending(false);
+          setOauthOpen(false);
+        }}
       />
     </div>
   );

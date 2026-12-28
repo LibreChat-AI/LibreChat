@@ -172,13 +172,13 @@ export default function CreateSkillDialog({
           className="flex max-h-[85vh] min-w-0 flex-col gap-3 overflow-y-auto p-1"
         >
           {/* The dialog's title, so the dialog is announced and found by this name. */}
-          <OGDialogTitle className="text-base font-semibold">
-            {localize('com_ui_skill_create_title')}
-          </OGDialogTitle>
+          <OGDialogTitle>{localize('com_ui_skill_create_title')}</OGDialogTitle>
 
           {/* Skill name */}
           <div className="flex flex-col gap-1">
-            <Label htmlFor="create-skill-name">{localize('com_ui_name')}</Label>
+            <Label variant="field" htmlFor="create-skill-name">
+              {localize('com_ui_name')}
+            </Label>
             <Input
               id="create-skill-name"
               placeholder={localize('com_ui_skill_name_placeholder')}
@@ -203,7 +203,9 @@ export default function CreateSkillDialog({
 
           {/* Description */}
           <div className="flex flex-col gap-1">
-            <Label htmlFor="create-skill-description">{localize('com_ui_description')}</Label>
+            <Label variant="field" htmlFor="create-skill-description">
+              {localize('com_ui_description')}
+            </Label>
             <Textarea
               id="create-skill-description"
               rows={2}

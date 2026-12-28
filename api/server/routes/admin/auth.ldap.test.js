@@ -97,7 +97,7 @@ async function loadApp(env) {
   const mongoose = require('mongoose');
   const bcrypt = require('bcryptjs');
   const schemas = require('@librechat/data-schemas');
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   connections.push(mongoose);
   schemas.createModels(mongoose);
   const models = require('~/models');

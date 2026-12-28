@@ -1,46 +1,131 @@
 import { useId, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Label, Button, Checkbox } from '@librechat/client';
-import { Tools, Constants, AgentCapabilities, normalizeServerName } from 'librechat-data-provider';
+import { Tools, Constants, isGrantGroup, createGrantItemReader } from 'librechat-data-provider';
 import type { RunGrantTarget, RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
+
+/** One box and its name. On a phone each row grows to a 44px target, clear of the one beside it. */
+const row = 'flex items-start gap-2 max-md:py-3.5';
 
 /** Built-in tools the owner knows by name. Any other, such as an action, is shown by its key. */
 const toolKeys = new Map<string, TranslationKeys>([
   [Tools.execute_code, 'com_ui_schedule_consent_tool_code'],
   [Tools.web_search, 'com_ui_schedule_consent_tool_web'],
   [Tools.file_search, 'com_ui_schedule_consent_tool_files'],
-  // One item for every skill the agent can use, now or later.
-  [AgentCapabilities.skills, 'com_ui_schedule_consent_tool_skills'],
 ]);
 
+/** Reads an item with every server name the listed items need, as a run does. */
+const itemReader = ({
+  servers = [],
+  unusedServers = [],
+}: Pick<RunGrantView['tools'], 'servers' | 'unusedServers'>) =>
+  createGrantItemReader([...servers, ...unusedServers]);
+
 /**
- * The tool and server an MCP key names. Either name may contain the delimiter, so the key is
- * read against the servers the agents use, longest first, by either spelling. Where none
- * fits, a selection of a whole server is still told by its marker, and anything else falls
- * back to the last delimiter.
+ * One of the agents' other tools as the owner reads it. An MCP tool listed among them is on a
+ * server the operator declared nothing for, and comes as the key the agent has it by: its
+ * name and server, or every tool there.
  */
-export function splitToolKey(
-  key: string,
-  servers: readonly string[],
-): { name: string; server: string } | undefined {
-  const delimiter = Constants.mcp_delimiter;
-  const known = [...servers]
-    .sort((a, b) => b.length - a.length)
-    .flatMap((server) =>
-      [server, normalizeServerName(server)].map((spelling) => ({
-        server,
-        suffix: `${delimiter}${spelling}`,
-      })),
-    )
-    .find(({ suffix }) => key.endsWith(suffix) && key.length > suffix.length);
-  if (known) return { name: key.slice(0, -known.suffix.length), server: known.server };
-  const whole = `${Constants.mcp_all}${delimiter}`;
-  if (key.startsWith(whole) && key.length > whole.length)
-    return { name: `${Constants.mcp_all}`, server: key.slice(whole.length) };
-  const at = key.lastIndexOf(delimiter);
-  if (at <= 0) return undefined;
-  return { name: key.slice(0, at), server: key.slice(at + delimiter.length) };
+export function grantToolLabel(
+  tool: string,
+  tools: Pick<RunGrantView['tools'], 'servers' | 'unusedServers' | 'labels'>,
+  localize: LocalizeFunction,
+  /** Say of an item that stands for a group that it takes in what the group gains later. */
+  later = false,
+): string {
+  const { labels } = tools;
+  const item = itemReader(tools)(tool);
+  switch (item.kind) {
+    case 'skills':
+      return localize(later ? 'com_ui_events_skills_later' : 'com_ui_schedule_consent_tool_skills');
+    case 'skill':
+      return labels?.[tool]
+        ? localize('com_ui_events_skill', { name: labels[tool] })
+        : localize('com_ui_skill');
+    case 'server':
+      return localize(
+        later ? 'com_ui_events_server_later' : 'com_ui_schedule_consent_tools_on_server',
+        { server: item.server },
+      );
+    case 'mcp':
+      return localize('com_ui_schedule_consent_tool_on_server', {
+        tool: item.tool,
+        server: item.server,
+      });
+    default: {
+      const key = toolKeys.get(tool);
+      return key ? localize(key) : tool;
+    }
+  }
+}
+
+/**
+ * Where a grant names each tool: a whole server or all skills it still holds from before, and
+ * the ones whose tools could not be listed for this offer, or not named in it. `kept` is false beside a list that
+ * already names what the grant holds.
+ */
+export function GrantGroups({ data, kept = true }: { data: RunGrantView; kept?: boolean }) {
+  const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const { allowed, offered, unread = [], unclear = [] } = data.tools;
+  const read = itemReader(data.tools);
+  const held =
+    kept && data.state === 'active' ? allowed.filter((item) => isGrantGroup(read(item))) : [];
+  const later = held.filter((item) => !offered.includes(item));
+  /** Whether the offer keeps something of an unread group that the stored grant allows. */
+  const stays = (key: string): boolean => {
+    const group = read(key);
+    return offered.some((tool) => {
+      const item = read(tool);
+      if (group.kind === 'skills')
+        return item.kind === 'skills' || (item.kind === 'skill' && allowed.includes(tool));
+      if (group.kind !== 'server') return false;
+      if (item.kind === 'server') return item.server === group.server;
+      return item.kind === 'mcp' && item.server === group.server && allowed.includes(tool);
+    });
+  };
+  const name = (key: string): string => {
+    const item = read(key);
+    return item.kind === 'server' ? item.server : localize('com_ui_skills');
+  };
+  const staying = unread.filter(stays);
+  const absent = unread.filter((key) => !staying.includes(key));
+  const oneServer = absent.length === 1 && read(absent[0]).kind === 'server';
+  return (
+    <>
+      {later.length > 0 && (
+        <p>
+          {localize('com_ui_schedule_consent_other_allowed', {
+            tools: later.map((item) => grantToolLabel(item, data.tools, localize, true)).join(', '),
+          })}
+        </p>
+      )}
+      {staying.length > 0 && (
+        <p role="status" className="text-status-warning">
+          {localize('com_ui_events_unread', { names: staying.map(name).join(', ') })}
+        </p>
+      )}
+      {absent.length > 0 && (
+        <p role="status" className="text-status-warning">
+          {localize(oneServer ? 'com_ui_events_unread_server' : 'com_ui_events_unread_several', {
+            names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+              absent.map(name),
+            ),
+          })}
+        </p>
+      )}
+      {unclear.length > 0 && (
+        <p role="status" className="text-status-warning wrap-anywhere">
+          {localize('com_ui_events_unclear', {
+            names: unclear.map((item) => grantToolLabel(item, data.tools, localize)).join(', '),
+          })}
+        </p>
+      )}
+    </>
+  );
 }
 
 /** Every tool on offer for a server, whichever agents selected it. */
@@ -80,11 +165,25 @@ function startsWhole(data: RunGrantView): boolean {
   return data.offer?.everything === true && (data.revision == null || data.everything);
 }
 
-/** The other tools ticked where the offer starts, kept to the ones still on offer. */
-function initialOther(data: RunGrantView): string[] {
-  return startsWhole(data)
-    ? data.tools.offered
-    : data.tools.allowed.filter((tool) => data.tools.offered.includes(tool));
+/**
+ * Whether every box starts ticked. Where a grant names its tools (`listed`) there is no whole
+ * agent to start from: a new grant starts from the tools the agent has now, and so does one
+ * stored for the whole agent before, unless its owner took that back.
+ */
+function startsFull(data: RunGrantView, listed: boolean): boolean {
+  if (!listed) return startsWhole(data);
+  return data.revision == null || (data.everything && data.state !== 'revoked');
+}
+
+/**
+ * The other tools ticked where the offer starts, kept to the ones still on offer. `first` is
+ * what was on offer when the owner was first shown it: a tool added while they look is not
+ * ticked for them. Of a stored grant, a tool starts ticked where all who have it are allowed it.
+ */
+function initialOther(data: RunGrantView, listed: boolean, first: readonly string[]): string[] {
+  const { offered, allowed, kept = allowed } = data.tools;
+  if (!startsFull(data, listed)) return offered.filter((tool) => kept.includes(tool));
+  return listed ? offered.filter((tool) => first.includes(tool)) : offered;
 }
 
 /**
@@ -95,8 +194,8 @@ function initialOther(data: RunGrantView): string[] {
  * grant never named, those start ticked too: they are authorized now, and confirming as shown
  * must not take them away.
  */
-function initialChoice(data: RunGrantView): Record<string, string[]> {
-  const whole = startsWhole(data);
+function initialChoice(data: RunGrantView, listed: boolean): Record<string, string[]> {
+  const whole = startsFull(data, listed);
   return Object.fromEntries(
     data.targets.map((target) => {
       const offered = offeredTools(target);
@@ -134,8 +233,12 @@ interface Edited {
  * as changed since the owner last ticked anything, or marked under another grant, loses its
  * tick, so allowing the new definition is something the owner does with the warning in view.
  */
-function currentChoice(data: RunGrantView, edited: Edited | null): Record<string, string[]> {
-  const initial = initialChoice(data);
+function currentChoice(
+  data: RunGrantView,
+  edited: Edited | null,
+  listed: boolean,
+): Record<string, string[]> {
+  const initial = initialChoice(data, listed);
   if (!edited) return initial;
   return Object.fromEntries(
     data.targets.map((target) => {
@@ -179,6 +282,8 @@ export interface GrantChoice {
   canAsk: boolean;
   /** How many tools of either kind are ticked. A grant allows at least one. */
   count: number;
+  /** The grant names its tools: the whole agent is never on offer, whatever the server says. */
+  listed: boolean;
   /** Whether the offer can be taken for the whole agent, not only tool by tool. */
   standing: boolean;
   /** The whole agent is chosen: nothing is ticked one by one, and nothing added later is left out. */
@@ -208,10 +313,10 @@ export interface GrantChoice {
 }
 
 /** The owner's choice from an offer: what is ticked now, starting from what the offer says. */
-export function useGrantChoice(data: RunGrantView | undefined): GrantChoice {
+export function useGrantChoice(data: RunGrantView | undefined, listed = false): GrantChoice {
   /** Null until the owner changes a box, so a refetch cannot overwrite a choice in progress. */
   const [edited, setEdited] = useState<Edited | null>(null);
-  const choice = data ? currentChoice(data, edited) : {};
+  const choice = data ? currentChoice(data, edited, listed) : {};
   /** Null until the owner changes an "ask me first" box, with the grant it was changed against. */
   const [editedAsking, setEditedAsking] = useState<{
     revision: string | null;
@@ -236,16 +341,20 @@ export function useGrantChoice(data: RunGrantView | undefined): GrantChoice {
   } | null>(null);
   /** The agents' tools that are not MCP tools: each one allowed or left out, like an MCP tool. */
   const offeredOther = data?.tools.offered ?? [];
+  /** What was on offer when this grant, or the lack of one, was first shown. */
+  const [first, setFirst] = useState<{ revision: string | null; tools: string[] } | null>(null);
+  if (data && (first == null || first.revision !== data.revision))
+    setFirst({ revision: data.revision, tools: offeredOther });
+  const start = data ? initialOther(data, listed, first?.tools ?? offeredOther) : [];
   const other = (
-    (editedOther?.revision === data?.revision ? editedOther?.tools : undefined) ??
-    (data ? initialOther(data) : [])
+    (editedOther?.revision === data?.revision ? editedOther?.tools : undefined) ?? start
   ).filter((tool) => offeredOther.includes(tool));
   /** Null until the owner ticks or unticks the whole agent, with the grant it was changed against. */
   const [editedWhole, setEditedWhole] = useState<{
     revision: string | null;
     value: boolean;
   } | null>(null);
-  const standing = data?.offer?.everything === true;
+  const standing = !listed && data?.offer?.everything === true;
   /**
    * The whole agent is where a new grant starts, so a schedule runs with everything its agent
    * has unless its owner says otherwise. A stored grant starts from what it is.
@@ -304,11 +413,11 @@ export function useGrantChoice(data: RunGrantView | undefined): GrantChoice {
   );
   const pristine =
     data != null &&
-    everything === startsWhole(data) &&
+    everything === (!listed && startsWhole(data)) &&
     keepsAsking &&
-    canonical(choice) === canonical(initialChoice(data)) &&
+    canonical(choice) === canonical(initialChoice(data, listed)) &&
     canonical(asking) === canonical(data.asking) &&
-    canonical({ other }) === canonical({ other: initialOther(data) });
+    canonical({ other }) === canonical({ other: start });
   return {
     choice,
     ask,
@@ -317,6 +426,7 @@ export function useGrantChoice(data: RunGrantView | undefined): GrantChoice {
     offeredOther,
     canAsk,
     count: chosenCount,
+    listed,
     standing,
     everything,
     keepsAsking,
@@ -340,8 +450,17 @@ export function useGrantChoice(data: RunGrantView | undefined): GrantChoice {
       setEdited(null);
       setEditedAsking(null);
       setEditedOther(null);
+      setFirst(null);
     },
   };
+}
+
+/** When a grant ends, or ended. */
+export function grantEnd(expiresAtMs: number, localize: LocalizeFunction): string {
+  const time = new Date(expiresAtMs).toLocaleString();
+  return expiresAtMs > Date.now()
+    ? localize('com_ui_schedule_consent_deadline', { time })
+    : localize('com_ui_api_key_expired_on', { 0: time });
 }
 
 /**
@@ -365,6 +484,7 @@ export default function GrantTools({
   const wholeId = useId();
   const keepId = useId();
   const {
+    listed,
     standing,
     everything,
     setEverything,
@@ -387,22 +507,9 @@ export default function GrantTools({
   );
   /** What the stored grant asks about, which a whole-agent confirmation keeps. */
   const kept = [...new Set(Object.values(data.asking).flat())].sort();
-  /**
-   * An MCP tool listed among the other tools is on a server the operator declared nothing
-   * for, and comes as the key the agent has it by: its name and server, or every tool there.
-   */
-  const toolLabel = (tool: string) => {
-    const key = toolKeys.get(tool);
-    if (key) return localize(key);
-    const part = splitToolKey(tool, data.tools.servers ?? []);
-    if (!part) return tool;
-    return part.name === Constants.mcp_all
-      ? localize('com_ui_schedule_consent_tools_on_server', { server: part.server })
-      : localize('com_ui_schedule_consent_tool_on_server', {
-          tool: part.name,
-          server: part.server,
-        });
-  };
+  const toolLabel = (tool: string) => grantToolLabel(tool, data.tools, localize, listed);
+  /** Where a grant names its tools they start ticked, so the shortcut waits until one is not. */
+  const shortcut = !standing && !(listed && other.length === offeredOther.length);
   return (
     <>
       {choosing && !canAsk && Object.keys(ask).length > 0 && (
@@ -428,7 +535,7 @@ export default function GrantTools({
               {localize('com_ui_schedule_consent_everything_note')}
             </p>
             {everything && kept.length > 0 && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-start gap-2">
                 <Checkbox
                   id={keepId}
                   checked={keepsAsking}
@@ -436,7 +543,7 @@ export default function GrantTools({
                   aria-labelledby={`${keepId}-label`}
                   onCheckedChange={(checked) => setKeepsAsking(checked === true)}
                 />
-                <Label id={`${keepId}-label`} htmlFor={keepId} className="text-xs break-all">
+                <Label id={`${keepId}-label`} htmlFor={keepId} className="text-xs wrap-anywhere">
                   {localize('com_ui_schedule_consent_everything_asking', {
                     tools: kept.join(', '),
                   })}
@@ -446,12 +553,19 @@ export default function GrantTools({
           </div>
         </div>
       )}
-      {choosing && !standing && (
-        <Button size="compact" variant="outline-tray" disabled={busy} onClick={allowEverything}>
-          {localize('com_ui_schedule_consent_allow_all')}
+      {choosing && shortcut && (
+        <Button
+          size="compact"
+          variant="outline"
+          className="self-start"
+          disabled={busy}
+          onClick={allowEverything}
+        >
+          {/* A listed grant holds only what is ticked; elsewhere the boxes also cover later additions. */}
+          {localize(listed ? 'com_ui_tools_mcp_select_all' : 'com_ui_schedule_consent_allow_all')}
         </Button>
       )}
-      {!choosing && data.everything && (
+      {(!choosing || (listed && data.state === 'active')) && data.everything && (
         <p className="text-text-secondary text-sm">
           {localize('com_ui_schedule_consent_everything_allowed')}
         </p>
@@ -461,7 +575,7 @@ export default function GrantTools({
           {localize('com_ui_schedule_consent_ask_note')}
         </p>
       )}
-      {!(choosing && everything) && (
+      {!(choosing && everything) && data.targets.length > 0 && (
         <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
           {data.targets.map((target) => (
             <li
@@ -544,17 +658,22 @@ export default function GrantTools({
           ))}
         </ul>
       )}
+      {listed && (
+        <div className="text-text-secondary space-y-1 text-xs empty:hidden">
+          <GrantGroups data={data} kept={choosing} />
+        </div>
+      )}
       {choosing && !everything && offeredOther.length > 0 && (
         <fieldset
           className="border-border-light bg-surface-primary-alt rounded-theme-surface space-y-1 border p-3"
           disabled={busy}
         >
           <legend className="text-text-primary px-1 text-sm font-medium">
-            {localize('com_ui_schedule_consent_other_tools')}
+            {localize(listed ? 'com_ui_tools' : 'com_ui_schedule_consent_other_tools')}
           </legend>
           <ul className="space-y-1 pl-6">
             {offeredOther.map((tool) => (
-              <li key={tool} className="flex items-center gap-2">
+              <li key={tool} className={row}>
                 <Checkbox
                   id={`${otherId}-${tool}`}
                   checked={other.includes(tool)}
@@ -571,7 +690,7 @@ export default function GrantTools({
                 <Label
                   id={`${otherId}-${tool}-label`}
                   htmlFor={`${otherId}-${tool}`}
-                  className="text-xs break-all"
+                  className="text-xs wrap-anywhere"
                 >
                   {toolLabel(tool)}
                 </Label>
@@ -646,12 +765,11 @@ function ToolChoice({
     <fieldset className="mt-2 space-y-1" disabled={disabled}>
       {whole && (
         <div>
-          <div className="flex items-start gap-2">
+          <div className={row}>
             <Checkbox
               id={everyId}
               checked={covered}
               disabled={disabled}
-              className="mt-0.5"
               aria-labelledby={`${everyId}-label`}
               aria-describedby={changed.length > 0 ? `${everyId}-changed` : undefined}
               onCheckedChange={(checked) =>
@@ -672,12 +790,11 @@ function ToolChoice({
           {retained.length > 0 && (
             <ul className="space-y-1 pl-6">
               {retained.map((asked) => (
-                <li key={asked} className="flex items-start gap-2">
+                <li key={asked} className={row}>
                   <Checkbox
                     id={`${groupId}-${asked}-retained`}
                     checked
                     disabled={disabled}
-                    className="mt-0.5"
                     aria-label={localize('com_ui_schedule_consent_ask_tool', { tool: asked })}
                     aria-describedby={askNoteId}
                     onCheckedChange={(checked) => {
@@ -694,7 +811,7 @@ function ToolChoice({
         </div>
       )}
       {named.length > 0 && (
-        <div className="flex items-center gap-2">
+        <div className={row}>
           <Checkbox
             id={`${groupId}-all`}
             checked={all}
@@ -718,7 +835,7 @@ function ToolChoice({
             ].filter(Boolean);
             return (
               <li key={tool}>
-                <div className="flex items-center gap-2">
+                <div className={row}>
                   <Checkbox
                     id={`${groupId}-${tool}`}
                     checked={chosen.includes(tool)}
@@ -736,7 +853,7 @@ function ToolChoice({
                   <Label
                     id={`${groupId}-${tool}-label`}
                     htmlFor={`${groupId}-${tool}`}
-                    className="text-xs break-all"
+                    className="text-xs wrap-anywhere"
                   >
                     {tool}
                   </Label>

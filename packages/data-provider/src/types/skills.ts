@@ -658,6 +658,8 @@ export type TDeleteSkillResponse = {
   deleted: true;
   /** False while provider cleanup or final removal is still pending. */
   cleanupComplete: boolean;
+  /** Set when `skillDeletion.finalizationEnabled` is off, so cleanup waits by design, not after a failure. */
+  cleanupDeferred?: true;
 };
 
 /** Response from GET `/api/skills/:id/files`. */

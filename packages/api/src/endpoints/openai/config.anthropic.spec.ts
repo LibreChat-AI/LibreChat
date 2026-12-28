@@ -18,6 +18,20 @@ describe('getOpenAIConfig - Anthropic Compatibility', () => {
       });
     });
 
+    it.each([['clientOptions'], ['thinking']])(
+      'does not send the SDK binding option as a request field when %s is dropped',
+      (param) => {
+        const { llmConfig } = getOpenAIConfig('test-key', {
+          modelOptions: { model: 'claude-opus-5-6' },
+          customParams: { defaultParamsEndpoint: 'anthropic' },
+          dropParams: [param],
+        });
+
+        expect(llmConfig).not.toHaveProperty('dropMismatchedThinkingBlocks');
+        expect(llmConfig.modelKwargs).not.toHaveProperty('dropMismatchedThinkingBlocks');
+      },
+    );
+
     it('should handle basic Anthropic configuration with defaultParamsEndpoint', () => {
       const apiKey = 'sk-xxxx';
       const endpoint = 'Anthropic (via LiteLLM)';

@@ -1,6 +1,7 @@
 import React, { useMemo, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
+import { toWebUrl } from '@librechat/chat';
 import { VisuallyHidden } from '@ariakit/react';
 import { Tools } from 'librechat-data-provider';
 import { StackedFavicons } from '@librechat/chat/components';
@@ -36,7 +37,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
   if (expanded) {
     return (
       <a
-        href={source.link}
+        href={toWebUrl(source.link)}
         target="_blank"
         rel="noopener noreferrer"
         className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
@@ -66,7 +67,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
           <Ariakit.HovercardAnchor
             render={
               <a
-                href={source.link}
+                href={toWebUrl(source.link)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
@@ -109,7 +110,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
                     {domain}
                   </span>
                   <a
-                    href={source.link}
+                    href={toWebUrl(source.link)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-text-primary font-medium hover:underline"
@@ -144,7 +145,7 @@ function ImageItem({ image }: { image: ImageResult }) {
   const localize = useLocalize();
   return (
     <a
-      href={image.imageUrl}
+      href={toWebUrl(image.imageUrl)}
       target="_blank"
       rel="noopener noreferrer"
       className="group bg-surface-secondary hover:bg-surface-tertiary duration-theme-fast overflow-hidden rounded-lg transition-colors ease-out motion-reduce:transition-none"
@@ -406,9 +407,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
         )}
         <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
           <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
-            <OGDialogTitle className="text-base font-medium">
-              {localize('com_sources_title')}
-            </OGDialogTitle>
+            <OGDialogTitle>{localize('com_sources_title')}</OGDialogTitle>
             <OGDialogClose
               className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary rounded-full p-1"
               aria-label={localize('com_ui_close')}
@@ -421,7 +420,7 @@ const SourcesGroup = React.memo(function SourcesGroup({
               {[...visibleSources, ...remainingSources].map((source, i) => (
                 <a
                   key={`more-source-${i}`}
-                  href={source.link}
+                  href={toWebUrl(source.link)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="hover:bg-surface-tertiary flex gap-2 rounded-lg px-2 py-2 transition-colors"
@@ -504,9 +503,7 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
         )}
         <OGDialogContent className="flex max-h-[80vh] max-w-full flex-col overflow-hidden md:max-w-[37.5rem]">
           <div className="border-border-light bg-surface-dialog sticky top-0 z-10 flex items-center justify-between border-b pb-2">
-            <OGDialogTitle className="text-base font-medium">
-              {localize('com_sources_agent_files')}
-            </OGDialogTitle>
+            <OGDialogTitle>{localize('com_sources_agent_files')}</OGDialogTitle>
             <OGDialogClose
               className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary rounded-full p-1"
               aria-label={localize('com_ui_close')}
@@ -708,7 +705,7 @@ function SourcesComponent({ messageId, conversationId }: SourcesProps = {}) {
         containerClassName="flex min-w-full mb-4"
         tabListClassName="flex items-center mb-2 border-b border-border-light overflow-x-auto"
         tabPanelClassName="w-full overflow-x-auto md:mx-0 md:px-0"
-        tabClassName="flex items-center whitespace-nowrap text-xs font-medium px-1 pt-2 pb-1 border-b-2 border-transparent focus:ring-2 focus:ring-text-primary focus:ring-offset-2"
+        tabClassName="flex items-center whitespace-nowrap text-xs font-medium px-1 pt-2 pb-1 border-b-2 border-transparent"
       />
     </div>
   );

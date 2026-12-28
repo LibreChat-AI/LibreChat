@@ -29,7 +29,7 @@ jobs:
   noop:
     name: Ignore non-main push
     if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 1
     steps:
       - name: Skip tag sync
@@ -38,7 +38,7 @@ jobs:
   test:
     name: Test chart tag sync
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5

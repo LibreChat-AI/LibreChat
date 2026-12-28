@@ -3,8 +3,8 @@ import request from 'supertest';
 import { gzipSync } from 'node:zlib';
 import type { Express } from 'express';
 import type { ServedVersion, OriginHandlerDeps } from './handler';
+import type { ServedGrant, ViewGrant } from './token';
 import type { ReaderBundle } from './reader';
-import type { ViewGrant } from './token';
 import { resolveArtifactOrigin } from './address';
 import { createOriginHandler } from './handler';
 import { createViewTokens } from './token';
@@ -53,9 +53,9 @@ function setup(
     tokens,
     reader,
     origin: origin.value,
-    scripts: { view: 'view();', shim: 'shim();' },
+    scripts: { view: 'view();', shim: 'shim();', mark: 'mark();', check: 'check();' },
     /** Stands in for the query: one version of one artifact in one tenant exists. */
-    loadVersion: jest.fn(async (asked: ViewGrant) =>
+    loadVersion: jest.fn(async (asked: ServedGrant) =>
       asked.artifactId === grant.artifactId &&
       asked.version === grant.version &&
       asked.tenantId === grant.tenantId
@@ -126,6 +126,32 @@ describe('createOriginHandler', () => {
     expect(policy).not.toContain('unsafe-eval');
   });
 
+  it('has two pages that differ only in the header a live page depends on', async () => {
+    const { app, deps } = setup();
+    const open = await get(app, '/exhibit/check/open');
+    const closed = await get(app, '/exhibit/check/closed');
+    expect([open.status, closed.status]).toEqual([200, 200]);
+    expect(open.headers).not.toHaveProperty('connection-allowlist');
+    expect(closed.headers['connection-allowlist']).toBe('(response-origin)');
+    expect(open.text).toBe(closed.text);
+    const policy = open.headers['content-security-policy'];
+    expect(closed.headers['content-security-policy']).toBe(policy);
+    expect(policy).toContain(`connect-src https://${APP_HOST};`);
+    expect(policy).toContain(`frame-ancestors https://${APP_HOST}`);
+
+    const [, script] = /src="https:\/\/[^/]+([^"]+)"/.exec(open.text) ?? [];
+    expect((await get(app, script)).text).toBe('check();');
+    expect((await get(app, '/exhibit/check/other')).status).toBe(404);
+    expect(deps.loadVersion).not.toHaveBeenCalled();
+  });
+
+  it('lets the check hear that LibreChat has no such page', async () => {
+    const { app } = setup();
+    const { status, headers } = await get(app, '/exhibit/check', APP_HOST);
+    expect(status).toBe(404);
+    expect(headers['cross-origin-resource-policy']).toBe('cross-origin');
+  });
+
   it('never guesses a type', async () => {
     const { app, path } = setup();
     const response = await get(app, path('files/run.bin'));
@@ -147,13 +173,15 @@ describe('createOriginHandler', () => {
     const { app, path } = setup({ loadContent: async () => page });
     const { text } = await get(app, path('files/index.html'));
     const tag =
-      /<script src="(https:\/\/artifacts\.example\.com(\/exhibit\/shim-[a-f0-9]{16}\.js))"><\/script>/.exec(
+      /<script src="(https:\/\/artifacts\.example\.com(\/exhibit\/shim-[a-f0-9]{16}\.js))" data-mark="([^"]+)"><\/script>/.exec(
         text,
       );
     expect(text).toBe(before + tag?.[0] + after);
     const script = await get(app, tag?.[2] ?? '');
     expect(script.text).toBe('shim();');
     expect(script.headers['cache-control']).toContain('immutable');
+    const mark = await get(app, new URL(tag?.[3] ?? '').pathname);
+    expect(mark.text).toBe('mark();');
   });
 
   it.each([
@@ -187,6 +215,185 @@ describe('createOriginHandler', () => {
     expect(again.status).toBe(304);
     expect(again.headers['content-security-policy']).toBe(headers['content-security-policy']);
     expect(deps.loadContent).toHaveBeenCalledTimes(1);
+  });
+
+  const { artifactId, version: number, tenantId } = grant;
+  const shared = { artifactId, version: number, tenantId };
+  const grants: [string, ViewGrant][] = [
+    ['a person', grant],
+    ['a public link', { ...shared, linkId: 'link_1', revision: 1, newest: true }],
+    ['a shared chat', { ...shared, shareId: 'share_1' }],
+  ];
+
+  it.each(grants)('connects every page to its own origin only, for %s', async (_who, asked) => {
+    const { app, path } = setup();
+    const read = setup({ loadVersion: async () => ({ ...version, kind: 'document' }) });
+    const page = await get(app, path('files/index.html', asked));
+    const { etag } = page.headers;
+    const answers = [
+      page,
+      await get(app, path('files/index.html', asked)).set('If-None-Match', etag),
+      await get(app, path('view', asked)),
+      await get(read.app, read.path('reader', asked)),
+    ];
+    expect(answers.map(({ status }) => status)).toEqual([200, 304, 200, 200]);
+    for (const { headers } of answers) {
+      expect(headers['connection-allowlist']).toBe('(response-origin)');
+    }
+    expect((await get(app, '/c/new', APP_HOST)).headers).not.toHaveProperty('connection-allowlist');
+  });
+
+  describe('a live version', () => {
+    const scripts = {
+      'index.html': '<!doctype html><script src="app.js"></script>',
+      'app.js': 'x()',
+    };
+    const live: ServedVersion = {
+      kind: 'html',
+      entry: 'index.html',
+      files: Object.keys(scripts).map((path) => ({ path, sha256: path })),
+      live: { links: ['https://example.com/?a="1"&b=2'] },
+    };
+    const liveGrant: ViewGrant = { ...grant, live: true };
+    const setupLive = (extra: Partial<OriginHandlerDeps> = {}) =>
+      setup({
+        loadVersion: async () => live,
+        loadContent: async (_grant, { path }) => new Map(Object.entries(scripts)).get(path) ?? null,
+        ...extra,
+      });
+    const scriptPolicy = (policy: string): string => /script-src ([^;]*)/.exec(policy)?.[1] ?? '';
+
+    it('runs its own script files and nothing else', async () => {
+      const { app, path } = setupLive();
+      const base = `https://${HOST}${path('files/', liveGrant)}`;
+      for (const file of ['index.html', 'app.js']) {
+        const { headers } = await get(app, path(`files/${file}`, liveGrant));
+        const allowed = scriptPolicy(headers['content-security-policy']).split(' ');
+        expect(allowed).toEqual([
+          base,
+          expect.stringMatching(/\/exhibit\/shim-\w+\.js$/),
+          expect.stringMatching(/\/exhibit\/mark-\w+\.js$/),
+        ]);
+        expect(headers['connection-allowlist']).toBe('(response-origin)');
+      }
+      const { app: other, path: at } = setup();
+      const loose = await get(other, at('files/index.html'));
+      expect(scriptPolicy(loose.headers['content-security-policy'])).toContain("'unsafe-inline'");
+    });
+
+    it('puts one line without a break in front of each script file, and nowhere else', async () => {
+      const { app, path } = setupLive();
+      const script = await get(app, path('files/app.js', liveGrant));
+      expect(script.text).toMatch(/^with\(\{\}\)\{\}(delete this\.\w+;){3}x\(\)$/);
+      const { text } = await get(app, path('files/index.html', liveGrant));
+      expect(text).toMatch(
+        /^<!doctype html><script src="[^"]+" data-mark="[^"]+" data-live><\/script><script src/,
+      );
+      const { app: other, path: at } = setupLive({
+        loadVersion: async () => ({ ...live, live: undefined }),
+      });
+      expect((await get(other, at('files/app.js'))).text).toBe('x()');
+      expect((await get(other, at('files/index.html'))).text).not.toContain('data-live');
+    });
+
+    it('offers to load everything again in a place whose address does not work any more', async () => {
+      const { app, path } = setup();
+      const { app: gone, path: at } = setup({ loadVersion: async () => null });
+      const answers = await Promise.all([
+        get(app, '/exhibit/made-up/embed/stock'),
+        get(gone, at('embed/stock')),
+      ]);
+      for (const { status, text, headers } of answers) {
+        expect(status).toBe(404);
+        expect(text).toContain(' data-lost ');
+        expect(text).not.toContain('data-ticket');
+        expect(headers['cache-control']).toContain('no-store');
+        expect(headers['content-security-policy']).toContain("frame-src 'none'");
+      }
+      /** Only for a place that the page has, and nothing else says more than before. */
+      for (const file of ['embed/other', 'files/index.html', 'view']) {
+        const { text } = await (file.startsWith('embed')
+          ? get(app, path(file))
+          : get(gone, at(file)));
+        expect(text).toBe('Not found');
+      }
+    });
+
+    it('tells the page which places it has, and an artifact in one of them nothing', async () => {
+      const embeds = [
+        { name: 'stock', artifactId: 'two' },
+        { name: 'opening-hours', artifactId: 'three' },
+      ];
+      const { app, path } = setupLive({ loadVersion: async () => ({ ...live, embeds }) });
+      const { text } = await get(app, path('files/index.html', liveGrant));
+      expect(text).toContain(' data-live data-embeds="stock opening-hours"></script>');
+      const { app: other, path: at } = setupLive();
+      expect((await get(other, at('files/index.html', liveGrant))).text).not.toContain(
+        'data-embeds',
+      );
+    });
+
+    it('is loaded again when that line changes', async () => {
+      const { app, path } = setupLive();
+      const address = path('files/app.js', liveGrant);
+      const { etag } = (await get(app, address)).headers;
+      expect(etag).toMatch(/^"app\.js-[0-9a-f]{16}"$/);
+      expect((await get(app, address).set('If-None-Match', etag)).status).toBe(304);
+      expect((await get(app, address).set('If-None-Match', '"app.js"')).status).toBe(200);
+    });
+
+    it('is strict also under an address that an older server has made', async () => {
+      const { app, path } = setupLive();
+      const { text, headers } = await get(app, path('files/app.js'));
+      expect(text).toMatch(/^with/);
+      expect(headers['content-security-policy']).not.toContain("script-src 'unsafe-inline'");
+    });
+
+    it('tells the page around it which addresses may be opened', async () => {
+      const { app, path } = setupLive();
+      const { text } = await get(app, path('view', liveGrant));
+      expect(text).toContain(
+        ' data-links="[&#34;https://example.com/?a=\\&#34;1\\&#34;&#38;b=2&#34;]"',
+      );
+      const { app: other, path: at } = setup();
+      expect((await get(other, at('view'))).text).not.toContain('data-links');
+    });
+  });
+
+  describe('what a proxy may do', () => {
+    const PAGE = 'private, no-cache, no-transform';
+
+    it.each(grants)('forbids changes to every page, for %s', async (_who, asked) => {
+      const { app, path } = setup();
+      const read = setup({ loadVersion: async () => ({ ...version, kind: 'document' }) });
+      const pages = [
+        await get(app, path('view', asked)),
+        await get(app, path('files/index.html', asked)),
+        await get(read.app, read.path('view', asked)),
+        await get(read.app, read.path('reader', asked)),
+      ];
+      for (const { status, headers } of pages) {
+        expect(status).toBe(200);
+        expect(headers['content-type']).toMatch(/^text\/html/);
+        expect(headers['cache-control']).toBe(PAGE);
+      }
+      const { etag } = pages[1].headers;
+      const again = await get(app, path('files/index.html', asked)).set('If-None-Match', etag);
+      expect(again.status).toBe(304);
+      expect(again.headers['cache-control']).toBe(PAGE);
+    });
+
+    it.each(grants)('leaves everything else as it was, for %s', async (_who, asked) => {
+      const { app, path } = setup();
+      for (const file of ['data/t%C3%A4ble%201.json', 'run.bin', 'parts/view']) {
+        const { status, headers } = await get(app, path(`files/${file}`, asked));
+        expect(status).toBe(200);
+        expect(headers['cache-control']).toBe('private, no-cache');
+      }
+      const missing = await get(app, path('files/nope.html', asked));
+      expect(missing.status).toBe(404);
+      expect(missing.headers['cache-control']).toBe('no-store');
+    });
   });
 
   it('is 404 for another artifact, version or tenant, and for unknown files', async () => {
@@ -302,6 +509,7 @@ describe('createOriginHandler', () => {
       expect(scripts.split(' ')).toEqual([
         `${base}/exhibit/reader/`,
         expect.stringMatching(/\/exhibit\/shim-[a-f0-9]{16}\.js$/),
+        expect.stringMatching(/\/exhibit\/mark-[a-f0-9]{16}\.js$/),
       ]);
       expect(policy).toContain("default-src 'none'");
       expect(policy).toContain('sandbox allow-scripts allow-forms;');

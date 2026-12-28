@@ -204,6 +204,31 @@ function buildInitialBalance(user: string, config?: BalanceConfig): IBalanceUpda
 }
 
 /**
+ * What a reservation applies to the balance record: its start when the user has none, and the
+ * refills that this deployment grants now.
+ */
+export function getBalanceTerms(
+  user: string,
+  config?: BalanceConfig,
+): Pick<BalanceReservationRequest, 'initialBalance' | 'refillPolicy'> {
+  const initialBalance = buildInitialBalance(user, config);
+  if (config == null) return { initialBalance };
+  // Initialization fields must never restore credits or restart an existing period.
+  const {
+    user: _user,
+    tokenCredits: _credits,
+    allotment: _allotment,
+    allottedAt: _allottedAt,
+    lastRefill: _lastRefill,
+    ...policy
+  } = buildBalanceUpdateFields(config, null, user);
+  return {
+    initialBalance,
+    refillPolicy: { autoRefillEnabled: false, refillMode: config.refillMode ?? 'add', ...policy },
+  };
+}
+
+/**
  * Admits a request against the user's balance and holds its token cost until the returned
  * reservation is released, so concurrent requests are admitted only against credits that no
  * other in-flight request holds. A missing balance record is created from `startBalance`.
@@ -253,30 +278,12 @@ export async function checkBalance(
   });
 
   const expiresAt = new Date(Date.now() + ttlMs);
-  let refillPolicy: BalanceReservationRequest['refillPolicy'];
-  if (deps.balanceConfig != null) {
-    // Initialization fields must never restore credits or restart an existing period.
-    const {
-      user: _user,
-      tokenCredits: _credits,
-      allotment: _allotment,
-      allottedAt: _allottedAt,
-      lastRefill: _lastRefill,
-      ...policy
-    } = buildBalanceUpdateFields(deps.balanceConfig, null, user);
-    refillPolicy = {
-      autoRefillEnabled: false,
-      refillMode: deps.balanceConfig.refillMode ?? 'add',
-      ...policy,
-    };
-  }
   const result = await deps.reserveBalance({
     user,
     reservationId,
     amount: tokenCost,
     expiresAt,
-    initialBalance: buildInitialBalance(user, deps.balanceConfig),
-    ...(refillPolicy != null ? { refillPolicy } : {}),
+    ...getBalanceTerms(user, deps.balanceConfig),
   });
 
   if (result?.reserved) {

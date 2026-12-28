@@ -11,7 +11,7 @@ jest.mock('@librechat/api', () => {
   } = jest.requireActual('@librechat/api');
   return {
     toSearchFile,
-    generateShortLivedToken: jest.fn(),
+    generateRagToken: jest.fn(),
     logAxiosError: jest.fn(),
     selectFileCitationSources,
     executeFileSearchQuery,
@@ -36,7 +36,7 @@ jest.mock('~/server/services/Files/permissions', () => ({
 }));
 
 const { createFileSearchTool, primeFiles } = require('~/app/clients/tools/util/fileSearch');
-const { generateShortLivedToken } = require('@librechat/api');
+const { generateRagToken } = require('@librechat/api');
 
 describe('fileSearch.js - agent file authorization', () => {
   it('uses the permission resource type established by the calling route', async () => {
@@ -98,12 +98,12 @@ describe('fileSearch.js - tuple return validation', () => {
 
         expect(result).toEqual(['A non-empty query is required to search the files.', undefined]);
         expect(axios.post).not.toHaveBeenCalled();
-        expect(generateShortLivedToken).not.toHaveBeenCalled();
+        expect(generateRagToken).not.toHaveBeenCalled();
       },
     );
 
     it('should return tuple when JWT token generation fails', async () => {
-      generateShortLivedToken.mockReturnValue(null);
+      generateRagToken.mockReturnValue(null);
 
       const fileSearchTool = await createFileSearchTool({
         userId: 'user1',
@@ -119,7 +119,7 @@ describe('fileSearch.js - tuple return validation', () => {
     });
 
     it('should return tuple when no valid results found', async () => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
       axios.post.mockRejectedValue(new Error('API Error'));
 
       const fileSearchTool = await createFileSearchTool({
@@ -146,7 +146,7 @@ describe('fileSearch.js - tuple return validation', () => {
       [1.5, []],
       ['2', []],
     ])('maps RAG page index %s to citation pages %j', async (page, pages) => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
       axios.post.mockResolvedValue({
         data: [
           [{ page_content: 'Synthetic passage', metadata: { source: '/test.pdf', page } }, 0.2],
@@ -166,7 +166,7 @@ describe('fileSearch.js - tuple return validation', () => {
     });
 
     it('forwards valid query text unchanged', async () => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
       axios.post.mockResolvedValue({ data: [] });
       const fileSearchTool = await createFileSearchTool({
         userId: 'user1',
@@ -191,7 +191,7 @@ describe('fileSearch.js - tuple return validation', () => {
     });
 
     it('should return tuple with formatted results and sources artifact', async () => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
 
       const mockApiResponse = {
         data: [
@@ -253,7 +253,7 @@ describe('fileSearch.js - tuple return validation', () => {
     });
 
     it('should include file citations in description when enabled', async () => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
 
       const mockApiResponse = {
         data: [
@@ -288,7 +288,7 @@ describe('fileSearch.js - tuple return validation', () => {
     });
 
     it('keeps a successful file result when another file search fails', async () => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
       axios.post.mockRejectedValueOnce(new Error('file unavailable')).mockResolvedValueOnce({
         data: [[{ page_content: 'Found passage', metadata: { source: '/good.pdf' } }, 0.2]],
       });
@@ -309,7 +309,7 @@ describe('fileSearch.js - tuple return validation', () => {
     });
 
     it('should handle multiple files correctly', async () => {
-      generateShortLivedToken.mockReturnValue('mock-jwt-token');
+      generateRagToken.mockReturnValue('mock-jwt-token');
 
       const mockResponse1 = {
         data: [
@@ -368,7 +368,7 @@ describe('entity_id scoping by file origin', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     process.env.RAG_API_URL = 'http://localhost:8000';
-    generateShortLivedToken.mockReturnValue('mock-jwt-token');
+    generateRagToken.mockReturnValue('mock-jwt-token');
     axios.post.mockResolvedValue({ data: [] });
   });
 

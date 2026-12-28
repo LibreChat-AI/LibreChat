@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import { completedOutcome } from './outcome';
 
 const reply = [{ type: ContentTypes.TEXT, text: 'Done.' }];
@@ -22,10 +22,26 @@ describe('completedOutcome', () => {
     expect(completedOutcome({ content: [...reply, null, ...failed] }).status).toBe('error');
   });
 
+  it('settles a complete answer with a note below it as success', () => {
+    const error = JSON.stringify({ type: ErrorTypes.A2A_ANSWER_REVISED });
+    const content = [...reply, { type: ContentTypes.ERROR, error }];
+    expect(completedOutcome({ content })).toEqual({ status: 'success' });
+  });
+
   it('never stores the error part text', () => {
     const content = [{ type: ContentTypes.ERROR, error: 'PRIVATE provider wording' }];
     const outcome = completedOutcome({ content });
     expect(JSON.stringify(outcome)).not.toContain('PRIVATE');
+  });
+
+  it('keeps the fixed reason for an A2A error part', () => {
+    const content = [
+      { type: ContentTypes.ERROR, error: JSON.stringify({ type: ErrorTypes.A2A_TOO_LARGE }) },
+    ];
+    expect(completedOutcome({ content })).toEqual({
+      status: 'error',
+      error: 'The message or the answer is too large for the remote agent.',
+    });
   });
 
   it.each([

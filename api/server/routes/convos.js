@@ -9,6 +9,8 @@ const {
   resolveConversationListFilters,
   CONVERSATION_SORT_FIELDS,
   openCheckpointDeletion,
+  openChatFiles,
+  deleteAllOwnerConversations,
   waitForGenerationPersistence,
   createArchiveAllHandler,
   createArchiveHandler,
@@ -47,6 +49,7 @@ const {
   createGetConversationHandler,
   createSavedSpecTargetResolver,
   resolveImportMaxFileSize,
+  createLegacyImportUploadMiddleware,
   restoreTenantContextFromReq,
   deleteAllSharedLinksWithCleanup,
   deleteConvoSharedLinksWithCleanup,
@@ -494,12 +497,13 @@ async function confirmAgentGenerationsDrained(
 async function drainDeletedAgentGenerations(
   userId,
   conversationIds,
-  leaseTaskIds = [],
+  leaseTaskIds,
   tenantId,
   deletion,
+  files,
 ) {
   await confirmAgentGenerationsDrained(userId, conversationIds, leaseTaskIds, tenantId);
-  await db.deleteConvos(
+  await files.deleteConvos(
     userId,
     { conversationId: { $in: conversationIds } },
     {
@@ -538,9 +542,9 @@ async function withAgentOwnerDeletionFence(userId, tenantId, deletion, recoverPe
   return { result, recoveryConversationIds };
 }
 
-async function deleteOwnerConversationPersistence(userId, filter, tenantId, checkpointer) {
+async function deleteOwnerConversationPersistence(userId, filter, tenantId, checkpointer, files) {
   const deletion = await openCheckpointDeletion(userId, tenantId, undefined, checkpointer);
-  const result = await db.deleteConvos(userId, filter, {
+  const result = await files.deleteConvos(userId, filter, {
     allowEmpty: true,
     beforeDelete: async (conversationIds) => {
       await deletion.remember(conversationIds);
@@ -550,7 +554,7 @@ async function deleteOwnerConversationPersistence(userId, filter, tenantId, chec
   });
   const targets = [...new Set([...deletion.conversationIds(), ...(result.conversationIds ?? [])])];
   if (targets.length > 0) {
-    await drainDeletedAgentGenerations(userId, targets, [], tenantId, deletion);
+    await drainDeletedAgentGenerations(userId, targets, [], tenantId, deletion, files);
   }
   await deletion.cleanup();
   await db.deleteMessages({ user: userId });
@@ -585,6 +589,7 @@ router.delete('/', configMiddleware, async (req, res) => {
         ? req.user.tenantId
         : undefined;
     const checkpointer = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
+    const files = openChatFiles(req, db);
     let cancellationPlan;
     let checkpointDeletion;
     let dbResponse;
@@ -602,7 +607,7 @@ router.delete('/', configMiddleware, async (req, res) => {
         tenantId,
       );
       await subagentThreadTaskStore.cancelPlan(cancellationPlan);
-      dbResponse = await db.deleteConvos(req.user.id, filter, {
+      dbResponse = await files.deleteConvos(req.user.id, filter, {
         allowEmpty: true,
         beforeDelete: async (conversationIds) => {
           await checkpointDeletion.remember(conversationIds);
@@ -615,15 +620,19 @@ router.delete('/', configMiddleware, async (req, res) => {
         .cancel({ userId: req.user.id, tenantId, conversationId: filter.conversationId })
         .catch((error) => logger.warn('[DELETE /convos] Failed to cancel pending title', error));
     } else {
-      /** An empty filter deletes every conversation this owner has, so it runs behind
-       * the same admission fence as `DELETE /all` rather than a bare drain. */
-      const fencedDeletion = await withAgentOwnerDeletionFence(
-        req.user.id,
-        tenantId,
-        () => deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer),
-        () => deleteOwnerConversationPersistence(req.user.id, filter, tenantId, checkpointer),
+      /** An empty filter deletes every conversation this owner has, so it runs the
+       * same fenced owner-wide deletion and cleanup as `DELETE /all`. */
+      return res.status(201).json(
+        await deleteAllOwnerConversations(req.user.id, {
+          withFence: (deletion, recover) =>
+            withAgentOwnerDeletionFence(req.user.id, tenantId, deletion, recover),
+          deletePersistence: () =>
+            deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer, files),
+          deleteToolCalls: db.deleteToolCalls,
+          deleteAllSharedLinks: deleteAllSharedLinksWithCleanup,
+          settleFiles: (result) => files.settle(result),
+        }),
       );
-      return res.status(201).json(fencedDeletion.result);
     }
     let deletedConversationIds = [
       ...new Set([
@@ -650,6 +659,7 @@ router.delete('/', configMiddleware, async (req, res) => {
           .map((lease) => lease.taskId),
         tenantId,
         checkpointDeletion,
+        files,
       );
     } else if (deletedConversationIds.length > 0) {
       /** Owner-wide deletion drains lease-backed tasks before the cascade, but a
@@ -662,6 +672,7 @@ router.delete('/', configMiddleware, async (req, res) => {
         [],
         tenantId,
         checkpointDeletion,
+        files,
       );
     }
     deletedConversationIds = [
@@ -677,7 +688,7 @@ router.delete('/', configMiddleware, async (req, res) => {
       );
     }
     await checkpointDeletion?.acknowledge();
-    res.status(201).json(dbResponse);
+    res.status(201).json(await files.settle(dbResponse));
   } catch (error) {
     logger.error('Error clearing conversations', error);
     res.status(500).send('Error clearing conversations');
@@ -691,19 +702,18 @@ router.delete('/all', configMiddleware, async (req, res) => {
         ? req.user.tenantId
         : undefined;
     const checkpointer = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
-    /** Fences new child admission for this owner, drains the live ones, and deletes
-     * inside that fence: a child admitted on another replica mid-deletion would
-     * otherwise keep running against conversations that no longer exist. */
-    const fencedDeletion = await withAgentOwnerDeletionFence(
-      req.user.id,
-      tenantId,
-      () => deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer),
-      () => deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer),
+    const files = openChatFiles(req, db);
+    res.status(201).json(
+      await deleteAllOwnerConversations(req.user.id, {
+        withFence: (deletion, recover) =>
+          withAgentOwnerDeletionFence(req.user.id, tenantId, deletion, recover),
+        deletePersistence: () =>
+          deleteOwnerConversationPersistence(req.user.id, {}, tenantId, checkpointer, files),
+        deleteToolCalls: db.deleteToolCalls,
+        deleteAllSharedLinks: deleteAllSharedLinksWithCleanup,
+        settleFiles: (result) => files.settle(result),
+      }),
     );
-    const dbResponse = fencedDeletion.result;
-    await db.deleteToolCalls(req.user.id);
-    await deleteAllSharedLinksWithCleanup(req.user.id);
-    res.status(201).json(dbResponse);
   } catch (error) {
     logger.error('Error clearing conversations', error);
     res.status(500).send('Error clearing conversations');
@@ -799,17 +809,7 @@ const upload = multer({
 });
 const uploadSingle = upload.single('file');
 
-function handleUpload(req, res, next) {
-  uploadSingle(req, res, (err) => {
-    if (err && err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(413).json({ message: 'File exceeds the maximum allowed size' });
-    }
-    if (err) {
-      return next(err);
-    }
-    next();
-  });
-}
+const handleUpload = createLegacyImportUploadMiddleware(uploadSingle);
 
 /**
  * Imports a conversation from a JSON file and saves it to the database.
@@ -833,6 +833,7 @@ router.post(
         userRole: req.user.role,
         interfaceConfig: req.config?.interfaceConfig,
         filters: req.config?.filters,
+        limits: req.config?.config?.conversationImports,
         ...(req.config?.messageFilter?.pii == null
           ? {}
           : { legacyPii: req.config.messageFilter.pii }),

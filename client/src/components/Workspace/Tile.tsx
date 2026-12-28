@@ -20,6 +20,7 @@ export function TileGrid(props: Omit<VirtualGridProps, 'tiles'>) {
  *  card as the target. Pass `to` for a page of its own, `onClick` to open it in place. */
 export function Tile({
   icon: Icon,
+  mark,
   image,
   title,
   description,
@@ -33,6 +34,8 @@ export function Tile({
   onClick,
 }: {
   icon: LucideIcon;
+  /** A mark drawn in its own color in place of the icon, such as a prompt's category. */
+  mark?: ReactNode;
   /** A picture the item already has, such as an agent's avatar, shown in place of the icon. */
   image?: string;
   title: string;
@@ -71,7 +74,7 @@ export function Tile({
             onError={onError}
           />
         ) : (
-          <Icon className="size-5" aria-hidden={true} />
+          (mark ?? <Icon className="size-5" aria-hidden={true} />)
         )}
       </span>
       <span className="min-w-0 flex-1 text-start">
@@ -114,7 +117,14 @@ export function Tile({
             </span>
           </span>
         ) : (
-          <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed wrap-anywhere">
+          <span
+            className={cn(
+              'text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed wrap-anywhere',
+              /* Keeps the lines a shorter description leaves empty, so every tile is as tall as
+                 the next and as its loading shape. */
+              meta != null ? 'min-h-5' : 'min-h-[2lh]',
+            )}
+          >
             <bdi
               /* Clipped to two lines, so the whole text shows on hover; a reader whose
                  tile offers no other way in, such as an item without edit access, still sees it. */

@@ -32,7 +32,7 @@ export default {
     '^.+\\.(ts|tsx|js|jsx)$': [swcTransformer, { react: true, importMeta: true }],
   },
   transformIgnorePatterns: [
-    'node_modules/(?!(@tanstack|lucide-react|lucide|morphicons|@dicebear|@ariakit/react-components|@ariakit/react-utils|@ariakit/react-store|@ariakit/components|@ariakit/store|@ariakit/utils)/)',
+    'node_modules/(?!.*/node_modules/)(?!(@tanstack|lucide-react|lucide|morphicons|@dicebear|@ariakit/react-components|@ariakit/react-utils|@ariakit/react-store|@ariakit/components|@ariakit/store|@ariakit/utils)/)',
   ],
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
 };

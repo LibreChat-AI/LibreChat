@@ -1,6 +1,6 @@
 import { normalizeServerName } from 'librechat-data-provider';
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
-import type { MemoryScope } from 'librechat-data-provider';
+import type { MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { LCToolRegistry } from '@librechat/agents';
 import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
@@ -27,9 +27,10 @@ import {
 } from './tools';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
 import { hasProviderPromptCache, isStableContextEnabled } from '../promptCache';
-import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
+import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { findSegment, planTurnContext } from './ledger';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { readMemoryReader } from '../chat/state';
 import { createSendSnapshot } from './registry';
 import { extractMCPServers } from '../context';
 
@@ -101,6 +102,7 @@ function resolveOptional<T>(value: T | undefined, getter: (() => T) | undefined)
 type RunAgent = TurnContextAgent &
   Pick<MCPInstructionsOptions, 'requestScopedConnections'> & {
     memory_scope?: MemoryScope;
+    memory_access?: MemoryAccess | null;
     instructions?: string | null;
     maxContextTokens?: number;
   };
@@ -397,12 +399,13 @@ async function planTurn({
     opts?.isCompaction !== true &&
     repeated == null;
   const sends = plansCurrent && !regenerates;
-  const memoryAgentEnabled = isMemoryAgentEnabled(req.config?.memory);
+  const extracts = isMemoryAgentEnabled(req.config?.memory);
+  const reader = readMemoryReader(req);
+  const access = getMemoryAccess(agent, { first: true, extracts, reader });
   const peerAgents = [...agents].filter((other) => other !== agent);
   const matchesPrimaryMemory = (other: RunAgent) =>
-    (memoryAgentEnabled || agentHasInlineMemoryTools(other)) &&
     getMemoryAgentId(other) === getMemoryAgentId(agent) &&
-    agentHasInlineMemoryTools(other) === agentHasInlineMemoryTools(agent);
+    getMemoryAccess(other, { extracts, reader }) === access;
   /**
    * Every top-level agent in the graph sees the shared user-message transcript.
    * Keep memory out of the shared ledger whenever a peer uses a different memory

@@ -49,7 +49,7 @@ const context = () => ({ userId: new db.Types.ObjectId().toString(), tenantId })
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(db);
-  await db.connect(mongo.getUri());
+  await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   await mongoose.connect(mongo.getUri());
   await methods.ensureScheduleIndexes();
 });

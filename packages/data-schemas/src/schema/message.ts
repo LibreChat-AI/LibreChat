@@ -1,6 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import type { IMessage } from '~/types/message';
-import { agentFadingContextDefinition } from './fading';
+import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
+import { shortenStoredErrors } from '~/utils/requestErrors';
 import { contextEntrySchema } from './context';
 
 const messageSchema: Schema<IMessage> = new Schema(
@@ -358,6 +359,7 @@ const messageSchema: Schema<IMessage> = new Schema(
         calibrationRatio: { type: Number },
         encoding: { type: String },
         ...agentFadingContextDefinition,
+        a2a: agentA2AContextDefinition,
       },
       _id: false,
       default: undefined,
@@ -388,6 +390,8 @@ const messageSchema: Schema<IMessage> = new Schema(
      * count), so they are not duplicated into the stored `text`.
      */
     quotes: { type: [String], default: undefined },
+    /** The area of an image this user turn asks to change: the source file and the shapes. */
+    imageEdit: { type: mongoose.Schema.Types.Mixed },
     /** Request-scoped reasoning selection used for this user turn. */
     reasoningOverride: {
       type: {
@@ -504,5 +508,8 @@ messageSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
 
 // Tenant and owner are equality prefixes of the session event page.
 messageSchema.index({ conversationId: 1, user: 1, tenantId: 1, createdAt: -1, _id: -1 });
+
+/** Stored request errors read back in their short form. */
+messageSchema.post(['find', 'findOne'], shortenStoredErrors);
 
 export default messageSchema;

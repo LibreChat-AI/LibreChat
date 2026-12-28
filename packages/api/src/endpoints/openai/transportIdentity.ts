@@ -1,11 +1,14 @@
+import { getWrappedFetch } from '~/endpoints/environment';
+
 /** Records only transports assembled by getOpenAIConfig from resolved server options. */
 const known = new WeakMap<object, { fetch: unknown; dispatcher: unknown; target: unknown }>();
 
 export function rememberOpenAITransport(config: object, target: unknown): void {
   const options = config as { fetch?: unknown; fetchOptions?: { dispatcher?: unknown } };
-  if (options.fetch || options.fetchOptions?.dispatcher)
+  const fetch = getWrappedFetch(options.fetch);
+  if (fetch || options.fetchOptions?.dispatcher)
     known.set(config, {
-      fetch: options.fetch,
+      fetch,
       dispatcher: options.fetchOptions?.dispatcher,
       target,
     });

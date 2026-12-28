@@ -13,7 +13,7 @@ describe('conversation import cleanup methods', () => {
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
-    await mongoose.connect(mongoServer.getUri());
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   });
 
   beforeEach(async () => {

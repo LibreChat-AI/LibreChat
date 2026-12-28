@@ -1665,4 +1665,41 @@ describe('model spec handoffs', () => {
     expect(result.skippedAgentIds.has(targetId)).toBe(true);
     expect(mockInitializeAgent).not.toHaveBeenCalled();
   });
+
+  test('preserves handoff agent actions when initializing connected agents', async () => {
+    const primaryConfig = makeConfig('A', [{ from: 'A', to: 'B', edgeType: 'handoff' }]);
+    const actions = ['api---example---com_action_handoff-act'];
+    const handoffAgent = { ...makeAgent('B', []), actions } as Agent;
+    const onAgentInitialized = jest.fn();
+
+    await discoverConnectedAgents(
+      {
+        req: makeReq(),
+        res: makeRes(),
+        primaryConfig,
+        allowedProviders: new Set(),
+        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
+        loadTools: jest.fn(),
+      },
+      {
+        getAgent: jest.fn(async () => handoffAgent),
+        checkPermission: jest.fn().mockResolvedValue(true),
+        reportViolation: jest.fn(),
+        db: {} as never,
+        onAgentInitialized,
+      },
+    );
+
+    expect(mockInitializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ id: 'B', actions }),
+      }),
+      expect.anything(),
+    );
+    expect(onAgentInitialized).toHaveBeenCalledWith(
+      'B',
+      expect.objectContaining({ id: 'B', actions }),
+      expect.anything(),
+    );
+  });
 });

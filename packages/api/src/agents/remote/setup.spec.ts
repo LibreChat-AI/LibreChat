@@ -34,10 +34,16 @@ function createRun({
     appConfig: { endpoints: { agents: { capabilities } } },
     prepareGrant: prepareGrant ?? step('grant', undefined),
     resolveMCPStrict: step('strict', false),
-    resolveToolRoleGrants: step('roles', { runCode: false, fileSearch: true, webSearch: true }),
+    resolveToolRoleGrants: step('roles', {
+      runCode: false,
+      fileSearch: true,
+      webSearch: true,
+      skills: true,
+    }),
     canCreateSkill: step('skills', true),
     loadToolDefinitions: step('tools', { tools: [] }),
     discoverConnectedAgents: step('handoffs', { agentConfigs: new Map(), edges: [] }),
+    openMemories: () => async () => ({ contents: [] }),
     resolveSubagents: step('subagents', { runAgents, agentToolContexts: new Map() }),
   } as unknown as jest.Mocked<RemoteAgentServices>;
   const deps = {
@@ -165,5 +171,30 @@ describe('setUpRemoteAgentRun', () => {
     const { modelBoundAgents } = await createRun({ runAgents }).run;
 
     expect(modelBoundAgents).toEqual([primary, handoff, child, member, deep]);
+  });
+
+  it('forwards agent.actions to loadToolDefinitions for remote runs', async () => {
+    const actions = ['api---example---com_action_act-1'];
+    const { run, services, initialize } = createRun();
+    await run;
+    const [[given]] = initialize.mock.calls as unknown as [[{ loadTools: LoadTools }]];
+    await given.loadTools({
+      provider: 'openAI',
+      agentId: 'agent-1',
+      tools: ['ping_action_api---example---com'],
+      actions,
+      model: 'gpt-4o',
+      tool_options: undefined,
+      tool_resources: undefined,
+      codeExecutionContext: {} as never,
+    });
+    expect(services.loadToolDefinitions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({
+          id: 'agent-1',
+          actions,
+        }),
+      }),
+    );
   });
 });

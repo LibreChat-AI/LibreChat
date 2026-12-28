@@ -44,7 +44,7 @@ async function openPrompts(page: Page) {
   const textarea = page.getByRole('textbox', { name: 'Message input' });
   await textarea.click();
   await textarea.press('/');
-  const combobox = page.getByRole('combobox', { name: /Select a Prompt/ });
+  const combobox = page.getByRole('combobox', { name: /Select a prompt/ });
   await expect(combobox).toBeFocused();
   return { textarea, combobox };
 }
@@ -94,7 +94,7 @@ test.describe('prompts popover', () => {
         await expect(page.locator('[id="prompt-item-1"]')).toHaveAttribute('aria-selected', 'true');
 
         await combobox.press('Escape');
-        await expect(page.getByRole('combobox', { name: /Select a Prompt/ })).toHaveCount(0);
+        await expect(page.getByRole('combobox', { name: /Select a prompt/ })).toHaveCount(0);
         await expect(textarea).toBeFocused();
       },
     );
@@ -111,7 +111,7 @@ test.describe('prompts popover', () => {
       await expect(page.getByRole('option', { name })).toBeVisible();
       await combobox.press('Enter');
 
-      await expect(page.getByRole('combobox', { name: /Select a Prompt/ })).toHaveCount(0);
+      await expect(page.getByRole('combobox', { name: /Select a prompt/ })).toHaveCount(0);
       await expect(messagesView(page)).toContainText(text, { timeout: 30000 });
     });
   });

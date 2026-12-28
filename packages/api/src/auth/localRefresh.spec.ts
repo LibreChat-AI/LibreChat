@@ -26,7 +26,7 @@ beforeAll(async () => {
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'access-secret';
   process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET ?? 'refresh-secret';
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = createMethods(mongoose);
 });

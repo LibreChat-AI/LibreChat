@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
+import { useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import { cn, useLocalize } from '@librechat/client';
 import type { RefObject, ReactNode, ReactElement } from 'react';
@@ -17,6 +18,7 @@ import useConversationSeen from '../../react/messages/useConversationSeen';
 import useScrollbarGutter from '../../react/messages/useScrollbarGutter';
 import { useOptionalSteerHost } from '../../react/steer/host';
 import { useMessagesHost } from '../../react/messages/host';
+import { sentMessageFamily } from '../../react/generation';
 import { useChatContext } from '../../react/chat/context';
 import { useMessagePartsHost } from '../../react/host';
 import PendingSteers from './PendingSteers';
@@ -66,6 +68,7 @@ export type MessagesViewProps = {
   }) => ReactNode;
 };
 
+const followByDefault = (): boolean => true;
 const renderDefaultThread = (props: MessagesThreadProps): ReactNode => <Thread {...props} />;
 const renderDefaultScrollButton = (props: MessagesScrollButtonProps): ReactNode => (
   <ScrollButton {...props} />
@@ -139,6 +142,9 @@ export default function MessagesView({
   } = useChatContext();
   const conversationId = conversation?.conversationId;
   const autoScroll = host.useAutoScroll();
+  const { useFollowResponse = followByDefault } = host;
+  const followResponse = useFollowResponse();
+  const sentMessageId = useAtomValue(sentMessageFamily(index));
   const {
     contentRef,
     scrollableRef,
@@ -155,6 +161,8 @@ export default function MessagesView({
     abortScroll,
     setAbortScroll,
     autoScroll,
+    followResponse,
+    sentMessageId,
   });
 
   useScrollbarGutter(scrollableRef);
@@ -271,6 +279,7 @@ export default function MessagesView({
                   ref={primary ? screenshotTargetRef : undefined}
                   data-conversation-id={treeConversationId}
                   data-testid={primary ? 'screenshot-target' : undefined}
+                  data-print-thread={primary ? '' : undefined}
                 >
                   <RowMountProvider mountWindow={mountWindow} gates={gates}>
                     <OffscreenRowsProvider observe={observeRow}>

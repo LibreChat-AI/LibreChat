@@ -12,7 +12,7 @@ import {
 } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
-import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
+import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useMCPServerManager, useLocalize } from '~/hooks';
 import MCPServerDialog from './MCPServerDialog';
 import MCPCardActions from './MCPCardActions';
@@ -44,7 +44,7 @@ export default function MCPServerCard({
   const workspace = useWorkspace();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const descriptionRef = useRef<HTMLParagraphElement>(null);
-  const { initializeServer, revokeOAuthForServer, getOAuthUrl } = useMCPServerManager();
+  const { initializeServer, disconnectServer } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [awaitingOAuth, setAwaitingOAuth] = useState(false);
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
@@ -61,19 +61,19 @@ export default function MCPServerCard({
   } = statusIconProps;
 
   const canEditThisServer = hasPermissions(server.effectivePermissions, PermissionBits.EDIT);
-  const displayName = server.config?.title || server.serverName;
+  const displayName = server.config?.title?.trim() || server.serverName;
   const description = server.config?.description?.trim() || undefined;
   const displayStatus = getMCPDisplayStatus(serverStatus, view);
-  const statusDotColor = getMCPStatusColor(displayStatus, isInitializing);
+  const statusDotColor = getMCPStatusColor(displayStatus, isInitializing, canCancel);
+  const connected = getMCPControlState(serverStatus, view) === 'connected';
   const canEdit = canCreateEditMCPs && canEditThisServer;
-  /** The shared flow URL is cleared when its initialization ends, so it can never be stale. */
-  const sharedOAuthUrl = getOAuthUrl(server.serverName);
 
+  /** The dialog was opened to sign in, so it closes with that. A failed one stays and says why. */
   useEffect(() => {
-    if (!isInitializing) {
+    if (!isInitializing && connected) {
       setAwaitingOAuth(false);
     }
-  }, [isInitializing]);
+  }, [isInitializing, connected]);
 
   useLayoutEffect(() => {
     const element = descriptionRef.current;
@@ -108,18 +108,14 @@ export default function MCPServerCard({
   }, [description]);
 
   /**
-   * `autoOpenOAuth=false` surfaces the authorization URL in the OAuth dialog, whose Continue opens
+   * `autoOpenOAuth=false` shows the authorization URL in the server's dialog, whose link opens
    * it inside the tap. A tab opened after the initialize request is blocked on iOS home-screen apps.
    */
   const handleInitialize = async () => {
     /** If server has custom user vars and is not already connected, show config dialog first
      *  This ensures users can enter credentials before initialization attempts
      */
-    if (
-      hasCustomUserVars &&
-      serverStatus?.configurationState !== 'configured' &&
-      getMCPControlState(serverStatus, view) !== 'connected'
-    ) {
+    if (hasCustomUserVars && serverStatus?.configurationState !== 'configured' && !connected) {
       onConfigClick({ stopPropagation: () => {}, preventDefault: () => {} } as React.MouseEvent);
       return;
     }
@@ -131,7 +127,7 @@ export default function MCPServerCard({
   };
 
   const handleRevoke = () => {
-    revokeOAuthForServer(server.serverName);
+    void disconnectServer(server.serverName, connected ? 'disconnect' : 'remove');
   };
 
   const handleEditClick = (e: React.MouseEvent) => {
@@ -145,11 +141,9 @@ export default function MCPServerCard({
   };
   const tile = workspace && onOpen != null;
 
-  const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
+  const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view, canCancel);
   /** An unobserved server has no state to name, so its dot and its card stay unlabeled. */
-  const statusText = statusLabelKey
-    ? localize(statusLabelKey, { 0: server.serverName })
-    : undefined;
+  const statusText = statusLabelKey ? localize(statusLabelKey) : undefined;
 
   const dotClassName = cn(
     'pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
@@ -157,16 +151,21 @@ export default function MCPServerCard({
     statusDotColor,
     (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
   );
+  /** A tile's mark is as large as on the other pages of the workspace. */
+  const markClassName = tile ? 'size-10 rounded-xl' : 'size-8 rounded-lg';
   const icon = (
     <div className="text-text-primary relative shrink-0">
       {server.config?.iconPath ? (
-        <CustomIcon
-          src={server.config.iconPath}
-          className="size-8 rounded-lg object-cover"
-          alt=""
-        />
+        <span className={cn('block overflow-hidden', markClassName)}>
+          <CustomIcon src={server.config.iconPath} className="size-full object-cover" alt="" />
+        </span>
       ) : (
-        <div className="bg-surface-tertiary text-text-secondary flex size-8 items-center justify-center rounded-lg">
+        <div
+          className={cn(
+            'bg-surface-tertiary text-text-secondary flex items-center justify-center',
+            markClassName,
+          )}
+        >
           <SectionIcons.mcp className="size-5" aria-hidden="true" />
         </div>
       )}
@@ -204,7 +203,10 @@ export default function MCPServerCard({
             <p
               ref={descriptionRef}
               data-mcp-description={isDescriptionTruncated ? '' : undefined}
-              className="text-text-secondary text-xs max-sm:line-clamp-2 sm:truncate"
+              className={cn(
+                'text-text-secondary text-xs max-sm:line-clamp-2 sm:truncate',
+                tile && 'mt-1 leading-relaxed',
+              )}
             >
               {description}
             </p>
@@ -250,7 +252,8 @@ export default function MCPServerCard({
           role="group"
           aria-label={label}
           className={cn(
-            'border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3',
+            /** As tall as with a description: two lines of it on a phone, one from `sm` up. */
+            'border-border-light relative flex min-h-22.25 items-center gap-3 rounded-2xl border px-3.5 py-3 sm:min-h-17.5',
             canEdit && 'has-[[data-mcp-description]:hover]:bg-surface-hover',
           )}
         >
@@ -263,7 +266,7 @@ export default function MCPServerCard({
               onClick={handleEditClick}
             />
           )}
-          <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-3">
+          <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-3 max-sm:items-start max-sm:self-start">
             {icon}
             {info}
             {status}
@@ -296,16 +299,11 @@ export default function MCPServerCard({
           server={server}
         />
       )}
-      <McpOAuthDialog
-        open={awaitingOAuth && isInitializing && sharedOAuthUrl != null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setAwaitingOAuth(false);
-          }
-        }}
+      <MCPConfigDialog
         serverName={server.serverName}
-        oauthUrl={sharedOAuthUrl ?? ''}
-        iconUrl={server.config?.iconPath}
+        isOpen={awaitingOAuth}
+        onOpenChange={setAwaitingOAuth}
+        onCancel={() => setAwaitingOAuth(false)}
       />
     </>
   );

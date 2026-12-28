@@ -41,7 +41,7 @@ function MermaidArtifactTabs({
   onMermaidExportReady,
 }: Omit<ArtifactTabsProps, 'previewRef'>) {
   const localize = useLocalize();
-  const editedCode = useArtifactCode(artifact.id);
+  const editedCode = useArtifactCode(artifact);
   const monacoRef = useRef<editor.IStandaloneCodeEditor | null>(null);
 
   /* The buffer belongs to whichever artifact last wrote it: a freshly keyed

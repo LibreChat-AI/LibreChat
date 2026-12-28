@@ -213,6 +213,7 @@ const LogContent: React.FC<LogContentProps> = ({ output = '', renderImages, atta
                 <div className="text-text-secondary text-3xs mb-1 truncate font-medium tracking-wide uppercase">
                   {file.filepath ? (
                     <LogLink
+                      // eslint-disable-next-line no-restricted-syntax -- LogLink resolves its href
                       href={file.filepath}
                       filename={file.filename}
                       file_id={file.file_id}

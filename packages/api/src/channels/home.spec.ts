@@ -28,7 +28,7 @@ function makeChannel(overrides: Partial<AgentChannelRecord> = {}): AgentChannelR
     credentialMode: 'per_user',
     revision: 'rev-1',
     workspaceId: 'ws-1',
-    slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT' },
+    slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT', appIdVerified: true },
     ...overrides,
   };
 }

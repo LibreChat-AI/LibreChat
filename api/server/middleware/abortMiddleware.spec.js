@@ -35,7 +35,6 @@ jest.mock('@librechat/api', () => ({
   abortOwnedGeneration: jest.requireActual('@librechat/api').abortOwnedGeneration,
   omitProviderItemsFromEvent: jest.requireActual('@librechat/api').omitProviderItemsFromEvent,
   countTokens: jest.fn().mockResolvedValue(100),
-  isEnabled: jest.fn().mockReturnValue(false),
   sendEvent: jest.fn(),
   GenerationJobManager: {
     getJob: jest.fn(),
@@ -61,8 +60,6 @@ jest.mock('~/app/clients/prompts', () => ({
   smartTruncateText: jest.fn((text) => text),
 }));
 
-jest.mock('~/cache/clearPendingReq', () => jest.fn().mockResolvedValue());
-
 jest.mock('~/server/middleware/error', () => ({
   sendError: jest.fn(),
 }));
@@ -85,8 +82,7 @@ const express = require('express');
 const request = require('supertest');
 const { logger } = require('@librechat/data-schemas');
 const { sendError } = require('~/server/middleware/error');
-const { GenerationJobManager, ErrorController, isEnabled } = require('@librechat/api');
-const clearPendingReq = require('~/cache/clearPendingReq');
+const { GenerationJobManager, ErrorController } = require('@librechat/api');
 const db = require('~/models');
 const { handleAbort, handleAbortError } = require('./abortMiddleware');
 
@@ -422,13 +418,6 @@ describe('abortMiddleware - handleAbort failures', () => {
           collectedUsage: [],
         });
         db.saveMessage.mockRejectedValueOnce(new Error('write conflict on convo-123'));
-      },
-    ],
-    [
-      'the pending request cannot be cleared',
-      () => {
-        isEnabled.mockReturnValueOnce(true);
-        clearPendingReq.mockRejectedValueOnce(new Error('cache unavailable'));
       },
     ],
   ])('answers a stop that fails because %s, without the error text', async (_case, fail) => {

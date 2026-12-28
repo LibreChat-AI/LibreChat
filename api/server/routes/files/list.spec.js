@@ -14,6 +14,7 @@ jest.mock('@librechat/api', () => ({
   sendFileCatalog: jest.requireActual('@librechat/api').sendFileCatalog,
   createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
   createArchiveDownloadHandler: jest.requireActual('@librechat/api').createArchiveDownloadHandler,
+  createFileDownload: jest.requireActual('@librechat/api').createFileDownload,
   rejectArchiveDownloadUrl: jest.requireActual('@librechat/api').rejectArchiveDownloadUrl,
   checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
   sendFileList: (...args) => mockSendFileList(...args),
@@ -42,6 +43,10 @@ jest.mock('~/server/services/Files/OpenAI', () => ({ getOpenAIFileStream: jest.f
 
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({})),
+}));
+
+jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
+  createOpenIDSessionTokenProvider: jest.fn(),
 }));
 
 jest.mock('~/server/middleware/roles/capabilities', () => ({

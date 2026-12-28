@@ -2,8 +2,10 @@ const { maxWorkers, workerIdleMemoryLimit } = require('../config/jest.workers.cj
 const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
 const esModules = [
+  '@a2a-js/sdk',
   'mongodb',
   '@librechat/agents',
+  '@librechat/code',
   'openid-client',
   'oauth4webapi',
   'jose',
@@ -47,5 +49,5 @@ module.exports = {
   transform: {
     '\\.[cm]?[jt]sx?$': swcTransformer,
   },
-  transformIgnorePatterns: [`/node_modules/(?!(${esModules})/).*/`],
+  transformIgnorePatterns: [`/node_modules/(?!.*/node_modules/)(?!(${esModules})/).*/`],
 };

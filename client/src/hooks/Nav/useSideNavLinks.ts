@@ -97,7 +97,9 @@ export default function useSideNavLinks({
   });
   const { data: startupConfig } = useGetStartupConfig();
   const eventsEnabled = startupConfig?.agentEventsEnabled === true;
-  const { availableMCPServers } = useMCPServerManager();
+  const { availableMCPServers, loadError } = useMCPServerManager();
+  /** A list that could not be loaded keeps its link, which leads to the failed state. */
+  const mcpFailed = loadError != null;
 
   const { agentsConfig } = useGetAgentsConfig({ endpointsConfig });
   const { skillsEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
@@ -183,7 +185,7 @@ export default function useSideNavLinks({
     }
 
     if (
-      (hasAccessToUseMCPSettings && availableMCPServers && availableMCPServers.length > 0) ||
+      (hasAccessToUseMCPSettings && (availableMCPServers.length > 0 || mcpFailed)) ||
       hasAccessToCreateMCP
     ) {
       links.push({
@@ -234,6 +236,7 @@ export default function useSideNavLinks({
     endpointType,
     hasAccessToBookmarks,
     availableMCPServers,
+    mcpFailed,
     hasAccessToUseMCPSettings,
     hasAccessToCreateMCP,
     hasAccessToUsage,

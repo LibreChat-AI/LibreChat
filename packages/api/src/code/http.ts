@@ -48,6 +48,10 @@ import { resolveConversationCodeEnvironmentMove } from './decision';
 import { resolveCodeWorkerEnrollmentLimit } from './enrollment';
 import { CodeWorkspaceSelectionError } from './capabilities';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { createSetupReadiness } from './setup/readiness';
+import { createSetupBridge } from './setup/bridge';
+import { resolveSetupOffer } from './setup/policy';
+import { revokePairedWorker } from './revocation';
 
 type Registry = {
   register: (params: {
@@ -132,6 +136,8 @@ export interface CodeEnvironmentHttpDeps {
   principalIsActive?: (userId: string) => Promise<boolean>;
   maxPrincipalEnvironments?: number;
   fetchImpl?: CodeBridgeFetch;
+  /** The deployment's own public address, used when librechat.yaml names none. */
+  publicURL?: string;
 }
 
 function actor(req: ServerRequest): CodeEnvironmentPrincipalContext | null {
@@ -252,15 +258,6 @@ function selectionErrorResponse(error: CodeWorkspaceSelectionError, res: Respons
     .json({ error: error.message, code: error.code, reason: error.reason });
 }
 
-class CodeEnvironmentLifecycleHttpError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 function pairingErrorResponse(error: unknown, res: Response): Response {
   if (!(error instanceof CodeBridgePairingError)) {
     return res.status(502).json({ error: 'Code API pairing request failed' });
@@ -304,6 +301,10 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
   const principalAuthReady = deps.principalAuthReady ?? assertCodeApiJwtSigningReady;
   const principalIsActive = deps.principalIsActive ?? (async () => true);
   const workerStatus = createCodeBridgeStatusPoller({ fetchImpl: deps.fetchImpl });
+  const setupReady = createSetupReadiness({
+    bridge: createSetupBridge(deps.fetchImpl),
+    readSecret,
+  });
 
   async function loadWorkerPolicy(
     req: ServerRequest,
@@ -571,6 +572,18 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
     const configurationById = new Map(
       details.configurations.map((configuration) => [configuration.id, configuration]),
     );
+    const mayConnect =
+      principalAuthEnabled() &&
+      resolveCodeWorkerEnrollmentLimit(
+        deploymentConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
+        appConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
+        deps.maxPrincipalEnvironments,
+      ) > 0;
+    const offer = mayConnect
+      ? resolveSetupOffer(deploymentConfig, appConfig, deps.publicURL)
+      : undefined;
+    /** People keep the pairing code alone while Code API cannot finish a setup in the browser. */
+    const offered = offer != null && (await setupReady(offer));
     return res.status(200).json({
       environments: details.summaries.map((environment) => {
         const configuration = configurationById.get(environment.id);
@@ -584,15 +597,8 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
           settings: configuration?.settings,
         };
       }),
-      controlPlanes:
-        principalAuthEnabled() &&
-        resolveCodeWorkerEnrollmentLimit(
-          deploymentConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
-          appConfig.endpoints?.agents?.statefulCodeSessions?.principalWorkers,
-          deps.maxPrincipalEnvironments,
-        ) > 0
-          ? principalControlPlanes(appConfig)
-          : [],
+      controlPlanes: mayConnect ? principalControlPlanes(appConfig) : [],
+      ...(offered && { setupInstance: offer.config.instance }),
     });
   }
 
@@ -1035,24 +1041,23 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
     if (!environmentId) {
       return res.status(400).json({ error: 'Code environment id is required' });
     }
+    let deploymentConfig: AppConfig;
+    try {
+      deploymentConfig = await deps.getAppConfig({ baseOnly: true });
+    } catch (error) {
+      logger.error('[codeEnvironments] removal policy resolution failed:', error);
+      return res.status(503).json({ error: 'Code environment policy is unavailable' });
+    }
     try {
       const environment = await deps.registry.remove({
         actor: principal,
         environmentId,
-        beforeDelete: async (target) => {
-          if (target.workerPrincipal?.type !== 'user' || target.workerId == null) return;
-          const tokenEnv = target.revocationTokenEnv;
-          const token = tokenEnv != null ? readSecret(tokenEnv)?.trim() : undefined;
-          if (!token) {
-            throw new CodeEnvironmentLifecycleHttpError(
-              503,
-              'Code environment revocation is not configured',
-            );
-          }
-          await revokeCodeBridgeWorker({
-            baseURL: target.baseURL,
-            token,
-            workerId: target.workerId,
+        beforeDelete: async ({ workerId, workerPrincipal, ...target }) => {
+          if (workerPrincipal?.type !== 'user' || workerId == null) return;
+          await revokePairedWorker({
+            worker: { ...target, workerId },
+            readSecret,
+            deploymentConfig,
             fetchImpl: deps.fetchImpl,
           });
         },
@@ -1062,13 +1067,13 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
       }
       return res.status(200).json({ environment });
     } catch (error) {
-      if (error instanceof CodeEnvironmentLifecycleHttpError) {
-        return res.status(error.status).json({ error: error.message });
-      }
       if (error instanceof CodeEnvironmentInUseError) {
         return res.status(409).json({ error: error.message });
       }
       if (error instanceof CodeBridgeLifecycleError) {
+        if (error.reason === 'unconfigured') {
+          return res.status(503).json({ error: 'Code environment revocation is not configured' });
+        }
         return res.status(error.reason === 'timeout' ? 504 : 502).json({
           error: 'Code environment worker could not be revoked',
           ...(error.upstreamStatus != null ? { upstreamStatus: error.upstreamStatus } : {}),

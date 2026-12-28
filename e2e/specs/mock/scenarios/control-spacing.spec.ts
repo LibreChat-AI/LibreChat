@@ -13,7 +13,7 @@ import { probeStyle } from './style.helpers';
 test.describe.configure({ timeout: 120_000 });
 test.use({ viewport: { width: 1280, height: 800 } });
 
-const TOGGLE = 'button[aria-label="Temporary Chat"]';
+const TOGGLE = 'button[aria-label="Temporary chat"]';
 
 /** A definition from before the control roles, which named only the shared spacing. */
 const legacySpacingTheme: ThemeDefinition = {

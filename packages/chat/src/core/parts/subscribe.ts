@@ -1,0 +1,52 @@
+import { SUBSCRIBE, SUBSCRIBE_INSTRUCTIONS_MAX } from 'librechat-data-provider';
+
+/** What a `subscribe` call asks for, read from its arguments. */
+export interface SubscribeRequest {
+  item: string;
+  /** Only these event types. Absent: everything about the item. */
+  events?: string[];
+  instructions?: string;
+  /** Absent: as long as the server allows. */
+  days?: number;
+}
+
+const FIELDS = new Set(['item', 'events', 'instructions', 'days']);
+const MAX_ITEM_CHARS = 500;
+const MAX_EVENTS = 20;
+
+const isPlain = (value: unknown, max: number): value is string =>
+  typeof value === 'string' && value.length <= max && /^[ -~]+$/.test(value);
+
+/**
+ * Reads the call, or nothing where a person would be shown less than it holds: another tool of
+ * this name, a field this does not know, or a value of the wrong kind or longer than the server
+ * takes. The arguments are then shown as they are.
+ */
+export function readSubscribeRequest(
+  toolName: string,
+  args: Record<string, unknown> | undefined,
+): SubscribeRequest | undefined {
+  if (toolName !== SUBSCRIBE || args == null) return undefined;
+  if (Object.keys(args).some((field) => !FIELDS.has(field))) return undefined;
+  const { item, events, instructions, days } = args;
+  if (!isPlain(item, MAX_ITEM_CHARS)) return undefined;
+  const request: SubscribeRequest = { item };
+  if (events != null) {
+    if (!Array.isArray(events) || events.length === 0 || events.length > MAX_EVENTS) {
+      return undefined;
+    }
+    const types = events.filter((type) => isPlain(type, 100));
+    if (types.length !== events.length) return undefined;
+    request.events = types;
+  }
+  if (instructions != null) {
+    if (typeof instructions !== 'string') return undefined;
+    if (instructions.length > SUBSCRIBE_INSTRUCTIONS_MAX) return undefined;
+    if (instructions.trim() !== '') request.instructions = instructions;
+  }
+  if (days != null) {
+    if (typeof days !== 'number') return undefined;
+    request.days = days;
+  }
+  return request;
+}

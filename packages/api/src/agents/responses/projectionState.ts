@@ -1,20 +1,79 @@
-import type { ResponseReasoningReceipt, Response } from './types';
-import { responsePrivateReasoning, responseToolRound } from './types';
+import type { TResponseUsage, ToolCause, ToolRating } from 'librechat-data-provider';
+import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
+import type { ResponseReasoningReceipt, RunSummary, Response } from './types';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
+import type { SubagentBuffer } from '../aggregation';
+import type { UsageRecord } from '../meter';
+import {
+  responseCauses,
+  responseRatings,
+  responseSummary,
+  responseSubagents,
+  responseToolRound,
+  responseSignatures,
+  responseContextMeta,
+  responseUsageRecord,
+  responsePrivateReasoning,
+} from './types';
+import { normalizeContextMeta } from '../contextMeta';
+import { joinSubagentBuffers } from '../aggregation';
 
 export interface ResponseTurnProjectionState {
   reasoning?: ResponseReasoningReceipt[];
   reasoningDisabled?: true;
   rounds?: Array<[itemId: string, callId: string, round: string]>;
+  summary?: RunSummary;
+  subagents?: Array<[callId: string, buffer: SubagentBuffer]>;
+  causes?: Array<[callId: string, cause: ToolCause]>;
+  ratings?: Array<[callId: string, rating: ToolRating]>;
+  contextMeta?: IAgentEventActorContextMeta;
+  signatures?: GoogleThoughtSignatures;
+  usage?: UsageRecord;
 }
 const maxRounds = 4096;
 const maxIdLength = 512;
 const maxReceiptChars = 1_024_000;
 const maxRoundChars = 512_000;
+/** A pause stores this twice in one database document, which holds at most 16 MB. */
+const maxSubagentChars = 2_000_000;
+const maxSignatureChars = 1_000_000;
+
+/** The children of a run as a response is stored with them. The reply matters more than what they
+ *  did: one that no longer fits is named, without its content. */
+function captureSubagents(response: Response): ResponseTurnProjectionState['subagents'] {
+  let chars = 0;
+  return Array.from(response[responseSubagents] ?? [], ([callId, buffer]) => {
+    const size = JSON.stringify(buffer).length;
+    if (chars + size > maxSubagentChars) return [callId, { ...buffer, contentParts: [] }];
+    chars += size;
+    return [callId, buffer];
+  });
+}
+
+/** An answer without its signatures still continues: Gemini reads its calls as another model's. */
+const fitsSignatures = (signatures: GoogleThoughtSignatures): boolean =>
+  JSON.stringify(signatures).length <= maxSignatureChars;
 
 export function captureResponseProjectionState(
   response: Response,
 ): ResponseTurnProjectionState | undefined {
   const reasoning = response[responsePrivateReasoning];
+  const summary = response[responseSummary];
+  const subagents = captureSubagents(response);
+  const causes = [...(response[responseCauses] ?? [])];
+  const ratings = [...(response[responseRatings] ?? [])];
+  const contextMeta = response[responseContextMeta];
+  const signatures = response[responseSignatures];
+  const usage = response[responseUsageRecord];
+  const kept = {
+    ...(summary && { summary }),
+    ...(subagents?.length && { subagents }),
+    ...(causes.length && { causes }),
+    ...(ratings.length && { ratings }),
+    ...(contextMeta && { contextMeta }),
+    ...(signatures && fitsSignatures(signatures) && { signatures }),
+    ...(usage && { usage }),
+  };
   const rounds: NonNullable<ResponseTurnProjectionState['rounds']> = [];
   let roundChars = 0;
   for (const item of response.output) {
@@ -26,14 +85,15 @@ export function captureResponseProjectionState(
       rounds.length >= maxRounds ||
       [item.id, item.call_id, round].some((id) => !id || id.length > maxIdLength)
     )
-      return { reasoningDisabled: true };
+      return { reasoningDisabled: true, ...kept };
     rounds.push([item.id, item.call_id, round]);
   }
-  if (reasoning === null || reasoning?.length || rounds.length)
+  if (reasoning === null || reasoning?.length || rounds.length || Object.keys(kept).length)
     return {
       ...(reasoning === null && { reasoningDisabled: true }),
       ...(reasoning?.length && { reasoning }),
       ...(rounds.length && { rounds }),
+      ...kept,
     };
 }
 
@@ -45,13 +105,31 @@ export function readResponseProjectionState(
   if (state === undefined) return [];
   const invalid = () => new Error('Invalid private response turn projection');
   if (!state || typeof state !== 'object' || Array.isArray(state)) throw invalid();
-  const { reasoning = [], rounds = [], reasoningDisabled } = state;
+  const {
+    reasoning = [],
+    rounds = [],
+    reasoningDisabled,
+    summary,
+    subagents = [],
+    causes = [],
+    ratings = [],
+    signatures,
+    usage,
+  } = state;
+  const contextMeta = normalizeContextMeta(state.contextMeta);
   if (
     !Array.isArray(reasoning) ||
     (reasoningDisabled !== undefined && (reasoningDisabled !== true || reasoning.length > 0)) ||
     reasoning.length > 64 ||
     !Array.isArray(rounds) ||
-    rounds.length > maxRounds
+    rounds.length > maxRounds ||
+    (summary !== undefined && !Array.isArray(summary?.part?.content)) ||
+    !Array.isArray(causes) ||
+    !Array.isArray(ratings) ||
+    (signatures !== undefined && (signatures === null || typeof signatures !== 'object')) ||
+    (usage !== undefined && (usage === null || typeof usage !== 'object')) ||
+    !Array.isArray(subagents) ||
+    subagents.some((entry) => !entry?.[0] || !Array.isArray(entry[1]?.contentParts))
   )
     throw invalid();
   const ids = new Set<string>();
@@ -95,6 +173,13 @@ export function readResponseProjectionState(
   }
   if (reasoningDisabled) response[responsePrivateReasoning] = null;
   else if (reasoning.length) response[responsePrivateReasoning] = reasoning;
+  if (summary) response[responseSummary] = summary;
+  if (subagents.length) response[responseSubagents] = new Map(subagents);
+  if (causes.length) response[responseCauses] = new Map(causes);
+  if (ratings.length) response[responseRatings] = new Map(ratings);
+  if (contextMeta) response[responseContextMeta] = contextMeta;
+  if (signatures) response[responseSignatures] = signatures;
+  if (usage) response[responseUsageRecord] = usage;
   return reasoning;
 }
 
@@ -120,4 +205,94 @@ export function composeResponseReasoning(
     result[responsePrivateReasoning] = null;
     if (count > receipts.length) result.output = result.output.filter((item) => !isCarrier(item));
   } else if (receipts.length) result[responsePrivateReasoning] = receipts;
+}
+
+/** The newest summary of a reply written in parts. One that opened a later part covers the calls of
+ *  the part before it. */
+export function composeResponseSummary(
+  previous: Response,
+  current: Response,
+  result: Response,
+): void {
+  const summary = current[responseSummary];
+  if (!summary) {
+    if (previous[responseSummary]) result[responseSummary] = previous[responseSummary];
+    return;
+  }
+  const calls = previous.output.flatMap((item) =>
+    item.type === 'function_call' ? [item.call_id] : [],
+  );
+  const afterCallId = summary.afterCallId ?? calls[calls.length - 1];
+  result[responseSummary] = { ...summary, ...(afterCallId && { afterCallId }) };
+}
+
+/** What the subagents of a reply written in parts did, before and after each pause. */
+export function composeResponseSubagents(
+  previous: Response,
+  current: Response,
+  result: Response,
+): void {
+  const before = previous[responseSubagents];
+  const after = current[responseSubagents];
+  if (before && after) result[responseSubagents] = joinSubagentBuffers(before, after);
+  else if (before || after) result[responseSubagents] = before ?? after;
+}
+
+/** How the calls of a reply written in parts ended, before and after each pause. */
+export function composeResponseCalls(
+  previous: Response,
+  current: Response,
+  result: Response,
+): void {
+  const causes = new Map([...(previous[responseCauses] ?? []), ...(current[responseCauses] ?? [])]);
+  if (causes.size) result[responseCauses] = causes;
+  const ratings = new Map([
+    ...(previous[responseRatings] ?? []),
+    ...(current[responseRatings] ?? []),
+  ]);
+  if (ratings.size) result[responseRatings] = ratings;
+  const before = previous[responseSignatures];
+  const after = current[responseSignatures];
+  if (before || after)
+    result[responseSignatures] = {
+      ...((before?.turns || after?.turns) && {
+        turns: [...(before?.turns ?? []), ...(after?.turns ?? [])],
+      }),
+      ...((before?.calls || after?.calls) && { calls: { ...before?.calls, ...after?.calls } }),
+    };
+}
+
+/** A price is kept only if every part has one: a chat would take the sum of some for the whole. */
+function joinUsage(
+  before: TResponseUsage | undefined,
+  { cost, ...after }: TResponseUsage,
+): TResponseUsage {
+  if (!before) return after;
+  return {
+    input: before.input + after.input,
+    output: before.output + after.output,
+    cacheWrite: before.cacheWrite + after.cacheWrite,
+    cacheRead: before.cacheRead + after.cacheRead,
+    ...(before.cost != null && cost != null && { cost: before.cost + cost }),
+  };
+}
+
+/** The cost of a reply written in parts, and the context as its last model call left it. */
+export function composeResponseUsage(
+  previous: Response,
+  current: Response,
+  result: Response,
+): void {
+  const before = previous[responseUsageRecord];
+  const after = current[responseUsageRecord];
+  if (!after) {
+    if (before) result[responseUsageRecord] = before;
+    return;
+  }
+  const summaryUsedTokens = after.summaryUsedTokens ?? before?.summaryUsedTokens;
+  result[responseUsageRecord] = {
+    ...(after.contextUsage && { contextUsage: after.contextUsage }),
+    ...(summaryUsedTokens != null && { summaryUsedTokens }),
+    ...(after.usage && { usage: joinUsage(before?.usage, after.usage) }),
+  };
 }

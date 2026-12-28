@@ -53,7 +53,6 @@ export default function SkillList({ skills, activeSkillId, isFiltered = false }:
             icon={SectionIcons.skills}
             title={skill.name}
             description={skill.description}
-            singleLine={true}
             to={skillHref(true, skill._id)}
             badge={
               skill.alwaysApply ? (

@@ -1,5 +1,6 @@
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { ArrowDownToLine, ImageOff } from 'lucide-react';
+import { resolveSandboxFilename } from 'librechat-data-provider';
 import { cn, Button, Skeleton, useLocalize } from '@librechat/client';
 import type { CSSProperties } from 'react';
 import {
@@ -24,6 +25,8 @@ export function _resetImageCaches(): void {
 
 export interface ImageProps {
   imagePath: string;
+  /** Drawn instead when `imagePath` cannot be loaded. */
+  fallbackPath?: string;
   altText: string;
   className?: string;
   alignRight?: boolean;
@@ -36,28 +39,34 @@ export interface ImageProps {
   };
   width?: number;
   height?: number;
+  /** The stored file the picture is, which lets its window offer to edit an area of it. */
+  fileId?: string;
 }
 
 const Image = ({
   imagePath,
+  fallbackPath,
   altText,
   className,
   alignRight = false,
   args,
   width,
   height,
+  fileId,
 }: ImageProps): React.JSX.Element => {
   const localize = useLocalize();
   const [isOpen, setIsOpen] = useState(false);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [lostPath, setLostPath] = useState<string | null>(null);
+  const path = fallbackPath && lostPath === imagePath ? fallbackPath : imagePath;
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   /** Root-relative server paths (`/images/...` static, `/api/...` downloads and
    *  share routes) are resolved against the API base so they load under a
    *  subpath deployment. */
   const base = useMediaBase();
-  const resolved = useMemo(() => toAbsoluteFilePath(imagePath, base), [imagePath, base]);
+  const resolved = useMemo(() => toAbsoluteFilePath(path, base), [path, base]);
   const image = useProtectedImage(resolved);
   const absoluteImageUrl = image.url ?? '';
 
@@ -76,7 +85,7 @@ const Image = ({
 
       const link = document.createElement('a');
       link.href = url;
-      link.download = altText || 'image.png';
+      link.download = resolveSandboxFilename(altText || 'image.png', blob.type);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -127,10 +136,14 @@ const Image = ({
   );
 
   const handleError = useCallback(() => {
+    if (fallbackPath && path !== fallbackPath) {
+      setLostPath(path);
+      return;
+    }
     if (absoluteImageUrl) {
       setFailedSrc(absoluteImageUrl);
     }
-  }, [absoluteImageUrl]);
+  }, [absoluteImageUrl, fallbackPath, path]);
 
   if (hasError) {
     const label = altText?.trim();
@@ -173,18 +186,27 @@ const Image = ({
     );
   }
 
+  /** A right-aligned image sits in a column that shrinks to its content, where a full-width frame
+   *  is as wide as the picture inside: nothing until it loads, and in Safari nothing after that
+   *  either, until something else lays the row out again. Its width comes from its size instead. */
+  const sized = alignRight
+    ? 'chat-image-sized chat-image-fit max-w-full'
+    : 'chat-image-sized w-full';
+
   return (
-    <div className={alignRight ? 'ms-auto' : undefined}>
+    <div className={alignRight ? 'ms-auto max-w-full' : undefined}>
       <button
         ref={triggerRef}
         type="button"
-        aria-label={`View ${altText} in dialog`}
+        aria-label={localize('com_ui_view_image_in_dialog', {
+          0: altText || localize('com_ui_image_preview'),
+        })}
         aria-haspopup="dialog"
         onClick={() => setIsOpen(true)}
         className={cn(
           'border-border-light text-text-secondary-alt relative mt-1 max-w-lg cursor-pointer overflow-hidden rounded-lg border shadow-md transition-shadow',
           'focus-visible:ring-text-primary focus-visible:ring-offset-surface-primary focus:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2',
-          hasDimensions ? 'chat-image-sized w-full' : 'w-fit',
+          hasDimensions ? sized : 'w-fit',
           className,
         )}
         style={ratio}
@@ -211,6 +233,7 @@ const Image = ({
         args={args}
         triggerRef={triggerRef}
         title={altText || undefined}
+        fileId={fileId}
       />
     </div>
   );

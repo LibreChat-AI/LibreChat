@@ -56,5 +56,5 @@ export default function useDeleteFilesFromTable(
     return failed;
   }
 
-  return { deleteFiles };
+  return { deleteFiles, lockedFiles: mutation.data?.lockedFiles };
 }

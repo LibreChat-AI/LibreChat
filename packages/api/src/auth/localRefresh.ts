@@ -104,6 +104,7 @@ export function sanitizeUserForAuthResponse<T extends object>(
     password: _password,
     __v: _version,
     totpSecret: _totpSecret,
+    totpLastStep: _totpLastStep,
     backupCodes: _backupCodes,
     pendingTotpSecret: _pendingTotpSecret,
     pendingBackupCodes: _pendingBackupCodes,

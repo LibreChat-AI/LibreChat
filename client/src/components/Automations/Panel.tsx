@@ -4,7 +4,15 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Clock, History, Pencil, Plug, ShieldCheck, Webhook, Workflow, X } from 'lucide-react';
-import { Alert, Button, EmptyState, FilterInput, Skeleton, TooltipAnchor } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Chip,
+  EmptyState,
+  FilterInput,
+  Skeleton,
+  TooltipAnchor,
+} from '@librechat/client';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { AutomationsPanelTarget } from './state';
@@ -17,12 +25,15 @@ import {
   useEventGrantStates,
   useEventSetupAccess,
 } from '~/data-provider/Events';
+import useLoadFailure, { joinFailures, leadingError, useKeptFailure } from '~/hooks/useLoadFailure';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
+import { PanelContent, PanelFooter, PanelHeader, useRefresh } from '~/components/ui';
+import useMissingServers from '~/components/SidePanel/Schedules/useMissingServers';
+import { sourceLabels, useConnectionText } from '~/components/Events/Provider';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
-import { PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -30,14 +41,16 @@ import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
-import { useConnectionText } from '~/components/Events/Provider';
+import { TileSkeletons } from '~/components/Workspace/Skeletons';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
+import CreateMenu, { offeredProviders } from './CreateMenu';
 import SchedulePanelEditor from './SchedulePanelEditor';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
+import LoadError from '~/components/ui/LoadError';
 import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
-import CreateMenu from './CreateMenu';
 import { cn } from '~/utils';
+import Fix from './Fix';
 import Row from './Row';
 
 function tileIcon(item: AutomationItem): LucideIcon {
@@ -53,16 +66,9 @@ function tileIcon(item: AutomationItem): LucideIcon {
 function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
   if (item.attention != null) {
     return (
-      <span
-        className={cn(
-          'shrink-0 rounded-full px-2 py-0.5 text-xs font-medium',
-          item.attention.tone === 'error'
-            ? 'bg-status-error-subtle text-status-error'
-            : 'bg-status-warning-subtle text-status-warning',
-        )}
-      >
+      <Chip tone={item.attention.tone} className="shrink-0">
         {item.attention.label}
-      </span>
+      </Chip>
     );
   }
   if (!item.enabled) {
@@ -80,6 +86,10 @@ function renderTileBadge(item: AutomationItem, localize: LocalizeFunction) {
 }
 
 function ListSkeleton() {
+  const workspace = useWorkspace();
+  if (workspace) {
+    return <TileSkeletons />;
+  }
   return (
     <div className="flex flex-col gap-1 px-2">
       {Array.from({ length: 5 }, (_, index) => (
@@ -166,6 +176,13 @@ function AvailableAutomations({
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
   const grantStates = useEventGrantStates(canEvents);
 
+  const [acted, setActed] = useState<ReadonlySet<string>>(new Set());
+  const missing = useMissingServers(canSchedules ? schedules.data?.schedules : undefined, acted);
+  const noteActed = useCallback(
+    (server: string) => setActed((previous) => new Set(previous).add(server)),
+    [],
+  );
+
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
   const [atomAgentFilter, setAtomAgentFilter] = useAtom(automationsAgentFilterAtom);
@@ -205,14 +222,25 @@ function AvailableAutomations({
     setPendingTarget(null);
   }, [workspace, pendingTarget, setPendingTarget]);
 
-  const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name || agentId, [agents]);
+  const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name ?? '', [agents]);
+  const describe = (item: AutomationItem) =>
+    [item.when, nameOf(item.agentId)].filter(Boolean).join(' · ');
 
   const connectionChoices = useMemo(() => connections.data ?? [], [connections.data]);
   const items = useMemo<AutomationItem[]>(() => {
     const next: AutomationItem[] = [];
     if (canSchedules) {
       for (const schedule of schedules.data?.schedules ?? []) {
-        next.push(scheduleItem(schedule, localize, i18n.language, hour12, weekStartsOn));
+        next.push(
+          scheduleItem(
+            schedule,
+            localize,
+            i18n.language,
+            hour12,
+            weekStartsOn,
+            missing.get(schedule.id),
+          ),
+        );
       }
     }
     if (canEvents) {
@@ -240,6 +268,7 @@ function AvailableAutomations({
     connectionChoices,
     connectionText,
     grantStates,
+    missing,
     localize,
     i18n.language,
     hour12,
@@ -303,26 +332,26 @@ function AvailableAutomations({
   const loading =
     (canSchedules && schedules.isLoading) ||
     (canEvents && (subscriptions.isLoading || connections.isLoading));
-  const failed =
-    (canSchedules && schedules.isError && schedules.data == null) ||
-    (canEvents &&
-      ((subscriptions.isError && subscriptions.data == null) ||
-        (connections.isError && connections.data == null)));
+  /* Failed with nothing to show. Retry asks these and their errors decide whether it does so by
+     itself, so a refused refresh of another list is neither asked again nor in the way. */
+  const unanswered = [
+    ...(canSchedules ? [schedules] : []),
+    ...(canEvents ? [subscriptions, connections] : []),
+  ].filter((query) => query.isError && query.data == null);
+  const isError = unanswered.length > 0;
   const retrying = schedules.isFetching || subscriptions.isFetching || connections.isFetching;
-
-  const retry = () => {
-    if (canSchedules) {
-      void schedules.refetch();
-    }
-    if (canEvents) {
-      void subscriptions.refetch();
-      void connections.refetch();
-    }
-  };
+  const loadError = leadingError(...unanswered.map((query) => query.error));
+  const refetch = () => unanswered.forEach((query) => void query.refetch());
+  const retry = useRefresh({ isError, isFetching: retrying, refetch });
+  const failure = useKeptFailure(loadError, retry);
+  /* The event editor needs only these two, and keeps its failure while they are asked again. */
+  const connectionsFailure = useLoadFailure(connections);
+  const subscriptionsFailure = useLoadFailure(subscriptions);
 
   const maxPerUser = schedules.data?.limits.maxPerUser;
-  const atScheduleLimit =
-    maxPerUser !== undefined && (schedules.data?.schedules.length ?? 0) >= maxPerUser;
+  /** A finished one has given its place back. */
+  const unfinished = schedules.data?.schedules.filter((schedule) => schedule.finishedAt == null);
+  const atScheduleLimit = maxPerUser !== undefined && (unfinished?.length ?? 0) >= maxPerUser;
   const canSetup =
     eventsOn &&
     (canEvents || access.isError || access.data?.read === true || access.data?.manage === true);
@@ -450,7 +479,6 @@ function AvailableAutomations({
         canEvents={canCreateEvents}
         canSetup={canSetup}
         connections={connectionChoices}
-        labeled={workspace}
         triggerRef={createTriggerRef}
         onPick={handlePickCreate}
         onConnect={handleConnect}
@@ -478,8 +506,7 @@ function AvailableAutomations({
                   key={`${item.kind}:${item.id}`}
                   icon={tileIcon(item)}
                   title={item.name}
-                  description={`${item.when} · ${nameOf(item.agentId)}`}
-                  singleLine={true}
+                  description={describe(item)}
                   badge={renderTileBadge(item, localize)}
                   actionsGutter="pe-20"
                   actions={
@@ -525,9 +552,19 @@ function AvailableAutomations({
                 key={`${item.kind}:${item.id}`}
                 icon={tileIcon(item)}
                 title={item.name}
-                description={`${item.when} · ${nameOf(item.agentId)}`}
-                singleLine={true}
+                description={describe(item)}
                 badge={renderTileBadge(item, localize)}
+                actionsGutter="pe-32"
+                actions={
+                  canCreateSchedules && item.schedule != null && item.missing?.step != null ? (
+                    <Fix
+                      schedule={item.schedule}
+                      missing={item.missing}
+                      step={item.missing.step}
+                      onActed={noteActed}
+                    />
+                  ) : undefined
+                }
                 onClick={() => handleOpenItem(item)}
               />
             );
@@ -558,6 +595,7 @@ function AvailableAutomations({
               onOpen={() => handleOpenItem(item)}
               onDeleted={() => focusAfterDelete(item.id, item.kind)}
               onError={setRowError}
+              onActed={noteActed}
             />
           ))}
         </ul>
@@ -565,34 +603,48 @@ function AvailableAutomations({
     ));
   };
 
+  /** Names what the New automation menu offers this viewer in this setup, nothing more. */
+  const describeTriggers = () => {
+    const scheduled = canCreateSchedules && !atScheduleLimit;
+    const providers = offeredProviders({
+      canEvents: canCreateEvents,
+      canSetup,
+      connections: connectionChoices,
+    });
+    if (providers.length === 0) {
+      return scheduled ? localize('com_ui_automations_empty_schedule') : undefined;
+    }
+    const sources = new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format(
+      providers.map((provider) =>
+        localize(
+          provider === 'webhook' ? 'com_ui_automations_source_webhook' : sourceLabels[provider],
+        ),
+      ),
+    );
+    return localize(
+      scheduled ? 'com_ui_automations_empty_schedule_events' : 'com_ui_automations_empty_events',
+      { 0: sources },
+    );
+  };
+
   const renderBody = () => {
-    if (failed && items.length === 0) {
-      return (
-        <div className="flex flex-col items-start gap-2 px-2 pt-2">
-          <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-          <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
-      );
+    if (failure && items.length === 0) {
+      return <LoadError title={localize('com_ui_automations_load_error')} failure={failure} />;
     }
     if (items.length === 0) {
       return (
         <EmptyState
           icon={Workflow}
           title={localize('com_ui_automations_empty_title')}
-          description={localize('com_ui_automations_empty_description')}
+          description={describeTriggers()}
         />
       );
     }
     return (
       <>
-        {failed && (
-          <div className="mb-3 flex flex-col items-start gap-2">
-            <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-            <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-              {localize('com_ui_retry')}
-            </Button>
+        {failure && (
+          <div className="mb-3">
+            <LoadError beside title={localize('com_ui_automations_load_error')} failure={failure} />
           </div>
         )}
         {renderList()}
@@ -663,15 +715,14 @@ function AvailableAutomations({
     const subscriptionRemoved =
       editor.id !== 'new' && liveSubscription == null && lastSubscriptionRef.current != null;
     const eventConnectionsLoading = connections.data == null && connections.isLoading;
-    const eventConnectionsFailed = connections.isError && connections.data == null;
-    const eventSubscriptionsFailed =
-      editor.id !== 'new' &&
-      editingSubscription == null &&
-      subscriptions.isError &&
-      subscriptions.data == null;
+    const editorFailure = joinFailures(
+      connectionsFailure,
+      editor.id !== 'new' && editingSubscription == null ? subscriptionsFailure : null,
+    );
     if (
-      (editor.id !== 'new' && editingSubscription == null && subscriptions.isLoading) ||
-      eventConnectionsLoading
+      editorFailure == null &&
+      ((editor.id !== 'new' && editingSubscription == null && subscriptions.isLoading) ||
+        eventConnectionsLoading)
     ) {
       return (
         <section
@@ -686,7 +737,7 @@ function AvailableAutomations({
         </section>
       );
     }
-    if (eventConnectionsFailed || eventSubscriptionsFailed) {
+    if (editorFailure) {
       return (
         <section
           aria-labelledby={titleId}
@@ -713,12 +764,14 @@ function AvailableAutomations({
             }
           />
           <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
-            <div className="flex flex-col items-start gap-2 pt-2">
-              <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-              <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-                {localize('com_ui_retry')}
-              </Button>
-            </div>
+            <LoadError
+              title={localize(
+                editor.id === 'new'
+                  ? 'com_ui_automations_load_error'
+                  : 'com_ui_automations_item_load_error',
+              )}
+              failure={editorFailure}
+            />
           </PanelContent>
         </section>
       );
@@ -810,12 +863,11 @@ function AvailableAutomations({
         titleId={titleId}
         action={headerAction}
         search={
-          items.length > 0 ? (
+          loading || failure != null || items.length > 0 ? (
             <div role="search">
               <FilterInput
                 inputId="automations-panel-filter"
                 label={localize('com_ui_automations_search')}
-                surface={workspace ? 'presentation' : undefined}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
@@ -826,7 +878,9 @@ function AvailableAutomations({
         {agentFilter != null && agentFilter !== '' && (
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-text-secondary truncate text-xs">
-              {localize('com_ui_automations_filtered_agent', { 0: nameOf(agentFilter) })}
+              {localize('com_ui_automations_filtered_agent', {
+                0: nameOf(agentFilter) || localize('com_ui_agent'),
+              })}
             </span>
             <Button
               type="button"
@@ -841,7 +895,11 @@ function AvailableAutomations({
           </div>
         )}
       </PanelHeader>
-      <PanelContent isLoading={loading} skeleton={<ListSkeleton />} className="px-3 pb-3">
+      <PanelContent
+        isLoading={loading && !failure}
+        skeleton={<ListSkeleton />}
+        className="px-3 pb-3"
+      >
         {rowError != null && (
           <div className="mb-3 flex flex-col gap-2">
             <Alert variant="error">

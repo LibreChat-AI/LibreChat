@@ -1,12 +1,13 @@
 import { useMemo, useState, useRef } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { DropdownPopup } from '@librechat/client';
+import { PenLine, Upload, Github } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, PenLine, Upload, Github } from 'lucide-react';
 import { isGitHubSkillImportEnabled } from 'librechat-data-provider';
-import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import { NEW_SKILL, skillHref } from '~/components/Skills/utils/links';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import CreateButton from '~/components/Workspace/CreateButton';
 import GitHubSkillDialog from '../dialogs/GitHubSkillDialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { UploadSkillDialog } from '../dialogs';
@@ -26,27 +27,25 @@ export default function CreateSkillMenu() {
   const githubRef = useRef<HTMLButtonElement>(null);
   const [githubOpen, setGithubOpen] = useState(false);
 
-  const createLabel = localize('com_ui_create_skill');
-
   const items: MenuItemProps[] = useMemo(() => {
     const actions: MenuItemProps[] = [
       {
         label: localize('com_ui_skill_new'),
         onClick: () =>
           navigate(skillHref(workspace, NEW_SKILL, null, search), { replace: !workspace }),
-        icon: <PenLine className="icon-md" aria-hidden="true" />,
+        icon: <PenLine className="size-4" aria-hidden="true" />,
       },
       {
         label: localize('com_ui_skill_upload'),
         onClick: () => setUploadOpen(true),
-        icon: <Upload className="icon-md" aria-hidden="true" />,
+        icon: <Upload className="size-4" aria-hidden="true" />,
       },
     ];
     if (enabled) {
       actions.push({
         label: localize('com_ui_skill_github'),
         onClick: () => setGithubOpen(true),
-        icon: <Github className="icon-md" aria-hidden="true" />,
+        icon: <Github className="size-4" aria-hidden="true" />,
         hideOnClick: false,
         ref: githubRef,
         render: (props) => <button {...props} />,
@@ -61,25 +60,13 @@ export default function CreateSkillMenu() {
         portal={true}
         focusLoop={true}
         gutter={2}
+        placement="bottom-end"
         menuId="create-skill-menu"
         isOpen={isOpen}
         setIsOpen={setIsOpen}
         unmountOnHide={true}
         trigger={
-          <TooltipAnchor
-            description={createLabel}
-            side="bottom"
-            render={
-              <Ariakit.MenuButton
-                aria-label={createLabel}
-                render={
-                  <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" />
-                }
-              >
-                <Plus className="size-4" aria-hidden="true" />
-              </Ariakit.MenuButton>
-            }
-          />
+          <Ariakit.MenuButton render={<CreateButton label={localize('com_ui_skill_new')} />} />
         }
         items={items}
       />

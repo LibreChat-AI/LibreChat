@@ -32,6 +32,8 @@ export type PublishedArtifact = LibraryArtifact & {
   isPending?: boolean;
   /** The call has only read it. It can be opened, and it does not open by itself. */
   isRead?: boolean;
+  /** The tools that its page may call, so that the person sees what an agent has declared. */
+  live?: ArtifactResult['live'];
 };
 
 /** An artifact of a shared chat that was not shared with it. */

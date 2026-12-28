@@ -3,8 +3,8 @@ import { conversationImportsSchema } from 'librechat-data-provider';
 import type { NextFunction, RequestHandler, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { DistributedLock } from '~/cache/lock';
+import type { ImportSlot, JobCache } from './jobs';
 import type { ImportWriter } from './save';
-import type { JobCache } from './jobs';
 import { createImportJobs, importOwner } from './jobs';
 import { createWriter } from './save';
 
@@ -43,6 +43,39 @@ export function createConversationImportHandlers(deps: Dependencies): {
 } {
   const jobs = createImportJobs(deps.cache, deps.lock);
   let active = 0;
+  /** Confirmed imports waiting for a place; new uploads do not get ahead of them. */
+  let waiting = 0;
+  function reserve(max: number): ImportSlot {
+    let held = true;
+    let queued = false;
+    active++;
+    function leave() {
+      if (queued) {
+        queued = false;
+        waiting--;
+      }
+    }
+    return {
+      take() {
+        if (!held && active < max) {
+          held = true;
+          active++;
+          leave();
+        } else if (!held && !queued) {
+          queued = true;
+          waiting++;
+        }
+        return held;
+      },
+      free() {
+        leave();
+        if (held) {
+          held = false;
+          active--;
+        }
+      },
+    };
+  }
   const upload: RequestHandler = (req, res, next: NextFunction) => {
     deps.upload(req, res, (error) => {
       if (!error) {
@@ -77,10 +110,10 @@ export function createConversationImportHandlers(deps: Dependencies): {
     let launched = false;
     try {
       const limits = conversationImportsSchema.parse(config.config?.conversationImports ?? {});
-      if (active >= limits.maxConcurrent) {
+      if (active + waiting >= limits.maxConcurrent) {
         return res.status(409).json({ error: 'busy' });
       }
-      active++;
+      const slot = reserve(limits.maxConcurrent);
       const key = importOwner(user);
       try {
         const job = await jobs.start(key, limits.leaseSeconds);
@@ -97,16 +130,16 @@ export function createConversationImportHandlers(deps: Dependencies): {
         );
         launched = true;
         void jobs
-          .run(key, job, { path, limits, release: clean }, save)
+          .run(key, job, { path, limits, release: clean, slot }, save)
           .catch(() => deps.logger.error('[imports] Failed to update job status'))
           .finally(() => {
-            active--;
+            slot.free();
             return clean();
           });
         return res.status(202).json(job);
       } finally {
         if (!launched) {
-          active--;
+          slot.free();
         }
       }
     } catch {

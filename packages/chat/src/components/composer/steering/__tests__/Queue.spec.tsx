@@ -249,7 +249,7 @@ describe('Queue', () => {
     expect(firstRow.getByLabelText('More options')).toBeInTheDocument();
     expect(firstRow.getByLabelText('Edit message')).toBeInTheDocument();
     expect(firstRow.getByLabelText('Start in a new chat')).toBeInTheDocument();
-    expect(firstRow.getByLabelText('Disable Queue')).toBeInTheDocument();
+    expect(firstRow.getByLabelText('Disable queue')).toBeInTheDocument();
   });
 
   it('starts a queued message in a new chat and drops it from the queue', async () => {
@@ -271,7 +271,7 @@ describe('Queue', () => {
   it('holds a row out of the drain and releases it from the same menu item', () => {
     const toggle = jest.fn();
     renderQueue([queued({ id: 'q1' })], steeringWith({ toggleQueuedHold: toggle }));
-    fireEvent.click(screen.getByLabelText('Disable Queue'));
+    fireEvent.click(screen.getByLabelText('Disable queue'));
     expect(toggle).toHaveBeenCalledWith('q1', true);
   });
 
@@ -282,14 +282,14 @@ describe('Queue', () => {
       steeringWith({ toggleQueuedHold: toggle }),
     );
     expect(screen.getByText('Will not send automatically')).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('Enable Queue'));
+    fireEvent.click(screen.getByLabelText('Enable queue'));
     expect(toggle).toHaveBeenCalledWith('q1', false);
     expect(mockRewakeDrain).toHaveBeenCalledWith(CONVO_ID);
   });
 
   it('does not let the user release a hold that a rejected steer placed', () => {
     renderQueue([queued({ id: 'q1', needsExplicitSend: true })]);
-    expect(screen.getByLabelText('Disable Queue')).toBeDisabled();
+    expect(screen.getByLabelText('Disable queue')).toBeDisabled();
   });
 
   it('sends the row that was clicked, not the first one', () => {

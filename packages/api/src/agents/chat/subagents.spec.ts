@@ -1,3 +1,5 @@
+import { Types } from 'mongoose';
+import { Readable } from 'stream';
 import { AgentCapabilities, MAX_SUBAGENT_GRAPH_NODES } from 'librechat-data-provider';
 import type { AgentSubagentGraph, AgentSubagentsConfig } from 'librechat-data-provider';
 import type { SubagentResolveContext } from '@librechat/agents';
@@ -5,8 +7,12 @@ import type { WorkspaceAttachmentToolContext } from '~/code/attachments';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { TurnScope } from '~/agents/scope';
+import type { ServerRequest } from '~/types';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
+import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
+import { createSkillFilePrimer } from '~/agents/skillFiles';
 import { createSubagentCodeRouting } from '~/code/targets';
+import { createCodeApiUploadRegistry } from '~/utils/code';
 import { makeStore } from './__tests__/helpers/host';
 import { prepareSubagents } from './subagents';
 
@@ -188,6 +194,25 @@ describe('prepareSubagents', () => {
     );
   });
 
+  it.each([
+    [undefined, true],
+    [false, false],
+  ])(
+    "gives a child the project's instructions as the first agent allows (%s)",
+    async (allowed, useProjectInstructions) => {
+      const { run, deps, primaryConfig } = setup();
+      primaryConfig.allow_caller_instructions = allowed;
+      await prepareSubagents(run, deps);
+
+      const [descriptor] = primaryConfig.lazySubagentConfigs ?? [];
+      await descriptor.resolve(call(descriptor));
+
+      expect(deps.initializeAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ useProjectInstructions }),
+      );
+    },
+  );
+
   it('leaves out a child the user cannot view', async () => {
     const { run, deps, primaryConfig } = setup({ canView: false });
 
@@ -335,6 +360,66 @@ describe('prepareSubagents', () => {
     expect(run.agentToolContexts.has(CHILD_ID)).toBe(true);
   });
 
+  it('uploads the files of an always-apply skill once, when a child that runs code starts', async () => {
+    const { run, deps, primaryConfig } = setup({
+      root: { ...enabled, agent_ids: [CHILD_ID, 'agent_twin', 'agent_talker'] },
+    });
+    const _id = new Types.ObjectId();
+    const uploads: string[] = [];
+    let outage = true;
+    deps.primeSkillFiles = createSkillFilePrimer({
+      req: { user, config } as ServerRequest,
+      uploadRegistry: createCodeApiUploadRegistry(),
+      /** A deployment skill's listing gives no version or file count. */
+      getSkillByName: async (name) => ({ _id, name, body: 'Run it', version: 1, fileCount: 1 }),
+      listSkillFiles: async () => {
+        if (outage) throw new Error('database down');
+        return [
+          {
+            relativePath: 'run.py',
+            filename: 'run.py',
+            filepath: '/run.py',
+            source: 'local',
+            bytes: 5,
+          },
+        ];
+      },
+      getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from('print') }),
+      batchUploadCodeEnvFiles: async ({ id, files }) => {
+        uploads.push(id);
+        return {
+          storage_session_id: 'session-1',
+          files: files.map(({ filename }) => ({ fileId: `stored:${filename}`, filename })),
+        };
+      },
+    });
+    jest.mocked(deps.initializeAgent).mockImplementation(async ({ agent }) => ({
+      ...makeConfig(agent),
+      codeEnvAvailable: agent.id !== 'agent_talker',
+      alwaysApplySkillPrimes: [{ _id, name: 'house-style', body: 'Run it' }],
+    }));
+
+    await prepareSubagents(run, deps);
+    expect(uploads).toEqual([]);
+
+    const children = primaryConfig.lazySubagentConfigs ?? [];
+    /** A failed read is no empty list: the child does not start without its files. */
+    await expect(children[0].resolve(call(children[0]))).rejects.toThrow('database down');
+    outage = false;
+    const resolved = await Promise.all(children.map((child) => child.resolve(call(child))));
+
+    expect(uploads).toEqual([_id.toString()]);
+    const started = resolved.map((agent) => {
+      const session = buildAgentInitialToolSessions(agent, undefined)?.get('execute_code');
+      return [agent.id, session?.files?.map(({ name }) => name)];
+    });
+    expect(started).toEqual([
+      [CHILD_ID, ['skills/house-style/run.py']],
+      ['agent_twin', ['skills/house-style/run.py']],
+      ['agent_talker', undefined],
+    ]);
+  });
+
   it('reads four children at a time, whatever the configuration says', async () => {
     const { run, deps } = setup({
       root: { enabled: true, allowSelf: false, agent_ids: numbered(6) },
@@ -368,4 +453,26 @@ describe('prepareSubagents', () => {
       expect(run.toolExecuteOptions.subagentTasks).toBe(subagentTasks);
     },
   );
+
+  it('forwards subagent actions when initializing a spawned subagent', async () => {
+    const actions = ['api---example---com_action_sub-act'];
+    const { run, deps } = setup({
+      root: { enabled: true, allowSelf: false, agent_ids: ['sub-1'] },
+    });
+    (deps.loadAgentCopy as jest.Mock).mockResolvedValue({
+      ...makeAgent('sub-1'),
+      actions,
+    });
+
+    await prepareSubagents(run, deps);
+    const descriptor = run.primaryConfig.lazySubagentConfigs?.[0];
+    expect(descriptor).toBeDefined();
+    await descriptor!.resolve(call(descriptor!));
+
+    expect(deps.initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: expect.objectContaining({ id: 'sub-1', actions }),
+      }),
+    );
+  });
 });

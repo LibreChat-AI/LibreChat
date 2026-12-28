@@ -46,6 +46,8 @@ export interface IUser extends Document {
   twoFactorEnrolledAt?: Date | null;
   twoFactorSetupCancelledAt?: Date | null;
   totpSecret?: string;
+  /** Time step of the last accepted authenticator code; absent until one is accepted. */
+  totpLastStep?: number;
   backupCodes?: Array<{
     codeHash: string;
     used: boolean;
@@ -120,6 +122,7 @@ export interface TwoFactorEnrollmentGuard {
 /** Fields a required two-factor enrollment step may write; `null` clears the stored value. */
 export interface TwoFactorEnrollmentUpdate {
   totpSecret?: string | null;
+  totpLastStep?: number;
   backupCodes?: NonNullable<IUser['backupCodes']>;
   twoFactorEnabled?: boolean;
   twoFactorEnrolledAt?: Date;

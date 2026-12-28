@@ -1,7 +1,9 @@
 import { setMaxListeners } from 'node:events';
+import { logger } from '@librechat/data-schemas';
 import { PrincipalType } from 'librechat-data-provider';
 import type {
   AppConfig,
+  OIDCTokens,
   PermissionPrincipalStorage,
   PermissionPrincipalChange,
   PermissionPrincipalData,
@@ -48,6 +50,39 @@ type DirectoryPrincipal = Pick<TPrincipal, 'type' | 'idOnTheSource'>;
 export interface DirectoryAuthContext {
   accessToken: string;
   sub: string;
+}
+
+export interface DirectoryAuthUser {
+  openidId?: string;
+  /** Resolved by the OpenID JWT strategy; the access token is the on-behalf-of assertion. */
+  federatedTokens?: OIDCTokens;
+}
+
+/**
+ * Credentials for directory calls made on behalf of the user, or `null` when only local principals
+ * are available.
+ *
+ * The on-behalf-of assertion must be the federated *access* token, which the OpenID JWT strategy
+ * resolves and deliberately leaves unset when the request bearer is not identifiable as one. Under
+ * `OPENID_REUSE_TOKENS` that bearer is the ID token, and Entra rejects an ID token used as a
+ * jwt-bearer assertion with `AADSTS240002`.
+ */
+export function getDirectoryAuthContext<T extends DirectoryAuthUser>(
+  user: T | undefined,
+  isEnabled: (user?: T) => boolean,
+): DirectoryAuthContext | null {
+  if (!user?.openidId || !isEnabled(user)) {
+    return null;
+  }
+  const accessToken = user.federatedTokens?.access_token;
+  if (!accessToken) {
+    logger.warn(
+      'Entra ID directory access skipped: no federated access token on the request. ' +
+        'Only locally known principals are available.',
+    );
+    return null;
+  }
+  return { accessToken, sub: user.openidId };
 }
 
 type DirectoryRecord = Pick<
@@ -338,11 +373,11 @@ export async function preparePermissionPrincipals(
           };
     }
     const memberIds = await getDirectoryGroupMembers(resolved, authContext, directoryMethods);
-    const stored =
-      (await methods.findPermissionGroup({
-        idOnTheSource: resolved.idOnTheSource,
-        source: 'entra',
-      })) ?? (resolved.email ? await methods.findPermissionGroup({ email: resolved.email }) : null);
+    /** An address does not identify a group: a local group may have the same one. */
+    const stored = await methods.findPermissionGroup({
+      idOnTheSource: resolved.idOnTheSource,
+      source: 'entra',
+    });
     const data: PermissionPrincipalData = {
       memberIds,
       ...(!stored && {
@@ -350,11 +385,6 @@ export async function preparePermissionPrincipals(
         source: 'entra' as const,
         idOnTheSource: resolved.idOnTheSource,
       }),
-      ...(stored &&
-        !stored.idOnTheSource && {
-          source: 'entra' as const,
-          idOnTheSource: resolved.idOnTheSource,
-        }),
       ...(resolved.email && { email: resolved.email }),
       ...(resolved.description && { description: resolved.description }),
     };
@@ -388,9 +418,10 @@ export async function preparePermissionPrincipals(
     for (const { plan } of staged) {
       if (!plan?.change || indices.has(plan)) continue;
       const change = plan.change;
+      const { email, idOnTheSource } = change.data;
       const key = JSON.stringify([
         change.kind,
-        change.id ?? change.data.email ?? change.data.idOnTheSource,
+        change.id ?? (change.kind === 'group' ? idOnTheSource : (email ?? idOnTheSource)),
       ]);
       let index = identities.get(key);
       if (index === undefined) {

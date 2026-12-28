@@ -93,10 +93,12 @@ export type SlackWebhookResult =
       ok: false;
       status: 400 | 401 | 413;
       code: 'invalid_signature' | 'invalid_payload' | 'payload_too_large';
+      /** Set when a signed event names another workspace or app than this installation. */
+      reason?: 'workspace_or_app_mismatch';
     };
 export type SlackMessage = {
   kind: 'message';
-  /** `input` is empty for file-only messages (admitted when `files` is non-empty). */
+  /** `input` is empty for file-only messages and for a bare mention of the bot. */
   admission: ChannelRunAdmission;
   /** True when the message had Slack attachments but none with a downloadable Slack-hosted URL. */
   unreadableFiles?: true;
@@ -223,6 +225,73 @@ export interface SlackWebhookSecurity {
   signatureToleranceSeconds: number;
 }
 
+const challengeSchema = z.object({
+  type: z.literal('url_verification'),
+  challenge: z.string().min(1).max(2048),
+});
+const appIdSchema = z.string().regex(/^A[A-Z0-9]{1,255}$/);
+const namedApp = z.object({ api_app_id: appIdSchema });
+const shortcutSchema = z.object({
+  type: z.literal('message_action'),
+  team: z.object({ id: z.string().regex(/^[\w-]{1,256}$/) }),
+});
+/* The oldest a signature may ever be: the most `signatureToleranceSeconds` can be set to. */
+const UNNAMED_AGE_SECONDS = 300;
+
+/** The text Slack's address check asks to have returned; the caller has checked the signature. */
+export function slackChallenge(body: Buffer): string | undefined {
+  try {
+    return challengeSchema.parse(JSON.parse(body.toString())).challenge;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The app a request names, for an address that names none. Nothing is proven by it: it only chooses
+ * the signing secret that the request is then checked against.
+ */
+export function namedSlackApp(
+  kind: 'events' | 'interactions' | 'commands',
+  body: Buffer,
+): string | undefined {
+  try {
+    if (kind === 'events') return namedApp.parse(JSON.parse(body.toString())).api_app_id;
+    const form = new URLSearchParams(body.toString());
+    if (kind === 'commands') return appIdSchema.parse(form.get('api_app_id'));
+    return namedApp.parse(JSON.parse(form.get('payload') ?? '')).api_app_id;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a request that names no app can be: Slack's address check, or a message shortcut, signed now
+ * and typed as Slack types it. A shortcut's team narrows the apps it can come from. Nothing is proven
+ * by it: whatever it does not describe is refused before the server is asked.
+ */
+export function unnamedSlackRequest(
+  kind: 'events' | 'interactions' | 'commands',
+  body: Buffer,
+  headers: { timestamp: string; contentType?: unknown },
+  now = Date.now(),
+): { challenge?: string; teamId?: string } | undefined {
+  if (Math.abs(now / 1000 - Number(headers.timestamp)) > UNNAMED_AGE_SECONDS) return undefined;
+  if (typeof headers.contentType !== 'string') return undefined;
+  const type = headers.contentType.split(';')[0].trim();
+  if (kind === 'events' && type === 'application/json') {
+    const challenge = slackChallenge(body);
+    return challenge === undefined ? undefined : { challenge };
+  }
+  if (kind !== 'interactions' || type !== 'application/x-www-form-urlencoded') return undefined;
+  try {
+    const payload = new URLSearchParams(body.toString()).get('payload') ?? '';
+    return { teamId: shortcutSchema.parse(JSON.parse(payload)).team.id };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Authenticate original bytes before any workspace lookup or URL-verification acknowledgement. */
 export function parseSignedWebhook(
   body: Buffer,
@@ -260,9 +329,7 @@ export function parseSignedWebhook(
       return { ok: true, request: { kind: 'interaction', payload } };
     }
     const value: unknown = JSON.parse(body.toString());
-    const challenge = z
-      .object({ type: z.literal('url_verification'), challenge: z.string().min(1).max(2048) })
-      .safeParse(value);
+    const challenge = challengeSchema.safeParse(value);
     if (challenge.success)
       return { ok: true, request: { kind: 'challenge', challenge: challenge.data.challenge } };
     return { ok: true, request: { kind: 'event', envelope: envelopeSchema.parse(value) } };
@@ -343,13 +410,19 @@ export function parseWebhookRequest(
     now,
   );
   if (!result.ok) return result;
-  if (
-    bundle.gateway.transport !== 'webhook' ||
-    (result.request.kind === 'event' &&
-      (result.request.envelope.team_id !== bundle.channel.slack.teamId ||
-        result.request.envelope.api_app_id !== bundle.channel.slack.appId))
-  )
+  if (bundle.gateway.transport !== 'webhook')
     return { ok: false, status: 400, code: 'invalid_payload' };
+  if (
+    result.request.kind === 'event' &&
+    (result.request.envelope.team_id !== bundle.channel.slack.teamId ||
+      result.request.envelope.api_app_id !== bundle.channel.slack.appId)
+  )
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_payload',
+      reason: 'workspace_or_app_mismatch',
+    };
   return result;
 }
 
@@ -441,9 +514,12 @@ export function isSlackMessage(event: SlackEnvelope['event']): boolean {
   return event.type === 'app_mention' || (event.type === 'message' && event.channel_type === 'im');
 }
 
-/** Slack marks edits, joins and other notices with a subtype; a message with a file has one too. */
+/** The subtypes a person writes: with a file, a thread reply also sent to the channel, `/me`. */
+const WRITTEN_SUBTYPES = new Set(['file_share', 'thread_broadcast', 'me_message']);
+
+/** Slack marks edits, joins and other notices with a subtype, and some messages of a person too. */
 export function isSlackNotice(event: SlackEnvelope['event']): boolean {
-  return Boolean(event.subtype) && event.subtype !== 'file_share';
+  return Boolean(event.subtype) && !WRITTEN_SUBTYPES.has(event.subtype ?? '');
 }
 
 const UNSUPPORTED_SLACK_FILE_MODES = new Set([
@@ -594,9 +670,11 @@ export function normalizeMessage(
   )
     return null;
   const text = event.text ?? '';
-  const message = (event.type === 'app_mention' ? text.split(`<@${bot}>`).join('') : text).trim();
+  const mention = `<@${bot}>`;
+  const message = text.split(mention).join('').trim();
   const { files, overflowFiles, unreadableFiles } = extractInboundFiles(event.files, slackApiBase);
-  if (!message && !files.length && !unreadableFiles) return null;
+  /** A bare mention is kept with an empty `input`, so that the gateway can ask what is wanted. */
+  if (!message && !files.length && !unreadableFiles && !text.includes(mention)) return null;
   return {
     kind: 'message',
     ...(unreadableFiles > 0 && !files.length ? { unreadableFiles: true as const } : {}),

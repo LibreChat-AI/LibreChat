@@ -8,17 +8,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import {
-  Button,
-  Skeleton,
-  EmptyState,
-  FilterInput,
-  TooltipAnchor,
-  labelVariants,
-} from '@librechat/client';
+import { Skeleton, EmptyState, FilterInput, labelVariants } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
@@ -30,25 +22,21 @@ import {
   groupProjectsByDate,
   resolveProjectSortTimestamp,
 } from './format';
-import {
-  ErrorCard,
-  GridHeading,
-  PanelContent,
-  PanelHeader,
-  Refresh,
-  VirtualGrid,
-  useRefresh,
-} from '~/components/ui';
+import { GridHeading, PanelContent, PanelHeader, VirtualGrid, useRefresh } from '~/components/ui';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { RowSkeletons } from '~/components/Workspace/Skeletons';
+import CreateButton from '~/components/Workspace/CreateButton';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
 import { useLocalize, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
+import LoadError from '~/components/ui/LoadError';
 import ProjectWorkspace from './ProjectWorkspace';
 import ProjectsSortMenu from './ProjectsSortMenu';
 import { useRelativeClock } from './clock';
@@ -98,7 +86,6 @@ const ProjectItem = memo(function ProjectItem({
   );
 });
 
-const SKELETON_ROWS_PAGE = 9;
 const SKELETON_GROUPS_PANEL = [4, 3];
 
 /** Mirrors the list: one-line rows with a trailing date on the page, or date-grouped compact rows
@@ -125,16 +112,7 @@ function ProjectsSkeleton() {
       </div>
     );
   }
-  return (
-    <div className="flex flex-col gap-px" aria-hidden="true">
-      {Array.from({ length: SKELETON_ROWS_PAGE }, (_, index) => (
-        <div key={index} className="flex h-11 items-center gap-3 px-3">
-          <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
-          <Skeleton className="ms-auto h-3 w-14 shrink-0 rounded" />
-        </div>
-      ))}
-    </div>
-  );
+  return <RowSkeletons />;
 }
 
 /** The projects section. On `/workspace/projects`, search, sort and create sit in the page bar
@@ -273,8 +251,9 @@ export default function ProjectsView() {
     scopeKey,
   );
   const showError = retry.failed;
+  const failure = useKeptFailure(error, retry);
 
-  /** When recovery removes the ErrorCard holding focus, restore focus to the list host
+  /** When recovery removes the error block holding focus, restore focus to the list host
    *  so keyboard users continue at the results instead of jumping back to document.body. */
   const previousErrorRef = useRef(showError);
   useEffect(() => {
@@ -307,25 +286,8 @@ export default function ProjectsView() {
   };
 
   const errorStatus = showError ? getProjectErrorStatus(error) : undefined;
-  const errorCard = (
-    <ErrorCard
-      message={
-        errorStatus === 403
-          ? localize('com_ui_projects_permission_error')
-          : localize('com_ui_projects_load_error')
-      }
-      action={{
-        label: (
-          <>
-            <Refresh spinning={retry.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        onClick: retry.run,
-        disabled: retry.busy,
-        'aria-busy': retry.busy,
-      }}
-    />
+  const errorTitle = localize(
+    errorStatus === 403 ? 'com_ui_projects_permission_error' : 'com_ui_projects_load_error',
   );
 
   const showSkeleton = !showError && (isLoading || (isPreviousData && projects.length === 0));
@@ -351,9 +313,12 @@ export default function ProjectsView() {
       label={localize('com_ui_search_projects')}
       value={search}
       onChange={(event) => setSearch(event.target.value)}
+      resultCount={
+        isSearchPending || showSkeleton || showError || isPreviousData ? undefined : projects.length
+      }
+      hasMoreResults={(hasNextPage === true && shown !== 'shared') || isSharedCut}
       containerClassName="min-w-0 flex-1"
       className="min-w-0"
-      size={workspace ? 'default' : 'sm'}
     />
   );
   const paging = {
@@ -423,33 +388,9 @@ export default function ProjectsView() {
     );
   }
 
-  let action: ReactNode;
-  if (canCreate && workspace) {
-    action = (
-      <Button onClick={() => setIsCreating(true)}>
-        <Plus className="size-4" aria-hidden="true" />
-        {localize('com_ui_new_project')}
-      </Button>
-    );
-  } else if (canCreate) {
-    action = (
-      <TooltipAnchor
-        description={localize('com_ui_new_project')}
-        side="bottom"
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 shrink-0"
-            aria-label={localize('com_ui_new_project')}
-            onClick={() => setIsCreating(true)}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-          </Button>
-        }
-      />
-    );
-  }
+  const action: ReactNode = canCreate && (
+    <CreateButton label={localize('com_ui_new_project')} onClick={() => setIsCreating(true)} />
+  );
 
   const list = (
     <PanelContent
@@ -465,9 +406,9 @@ export default function ProjectsView() {
         tabIndex={-1}
         className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
       >
-        {showError && projects.length === 0 && (
-          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
-            {errorCard}
+        {failure && projects.length === 0 && (
+          <div className="flex flex-1 flex-col">
+            <LoadError title={errorTitle} failure={failure} />
           </div>
         )}
         {projects.length > 0 && (
@@ -480,7 +421,11 @@ export default function ProjectsView() {
                 {localize('com_ui_project_shared_cut', { 0: String(sharedCount) })}
               </p>
             )}
-            {showError && <div className="mt-4">{errorCard}</div>}
+            {failure && (
+              <div className="mt-4">
+                <LoadError beside title={errorTitle} failure={failure} />
+              </div>
+            )}
           </>
         )}
         {showEmpty && empty}

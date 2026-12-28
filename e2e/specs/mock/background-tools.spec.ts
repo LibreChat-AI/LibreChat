@@ -78,7 +78,7 @@ test.describe('background tool calls', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: agentName }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       /** Turn 1: the model requests the tool with `run_in_background: true`; the
        *  executor must return a synthetic handle immediately. The fake model

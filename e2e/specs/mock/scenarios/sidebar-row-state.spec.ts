@@ -152,7 +152,7 @@ test.describe('sidebar row state follows its chat', () => {
       const release = await archiveHeld(page, archived);
       await openConversationMenu(row(page, picked.title));
       await menuItem(page, 'Rename').click();
-      const titleInput = page.getByRole('textbox', { name: 'New Conversation Title' });
+      const titleInput = page.getByRole('textbox', { name: 'New conversation title' });
       await titleInput.fill(typed);
 
       await release();

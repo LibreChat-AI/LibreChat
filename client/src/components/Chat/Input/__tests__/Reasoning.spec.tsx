@@ -23,7 +23,10 @@ type MockEndpointConfig = {
   };
 };
 let mockEndpointsConfig: Record<string, MockEndpointConfig> | undefined = {};
-let mockAgentsMap: Record<string, { id: string; provider: string; model: string }> = {};
+let mockAgentsMap: Record<
+  string,
+  { id: string; provider: string; model: string; allow_parameter_overrides?: boolean }
+> = {};
 let mockCapabilities: TReasoningCapabilityMap | undefined;
 let mockCapabilitiesLoading = false;
 
@@ -84,6 +87,39 @@ afterEach(() => {
 });
 
 describe('useComposerReasoning', () => {
+  it.each([undefined, true, false])(
+    'offers a level for an agent unless its owner lets nobody change parameters (%s)',
+    async (allowed) => {
+      const target = { id: 'agent_1', provider: 'openAI', model: 'gpt-5' };
+      mockAgentsMap = { agent_1: { ...target, allow_parameter_overrides: allowed } };
+      const conversation = {
+        conversationId: 'agent-conversation',
+        endpoint: 'agents',
+        agent_id: 'agent_1',
+      } as TConversation;
+      const reasoningStore = createStore();
+      const pending = pendingReasoningOverrideFamily(
+        getReasoningStateKey(conversation.conversationId, 0),
+      );
+      reasoningStore.set(pending, { key: 'reasoning_effort', value: ReasoningEffort.high });
+      const { result } = renderHook(() => useComposerReasoning({ conversation, index: 0 }), {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <RecoilRoot>
+            <JotaiProvider store={reasoningStore}>{children}</JotaiProvider>
+          </RecoilRoot>
+        ),
+      });
+
+      if (allowed === false) {
+        expect(result.current).toBeNull();
+        await waitFor(() => expect(reasoningStore.get(pending)).toBeUndefined());
+        return;
+      }
+      expect(result.current?.setting.key).toBe('reasoning_effort');
+      expect(reasoningStore.get(pending)).toBeDefined();
+    },
+  );
+
   it('owns one-shot state in Jotai and clears it when the model changes', async () => {
     const reasoningStore = createStore();
     const conversation = {

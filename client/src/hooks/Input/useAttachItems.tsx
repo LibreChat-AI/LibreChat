@@ -139,7 +139,9 @@ export default function useAttachItems({
   const toolResourceRef = useRef<EToolResources | undefined>();
   const [sharePointResource, setSharePointResource] = useState<EToolResources | undefined>();
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
+  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const [, setEphemeralAgent] = useRecoilState(ephemeralAgentByConvoId(conversationId));
+  const executeCode = ephemeralAgent?.[EToolResources.execute_code] === true;
 
   const { handleFileChange } = useFileHandlingNoChatContext(undefined, {
     index,
@@ -147,13 +149,13 @@ export default function useAttachItems({
     setFiles,
     setFilesLoading,
     conversation,
+    executeCode,
   });
   const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
     { toolResource: sharePointResource },
-    { index, files, setFiles, setFilesLoading, conversation },
+    { index, files, setFiles, setFilesLoading, conversation, executeCode },
   );
 
-  const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const { agentsConfig } = useGetAgentsConfig();
   const sharePointEnabled = useSharePointEnabled();
 
@@ -232,9 +234,9 @@ export default function useAttachItems({
           primary: true,
           icon:
             prefix === 'local' ? (
-              <FileImageIcon className="icon-md" aria-hidden="true" />
+              <FileImageIcon className="size-4" aria-hidden="true" />
             ) : (
-              <SharePointIcon className="icon-md" aria-hidden="true" />
+              <SharePointIcon className="size-4" aria-hidden="true" />
             ),
           onSelect: () => {
             setToolResource(undefined);
@@ -267,7 +269,7 @@ export default function useAttachItems({
             id: `${prefix}:provider`,
             label: localize('com_ui_upload_provider'),
             primary: true,
-            icon: <FileImageIcon className="icon-md" aria-hidden="true" />,
+            icon: <FileImageIcon className="size-4" aria-hidden="true" />,
             onSelect: () => {
               setToolResource(undefined);
               let fileType: Exclude<FileUploadType, 'image' | 'document'> = 'image_document';
@@ -295,7 +297,7 @@ export default function useAttachItems({
             id: `${prefix}:image`,
             label: localize('com_ui_upload_image_input'),
             primary: true,
-            icon: <ImageUpIcon className="icon-md" aria-hidden="true" />,
+            icon: <ImageUpIcon className="size-4" aria-hidden="true" />,
             onSelect: () => {
               setToolResource(undefined);
               onAction('image');
@@ -307,7 +309,7 @@ export default function useAttachItems({
           items.push({
             id: `${prefix}:context`,
             label: localize('com_ui_upload_ocr_text'),
-            icon: <FileType2Icon className="icon-md" aria-hidden="true" />,
+            icon: <FileType2Icon className="size-4" aria-hidden="true" />,
             onSelect: () => {
               setToolResource(EToolResources.context);
               onAction();
@@ -320,7 +322,7 @@ export default function useAttachItems({
         items.push({
           id: `${prefix}:file_search`,
           label: localize('com_ui_upload_file_search'),
-          icon: <FileSearch className="icon-md" aria-hidden="true" />,
+          icon: <FileSearch className="size-4" aria-hidden="true" />,
           onSelect: () => {
             setToolResource(EToolResources.file_search);
             onAction();
@@ -333,7 +335,7 @@ export default function useAttachItems({
         items.push({
           id: `${prefix}:execute_code`,
           label: localize('com_ui_upload_code_environment'),
-          icon: <TerminalSquareIcon className="icon-md" aria-hidden="true" />,
+          icon: <TerminalSquareIcon className="size-4" aria-hidden="true" />,
           onSelect: () => {
             setToolResource(EToolResources.execute_code);
             setEphemeralAgent((prev) => ({ ...prev, [EToolResources.execute_code]: true }));
@@ -361,7 +363,7 @@ export default function useAttachItems({
           isUnifiedMode && item.primary === true
             ? item.label
             : `${item.label} (${localize('com_files_upload_sharepoint')})`,
-        icon: <SharePointIcon className="icon-md" aria-hidden="true" />,
+        icon: <SharePointIcon className="size-4" aria-hidden="true" />,
       });
     }
     return local;

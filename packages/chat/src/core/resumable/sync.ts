@@ -40,6 +40,7 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
     pendingEvents: data.pendingEvents?.length ?? 0,
   });
 
+  run.activeRunRenewed = true;
   host.pane.renewActiveRun();
   /** Kept so the snapshot can replace this run's optimistic rows in place if it assigns the
    *  turn its durable ids. */

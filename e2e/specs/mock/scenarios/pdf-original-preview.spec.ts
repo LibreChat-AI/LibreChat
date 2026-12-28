@@ -40,7 +40,7 @@ function pdf(text: string): Buffer {
   return Buffer.from(body);
 }
 
-/** Attaches `name` through the legacy "Upload as Text" choice and sends one turn with it. */
+/** Attaches `name` through the legacy "Upload as text" choice and sends one turn with it. */
 async function sendPdfAsText(page: Page, name: string, canary: string): Promise<UploadedFile> {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -51,7 +51,7 @@ async function sendPdfAsText(page: Page, name: string, canary: string): Promise<
   await palette.getByRole('button', { name: 'More upload options' }).click();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    palette.getByRole('button', { name: 'Upload as Text', exact: true }).click(),
+    palette.getByRole('button', { name: 'Upload as text', exact: true }).click(),
   ]);
   await chooser.setFiles({ name, mimeType: 'application/pdf', buffer: pdf(canary) });
   const response = await upload;

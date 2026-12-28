@@ -3,11 +3,12 @@ import { logger } from '@librechat/data-schemas';
 import type { TFileConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AxiosInstance } from 'axios';
+import type { RagTokenSigner } from '~/crypto/jwt';
 import { outboundRequestBudget, getOutboundTimeoutMs } from '~/utils/timeouts';
 import { createConcurrencyLimiter } from '~/utils/promise';
-import { generateShortLivedToken } from '~/crypto/jwt';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { assertVectorOwnership } from './eligibility';
+import { generateRagToken } from '~/crypto/jwt';
 
 export function isRagEnabled(url: string | undefined): boolean {
   return Boolean(url?.trim());
@@ -58,7 +59,7 @@ export async function deleteRagFile({
     const deleted = await createVectorFileDeleter({
       baseUrl: process.env.RAG_API_URL,
       httpClient: axios,
-      generateToken: generateShortLivedToken,
+      generateToken: generateRagToken,
       ownershipTrackingStart: fileConfig?.vectorOwnershipTrackingStart,
       namespaceConcurrency: fileConfig?.vectorDeletionConcurrency,
     })({ user: { id: userId }, config: { timeouts } }, file);
@@ -110,13 +111,33 @@ export async function hasEntityEmbeddings({
     { file_id, query, k: ENTITY_EMBEDDINGS_PROBE_K, entity_id },
     {
       headers: {
-        Authorization: `Bearer ${generateShortLivedToken(userId)}`,
+        Authorization: `Bearer ${await generateRagToken(userId, entity_id)}`,
         'Content-Type': 'application/json',
       },
       ...(timeoutMs != null ? { timeout: timeoutMs } : {}),
     },
   );
   return Array.isArray(data) && data.some(([chunk]) => chunk?.metadata?.user_id === entity_id);
+}
+
+/**
+ * What the RAG API's delete route answers once it has looked the requested ids up in the
+ * request's scope and found one missing. A deletion names a single id, so this reports that file
+ * absent from that scope.
+ */
+const RAG_IDS_NOT_FOUND = 'One or more IDs not found';
+
+function isAbsentFromScope(error: unknown): boolean {
+  if (error == null || typeof error !== 'object' || !('response' in error)) return false;
+  const { response } = error;
+  if (response == null || typeof response !== 'object' || !('data' in response)) return false;
+  const { data } = response;
+  return (
+    data != null &&
+    typeof data === 'object' &&
+    'detail' in data &&
+    data.detail === RAG_IDS_NOT_FOUND
+  );
 }
 
 /** A skipped or failed request must never be reported as a removed vector copy. */
@@ -129,7 +150,7 @@ export function createVectorFileDeleter({
 }: {
   baseUrl?: string;
   httpClient: Pick<AxiosInstance, 'delete' | 'get'>;
-  generateToken: (userId: string) => string;
+  generateToken: RagTokenSigner;
   namespaceConcurrency?: number;
   ownershipTrackingStart?: string;
 }): (
@@ -142,8 +163,8 @@ export function createVectorFileDeleter({
     if (!req.user.id) throw new Error('Invalid vector deletion principal');
     const entities = file.metadata?.embeddedEntities;
     assertVectorOwnership(file, ownershipTrackingStart);
-    const headers = () => ({
-      Authorization: `Bearer ${generateToken(req.user.id)}`,
+    const headers = async (entityId?: string) => ({
+      Authorization: `Bearer ${await generateToken(req.user.id, entityId)}`,
       'Content-Type': 'application/json',
       accept: 'application/json',
     });
@@ -156,17 +177,20 @@ export function createVectorFileDeleter({
           try {
             await httpClient.delete(`${baseUrl}/documents`, {
               ...config,
-              headers: headers(),
+              headers: await headers(entity_id),
               data: [file.file_id],
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
           } catch (error) {
-            // A 404 can mean a wrong scope. Only a successful inventory can establish absence,
-            // including when a prior attempt removed just some of the namespaces.
             if (getSafeErrorMetadata(error).status !== 404) throw error;
+            // The RAG API's own answer is its lookup of this one file in this request's scope:
+            // the predicate its inventory applies, without listing everything the scope owns.
+            if (isAbsentFromScope(error)) return;
+            // Any other 404 can come from a gateway or a missing route. Only a successful
+            // inventory can establish absence there.
             const { data } = await httpClient.get<string[]>(`${baseUrl}/ids`, {
               ...config,
-              headers: headers(),
+              headers: await headers(entity_id),
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
             if (

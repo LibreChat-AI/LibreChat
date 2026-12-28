@@ -7,6 +7,7 @@ import type { AppConfig, AuthMethod } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { TwoFactorConfigReader, StoredTwoFactorAccount } from './twoFactor';
 import type { UserDocumentId } from '~/auth/verification';
+import type { SignInListener } from './renewal';
 import {
   TOKEN_RETIREMENT_FIELDS,
   recheckMintedCredential,
@@ -31,6 +32,7 @@ export interface LoginDependencies {
   getUserById: (userId: string, projection: string) => Promise<StoredTwoFactorAccount | null>;
   deleteAllUserSessions: (input: { userId: string }) => Promise<object>;
   clearCloudFrontCookies: typeof clearCloudFrontCookies;
+  onSignIn?: SignInListener;
   generate2FATempToken: (
     userId: UserDocumentId,
     config?: AppConfig['twoFactor'],
@@ -112,7 +114,7 @@ export function createLoginController(deps: LoginDependencies) {
         });
       }
 
-      const { password: _p, totpSecret: _t, __v, ...user } = req.user;
+      const { password: _p, totpSecret: _t, totpLastStep: _s, __v, ...user } = req.user;
       user.id = user._id.toString();
 
       const loginUser = req.user;
@@ -128,7 +130,9 @@ export function createLoginController(deps: LoginDependencies) {
         return refuseRevokedLogin(res, loginUser);
       }
 
-      return res.status(200).send({ token, user: sanitizeAzureUser(user, deps.endpoint) });
+      res.status(200).send({ token, user: sanitizeAzureUser(user, deps.endpoint) });
+      deps.onSignIn?.(loginUser);
+      return res;
     } catch (err) {
       logger.error('[loginController]', err);
       return res.status(500).json({ message: 'Something went wrong' });

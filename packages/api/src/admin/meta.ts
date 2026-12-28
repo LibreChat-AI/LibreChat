@@ -63,6 +63,7 @@ export const ADMIN_CONFIG_FEATURES: Readonly<AdminConfigFeatures> = {
   customParamsExpansion: true,
   specInterfaceRederive: true,
   endpointRederive: true,
+  agentCategories: true,
 };
 
 /** How this server runs, for the behaviours a deployment switches on. */

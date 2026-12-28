@@ -96,3 +96,26 @@ it('refuses to confirm an abandoned preview and reports expiry after a restart',
     now.mockRestore();
   }
 });
+
+it('holds a confirmed import until a place is free, and still cancels it', async () => {
+  const { jobs, preview } = setup();
+  const job = (await jobs.start(key, limits.leaseSeconds))!;
+  const dir = await mkdtemp(join(tmpdir(), 'conversation-job-'));
+  const path = join(dir, 'upload');
+  try {
+    await writeFile(path, JSON.stringify([{ mapping: {} }]));
+    const save = jest.fn(async () => true);
+    const slot = { take: jest.fn(() => false), free: jest.fn() };
+    const done = jobs.run(key, job, { path, limits, slot }, save);
+    await preview;
+    await jobs.act(key, job.id, 'confirm');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(save).not.toHaveBeenCalled();
+    await jobs.act(key, job.id, 'cancel');
+    await done;
+    expect(save).not.toHaveBeenCalled();
+    expect(await jobs.get(key)).toMatchObject({ state: 'cancelled', imported: 0 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

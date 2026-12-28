@@ -43,18 +43,32 @@ function fixture(messageAdapter?: boolean) {
     CHANNEL_SERVICE_TOKEN: 'test-service-token-32-characters-minimum',
   });
   if (bootstrap.mode !== 'shared') throw new Error('Expected shared config');
-  const calls: Array<{ path: string; tenant: string | null; body: Record<string, unknown> }> = [];
+  const calls: Array<{
+    path: string;
+    search: string;
+    tenant: string | null;
+    body: Record<string, unknown>;
+  }> = [];
   let unmapped: 'unmapped' | 'retired_thread' | undefined;
   let routingGate: Promise<void> | undefined;
+  /** Absent stands for a server from before the signer route. */
+  let signer: object | 'stalls' | undefined;
   let admission = { status: 200, body: { runId: 'durable-run', duplicate: false } as object };
   const normalize = jest.fn(slack.channels.normalize);
   const transport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
     async (input, init) => {
-      const path = new URL(String(input)).pathname;
+      const { pathname: path, search } = new URL(String(input));
       const body = JSON.parse(String(init?.body ?? '{}'));
       const tenant = new Headers(init?.headers).get('X-Tenant-Id');
-      calls.push({ path, tenant, body });
+      calls.push({ path, search, tenant, body });
       if (path.endsWith('/service/workspaces')) return json({ ...settings, messageAdapter });
+      if (path.endsWith('/signer')) {
+        if (signer !== 'stalls') return signer ? json(signer) : json({}, 404);
+        return new Promise<never>((_resolve, reject) =>
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+        );
+      }
+      if (path.endsWith('/app') && body.appId === 'AGONE') return json({}, 404);
       if (path.endsWith('/app'))
         return json({
           tenantId: body.tenantId,
@@ -153,6 +167,9 @@ function fixture(messageAdapter?: boolean) {
     setGate: (gate: Promise<void>) => {
       routingGate = gate;
     },
+    setSigner: (answer: object | 'stalls') => {
+      signer = answer;
+    },
   };
 }
 
@@ -244,7 +261,7 @@ function parity(enabled: boolean | undefined) {
       },
       channel: 'D1',
       thread: '1.000001',
-      input: 'hi <@UBOT>',
+      input: 'hi',
     },
   ])(
     'preserves admission and lookup identities for $input without extra HTTP calls',
@@ -317,7 +334,7 @@ function parity(enabled: boolean | undefined) {
       expect.any(AbortSignal),
     );
     reply.mockRejectedValueOnce(new SlackWriteError('unknown'));
-    expect((await send(envelope())).status).toBe(503);
+    expect((await send({ ...envelope(), event_id: 'event-next' })).status).toBe(503);
   });
   it('leaves native Stop outside the adapter', async () => {
     const event = {
@@ -413,7 +430,6 @@ function parity(enabled: boolean | undefined) {
   });
   it.each([
     { user: 'UBOT' },
-    { text: ' <@UBOT> ' },
     { bot_id: 'B1' },
     { subtype: 'message_changed' },
     { type: 'message', channel_type: 'channel' },
@@ -422,6 +438,42 @@ function parity(enabled: boolean | undefined) {
       (await send({ ...envelope(), event: { ...envelope().event, ...overrides } })).status,
     ).toBe(200);
     expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
+  });
+  it.each([
+    ['a thread reply without a mention, by the person who mentioned', { thread_ts: '1.000001' }],
+    [
+      'a thread reply without a mention, by another person',
+      { user: 'UOTHER', thread_ts: '1.000001' },
+    ],
+    ["another bot's message without a mention", { bot_id: 'B2', user: 'UBOT2' }],
+    ['a private channel message', { channel_type: 'group', channel: 'G1' }],
+    ['a group direct message', { channel_type: 'mpim', channel: 'G2' }],
+  ])('starts no run for %s', async (_name, overrides) => {
+    expect((await send(envelope())).status).toBe(200);
+    const event = {
+      ...envelope().event,
+      type: 'message',
+      channel_type: 'channel',
+      ts: '2.000002',
+      text: 'and another question',
+      ...overrides,
+    };
+    expect((await send({ ...envelope(), event_id: 'event-2', event })).status).toBe(200);
+    expect(current.calls.filter(({ path }) => path.endsWith('/runs'))).toHaveLength(1);
+  });
+  it('asks for a run again when Slack sends the mention of an edited message', async () => {
+    expect((await send(envelope())).status).toBe(200);
+    const event = {
+      ...envelope().event,
+      text: '<@UBOT> hello again',
+      edited: { user: 'UACTOR', ts: '1.000009' },
+    };
+    expect((await send({ ...envelope(), event_id: 'event-edit', event })).status).toBe(200);
+    const admissions = current.calls.filter(({ path }) => path.endsWith('/runs'));
+    expect(admissions.map(({ body }) => [body.eventId, body.externalMessageKey])).toEqual([
+      ['event-T1', 'C1:1.000001'],
+      ['event-edit', 'C1:1.000001'],
+    ]);
   });
   it('admits the text of a message sent with a file', async () => {
     const event = {
@@ -485,13 +537,160 @@ function parity(enabled: boolean | undefined) {
     async (kind) => {
       current.setUnmapped(kind);
       const notice = jest.spyOn(SlackClient.prototype, 'ephemeral');
+      jest
+        .spyOn(SlackClient.prototype, 'openConversation')
+        .mockRejectedValue(new SlackWriteError('permanent'));
       for (const outcome of ['permanent', 'retryable', 'unknown'] as const) {
         notice.mockRejectedValueOnce(new SlackWriteError(outcome));
-        expect((await send(envelope())).status).toBe(outcome === 'permanent' ? 200 : 503);
+        expect((await send({ ...envelope(), event_id: `event-${outcome}` })).status).toBe(
+          outcome === 'permanent' ? 200 : 503,
+        );
       }
       expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
     },
   );
+  const direct = () => ({
+    ...envelope(),
+    event: {
+      ...envelope().event,
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D1',
+      text: 'hello',
+    },
+  });
+  it('answers a direct message without an agent once, with a message that stays', async () => {
+    current.setUnmapped();
+    const post = jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+      channel: 'D1',
+      ts: '2.000002',
+    });
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    expect((await send(direct())).status).toBe(200);
+    expect((await send(direct())).status).toBe(200);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][1]).toMatchObject({
+      channel: 'D1',
+      thread_ts: '1.000001',
+      text: expect.stringContaining('Settings, Integrations, Slack'),
+    });
+    expect(reply).not.toHaveBeenCalled();
+  });
+  it('asks a direct message without a link to connect once, and logs no identity', async () => {
+    current.setAdmission(403, { error: 'channel_link_required' });
+    const post = jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+      channel: 'D1',
+      ts: '2.000002',
+    });
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    expect((await send(direct())).status).toBe(200);
+    expect((await send(direct())).status).toBe(200);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][1]).toMatchObject({ channel: 'D1', thread_ts: '1.000001' });
+    expect(reply).not.toHaveBeenCalled();
+    // A second ticket would void the button already sent.
+    expect(current.calls.filter(({ path }) => path.endsWith('/ticket'))).toHaveLength(1);
+    expect(current.log.info.mock.calls.filter(([event]) => event === 'slack_event')).toStrictEqual([
+      ['slack_event', { type: 'message.im', app: 'A1', decision: 'asked_to_link' }],
+      ['slack_event', { type: 'message.im', app: 'A1', decision: 'already_answered' }],
+    ]);
+  });
+  it.each([
+    ['direct chat', 'refused for good', 200, 1],
+    ['direct chat', 'of unknown outcome', 503, 2],
+    ['direct chat', 'aborted before sending', 503, 2],
+    ['direct chat', 'deferred', 503, 2],
+    ['channel', 'refused for good', 200, 1],
+    ['channel', 'of unknown outcome', 503, 2],
+    ['channel', 'aborted before sending', 503, 2],
+    ['channel', 'deferred', 503, 2],
+  ])(
+    'keeps a notice in a %s that is %s for redelivery unless Slack decided it (%i)',
+    async (chat, failure, status, writes) => {
+      current.setUnmapped();
+      // A refused notice is tried once more in the own chat, which the direct chat already is.
+      jest.spyOn(SlackClient.prototype, 'openConversation').mockResolvedValue('D1');
+      if (chat === 'channel')
+        jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+          channel: 'D1',
+          ts: '2.000002',
+        });
+      const method = chat === 'direct chat' ? 'postMessage' : 'ephemeral';
+      const real = SlackClient.prototype[method] as (...args: unknown[]) => Promise<never>;
+      const write = jest.spyOn(SlackClient.prototype, method) as jest.Mock;
+      write.mockResolvedValue({ channel: 'D1', ts: '2.000002' });
+      write.mockImplementationOnce(function (this: SlackClient, token: string, message: object) {
+        if (failure === 'aborted before sending')
+          return real.call(this, token, message, AbortSignal.abort());
+        const outcomes = { 'refused for good': 'permanent', deferred: 'retryable' } as const;
+        const outcome = outcomes[failure as keyof typeof outcomes] ?? 'unknown';
+        return Promise.reject(new SlackWriteError(outcome));
+      });
+      const delivery = chat === 'direct chat' ? direct() : envelope();
+      expect((await send(delivery)).status).toBe(status);
+      expect((await send(delivery)).status).toBe(200);
+      expect(write).toHaveBeenCalledTimes(writes);
+    },
+  );
+  it.each([
+    ['', 'unknown', 503, 2],
+    ['', 'retryable', 503, 2],
+    ['hello', 'unknown', 200, 1],
+  ] as const)(
+    'has Slack send a message again when its attachment notice was all it got (%j, %s)',
+    async (text, outcome, status, writes) => {
+      const post = jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+        channel: 'D1',
+        ts: '2.000002',
+      });
+      post.mockRejectedValueOnce(new SlackWriteError(outcome));
+      const delivery = direct();
+      Object.assign(delivery.event, {
+        text,
+        subtype: 'file_share',
+        files: [{ id: 'F1', mode: 'external' }],
+      });
+      expect((await send(delivery)).status).toBe(status);
+      current.setAdmission(200, { runId: 'durable-run', duplicate: true });
+      expect((await send(delivery)).status).toBe(200);
+      expect(post).toHaveBeenCalledTimes(writes);
+    },
+  );
+  it('sends a refused private message to the direct chat, never to the channel', async () => {
+    current.setAdmission(403, { error: 'channel_link_required' });
+    jest
+      .spyOn(SlackClient.prototype, 'ephemeral')
+      .mockRejectedValue(new SlackWriteError('permanent', 0, '', 'user_not_in_channel'));
+    jest.spyOn(SlackClient.prototype, 'openConversation').mockResolvedValue('D9');
+    const post = jest.spyOn(SlackClient.prototype, 'postMessage').mockResolvedValue({
+      channel: 'D9',
+      ts: '2.000002',
+    });
+    expect((await send(envelope())).status).toBe(200);
+    expect(post.mock.calls.map(([, message]) => message.channel)).toEqual(['D9']);
+    const blocks = JSON.stringify(post.mock.calls[0][1].blocks);
+    expect(blocks).toContain('channel_link_open');
+    expect(blocks).toContain('<#C1>');
+  });
+  it.each([
+    ['a bare mention', 'What is wanted', { text: ' <@UBOT> ' }, {}, 'How can I help?'],
+    [
+      'a refusal that stays',
+      'why it was not run',
+      {},
+      { status: 403, body: { error: 'channel_actor_mismatch' } },
+      'could not accept this message',
+    ],
+  ])('answers %s with %s', async (_case, _answer, event, refusal, text) => {
+    if ('status' in refusal) current.setAdmission(refusal.status, refusal.body);
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    expect((await send({ ...envelope(), event: { ...envelope().event, ...event } })).status).toBe(
+      200,
+    );
+    expect(reply.mock.calls.map(([, message]) => message.text)).toEqual([
+      expect.stringContaining(text),
+    ]);
+  });
   it.each(['file', 'file_comment', 'invalid'])(
     'acknowledges unsupported %s reactions without routing or admission',
     async (type) => {
@@ -565,4 +764,136 @@ it('routes action references by durable run/link/message identity and rejects a 
   expect(() => slackRouteLookup({ kind: 'interaction', payload }, 'A2')).toThrow(
     'Slack app mismatch',
   );
+});
+
+describe('callback addresses that name no app', () => {
+  let current: ReturnType<typeof fixture>;
+  let server: ReturnType<typeof createServer>;
+  let base: string;
+  beforeEach(async () => {
+    current = fixture();
+    server = createServer((req, res) => void current.app.http(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    jest.restoreAllMocks();
+  });
+  function send(path: string, bytes: string, secret = 'test-signature', age = 0, type = '') {
+    const timestamp = String(Math.floor(Date.now() / 1000) - age);
+    const digest = createHmac('sha256', secret).update(`v0:${timestamp}:${bytes}`).digest('hex');
+    return fetch(base + path, {
+      method: 'POST',
+      headers: {
+        'Content-Type':
+          type ||
+          (path.startsWith('/slack/events/')
+            ? 'application/json'
+            : 'application/x-www-form-urlencoded'),
+        'X-Slack-Signature': `v0=${digest}`,
+        'X-Slack-Request-Timestamp': timestamp,
+      },
+      body: bytes,
+    });
+  }
+  const check = JSON.stringify({ type: 'url_verification', challenge: 'the-challenge' });
+  const called = (end: string) => current.calls.filter(({ path }) => path.endsWith(end));
+
+  it('returns the address check only when a saved secret signed it', async () => {
+    current.setSigner({ signed: false });
+    expect((await send('/slack/events/org.a', check)).status).toBe(401);
+    current.setSigner({ signed: true, appId: 'A1' });
+    const accepted = await send('/slack/events/org.a', check);
+    expect(await accepted.json()).toEqual({ challenge: 'the-challenge' });
+    expect(called('/signer')[1].body).toMatchObject({ tenantId: 'org.a', addressCheck: true });
+    expect(called('/signer')[1].body).not.toHaveProperty('appId');
+    /* Two apps hold the secret: Slack is shown a failure rather than a check nothing records. */
+    current.setSigner({ signed: true });
+    expect((await send('/slack/events/org.a', check)).status).toBe(401);
+  });
+
+  it('answers a kept address check in plain text, for an app that is being created', async () => {
+    current.setSigner({ signed: false, held: true });
+    const answer = await send('/slack/events/org.a', check);
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(answer.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await answer.text()).toBe('the-challenge');
+    expect(called('/signer')[0].search).toBe('?heldChecks=1');
+  });
+
+  it('refuses what no saved app can have sent without asking the server', async () => {
+    const command = await send('/slack/commands/org.a', 'command=%2Fagent&team_id=T1');
+    const teamless = await send('/slack/interactions/org.a', 'payload=%7B%7D');
+    const large = await send('/slack/events/org.a', check.padEnd(5 * 1024));
+    const form = (payload: object) => `payload=${encodeURIComponent(JSON.stringify(payload))}`;
+    const shortcut = form({ type: 'message_action', team: { id: 'T1' } });
+    const interactions = '/slack/interactions/org.a';
+    const others = await Promise.all([
+      send(interactions, form({ type: 'block_actions', team: { id: 'T1' } })),
+      send(interactions, shortcut, undefined, 301),
+      send(interactions, shortcut, undefined, 0, 'text/plain'),
+      send('/slack/events/org.a', JSON.stringify({ type: 'event_callback', team_id: 'T1' })),
+      send('/slack/events/org.a', check, undefined, 301),
+      send('/slack/events/org.a', check, undefined, 0, 'text/plain'),
+    ]);
+    expect(others.map(({ status }) => status)).toEqual([401, 401, 401, 401, 401, 401]);
+    const misaddressed = await send('/slack/interactions/org.a', check);
+    const unsigned = await fetch(`${base}/slack/events/org.a`, { method: 'POST', body: check });
+    const statuses = [command, teamless, large, misaddressed, unsigned].map(({ status }) => status);
+    expect(statuses).toEqual([401, 401, 413, 401, 401]);
+    expect(current.calls).toHaveLength(0);
+  });
+
+  it('reports the check of an app address, and answers Slack when it cannot be recorded', async () => {
+    const unrecorded = await send('/slack/events/org.a/A1', check);
+    expect(await unrecorded.json()).toEqual({ challenge: 'the-challenge' });
+    current.setSigner({ signed: true, appId: 'A1' });
+    await send('/slack/events/org.a/A1', check);
+    expect(called('/signer')[1].body).toMatchObject({ tenantId: 'org.a', appId: 'A1' });
+    current.setSigner('stalls');
+    const slow = await send('/slack/events/org.a/A1', check);
+    expect(await slow.json()).toEqual({ challenge: 'the-challenge' });
+  });
+
+  it('checks an event against the app it names, and hides which apps exist', async () => {
+    const forged = await send('/slack/events/org.a', JSON.stringify(envelope()), 'wrong');
+    const gone = await send(
+      '/slack/events/org.a',
+      JSON.stringify({ ...envelope(), api_app_id: 'AGONE' }),
+    );
+    expect([forged.status, gone.status]).toEqual([401, 401]);
+    expect(await forged.json()).toEqual(await gone.json());
+    expect(called('/resolve')).toHaveLength(0);
+    expect((await send('/slack/events/org.a', JSON.stringify(envelope()))).status).toBe(200);
+    expect(called('/resolve')[0].body).toMatchObject({ appId: 'A1', tenantId: 'org.a' });
+    expect(called('/signer')).toHaveLength(0);
+  });
+
+  it('asks who signed a shortcut that names no app, and refuses one two apps could own', async () => {
+    /* A long message, repeated in its blocks, as large as a delivery may be. */
+    const text = '\u754c'.repeat(40_000);
+    const shortcut = `payload=${encodeURIComponent(
+      JSON.stringify({
+        type: 'message_action',
+        callback_id: 'librechat_ask',
+        trigger_id: 'trigger',
+        team: { id: 'T1' },
+        user: { id: 'UACTOR' },
+        channel: { id: 'C1' },
+        message: { ts: '1.000001', text, blocks: [{ type: 'section', text: { text } }] },
+      }),
+    )}`;
+    current.setSigner({ signed: true });
+    expect((await send('/slack/interactions/org.a', shortcut)).status).toBe(401);
+    expect(called('/signer')[0].body).toMatchObject({ teamId: 'T1', addressCheck: false });
+    expect(called('/resolve')).toHaveLength(0);
+    current.setSigner({ signed: true, appId: 'A1' });
+    current.setUnmapped();
+    jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    expect((await send('/slack/interactions/org.a', shortcut)).status).toBe(200);
+    expect(called('/resolve')[0].body).toMatchObject({ appId: 'A1', teamId: 'T1' });
+  });
 });

@@ -27,9 +27,9 @@ export function EditorOpener({ children }: { children: ReactNode }) {
 }
 
 /** The shell a skill or a prompt is edited in beside the sidebar: the template every
- *  dialog uses, with a footer that holds what can be done to the item on the left and
- *  Cancel and Save on the right. Closing it any way asks first while there are unsaved
- *  edits. */
+ *  dialog uses, with who has access beside the title, and a footer that holds what can be
+ *  done to the item on the left and Cancel and Save on the right. Closing it any way asks
+ *  first while there are unsaved edits. */
 export default function EditorDialog({
   title,
   className,
@@ -37,6 +37,7 @@ export default function EditorDialog({
   focusId,
   leaveDescription,
   main,
+  headerAction,
   leftButtons,
   buttons,
   readOnly = false,
@@ -52,6 +53,7 @@ export default function EditorDialog({
   /** What is lost by closing, when it is not an agent's edits. */
   leaveDescription?: string;
   main: ReactNode;
+  headerAction?: ReactNode;
   leftButtons?: ReactNode;
   buttons?: ReactNode;
   /** Without Save, the footer offers Close alone. */
@@ -84,7 +86,6 @@ export default function EditorDialog({
           showCloseButton={false}
           showCancelButton={!readOnly}
           className={className}
-          footerClassName="sm:justify-between"
           /* Start in the name, the first thing to fill in. Left to itself the dialog focuses
              the first control, which can be an info button that opens its card on focus. */
           onOpenAutoFocus={(event) => {
@@ -99,11 +100,17 @@ export default function EditorDialog({
             opener?.focus();
           }}
           main={main}
+          headerAction={headerAction}
           leftButtons={leftButtons}
           buttons={
             readOnly ? (
               <OGDialogClose asChild>
-                <Button type="button" variant="outline" aria-label={localize('com_ui_close')}>
+                <Button
+                  id="editor-close"
+                  type="button"
+                  variant="outline"
+                  aria-label={localize('com_ui_close')}
+                >
                   {localize('com_ui_close')}
                 </Button>
               </OGDialogClose>

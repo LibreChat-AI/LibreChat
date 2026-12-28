@@ -4,7 +4,7 @@ import { openAgentBuilder } from '../agents.helpers';
 import { expect, test } from '../fixtures';
 
 async function assertSupportContactGroup(page: Page, form: Locator) {
-  const supportGroup = form.getByRole('group', { name: 'Support Contact', exact: true });
+  const supportGroup = form.getByRole('group', { name: 'Support contact', exact: true });
   await expect(supportGroup).toBeVisible();
   await expect(supportGroup.getByLabel('Name', { exact: true })).toBeVisible();
   await expect(supportGroup.getByLabel('Email', { exact: true })).toBeVisible();
@@ -35,6 +35,12 @@ async function assertAgentFormLabels(
 
   const modelButton = form.getByRole('button', { name: /^Model\b/ });
   await expect(modelButton).toHaveAttribute('id', 'provider');
+  await expect(modelButton).toHaveAccessibleDescription('Required');
+
+  await expect(form.getByRole('textbox', { name: 'Agent name', exact: true })).toHaveAttribute(
+    'aria-required',
+    'true',
+  );
 
   const categoryTrigger = form.getByRole('combobox', { name: 'Category', exact: true });
   await expect(categoryTrigger).toHaveAttribute('id', 'category-selector');
@@ -43,7 +49,7 @@ async function assertAgentFormLabels(
   await expect(form.getByRole('heading', { name: 'Instructions', exact: true })).toBeVisible();
   await expect(form.getByRole('heading', { name: 'Tools', exact: true })).toBeVisible();
 
-  const fileContextHeading = form.getByRole('heading', { name: 'File Context', exact: true });
+  const fileContextHeading = form.getByRole('heading', { name: 'File context', exact: true });
   if ((await fileContextHeading.count()) > 0) {
     await expect(fileContextHeading).toBeVisible();
   }
@@ -52,7 +58,7 @@ async function assertAgentFormLabels(
     await assertSupportContactGroup(page, form);
   } else {
     await expect(
-      form.getByRole('group', { name: 'Support Contact', exact: true }),
+      form.getByRole('group', { name: 'Support contact', exact: true }),
     ).not.toBeVisible();
     const axeResults = await new AxeBuilder({ page })
       .include('form[aria-label="Agent configuration form"]')
@@ -77,7 +83,7 @@ test.describe('Agent Builder label associations and semantic section headings', 
     const chatModelTrigger = page.getByTestId('model-selector-button');
     if (await chatModelTrigger.isVisible()) {
       await chatModelTrigger.click();
-      const searchInput = page.getByLabel('Search models...', { exact: true });
+      const searchInput = page.getByRole('combobox', { name: 'Search models...', exact: true });
       await expect(searchInput).toBeVisible();
       const hasAssociatedLabel = await searchInput.evaluate(
         (el) => ((el as HTMLInputElement).labels?.length ?? 0) > 0,

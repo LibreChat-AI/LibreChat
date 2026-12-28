@@ -13,6 +13,7 @@ import {
   applyIntentLabels,
   sanitizeIntentLabels,
   synthesizeIntentToolOptions,
+  collectSemanticIntentToolNames,
 } from './intent';
 import { applyBackgroundToolCalls, CHECK_BACKGROUND_TASK_NAME } from './background';
 import { mergeSynthesizedToolOptions, TOOL_SELECTION_WILDCARD } from './selection';
@@ -67,6 +68,17 @@ describe('isIntentEligibleToolName', () => {
     ]) {
       expect(isIntentEligibleToolName(name)).toBe(true);
     }
+  });
+});
+
+describe('collectSemanticIntentToolNames', () => {
+  it('takes the names of all agents, but none that another agent has with its own schema', () => {
+    const agents = [
+      { semanticIntentToolNames: ['search', 'lookup'] },
+      { semanticIntentToolNames: ['read'], semanticIntentBlockedToolNames: ['lookup'] },
+      {},
+    ];
+    expect(collectSemanticIntentToolNames(agents)).toEqual(new Set(['search', 'read']));
   });
 });
 

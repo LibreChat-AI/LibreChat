@@ -115,7 +115,9 @@ export default function Callback({
         }
       }}
     >
-      <Label htmlFor={`${id}-installation`}>{localize('com_ui_events_connect_installation')}</Label>
+      <Label variant="field" htmlFor={`${id}-installation`}>
+        {localize('com_ui_events_connect_installation')}
+      </Label>
       <Input
         id={`${id}-installation`}
         inputMode="numeric"

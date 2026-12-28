@@ -345,7 +345,9 @@ function Bar({
   if (dictation.transcribing) {
     dictationStatus = localize('com_ui_transcribing');
   } else if (dictating) {
-    dictationStatus = localize('com_ui_listening');
+    dictationStatus = localize(
+      dictation.unattended ? 'com_ui_microphone_on_escape' : 'com_ui_listening',
+    );
   }
 
   /* The arrangement is frozen for the length of a recording. The controls

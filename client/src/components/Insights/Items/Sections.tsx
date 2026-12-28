@@ -1,4 +1,3 @@
-import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
@@ -14,16 +13,16 @@ import type {
   UsageSection,
   TInsightsResponse,
   TInsightsParams,
-  UsagePeriod,
 } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
-import { periodDays, usageEnd } from '../state';
 import { definitions, Metric } from './Item';
 import Daily, { chartPeriod } from './Daily';
+import { useUsagePeriod } from './period';
 import Comparison from './Comparison';
 import { exact } from '../format';
+import Tools from './Tools';
 import Card from '../Card';
 
 const labels: Record<UsageKind, TranslationKeys> = {
@@ -40,20 +39,11 @@ type Props = {
   locale: string;
 };
 
-const day = 86400000;
-
 export default function Sections({ range, period, locale, fallback }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  // Keep the query key stable through rerenders and retries.
-  const end = useMemo(() => usageEnd(range.to, Date.now()), [range.to]);
-  const days = period === '7d' || period === '30d' ? periodDays[period] : undefined;
-  const selection: UsagePeriod = days
-    ? { days }
-    : { fromTimestamp: range.from, toTimestamp: new Date(end).toISOString() };
+  const { selection, expired } = useUsagePeriod(range, period);
   const chart = chartPeriod(selection);
-  const expired =
-    !days && Math.floor(Date.parse(range.from) / day) < Math.floor(Date.now() / day) - 89;
   const query = useQuery<UsageSection[], { response?: { status?: number } }>(
     [QueryKeys.usageSections, user?.tenantId, user?.id, user?.role, selection, range.to],
     () => dataService.getUsageSections(selection),
@@ -78,6 +68,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
     );
   }
   if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
+  const scope = JSON.stringify([user.tenantId, user.id, user.role, selection]);
   return (
     <section className="flex flex-col gap-3" aria-label={localize('com_ui_usage')}>
       <h2 className="text-text-primary mt-2 text-base font-semibold">{localize('com_ui_usage')}</h2>
@@ -121,11 +112,8 @@ export default function Sections({ range, period, locale, fallback }: Props) {
           </Card>
         ))}
       </div>
-      <Comparison
-        key={JSON.stringify([user.tenantId, user.id, user.role, selection])}
-        period={selection}
-        locale={locale}
-      />
+      <Comparison key={scope} period={selection} locale={locale} />
+      <Tools key={scope + ':tools'} period={selection} locale={locale} />
     </section>
   );
 }

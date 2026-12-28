@@ -28,7 +28,7 @@ export default function ProjectFields({
   return (
     <>
       <div className="grid gap-2">
-        <Label htmlFor={nameId} className="text-sm font-normal">
+        <Label variant="field" htmlFor={nameId}>
           {localize('com_ui_name')}
         </Label>
         <Input
@@ -47,7 +47,7 @@ export default function ProjectFields({
         )}
       </div>
       <div className="grid gap-2" hidden={descriptionLimit <= 0}>
-        <Label htmlFor={descriptionId} className="text-sm font-normal">
+        <Label variant="field" htmlFor={descriptionId}>
           {localize('com_ui_description')}
         </Label>
         <Textarea

@@ -95,6 +95,18 @@ const file: Schema<IMongoFile> = new Schema(
     },
     storageOperations: {
       provisioning: { type: [String], default: undefined },
+      searchUploads: {
+        type: [
+          {
+            _id: false,
+            token: String,
+            namespace: String,
+            startedAt: Date,
+            answered: { type: Boolean, default: undefined },
+          },
+        ],
+        default: undefined,
+      },
       deleting: { type: String, default: undefined },
       deletionPending: { type: Boolean, default: undefined },
       deletionComplete: { type: Boolean, default: undefined },
@@ -186,6 +198,8 @@ const file: Schema<IMongoFile> = new Schema(
         type: mcpFileTransferProvenanceSchema,
         default: undefined,
       },
+      /** `file_id` of the image this one is an area edit of. */
+      editedFrom: { type: String },
       runFile: {
         type: runFileProvenanceSchema,
         default: undefined,
@@ -326,6 +340,11 @@ file.index(
   { partialFilterExpression: { originalName: { $type: 'string' } } },
 );
 file.index({ createdAt: 1, updatedAt: 1 });
+/** The private image route finds an owner's record by its stored URL on every view. */
+file.index(
+  { user: 1, filepath: 1 },
+  { partialFilterExpression: { source: FileSources.azure_blob } },
+);
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },
   { unique: true, partialFilterExpression: { context: FileContext.execute_code } },

@@ -223,9 +223,9 @@ test('the chat direction setting forces the composer or lets it follow the page 
   const select = dialog.getByTestId('chatDirection');
   await expect(select).toContainText('Auto');
   await select.click();
-  await expect(page.getByRole('option')).toHaveText(['Auto', 'Left to Right', 'Right to Left']);
-  await page.getByRole('option', { name: 'Right to Left', exact: true }).click();
-  await expect(select).toContainText('Right to Left');
+  await expect(page.getByRole('option')).toHaveText(['Auto', 'Left to right', 'Right to left']);
+  await page.getByRole('option', { name: 'Right to left', exact: true }).click();
+  await expect(select).toContainText('Right to left');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 
@@ -256,7 +256,7 @@ test('a stored legacy chat direction keeps its meaning @scenario:chat-direction-
   await expect(form).toHaveAttribute('dir', 'rtl');
 
   const dialog = await openSettings(page);
-  await expect(dialog.getByTestId('chatDirection')).toContainText('Right to Left');
+  await expect(dialog.getByTestId('chatDirection')).toContainText('Right to left');
   await page.keyboard.press('Escape');
 
   /* An unrecognized stored value falls back to `auto` instead of breaking the composer. */

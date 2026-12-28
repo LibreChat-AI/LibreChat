@@ -1,4 +1,5 @@
 import { Button, Spinner } from '@librechat/client';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { Download, FileImage, File } from 'lucide-react';
 import { useGetSkillNodeContentQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -15,13 +16,14 @@ export default function SkillFilePreview({ skillId, nodeId, fileName }: SkillFil
   const { data, isLoading } = useGetSkillNodeContentQuery(skillId, nodeId);
 
   const isImage = data?.mimeType?.startsWith('image/');
-  const downloadUrl = (data as { downloadUrl?: string } | undefined)?.downloadUrl;
+  const rawDownloadUrl = (data as { downloadUrl?: string } | undefined)?.downloadUrl;
+  const downloadUrl = resolveAppUrl(rawDownloadUrl);
   const ext = fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase();
 
   if (isLoading) {
     return (
       <div className="bg-surface-primary flex h-full items-center justify-center">
-        <Spinner className="text-text-tertiary" />
+        <Spinner className="text-text-tertiary" aria-label={localize('com_ui_loading')} />
       </div>
     );
   }

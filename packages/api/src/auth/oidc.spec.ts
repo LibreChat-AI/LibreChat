@@ -2,19 +2,21 @@ import jwt from 'jsonwebtoken';
 import jwksRsa from 'jwks-rsa';
 import { fetch as undiciFetch } from 'undici';
 import type { JwtPayload, VerifyOptions } from 'jsonwebtoken';
-import { clearOidcAccessTokenCache, verifyOidcAccessToken } from './oidc';
+import { clearOidcAccessTokenCache, createOidcDownloader, verifyOidcAccessToken } from './oidc';
 
 const mockGetSigningKey = jest.fn();
 
 jest.mock('jwks-rsa', () => jest.fn(() => ({ getSigningKey: mockGetSigningKey })));
-jest.mock('undici', () => ({ fetch: jest.fn() }));
+jest.mock('undici', () => ({ ...jest.requireActual('undici'), fetch: jest.fn() }));
 jest.mock('jsonwebtoken', () => ({ decode: jest.fn(), verify: jest.fn() }));
 jest.mock('~/utils', () => ({ isEnabled: jest.fn(() => true), math: jest.fn(() => 60000) }));
 jest.mock('~/utils/proxy', () => ({
-  getEnvProxyDispatcher: jest.fn(),
   getHttpsProxyAgent: jest.fn(),
+  getOutboundDispatcher: jest.fn(),
+  getProxyUrlForUrl: jest.fn(),
 }));
 
+const downloader = createOidcDownloader();
 const mockFetch = undiciFetch as jest.Mock;
 const mockDecode = jwt.decode as jest.Mock;
 const mockVerify = jwt.verify as jest.Mock;
@@ -46,10 +48,11 @@ it('does not use the interactive OpenID JWKS override unless explicitly enabled'
       callback(null, { sub: 'machine-client@clients' } satisfies JwtPayload),
   );
 
-  await verifyOidcAccessToken('access-token', {
-    issuer,
-    audience: 'agent-management',
-  });
+  await verifyOidcAccessToken(
+    'access-token',
+    { issuer, audience: 'agent-management' },
+    { downloader },
+  );
 
   expect(mockFetch).toHaveBeenCalledWith(
     `${issuer}/.well-known/openid-configuration`,
@@ -87,8 +90,11 @@ it('does not reuse an interactive OpenID JWKS override for a machine-token calle
   );
   const config = { issuer, audience: 'agent-management' };
 
-  await verifyOidcAccessToken('interactive-token', config, { useOpenIdJwksEnv: true });
-  await verifyOidcAccessToken('machine-token', config);
+  await verifyOidcAccessToken('interactive-token', config, {
+    useOpenIdJwksEnv: true,
+    downloader,
+  });
+  await verifyOidcAccessToken('machine-token', config, { downloader });
 
   expect(jwksRsa).toHaveBeenNthCalledWith(
     1,
@@ -120,11 +126,11 @@ it('validates a Cognito access token without requiring an aud claim', async () =
   );
 
   await expect(
-    verifyOidcAccessToken('cognito-access-token', {
-      issuer,
-      tokenUse: 'access',
-      requiredScopes: ['agents-api/manage'],
-    }),
+    verifyOidcAccessToken(
+      'cognito-access-token',
+      { issuer, tokenUse: 'access', requiredScopes: ['agents-api/manage'] },
+      { downloader },
+    ),
   ).resolves.toMatchObject({ client_id: 'machine-client' });
 });
 
@@ -145,10 +151,10 @@ it.each([
   );
 
   await expect(
-    verifyOidcAccessToken('cognito-access-token', {
-      issuer,
-      tokenUse: 'access',
-      requiredScopes: ['agents-api/manage'],
-    }),
+    verifyOidcAccessToken(
+      'cognito-access-token',
+      { issuer, tokenUse: 'access', requiredScopes: ['agents-api/manage'] },
+      { downloader },
+    ),
   ).rejects.toThrow();
 });

@@ -1,9 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
 import { Copy, Check } from 'lucide';
-import supersub from 'remark-supersub';
 import ReactMarkdown from 'react-markdown';
+import { MATH_REMARK } from '@librechat/chat/components';
 import { Button, MorphIcon, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { ReactNode } from 'react';
 import {
@@ -84,12 +82,8 @@ const PromptTextCard = ({ mainText, action }: PromptTextCardProps) => {
       </div>
       <div className={cn('min-h-0 flex-1 overflow-y-auto p-3', action != null && 'pb-12')}>
         <ReactMarkdown
-          remarkPlugins={[
-            /** @ts-ignore */
-            supersub,
-            remarkGfm,
-            [remarkMath, { singleDollarTextMath: false }],
-          ]}
+          /** @ts-ignore */
+          remarkPlugins={MATH_REMARK}
           /** @ts-ignore */
           rehypePlugins={toRehypePlugins(rehypeModules, PROMPT_HIGHLIGHT)}
           /** @ts-ignore */

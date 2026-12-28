@@ -26,6 +26,8 @@ export interface RemoteSetupParams
     Pick<InitializeAgentParams, 'manualSkills'>,
     Pick<RemoteSubagentsParams, 'getClientToolNames' | 'onMCPLoad'> {
   envelope: AgentRunEnvelope;
+  /** Used in place of the agent's own, when the caller changes one of them for this run. */
+  modelParameters?: Record<string, unknown>;
   isResume?: boolean;
   executionContext: ExecutionContext;
   conversationId: string;
@@ -39,7 +41,8 @@ export interface RemoteSetupParams
 export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
   turnUsage?: InitializeAgentDbMethods['turnUsage'];
   primaryConfig: InitializedAgent;
-  memoryAvailable: boolean;
+  /** What each agent of the run is told about the person. */
+  readMemories: OpenAIRunContextParams['readMemories'];
   /** Every skill the caller may see, also outside the scope of this agent. */
   accessibleSkillIds: NonNullable<InitializeAgentParams['accessibleSkillIds']>;
   /** Every agent whose own content reaches a model: the run's agents and their subagents. */
@@ -72,6 +75,7 @@ export async function setUpRemoteAgentRun(
     parentMessageId,
     requestBody,
     manualSkills,
+    modelParameters,
     signal,
     job,
     getMCP,
@@ -116,7 +120,7 @@ export async function setUpRemoteAgentRun(
   const turnUsage = createConfiguredTurnUsage(
     appConfig?.interfaceConfig,
     { isResume, user: { id: userId, tenantId: principal.tenantId } },
-    { getSecret: () => deps.getKey(), write: deps.db.recordItemUsage },
+    { getSecret: deps.getUsageKey, write: deps.db.recordItemUsage },
   );
   const db: InitializeAgentDbMethods = {
     turnUsage,
@@ -156,7 +160,7 @@ export async function setUpRemoteAgentRun(
         parentMessageId,
         endpointOption: {
           endpoint: agent.provider,
-          model_parameters: agent.model_parameters ?? {},
+          model_parameters: modelParameters ?? agent.model_parameters ?? {},
         },
       }),
       skills: {
@@ -167,7 +171,9 @@ export async function setUpRemoteAgentRun(
       },
       loadTools: loadToolsForSignal(signal),
       resolveToolRoleGrants: services.resolveToolRoleGrants,
+      /** API-only: a caller can keep memories out of a run whose answer others will read. */
       resolveMemoryAvailability: (enabledCapabilities) =>
+        payload.memory !== 'none' &&
         deps.resolveMemoryAvailability({
           enabledCapabilities,
           memoryConfig: appConfig?.memory,
@@ -200,10 +206,14 @@ export async function setUpRemoteAgentRun(
     },
   );
   const { access, primaryConfig } = prepared;
-  const { memoryAvailable, accessibleSkillIds } = access;
+  const { accessibleSkillIds } = access;
+  const readMemories = services.openMemories({
+    primary: primaryConfig,
+    withheld: payload.memory === 'none',
+  });
 
-  /** API-only: subagents are shared for remote use too, are completed with the API's own memory
-   *  rule, and may not declare a function tool that the caller declared. */
+  /** API-only: subagents are shared for remote use too, and may not declare a function tool that the
+   *  caller declared. */
   const discovered = await services.resolveSubagents(
     {
       ...prepared,
@@ -213,10 +223,7 @@ export async function setUpRemoteAgentRun(
       listAlwaysApplySkills,
       getAccessibleMcpServerNames: db.getAccessibleMcpServerNames,
       getRunContext: () => ({
-        userId,
-        memoryAvailable,
-        getUserMemories: deps.db.getUserMemories,
-        getFormattedMemories: deps.db.getFormattedMemories,
+        readMemories,
         ...getMCP(),
         user: services.user,
         logger,
@@ -247,7 +254,7 @@ export async function setUpRemoteAgentRun(
     ...discovered,
     turnUsage,
     primaryConfig,
-    memoryAvailable,
+    readMemories,
     accessibleSkillIds,
     modelBoundAgents: collectLoadedAgents(discovered.runAgents),
     resolveEndpointTokenConfig,

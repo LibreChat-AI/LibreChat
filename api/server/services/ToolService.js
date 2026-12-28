@@ -16,10 +16,12 @@ const {
   orderMCPServerNames,
   createMCPToolApprovalMetadata,
   GenerationJobManager,
+  loadAgentActionSets,
   isActionDomainAllowed,
   resolveActionDomains,
   setWebSearchContext,
   buildImageToolContext,
+  imageAreaToolContext,
   hasOpenAIImageEditTool,
   hasImageEditResourceTool,
   buildToolClassification,
@@ -27,6 +29,7 @@ const {
   getCodeFileLocation,
   getMissingCustomUserVars,
   getCodeApiAuthHeaders,
+  openActionMetadata,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
   getMCPServerNamesFromTools,
@@ -73,13 +76,11 @@ const {
   withRequestCodeInputs,
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
-  requiresCodeWorkspaceCapabilities,
   requiresCodeExecutionCapabilities,
-  resolveRunFileCodeExecutionContext,
+  resolveToolBatchRoute,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  checkToolRolePermission,
   resolveToolRolePermissions,
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
@@ -98,26 +99,26 @@ const {
   EToolResources,
   isActionTool,
   actionDelimiter,
-  PermissionTypes,
   hasActivePiiFields,
   openapiToFunction,
   AgentCapabilities,
   isEphemeralAgentId,
-  validateActionDomain,
   actionDomainSeparator,
   defaultAgentCapabilities,
-  validateAndParseOpenAPISpec,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const {
   createActionTool,
   legacyDomainEncode,
-  decryptMetadata,
   loadActionSets,
   domainParser,
 } = require('./ActionService');
 const { getAppConfig, getEndpointsConfig, getMCPServerTools } = require('~/server/services/Config');
-const { processFileURL, uploadImageBuffer } = require('~/server/services/Files/process');
+const {
+  processFileURL,
+  uploadImageBuffer,
+  readRemoteFileBuffer,
+} = require('~/server/services/Files/process');
 const { primeFiles: primeSearchFiles } = require('~/app/clients/tools/util/fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { manifestToolMap, toolkits } = require('~/app/clients/tools/manifest');
@@ -241,7 +242,7 @@ const prepareStoredActionsForUse = async ({ actions, filters, decrypt }) => {
   const decryptedActions = await Promise.all(
     actions.map(async (action) => ({
       ...action,
-      metadata: await decryptMetadata(action.metadata),
+      metadata: await openActionMetadata(action),
     })),
   );
   if (filters != null) {
@@ -260,11 +261,14 @@ const prepareStoredActionsForUse = async ({ actions, filters, decrypt }) => {
  * or create generic tool instances. The caller reuses the returned snapshot
  * for the rest of the request, avoiding a second read and TOCTOU drift.
  */
-const prepareActionSnapshotForTools = async ({ agentId, toolNames, filters, decrypt }) => {
+const prepareActionSnapshotForTools = async ({ agent, toolNames, filters, decrypt }) => {
   if (!toolNames.some((toolName) => isActionTool(toolName))) {
     return null;
   }
-  const storedActions = (await loadActionSets({ agentId })) ?? [];
+  const storedActions = await loadAgentActionSets(
+    agent ? { ...agent, tools: toolNames } : agent,
+    loadActionSets,
+  );
   if (storedActions.length === 0) {
     return { storedActions, actionSets: [] };
   }
@@ -545,6 +549,8 @@ async function loadToolDefinitionsWrapper({
     tools: filteredTools,
     agentBuilderEnabled,
     artifactToolsEnabled,
+    scheduleToolsEnabled,
+    subscribeToolsEnabled,
   } = resolveMarkerTools({
     tools: agent.tools,
     config: req.config,
@@ -567,7 +573,7 @@ async function loadToolDefinitionsWrapper({
     tools: filteredTools,
   });
   const preparedActionSnapshot = await prepareActionSnapshotForTools({
-    agentId: agent.id,
+    agent,
     toolNames: filteredTools,
     filters: req.config?.filters,
     decrypt: false,
@@ -900,27 +906,18 @@ async function loadToolDefinitionsWrapper({
     });
 
     for (const [actionIndex, action] of actionSets.entries()) {
-      const { domain, isDomainAllowed } = domainResults[actionIndex];
+      const { domain, spec, refusal } = domainResults[actionIndex];
       const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
 
       const legacyDomain = legacyDomainEncode(action.metadata.domain);
       const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-      if (!isDomainAllowed) {
-        logger.warn(
-          `[Actions] Domain "${action.metadata.domain}" not in allowedDomains. ` +
-            `Add it to librechat.yaml actions.allowedDomains to enable this action.`,
-        );
+      if (!spec) {
+        logger.warn(refusal);
         continue;
       }
 
-      const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-      if (!validationResult.spec || !validationResult.serverUrl) {
-        logger.warn(`[Actions] Invalid OpenAPI spec for domain: ${domain}`);
-        continue;
-      }
-
-      const { functionSignatures } = openapiToFunction(validationResult.spec, true);
+      const { functionSignatures } = openapiToFunction(spec, true);
 
       for (const sig of functionSignatures) {
         const toolName = `${sig.name}${actionDelimiter}${normalizedDomain}`;
@@ -1211,6 +1208,11 @@ async function loadToolDefinitionsWrapper({
     }
   }
 
+  const areaContext = imageAreaToolContext(req, filteredTools);
+  if (areaContext) {
+    dynamicToolContextMap.image_area = areaContext;
+  }
+
   approvalMetadata.attach(toolDefinitions);
   return {
     toolRegistry,
@@ -1224,6 +1226,8 @@ async function loadToolDefinitionsWrapper({
     deferredToolsEnabled,
     agentBuilderEnabled,
     artifactToolsEnabled,
+    scheduleToolsEnabled,
+    subscribeToolsEnabled,
     mcpToolAliases,
     mcpSignIns,
     actionsEnabled,
@@ -1381,7 +1385,7 @@ async function loadAgentTools({
     tools: _agentTools,
   });
   const preparedActionSnapshot = await prepareActionSnapshotForTools({
-    agentId: agent.id,
+    agent,
     toolNames: _agentTools,
     filters: req.config?.filters,
     decrypt: true,
@@ -1467,6 +1471,7 @@ async function loadAgentTools({
       tool_resources,
       processFileURL,
       uploadImageBuffer,
+      readRemoteFileBuffer,
       returnMetadata: true,
       mcpPermissionContext,
       requestScopedConnections: getMCPRequestContext(req, res),
@@ -1603,34 +1608,13 @@ async function loadAgentTools({
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const { domain, isDomainAllowed } = domainResults[index];
+    const { domain, spec } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    if (!isDomainAllowed) {
+    if (!spec) {
       continue;
-    }
-
-    // Validate and parse OpenAPI spec once per action set
-    const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-    if (!validationResult.spec || !validationResult.serverUrl) {
-      continue;
-    }
-
-    // SECURITY: Validate the domain from the spec matches the stored domain
-    // This is defense-in-depth to prevent any stored malicious actions
-    const domainValidation = validateActionDomain(
-      action.metadata.domain,
-      validationResult.serverUrl,
-    );
-    if (!domainValidation.isValid) {
-      logger.error(`Domain mismatch in stored action: ${domainValidation.message}`, {
-        userId: req.user.id,
-        agent_id: agent.id,
-        action_id: action.action_id,
-      });
-      continue; // Skip this action rather than failing the entire request
     }
 
     const encrypted = {
@@ -1639,10 +1623,7 @@ async function loadAgentTools({
     };
 
     // Process the OpenAPI spec once per action set
-    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(
-      validationResult.spec,
-      true,
-    );
+    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(spec, true);
 
     registerActionTools({
       toolToAction,
@@ -1689,6 +1670,7 @@ async function loadAgentTools({
       useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
       allowedDomains: appConfig?.actions?.allowedDomains,
+      operatorDomains: appConfig?.config?.actions?.allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
@@ -1843,47 +1825,24 @@ async function loadToolsForExecution({
   if (actionsEnabled === undefined) {
     actionsEnabled = enabledCapabilities.has(AgentCapabilities.actions);
   }
-  /** Short-circuits before the role read, so an agent without `execute_code` or a
-   *  deployment with the capability off pays nothing for the check. */
-  const codeExecutionAllowed =
-    enabledCapabilities?.has(AgentCapabilities.execute_code) === true &&
-    agent?.tools?.includes(Tools.execute_code) === true &&
-    (await checkToolRolePermission({
-      req,
-      user: req?.user,
-      permissionType: PermissionTypes.RUN_CODE,
-      getRoleByName,
-      context: 'loadToolsForExecution',
-    }));
-
-  /** Resolve the trusted endpoint/profile from the actually executing agent under the
-   * same per-agent rule as initialization, including the conversation's "No workspace"
-   * decision. This stays per-agent across handoffs and subagents; no graph-global
-   * stateful flag or model-supplied value is consulted. */
-  const { codeEnvAvailable: codeExecutionEnabled, context: baseCodeExecutionContext } =
-    resolveAgentCodeExecution(
-      withRequestCodeInputs({
-        req,
-        agent,
-        requestBody: runtimeRequestBody,
-        codeExecutionAvailable: codeExecutionAllowed,
-        statefulSessionsAvailable:
-          enabledCapabilities?.has(AgentCapabilities.stateful_code_sessions) === true,
-        conversationId: conversationId ?? runtimeRequestBody?.conversationId,
-      }),
-    );
-  const codeExecutionContext = await resolveCodeExecutionWorkspaceContext({
-    context: baseCodeExecutionContext,
-    requiresLiveCapabilities: requiresCodeWorkspaceCapabilities(toolNames),
-    requestedSelections: runtimeRequestBody?.codeWorkspaces,
-    persistedSelections: req.resolvedConversation?.codeWorkspaces,
-    environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
+  const {
+    context: codeExecutionContext,
+    codeExecutionEnabled,
+    unavailable,
+  } = await resolveToolBatchRoute({
+    req,
+    agent,
+    toolNames,
+    signal,
+    conversationId,
+    requestBody: runtimeRequestBody,
+    capabilities: enabledCapabilities,
+    shared: runFileCodeExecutionContext,
+    started: provisionContext,
+    getRoleByName,
     getAppConfig,
+    resolveWorkspace: resolveCodeExecutionWorkspaceContext,
   });
-  Object.assign(
-    codeExecutionContext,
-    resolveRunFileCodeExecutionContext(codeExecutionContext, runFileCodeExecutionContext),
-  );
   configurable.codeExecutionContext = codeExecutionContext;
 
   const isPTC =
@@ -1901,7 +1860,7 @@ async function loadToolsForExecution({
   const preparedActionSnapshot =
     agent && actionsEnabled
       ? await prepareActionSnapshotForTools({
-          agentId: agent.id,
+          agent,
           toolNames: preflightActionToolNames,
           filters: req.config?.filters,
           decrypt: true,
@@ -2125,6 +2084,7 @@ async function loadToolsForExecution({
         tool_resources,
         processFileURL,
         uploadImageBuffer,
+        readRemoteFileBuffer,
         returnMetadata: true,
         mcpAvailableTools,
         /** Initialization's COMPLETE audit snapshot — reused so a transient
@@ -2155,7 +2115,6 @@ async function loadToolsForExecution({
     const actionTools = await loadActionToolsForExecution({
       req,
       res,
-      agent,
       appConfig,
       streamId,
       jobCreatedAt,
@@ -2191,6 +2150,7 @@ async function loadToolsForExecution({
     configurable,
     mcpSignIns,
     mcpRefused: selection.mcpRefused,
+    unavailable,
     loadedTools: allLoadedTools,
   };
 }
@@ -2200,7 +2160,6 @@ async function loadToolsForExecution({
  * @param {Object} params
  * @param {ServerRequest} params.req - The request object
  * @param {ServerResponse} params.res - The response object
- * @param {Object} params.agent - The agent object
  * @param {Object} params.appConfig - App configuration
  * @param {string|null} params.streamId - Stream ID
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted tool events
@@ -2211,7 +2170,6 @@ async function loadToolsForExecution({
 async function loadActionToolsForExecution({
   req,
   res,
-  agent,
   appConfig,
   streamId,
   jobCreatedAt,
@@ -2244,35 +2202,13 @@ async function loadActionToolsForExecution({
   for (let index = 0; index < actionSets.length; index++) {
     const action = actionSets[index];
     const storedAction = storedActions[index];
-    const { domain, isDomainAllowed } = domainResults[index];
+    const { domain, spec, refusal } = domainResults[index];
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    if (!isDomainAllowed) {
-      logger.warn(
-        `[Actions] Domain "${action.metadata.domain}" not in allowedDomains. ` +
-          `Add it to librechat.yaml actions.allowedDomains to enable this action.`,
-      );
-      continue;
-    }
-
-    const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-    if (!validationResult.spec || !validationResult.serverUrl) {
-      logger.warn(`[Actions] Invalid OpenAPI spec for domain: ${domain}`);
-      continue;
-    }
-
-    const domainValidation = validateActionDomain(
-      action.metadata.domain,
-      validationResult.serverUrl,
-    );
-    if (!domainValidation.isValid) {
-      logger.error(`Domain mismatch in stored action: ${domainValidation.message}`, {
-        userId: req.user.id,
-        agent_id: agent.id,
-        action_id: action.action_id,
-      });
+    if (!spec) {
+      logger.warn(refusal);
       continue;
     }
 
@@ -2281,10 +2217,7 @@ async function loadActionToolsForExecution({
       oauth_client_secret: storedAction.metadata.oauth_client_secret,
     };
 
-    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(
-      validationResult.spec,
-      true,
-    );
+    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(spec, true);
 
     registerActionTools({
       toolToAction,
@@ -2323,6 +2256,7 @@ async function loadActionToolsForExecution({
       useSSRFProtection: true,
       allowedAddresses,
       allowedDomains,
+      operatorDomains: appConfig?.config?.actions?.allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });

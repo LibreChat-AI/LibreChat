@@ -8,6 +8,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { promptsCategoryAtom } from '~/components/Prompts/store';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
 import { usePromptGroupsContext } from '~/Providers';
+import CategoryIcon from '../utils/CategoryIcon';
 import { VirtualGrid } from '~/components/ui';
 import { promptHref } from '../utils/links';
 import ChatGroupItem from './ChatGroupItem';
@@ -58,6 +59,11 @@ export default function List({
             <Tile
               key={group._id}
               icon={SectionIcons.prompts}
+              mark={
+                group.category ? (
+                  <CategoryIcon category={group.category} className="size-5" />
+                ) : undefined
+              }
               title={group.name}
               description={group.oneliner || group.productionPrompt?.prompt || ''}
               to={promptHref(true, group._id ?? '')}

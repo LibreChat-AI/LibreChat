@@ -35,11 +35,33 @@ function ItemChip({
   onRemove,
 }: ItemChipProps): React.JSX.Element {
   const localize = useLocalize();
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const { edit, reply } = item;
   const Icon = item.kind === 'skill' ? SectionIcons.skills : TextQuote;
 
   return (
     <Chip
-      label={item.label}
+      label={
+        edit ? (
+          <button
+            ref={chipRef}
+            type="button"
+            onClick={() => chipRef.current && edit(chipRef.current)}
+            aria-label={localize(reply ? 'com_ui_quote_reply_edit' : 'com_ui_quote_reply_write', {
+              0: item.label,
+            })}
+            aria-haspopup="dialog"
+            className="focus-visible:ring-focus-control block w-full min-w-0 rounded-sm text-start outline-hidden focus-visible:ring-2"
+          >
+            <span className={cn('block truncate', reply && 'text-text-tertiary text-xs')}>
+              {item.label}
+            </span>
+            {reply && <span className="text-text-primary block truncate">{reply}</span>}
+          </button>
+        ) : (
+          item.label
+        )
+      }
       title={item.title}
       icon={<Icon className="h-4 w-4" aria-hidden="true" />}
       onRemove={onRemove}
@@ -193,7 +215,7 @@ function Tray({
     }
     quoteFocusIndexRef.current = null;
     const buttons = chipListRef.current?.querySelectorAll<HTMLButtonElement>(
-      '[data-testid="composer-chip-quote"] button',
+      '[data-testid="composer-chip-quote"] > button',
     );
     if (buttons?.length) {
       buttons[Math.min(index, buttons.length - 1)].focus();

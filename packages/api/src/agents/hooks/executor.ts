@@ -1,16 +1,18 @@
+import { spawnSync } from 'node:child_process';
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
-import { spawn, spawnSync } from 'node:child_process';
 import { BashExecutionToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
 import type { HookEvent, HookOutput, ToolDecision, StopDecision } from '@librechat/agents';
 import type { PluginHookExecutor, PluginHookExecutionRequest } from './runtime';
 import type { PluginHookCapabilities } from './compatibility';
 import type { PluginHookHandler } from './schema';
+import type { ProcessResult } from './process';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { describeExit, runProcess } from './process';
+import { PluginHookFailure } from './guard';
 import { windowsCommand } from './windows';
-import { createReaper } from './reaper';
 
-const MAX_CAPTURED_STREAM_BYTES = 1_048_576;
 const MAX_REASON_LENGTH = 2_000;
 const MAX_ADDITIONAL_CONTEXT_LENGTH = 32_768;
 const KILL_GRACE_MS = 5_000;
@@ -27,7 +29,8 @@ const STOP_DECISIONS: ReadonlySet<string> = new Set<StopDecision>(['continue', '
 const TOOL_INPUT_DECISIONS: ReadonlySet<string> = new Set([...TOOL_DECISIONS, 'approve', 'block']);
 const STOP_INPUT_DECISIONS: ReadonlySet<string> = STOP_DECISIONS;
 const STDOUT_CONTEXT_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'UserPromptSubmit']);
-const PASSTHROUGH_ENV_VARS = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ'] as const;
+/** PowerShell needs `PATHEXT` to find and run programs. */
+const PASSTHROUGH_ENV_VARS = ['PATH', 'PATHEXT', 'HOME', 'LANG', 'LC_ALL', 'TZ'] as const;
 
 interface EventTraits {
   /** Whether the matcher queries a runtime tool name, enabling alias translation. */
@@ -398,77 +401,6 @@ function buildInvocation(
   return { executable: 'bash', argv: ['-c', command, 'bash', ...args] };
 }
 
-interface CapturedStream {
-  chunks: Buffer[];
-  bytes: number;
-}
-
-function appendCapped(stream: CapturedStream, chunk: Buffer): void {
-  const remaining = MAX_CAPTURED_STREAM_BYTES - stream.bytes;
-  if (remaining <= 0) {
-    return;
-  }
-  const kept = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
-  stream.chunks.push(kept);
-  stream.bytes += kept.byteLength;
-}
-
-function capturedText(stream: CapturedStream): string {
-  return Buffer.concat(stream.chunks).toString('utf8');
-}
-
-function runCommand(
-  invocation: ShellInvocation,
-  payload: string,
-  env: NodeJS.ProcessEnv,
-  cwd: string,
-  signal: AbortSignal,
-  killGraceMs: number,
-): Promise<CommandCompletion> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(invocation.executable, invocation.argv, {
-      cwd,
-      env,
-      detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const stdout: CapturedStream = { chunks: [], bytes: 0 };
-    const stderr: CapturedStream = { chunks: [], bytes: 0 };
-    const reaper = createReaper(child, killGraceMs);
-    const onAbort = (): void => reaper.reap();
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      appendCapped(stdout, chunk);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      appendCapped(stderr, chunk);
-    });
-    child.on('error', (error) => {
-      signal.removeEventListener('abort', onAbort);
-      reject(error);
-    });
-    /**
-     * Swept at `exit` as well as `close`: a backgrounded descendant holding
-     * the captured pipes delays `close` until it dies, so the exit-time
-     * sweep is what keeps a successful hook from stalling on its own
-     * unsupported worker.
-     */
-    child.on('exit', () => {
-      reaper.sweep();
-    });
-    child.on('close', (code) => {
-      signal.removeEventListener('abort', onAbort);
-      reaper.sweep();
-      resolve({ code, stdout: capturedText(stdout), stderr: capturedText(stderr) });
-    });
-    child.stdin.on('error', () => {
-      /* A handler that never reads stdin closes the pipe early; EPIPE is not a failure. */
-    });
-    child.stdin.end(payload);
-  });
-}
-
 function truncate(value: string, limit: number): string {
   return value.length > limit ? value.slice(0, limit) : value;
 }
@@ -587,12 +519,27 @@ function normalizeOutput(
   return output;
 }
 
+function parseObject(source: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(source);
+    return isPlainObject(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the output names a decision in either dialect, usable or not. */
+function namesDecision(raw: Record<string, unknown>): boolean {
+  const specific = isPlainObject(raw.hookSpecificOutput) ? raw.hookSpecificOutput : {};
+  return (raw.decision ?? specific.permissionDecision ?? undefined) !== undefined;
+}
+
+/** Throws a `PluginHookFailure` when the finished command gave no answer. */
 function parseCompletion(
   completion: CommandCompletion,
   request: PluginHookExecutionRequest,
   options: CommandExecutorOptions,
 ): HookOutput {
-  const label = `[pluginHooks] ${request.pluginId} ${request.sourceEvent}`;
   if (completion.code === BLOCKING_EXIT_CODE) {
     const reason = truncate(completion.stderr.trim(), MAX_REASON_LENGTH);
     const exitTwo = EVENT_TRAITS[request.targetEvent].exitTwo;
@@ -606,31 +553,28 @@ function parseCompletion(
     return { preventContinuation: true, ...(reason && { stopReason: reason }) };
   }
   if (completion.code !== 0) {
-    logger.warn(
-      `${label}: command exited with code ${completion.code}: ${truncate(
-        completion.stderr.trim(),
-        MAX_REASON_LENGTH,
-      )}`,
-    );
-    return {};
+    throw new PluginHookFailure(describeExit(completion.code));
   }
   const stdout = completion.stdout.trim();
   if (!stdout) {
     return {};
   }
   if (stdout.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(stdout);
-      if (isPlainObject(parsed)) {
-        return sanitizeOutput(normalizeOutput(parsed, request), request, options);
-      }
-    } catch (error) {
-      logger.warn(`${label}: stdout is not valid JSON and was ignored`, error);
-      return {};
+    const parsed = parseObject(stdout);
+    if (parsed === undefined) {
+      throw new PluginHookFailure('wrote output that is not valid JSON');
     }
+    const output = sanitizeOutput(normalizeOutput(parsed, request), request, options);
+    if (request.targetEvent === 'PreToolUse' && !('decision' in output) && namesDecision(parsed)) {
+      throw new PluginHookFailure('gave a decision this event does not know');
+    }
+    return output;
   }
   if (STDOUT_CONTEXT_EVENTS.has(request.sourceEvent)) {
     return { additionalContext: truncate(stdout, MAX_ADDITIONAL_CONTEXT_LENGTH) };
+  }
+  if (request.targetEvent === 'PreToolUse') {
+    throw new PluginHookFailure('wrote output that is no answer');
   }
   return {};
 }
@@ -639,9 +583,9 @@ function parseCompletion(
  * Runs `command` hook handlers as child processes outside the LibreChat API
  * process, mirroring Claude Code's contract: the event payload arrives as
  * JSON on stdin, exit 0 with JSON stdout returns a (sanitized) hook output,
- * exit 2 blocks with stderr as the reason, and any other exit is logged and
- * ignored. Failure to start denies decision-bearing events; observation-only
- * events and cancellation remain nonblocking. Commands run from the plugin
+ * exit 2 blocks with stderr as the reason, and anything else rejects with a
+ * `PluginHookFailure`. Failure to start denies decision-bearing events;
+ * observation-only events and cancellation remain nonblocking. Commands run from the plugin
  * root with a minimal allowlisted environment plus `PLUGIN_ROOT`/`PLUGIN_DATA`.
  *
  * SECURITY: deployment plugins are operator-installed code, the same trust
@@ -653,34 +597,30 @@ export function createCommandExecutor(options: CommandExecutorOptions): PluginHo
     capabilities: commandExecutorCapabilities,
     async execute(request, signal) {
       const invocation = buildInvocation(request, options);
-      if (invocation === undefined || signal.aborted) {
+      if (signal.aborted) {
         return {};
+      }
+      if (invocation === undefined) {
+        throw new PluginHookFailure('has no command for this system');
       }
       const env = buildCommandEnv(options, request.handler.allowedEnvVars);
       let payload: string;
       try {
         payload = JSON.stringify(request.payload);
-      } catch (error) {
-        logger.warn(
-          `[pluginHooks] ${request.pluginId} ${request.sourceEvent}: payload could not be serialized`,
-          error,
-        );
-        return {};
+      } catch {
+        throw new PluginHookFailure('could not be given the event as JSON');
       }
+      let result: ProcessResult;
       try {
-        const completion = await runCommand(
-          invocation,
-          payload,
+        result = await runProcess({
+          command: invocation.executable,
+          args: invocation.argv,
+          cwd: options.pluginRoot,
           env,
-          options.pluginRoot,
+          input: payload,
           signal,
-          options.killGraceMs ?? KILL_GRACE_MS,
-        );
-        if (signal.aborted) {
-          logger.warn(`[pluginHooks] ${request.pluginId} ${request.sourceEvent}: command aborted`);
-          return {};
-        }
-        return parseCompletion(completion, request, options);
+          killGraceMs: options.killGraceMs ?? KILL_GRACE_MS,
+        });
       } catch (error) {
         if (signal.aborted) {
           logger.warn(`[pluginHooks] ${request.pluginId} ${request.sourceEvent}: command aborted`);
@@ -688,13 +628,23 @@ export function createCommandExecutor(options: CommandExecutorOptions): PluginHo
         }
         logger.warn(
           `[pluginHooks] ${request.pluginId} ${request.sourceEvent}: command failed to run`,
-          error,
+          getSafeErrorMetadata(error),
         );
         const decision = EVENT_TRAITS[request.targetEvent].exitTwo;
         return decision === 'prevent'
           ? {}
           : { decision, reason: 'Plugin hook command could not start' };
       }
+      if (signal.aborted) {
+        logger.warn(`[pluginHooks] ${request.pluginId} ${request.sourceEvent}: command aborted`);
+        return {};
+      }
+      const completion: CommandCompletion = {
+        code: result.code,
+        stdout: result.stdout.toString('utf8'),
+        stderr: result.stderr.toString('utf8'),
+      };
+      return parseCompletion(completion, request, options);
     },
   };
 }

@@ -3,6 +3,7 @@ import { HumanMessage } from '@librechat/agents/langchain';
 import {
   FileSources,
   EModelEndpoint,
+  hasModelReadableText,
   isBedrockDocumentType,
   resolveTurnLLMDeliveryPath,
 } from 'librechat-data-provider';
@@ -25,6 +26,7 @@ import {
 } from '../attachments';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
+import { isGeneratedFileContext } from '~/files/upload/routing';
 import { countTokens } from '~/utils/tokenizer';
 
 type ContentBlock = Exclude<BaseMessage['content'], string>[number];
@@ -153,7 +155,10 @@ export function createRunFileMessageEncoder(
       if (deliveryPath === 'none') {
         continue;
       }
-      if (deliveryPath === 'text' && !file.text) {
+      if (deliveryPath === 'text' && !hasModelReadableText(file)) {
+        if (file.textFormat === 'html' || isGeneratedFileContext(file.context)) {
+          continue;
+        }
         throw new Error(
           `Shared file "${file.filename}" requires extracted text for this agent. Attach a text version or use an agent that supports the original file.`,
         );

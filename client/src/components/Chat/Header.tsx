@@ -23,6 +23,7 @@ import ExportAndShareMenu from './ExportAndShareMenu';
 import SubagentThreadLink from './SubagentThreadLink';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useHandoffAction } from './Handoff/action';
+import { UpdateButton } from '~/components/Update';
 import { OpenInSlack, SlackChip } from './Slack';
 import { PullRequestChip } from './PullRequest';
 import BookmarkMenu from './Menus/BookmarkMenu';
@@ -192,6 +193,7 @@ function Header({
       </div>
 
       <div className={cn('flex shrink-0 items-center gap-2', hiddenBehindNav)}>
+        {isSmallScreen && <UpdateButton header />}
         {slack && <OpenInSlack channel={slack} compact={isSmallScreen} />}
         {showTemporaryChat && <TemporaryChatIndicator />}
         {!isNewChat && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}

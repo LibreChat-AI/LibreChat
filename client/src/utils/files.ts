@@ -118,6 +118,24 @@ export const invalidateRecentFiles = (queryClient: QueryClient): void => {
   });
 };
 
+/** When to look again for a move to Trash that outlasts the request that started it. */
+const PENDING_REFRESH_MS = [10_000, 60_000];
+
+/**
+ * After the server moved files to Trash on its own. The file list does not refetch on mount, so it
+ * is refetched even while the Files panel is closed, and again later while the move is `pending`.
+ */
+export const refreshFileLists = (queryClient: QueryClient, pending = false): void => {
+  queryClient.invalidateQueries({ queryKey: [QueryKeys.files], refetchType: 'all' });
+  invalidateRecentFiles(queryClient);
+  queryClient.invalidateQueries({ queryKey: [QueryKeys.trashedFiles], refetchType: 'all' });
+  if (pending) {
+    for (const delay of PENDING_REFRESH_MS) {
+      setTimeout(() => refreshFileLists(queryClient), delay);
+    }
+  }
+};
+
 /**
  * Adds a file to the query cache
  */

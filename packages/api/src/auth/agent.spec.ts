@@ -168,6 +168,12 @@ describe('createSSRFSafeNodeProxyAgent', () => {
 });
 
 describe('createSSRFSafeProxyAgent', () => {
+  it.each(['socks4', 'socks5', 'socks5h'])('says a %s proxy is not supported here', (scheme) => {
+    expect(() => createSSRFSafeProxyAgent(`${scheme}://127.0.0.1:1080`, undefined)).toThrow(
+      'SOCKS proxies are not supported for requests whose address is checked',
+    );
+  });
+
   it('tunnels to the checked IP and blocks private resolutions before contacting the proxy', async () => {
     const targets: string[] = [];
     const proxy = http.createServer();

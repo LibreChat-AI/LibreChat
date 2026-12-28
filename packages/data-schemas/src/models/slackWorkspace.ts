@@ -10,6 +10,10 @@ export interface SlackWorkspaceRecord extends Omit<SlackWorkspace, 'lastEventAt'
   lastEventAt?: Date;
   installOrder: number;
   removedAt?: Date;
+  /** Who set the workspace up; unknown for those from before it was stored. */
+  createdBy?: string;
+  /** What an unfinished save holds out of effect; read it with `isSlackShareHeld`. */
+  revoking?: string[];
   /** Raised to change the document, so that an older server's transaction on it conflicts. */
   authorityWrites?: number;
   /**
@@ -49,12 +53,34 @@ export interface SlackInstallGeneration {
   name?: string;
   encryptedClientSecret?: string;
   encryptedSigningSecret?: string;
+  /** When the signing secret was last saved. */
+  secretSavedAt?: Date;
+  /** When Slack's signed address check last matched `encryptedSigningSecret`. */
+  eventsVerifiedAt?: Date;
   /** Tenant owning active workspaces for this app on the global `#owner` sentinel row. */
   ownerTenant?: string;
   /** True while the first workspace activation or transfer for this app is still settling. */
   unchecked?: boolean;
   /** Lease deadline for an unchecked `#owner` claim so cleanup never deletes an in-flight install. */
   claimExpiresAt?: Date;
+}
+
+/** An address check no saved secret had signed when it arrived. */
+export interface SlackHeldCheck {
+  /** Its arrival: it was fresh then, however much later its secret is saved. */
+  at: Date;
+  timestamp: string;
+  signature: string;
+  /** The signed bytes in base64. */
+  body: string;
+}
+
+/** An organization that is creating a Slack app: until `expiresAt` its address checks are answered. */
+export interface SlackSetupRecord {
+  tenantId?: string;
+  partition: string;
+  expiresAt: Date;
+  checks?: SlackHeldCheck[];
 }
 
 export function createSlackWorkspaceModel(
@@ -75,6 +101,8 @@ export function createSlackWorkspaceModel(
       installOrder: { type: Number, required: true },
       authorityWrites: { type: Number, default: 0 },
       removedAt: Date,
+      createdBy: String,
+      revoking: { type: [String], default: undefined },
       managers: {
         type: new Schema(
           {
@@ -142,6 +170,8 @@ export function createSlackInstallGenerationModel(
     name: { type: String, trim: true, maxlength: 100 },
     encryptedClientSecret: { type: String, select: false },
     encryptedSigningSecret: { type: String, select: false },
+    secretSavedAt: Date,
+    eventsVerifiedAt: Date,
     ownerTenant: String,
     unchecked: Boolean,
     claimExpiresAt: Date,
@@ -154,4 +184,32 @@ export function createSlackInstallGenerationModel(
     mongoose.models.SlackInstallGeneration ??
     mongoose.model<SlackInstallGeneration>('SlackInstallGeneration', schema)
   );
+}
+
+export function createSlackSetupModel(
+  mongoose: typeof import('mongoose'),
+): Model<SlackSetupRecord> {
+  const schema = new Schema<SlackSetupRecord>({
+    tenantId: String,
+    partition: { type: String, required: true },
+    expiresAt: { type: Date, required: true },
+    checks: {
+      type: [
+        new Schema(
+          {
+            at: { type: Date, required: true },
+            timestamp: { type: String, required: true },
+            signature: { type: String, required: true },
+            body: { type: String, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+  });
+  schema.index({ partition: 1 }, { unique: true });
+  schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+  applyTenantIsolation(schema);
+  return mongoose.models.SlackSetup ?? mongoose.model<SlackSetupRecord>('SlackSetup', schema);
 }

@@ -4,6 +4,7 @@ import {
   ConversationImportError,
   assertConversationImportWriteSize,
   executeConversationImportWrites,
+  importDates,
   isConversationImportError,
   runIsolatedConversationImports,
   stripCopiedConversationFields,
@@ -229,5 +230,29 @@ describe('conversation import writes', () => {
         stage: () => {},
       }),
     ).toThrow(ConversationImportError);
+  });
+
+  it('ignores non-primitive createdAt objects and maps schema CastError causes to 400 on write', async () => {
+    const dates = importDates([{ createdAt: { toString: 1, valueOf: 1 } as unknown as string }]);
+    expect(Number.isFinite(dates.createdAt.getTime())).toBe(true);
+
+    const castErr = Object.assign(new Error('Cast to Number failed'), { name: 'CastError' });
+    const wrappedErr = new Error('Failed to save conversations in bulk.', { cause: castErr });
+    const deleteMessages = jest.fn(async () => {});
+    const deleteConversations = jest.fn(async () => {});
+
+    await expect(
+      executeConversationImportWrites({
+        saveConversations: async () => {
+          throw wrappedErr;
+        },
+        saveMessages: async () => {},
+        updateTagCounts: async () => {},
+        deleteMessages,
+        deleteConversations,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(deleteMessages).toHaveBeenCalledTimes(1);
+    expect(deleteConversations).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,9 +1,11 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
+  EModelEndpoint,
   isOpenAILikeProvider,
   isBedrockDocumentType,
   bedrockDocumentFormats,
+  isNativelyReadableText,
   isAnthropicDocumentType,
   isDocumentSupportedProvider,
   isAnthropicTextDocumentType,
@@ -42,9 +44,12 @@ import {
   skipMissingAttachment,
   getConfiguredFileSizeLimit,
 } from './utils';
+import { isGeneratedFileContext } from '~/files/upload/routing';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isProviderEndpoint } from '~/files/route';
 import { isBinaryBuffer } from '~/skills/binary';
 import { runGuardedEncode } from './memoryGuard';
 
@@ -72,7 +77,54 @@ export type DocumentInputFile = Pick<
   | 'bytes'
   | 'type'
   | 'metadata'
->;
+> & {
+  context?: IMongoFile['context'];
+};
+
+/** Whether this file was produced by code execution or another tool rather than uploaded. */
+function isGeneratedFile(file: DocumentInputFile): boolean {
+  if (isGeneratedFileContext(file.context)) {
+    return true;
+  }
+  const metadata = file.metadata as
+    | (IMongoFile['metadata'] & {
+        codeOutput?: unknown;
+        runFile?: unknown;
+        mcpFileTransfer?: unknown;
+      })
+    | null
+    | undefined;
+  return (
+    metadata?.codeOutput != null || metadata?.runFile != null || metadata?.mcpFileTransfer != null
+  );
+}
+
+function normalizeMimeType(mimeType: string | null | undefined): string {
+  return (mimeType ?? '').split(';', 1)[0].trim().toLowerCase();
+}
+
+/** Whether a generated file is a non-PDF binary that OpenAI Chat Completions rejects as a file part. */
+function isUnsupportedGeneratedChatCompletionsDocument(file: DocumentInputFile): boolean {
+  if (!isGeneratedFile(file)) {
+    return false;
+  }
+  const mimeType = normalizeMimeType(file.type);
+  return mimeType !== 'application/pdf' && !isNativelyReadableText(mimeType);
+}
+
+/** Whether this call targets OpenAI-compatible Chat Completions (not Responses API, Azure, or Claude). */
+function isOpenAIChatCompletions(
+  provider: string,
+  useResponsesApi?: boolean | null,
+  model?: string | null,
+): boolean {
+  return (
+    !useResponsesApi &&
+    isOpenAILikeProvider(provider) &&
+    provider !== Providers.AZURE &&
+    !usesAnthropicDocumentCapabilities(provider, model)
+  );
+}
 
 /** The longest document name LibreChat sends to Bedrock. */
 const BEDROCK_DOCUMENT_NAME_LIMIT = 200;
@@ -352,8 +404,9 @@ function formatSharedDocumentBlock(
   mimeType: string,
   content: string,
   filename: string | undefined,
+  isGenerated = false,
 ): SharedDocumentBlock | OpenAITextDocumentBlock {
-  if (isAnthropicTextDocumentType(mimeType)) {
+  if (isAnthropicTextDocumentType(mimeType) || (isGenerated && isNativelyReadableText(mimeType))) {
     return formatTextDocument(content, filename);
   }
   return {
@@ -390,42 +443,66 @@ function filterSharedDocumentFiles(
   files: DocumentInputFile[],
   formats: Set<string>,
 ): DocumentInputFile[] {
-  if (formats.size < 2 || !formats.has(Providers.BEDROCK)) {
+  if (formats.size < 2) {
     return files;
   }
-  const readable: DocumentInputFile[] = [];
-  const skipped: string[] = [];
-  for (const file of files) {
-    if (isAnthropicTextDocumentType(file.type) || isBedrockDocumentType(file.type)) {
-      readable.push(file);
-    } else {
-      skipped.push(`"${file.filename}" (${file.type})`);
+  let current = files;
+  if (formats.has(Providers.BEDROCK)) {
+    const readable: DocumentInputFile[] = [];
+    const skipped: string[] = [];
+    for (const file of current) {
+      if (isAnthropicTextDocumentType(file.type) || isBedrockDocumentType(file.type)) {
+        readable.push(file);
+      } else {
+        skipped.push(`"${file.filename}" (${file.type})`);
+      }
     }
+    if (skipped.length) {
+      logger.warn(
+        `Skipping attachment(s) a Bedrock agent in this conversation cannot read: ${skipped.join(', ')}`,
+      );
+    }
+    current = readable;
   }
-  if (skipped.length) {
-    logger.warn(
-      `Skipping attachment(s) a Bedrock agent in this conversation cannot read: ${skipped.join(', ')}`,
-    );
+  if (formats.has('completions')) {
+    const readable: DocumentInputFile[] = [];
+    const skipped: string[] = [];
+    for (const file of current) {
+      if (isUnsupportedGeneratedChatCompletionsDocument(file)) {
+        skipped.push(`"${file.filename}" (${file.type})`);
+      } else {
+        readable.push(file);
+      }
+    }
+    if (skipped.length) {
+      logger.warn(
+        `Skipping generated binary attachment(s) unsupported by OpenAI Chat Completions: ${skipped.join(', ')}`,
+      );
+    }
+    current = readable;
   }
-  return readable;
+  return current;
 }
 
 /** The limits one provider checks before it takes a document. */
 interface DocumentCheck {
   provider: Providers;
+  endpoint?: string;
   model?: string;
   fileSizeLimit?: number;
 }
 
-/** Bedrock and Anthropic limits depend on the model, so other providers' checks ignore it. */
-const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string => {
+/** Bedrock and Anthropic limits depend on the model, so other providers' checks ignore it. A custom
+ * endpoint's own limits differ from the provider's. */
+const getCheckKey = ({ provider, endpoint, model, fileSizeLimit }: DocumentCheck): string => {
   let modelKey = '';
   if (provider === Providers.BEDROCK) {
     modelKey = model ?? '';
   } else if (provider === Providers.ANTHROPIC) {
     modelKey = String(getAnthropicPdfPageLimit(model));
   }
-  return `${provider}:${modelKey}:${fileSizeLimit ?? ''}`;
+  const ownEndpoint = isProviderEndpoint(endpoint ?? provider);
+  return `${provider}:${ownEndpoint}:${modelKey}:${fileSizeLimit ?? ''}`;
 };
 
 /**
@@ -445,14 +522,12 @@ function getReaderChecks(
       continue;
     }
     const provider = recipient.provider as Providers;
+    const endpoint = recipient.endpoint ?? undefined;
     const check: DocumentCheck = {
       provider,
+      endpoint,
       model: recipient.model_parameters?.model ?? recipient.model ?? undefined,
-      fileSizeLimit: getConfiguredFileSizeLimit(req, {
-        provider,
-        endpoint: recipient.endpoint ?? undefined,
-        explicit: provider === Providers.BEDROCK,
-      }),
+      fileSizeLimit: getConfiguredFileSizeLimit(req, { provider, endpoint }),
     };
     checks.set(getCheckKey(check), check);
   }
@@ -470,13 +545,23 @@ async function validateForReaders(
   size: number,
   buffer?: Buffer,
   pdfPageCount?: PdfPageCountConfig,
+  vertex?: boolean,
 ): Promise<number | undefined> {
   let pages: number | undefined;
   const isPdf = mimeType === 'application/pdf';
-  for (const { provider, model, fileSizeLimit } of checks) {
+  for (const { provider, endpoint, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
     if (isPdf && buffer) {
-      const pdf = await validatePdf(buffer, size, provider, fileSizeLimit, model, pdfPageCount);
+      const route = { endpoint, vertex };
+      const pdf = await validatePdf(
+        buffer,
+        size,
+        provider,
+        fileSizeLimit,
+        model,
+        pdfPageCount,
+        route,
+      );
       pages ??= pdf.pageCount;
       validation = pdf;
     } else if (provider === Providers.BEDROCK) {
@@ -506,6 +591,7 @@ function formatDocumentBlock(
   filename: string | undefined,
   useResponsesApi: boolean | undefined,
   model?: string,
+  isGenerated = false,
 ): DocumentBlock | null {
   if (provider === Providers.ANTHROPIC) {
     const source = getAnthropicDocumentSource(mimeType, content);
@@ -555,6 +641,11 @@ function formatDocumentBlock(
   }
 
   if (isOpenAILikeProvider(provider) && provider !== Providers.AZURE) {
+    if (isGenerated && normalizeMimeType(mimeType) !== 'application/pdf') {
+      return isNativelyReadableText(mimeType)
+        ? formatTextDocument(content, resolvedFilename)
+        : null;
+    }
     return {
       type: 'file',
       file: {
@@ -570,35 +661,58 @@ function formatDocumentBlock(
 /**
  * Filters out files the provider's document path cannot send to the model.
  * Claude rejects non-PDF binary documents with a 400 that recurs on every retry,
- * including when it is reached through an OpenAI-compatible gateway. Unsupported
- * types are skipped instead of bricking the conversation.
+ * including when it is reached through an OpenAI-compatible gateway. OpenAI Chat
+ * Completions accepts only PDF as `file.file_data`, so generated non-PDF binaries
+ * (code outputs, tool artifacts) are also skipped there while Responses API keeps
+ * its existing behavior.
  */
 function filterProviderDocumentFiles(
   provider: Providers,
   files: DocumentInputFile[],
   model?: string,
+  useResponsesApi?: boolean | null,
 ): DocumentInputFile[] {
   if (provider === Providers.BEDROCK) {
     return files.filter((file) => isBedrockDocumentType(file.type));
   }
 
-  if (!usesAnthropicDocumentCapabilities(provider, model)) {
+  if (usesAnthropicDocumentCapabilities(provider, model)) {
+    const processable: DocumentInputFile[] = [];
+    const skipped: string[] = [];
+    for (const file of files) {
+      if (isAnthropicDocumentType(file.type)) {
+        processable.push(file);
+      } else {
+        skipped.push(`"${file.filename}" (${file.type})`);
+      }
+    }
+
+    if (skipped.length) {
+      console.warn(
+        `Skipping attachment(s) unsupported by Claude document input: ${skipped.join(', ')}`,
+      );
+    }
+
+    return processable;
+  }
+
+  if (!isOpenAIChatCompletions(provider, useResponsesApi, model)) {
     return files;
   }
 
   const processable: DocumentInputFile[] = [];
   const skipped: string[] = [];
   for (const file of files) {
-    if (isAnthropicDocumentType(file.type)) {
-      processable.push(file);
-    } else {
+    if (isUnsupportedGeneratedChatCompletionsDocument(file)) {
       skipped.push(`"${file.filename}" (${file.type})`);
+    } else {
+      processable.push(file);
     }
   }
 
   if (skipped.length) {
-    console.warn(
-      `Skipping attachment(s) unsupported by Claude document input: ${skipped.join(', ')}`,
+    logger.warn(
+      `Skipping generated binary attachment(s) unsupported by OpenAI Chat Completions: ${skipped.join(', ')}`,
     );
   }
 
@@ -672,12 +786,25 @@ export async function encodeAndFormatDocuments(
   const formats = getReaderFormats(getDocumentFormat(provider, useResponsesApi, model), readers);
   /** Agents on another provider or API read the history too, so no one agent's block serves all. */
   const shared = formats.size > 1;
-  const formatBlock = (mimeType: string, content: string, filename?: string) =>
+  const formatBlock = (
+    mimeType: string,
+    content: string,
+    filename?: string,
+    isGenerated = false,
+  ) =>
     shared
-      ? formatSharedDocumentBlock(mimeType, content, filename)
-      : formatDocumentBlock(provider, mimeType, content, filename, useResponsesApi, model);
+      ? formatSharedDocumentBlock(mimeType, content, filename, isGenerated)
+      : formatDocumentBlock(
+          provider,
+          mimeType,
+          content,
+          filename,
+          useResponsesApi,
+          model,
+          isGenerated,
+        );
   const processableFiles = filterSharedDocumentFiles(
-    filterProviderDocumentFiles(provider, files, model),
+    filterProviderDocumentFiles(provider, files, model, useResponsesApi),
     formats,
   );
 
@@ -690,6 +817,7 @@ export async function encodeAndFormatDocuments(
           reader.provider as Providers,
           processableFiles,
           reader.model_parameters?.model ?? reader.model ?? undefined,
+          reader.model_parameters?.useResponsesApi === true,
         ).length !== processableFiles.length,
     )
   )
@@ -699,15 +827,11 @@ export async function encodeAndFormatDocuments(
     return result;
   }
 
-  /** For Bedrock only a limit the operator set counts, so the inherited 512 MB cannot stand in for it. */
-  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, {
-    provider,
-    endpoint,
-    explicit: isBedrock,
-  });
+  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, { provider, endpoint });
+  const vertex = usesVertexAI(req.config?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig);
   const readerChecks = getReaderChecks(
     req,
-    { provider, model, fileSizeLimit: configuredFileSizeLimit },
+    { provider, endpoint, model, fileSizeLimit: configuredFileSizeLimit },
     readers,
   );
   /**
@@ -821,12 +945,13 @@ export async function encodeAndFormatDocuments(
         fileBuffer.length,
         fileBuffer,
         pdfPageCount,
+        vertex,
       );
 
       /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
        *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
       const block: DocumentBlock = shared
-        ? formatSharedDocumentBlock(mimeType, content, file.filename)
+        ? formatSharedDocumentBlock(mimeType, content, file.filename, isGeneratedFile(file))
         : {
             type: 'file',
             source_type: 'base64',
@@ -848,6 +973,7 @@ export async function encodeAndFormatDocuments(
         configuredFileSizeLimit,
         model,
         pdfPageCount,
+        { endpoint, vertex },
       );
 
       if (!validation.isValid) {
@@ -859,9 +985,10 @@ export async function encodeAndFormatDocuments(
         pdfBuffer.length,
         pdfBuffer,
         pdfPageCount,
+        vertex,
       );
 
-      const block = formatBlock(mimeType, content, file.filename);
+      const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
       if (block) {
         pages ??= validation.pageCount ?? readerPages;
         if (
@@ -882,7 +1009,7 @@ export async function encodeAndFormatDocuments(
       }
       await validateForReaders(readerChecks, mimeType, decodedByteCount);
 
-      const block = formatBlock(mimeType, content, file.filename);
+      const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
       if (block) {
         result.documents.push(block);
         result.files.push(metadata);

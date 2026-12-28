@@ -5,8 +5,8 @@ import type {
   ProviderInitializeParams,
 } from '~/types';
 import type { AnthropicCredentials, AnthropicVertexCredentials } from '~/types/anthropic';
-import { loadAnthropicVertexCredentials, getVertexCredentialOptions } from './vertex';
-import { checkUserKeyExpiry, isEnabled, mergeHeaders } from '~/utils';
+import { usesVertexAI, loadAnthropicVertexCredentials, getVertexCredentialOptions } from './vertex';
+import { checkUserKeyExpiry, mergeHeaders } from '~/utils';
 import { resolveEndpointRuntime } from '~/types';
 import { getLLMConfig } from './llm';
 
@@ -33,12 +33,7 @@ export async function initializeAnthropic(
   /** @type {undefined | import('librechat-data-provider').TVertexAIConfig} */
   const vertexConfig = appConfig?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig;
 
-  // Check for Vertex AI configuration: YAML config takes priority over env var
-  // When vertexConfig exists and enabled is not explicitly false, Vertex AI is enabled
-  const useVertexAI =
-    (vertexConfig && vertexConfig.enabled !== false) || isEnabled(process.env.ANTHROPIC_USE_VERTEX);
-
-  if (useVertexAI) {
+  if (usesVertexAI(vertexConfig)) {
     // Load credentials with optional YAML config overrides
     const credentialOptions = vertexConfig ? getVertexCredentialOptions(vertexConfig) : undefined;
     credentials = await loadAnthropicVertexCredentials(credentialOptions);

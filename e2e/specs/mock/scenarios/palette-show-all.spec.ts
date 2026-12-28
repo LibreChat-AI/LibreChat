@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
@@ -9,6 +8,7 @@ import {
   selectMockEndpoint,
   uniqueName,
 } from '../helpers';
+import { expect, test } from '../fixtures';
 
 const PALETTE_NAME = 'Attach and tools';
 const MESSAGE_INPUT_NAME = 'Message input';
@@ -143,7 +143,7 @@ async function uploadFile(
   const uploadResponse = waitForFilesResponse(page);
   await openPalette(page);
   const sourceRow = palette(page).getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(sourceRow).toBeVisible();
   const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), sourceRow.click()]);

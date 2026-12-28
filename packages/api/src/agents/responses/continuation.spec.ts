@@ -234,6 +234,62 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
     expect(after.body).toEqual(before.body);
   }));
 
+describe('for a key that reaches only its own chats', () => {
+  const received = { conversationId, messageId: responseId };
+  async function resolve(id: string, key: object, found: typeof received | null = received) {
+    const findKeyAnswer = jest.fn(async () => found);
+    const read: { reference?: object; other?: () => unknown } = {};
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: { id: owner.userId, tenantId: owner.tenantId }, ...key });
+      next();
+    });
+    app.post(
+      '/',
+      createStoredToolContinuation({ getMessage: db.getMessage, findKeyAnswer, logger }),
+      (req, res) => {
+        read.reference = storedToolContinuationReference(req, owner, id);
+        read.other = () => storedToolContinuationReference(req, owner, 'resp_another');
+        res.json({});
+      },
+    );
+    const body = { model: 'agent', input: 'Go on', previous_response_id: id };
+    const { status } = await request(app).post('/').send(body);
+    return { ...read, status, findKeyAnswer };
+  }
+  const limited = { apiKeyId: 'key-1', apiKeyOwnChatsOnly: true };
+  beforeEach(() => {
+    const context = createResponseContext({ model: 'agent', input: 'Hi' }, responseId);
+    return scoped(() => save(buildAggregatedResponse(context, createResponseAggregator())));
+  });
+
+  it.each([conversationId, responseId, 'chatcmpl-1'])('goes on from its answer: %s', async (id) => {
+    const { reference, other, findKeyAnswer } = await resolve(id, limited);
+    expect(findKeyAnswer).toHaveBeenCalledWith({ user: owner.userId, keyId: 'key-1', id });
+    /* A response ID names its own branch already. */
+    const ownBranch = id === responseId ? undefined : true;
+    expect(reference).toEqual({ conversationId, parentMessageId: responseId, ownBranch });
+    expect(other).toThrow();
+  });
+
+  it('answers 404 where it received none', async () => {
+    const { status, reference } = await resolve(conversationId, limited, null);
+    expect(status).toBe(404);
+    expect(reference).toBeUndefined();
+  });
+
+  it('reads nothing more for any other key', async () => {
+    const { status, reference, other, findKeyAnswer } = await resolve(conversationId, {
+      apiKeyId: 'key-1',
+    });
+    expect(status).toBe(200);
+    expect(reference).toBeUndefined();
+    expect(other?.()).toBeUndefined();
+    expect(findKeyAnswer).not.toHaveBeenCalled();
+  });
+});
+
 it('keeps the receipt out of the browser read, and available to the API', () =>
   scoped(async () => {
     const response = pending();

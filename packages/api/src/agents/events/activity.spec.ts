@@ -46,9 +46,10 @@ function build(
     connections,
     access: async () => 'ok',
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
-    grantStates: async () => ({}),
+    grantStates: async () => ({ states: {} }),
     runs: createTriggerRuns(mongoose),
     receipts: methods.getManualSubscriptionReceipts,
+    dead: methods.getDeadAgentTriggerDeliveryKeys,
     ...(withLog && { log }),
     visible,
     ...(size != null && { bounds: async () => ({ listed: 20, activity: size }) }),
@@ -115,8 +116,10 @@ const draft = (subscription: Subscription, key: string, at: number) => ({
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
+  /** A subscription's run is refused until these are built. */
+  await mongoose.models.ScheduleRun.createIndexes();
   methods = createMethods(mongoose);
   await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
 }, DB_SETUP_TIMEOUT_MS);
@@ -185,6 +188,41 @@ describe('GET /subscriptions/:id/activity', () => {
       ],
     });
     expect(response.body.activity[1]).not.toHaveProperty('delivery');
+  });
+
+  it('shows a queued event that was given up with no run as failed, on every list', async () => {
+    const subscription = await subscribe();
+    const at = Date.parse('2026-12-01T12:00:00.000Z');
+    await log.decide([
+      { ...draft(subscription, 'evl_dead', at), outcome: 'pending', mode: 'start' },
+      { ...draft(subscription, 'evl_waits', at + 500), outcome: 'pending', mode: 'start' },
+      { ...draft(subscription, 'evl_shielded', at + 900), outcome: 'pending', mode: 'start' },
+    ]);
+    await log.settle([
+      { key: 'evl_dead', outcome: 'queued', delivery: 'dlv_dead' },
+      { key: 'evl_waits', outcome: 'queued', delivery: 'dlv_waits' },
+      { key: 'evl_shielded', outcome: 'queued', delivery: 'dlv_shielded' },
+    ]);
+    await mongoose.connection.collection('agenttriggerdeliveries').insertMany([
+      { deliveryKey: 'dlv_dead', status: 'dead' },
+      { deliveryKey: 'dlv_waits', status: 'pending' },
+      /** Dead while its lane still reads pending, as a worker capability leaves one. */
+      {
+        deliveryKey: 'dlv_shielded',
+        status: 'pending',
+        requiredWorkerCapability: 'batch',
+        capabilityStatus: 'dead',
+      },
+    ]);
+
+    for (const path of [`/subscriptions/${subscription.id}/activity`, '/activity']) {
+      const response = await request(app).get(path);
+      expect(response.body.activity).toMatchObject([
+        { id: 'evl_shielded', outcome: 'failed', reason: 'gave_up' },
+        { id: 'evl_waits', outcome: 'queued' },
+        { id: 'evl_dead', outcome: 'failed', reason: 'gave_up' },
+      ]);
+    }
   });
 
   it('pages back from where the last page ended', async () => {

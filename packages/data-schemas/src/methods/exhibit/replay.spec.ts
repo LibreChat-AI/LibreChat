@@ -133,9 +133,13 @@ const clear = () =>
 beforeAll(async () => {
   logger.silent = true;
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   ({ Artifact, ArtifactVersion, ArtifactBlob } = createModels(mongoose));
-  await Promise.all([Artifact.init(), ArtifactVersion.init(), ArtifactBlob.init()]);
+  await Promise.all([
+    Artifact.createIndexes(),
+    ArtifactVersion.createIndexes(),
+    ArtifactBlob.createIndexes(),
+  ]);
   watch();
 });
 
@@ -411,15 +415,17 @@ describe('a repeated create', () => {
     expect(await creating('call')()).toEqual({ ok: false, error: { code: 'not_found' } });
   });
 
-  it('hides the artifact when nothing became live', async () => {
-    const steps = await atEveryStep(prepareCreate, { fails: true }, async (run, _call, step) => {
-      const result = await run();
+  it('succeeds whichever single operation failed the first time', async () => {
+    const steps = await atEveryStep(prepareCreate, { fails: true }, async (run, call, step) => {
+      const first = await run();
       const row = await Artifact.findOne().lean();
-      if (result === null && row) {
-        /** When only the answer about the row itself was lost, a retry can still use the row. */
-        const isHidden = step !== 'after operation 0';
-        expect([step, row.currentVersion, !!row.deletingAt]).toEqual([step, 0, isHidden]);
+      const retried = await call();
+      expect([step, retried.ok || retried.error.code]).toEqual([step, true]);
+      if (first === null && row) {
+        /** Not shown to anyone, and left for the sweep in case nobody tries again. */
+        expect([step, row.currentVersion, !!row.checkAt]).toEqual([step, 0, true]);
       }
+      await expectOneVersion(step, 'one');
     });
     expect(steps).toBeGreaterThan(5);
   });

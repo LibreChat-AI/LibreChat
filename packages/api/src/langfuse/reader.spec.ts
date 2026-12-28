@@ -9,6 +9,8 @@ process.env.CREDS_KEY =
 jest.mock(
   '@librechat/data-schemas',
   () => ({
+    shortenRequestErrors: jest.requireActual('@librechat/data-schemas').shortenRequestErrors,
+    shortenErrorText: jest.requireActual('@librechat/data-schemas').shortenErrorText,
     logger: { debug: jest.fn(), error: jest.fn(), warn: jest.fn(), info: jest.fn() },
   }),
   { virtual: true },
@@ -1515,6 +1517,60 @@ describe('createLangfuseTraceReader', () => {
           value: '2026-09-12T10:50:00.000Z',
         },
       ]);
+    });
+
+    it('reports a recorded request error in its short form', async () => {
+      const failure = 'Headers.append: "made-up-value" is an invalid header value.';
+      const { reader } = setup({
+        responses: [
+          jsonResponse({
+            data: [
+              observation({
+                type: 'GENERATION',
+                level: 'ERROR',
+                statusMessage: failure,
+                input: JSON.stringify([{ role: 'assistant', content: failure }]),
+                output: JSON.stringify({ role: 'assistant', content: failure }),
+              }),
+            ],
+          }),
+        ],
+      });
+
+      const detail = await reader.getRecord({
+        ...createQuery({
+          settings: resolveTraceViewerConfig({ enabled: true, showInputOutput: true }),
+        }),
+        recordId: 'obs-root',
+        messageId: 'response-1',
+      });
+
+      expect(JSON.stringify(detail)).toContain('[REDACTED]');
+      expect(JSON.stringify(detail)).not.toContain('made-up-value');
+    });
+
+    it.each([
+      ['ERROR', 'in its short form', false],
+      ['DEFAULT', 'as written', true],
+    ])('shows an unfinished error line a %s entry wrote %s', async (level, _form, kept) => {
+      const output = JSON.stringify({
+        role: 'assistant',
+        content: 'Headers.append: "made-up-value',
+      });
+      const { reader } = setup({
+        responses: [jsonResponse({ data: [observation({ type: 'GENERATION', level, output })] })],
+      });
+
+      const detail = await reader.getRecord({
+        ...createQuery({
+          settings: resolveTraceViewerConfig({ enabled: true, showInputOutput: true }),
+        }),
+        recordId: 'obs-root',
+        messageId: 'response-1',
+      });
+
+      expect(detail?.output?.value.includes('made-up-value')).toBe(kept);
+      expect(detail?.reply?.text?.value.includes('made-up-value')).toBe(kept);
     });
 
     it('returns truncated input, output and metadata when the deployment allows it', async () => {

@@ -82,6 +82,7 @@ jest.mock('~/cache', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  findPluginAuthsByKeys: jest.fn(),
   findToken: jest.fn(),
   createToken: jest.fn(),
   updateToken: jest.fn(),
@@ -915,7 +916,87 @@ describe('tests for the new helper functions used by the MCP connection status e
         requiresOAuth: true,
         connectionState: 'disconnected',
         authorizationState: 'needs_authorization',
+        signInEnded: true,
       });
+    });
+
+    it('reports an ended sign-in when only the completed client record survives', async () => {
+      const { findToken } = require('~/models');
+      const credentialSetId = 'expired-generation';
+      mockGetOAuthReconnectionManager.mockReturnValue({ isReconnecting: jest.fn(() => false) });
+      mockGetFlowStateManager.mockReturnValue({ getFlowState: jest.fn(() => null) });
+      mockGetLogStores.mockReturnValue({});
+      findToken.mockImplementation(async ({ type }) => {
+        if (type === 'mcp_oauth_client') {
+          return {
+            token: 'enc:{"client_id":"dynamic-client"}',
+            metadata: {
+              credential_set_id: credentialSetId,
+              authorization_endpoint: 'https://auth.example.com/authorize',
+              token_endpoint: 'https://auth.example.com/token',
+              server_url: 'https://mcp.example.com/',
+              client_source: 'dynamic',
+            },
+          };
+        }
+        return null;
+      });
+
+      const result = await getServerConnectionStatus(
+        mockUserId,
+        mockServerName,
+        { ...mockConfig, url: 'https://mcp.example.com/' },
+        new Map(),
+        new Map(),
+        new Set([mockServerName]),
+      );
+
+      expect(result).toEqual({
+        connectionStateSource: expect.any(String),
+        requiresOAuth: true,
+        connectionState: 'disconnected',
+        authorizationState: 'needs_authorization',
+        signInEnded: true,
+      });
+      expect(findToken).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not report an ended sign-in when only an unfinished registration survives', async () => {
+      const { findToken } = require('~/models');
+      mockGetOAuthReconnectionManager.mockReturnValue({ isReconnecting: jest.fn(() => false) });
+      mockGetFlowStateManager.mockReturnValue({ getFlowState: jest.fn(() => null) });
+      mockGetLogStores.mockReturnValue({});
+      findToken.mockImplementation(async ({ type }) => {
+        if (type === 'mcp_oauth_client') {
+          return {
+            token: 'enc:{"client_id":"dynamic-client"}',
+            metadata: {
+              authorization_endpoint: 'https://auth.example.com/authorize',
+              token_endpoint: 'https://auth.example.com/token',
+              server_url: 'https://mcp.example.com/',
+              client_source: 'dynamic',
+            },
+          };
+        }
+        return null;
+      });
+
+      const result = await getServerConnectionStatus(
+        mockUserId,
+        mockServerName,
+        { ...mockConfig, url: 'https://mcp.example.com/' },
+        new Map(),
+        new Map(),
+        new Set([mockServerName]),
+      );
+
+      expect(result).toEqual({
+        connectionStateSource: expect.any(String),
+        requiresOAuth: true,
+        connectionState: 'disconnected',
+        authorizationState: 'needs_authorization',
+      });
+      expect(findToken).toHaveBeenCalledTimes(3);
     });
 
     it('should derive runtime-detected OAuth readiness from bound token storage', async () => {
@@ -1087,7 +1168,6 @@ describe('tests for the new helper functions used by the MCP connection status e
         allowedAddresses: null,
         useSSRFProtection: false,
       });
-      mockIsMCPDomainAllowed.mockResolvedValue(false);
 
       const result = await getServerConnectionStatus(
         mockUserId,
@@ -1109,11 +1189,6 @@ describe('tests for the new helper functions used by the MCP connection status e
         userId: mockUserId,
         role: 'user',
       });
-      expect(mockIsMCPDomainAllowed).toHaveBeenCalledWith(
-        expect.objectContaining({ url: 'https://blocked.example.com/' }),
-        ['allowed.example.com'],
-        null,
-      );
       expect(findToken).not.toHaveBeenCalled();
     });
 
@@ -1232,7 +1307,52 @@ describe('tests for the new helper functions used by the MCP connection status e
         'federated-access-token',
         'https://graph.microsoft.com/.default',
         true,
+        undefined,
+        undefined,
       );
+    });
+
+    it('should ask for no sign-in while there is no Graph token for the runtime URL', async () => {
+      const { findToken } = require('~/models');
+      const { getGraphApiToken } = require('./GraphTokenService');
+      getGraphApiToken.mockRejectedValueOnce(
+        Object.assign(new Error('Service unavailable'), { status: 503 }),
+      );
+      mockGetOAuthReconnectionManager.mockReturnValue({ isReconnecting: jest.fn(() => false) });
+      mockGetFlowStateManager.mockReturnValue({ getFlowState: jest.fn(() => null) });
+      mockGetLogStores.mockReturnValue({});
+      findToken.mockClear();
+
+      const result = await getServerConnectionStatus(
+        mockUserId,
+        mockServerName,
+        {
+          ...mockConfig,
+          source: 'yaml',
+          url: 'https://mcp.example.com/{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}/mcp',
+        },
+        new Map(),
+        new Map(),
+        new Set([mockServerName]),
+        {
+          user: {
+            id: mockUserId,
+            provider: 'openid',
+            openidId: 'openid-user',
+            federatedTokens: {
+              access_token: 'federated-access-token',
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        },
+      );
+
+      expect(result).toEqual({
+        requiresOAuth: true,
+        connectionState: 'error',
+        connectionStateSource: 'unavailable',
+      });
+      expect(findToken).not.toHaveBeenCalled();
     });
 
     it('should not report durable readiness while required custom user variables are missing', async () => {
@@ -1334,6 +1454,7 @@ describe('tests for the new helper functions used by the MCP connection status e
         requiresOAuth: true,
         connectionState: 'disconnected',
         authorizationState: 'needs_authorization',
+        signInEnded: true,
       });
     });
 
@@ -1586,6 +1707,7 @@ describe('User parameter passing tests', () => {
         expect.objectContaining({
           imageInputMimeTypes,
           agent: { id: 'agent_root', tools: agentTools },
+          findPluginAuthsByKeys: require('~/models').findPluginAuthsByKeys,
         }),
       );
     });
@@ -1738,6 +1860,39 @@ describe('User parameter passing tests', () => {
 
       await mcpTool._call({});
       expect(callTool).toHaveBeenCalledWith(expect.objectContaining({ imageInputMimeTypes }));
+    });
+
+    it('hands on where the tool may report its progress', async () => {
+      const onProgress = jest.fn();
+      const callTool = jest.fn(async ({ options }) => {
+        options.onprogress({ progress: 1 });
+        return ['ok', undefined];
+      });
+      const { getRoleByName } = require('~/models');
+      getRoleByName.mockResolvedValue({
+        permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
+      });
+      mockGetMCPManager.mockReturnValue({ callTool });
+
+      const mcpTool = await createMCPTool({
+        res: { write: jest.fn(), flush: jest.fn() },
+        user: { id: 'progress-user', role: 'USER' },
+        config: { url: 'https://slow.example.com/mcp' },
+        toolKey: `test-tool${D}test-server`,
+        provider: 'openai',
+        userMCPAuthMap: {},
+        availableTools: {
+          [`test-tool${D}test-server`]: {
+            function: {
+              description: 'Cached tool',
+              parameters: { type: 'object', properties: {} },
+            },
+          },
+        },
+      });
+
+      await mcpTool._call({}, undefined, { toolCall: { id: 'call-1', onProgress } });
+      expect(onProgress).toHaveBeenCalledWith({ progress: 1 });
     });
 
     it('preserves a completed tool result when optional App enrichment observes cancellation', async () => {

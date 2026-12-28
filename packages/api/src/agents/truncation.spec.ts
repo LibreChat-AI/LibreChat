@@ -127,6 +127,73 @@ describe('getModelCallEnding', () => {
   });
 
   it.each([
+    [
+      'OpenAI finish_reason content_filter',
+      { content: 'We the People...', response_metadata: { finish_reason: 'content_filter' } },
+    ],
+    [
+      'OpenAI Responses incomplete_details content_filter',
+      {
+        content: 'Partial answer',
+        response_metadata: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+        },
+      },
+    ],
+    [
+      'Azure content_filter_results with a filtered category',
+      {
+        content: 'Partial answer',
+        response_metadata: {
+          finish_reason: 'stop',
+          content_filter_results: {
+            hate: { filtered: false, severity: 'safe' },
+            protected_material_text: { filtered: true, detected: true },
+          },
+        },
+      },
+    ],
+    [
+      'Google partial answer stopped by SAFETY',
+      { content: 'Partial answer', response_metadata: { finishReason: 'SAFETY' } },
+    ],
+    [
+      'Google partial answer with promptFeedback blockReason',
+      {
+        content: 'Partial answer',
+        response_metadata: { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } },
+      },
+    ],
+  ])('judges %s as filtered', (_label, output) => {
+    expect(getModelCallEnding(output)).toBe('filtered');
+  });
+
+  it('ignores Azure content_filter_results when no category was filtered', () => {
+    expect(
+      getModelCallEnding({
+        content: 'Normal answer',
+        response_metadata: {
+          finish_reason: 'stop',
+          content_filter_results: {
+            hate: { filtered: false, severity: 'safe' },
+            violence: { filtered: false, severity: 'safe' },
+          },
+        },
+      }),
+    ).toBe('complete');
+  });
+
+  it('judges an answerless Google blockReason as refused', () => {
+    expect(
+      getModelCallEnding({
+        content: '',
+        response_metadata: { promptFeedback: { blockReason: 'SAFETY' } },
+      }),
+    ).toBe('refused');
+  });
+
+  it.each([
     ['a normal stop', { content: '', response_metadata: { finishReason: 'STOP' } }],
     [
       'an unspecified reason',
@@ -249,6 +316,14 @@ describe('settleOutputTruncation', () => {
     expect(parts).toHaveLength(2);
   });
 
+  it('finishes a content-filtered reply as content_filter without touching the content', () => {
+    const parts: TruncationContentPart[] = [{ type: 'text', text: 'We the People...' }];
+    expect(settleOutputTruncation({ calls: { 'agent=a': 'filtered' } }, parts)).toEqual({
+      finish_reason: 'content_filter',
+    });
+    expect(parts).toHaveLength(1);
+  });
+
   it('leaves a run that was not truncated unstamped', () => {
     const parts: TruncationContentPart[] = [think];
     expect(settleOutputTruncation({ calls: { 'agent=a': 'complete' } }, parts)).toBeUndefined();
@@ -301,6 +376,24 @@ describe('truncated tool call cleanup', () => {
     expect(isOutputTruncationError(new Error('outer', { cause: direct }))).toBe(true);
     expect(isOutputTruncationError(new Error('other'))).toBe(false);
     expect(isOutputTruncationError(null)).toBe(false);
+  });
+
+  it('keeps the steps of a remote agent from our models, and stored', () => {
+    const step = {
+      type: 'tool_call',
+      tool_call: { id: 'a1', name: 'a2a_step', args: '{}', output: 'REMOTE' },
+    };
+    const answer = { type: 'text', text: 'Done.' };
+    const message = { role: 'assistant', content: [step, answer] };
+
+    expect(stripUnresolvedToolCallParts([message])).toEqual([
+      { role: 'assistant', content: [answer] },
+    ]);
+    expect(message.content).toEqual([step, answer]);
+    const copy = { ...message };
+    expect(dropUnresolvedToolCallParts(copy)).toBe(true);
+    expect(copy.content).toEqual([answer]);
+    expect(message.content).toEqual([step, answer]);
   });
 
   it('strips unresolved failed/cancelled tool calls before history replay without mutating inputs', () => {

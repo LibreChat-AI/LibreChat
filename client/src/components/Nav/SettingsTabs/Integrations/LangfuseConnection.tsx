@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
+import { apiBaseUrl } from 'librechat-data-provider';
 import {
   Button,
+  CustomIcon,
   Dropdown,
   Input,
   Label,
@@ -97,10 +99,10 @@ export function LangfuseTile({
       color={state && getMCPStatusColor({ connectionState: states[state], requiresOAuth: false })}
       label={announce && state ? localize(getConnectionStatusLabelKey(state)) : undefined}
     >
-      <span
-        aria-hidden="true"
-        data-langfuse-mark
-        className="inline-block size-7 shrink-0 bg-current"
+      <CustomIcon
+        src={`${apiBaseUrl()}/assets/langfuse-icon-monochrome.svg`}
+        monochrome={true}
+        className="size-7 shrink-0"
       />
     </ConnectionTile>
   );
@@ -449,7 +451,9 @@ export default function LangfuseConnection({
             />
           </Row>
           <div className="space-y-2">
-            <Label id="langfuse-destination-label">{localize('com_ui_langfuse_destination')}</Label>
+            <Label variant="field" id="langfuse-destination-label">
+              {localize('com_ui_langfuse_destination')}
+            </Label>
             <Dropdown
               value={destination}
               label={destination === '' ? localize('com_ui_select') : ''}
@@ -472,7 +476,9 @@ export default function LangfuseConnection({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="langfuse-public-token">{localize('com_ui_langfuse_public_key')}</Label>
+            <Label variant="field" htmlFor="langfuse-public-token">
+              {localize('com_ui_langfuse_public_key')}
+            </Label>
             {secretConfigured && !isEditingPublicKey && (
               <Input
                 type="button"
@@ -511,7 +517,9 @@ export default function LangfuseConnection({
             )}
           </div>
           <div className="space-y-2">
-            <Label htmlFor="langfuse-private-token">{localize('com_ui_langfuse_secret_key')}</Label>
+            <Label variant="field" htmlFor="langfuse-private-token">
+              {localize('com_ui_langfuse_secret_key')}
+            </Label>
             {secretConfigured && !isEditingSecretKey && (
               <Input
                 type="button"

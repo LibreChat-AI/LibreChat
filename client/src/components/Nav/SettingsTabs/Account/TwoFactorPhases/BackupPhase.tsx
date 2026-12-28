@@ -46,7 +46,12 @@ export const BackupPhase: React.FC<BackupPhaseProps> = ({
           <Download className="h-4 w-4" aria-hidden="true" />
           <span className="hidden sm:inline">{localize('com_ui_download_backup')}</span>
         </Button>
-        <Button onClick={onNext} disabled={!downloaded || isCompleting} className="flex-1">
+        <Button
+          variant="submit"
+          onClick={onNext}
+          disabled={!downloaded || isCompleting}
+          className="flex-1"
+        >
           {isCompleting ? localize('com_ui_loading') : localize('com_ui_complete_setup')}
         </Button>
       </div>

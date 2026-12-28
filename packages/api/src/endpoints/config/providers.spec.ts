@@ -1,11 +1,13 @@
 import { Providers } from '@librechat/agents';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { TEndpoint } from 'librechat-data-provider';
 import {
   getProviderConfig,
   providerConfigMap,
   resolveTitleConfig,
   resolveTitleTiming,
+  resolveToolNameMaxLength,
 } from './providers';
 
 const buildAppConfig = (
@@ -145,6 +147,33 @@ describe('getProviderConfig', () => {
     const result = getProviderConfig({ provider: 'openrouter', appConfig });
 
     expect(result.overrideProvider).toBe(Providers.ANTHROPIC);
+  });
+});
+
+describe('resolveToolNameMaxLength', () => {
+  const appConfig = {
+    endpoints: {
+      all: { toolNameMaxLength: 80 },
+      [EModelEndpoint.openAI]: { toolNameMaxLength: 64 },
+      [EModelEndpoint.google]: { titleModel: 'gemini' },
+      [EModelEndpoint.custom]: [{ name: 'Gateway', toolNameMaxLength: 128 }],
+    },
+  } as unknown as AppConfig;
+
+  it.each([
+    ['its own setting over `all`', EModelEndpoint.openAI, 64],
+    ['a custom endpoint setting', 'Gateway', 128],
+    ['`all` when it has no setting', EModelEndpoint.google, 80],
+    ['`all` when it has no configuration', EModelEndpoint.anthropic, 80],
+  ])('uses %s', (_, endpoint, expected) => {
+    expect(resolveToolNameMaxLength({ appConfig, endpoint })).toBe(expected);
+  });
+
+  it('defaults to the 64 characters major providers accept', () => {
+    expect(resolveToolNameMaxLength({ endpoint: EModelEndpoint.openAI })).toBe(64);
+    expect(resolveToolNameMaxLength({ appConfig: buildAppConfig([]), endpoint: 'missing' })).toBe(
+      64,
+    );
   });
 });
 
@@ -299,6 +328,38 @@ describe('resolveTitleConfig', () => {
       resolveTitleConfig({ appConfig: allSetsModel, endpoint: EModelEndpoint.openAI }),
     ).toMatchObject({ titleEndpoint: undefined, titleModel: 'claude-haiku' });
   });
+
+  it('takes titleModelParameters whole from the first layer that sets it', () => {
+    const resolve = (all: unknown, named: unknown, custom?: unknown) =>
+      resolveTitleConfig({
+        appConfig: withEndpoints({
+          all: { titleModelParameters: all },
+          [EModelEndpoint.openAI]: { titleModelParameters: named },
+        }),
+        endpoint: EModelEndpoint.openAI,
+        customEndpointConfig: { titleModelParameters: custom } as Partial<TEndpoint>,
+      }).titleModelParameters;
+
+    expect(resolve({ temperature: 0 }, { top_p: 0.5 })).toEqual({ temperature: 0 });
+    expect(resolve(null, { top_p: 0.5 }, { temperature: 1 })).toEqual({ top_p: 0.5 });
+    expect(resolve(undefined, undefined, { temperature: 1 })).toEqual({ temperature: 1 });
+  });
+
+  it.each([{ titleModel: 'gpt-4o-mini' }, { titleEndpoint: EModelEndpoint.anthropic }])(
+    'ignores titleModelParameters below the layer that sets %j',
+    (routing) => {
+      const titleModelParameters = { temperature: 0.2 };
+      const resolve = (all: object, named: object) =>
+        resolveTitleConfig({
+          appConfig: withEndpoints({ all, [EModelEndpoint.openAI]: named }),
+          endpoint: EModelEndpoint.openAI,
+        }).titleModelParameters;
+
+      expect(resolve(routing, { titleModelParameters })).toBeUndefined();
+      expect(resolve({}, { ...routing, titleModelParameters })).toEqual(titleModelParameters);
+      expect(resolve({ titleModelParameters }, routing)).toEqual(titleModelParameters);
+    },
+  );
 
   it('treats an explicit current_model in `all` as setting the model choice', () => {
     const appConfig = withEndpoints({

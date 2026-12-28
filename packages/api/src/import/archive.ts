@@ -4,12 +4,9 @@ import { open } from 'node:fs/promises';
 import type { ConversationImportLimits } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
 import { ZipBombError } from '~/files/documents/zipSafety';
+import { InvalidExport, parse, record } from './json';
 
-export class InvalidExport extends Error {}
-
-export function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+export { InvalidExport, parse, record };
 
 function checkSize(bytes: number, limit: number) {
   if (bytes > limit) {
@@ -17,43 +14,11 @@ function checkSize(bytes: number, limit: number) {
   }
 }
 
-/** Limit JSON structure before allocating the object graph or traversing message trees. */
-function parse(bytes: Buffer, limits: ConversationImportLimits): unknown {
-  let quoted = false;
-  let depth = 0;
-  let nodes = 0;
-  for (let i = 0; i < bytes.length; i++) {
-    const ch = bytes[i];
-    if (quoted && ch === 92) {
-      i++;
-    } else if (ch === 34) {
-      quoted = !quoted;
-    } else if (!quoted) {
-      if (ch === 91 || ch === 123) {
-        depth++;
-        nodes++;
-      } else if (ch === 93 || ch === 125) {
-        depth--;
-      } else if (ch === 44) {
-        nodes++;
-      }
-      if (depth > limits.maxDepth || nodes > limits.maxNodes) {
-        throw new ZipBombError('Conversation export is too complex');
-      }
-    }
-  }
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    throw new InvalidExport();
-  }
-}
-
-async function read(stream: Readable, limit: number, signal: AbortSignal) {
+export async function read(stream: Readable, limit: number, signal?: AbortSignal): Promise<Buffer> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     size += chunk.length;
     checkSize(size, limit);
     chunks.push(chunk);

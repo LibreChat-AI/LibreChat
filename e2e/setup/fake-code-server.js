@@ -261,6 +261,7 @@ function handleArtifactBuild(body, res, output) {
 async function handleExec(req, res) {
   const body = await readJson(req);
   execs.push({
+    authorization: req.headers.authorization,
     lang: body.lang || '',
     codeLength: typeof body.code === 'string' ? body.code.length : 0,
     fileCount: Array.isArray(body.files) ? body.files.length : 0,
@@ -426,5 +427,5 @@ const server = http.createServer((req, res) => {
 
 keepIdleConnections(server);
 server.listen(PORT, HOST, () => {
-  console.log(`[e2e] fake code API listening on http://${HOST}:${PORT}/v1`);
+  console.log(`[e2e] fake code API listening on http://${HOST}:${server.address().port}/v1`);
 });

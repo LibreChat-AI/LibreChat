@@ -1,5 +1,5 @@
 import { Constants } from 'librechat-data-provider';
-import { MemoryScope } from 'librechat-data-provider';
+import { MemoryAccess, MemoryScope } from 'librechat-data-provider';
 import type { TurnContextDb, TurnContextRequest } from './prepare';
 import type { ContextEntry } from './registry';
 import {
@@ -18,6 +18,7 @@ import {
 import { ContextPartKeys, contributeContext } from '../systemParts';
 import { createHistoryPrompt } from '../historyPrompt';
 import { readConversationAnchor } from './anchor';
+import { asTurn } from '../chat/turn.helper';
 import * as toolGroupTools from './tools';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
@@ -267,13 +268,21 @@ describe('prepareTurnContext memory', () => {
   const anchored = async ({
     memories,
     inlineTools = false,
+    memory_access,
+    reader,
   }: {
     memories?: { withKeys?: string; withoutKeys?: string };
     inlineTools?: boolean;
+    memory_access?: MemoryAccess;
+    reader?: 'key';
   }) => {
-    const primary = { ...agent(), ...(inlineTools ? { memoryToolsRegistered: true } : {}) };
+    const primary = {
+      ...agent(),
+      memory_access,
+      ...(inlineTools ? { memoryToolsRegistered: true } : {}),
+    };
     const prepared = await prepareTurnContext({
-      req: request({ config: ON }),
+      req: { ...request({ config: ON }), ...asTurn({ reader }) },
       agent: primary,
       messages: history(),
       memories: Promise.resolve(memories),
@@ -286,6 +295,23 @@ describe('prepareTurnContext memory', () => {
   it('anchors no memory notice for an agent that cannot use memory while the store is empty', async () => {
     expect(await anchored({ memories: EMPTY })).toBeUndefined();
     expect(await anchored({ memories: EMPTY, inlineTools: true })).toBeDefined();
+  });
+
+  it('anchors no memory for an agent whose owner chose none', async () => {
+    const memories = { withKeys: 'tea: yes', withoutKeys: 'yes' };
+    expect(await anchored({ memories })).toContain('yes');
+    const none = { memories, memory_access: MemoryAccess.none };
+    expect(await anchored(none)).toBeUndefined();
+    expect(await anchored({ ...none, inlineTools: true })).toBeUndefined();
+  });
+
+  it('anchors no memory for an event of an API key until the owner chooses', async () => {
+    const byKey = {
+      memories: { withKeys: 'tea: yes', withoutKeys: 'yes' },
+      reader: 'key',
+    } as const;
+    expect(await anchored(byKey)).toBeUndefined();
+    expect(await anchored({ ...byKey, memory_access: MemoryAccess.read })).toContain('yes');
   });
 
   it('keeps the retrieved context and the shared memory out of the tail of conversation agents', async () => {

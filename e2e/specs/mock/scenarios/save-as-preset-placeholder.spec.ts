@@ -29,10 +29,10 @@ test.describe('Save As Preset placeholder', () => {
       await openPanel(page, 'parameters', 'Parameters');
       await expect(page.getByRole('region', { name: 'Sampling' })).toBeVisible();
 
-      await page.getByRole('button', { name: 'Save As Preset' }).click();
+      await page.getByRole('button', { name: 'Save as preset' }).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
-      const input = dialog.getByRole('textbox', { name: 'Preset Name' });
+      const input = dialog.getByRole('textbox', { name: 'Preset name' });
       await input.fill('');
       await expect(input).toHaveAttribute('placeholder', EXPECTED_PLACEHOLDER);
 
@@ -46,11 +46,11 @@ test.describe('Save As Preset placeholder', () => {
       await page.getByTestId('presets-button').first().click();
       const presets = page.getByRole('dialog', { name: 'Presets' });
       await expect(presets).toBeVisible();
-      await presets.getByRole('button', { name: 'Save As Preset' }).click();
+      await presets.getByRole('button', { name: 'Save as preset' }).click();
 
-      const saveDialog = page.getByRole('dialog', { name: 'Save As Preset' });
+      const saveDialog = page.getByRole('dialog', { name: 'Save as preset' });
       await expect(saveDialog).toBeVisible();
-      const saveInput = saveDialog.getByRole('textbox', { name: 'Preset Name' });
+      const saveInput = saveDialog.getByRole('textbox', { name: 'Preset name' });
       await saveInput.fill('');
       await expect(saveInput).toHaveAttribute('placeholder', EXPECTED_PLACEHOLDER);
 

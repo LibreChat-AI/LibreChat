@@ -87,7 +87,9 @@ function RenameContent({
       </OGDialogHeader>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
-          <Label htmlFor={INPUT_ID}>{localize('com_ui_new_conversation_title')}</Label>
+          <Label variant="field" htmlFor={INPUT_ID}>
+            {localize('com_ui_new_conversation_title')}
+          </Label>
           <Input
             id={INPUT_ID}
             ref={inputRef}
@@ -96,14 +98,18 @@ function RenameContent({
             onChange={(event) => setValue(event.target.value)}
           />
         </div>
-        <div className="flex justify-end gap-4">
+        <div className="flex justify-end gap-2">
           <OGDialogClose asChild>
             <Button type="button" variant="outline">
               {localize('com_ui_cancel')}
             </Button>
           </OGDialogClose>
           <Button type="submit" variant="submit" disabled={updateMutation.isLoading}>
-            {updateMutation.isLoading ? <Spinner /> : localize('com_ui_save')}
+            {updateMutation.isLoading ? (
+              <Spinner aria-label={localize('com_ui_saving')} />
+            ) : (
+              localize('com_ui_save')
+            )}
           </Button>
         </div>
       </form>

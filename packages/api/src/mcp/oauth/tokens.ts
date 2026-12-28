@@ -11,10 +11,10 @@ import type {
 import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
-import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
+import { getRefreshTokenExpiresIn, normalizeExpiresIn } from '~/oauth/expiry';
+import { getSafeOAuthError, isExpiredGrantMessage } from './errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
-import { getSafeOAuthError } from './errors';
 import { isSystemUserId } from '~/mcp/enum';
 
 export class ReauthenticationRequiredError extends Error {
@@ -103,6 +103,12 @@ interface GetTokensParams {
   deleteTokens?: TokenMethods['deleteTokens'];
   /** Waiter-specific: aborting resolves this caller's wait with `null` without cancelling the shared redemption. */
   signal?: AbortSignal;
+  /**
+   * Waiter-specific: the provider has issued new tokens, and only storing them is left. Also called
+   * for a waiter that joins after that. Never called for a refusal, or for tokens another replica
+   * rotated.
+   */
+  onTokensIssued?: () => void;
   /**
    * Invoked inside the shared redemption after rotated tokens are persisted.
    * Runs even when the initiating waiter has already aborted its wait, so
@@ -239,6 +245,14 @@ interface MCPRefreshFlight {
   aborted?: boolean;
 }
 
+/** What storage says about a person's sign-in to a server. */
+export interface StoredAuthorization {
+  /** A usable sign-in is stored. */
+  authorized: boolean;
+  /** An earlier sign-in can no longer be used. Never true together with `authorized`. */
+  signInEnded: boolean;
+}
+
 export class MCPTokenStorage {
   /**
    * Process-local in-flight refresh-token redemptions, keyed by
@@ -258,6 +272,8 @@ export class MCPTokenStorage {
    */
   private static inflightRefreshes = new Map<string, Promise<MCPOAuthTokens | null>>();
   private static inflightRefreshControllers = new Map<string, AbortController>();
+  /** Resolves once the provider has issued the tokens of an in-flight redemption. */
+  private static inflightRefreshIssued = new Map<string, Promise<void>>();
   private static inflightRefreshOwners = new Map<string, string>();
   private static refreshTeardownCounts = new Map<string, number>();
 
@@ -421,7 +437,14 @@ export class MCPTokenStorage {
     }
   }
 
-  /** Returns whether storage contains a usable, generation-bound authorization not rejected upstream. */
+  /**
+   * Whether storage contains a usable, generation-bound authorization not rejected upstream.
+   *
+   * `signInEnded` tells a sign-in that can no longer be used from never having signed in. Only a
+   * completed sign-in stores records with a credential generation, and the client record outlives
+   * the token records, which the TTL index removes. It is false while the answer is unknown: a
+   * failed read, or records of two generations, as in the middle of a renewal.
+   */
   static async hasStoredAuthorization({
     userId,
     serverName,
@@ -435,7 +458,7 @@ export class MCPTokenStorage {
       clientInfo: OAuthClientInformation,
       storedMetadata: Partial<OAuthStoredClientMetadata>,
     ) => void;
-  }): Promise<boolean> {
+  }): Promise<StoredAuthorization> {
     const identifier = `mcp:${serverName}`;
     try {
       const [accessTokenData, clientInfoData] = await Promise.all([
@@ -447,13 +470,14 @@ export class MCPTokenStorage {
         clientCredentialSetId &&
         getTokenMetadata(clientInfoData).rejected_credential_set_id === clientCredentialSetId
       ) {
-        return false;
+        return { authorized: false, signInEnded: true };
       }
       const accessCredentialSetId = getCredentialSetId(accessTokenData);
+      let signInEnded = !!clientCredentialSetId;
       let hasUsableAuthorization = false;
       if (accessTokenData) {
         if (!accessCredentialSetId || clientCredentialSetId !== accessCredentialSetId) {
-          return false;
+          return { authorized: false, signInEnded: !!accessCredentialSetId && !clientInfoData };
         }
         if (!accessTokenData.expiresAt || accessTokenData.expiresAt > new Date()) {
           hasUsableAuthorization = true;
@@ -467,6 +491,9 @@ export class MCPTokenStorage {
           identifier: `${identifier}:refresh`,
         });
         const refreshCredentialSetId = getCredentialSetId(refreshTokenData);
+        if (refreshCredentialSetId && refreshCredentialSetId !== clientCredentialSetId) {
+          signInEnded = !clientInfoData;
+        }
         hasUsableAuthorization =
           !!refreshCredentialSetId &&
           refreshCredentialSetId === clientCredentialSetId &&
@@ -475,7 +502,7 @@ export class MCPTokenStorage {
       }
 
       if (!hasUsableAuthorization || !clientInfoData?.token) {
-        return false;
+        return { authorized: false, signInEnded };
       }
 
       const clientInfo = JSON.parse(
@@ -488,9 +515,9 @@ export class MCPTokenStorage {
           `${this.getLogPrefix(userId, serverName)} Stored authorization no longer matches the configured OAuth binding`,
           { error },
         );
-        return false;
+        return { authorized: false, signInEnded: true };
       }
-      return true;
+      return { authorized: true, signInEnded: false };
     } catch (error) {
       logger.warn(
         `${this.getLogPrefix(userId, serverName)} Failed to inspect stored authorization`,
@@ -498,7 +525,7 @@ export class MCPTokenStorage {
           error,
         },
       );
-      return false;
+      return { authorized: false, signInEnded: false };
     }
   }
 
@@ -803,6 +830,7 @@ export class MCPTokenStorage {
 
       const defaultTTL = 365 * 24 * 60 * 60;
 
+      const expiresIn = normalizeExpiresIn(tokens.expires_in);
       let accessTokenExpiry: Date;
       let expiresInSeconds: number;
       // Zero is a stated lifetime, not an omitted one. Only unknown/invalid lifetimes
@@ -816,11 +844,11 @@ export class MCPTokenStorage {
         logger.debug(`${logPrefix} Using expires_at: ${tokens.expires_at}`);
         accessTokenExpiry = new Date(tokens.expires_at);
         expiresInSeconds = Math.floor((accessTokenExpiry.getTime() - Date.now()) / 1000);
-      } else if (typeof tokens.expires_in === 'number' && Number.isFinite(tokens.expires_in)) {
+      } else if (expiresIn !== undefined) {
         /** Standard OAuthTokens format - use expires_in directly to avoid lossy Date round-trip */
-        logger.debug(`${logPrefix} Using expires_in: ${tokens.expires_in}`);
-        expiresInSeconds = tokens.expires_in;
-        accessTokenExpiry = new Date(Date.now() + tokens.expires_in * 1000);
+        logger.debug(`${logPrefix} Using expires_in: ${expiresIn}`);
+        expiresInSeconds = expiresIn;
+        accessTokenExpiry = new Date(Date.now() + expiresIn * 1000);
       } else {
         /**
          * RFC 6749 §5.1 makes `expires_in` only RECOMMENDED, so some providers
@@ -985,8 +1013,10 @@ export class MCPTokenStorage {
         }
       }
 
+      const { expires_in: _rawExpiresIn, ...restTokens } = tokens;
       const storedTokens: MCPOAuthTokens = {
-        ...tokens,
+        ...restTokens,
+        ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
         ...tokenMetadata,
         obtained_at:
           'obtained_at' in tokens && typeof tokens.obtained_at === 'number'
@@ -1007,6 +1037,39 @@ export class MCPTokenStorage {
         getCredentialSetId(existingRefreshToken) !== credentialSetId &&
         deleteTokens
       ) {
+        /** Journaled before the delete, so one that applied and then failed is undone too. */
+        let alreadyGone = false;
+        rollbackWrites.push(async () => {
+          if (alreadyGone) {
+            return;
+          }
+          const remainingMs = existingRefreshToken.expiresAt.getTime() - Date.now();
+          const [current, owned] = await Promise.all([
+            findToken!({
+              userId,
+              type: 'mcp_oauth_refresh',
+              identifier: `${identifier}:refresh`,
+            }),
+            findToken!({
+              userId,
+              type: 'mcp_oauth',
+              identifier,
+              metadataCredentialSetId: credentialSetId,
+            }),
+          ]);
+          /** Not over a newer record, nor for a grant that was superseded or removed. */
+          if (current || !owned || remainingMs <= 0) {
+            return;
+          }
+          await createToken({
+            userId,
+            type: 'mcp_oauth_refresh',
+            identifier: `${identifier}:refresh`,
+            token: existingRefreshToken.token,
+            expiresIn: remainingMs / 1000,
+            metadata: cloneTokenMetadata(existingRefreshToken),
+          });
+        });
         try {
           const result = await deleteTokens({
             userId,
@@ -1016,6 +1079,8 @@ export class MCPTokenStorage {
             metadataCredentialSetId: getCredentialSetId(existingRefreshToken) ?? null,
           });
           if (result.deletedCount === 0) {
+            /** Someone else removed it, for their own reason: it stays removed. */
+            alreadyGone = true;
             logger.debug(`${logPrefix} Stale refresh token was already superseded`);
           }
         } catch (cleanupError) {
@@ -1100,6 +1165,9 @@ export class MCPTokenStorage {
     const inflight = this.inflightRefreshes.get(refreshKey);
     if (inflight) {
       logger.debug(`${logPrefix} Joining in-flight token refresh`);
+      if (params.onTokensIssued) {
+        void this.inflightRefreshIssued.get(refreshKey)?.then(params.onTokensIssued);
+      }
       if (!params.rejectedCredentialSetId || !params.updateToken) {
         return this.raceWithAbort(inflight, signal);
       }
@@ -1134,6 +1202,13 @@ export class MCPTokenStorage {
      */
     const executionController = new AbortController();
     const staleTimerRef: { current?: NodeJS.Timeout } = {};
+    let markIssued = () => {};
+    const issued = new Promise<void>((resolve) => {
+      markIssued = resolve;
+    });
+    if (params.onTokensIssued) {
+      void issued.then(params.onTokensIssued);
+    }
     /** Reserve the local single-flight slot before the asynchronous distributed-fence read. */
     const refreshPromise = (async () => {
       const leaseGeneration = flowManager
@@ -1223,7 +1298,11 @@ export class MCPTokenStorage {
         }
         return await this.executeTokenRefresh({
           ...params,
-          refreshTokens,
+          refreshTokens: async (...args) => {
+            const tokens = await refreshTokens(...args);
+            markIssued();
+            return tokens;
+          },
           createToken,
           leasedRefreshToken: flight?.leasedRefreshToken,
           signal: executionController.signal,
@@ -1253,6 +1332,7 @@ export class MCPTokenStorage {
         if (this.inflightRefreshes.get(refreshKey) === refreshPromise) {
           this.inflightRefreshes.delete(refreshKey);
           this.inflightRefreshControllers.delete(refreshKey);
+          this.inflightRefreshIssued.delete(refreshKey);
           this.inflightRefreshOwners.delete(refreshKey);
         }
       });
@@ -1286,6 +1366,7 @@ export class MCPTokenStorage {
     staleTimerRef.current.unref?.();
     this.inflightRefreshes.set(refreshKey, refreshPromise);
     this.inflightRefreshControllers.set(refreshKey, executionController);
+    this.inflightRefreshIssued.set(refreshKey, issued);
     this.inflightRefreshOwners.set(refreshKey, ownerKey);
     return this.raceWithAbort(refreshPromise, signal);
   }
@@ -1863,17 +1944,22 @@ export class MCPTokenStorage {
       const errorMessage =
         refreshError instanceof Error ? refreshError.message : String(refreshError);
       const normalizedErrorMessage = errorMessage.toLowerCase();
-      /** An expired or revoked grant is routine: the user authorizes again, so it is not an error. */
-      const reauthorize =
+      const answered = !(refreshError instanceof MCPTokenRefreshUnavailableError);
+      let level: 'info' | 'warn' | 'error' = 'error';
+      if (
         refreshError instanceof ReauthenticationRequiredError ||
-        (!(refreshError instanceof MCPTokenRefreshUnavailableError) &&
-          (normalizedErrorMessage.includes('unauthorized_client') ||
-            normalizedErrorMessage.includes('invalid_grant') ||
-            isInvalidClientMessage(errorMessage)));
-      logger[reauthorize ? 'warn' : 'error'](
-        `${logPrefix} Failed to refresh tokens`,
-        getSafeErrorMetadata(refreshError),
-      );
+        (answered && isExpiredGrantMessage(errorMessage))
+      ) {
+        /** An expired or revoked grant is a normal state: the user signs in again. */
+        level = 'info';
+      } else if (
+        answered &&
+        (normalizedErrorMessage.includes('unauthorized_client') ||
+          isInvalidClientMessage(errorMessage))
+      ) {
+        level = 'warn';
+      }
+      logger[level](`${logPrefix} Failed to refresh tokens`, getSafeErrorMetadata(refreshError));
       if (
         refreshError instanceof ReauthenticationRequiredError ||
         refreshError instanceof MCPTokenRefreshUnavailableError

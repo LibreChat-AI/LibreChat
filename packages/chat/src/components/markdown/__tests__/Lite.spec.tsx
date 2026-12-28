@@ -35,10 +35,14 @@ describe('MarkdownLite', () => {
     expect(container.querySelector('.markdown-table-wrapper table')).not.toBeNull();
   });
 
-  it('keeps a pair of approximate tildes from striking out the text between them', () => {
-    const { container } = render(under({}, <MarkdownLite content="about ~50% of ~200 rows" />));
-    expect(container.querySelector('sub, del')).toBeNull();
-    expect(container).toHaveTextContent('about ∼50% of ∼200 rows');
+  it('keeps single-tilde approximations and ranges unstruck while striking double tildes', () => {
+    const { container } = render(
+      under({}, <MarkdownLite content="about ~50% of ~200 rows, 20~60 or 30~50, ~~old~~" />),
+    );
+    expect(container.querySelector('sub')).toBeNull();
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('old');
+    expect(container).toHaveTextContent('about ∼50% of ∼200 rows, 20∼60 or 30∼50, old');
   });
 
   it('renders bare line breaks without doubling a following newline', () => {
@@ -97,6 +101,20 @@ describe('MarkdownErrorBoundary', () => {
       'markdown',
       expect.objectContaining({ message: 'a plugin threw' }),
     );
+  });
+
+  it('keeps single-tilde ranges unstruck in fallback rendering', () => {
+    const { container } = render(
+      under(
+        {},
+        <MarkdownErrorBoundary content="20~60 and 30~50 with ~~old~~">
+          <Throws fail={true} />
+        </MarkdownErrorBoundary>,
+      ),
+    );
+    expect(container.querySelector('sub')).toBeNull();
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('old');
   });
 
   it('recovers without running the break plugin again', () => {

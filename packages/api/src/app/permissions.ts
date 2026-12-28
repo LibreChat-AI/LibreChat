@@ -68,7 +68,11 @@ function hasExplicitConfig(
     case PermissionTypes.PEOPLE_PICKER:
       return interfaceConfig?.peoplePicker !== undefined;
     case PermissionTypes.MARKETPLACE:
-      return interfaceConfig?.marketplace !== undefined;
+      // `categories` is a display list: alone, it must not reset the role's stored access.
+      return (
+        interfaceConfig?.marketplace !== undefined &&
+        Object.keys(interfaceConfig.marketplace).join() !== 'categories'
+      );
     case PermissionTypes.FILE_SEARCH:
       return interfaceConfig?.fileSearch !== undefined;
     case PermissionTypes.FILE_CITATIONS:

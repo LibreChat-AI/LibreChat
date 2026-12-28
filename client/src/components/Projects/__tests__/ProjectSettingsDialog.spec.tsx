@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TChatProject } from 'librechat-data-provider';
 import ProjectSettingsDialog from '../ProjectSettingsDialog';
+import { stubStartupConfig } from 'test/requests';
 
 const project: TChatProject = {
   _id: 'proj-1',
@@ -29,7 +30,7 @@ function renderDialog(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  jest.spyOn(request, 'get').mockResolvedValue({
+  stubStartupConfig({
     projects:
       overrides.maxDescriptionLength !== undefined
         ? { maxDescriptionLength: overrides.maxDescriptionLength }
@@ -143,7 +144,7 @@ describe('ProjectSettingsDialog', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
-    jest.spyOn(request, 'get').mockResolvedValue({ projects: {} });
+    stubStartupConfig({ projects: {} });
 
     const renderWith = (open: boolean, currentProject: TChatProject) => (
       <RecoilRoot>
@@ -192,7 +193,7 @@ describe('ProjectSettingsDialog', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
-    jest.spyOn(request, 'get').mockResolvedValue({ projects: {} });
+    stubStartupConfig({ projects: {} });
 
     function Harness() {
       const [open, setOpen] = React.useState(false);

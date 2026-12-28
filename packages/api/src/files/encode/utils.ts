@@ -15,6 +15,7 @@ import type { StoredFileRef } from '~/storage/path';
 import type { TurnCaller } from '~/agents/scope';
 import { getOutboundTimeout } from '~/utils/timeouts';
 import { resolveDownloadPath } from '~/storage/path';
+import { isProviderEndpoint } from '~/files/route';
 
 export class AttachmentObjectNotFoundError extends Error {
   readonly code = 'ATTACHMENT_OBJECT_NOT_FOUND';
@@ -147,6 +148,8 @@ export function appendMissingAttachmentsNote(
   return fileContext ? `${fileContext}\n\n${note}` : note;
 }
 
+const MISSING_CONTAINER_CODES = new Set(['NoSuchBucket', 'ContainerNotFound']);
+
 /** Whether a storage backend reported that the requested object does not exist. */
 export function isStorageNotFoundError(error: unknown): boolean {
   if (typeof error !== 'object' || error == null) {
@@ -154,16 +157,28 @@ export function isStorageNotFoundError(error: unknown): boolean {
   }
   const storageError = error as {
     name?: string;
-    code?: string;
+    code?: string | number;
     status?: number;
     statusCode?: number;
+    details?: { errorCode?: string };
     response?: { status?: number };
     $metadata?: { httpStatusCode?: number };
   };
+  if (
+    (typeof storageError.name === 'string' && MISSING_CONTAINER_CODES.has(storageError.name)) ||
+    (typeof storageError.code === 'string' && MISSING_CONTAINER_CODES.has(storageError.code)) ||
+    (typeof storageError.details?.errorCode === 'string' &&
+      MISSING_CONTAINER_CODES.has(storageError.details.errorCode))
+  ) {
+    return false;
+  }
   return (
     storageError.name === 'NoSuchKey' ||
     storageError.code === 'NoSuchKey' ||
     storageError.code === 'ENOENT' ||
+    storageError.code === 'NotFound' ||
+    storageError.code === 'BlobNotFound' ||
+    storageError.code === 'storage/object-not-found' ||
     storageError.status === 404 ||
     storageError.statusCode === 404 ||
     storageError.response?.status === 404 ||
@@ -179,8 +194,8 @@ export function isStorageNotFoundError(error: unknown): boolean {
  * @param params.endpoint - Optional endpoint name for lookup
  * @param params.explicit - Return a limit only when the operator set one. Merging fills every
  * endpoint with the built-in default, so without this any `fileConfig` section yields a limit and
- * a caller that prefers it over a provider's own limit never applies the provider's. A limit set
- * to exactly the built-in default reads as inherited.
+ * a caller that prefers it over a provider's own limit never applies the provider's. Always so on a
+ * provider's own endpoint; a custom endpoint otherwise inherits the default, its real limit unknown.
  * @returns The configured file size limit in bytes, or undefined if not configured
  */
 export const getConfiguredFileSizeLimit = (
@@ -191,17 +206,21 @@ export const getConfiguredFileSizeLimit = (
     explicit?: boolean;
   },
 ): number | undefined => {
-  if (!req.config?.fileConfig) {
+  const configured = req.config?.fileConfig;
+  if (!configured) {
     return undefined;
   }
   const { provider, endpoint, explicit } = params;
-  const fileConfig = mergeFileConfig(req.config.fileConfig);
-  const endpointConfig = getEndpointFileConfig({
-    fileConfig,
-    endpoint: endpoint ?? provider,
-  });
-  const limit = endpointConfig?.fileSizeLimit;
-  if (explicit && limit === getEndpointFileConfig({}).fileSizeLimit) {
+  const name = endpoint ?? provider;
+  const fileConfig = mergeFileConfig(configured);
+  const limit = getEndpointFileConfig({ fileConfig, endpoint: name })?.fileSizeLimit;
+  if (!explicit && !isProviderEndpoint(name)) {
+    return limit;
+  }
+  /** The built-in default written by the operator is their limit, not an inherited one. */
+  const written =
+    configured.endpoints?.[name]?.fileSizeLimit ?? configured.endpoints?.default?.fileSizeLimit;
+  if (written === undefined && limit === getEndpointFileConfig({}).fileSizeLimit) {
     return undefined;
   }
   return limit;

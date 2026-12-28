@@ -219,7 +219,7 @@ function ChatGroupItem({
         {/* Clickable overlay for card */}
         <button
           type="button"
-          className="focus-visible:ring-ring-primary absolute inset-0 z-0 rounded-xl focus:outline-hidden focus-visible:ring-2"
+          className="focus-visible:ring-focus-control absolute inset-0 z-0 rounded-lg focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           onClick={onCardClick}
           aria-label={ariaLabel}
           disabled={isResolving}
@@ -337,7 +337,11 @@ function ChatGroupItem({
           main={<Label>{localize('com_ui_prompt_delete_confirm', { 0: group.name })}</Label>}
           selection={
             <Button onClick={handleDelete} variant="destructive" disabled={deleteGroup.isLoading}>
-              {deleteGroup.isLoading ? <Spinner /> : localize('com_ui_delete')}
+              {deleteGroup.isLoading ? (
+                <Spinner aria-label={localize('com_ui_deleting')} />
+              ) : (
+                localize('com_ui_delete')
+              )}
             </Button>
           }
         />

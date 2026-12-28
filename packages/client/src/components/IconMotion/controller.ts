@@ -185,7 +185,7 @@ export function installIconMotion(doc: Document): () => void {
     )
       return;
     const gestures: Gesture[] = [];
-    // The avatar and usage ring have an explicit recipe on the button instead of a Lucide name.
+    // The usage ring has an explicit recipe on the button instead of a Lucide name.
     const icons = host.hasAttribute('data-icon-motion') ? [host] : host.querySelectorAll('svg');
     for (const icon of icons) {
       if (

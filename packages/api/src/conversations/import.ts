@@ -161,7 +161,10 @@ export function importDates(
 
   let latest = createdAt;
   for (const { createdAt: value } of messages) {
-    if (value == null) {
+    if (!(value instanceof Date) && typeof value !== 'string' && typeof value !== 'number') {
+      continue;
+    }
+    if (value === '' || value === 0) {
       continue;
     }
     const date = value instanceof Date ? value : new Date(value);
@@ -289,6 +292,18 @@ export function assertConversationImportWriteSize(batch: ConversationImportWrite
   }
 }
 
+function isSchemaValidationError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current != null && typeof current === 'object'; depth++) {
+    const record = current as { name?: unknown; cause?: unknown };
+    if (record.name === 'CastError' || record.name === 'ValidationError') {
+      return true;
+    }
+    current = record.cause;
+  }
+  return false;
+}
+
 export async function executeConversationImportWrites(
   operations: ConversationImportWriteOperations,
 ): Promise<void> {
@@ -310,6 +325,9 @@ export async function executeConversationImportWrites(
       await operations.saveMessages();
     }
   } catch (error) {
+    const mappedError = isSchemaValidationError(error)
+      ? new ConversationImportError('Invalid conversation export data', 400)
+      : error;
     try {
       await operations.deleteMessages();
     } catch (cleanupError) {
@@ -319,7 +337,7 @@ export async function executeConversationImportWrites(
           : new Error('Failed to clean imported messages'),
         'messages',
       );
-      throw error;
+      throw mappedError;
     }
 
     try {
@@ -332,7 +350,7 @@ export async function executeConversationImportWrites(
         'conversations',
       );
     }
-    throw error;
+    throw mappedError;
   }
 
   try {

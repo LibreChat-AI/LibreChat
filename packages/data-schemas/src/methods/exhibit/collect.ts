@@ -5,6 +5,9 @@ import type {
   LeanArtifactBlob,
   IArtifactVersion,
   IArtifactReport,
+  IArtifactConsent,
+  IArtifactMarkup,
+  IArtifactNote,
   IArtifactBlob,
   IArtifactLink,
   LeanArtifact,
@@ -51,7 +54,7 @@ export interface ExhibitCollectMethods {
   /** Puts a blob whose object could not be deleted at the back of the queue. */
   deferArtifactBlob: (blob: LeanArtifactBlob) => Promise<void>;
   /**
-   * Deletes the versions, reports, grants and the public link of a tombstoned artifact and makes
+   * Deletes the versions, reports, drawings, notes, grants and the public link of a tombstoned artifact and makes
    * its content due.
    * Safe to repeat.
    */
@@ -69,7 +72,7 @@ export interface ExhibitCollectMethods {
   /**
    * Deletes the artifacts nobody but this user owns, and the ones they created that nobody
    * was ever granted, which is what a creation that died halfway leaves. Returns how many.
-   * Also deletes their reports about artifacts of others, and the public links they made.
+   * Also deletes their notes and drawings on and reports about artifacts of others, and the public links they made.
    */
   deleteUserArtifacts: (userId: string) => Promise<number>;
 }
@@ -152,16 +155,25 @@ export function createExhibitCollectMethods(
   }
 
   /** Names the tenant, because the sweep runs outside of any and an id is unique in its own only. */
-  async function purgeReportsAndLinks(artifacts: PurgedArtifact[]): Promise<void> {
+  async function purgeCompanions(artifacts: PurgedArtifact[]): Promise<void> {
     const tenants = new Map<string | null, string[]>();
     for (const { artifactId, tenantId = null } of artifacts) {
       tenants.set(tenantId, [...(tenants.get(tenantId) ?? []), artifactId]);
     }
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
+    const ArtifactConsent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
+    const ArtifactMarkup: Model<IArtifactMarkup> = mongoose.models.ArtifactMarkup;
+    const ArtifactNote: Model<IArtifactNote> = mongoose.models.ArtifactNote;
     for (const [tenantId, ids] of tenants) {
       const filter = { artifactId: { $in: ids }, tenantId };
-      await Promise.all([ArtifactLink.deleteMany(filter), ArtifactReport.deleteMany(filter)]);
+      await Promise.all([
+        ArtifactLink.deleteMany(filter),
+        ArtifactReport.deleteMany(filter),
+        ArtifactConsent.deleteMany(filter),
+        ArtifactMarkup.deleteMany(filter),
+        ArtifactNote.deleteMany(filter),
+      ]);
     }
   }
 
@@ -170,7 +182,7 @@ export function createExhibitCollectMethods(
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     await ArtifactVersion.deleteMany({ artifactId });
-    await purgeReportsAndLinks(artifacts);
+    await purgeCompanions(artifacts);
     /** A pending blob keeps its lease: its upload may still be running and would outlive the row. */
     await ArtifactBlob.updateMany(
       { artifactId, state: { $in: ['ready', 'condemned'] } },
@@ -260,10 +272,16 @@ export function createExhibitCollectMethods(
     const user = new mongoose.Types.ObjectId(userId);
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
+    const ArtifactConsent: Model<IArtifactConsent> = mongoose.models.ArtifactConsent;
+    const ArtifactMarkup: Model<IArtifactMarkup> = mongoose.models.ArtifactMarkup;
+    const ArtifactNote: Model<IArtifactNote> = mongoose.models.ArtifactNote;
     const [owned, ungranted] = await Promise.all([
       deps.getSoleOwnedResourceIds(user, ResourceType.ARTIFACT),
       findUngranted(user),
       ArtifactReport.deleteMany({ user }),
+      ArtifactConsent.deleteMany({ user }),
+      ArtifactMarkup.deleteMany({ user }),
+      ArtifactNote.deleteMany({ user }),
       ArtifactLink.deleteMany({ publishedBy: user }),
     ]);
     const ids = [...owned, ...ungranted];

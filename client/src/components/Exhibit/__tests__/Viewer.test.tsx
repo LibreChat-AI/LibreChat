@@ -1,9 +1,21 @@
 import { useState } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render as mount, screen } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import type { ArtifactAddress } from '../Viewer';
+import type { AnswerCall } from '../live/desk';
 import { readLink } from '../bridge';
 import Viewer from '../Viewer';
+
+/** The frame asks through React Query whether a page may go on being shown. */
+const render = (ui: ReactElement) => {
+  const client = new QueryClient();
+  return mount(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+};
 
 const ORIGIN = 'https://artifacts.example.com';
 const HOUR_MS = 3_600_000;
@@ -39,24 +51,30 @@ const renewed = jest.fn();
 const closed = jest.fn();
 const found = jest.fn();
 
+const slots = { open: jest.fn() };
+
 function Host({
   first,
   then = [],
   cover,
+  onCall,
 }: {
   first: ArtifactAddress;
   then?: ArtifactAddress[];
   cover?: ReactNode;
+  onCall?: AnswerCall;
 }) {
   const [address, setAddress] = useState(first);
   return (
     <Viewer
+      slots={slots}
       artifactId="one"
       version={2}
       title="Sales report"
       kind="document"
       address={address}
       cover={cover}
+      onCall={onCall}
       onClose={closed}
       onFindings={found}
       onRenew={async () => {
@@ -102,6 +120,16 @@ const wait = (ms: number): Promise<void> =>
     await jest.advanceTimersByTimeAsync(ms);
   });
 
+/** The page is ready, and the browser has painted it. */
+const appear = async (port: FakePort | null): Promise<void> => {
+  say(port, 'ui/notifications/initialized');
+  await wait(40);
+};
+
+/** Whether the browser says that a person did something in the window just now. */
+const activate = (isActive: boolean) =>
+  Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive } });
+
 beforeEach(() => {
   jest.useFakeTimers();
   jest.resetAllMocks();
@@ -109,11 +137,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Reflect.deleteProperty(navigator, 'userActivation');
   jest.useRealTimers();
 });
 
 describe('Viewer', () => {
-  it('keeps the cover it was given until the artifact is there, and not after that', () => {
+  it('keeps the cover it was given until the artifact is painted, and not after that', async () => {
     const cover = <p>{'the preview'}</p>;
     const { rerender } = render(<Host first={{ status: 'loading' }} cover={cover} />);
     expect(screen.getByText('the preview')).toBeInTheDocument();
@@ -121,12 +150,15 @@ describe('Viewer', () => {
 
     rerender(<Host key="ready" first={ready('a')} cover={cover} />);
     expect(screen.getByText('the preview')).toBeInTheDocument();
-    say(greet(), 'ui/notifications/initialized');
+    const port = greet();
+    say(port, 'ui/notifications/initialized');
+    expect(screen.getByText('the preview')).toBeInTheDocument();
+    await wait(40);
     expect(screen.queryByText('the preview')).not.toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
-  it('covers the artifact until it answers, and gives it the theme', () => {
+  it('covers the artifact until it answers, and gives it the theme', async () => {
     render(<Host first={ready('a')} />);
     expect(screen.getByRole('heading', { name: 'Sales report' })).toHaveFocus();
     expect(screen.getByRole('status')).toHaveTextContent('Loading artifact');
@@ -135,7 +167,7 @@ describe('Viewer', () => {
       method: 'ui/notifications/host-context-changed',
       params: { theme: 'light' },
     });
-    say(port, 'ui/notifications/initialized');
+    await appear(port);
     expect(screen.queryByText('Loading artifact')).not.toBeInTheDocument();
     expect(frame()).not.toHaveAttribute('inert');
   });
@@ -167,7 +199,7 @@ describe('Viewer', () => {
     await wait(8_000);
     expect(screen.getByText('The artifact is taking long to start')).toBeInTheDocument();
     expect(renewed).not.toHaveBeenCalled();
-    say(port, 'ui/notifications/initialized');
+    await appear(port);
     expect(screen.queryByText('The artifact is taking long to start')).not.toBeInTheDocument();
   });
 
@@ -201,6 +233,154 @@ describe('Viewer', () => {
     await wait(0);
     expect(renewed).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Loading artifact')).toBeInTheDocument();
+  });
+
+  describe('calls of a live page', () => {
+    let see: (isIntersecting: boolean) => void;
+    const call = (port: FakePort | null, id: number, params: object) =>
+      act(async () => port?.postMessage({ id, method: 'tools/call', params }));
+    const answers = (port: FakePort | null) =>
+      port?.received.filter((data) => typeof data === 'object' && data !== null && 'id' in data);
+
+    beforeEach(() => {
+      Object.defineProperty(window, 'IntersectionObserver', {
+        configurable: true,
+        value: class {
+          disconnect = jest.fn();
+
+          constructor(tell: (entries: { isIntersecting: boolean }[]) => void) {
+            see = (isIntersecting) => tell([{ isIntersecting }]);
+          }
+
+          observe() {}
+        },
+      });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(window, 'IntersectionObserver');
+    });
+
+    it('are answered while the page can be seen', async () => {
+      const onCall = jest.fn<ReturnType<AnswerCall>, Parameters<AnswerCall>>(async () => ({
+        answer: { ok: false, code: 'busy' },
+        refresh: 60,
+      }));
+      render(<Host first={ready('a')} onCall={onCall} />);
+      const port = greet();
+      await call(port, 1, { name: 'sales', arguments: { region: 'EU', odd: {} }, isFresh: true });
+      await act(async () => see(false));
+      expect(onCall).not.toHaveBeenCalled();
+      await act(async () => see(true));
+      /** Nobody has done anything in the window, so the page gets what is in memory. */
+      const asked = { name: 'sales', params: { region: 'EU' }, isFresh: false };
+      expect(onCall).toHaveBeenCalledWith(asked, expect.any(AbortSignal));
+      expect(answers(port)).toEqual([{ id: 1, answer: { ok: false, code: 'busy' }, refresh: 60 }]);
+    });
+
+    it('end when the page takes them back or is gone', async () => {
+      const signals: AbortSignal[] = [];
+      const onCall: AnswerCall = (_call, signal) => {
+        signals.push(signal);
+        return new Promise(() => {});
+      };
+      const { unmount } = render(<Host first={ready('a')} onCall={onCall} />);
+      const port = greet();
+      for (const id of [1, 2]) {
+        await call(port, id, { name: 'sales', arguments: {} });
+        await act(async () => see(true));
+      }
+      say(port, 'notifications/cancelled', { requestId: 1 });
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true, false]);
+      unmount();
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true, true]);
+      expect(answers(port)).toEqual([]);
+    });
+
+    it('are told so where nothing is live, or when they make no sense', async () => {
+      render(<Host first={ready('a')} />);
+      const port = greet();
+      await call(port, 1, { name: 'sales', arguments: {} });
+      await call(port, 2, { name: 7 });
+      const off = { ok: false, code: 'off' };
+      expect(answers(port)).toEqual([
+        { id: 1, answer: off },
+        { id: 2, answer: off },
+      ]);
+    });
+
+    it('leave a note when a link was not opened, but only after a click', async () => {
+      render(<Host first={ready('a')} />);
+      const port = greet();
+      await appear(port);
+      activate(false);
+      say(port, 'exhibit/link-refused');
+      expect(screen.queryByText(/This link was not opened/)).toBeNull();
+      activate(true);
+      say(port, 'exhibit/link-refused');
+      expect(screen.getByText(/This link was not opened/)).toBeInTheDocument();
+      const buttons = screen.getAllByRole('button', { name: 'Close' });
+      fireEvent.click(buttons[buttons.length - 1]);
+      expect(screen.queryByText(/This link was not opened/)).toBeNull();
+    });
+  });
+
+  describe('a link of the page', () => {
+    const follow = (port: FakePort | null, name: string) =>
+      say(port, 'ui/open-link', { url: `https://example.com/${name}` });
+    const question = () => screen.queryByRole('dialog', { name: 'Open this link?' });
+    const start = () => {
+      const view = render(<Host first={ready('a')} />);
+      const port = greet();
+      say(port, 'ui/notifications/initialized');
+      activate(false);
+      return { ...view, port };
+    };
+
+    it('is asked about, also when the click is known only later', async () => {
+      const { port } = start();
+      follow(port, 'first');
+      follow(port, 'second');
+      await wait(400);
+      expect(question()).toBeNull();
+      activate(true);
+      await wait(20);
+      expect(question()).toHaveTextContent('https://example.com/second');
+    });
+
+    it('is forgotten when no click comes', async () => {
+      const { port } = start();
+      follow(port, 'first');
+      await wait(600);
+      activate(true);
+      await wait(600);
+      expect(question()).toBeNull();
+    });
+
+    it('does not wait past an answer or the end of its page', async () => {
+      const { port, unmount } = start();
+      activate(true);
+      follow(port, 'first');
+      expect(question()).toHaveTextContent('https://example.com/first');
+      activate(false);
+      follow(port, 'second');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      activate(true);
+      await wait(2_000);
+      expect(question()).toBeNull();
+
+      const active = jest.fn(() => false);
+      Object.defineProperty(navigator, 'userActivation', {
+        configurable: true,
+        value: Object.defineProperty({}, 'isActive', { get: active }),
+      });
+      follow(port, 'third');
+      await wait(100);
+      const looks = active.mock.calls.length;
+      expect(looks).toBeGreaterThan(1);
+      unmount();
+      await wait(1_000);
+      expect(active).toHaveBeenCalledTimes(looks);
+    });
   });
 
   it('says so when a document cannot be drawn', () => {
@@ -280,6 +460,7 @@ describe('the focus', () => {
       <input aria-label="Elsewhere" />
       {isOpen && (
         <Viewer
+          slots={slots}
           artifactId="one"
           onFindings={found}
           version={1}

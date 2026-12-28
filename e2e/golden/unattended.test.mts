@@ -26,6 +26,23 @@ async function reached(id: string, status: string): Promise<Seen> {
   }
 }
 
+/** Has a due run go on without the server it waits for, as its owner can while it waits. */
+async function goOn(id: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const { body } = await send(`/${id}`);
+    if (at(body, 'mcpWait') != null) {
+      const scheduledFor = text(body, 'nextRunAt');
+      const { status } = await send(`/${id}/wait`, { action: 'run', scheduledFor });
+      if (status !== 200) throw new Error(`The wait was not ended: ${status}`);
+      await fetch(harness.server.tick, { method: 'POST' });
+      return;
+    }
+    if (Date.now() > deadline) throw new Error(`Never waited: ${JSON.stringify(body)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 /** Starts a run on its time or by its owner's hand, which then stops for an approval. */
 async function approved(run: Case, way: 'due' | 'now', tools: string[]): Promise<Seen> {
   const agent = await run.agent('main', { tools });
@@ -51,6 +68,7 @@ async function approved(run: Case, way: 'due' | 'now', tools: string[]): Promise
     const due = { $set: { nextRunAt: new Date(Date.now() - 1_000) } };
     await harness.store.db.collection('schedules').updateOne({ id }, due);
     await fetch(harness.server.tick, { method: 'POST' });
+    if (tools.includes('echo_mcp_gone')) await goOn(id);
   }
   const waiting = await reached(id, 'requires_action');
   const conversation = text(waiting.body, 'lastRun', 'conversationId');
@@ -90,7 +108,7 @@ async function waits(conversation: string, call: string) {
 const CASES = [
   { name: 'due-approved', way: 'due', tools: ['guarded_mcp_plain'] },
   { name: 'now-approved', way: 'now', tools: ['guarded_mcp_plain'] },
-  /* The run goes without a server that is gone, and so does what its owner resumes. */
+  /* Its owner has the run go without a server that is gone, and so does what its owner resumes. */
   { name: 'due-server-gone', way: 'due', tools: ['guarded_mcp_plain', 'echo_mcp_gone'] },
 ] as const;
 

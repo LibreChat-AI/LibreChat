@@ -69,7 +69,7 @@ describe('durable browser setup store', () => {
     try {
       const fresh = createBrowserSetupStore(mongoose);
       expect(createIndex).not.toHaveBeenCalled();
-      await fresh.get('missing');
+      await fresh.listReconcile(1);
       expect(createIndex).toHaveBeenCalledTimes(2);
     } finally {
       createIndex.mockRestore();

@@ -19,7 +19,7 @@ describe('File Methods', () => {
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     const mongoUri = mongoServer.getUri();
-    await mongoose.connect(mongoUri);
+    await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
 
     const models = createModels(mongoose);
     modelsToCleanup = Object.keys(models);
@@ -2072,7 +2072,7 @@ describe('File Methods', () => {
     ];
 
     it.each(fencedStates)('rejects a fenced filename claim: %j', async (storageOperations) => {
-      await File.init();
+      await File.createIndexes();
       const input = {
         filename: 'fenced.csv',
         conversationId: 'fenced-conversation',
@@ -2109,7 +2109,7 @@ describe('File Methods', () => {
     it.each(fencedStates)(
       'rejects commits after a storage fence is acquired: %j',
       async (storageOperations) => {
-        await File.init();
+        await File.createIndexes();
         const input = {
           filename: 'late-fence.csv',
           conversationId: 'late-fence-conversation',
@@ -2368,6 +2368,68 @@ describe('File Methods', () => {
       const files = await fileMethods.getFiles({ file_id: fileId });
       expect(files).toHaveLength(1);
       expect(files![0].text).toBeUndefined();
+    });
+  });
+
+  describe('getAzureFiles', () => {
+    const base = 'https://account.blob.core.windows.net/files/images';
+    const user = new mongoose.Types.ObjectId().toString();
+    const url = `${base}/${user}/photo.png`;
+    const create = (file_id: string, fields: Record<string, unknown> = {}) =>
+      File.create({
+        user,
+        file_id,
+        filename: 'photo.png',
+        filepath: url,
+        source: FileSources.azure_blob,
+        type: 'image/png',
+        bytes: 1,
+        ...fields,
+      });
+
+    it('finds only live records of that user stored at exactly that blob', async () => {
+      await create('plain', { tenantId: 'tenant-a' });
+      await create('signed', { filepath: `${url}?sv=1&sig=old` });
+      await create('longer-name', { filepath: `${url}.webp` });
+      await create('any-character', { filepath: url.replace('.png', 'xpng') });
+      await create('trashed', { trashedAt: new Date() });
+      await create('local', { source: FileSources.local });
+      await create('other-user', { user: new mongoose.Types.ObjectId() });
+
+      const files = await fileMethods.getAzureFiles(user, [url, `${base}/${user}/none.png`]);
+
+      expect(files.map(({ file_id }) => file_id).sort()).toEqual(['plain', 'signed']);
+      expect(files).toContainEqual({
+        file_id: 'plain',
+        user,
+        tenantId: 'tenant-a',
+        filepath: url,
+      });
+    });
+
+    it('reads the index for that blob, not every file of the user', async () => {
+      await File.createIndexes();
+      await File.insertMany(
+        Array.from({ length: 200 }, (_, index) => ({
+          user,
+          file_id: `file-${index}`,
+          filename: 'photo.png',
+          filepath: `${base}/${user}/photo-${index}.png`,
+          source: FileSources.azure_blob,
+          type: 'image/png',
+          bytes: 1,
+        })),
+      );
+      const find = jest.spyOn(File, 'find');
+      await fileMethods.getAzureFiles(user, [`${base}/${user}/photo-7.png`]);
+      const filter = find.mock.calls[0][0];
+      find.mockRestore();
+
+      const plan = await File.collection
+        .find({ ...filter, user: new mongoose.Types.ObjectId(user) })
+        .explain('executionStats');
+      expect(plan.executionStats.nReturned).toBe(1);
+      expect(plan.executionStats.totalKeysExamined).toBeLessThan(10);
     });
   });
 
@@ -3623,6 +3685,20 @@ describe('File Methods', () => {
         expect(ids(files)).toEqual([mine]);
       },
     );
+
+    it('reads the text of these files too, for their owner only', async () => {
+      const mine = await save(owner, 'tenant-a');
+      const asked = [mine, await save(owner), await save(owner, 'tenant-b')];
+      await File.updateMany({ file_id: { $in: asked } }, { text: 'What it says' });
+      const read = (userId: string) =>
+        runAsSystem(() =>
+          fileMethods.getOwnedFileContents(asked, { userId, tenantId: 'tenant-a' }),
+        );
+      const files = await read(owner);
+      expect(ids(files)).toEqual([mine]);
+      expect(files[0].text).toBe('What it says');
+      expect(await read(new mongoose.Types.ObjectId().toString())).toEqual([]);
+    });
 
     it('throws when the query fails, so an outage is not read as a missing file', async () => {
       const find = jest.spyOn(File, 'find').mockImplementationOnce(() => {

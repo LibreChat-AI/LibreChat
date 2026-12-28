@@ -13,6 +13,7 @@ interface InputWithLabelProps {
   labelClassName?: string;
   inputClassName?: string;
   secret?: boolean;
+  error?: string;
   ref?: Ref<HTMLInputElement>;
 }
 
@@ -26,8 +27,10 @@ const InputWithLabel: FC<InputWithLabelProps> = forwardRef((props, ref) => {
     onChange,
     labelClassName = '',
     inputClassName = '',
+    error,
   } = props;
   const localize = useLocalize();
+  const errorId = `${id}-error`;
   return (
     <>
       <div className={cn('mt-4 flex flex-row', labelClassName)}>
@@ -49,6 +52,8 @@ const InputWithLabel: FC<InputWithLabelProps> = forwardRef((props, ref) => {
           value={value ?? ''}
           onChange={onChange}
           ref={ref}
+          aria-invalid={!!error}
+          aria-describedby={error ? errorId : undefined}
           autoComplete="new-password"
           data-lpignore="true"
           data-1p-ignore="true"
@@ -63,9 +68,16 @@ const InputWithLabel: FC<InputWithLabelProps> = forwardRef((props, ref) => {
           value={value ?? ''}
           onChange={onChange}
           ref={ref}
+          aria-invalid={!!error}
+          aria-describedby={error ? errorId : undefined}
           placeholder={`${localize('com_endpoint_config_value')} ${label}`}
           className={cn('flex h-10 max-h-10 w-full resize-none px-3 py-2', inputClassName)}
         />
+      )}
+      {error && (
+        <span id={errorId} role="alert" className="text-text-destructive mt-1 block text-sm">
+          {error}
+        </span>
       )}
     </>
   );

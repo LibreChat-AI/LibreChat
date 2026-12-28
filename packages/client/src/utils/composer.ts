@@ -35,6 +35,15 @@ export const composerSurfaceShadow = {
   within: 'shadow-md focus-within:shadow-lg',
 } as const;
 
+/** The keyboard outline of a field inside a composer surface, drawn on the surface so that it
+ *  follows the rounded shape. The field gives up its own with `FIELD_OWN_FOCUS`, which leaves the
+ *  contrast modes theirs, so this one stays out of them. */
+export const composerSurfaceOutline: string = [
+  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-theme-focus',
+  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-offset-theme-focus',
+  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-focus-control',
+].join(' ');
+
 /**
  * The composer's submit slot: send, stop, and the during-run send button that
  * takes their place while a run generates. One recipe because all three swap

@@ -68,6 +68,7 @@ module.exports = {
     '^@librechat/api$': path.join(SRC, 'index.ts'),
     '^@librechat/api/telemetry$': path.join(SRC, 'telemetry.ts'),
     '^@librechat/api/credentials$': path.join(SRC, 'credentials.ts'),
+    '^@librechat/api/cli$': path.join(SRC, 'cli.ts'),
   },
   // Use the same source-level instrumentation as the native Change Quality pass.
   transform: {

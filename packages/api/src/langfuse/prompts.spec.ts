@@ -230,6 +230,18 @@ describe('listLangfusePrompts', () => {
 });
 
 describe('getLangfuseTextPrompt', () => {
+  it.each(['', '.', '..'])('finds no prompt named "%s" without a request', async (name) => {
+    const result = await getLangfuseTextPrompt(
+      makeConnection(),
+      name,
+      { label: 'production' },
+      { timeoutMs: 5000 },
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: 'not_found' } });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('gets a text prompt by the production label and URL-encodes the name', async () => {
     const conn = makeConnection();
     fetchMock.mockResolvedValue(

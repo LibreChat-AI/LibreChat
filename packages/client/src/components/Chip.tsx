@@ -61,6 +61,8 @@ export interface ChipProps
   removeLabel?: string;
   leading?: React.ReactNode;
   trailing?: React.ReactNode;
+  /** For a sentence that must be read in full: it wraps instead of ending in an ellipsis. */
+  wrap?: boolean;
 }
 
 const Chip: React.ForwardRefExoticComponent<ChipProps & React.RefAttributes<HTMLSpanElement>> =
@@ -76,6 +78,7 @@ const Chip: React.ForwardRefExoticComponent<ChipProps & React.RefAttributes<HTML
         size,
         tone,
         trailing,
+        wrap,
         ...props
       },
       ref,
@@ -83,11 +86,14 @@ const Chip: React.ForwardRefExoticComponent<ChipProps & React.RefAttributes<HTML
       <span
         ref={ref}
         data-chip-size={size ?? 'sm'}
-        className={cn(chipVariants({ tone, size, shape, className }))}
+        className={cn(
+          chipVariants({ tone, size, shape, className }),
+          wrap && 'rounded-theme-control',
+        )}
         {...props}
       >
         {leading}
-        <span className="min-w-0 truncate">{children}</span>
+        <span className={cn('min-w-0', wrap ? 'break-words' : 'truncate')}>{children}</span>
         {trailing}
         {onRemove && (
           <IconButton

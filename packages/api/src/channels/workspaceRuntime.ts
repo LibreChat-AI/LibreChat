@@ -1,11 +1,16 @@
-import { SystemCapabilities } from '@librechat/data-schemas';
 import { channelConfigSchema } from 'librechat-data-provider';
+import { getTenantId, SystemCapabilities } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  SlackWorkspaceStorage,
+  DiscordBrowserSessionStorage,
+} from '@librechat/data-schemas';
 import type { ChannelConfig, SlackWorkspaceManifest } from 'librechat-data-provider';
-import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { SlackWorkspacePrincipal, SlackWorkspaceFetch } from './workspaces';
 import type { SlackWorkspaceHandlers } from './workspaceHttp';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SlackWorkspaceApp } from './workspaces';
+import type { SlackManagerAudit } from './managers';
 import {
   createSlackWorkspaceService,
   resolveSlackWorkspaceApp,
@@ -99,11 +104,16 @@ export function createSlackWorkspaceAdminGuard(
 export function createSlackWorkspaceRuntime(
   deps: SlackWorkspaceAdminDependencies & {
     storage: SlackWorkspaceStorage;
+    audit: SlackManagerAudit;
     readAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
     publicBaseUrl: string;
     clientBaseUrl: string;
     fetch: SlackWorkspaceFetch;
     gatewaySeen?: () => Promise<boolean>;
+    browserSessions: DiscordBrowserSessionStorage;
+    sessionSecret: string;
+    /** Whether that gateway reads the addresses a manifest needs before Slack assigns an app ID. */
+    gatewayReadsTenantAddresses?: () => Promise<boolean>;
     logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
   },
 ): SlackWorkspaceHandlers {
@@ -115,13 +125,18 @@ export function createSlackWorkspaceRuntime(
     config,
     canManage,
     encrypt: encryptCredential,
+    decrypt: decryptCredential,
   });
   return createSlackWorkspaceHandlers({
     ...deps,
     service,
     canManage,
+    readConfig: deps.readAppConfig,
     settings: async () => {
-      const { channels } = await readSettings();
+      const [{ channels }, addressed] = await Promise.all([
+        readSettings(),
+        deps.gatewayReadsTenantAddresses?.(),
+      ]);
       const configured =
         channels.enabled && channels.transport === 'webhook' && channels.slackApp?.enabled === true;
       const redirectUri = getOAuthCallbackUrl(deps.publicBaseUrl, SLACK_WORKSPACE_CALLBACK_PATH);
@@ -137,17 +152,27 @@ export function createSlackWorkspaceRuntime(
         channels.gatewayUrl || deps.publicBaseUrl,
         '/slack/commands',
       );
-      let manifest: SlackWorkspaceManifest | undefined;
-      if (configured) {
+      const build = (webhooks: boolean): SlackWorkspaceManifest | undefined => {
         try {
-          manifest = buildSlackWorkspaceManifest({
+          return buildSlackWorkspaceManifest({
             redirectUri,
             nativeSessions: channels.nativeSessions,
+            ...(webhooks && {
+              tenantId: getTenantId() || '_',
+              eventsBaseUrl,
+              interactionsBaseUrl,
+              commandsBaseUrl,
+            }),
           });
         } catch {
           /* Keep setup URLs readable even when the deployment URL is not public yet. */
+          return undefined;
         }
-      }
+      };
+      /* Without public HTTPS callbacks, the manifest still creates the app without them. */
+      const manifest = configured
+        ? ((addressed ? build(true) : undefined) ?? build(false))
+        : undefined;
       return {
         configured,
         nativeSessions: channels.nativeSessions,

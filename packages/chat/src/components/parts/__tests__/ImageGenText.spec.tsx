@@ -23,16 +23,16 @@ beforeEach(() => {
 
 describe('ImageGenText', () => {
   it.each([
-    ['image_gen_oai', 0.1, 'Getting Started'],
+    ['image_gen_oai', 0.1, 'Getting started'],
     ['image_gen_oai', 0.3, 'Creating image. May take a moment'],
     ['image_gen_oai', 0.5, 'Adding details'],
     ['image_gen_oai', 0.7, 'Final touch'],
     ['image_gen_oai', 0.99, 'Final touch'],
     ['image_gen_oai', 1, 'Image created'],
-    ['gemini_image_gen', 0.29, 'Getting Started'],
+    ['gemini_image_gen', 0.29, 'Getting started'],
     ['gemini_image_gen', 0.3, 'Creating image. May take a moment'],
     ['gemini_image_gen', 1, 'Image created'],
-    ['image_edit_oai', 0.1, 'Getting Started'],
+    ['image_edit_oai', 0.1, 'Getting started'],
     ['image_edit_oai', 0.3, 'Editing image'],
     ['image_edit_oai', 0.5, 'Adding details'],
     ['image_edit_oai', 0.7, 'Final touch'],

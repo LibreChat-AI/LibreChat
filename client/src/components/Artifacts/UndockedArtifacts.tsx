@@ -2,8 +2,6 @@ import { useEffect, useLayoutEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { createPortal } from 'react-dom';
 import { useAtom, useSetAtom } from 'jotai';
-import * as RadixToast from '@radix-ui/react-toast';
-import { Toast, ToastViewport } from '@librechat/client';
 import {
   mirrorDocumentStyles,
   mirrorDocumentTheme,
@@ -11,6 +9,7 @@ import {
   relayFrameMessages,
 } from './undockedWindow';
 import { artifactsPaneFocusRequest, undockedArtifacts } from './state';
+import Notifications from '~/components/Notifications';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -112,20 +111,18 @@ export default function UndockedArtifacts({
   }
 
   /* The app's toast surface lives in the opener's document, which the user is
-   * not looking at while the pane is undocked. A Radix provider of its own
-   * gives every toast raised inside this window a viewport inside it, and the
-   * toast state is shared, so the same notice shows wherever the user is. */
+   * not looking at while the pane is undocked. The toast state is shared, so
+   * the same notice shows wherever the user is. */
   return createPortal(
-    <RadixToast.Provider>
+    <>
       {/* The portal escapes the host's tree, so a host that hides its
        * conversation while the route loads (or fails to) hides the pane here
        * too, instead of leaving the previous conversation editable. */}
       <div hidden={hidden} className={hidden ? 'hidden' : 'contents'}>
         {children}
       </div>
-      <Toast />
-      <ToastViewport />
-    </RadixToast.Provider>,
+      <Notifications />
+    </>,
     detached.root,
   );
 }

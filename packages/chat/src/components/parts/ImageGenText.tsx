@@ -47,7 +47,9 @@ export default function ImageGenText({
     /** Failure outranks cancellation: the legacy inference folds errors into its cancellation
      *  signal, so checking `cancelled` first would relabel a genuine failure as a user stop. */
     if (error) {
-      return localize('com_ui_image_gen_failed');
+      return localize(
+        toolName === 'image_edit_oai' ? 'com_ui_image_edit_failed' : 'com_ui_image_gen_failed',
+      );
     }
     if (cancelled) {
       return localize('com_ui_cancelled');

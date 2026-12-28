@@ -130,6 +130,11 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
       type: String,
       select: false,
     },
+    /** Time step of the last accepted authenticator code; only a later step is accepted next. */
+    totpLastStep: {
+      type: Number,
+      select: false,
+    },
     backupCodes: {
       type: [BackupCodeSchema],
       select: false,

@@ -1,4 +1,4 @@
-import type { AzureOptions } from '~/types';
+import type { AzureOptions } from '~/types/azure';
 
 /**
  * Sanitizes the model name to be used in the URL by removing or replacing disallowed characters.
@@ -121,6 +121,45 @@ function getAzureInstanceHost(instanceName?: string): string | undefined {
 export function constructAzureInstanceBasePath(azureOptions: AzureOptions): string | undefined {
   const host = getAzureInstanceHost(azureOptions.azureOpenAIApiInstanceName);
   return host ? `https://${host}/openai/deployments` : undefined;
+}
+
+/** Where an Azure client sends its requests: its base URL, or the host its instance name stands for. */
+export function getAzureTargetURL(
+  baseURL: string | null | undefined,
+  azureOptions: AzureOptions,
+): string {
+  if (baseURL) {
+    return constructAzureURL({ baseURL, azureOptions });
+  }
+  return (
+    constructAzureInstanceBasePath(azureOptions) ??
+    genAzureEndpoint({
+      azureOpenAIApiInstanceName: azureOptions.azureOpenAIApiInstanceName ?? '',
+      azureOpenAIApiDeploymentName: azureOptions.azureOpenAIApiDeploymentName ?? '',
+    })
+  );
+}
+
+/**
+ * Whether this address can take a Responses request nobody asked for. Responses is served under
+ * `/openai/v1`, which refuses the dated `api-version` a base URL may carry, and Azure documents it
+ * for its public cloud only. A resource's region or model may still lack it; nothing here shows that.
+ */
+export function canDefaultToAzureResponses(
+  baseURL?: string | null,
+  azureOptions?: false | AzureOptions,
+): boolean {
+  const target = azureOptions ? getAzureTargetURL(baseURL, azureOptions) : baseURL;
+  if (!target) {
+    return false;
+  }
+  try {
+    const url = new URL(target);
+    const version = url.searchParams.get('api-version') ?? '';
+    return /\.azure\.com$/i.test(url.hostname) && !/^\d{4}-/.test(version);
+  } catch {
+    return false;
+  }
 }
 
 export function constructAzureChatBasePath(baseURL: string, azureOptions: AzureOptions): string {

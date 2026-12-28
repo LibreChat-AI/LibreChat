@@ -26,6 +26,8 @@ interface DeleteDialogProps {
   name: string;
   /** Passed so per-agent event subscription queries invalidate alongside the all-agents list. */
   agentId?: string;
+  /** Chats follow items under it, which deleting it ends. */
+  followed?: boolean;
   triggerRef?: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
   onDeleted?: () => void;
@@ -38,6 +40,7 @@ export default function DeleteDialog({
   id,
   name,
   agentId,
+  followed = false,
   triggerRef,
   onOpenChange,
   onDeleted,
@@ -109,7 +112,10 @@ export default function DeleteDialog({
                 components={{ strong: <strong /> }}
               />
             ) : (
-              localize('com_ui_events_delete_confirm', { 0: name })
+              localize(
+                followed ? 'com_ui_events_followed_delete_confirm' : 'com_ui_events_delete_confirm',
+                { 0: name },
+              )
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>

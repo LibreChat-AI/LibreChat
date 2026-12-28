@@ -2,13 +2,19 @@ import React from 'react';
 import { JSX } from 'react/jsx-runtime';
 
 /** `tile` fills a square with Discord blurple and scales the mark up, for app-icon tiles. */
-export default function DiscordIcon({ tile = false }: { tile?: boolean }): JSX.Element {
+export default function DiscordIcon({
+  tile = false,
+  className = 'h-6 w-6',
+}: {
+  tile?: boolean;
+  className?: string;
+}): JSX.Element {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 1024 1024"
       id="discord"
-      className="h-6 w-6"
+      className={className}
       aria-hidden="true"
     >
       {tile ? (

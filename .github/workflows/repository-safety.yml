@@ -17,7 +17,7 @@ concurrency:
 jobs:
   symlinks:
     name: Confine repository symlinks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
@@ -36,7 +36,7 @@ jobs:
   # Runs on every pull request, because any path can add a collision.
   casing:
     name: Reject paths that differ only by case
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5

@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { IPluginAuth, PluginAuthMethods } from '@librechat/data-schemas';
 import { decryptCredential } from '~/crypto/credentials';
+import { getRunSecrets } from './host/context';
 
 export interface GetPluginAuthMapParams {
   userId: string;
@@ -40,6 +41,12 @@ export async function getPluginAuthMap({
       const existing = authsByPlugin.get(auth.pluginKey) || [];
       existing.push(auth);
       authsByPlugin.set(auth.pluginKey, existing);
+    }
+
+    const servers = getRunSecrets()?.servers;
+    if (servers) {
+      const none = Object.fromEntries(pluginKeys.map((key) => [key, {}]));
+      return authsByPlugin.size ? { ...none, ...(await servers.values(pluginKeys)) } : none;
     }
 
     const authMap: PluginAuthMap = {};

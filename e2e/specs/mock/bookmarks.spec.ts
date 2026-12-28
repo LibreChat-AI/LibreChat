@@ -36,10 +36,10 @@ async function startBookmarkableChat(page: Page): Promise<void> {
 /** Create a brand-new bookmark and attach it to the active conversation (count -> 1). */
 async function createBookmarkForActiveChat(page: Page, tag: string): Promise<void> {
   await headerBookmarkButton(page).click();
-  await page.getByRole('menuitem', { name: 'New Bookmark' }).click();
+  await page.getByRole('menuitem', { name: 'New bookmark' }).click();
 
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('textbox', { name: 'Title' }).fill(tag);
+  await dialog.getByRole('textbox', { name: 'Name' }).fill(tag);
   const [response] = await Promise.all([
     page.waitForResponse(
       (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/tags',
@@ -79,9 +79,9 @@ async function getTagCount(page: Page, tag: string): Promise<number> {
 
 async function renameConversation(page: Page, conversation: Locator, title: string): Promise<void> {
   await conversation.hover();
-  await conversation.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await conversation.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Rename' }).click();
-  const titleInput = conversation.getByRole('textbox', { name: 'New Conversation Title' });
+  const titleInput = conversation.getByRole('textbox', { name: 'New conversation title' });
   await expect(titleInput).toBeVisible();
   await titleInput.fill(title);
   await conversation.getByRole('button', { name: 'Save' }).click();
@@ -90,7 +90,7 @@ async function renameConversation(page: Page, conversation: Locator, title: stri
 
 async function deleteConversation(page: Page, conversation: Locator): Promise<void> {
   await conversation.hover();
-  await conversation.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await conversation.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
 
   const dialog = page.getByRole('dialog', { name: 'Delete chat?' });

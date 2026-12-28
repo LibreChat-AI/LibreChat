@@ -978,4 +978,21 @@ describe('prepareTitleClientOptions', () => {
 
     expect(prepared.clientOptions).toBe(anthropicCarrier);
   });
+
+  it('preserves Anthropic clientOptions and createClient when only fetchOptions is set', () => {
+    const anthropicCarrier = { fetchOptions: { redirect: 'error' } };
+    const createClient = jest.fn();
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'claude-sonnet-4-5',
+        streaming: true,
+        createClient,
+        clientOptions: anthropicCarrier,
+      },
+      titleMethod: TitleMethod.STRUCTURED,
+    });
+
+    expect(prepared.clientOptions).toBe(anthropicCarrier);
+    expect(prepared.createClient).toBe(createClient);
+  });
 });

@@ -15,6 +15,8 @@ export const MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS = 128;
 export const MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH = 512;
 export const MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH = 1_000_000;
 export const MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH = 128;
+/** The longest id of a remote A2A agent, or of its context, that is stored. */
+export const MAX_A2A_ID_LENGTH = 512;
 /**
  * Provenance of a stored event-actor summary. States written before this
  * version kept only `{ text, tokenCount }`, so a round that failed or never
@@ -108,6 +110,13 @@ export interface IAgentFadingTierEntry extends IAgentFadingTier {
  * latched fading tiers. Messages themselves are never part of it; the SDK keeps
  * graph history canonical and derives a provider-only projection per run.
  */
+/** Ties a conversation to a remote A2A agent's own memory of it. */
+export interface IAgentA2AContext {
+  /** The configured runtime the id came from. Another one must never be sent it. */
+  runtimeId: string;
+  contextId: string;
+}
+
 export interface IAgentEventActorContextMeta {
   calibrationRatio: number;
   encoding?: string;
@@ -115,6 +124,8 @@ export interface IAgentEventActorContextMeta {
   fading?: IAgentFadingTier;
   /** Tiers keyed by agent ID, stored as entries so agent IDs never become field names. */
   fadingTiers?: IAgentFadingTierEntry[];
+  /** Server-side only: stripped from what a browser receives. */
+  a2a?: IAgentA2AContext;
 }
 
 /** Private committed checkpoint state for one event-bound child actor. */

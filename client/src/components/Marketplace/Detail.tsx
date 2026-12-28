@@ -25,19 +25,24 @@ import {
   useListingReviewsQuery,
   invalidateListings,
 } from '~/data-provider';
+import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, STATES, errorCode, formatCount } from './meta';
-import { useLocalize, useResourcePermissions } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import Denied, { lacking, useMayCreate } from './Rights';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
+import { viewerSummary } from './Listings';
 import { Payload } from './Review/Content';
 import Dependencies from './Dependencies';
 import ReportDialog from './ReportDialog';
 import Capabilities from './Capabilities';
+import useRetryDelays from './delays';
 import PageError from './PageError';
 import Connect from './Connect';
 import Retry from './Retry';
@@ -113,6 +118,16 @@ function ReviewHistory({ id }: { id: string }) {
   );
 }
 
+/** Tells the owner when the approval could not share the listing with all users as they asked. */
+function UnsharedNotice({ id }: { id: string }) {
+  const localize = useLocalize();
+  const { data } = useListingReviewsQuery(id);
+  if (!data?.some((review) => review.unshared === true)) {
+    return null;
+  }
+  return <Alert variant="warning">{localize('com_marketplace_unshared')}</Alert>;
+}
+
 function Body({ detail }: { detail: TListingDetail }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
@@ -123,6 +138,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   const [reporting, setReporting] = useState(false);
   const { data: config } = useGetStartupConfig();
   const moderator = config?.marketplaceModerator === true;
+  const { user } = useAuthContext();
   const status = useListingInstallQuery(listing.id, undefined, listing.kind);
   const installed = status.data?.installed === true;
   /** Any install record, usable or not (disabled by a takedown, orphaned, pending), can be removed. */
@@ -133,6 +149,13 @@ function Body({ detail }: { detail: TListingDetail }) {
   const { section, one } = KINDS[listing.kind];
   const Icon = SectionIcons[section];
   const connecting = installed && status.data?.state === 'needs_auth';
+  const installable = offered && !installed && !status.isError;
+  const updatable = offered && !status.isError && status.data?.updateAvailable === true;
+  const { may } = useMayCreate();
+  const denied =
+    (installable || updatable) && !status.isLoading
+      ? lacking(may, listing.kind, status.data?.requirements)
+      : [];
   const author = listing.author?.name;
   const isOwner = listing.mine === true;
   /** Only a live listing the caller does not own can be reported. */
@@ -180,14 +203,14 @@ function Body({ detail }: { detail: TListingDetail }) {
             </div>
           </div>
           <div className="ms-auto flex flex-wrap items-center gap-2">
-            {offered && !status.isError && status.data?.updateAvailable === true && (
-              <Button variant="submit" onClick={() => open('update')}>
+            {updatable && (
+              <Button variant="submit" disabled={denied.length > 0} onClick={() => open('update')}>
                 {localize('com_marketplace_update')}
               </Button>
             )}
-            {!installed && !status.isError && offered && (
+            {installable && (
               <Button
-                disabled={version == null || status.isLoading}
+                disabled={version == null || status.isLoading || denied.length > 0}
                 onClick={() => open('install')}
               >
                 {localize('com_marketplace_install')}
@@ -240,6 +263,7 @@ function Body({ detail }: { detail: TListingDetail }) {
             )}
           </div>
         </div>
+        <Denied kinds={denied} />
       </header>
       {listing.state === 'removed' && detail.removal?.reason && (
         <Alert variant="warning">
@@ -248,6 +272,7 @@ function Body({ detail }: { detail: TListingDetail }) {
             : localize('com_marketplace_removed_reason', { 0: detail.removal.reason })}
         </Alert>
       )}
+      {isOwner && offered && listing.visibility !== 'tenant' && <UnsharedNotice id={listing.id} />}
       {moderator && <JobStatus id={listing.id} enabled={listing.state === 'removed'} />}
       {status.isError && (
         <Alert variant="error">
@@ -262,7 +287,9 @@ function Body({ detail }: { detail: TListingDetail }) {
       )}
       <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>
         <div className="flex flex-col gap-3">
-          <p className="text-text-primary text-sm break-words">{listing.card.summary}</p>
+          <p className="text-text-primary text-sm break-words">
+            {viewerSummary(listing, user?.name)}
+          </p>
           {version != null && listing.state !== 'removed' && (
             <p className="text-text-secondary flex items-center gap-1 text-xs">
               <span>{localize('com_marketplace_third_party_label')}</span>
@@ -341,7 +368,7 @@ function Back() {
   const from = (state as Origin | null)?.from;
   return (
     <div className="flex items-center gap-3">
-      {small && <OpenSidebar className="size-9 shrink-0" />}
+      {small && <OpenSidebar className="shrink-0" />}
       <Link
         to={`${MARKETPLACE_PATH}${from ?? ''}`}
         className="text-text-secondary hover:text-text-primary inline-flex w-fit items-center gap-1 text-sm"
@@ -361,8 +388,10 @@ export default function Detail() {
 
   /** A taken-down or hidden listing refetches as not found while the cached detail is still held. */
   const missing = query.isError && errorCode(query.error) === ListingErrorCodes.NOT_FOUND;
+  const loadError = useLoadFailure(query);
+  const delays = useRetryDelays();
   let content: React.ReactNode;
-  if (query.isLoading) {
+  if (query.isLoading && !loadError) {
     content = (
       <div
         className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6"
@@ -371,13 +400,26 @@ export default function Detail() {
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-5 w-16" />
+        <Back />
         <div className="flex items-center gap-3">
           <Skeleton className="size-12 rounded-xl" />
           <Skeleton className="h-7 w-1/2" />
         </div>
         <Skeleton className="h-4 w-3/4" />
         <Skeleton className="h-40" />
+      </div>
+    );
+  } else if (loadError && !missing) {
+    content = (
+      <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">
+        <Back />
+        <div className="flex flex-1 flex-col">
+          <LoadError
+            title={localize('com_marketplace_listing_load_error')}
+            failure={loadError}
+            retryDelaysMs={delays}
+          />
+        </div>
       </div>
     );
   } else if (query.isError && !missing) {

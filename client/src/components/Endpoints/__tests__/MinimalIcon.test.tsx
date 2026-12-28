@@ -22,7 +22,7 @@ describe('MinimalIcon', () => {
     render(<MinimalIcon endpoint={EModelEndpoint.agents} isCreatedByUser={false} />);
 
     expect(screen.queryByRole('img', { hidden: true })).not.toBeInTheDocument();
-    expect(screen.getByTestId('convo-icon')).toHaveAttribute('title', 'My Agents');
+    expect(screen.getByTestId('convo-icon')).toHaveAttribute('title', 'My agents');
   });
 
   it('renders a configured image iconURL instead of provider art', () => {

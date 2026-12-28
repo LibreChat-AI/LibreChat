@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Types } from 'mongoose';
+import type { IndexedModel } from '~/utils/retry';
 import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 import logger from '~/config/winston';
 
 type Scope = { user: string; conversationId: string; tenantId?: string };
@@ -55,7 +57,7 @@ const placeholder = (id: Types.ObjectId) => `generation-reservation:${id.toHexSt
 const identityField = (kind: Kind) => (kind === 'messages' ? 'messageId' : 'conversationId');
 const laneKey = ({ user, conversationId, tenantId }: Scope) =>
   JSON.stringify([tenantId ?? null, user, conversationId]);
-const expiryIndexes = new WeakMap<object, Promise<string>>();
+const expiryGates = new WeakMap<object, () => Promise<void>>();
 
 function duplicate(error: unknown): boolean {
   return typeof error === 'object' && error != null && 'code' in error && error.code === 11000;
@@ -72,6 +74,17 @@ const writes = new AsyncLocalStorage<Writes>();
 const cacheKey = (scope: Scope, epoch: number, kind: Kind, name: string) =>
   `${laneKey(scope)}|${epoch}|${kind}|${name}`;
 
+const fenceLanes = (mongoose: typeof import('mongoose')) =>
+  mongoose.connection.collection<Lane>(COLLECTION);
+
+export const generationFenceIndex = (mongoose: typeof import('mongoose')): IndexedModel =>
+  collectionIndex(
+    `${COLLECTION}.expiredAt`,
+    () => fenceLanes(mongoose),
+    { expiredAt: 1 },
+    { expireAfterSeconds: 0 },
+  );
+
 /**
  * No transaction: enrollment closes first, then each target is fenced, then admission opens.
  * Every fenced write filters on `{ _id, generationWriteEpoch }` and never upserts, so a row
@@ -81,7 +94,7 @@ const cacheKey = (scope: Scope, epoch: number, kind: Kind, name: string) =>
 export function createGenerationFenceStorage(
   mongoose: typeof import('mongoose'),
 ): GenerationFenceStorage {
-  const lanes = () => mongoose.connection.collection<Lane>(COLLECTION);
+  const lanes = () => fenceLanes(mongoose);
   const rows = (kind: Kind) => mongoose.connection.collection<Target>(kind);
   const onInsert = (kind: Kind, _id: Types.ObjectId, tenantId?: string) => ({
     [identityField(kind)]: placeholder(_id),
@@ -92,19 +105,12 @@ export function createGenerationFenceStorage(
   async function ensureExpiration(): Promise<void> {
     const database = mongoose.connection.db;
     if (!database) throw new Error('Generation write fence unavailable');
-    let ready = expiryIndexes.get(database);
+    let ready = expiryGates.get(database);
     if (!ready) {
-      ready = buildIndexWithRetry(
-        () => lanes().createIndex({ expiredAt: 1 }, { expireAfterSeconds: 0 }),
-        `${COLLECTION}.expiredAt`,
-        { peerBuildDeadlineMs: 2000 },
-      ).catch((error) => {
-        expiryIndexes.delete(database);
-        throw error;
-      });
-      expiryIndexes.set(database, ready);
+      ready = createOptionalIndexGate(() => generationFenceIndex(mongoose));
+      expiryGates.set(database, ready);
     }
-    await ready;
+    await ready();
   }
 
   /** Returns the row after `$max`, or null when a later epoch already owns it. */
@@ -188,7 +194,7 @@ export function createGenerationFenceStorage(
       if (!Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid generation epoch');
       const _id = laneKey(scope);
       const collection = lanes();
-      // The TTL index only bounds storage; a failed build is retried by the next advance.
+      // The TTL index only bounds storage; a failed or stalled build is retried by a later advance.
       ensureExpiration().catch((error: unknown) =>
         logger.warn('[generationFence] Lane expiry index unavailable', error),
       );

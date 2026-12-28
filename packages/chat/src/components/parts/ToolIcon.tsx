@@ -1,6 +1,16 @@
 import { memo } from 'react';
 import { cn, CustomIcon } from '@librechat/client';
-import { Constants, isActionTool, splitToolCallName } from 'librechat-data-provider';
+import {
+  Constants,
+  isActionTool,
+  LIST_SCHEDULES,
+  CREATE_SCHEDULE,
+  CANCEL_SCHEDULE,
+  SUBSCRIBE,
+  UNSUBSCRIBE,
+  FIND_SUBSCRIPTIONS,
+  splitToolCallName,
+} from 'librechat-data-provider';
 import {
   Shapes,
   Terminal,
@@ -16,8 +26,10 @@ import {
   ScrollText,
   Brain,
   Zap,
+  Rss,
   Wrench,
   ListChecks,
+  CalendarClock,
 } from 'lucide-react';
 import type { ComponentType, NamedExoticComponent } from 'react';
 import LangIcon from './LangIcon';
@@ -43,6 +55,8 @@ export type ToolIconType =
   | 'ask_user_question'
   | 'memory'
   | 'artifact'
+  | 'schedule'
+  | 'subscribe'
   | 'action'
   | 'generic';
 
@@ -63,6 +77,8 @@ const ICON_MAP: Record<ToolIconType, ComponentType<{ className?: string }>> = {
   ask_user_question: MessageCircleQuestion,
   memory: Brain,
   artifact: Shapes,
+  schedule: CalendarClock,
+  subscribe: Rss,
   action: Zap,
   generic: Wrench,
 };
@@ -75,6 +91,14 @@ const ARTIFACT_TOOLS: ReadonlySet<string> = new Set([
   'inspect_artifact',
   'artifact_guide',
 ]);
+
+const SCHEDULE_TOOLS: ReadonlySet<string> = new Set([
+  CREATE_SCHEDULE,
+  LIST_SCHEDULES,
+  CANCEL_SCHEDULE,
+]);
+
+const SUBSCRIBE_TOOLS: ReadonlySet<string> = new Set([SUBSCRIBE, UNSUBSCRIBE, FIND_SUBSCRIPTIONS]);
 
 export function getToolIconType(name: string): ToolIconType {
   if (!name) {
@@ -115,6 +139,12 @@ export function getToolIconType(name: string): ToolIconType {
   }
   if (name === Constants.SUBAGENT) {
     return 'subagent';
+  }
+  if (SCHEDULE_TOOLS.has(name)) {
+    return 'schedule';
+  }
+  if (SUBSCRIBE_TOOLS.has(name)) {
+    return 'subscribe';
   }
   if (name === 'ask_user_question') {
     return 'ask_user_question';

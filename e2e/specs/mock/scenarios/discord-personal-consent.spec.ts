@@ -86,7 +86,7 @@ test('accepts a Discord ticket and revokes its channel connection from Integrati
   await page.goto('/c/new');
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
-  const settings = page.getByRole('dialog', { name: /Settings/ });
+  const settings = page.getByRole('dialog', { name: /Settings/i });
   await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
   const discord = settings.getByRole('listitem').filter({ hasText: '1 connection' });
   await discord.getByRole('button', { name: 'Manage Discord connections' }).click();

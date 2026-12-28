@@ -20,6 +20,8 @@ export interface ChannelCleanupDependencies {
     run: Parameters<ChannelRunDependencies['retireForAuthorityLoss']>[0],
   ) => Promise<boolean>;
   deleteApiKey: (id: string, userId: string) => Promise<boolean>;
+  /** Asks Slack about channels whose app it has not named yet; true when no more are due. */
+  checkApps?: (limit: number, retryMs: number) => Promise<boolean>;
   getWorkerSettings: () => Promise<ChannelWorkerSettings | undefined>;
   onError: (error: unknown) => void;
   now?: () => number;
@@ -49,6 +51,16 @@ export function createChannelCleanupRuntime(deps: ChannelCleanupDependencies) {
             if (stopped) return true;
             const config = channelWorkerSettings(await deps.getWorkerSettings());
             const pageSize = Math.min(config.cleanup.batchSize, config.maxMetadataPageSize);
+            // First, so that a run can start in the same scan that confirms its channel.
+            let checked = true;
+            try {
+              checked =
+                (await deps.checkApps?.(pageSize, config.cleanup.maxIdleIntervalMs)) ?? true;
+            } catch (error) {
+              checked = false;
+              deps.onError(error);
+            }
+            if (stopped) return true;
             const [runs, deleting, late] = await runAsSystem(() =>
               Promise.all([
                 deps.storage.listPendingMetadata(runCursor, pageSize),
@@ -58,7 +70,7 @@ export function createChannelCleanupRuntime(deps: ChannelCleanupDependencies) {
             );
             runCursor = runs.next;
             channelCursor = deleting.next;
-            let idle = !runs.next && !deleting.next && !late;
+            let idle = checked && !runs.next && !deleting.next && !late;
             for (const target of runs.runs) {
               if (stopped) break;
               await tenantStorage.run(
@@ -72,9 +84,12 @@ export function createChannelCleanupRuntime(deps: ChannelCleanupDependencies) {
                     );
                     if (!run) return;
                     const channel = await deps.channels.getAgentChannelMetadata(target.channelId);
+                    // A run whose channel Slack has not answered about cannot start, but waits.
                     if (
                       channel &&
-                      (await hasChannelRunAuthority(channel, run, deps.resolvePrincipal)) &&
+                      (await hasChannelRunAuthority(channel, run, deps.resolvePrincipal, {
+                        unanswered: true,
+                      })) &&
                       (await deps.isCredentialCurrent(run))
                     )
                       return;

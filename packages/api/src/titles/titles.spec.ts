@@ -17,9 +17,9 @@ import type { TitleOwner } from './stream';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { TitleStream, titleKey, titleStreamId } from './stream';
 import { createConversationClaims } from '~/schedules/claim';
+import { createTitleTasks, TITLE_LEASE_MS } from './task';
 import { createTitleStreamHandler } from './route';
 import { createTitleService } from './service';
-import { createTitleTasks } from './task';
 import { admitTurnTitle } from './turn';
 
 type Methods = Pick<
@@ -34,6 +34,8 @@ beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
+  /** A conversation claim waits only briefly for this index, and every model builds at once. */
+  await mongoose.models.ResourceLock.init();
   methods = createMethods(mongoose, {
     claimFixedScheduleWrite: createFixedScheduleHold(mongoose).claim,
   });
@@ -64,15 +66,18 @@ const heldTitle = () => {
   return { generate, release: held.resolve, signal: () => signal };
 };
 
-function setup({ leaseMs }: { leaseMs?: number } = {}) {
+function setup() {
   const store = new Map<string, TitleMarker>();
-  /** Expires like the shared cache: a marker past its lease reads as absent. */
+  const expiry = new Map<string, number>();
+  /** Expires like the shared cache: a marker older than its TTL reads as absent. */
   const markers = {
-    get: jest.fn(async (key: string) => {
-      const marker = store.get(key);
-      return marker != null && marker.expiresAt > Date.now() ? marker : undefined;
+    get: jest.fn(async (key: string) =>
+      (expiry.get(key) ?? Infinity) > Date.now() ? store.get(key) : undefined,
+    ),
+    set: jest.fn(async (key: string, marker: TitleMarker, ttl: number) => {
+      expiry.set(key, Date.now() + ttl);
+      return store.set(key, marker);
     }),
-    set: jest.fn(async (key: string, marker: TitleMarker) => store.set(key, marker)),
     delete: jest.fn(async (key: string) => store.delete(key)),
   };
   const legacy = new Map<string, string>();
@@ -87,7 +92,6 @@ function setup({ leaseMs }: { leaseMs?: number } = {}) {
     cache,
     stream,
     logger,
-    leaseMs,
   });
   const handler = createTitleStreamHandler({
     getConvoTitleState: methods.getConvoTitleState,
@@ -101,6 +105,17 @@ function setup({ leaseMs }: { leaseMs?: number } = {}) {
   });
   return { store, markers, legacy, transport, stream, logger, tasks, app };
 }
+
+/** Another replica: it shares the markers, but no notice of a cancellation reaches it. */
+const replica = (markers: ReturnType<typeof setup>['markers']) =>
+  createTitleTasks({
+    saveConvo: methods.saveConvo,
+    getConvoTitleState: methods.getConvoTitleState,
+    markers,
+    cache: { set: jest.fn() },
+    stream: new TitleStream(new InMemoryEventTransport()),
+    logger: { debug: jest.fn(), error: jest.fn() },
+  });
 
 const owner = (): TitleOwner => ({ userId: `user-${randomUUID()}`, conversationId: randomUUID() });
 
@@ -148,6 +163,22 @@ const waitFor = async (check: () => boolean) => {
   }
   expect(check()).toBe(true);
 };
+
+/** Fakes only what the lease runs on, so the database keeps its real timers. */
+const useLeaseClock = () =>
+  jest.useFakeTimers({
+    now: Date.now(),
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'setTimeout',
+      'performance',
+      'clearTimeout',
+      'setImmediate',
+      'clearImmediate',
+      'queueMicrotask',
+    ],
+  });
 
 describe('title task', () => {
   it('saves the title, then settles it, after the chat that admitted it has moved on', async () => {
@@ -411,20 +442,133 @@ describe('title task', () => {
     ]);
   });
 
-  it('renews its lease, so a title that outlives the lease still saves', async () => {
-    const { tasks } = setup({ leaseMs: 90 });
+  it('renews its lease, so a title that outlives the lease stays pending and saves', async () => {
+    const { tasks, markers } = setup();
     const target = owner();
     await createRow(target);
     const slow = heldTitle();
 
-    const attempt = await tasks.admit({ ...target, ctx: ctxFor(target) });
-    const run = attempt.run({ generate: slow.generate, timeoutMs: 60_000 });
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    slow.release('Patient Title');
-    await run;
+    useLeaseClock();
+    try {
+      const attempt = await tasks.admit({ ...target, ctx: ctxFor(target) });
+      const run = attempt.run({ generate: slow.generate, timeoutMs: 60_000 });
+      for (let elapsed = 0; elapsed < 2 * TITLE_LEASE_MS; elapsed += TITLE_LEASE_MS / 3) {
+        await jest.advanceTimersByTimeAsync(TITLE_LEASE_MS / 3);
+        expect(await markers.get(titleKey(target))).toEqual({
+          attempt: attempt.id,
+          expiresAt: Date.now() + TITLE_LEASE_MS,
+        });
+      }
+      slow.release('Patient Title');
+      await run;
+    } finally {
+      jest.useRealTimers();
+    }
 
     expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
       'Patient Title',
+    );
+  });
+
+  it('saves the title when the shared marker was lost', async () => {
+    const { tasks, store, stream } = setup();
+    const target = owner();
+    await createRow(target);
+    const { settled } = listen(stream, target);
+    const title = heldTitle();
+
+    const attempt = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    const run = attempt.run({ generate: title.generate, timeoutMs: 60_000 });
+    store.delete(titleKey(target));
+    title.release('Unmarked Title');
+    await run;
+
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+      'Unmarked Title',
+    );
+    expect(settled).toEqual([
+      { attempt: attempt.id, title: expect.objectContaining({ title: 'Unmarked Title' }) },
+    ]);
+  });
+
+  it('drops the title when another replica cancelled it, even if the notice is lost', async () => {
+    const { tasks, markers, app } = setup();
+    const remote = replica(markers);
+    const target = owner();
+    await createRow(target);
+    const title = heldTitle();
+
+    const attempt = await remote.admit({ ...target, ctx: ctxFor(target) });
+    const run = attempt.run({ generate: title.generate, timeoutMs: 60_000 });
+    await tasks.cancel(target);
+    expect(title.signal()?.aborted).toBe(false);
+    title.release('Cancelled Title');
+    await run;
+
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe('New Chat');
+    /** The cancellation neither shows as a pending title nor blocks a new attempt. */
+    expect(await readStream(app, target)).toEqual([{ final: true, titleSettled: true }]);
+    const next = await remote.admit({ ...target, ctx: ctxFor(target) });
+    await next.run({ generate: async () => 'Next Title', timeoutMs: 60_000 });
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+      'Next Title',
+    );
+  });
+
+  it('stops a cancelled generation at its next renewal when the notice is lost', async () => {
+    const { tasks, markers } = setup();
+    const target = owner();
+    await createRow(target);
+    const title = heldTitle();
+
+    useLeaseClock();
+    try {
+      const attempt = await replica(markers).admit({ ...target, ctx: ctxFor(target) });
+      const run = attempt.run({ generate: title.generate, timeoutMs: 60_000 });
+      await tasks.cancel(target);
+      expect(title.signal()?.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(TITLE_LEASE_MS / 3);
+      expect(title.signal()?.aborted).toBe(true);
+      await run;
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe('New Chat');
+  });
+
+  it('drops the title when an older release cancels by deleting the marker', async () => {
+    const { tasks, store, stream } = setup();
+    const target = owner();
+    await createRow(target);
+    const title = heldTitle();
+
+    const attempt = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    const run = attempt.run({ generate: title.generate, timeoutMs: 60_000 });
+    store.delete(titleKey(target));
+    await stream.settle(target, {});
+    await run;
+
+    expect(title.signal()?.aborted).toBe(true);
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe('New Chat');
+  });
+
+  it('keeps the title of a newer attempt that already settled and removed the marker', async () => {
+    const { tasks, markers, store } = setup();
+    const target = owner();
+    await createRow(target);
+    const older = heldTitle();
+
+    const first = await replica(markers).admit({ ...target, ctx: ctxFor(target) });
+    const firstRun = first.run({ generate: older.generate, timeoutMs: 60_000 });
+    const second = await tasks.admit({ ...target, ctx: ctxFor(target) });
+    await second.run({ generate: async () => 'Newer Title', timeoutMs: 60_000 });
+    expect(store.has(titleKey(target))).toBe(false);
+    older.release('Older Title');
+    await firstRun;
+
+    expect((await methods.getConvo(target.userId, target.conversationId))?.title).toBe(
+      'Newer Title',
     );
   });
 
@@ -539,6 +683,16 @@ describe('title stream route', () => {
     await attempt.run({ generate: async () => undefined, timeoutMs: 60_000 });
 
     expect(await readStream(app, target)).toEqual([{ final: true, titleSettled: true }]);
+  });
+
+  it('does not wait for a cancelled attempt when the notice was lost', async () => {
+    const { app, markers, tasks } = setup();
+    const target = owner();
+    await createRow(target);
+    await tasks.admit({ ...target, ctx: ctxFor(target) });
+    await replica(markers).cancel(target);
+
+    expect(await readStream(app, target)).toEqual([{ final: true, titleSettled: false }]);
   });
 
   it("never reveals another user's pending or saved title", async () => {

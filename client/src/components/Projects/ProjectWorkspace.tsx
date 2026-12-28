@@ -21,7 +21,9 @@ import {
   projectRights,
   useConversationsInfiniteQuery,
   useGetStartupConfig,
+  useProjectRecheck,
   useProjectQuery,
+  useLostProject,
 } from '~/data-provider';
 import {
   formatProjectAddedDate,
@@ -32,14 +34,17 @@ import {
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
-import { ErrorCard, Refresh, useRefresh } from '~/components/ui';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ProjectSettingsDialog from './ProjectSettingsDialog';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import Back from '~/components/Workspace/Page/Back';
 import { useLocalize, useNewConvo } from '~/hooks';
+import LoadError from '~/components/ui/LoadError';
 import ProjectResources from './ProjectResources';
 import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
+import { useRefresh } from '~/components/ui';
+import { FilesSkeleton } from './Skeletons';
 import SharedChats from './SharedChats';
 import { PROJECTS_PATH } from './links';
 import { ProjectIcon } from './icon';
@@ -48,18 +53,30 @@ import store from '~/store';
 type ChatSortField = 'updatedAt' | 'createdAt';
 
 const SKELETON_CHAT_WIDTHS = ['w-44', 'w-56', 'w-48', 'w-60', 'w-40', 'w-52', 'w-56', 'w-44'];
-const SKELETON_FILE_WIDTHS = ['w-32', 'w-40', 'w-36'];
 
 /** Matches the final two-column desktop and stacked phone layout so content lands without shift. */
+/** A section's heading row, as tall as with the button it carries. */
+const SkeletonHeading = ({ width }: { width: string }) => (
+  <div className="h-theme-button-sm flex items-center">
+    <span className={cn('block', width)}>
+      <Skeleton className="h-3 w-full rounded" />
+    </span>
+  </div>
+);
+
 function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: boolean }) {
   return (
     <div role="status" aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <span className="sr-only">{label}</span>
-      <div className="mb-6 flex items-center gap-4" aria-hidden="true">
+      <div className="mb-6 flex items-start gap-4" aria-hidden="true">
         <Skeleton className="size-12 shrink-0 rounded-xl" />
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <Skeleton className="h-5 w-48 max-w-[60%] rounded" />
-          <Skeleton className="h-3.5 w-80 max-w-[85%] rounded" />
+        <div className="min-w-0 flex-1">
+          <div className="flex h-7 items-center">
+            <Skeleton className="h-5 w-48 max-w-[60%] rounded" />
+          </div>
+          <div className="mt-0.5 flex h-lh items-center text-sm leading-relaxed">
+            <Skeleton className="h-3.5 w-80 max-w-[85%] rounded" />
+          </div>
         </div>
       </div>
       <div
@@ -70,11 +87,11 @@ function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: bool
         )}
         aria-hidden="true"
       >
-        <div className={cn('order-2 flex flex-col gap-3', !panel && 'lg:order-1')}>
-          <Skeleton className="h-3 w-14 rounded" />
-          <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
+          <SkeletonHeading width="w-14" />
+          <div className="flex flex-col">
             {SKELETON_CHAT_WIDTHS.map((widthClass, index) => (
-              <div key={index} className="flex items-center gap-2.5 py-1.5">
+              <div key={index} className="flex h-9 items-center gap-2.5 px-2">
                 <Skeleton className="size-4 shrink-0 rounded" />
                 <span className={cn('block max-w-[70%]', widthClass)}>
                   <Skeleton className="h-3.5 w-full rounded" />
@@ -83,25 +100,22 @@ function ProjectWorkspaceSkeleton({ label, panel }: { label: string; panel: bool
             ))}
           </div>
         </div>
-        <div className={cn('order-1 flex flex-col gap-8', !panel && 'lg:order-2')}>
+        <div className="flex flex-col gap-8">
           <div className="flex flex-col gap-2.5">
-            <Skeleton className="h-3 w-20 rounded" />
-            <Skeleton className="h-3.5 w-full rounded" />
-            <Skeleton className="h-3.5 w-11/12 rounded" />
-            <Skeleton className="h-3.5 w-4/5 rounded" />
-          </div>
-          <div className="flex flex-col gap-3">
-            <Skeleton className="h-3 w-12 rounded" />
-            <div className="flex flex-col gap-2.5">
-              {SKELETON_FILE_WIDTHS.map((widthClass, index) => (
-                <div key={index} className="flex items-center gap-3 py-1">
-                  <Skeleton className="size-4 shrink-0 rounded" />
+            <SkeletonHeading width="w-20" />
+            <div className="text-sm leading-relaxed">
+              {['w-full', 'w-11/12', 'w-4/5'].map((widthClass) => (
+                <div key={widthClass} className="flex h-lh items-center">
                   <span className={cn('block', widthClass)}>
                     <Skeleton className="h-3.5 w-full rounded" />
                   </span>
                 </div>
               ))}
             </div>
+          </div>
+          <div className="flex flex-col gap-3">
+            <SkeletonHeading width="w-12" />
+            <FilesSkeleton />
           </div>
         </div>
       </div>
@@ -127,7 +141,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   const [initialSettingsField, setInitialSettingsField] = useState<'name' | 'description'>('name');
   const isSettingsOpen =
     settingsProjectId === projectId || (!panel && searchParams.get('edit') === '1');
-  const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
+  const [instructionsFor, setInstructionsFor] = useState<string>();
+  const isInstructionsOpen = instructionsFor === projectId;
   const sortMenuId = useId();
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -150,6 +165,19 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     },
     projectId,
   );
+  const projectFailure = useKeptFailure(projectError, projectRetry);
+  useProjectRecheck(projectId);
+  const followLost = useLostProject();
+  /** A project that was here and now answers not found: deleted, or no longer shared. */
+  const isLost = projectRetry.failed && getProjectErrorStatus(projectError) === 404;
+  useEffect(() => {
+    if (isLost) {
+      followLost(projectId);
+    }
+  }, [isLost, projectId, followLost]);
+  /** An edit dialog stays over the page until it is closed, so typed text can still be copied,
+   *  also when the person is no longer an editor. */
+  const editorOf = useRef<string>();
   const { data: startupConfig } = useGetStartupConfig();
   const isRagEnabled = startupConfig?.ragEnabled === true;
   /** A limit of 0 turns the field off for the deployment: no editor, and nothing shown. */
@@ -192,6 +220,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     isFetchingNextPage,
     isLoading: isConversationsLoading,
     isError: isConversationsError,
+    error: conversationsError,
     refetch: refetchConversations,
   } = useConversationsInfiniteQuery(
     {
@@ -336,37 +365,34 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
     return (
       <>
         {back(localize('com_ui_project'))}
+        {/* As wide as the page's actions, so on a phone the row they take is there from the start. */}
+        {!panel && (
+          <WorkspaceActions>
+            <Skeleton className="h-9 w-48 rounded-lg" aria-hidden="true" />
+          </WorkspaceActions>
+        )}
         <ProjectWorkspaceSkeleton panel={Boolean(panel)} label={localize('com_ui_loading')} />
       </>
     );
   }
 
-  if (!project) {
-    const projectErrorStatus = projectRetry.failed
-      ? getProjectErrorStatus(projectError)
+  const isHeld = editorOf.current === projectId && (isSettingsOpen || isInstructionsOpen);
+  if (!project || (isLost && !isHeld)) {
+    const projectErrorStatus = projectFailure
+      ? getProjectErrorStatus(projectFailure.error)
       : undefined;
-    if (projectRetry.failed && projectErrorStatus !== 404) {
+    if (projectFailure && projectErrorStatus !== 404) {
       return (
         <>
           {back(localize('com_ui_project'))}
-          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
-            <ErrorCard
-              message={
+          <div className="flex flex-1 flex-col">
+            <LoadError
+              title={localize(
                 projectErrorStatus === 403
-                  ? localize('com_ui_projects_permission_error')
-                  : localize('com_ui_project_load_error')
-              }
-              action={{
-                label: (
-                  <>
-                    <Refresh spinning={projectRetry.busy} />
-                    {localize('com_ui_retry')}
-                  </>
-                ),
-                onClick: projectRetry.run,
-                disabled: projectRetry.busy,
-                'aria-busy': projectRetry.busy,
-              }}
+                  ? 'com_ui_projects_permission_error'
+                  : 'com_ui_project_load_error',
+              )}
+              failure={projectFailure}
             />
           </div>
         </>
@@ -382,6 +408,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
   }
 
   const { canEdit, canShare, canDelete } = projectRights(project);
+  if (canEdit) {
+    editorOf.current = project._id;
+  }
+  const couldEdit = editorOf.current === project._id;
   const instructionsDate = formatProjectAddedDate(project.instructionsAt, locale);
   const hasInstructionText = Boolean(project.instructions?.trim());
   const hasDetailsColumn = hasInstructions || hasFiles;
@@ -453,7 +483,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
         </>
       )}
 
-      {canEdit && (
+      {(canEdit || (couldEdit && isSettingsOpen)) && (
         <ProjectSettingsDialog
           open={isSettingsOpen}
           onOpenChange={handleSettingsOpenChange}
@@ -465,10 +495,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           fallbackTriggerRef={settingsButtonRef}
         />
       )}
-      {canEdit && hasInstructions && (
+      {(canEdit || (couldEdit && isInstructionsOpen)) && hasInstructions && (
         <ProjectInstructionsDialog
           open={isInstructionsOpen}
-          onOpenChange={setIsInstructionsOpen}
+          onOpenChange={(next) => setInstructionsFor(next ? projectId : undefined)}
           project={project}
           triggerRef={instructionsButtonRef}
         />
@@ -517,7 +547,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
 
       <div
         className={cn(
-          'flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto pb-4',
+          /* The inset keeps the focus ring of a button at the edge from being cut off. */
+          '-mx-1 -mt-1 flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto px-1 pt-1 pb-4',
           !panel && 'lg:overflow-hidden lg:pb-0',
           !panel &&
             hasDetailsColumn &&
@@ -527,8 +558,10 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
         <section
           id={`${prefix}-chats`}
           className={cn(
-            'order-2 flex min-h-[24rem] min-w-0 flex-1 flex-col',
-            !panel && 'lg:order-1 lg:min-h-0',
+            'flex min-w-0 flex-col',
+            /* Above the details it is as tall as its chats, so nothing blank parts the two. */
+            hasDetailsColumn ? 'shrink-0' : 'min-h-[24rem] flex-1',
+            !panel && 'lg:min-h-0 lg:flex-1',
           )}
           aria-labelledby={`${prefix}-chats-heading`}
         >
@@ -576,12 +609,14 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
             )}
           </div>
           <ProjectChatList
+            key={projectId}
             openChat={panel?.openChat}
             conversations={conversations}
             isLoading={isConversationsLoading}
             isFetchingNextPage={isFetchingNextPage}
             hasNextPage={hasNextPage}
             isError={isConversationsError}
+            error={conversationsError}
             isRetrying={isConversationsFetching}
             sortBy={sortBy}
             emptyLabel={localize('com_ui_no_project_chats')}
@@ -594,8 +629,8 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
           <div
             id={`${prefix}-details`}
             className={cn(
-              'order-1 flex min-w-0 flex-col gap-8',
-              !panel && 'lg:order-2 lg:min-h-0 lg:overflow-y-auto lg:pe-1',
+              'flex min-w-0 flex-col gap-8',
+              !panel && 'lg:-mx-1 lg:-mt-1 lg:min-h-0 lg:overflow-y-auto lg:px-1 lg:pt-1',
             )}
           >
             {hasInstructions && (
@@ -623,7 +658,7 @@ export default function ProjectWorkspace({ panel }: { panel?: Panel }) {
                       variant="ghost"
                       size="sm"
                       aria-label={localize('com_ui_project_edit_instructions')}
-                      onClick={() => setIsInstructionsOpen(true)}
+                      onClick={() => setInstructionsFor(projectId)}
                     >
                       {hasInstructionText ? (
                         <>

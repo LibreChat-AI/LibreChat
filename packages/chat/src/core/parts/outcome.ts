@@ -3,6 +3,10 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  isMemoryTool,
+  A2A_STEP_TOOL,
+  parseCommandOutput,
+  isMemoryFailureOutput,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
@@ -20,8 +24,8 @@ import { resolveToolCallPhase } from './toolCallPhase';
 import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
 import { isToolCallPreparing } from './preparation';
-import { isMemoryFailureOutput } from './memory';
-import { parseCommandOutput } from './command';
+import { isUnreported, readA2AStep } from './steps';
+import { isDoubtful } from './rating';
 import { isError } from './output';
 
 /**
@@ -34,15 +38,36 @@ import { isError } from './output';
  */
 export interface ToolMeta {
   name: string;
+  /** The remote agent's name for its own step. Every other call is labeled by `name`. */
+  label?: string;
   iconName: string;
   hasOutput: boolean;
   failed: boolean;
   cancelled: boolean;
   preparing?: boolean;
+  /** Set for a call that finished with nothing to show. */
+  empty?: boolean;
+  /** Set for a call whose result may not be what its label says. A failed call already says more. */
+  doubtful?: boolean;
+  /** Set for a remote agent's step that ended without a result, so nothing says that it ran. */
+  unreported?: boolean;
   /** Set for a detached task: its dispatch step is long closed, so whether the
    *  WORK is still going is a separate fact — the cards say "Running in
    *  background" until a status marker or harvested files arrive. */
   background?: 'running' | 'finished';
+}
+
+const FAILURES = new Set<PartMetadata['cause']>(['failed', 'timeout', 'unstarted']);
+
+/**
+ * The run closes a step as completed even when its tool never started or ran out of time. A card
+ * and every summary of it read the status here, so that they agree on such a call.
+ */
+export function settledStatus({
+  cause,
+  runStepStatus,
+}: Pick<PartMetadata, 'cause' | 'runStepStatus'>): PartMetadata['runStepStatus'] {
+  return runStepStatus === 'completed' && FAILURES.has(cause) ? 'failed' : runStepStatus;
 }
 
 function isPreparingTool(
@@ -121,7 +146,7 @@ export function getToolMeta(
   }
   /** Terminal verdict lives on the outer `tool_call` object (`PartMetadata`),
    *  not on the per-variant payload, so it is read before any narrowing cast. */
-  const runStepStatus = toolCall.runStepStatus;
+  const runStepStatus = settledStatus(toolCall);
   // A client handoff is not an action executed (or cancelled) by this agent.
   if (
     toolCall.clientToolCall &&
@@ -147,6 +172,7 @@ export function getToolMeta(
     const completed = !!tc.output || tc.progress === 1;
     const name = tc.name ?? '';
     const iconName = getToolIconName(name, tc.args, tc.output);
+    const label = name === A2A_STEP_TOOL ? readA2AStep(tc.args).tool : '';
     /** Memory tools report failure in prose ("Invalid key ...") that generic
      *  `isError` parsing does not recognize, so `MemoryCall` classifies it with
      *  its own predicate. Reuse that here or a persisted call with no terminal
@@ -159,17 +185,16 @@ export function getToolMeta(
     );
     /** `MemoryCall` also fails on a memory-error ARTIFACT, which arrives as an
      *  attachment beside output that can read as a success. */
-    const failedOutput =
-      name === 'set_memory' || name === 'delete_memory'
-        ? isMemoryFailureOutput(name, tc.output ?? '') ||
-          (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
-        : hasFailedOutput(tc.output) ||
-          (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
-          /** `BashCall` fails an attached-workspace command that reports a
-           *  non-zero exit; only the server marker says the trailer is real. */
-          (name === Tools.bash_tool &&
-            toolCall.executor === 'attached_workspace' &&
-            parseCommandOutput(tc.output ?? '')?.failed === true);
+    const failedOutput = isMemoryTool(name)
+      ? isMemoryFailureOutput(name, tc.output ?? '') ||
+        (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
+      : hasFailedOutput(tc.output) ||
+        (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
+        /** `BashCall` fails an attached-workspace command that reports a
+         *  non-zero exit; only the server marker says the trailer is real. */
+        (name === Tools.bash_tool &&
+          toolCall.executor === 'attached_workspace' &&
+          parseCommandOutput(tc.output ?? '')?.failed === true);
     /** A backgrounded bash/code task reports its verdict through a
      *  `background_task_status` attachment, not its output: the dispatch step
      *  keeps a benign handle and usually closes as `completed`. The child card
@@ -196,9 +221,20 @@ export function getToolMeta(
     return {
       name,
       iconName,
+      ...(label && { label }),
+      ...(name === A2A_STEP_TOOL &&
+        isUnreported({ output: tc.output, runStepStatus }) && { unreported: true }),
       ...(backgroundHandle != null && {
         background: backgroundSettled ? ('finished' as const) : ('running' as const),
       }),
+      ...(toolCall.cause === 'empty' &&
+        outcome.hasOutput &&
+        !outcome.failed &&
+        !outcome.cancelled && { empty: true }),
+      ...(toolCall.rating != null &&
+        isDoubtful(toolCall.rating) &&
+        !outcome.failed &&
+        !outcome.cancelled && { doubtful: true }),
       ...outcome,
       ...(isPreparingTool(tc, outcome) && { preparing: true }),
     };
@@ -273,6 +309,10 @@ export function getOutcomeStatus({
 }
 
 export type SpanSummary = SpanOutcome & {
+  /** Calls that finished with nothing to show. */
+  empty: number;
+  /** Calls whose result may not be what their label says. */
+  doubtful: number;
   /** Actual tool calls, excluding reasoning, labels and sparse slots. */
   total: number;
   /** Consecutive uses of the last tool, reset by another tool or an agent handoff.
@@ -361,6 +401,8 @@ export function summarizeSpan(
   };
   let failed = 0;
   let cancelled = 0;
+  let empty = 0;
+  let doubtful = 0;
   let total = 0;
   let trailingToolCount = 0;
   let trailingTool: string | undefined;
@@ -383,6 +425,12 @@ export function summarizeSpan(
     if (meta?.cancelled === true) {
       cancelled += 1;
     }
+    if (meta?.empty === true) {
+      empty += 1;
+    }
+    if (meta?.doubtful === true) {
+      doubtful += 1;
+    }
   }
-  return { failed, cancelled, total, trailingToolCount, metaOf };
+  return { failed, cancelled, empty, doubtful, total, trailingToolCount, metaOf };
 }

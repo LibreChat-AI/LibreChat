@@ -107,6 +107,7 @@ export async function executionFixture(
    * `coversTools: false` is a grant that limits MCP tools only, as an API key's does.
    * `everything` is a grant of the whole agent, with nothing chosen one by one.
    * `detaches: false` is a grant whose completion turns cannot find it again.
+   * `declared` are the servers the operator declares now.
    */
   choice: {
     offered?: string[];
@@ -118,6 +119,7 @@ export async function executionFixture(
     coversTools?: boolean;
     everything?: boolean;
     detaches?: boolean;
+    declared?: string[];
   } = {},
 ) {
   let time = 1000;
@@ -195,7 +197,11 @@ export async function executionFixture(
       choice.tools?.length
         ? ['child', 'root'].map((agentId) => ({ agentId, tools: [...choice.tools!].sort() }))
         : [],
-    getLimits: async () => ({ enabled: true, maxLifetimeHours: 24 }),
+    getLimits: async () => ({
+      enabled: true,
+      maxLifetimeHours: 24,
+      declaredServers: choice.declared,
+    }),
     canUse: async () => allowed,
     canPause: async () => true,
     now: () => time,

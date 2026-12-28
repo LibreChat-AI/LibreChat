@@ -114,11 +114,11 @@ for (const viewport of [
         await expect(page.getByRole('textbox', { name: 'Message input' })).toBeEnabled();
         await capture(page, info, 'welcome');
         if (viewport.name === 'desktop') {
-          const toggle = page.getByRole('button', { name: 'Temporary Chat', exact: true });
+          const toggle = page.getByRole('button', { name: 'Temporary chat', exact: true });
           await expect(toggle).toHaveAttribute('aria-pressed', 'false');
           await toggle.click();
           await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-          await expect(page.getByText('Temporary Chat', { exact: true }).first()).toBeVisible();
+          await expect(page.getByText('Temporary chat', { exact: true }).first()).toBeVisible();
           await capture(page, info, 'temporary');
           await toggle.click();
           await page.getByTestId('nav-user').click();

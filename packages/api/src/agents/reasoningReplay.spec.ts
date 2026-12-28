@@ -4,6 +4,7 @@ import {
   callsAnthropicMessagesApi,
   getReasoningReplayFormatOptions,
 } from './reasoningReplay';
+import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 
@@ -43,10 +44,37 @@ describe('signed reasoning replay', () => {
     ).toBeUndefined();
     expect(callsAnthropicMessagesApi({ createClient: () => ({}) })).toBe(false);
     expect(
+      callsAnthropicMessagesApi(
+        getAnthropicLLMConfig('user-bearer-key', {
+          modelOptions: { model: 'claude-test' },
+          reverseProxyUrl: 'https://gateway.example.com',
+          bearerAuth: true,
+        }).llmConfig,
+      ),
+    ).toBe(true);
+    expect(
       getReasoningReplayFormatOptions(
         {},
         { provider: 'anthropic', model_parameters: { model: 'claude-test' } },
       ),
     ).toEqual({});
   });
+
+  it.each([['clientOptions'], ['thinking']])(
+    'does not replay when dropParams removes %s, which replayed blocks need',
+    (param) => {
+      const replayTarget = (dropParams?: string[]) =>
+        getReasoningReplayTarget(ON, {
+          provider: 'anthropic',
+          model_parameters: getAnthropicLLMConfig('test-key', {
+            modelOptions: { model: 'claude-opus-5-6' },
+            reverseProxyUrl: 'https://proxy.test',
+            dropParams,
+          }).llmConfig,
+        });
+
+      expect(replayTarget()).toEqual({ provider: 'anthropic', model: 'claude-opus-5-6' });
+      expect(replayTarget([param])).toBeUndefined();
+    },
+  );
 });

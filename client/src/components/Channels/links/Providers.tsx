@@ -97,7 +97,7 @@ export default function Providers({
   const providers = order.flatMap(
     (provider) => summary.data?.providers.find((row) => row.provider === provider) ?? [],
   );
-  if (summary.isSuccess && providers.length === 0) return null;
+  if (summary.data && providers.length === 0) return null;
   return (
     <section
       className="space-y-2"

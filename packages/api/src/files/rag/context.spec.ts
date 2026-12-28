@@ -1,3 +1,5 @@
+import { FileContext, PermissionBits } from 'librechat-data-provider';
+import type { AxiosRequestConfig } from 'axios';
 import { createRagContextHandlers } from './context';
 
 const req: { user: { id: string }; config?: { timeouts?: { ragMs?: number } } } = {
@@ -20,7 +22,7 @@ function setup(
     get: jest.fn().mockResolvedValue({ data: 'whole document' }),
     post: jest.fn().mockResolvedValue({ data: [[{ page_content: 'Relevant excerpt' }, 0.1]] }),
   };
-  const generateShortLivedToken = jest.fn(() => 'signed-token');
+  const generateToken = jest.fn(() => 'signed-token');
   const isEnabled = jest.fn((setting?: string | boolean | null) => setting === 'true');
   const logAxiosError = jest.fn(() => 'logged');
   const handlers = createRagContextHandlers({
@@ -29,11 +31,13 @@ function setup(
     ragApiUrl,
     fullContextSetting,
     httpClient,
-    generateShortLivedToken,
+    generateToken,
     isEnabled,
     logAxiosError,
+    getAgents: jest.fn(async () => []),
+    getResourcePermissionsMap: jest.fn(async () => new Map()),
   });
-  return { handlers, httpClient, generateShortLivedToken, isEnabled, logAxiosError };
+  return { handlers, httpClient, generateToken, isEnabled, logAxiosError };
 }
 
 describe('legacy RAG context', () => {
@@ -92,9 +96,9 @@ describe('legacy RAG context', () => {
   });
 
   it('does nothing when RAG is disabled, without looking at the request', () => {
-    const { handlers, generateShortLivedToken, isEnabled } = setup('', 'true', '');
+    const { handlers, generateToken, isEnabled } = setup('', 'true', '');
     expect(handlers).toBeUndefined();
-    expect(generateShortLivedToken).not.toHaveBeenCalled();
+    expect(generateToken).not.toHaveBeenCalled();
     expect(isEnabled).not.toHaveBeenCalled();
   });
 
@@ -108,5 +112,202 @@ describe('legacy RAG context', () => {
       message: 'Error creating context',
       error: failure,
     });
+  });
+});
+
+describe('legacy RAG context for files embedded under an agent', () => {
+  interface Store {
+    /** Who holds each file's vectors. */
+    owners: Record<string, string[]>;
+    /** Which agents list each file in File Search, by agent id. */
+    listings?: Record<string, string[]>;
+    /** The agents the user may view. */
+    viewable?: string[];
+    /** Whether a full document outside the scope is a 404, as on RAG main, or an empty 200. */
+    missingIs404?: boolean;
+  }
+
+  const agentFile = (file_id: string, embeddedEntities?: string[]) => ({
+    file_id,
+    filename: `${file_id}.pdf`,
+    type: 'application/pdf',
+    embedded: true,
+    context: FileContext.agents,
+    ...(embeddedEntities && { metadata: { embeddedEntities } }),
+  });
+  const httpError = (status: number) =>
+    Object.assign(new Error(`status ${status}`), { response: { status } });
+
+  /** A RAG API that reads the token: it answers from the user's scope and the entity it names. */
+  function setupStore(
+    { owners, listings = {}, viewable = [], missingIs404 }: Store,
+    fullContextSetting?: string,
+  ) {
+    const requests: Array<{ file_id: string; entity_id?: string }> = [];
+    const answers = (file_id: string, entity_id?: string, config?: AxiosRequestConfig) => {
+      requests.push({ file_id, entity_id });
+      const [user, named] = String(config?.headers?.Authorization)
+        .replace('Bearer ', '')
+        .split('|');
+      if (named !== (entity_id ?? '')) {
+        throw httpError(403);
+      }
+      return (owners[file_id] ?? []).some((owner) => owner === user || owner === entity_id);
+    };
+    const httpClient = {
+      get: jest.fn().mockImplementation(async (url: string, config?: AxiosRequestConfig) => {
+        const file_id = url.split('/').slice(-2)[0];
+        if (answers(file_id, config?.params?.entity_id, config)) {
+          return { data: `text of ${file_id}` };
+        }
+        if (missingIs404) {
+          throw httpError(404);
+        }
+        return { data: '' };
+      }),
+      post: jest
+        .fn()
+        .mockImplementation(
+          async (
+            _url: string,
+            body: { file_id: string; entity_id?: string },
+            config?: AxiosRequestConfig,
+          ) => ({
+            data: answers(body.file_id, body.entity_id, config)
+              ? [[{ page_content: `text of ${body.file_id}` }, 0.1]]
+              : [],
+          }),
+        ),
+    };
+    const getAgents = jest.fn(async () =>
+      Object.entries(listings).map(([id, file_ids]) => ({
+        _id: `${id}-row`,
+        id,
+        author: 'someone-else',
+        tool_resources: { file_search: { file_ids } },
+      })),
+    );
+    const getResourcePermissionsMap = jest.fn(
+      async () => new Map(viewable.map((id) => [`${id}-row`, PermissionBits.VIEW as number])),
+    );
+    const handlers = createRagContextHandlers({
+      req,
+      userMessageContent: 'what does it say?',
+      ragApiUrl: 'http://rag',
+      fullContextSetting,
+      httpClient,
+      generateToken: (userId, entityId) => `${userId}|${entityId ?? ''}`,
+      isEnabled: (setting?: string | boolean | null) => setting === 'true',
+      logAxiosError: jest.fn(() => 'logged'),
+      getAgents,
+      getResourcePermissionsMap,
+    });
+    const read = async (...attached: Array<ReturnType<typeof agentFile>>) => {
+      await Promise.all(attached.map((file) => handlers?.processFile(file)));
+      return handlers?.createContext();
+    };
+    return { read, requests, httpClient, getAgents, getResourcePermissionsMap };
+  }
+
+  it.each([undefined, 'true'])(
+    'reads a file of an agent the user can view (full context: %s)',
+    async (fullContext) => {
+      const { read, requests } = setupStore(
+        { owners: { f1: ['agent_a'] }, listings: { agent_a: ['f1'] }, viewable: ['agent_a'] },
+        fullContext,
+      );
+      expect(await read(agentFile('f1', ['agent_a']))).toContain('text of f1');
+      expect(requests).toEqual([{ file_id: 'f1', entity_id: 'agent_a' }]);
+    },
+  );
+
+  it.each([
+    ['the user cannot view', { listings: { agent_a: ['f1'] }, viewable: [] }],
+    ['no longer lists the file', { listings: {}, viewable: ['agent_a'] }],
+  ])('names no agent that %s, even one recorded on the file', async (_case, store) => {
+    const { read, requests } = setupStore({ owners: { f1: ['agent_a'] }, ...store });
+    expect(await read(agentFile('f1', ['agent_a']))).not.toContain('text of f1');
+    expect(requests).toEqual([{ file_id: 'f1', entity_id: undefined }]);
+  });
+
+  it.each(['getAgents', 'getResourcePermissionsMap'] as const)(
+    'asks nothing of the RAG API when %s fails',
+    async (dependency) => {
+      const { read, requests, ...deps } = setupStore({
+        owners: { f1: ['agent_a'] },
+        listings: { agent_a: ['f1'] },
+        viewable: ['agent_a'],
+      });
+      const failure = new Error('database down');
+      deps[dependency].mockRejectedValueOnce(failure);
+      await expect(read(agentFile('f1', ['agent_a']))).rejects.toBe(failure);
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it('signs each file of a message for its own agent', async () => {
+    const { read, requests } = setupStore({
+      owners: { f1: ['agent_a'], f2: ['agent_b'], f3: ['agent_c'] },
+      listings: { agent_a: ['f1'], agent_b: ['f2'], agent_c: ['f3'] },
+      viewable: ['agent_a', 'agent_b'],
+    });
+    const context = await read(agentFile('f1'), agentFile('f2'), agentFile('f3'));
+    expect(context).toContain('text of f1');
+    expect(context).toContain('text of f2');
+    expect(context).not.toContain('text of f3');
+    expect(requests).toEqual([
+      { file_id: 'f1', entity_id: 'agent_a' },
+      { file_id: 'f2', entity_id: 'agent_b' },
+      { file_id: 'f3', entity_id: undefined },
+    ]);
+  });
+
+  it("reads the user's own file as before, without looking for agents", async () => {
+    const { read, requests, getAgents } = setupStore({ owners: { f1: [req.user.id] } });
+    expect(await read({ ...agentFile('f1'), context: FileContext.message_attachment })).toContain(
+      'text of f1',
+    );
+    expect(requests).toEqual([{ file_id: 'f1', entity_id: undefined }]);
+    expect(getAgents).not.toHaveBeenCalled();
+  });
+
+  it("reads the user's own copy of an agent file without looking for the agent", async () => {
+    const { read, requests, getAgents } = setupStore({
+      owners: { f1: ['agent_a', req.user.id] },
+      listings: { agent_a: ['f1'] },
+      viewable: ['agent_a'],
+    });
+    expect(await read(agentFile('f1', ['agent_a', req.user.id]))).toContain('text of f1');
+    expect(requests).toEqual([{ file_id: 'f1', entity_id: undefined }]);
+    expect(getAgents).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'moves on from an agent that lists the file without holding its vectors (404: %s)',
+    async (missingIs404) => {
+      const { read, requests } = setupStore(
+        {
+          owners: { f1: ['agent_b'] },
+          listings: { agent_a: ['f1'], agent_b: ['f1'] },
+          viewable: ['agent_a', 'agent_b'],
+          missingIs404,
+        },
+        'true',
+      );
+      expect(await read(agentFile('f1'))).toContain('text of f1');
+      expect(requests.map(({ entity_id }) => entity_id)).toEqual(['agent_a', 'agent_b']);
+    },
+  );
+
+  it('raises a failed request at once instead of asking every scope', async () => {
+    const { read, httpClient } = setupStore({
+      owners: { f1: ['agent_a'] },
+      listings: { agent_a: ['f1'] },
+      viewable: ['agent_a'],
+    });
+    const failure = httpError(503);
+    httpClient.post.mockRejectedValue(failure);
+    await expect(read(agentFile('f1'))).rejects.toBe(failure);
+    expect(httpClient.post).toHaveBeenCalledTimes(1);
   });
 });

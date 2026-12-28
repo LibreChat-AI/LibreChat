@@ -90,6 +90,7 @@ function renderPanel({
   switchToHistory = true,
   showLabels = false,
   workspace = false,
+  route = '/',
 }: {
   expanded?: boolean;
   links?: NavLink[];
@@ -100,11 +101,12 @@ function renderPanel({
   switchToHistory?: boolean;
   showLabels?: boolean;
   workspace?: boolean;
+  route?: string;
 } = {}) {
   getDefaultStore().set(activePanelAtom, initialPanel);
 
   const result = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
       <harness.Wrapper>
         <ActivePanelProvider>
           <ExpandedPanel
@@ -335,6 +337,52 @@ describe('ExpandedPanel', () => {
       fireEvent.click(idle);
       expect(idle).toHaveAttribute('aria-pressed', 'true');
       expect(active).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    describe('on the artifacts page', () => {
+      const createArtifactLinks = (onClick = jest.fn()): NavLink[] => [
+        ...createLinks(),
+        {
+          title: 'com_ui_exhibits' as const,
+          icon: NotebookPen,
+          id: 'artifacts',
+          navigates: true,
+          onClick,
+        },
+      ];
+
+      it.each(['/workspace/artifacts', '/a/6931f0c2'])(
+        'marks Artifacts instead of the panel left open beside it on %s',
+        (route) => {
+          renderPanel({ route, links: createArtifactLinks() });
+
+          expect(screen.getByTestId('nav-panel-artifacts')).toHaveAttribute('aria-pressed', 'true');
+          expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAttribute(
+            'aria-pressed',
+            'false',
+          );
+        },
+      );
+
+      it('still folds the open panel away from its own entry', () => {
+        const { onCollapse } = renderPanel({
+          route: '/workspace/artifacts',
+          links: createArtifactLinks(),
+        });
+
+        fireEvent.click(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`));
+
+        expect(onCollapse).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the open panel marked when the rail has no Artifacts entry', () => {
+        renderPanel({ route: '/a/6931f0c2' });
+
+        expect(screen.getByTestId(`nav-panel-${DEFAULT_PANEL}`)).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+      });
     });
 
     it('hovers the sidebar toggle and new chat link in the navigation role', () => {

@@ -31,6 +31,7 @@ const {
   getSkillStrategyFunctions,
 } = require('~/server/services/Endpoints/agents/skillDeps');
 const { deleteSkillById, deleteSkillForLegacy } = require('./deletion');
+const { getContentDisposition } = require('~/server/utils/files');
 
 function getSkillsHandlers() {
   const skillDbMethods = getSkillDbMethods();
@@ -73,6 +74,7 @@ function getSkillsHandlers() {
           hasPublicPermission(params)
         : hasPublicPermission(params),
     grantPermission,
+    getContentDisposition,
     isValidObjectIdString,
   });
 }

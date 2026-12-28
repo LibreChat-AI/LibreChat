@@ -2,6 +2,7 @@ import '~/mcp/registry/__tests__/helpers/setupCredsEnv';
 import express from 'express';
 import mongoose from 'mongoose';
 import supertest from 'supertest';
+import { createHmac } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
   FileSources,
@@ -19,10 +20,12 @@ import {
   createSlackDispatchStorage,
   tenantStorage,
   runAsSystem,
+  resetTenantStrictCache,
 } from '@librechat/data-schemas';
 import { createSlackWorkspaceBindingHandlers } from './workspaceBindings';
 import { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
 import { createSlackDispatchHandlers } from './slackDispatch';
+import { createSlackEventMarker } from './workspaceAdmin';
 import { encryptCredential } from '~/crypto/credentials';
 import { resolveSlackWorkspaceApp } from './workspaces';
 import { createChannelHandlers } from './service';
@@ -36,6 +39,7 @@ describe('shared Slack service routing', () => {
   let request: ReturnType<typeof supertest>;
   const provider = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
   const serviceToken = 'shared-test-service-token-at-least-32';
+  const logError = jest.fn();
   let enabled = true;
   let manageAllowed = true;
   let principalActive = true;
@@ -127,7 +131,7 @@ describe('shared Slack service routing', () => {
   }
   beforeAll(async () => {
     mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    await db.connect(mongo.getUri());
+    await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(db);
     channels = createMethods(db);
     storage = createSlackWorkspaceStorage(db);
@@ -153,7 +157,8 @@ describe('shared Slack service routing', () => {
       readSettings,
       serviceToken: () => serviceToken,
       fetch: provider,
-      logError: jest.fn(),
+      markEvent: createSlackEventMarker(storage, jest.fn()),
+      logError,
     });
     const bound = createChannelHandlers({
       db: channels,
@@ -167,6 +172,7 @@ describe('shared Slack service routing', () => {
     app.use(express.json());
     app.get('/bootstrap', handlers.bootstrap);
     app.post('/app', handlers.app);
+    app.post('/signer', handlers.signer);
     app.post('/resolve', handlers.resolve);
     app.post('/discover', handlers.discover);
     app.post('/lifecycle', handlers.lifecycle);
@@ -198,6 +204,7 @@ describe('shared Slack service routing', () => {
     request = supertest(app);
   }, 60000);
   beforeEach(async () => {
+    logError.mockClear();
     enabled = true;
     manageAllowed = true;
     principalActive = true;
@@ -216,6 +223,7 @@ describe('shared Slack service routing', () => {
         'SlackWorkspace',
         'SlackInstall',
         'SlackInstallGeneration',
+        'SlackSetup',
         'SlackRoute',
         'SlackThreadRoute',
         'ResponseScope',
@@ -647,6 +655,211 @@ describe('shared Slack service routing', () => {
     expect((await post('/resolve', query('TDOT', 'ADOT')).expect(200)).body.tenantId).toBe(
       'org.with.periods',
     );
+  });
+
+  const addressCheck = JSON.stringify({ type: 'url_verification', challenge: 'check' });
+  const signed = (secret: string, { body = addressCheck, age = 0, tenantId = 'org-a' } = {}) => {
+    const timestamp = String(Math.floor(Date.now() / 1000) - age);
+    const digest = createHmac('sha256', secret).update(`v0:${timestamp}:${body}`).digest('hex');
+    return {
+      tenantId,
+      timestamp,
+      signature: `v0=${digest}`,
+      body: Buffer.from(body).toString('base64'),
+      addressCheck: body === addressCheck,
+    };
+  };
+  const register = async (appId: string, secret: string, expectedRevision?: string) =>
+    storage.configureApp(
+      {
+        appId,
+        clientId: '123.456',
+        encryptedClientSecret: await encryptCredential('oauth-secret'),
+        encryptedSigningSecret: await encryptCredential(secret),
+      },
+      'admin',
+      expectedRevision,
+    );
+  const verified = async () =>
+    Object.fromEntries(
+      (await scoped(() => storage.apps())).apps.map((app) => [
+        app.appId,
+        app.eventsVerifiedAt !== undefined,
+      ]),
+    );
+
+  it('records the address check only for the saved secret that signed it', async () => {
+    const workspace = await scoped(() => install());
+    for (const refused of [
+      signed('wrong-secret'),
+      signed('signing-secret', { age: 3600 }),
+      signed('signing-secret', { tenantId: 'org-b' }),
+    ])
+      expect((await post('/signer', refused).expect(200)).body).toEqual({ signed: false });
+    const message = signed('signing-secret', { body: '{"type":"event_callback"}' });
+    expect((await post('/signer', message).expect(200)).body.appId).toBe('A123');
+    expect(await verified()).toEqual({ A123: false });
+    const early = signed('signing-secret');
+    await request.post('/signer').send(early).expect(401);
+    const replaced = (await scoped(() => storage.signingSecrets('A123')))[0].encryptedSigningSecret;
+    expect((await post('/signer', early).expect(200)).body).toEqual({
+      signed: true,
+      appId: 'A123',
+    });
+    expect(await verified()).toEqual({ A123: true });
+
+    await scoped(() => storage.markEvent(workspace.workspaceId, new Date(), 0));
+    const revision = (await scoped(() => storage.app('A123')))!.revision;
+    await scoped(() => register('A123', 'next-secret', revision));
+    expect(await verified()).toEqual({ A123: false });
+    expect((await scoped(() => storage.list())).workspaces[0]).not.toHaveProperty('lastEventAt');
+    expect((await post('/signer', early).expect(200)).body).toEqual({ signed: false });
+    /* A check matched before the change and written after it. */
+    await scoped(() => storage.markEventsVerified('A123', replaced, new Date()));
+    expect(await verified()).toEqual({ A123: false });
+    await post('/signer', signed('next-secret')).expect(200);
+    expect(await verified()).toEqual({ A123: true });
+  });
+
+  /** A check of an app that is being created, sent by a gateway that can answer a kept one. */
+  const unsaved = async (check: object = signed('new-secret'), path = '/signer?heldChecks=1') =>
+    (await post(path, check).expect(200)).body;
+  const kept = () => scoped(() => storage.heldAddressChecks(new Date()));
+
+  it('keeps an address check only while its own organization is creating an app', async () => {
+    const early = signed('new-secret');
+    expect(await unsaved(early)).toEqual({ signed: false });
+    await scoped(() => storage.openSetup(new Date()));
+    const markup = '{"type":"url_verification","challenge":"<script>"}';
+    for (const refused of [
+      await unsaved(early, '/signer'),
+      await unsaved(signed('new-secret', { tenantId: 'org-b' })),
+      await unsaved({ ...signed('new-secret', { body: markup }), addressCheck: true }),
+      await unsaved({ ...early, appId: 'A123' }),
+      await unsaved(signed('new-secret', { age: 301 })),
+    ])
+      expect(refused).toEqual({ signed: false });
+    expect(await kept()).toEqual([]);
+    expect(await unsaved(early)).toEqual({ signed: false, held: true });
+    expect((await kept()).map((check) => check.signature)).toEqual([early.signature]);
+    for (let age = 1; age <= 8; age++) await unsaved(signed('flood', { age }));
+    expect((await kept()).map((check) => check.signature)).not.toContain(early.signature);
+    expect(await kept()).toHaveLength(8);
+  });
+
+  it('is silent again an hour after setup was opened', async () => {
+    await scoped(() => storage.openSetup(new Date(Date.now() - 61 * 60 * 1000)));
+    expect(await unsaved()).toEqual({ signed: false });
+  });
+
+  it('records a check whose secret was saved while it was being kept', async () => {
+    await scoped(() => storage.openSetup(new Date()));
+    const hold = storage.holdAddressCheck.bind(storage);
+    jest.spyOn(storage, 'holdAddressCheck').mockImplementationOnce(async (check) => {
+      await register('A123', 'new-secret');
+      return hold(check);
+    });
+    expect(await unsaved()).toEqual({ signed: true, appId: 'A123' });
+    expect(await verified()).toEqual({ A123: true });
+    expect(await kept()).toEqual([]);
+  });
+
+  it('drops a kept check that it refuses because two apps hold its secret', async () => {
+    await scoped(() => storage.openSetup(new Date()));
+    const hold = storage.holdAddressCheck.bind(storage);
+    jest.spyOn(storage, 'holdAddressCheck').mockImplementationOnce(async (check) => {
+      await register('A123', 'shared-secret');
+      await register('A456', 'shared-secret');
+      return hold(check);
+    });
+    expect(await unsaved(signed('shared-secret'))).toEqual({ signed: true });
+    expect(await kept()).toEqual([]);
+  });
+
+  it('keeps the signed bytes and not the text they arrived in', async () => {
+    await scoped(() => storage.openSetup(new Date()));
+    const check = signed('new-secret');
+    await unsaved({ ...check, body: `${check.body}\n${' '.repeat(5000)}` });
+    expect((await kept()).map(({ body }) => body)).toEqual([check.body]);
+  });
+
+  it('never takes one app for another when two hold the same secret', async () => {
+    await scoped(() => register('A123', 'shared-secret'));
+    await scoped(() => register('A456', 'shared-secret'));
+    const unnamed = signed('shared-secret');
+    expect((await post('/signer', unnamed).expect(200)).body).toEqual({ signed: true });
+    expect(await verified()).toEqual({ A123: false, A456: false });
+    expect((await post('/signer', { ...unnamed, appId: 'A456' }).expect(200)).body.appId).toBe(
+      'A456',
+    );
+    expect(await verified()).toEqual({ A123: false, A456: true });
+  });
+
+  it('skips a saved secret that cannot be read, and reports it once without its value', async () => {
+    await scoped(() => register('A123', 'signing-secret'));
+    await scoped(() =>
+      storage.configureApp(
+        {
+          appId: 'A456',
+          clientId: '123.456',
+          encryptedClientSecret: 'v3:unreadable',
+          encryptedSigningSecret: 'v3:unreadable',
+        },
+        'admin',
+      ),
+    );
+    for (const request of [signed('signing-secret'), signed('signing-secret')])
+      expect((await post('/signer', request).expect(200)).body.appId).toBe('A123');
+    expect(logError.mock.calls).toEqual([
+      [expect.objectContaining({ appId: 'A456', reason: 'signing_secret_unreadable' })],
+    ]);
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('v3:');
+  });
+
+  it('tries only the apps active in the team a request names', async () => {
+    await scoped(() => install());
+    /* Same secret, disconnected from that team: it neither answers nor blocks the active one. */
+    const left = await scoped(() => install('T123', 'xoxb-second', 'A456'));
+    await scoped(() => storage.disconnect(left.workspaceId));
+    const from = async (teamId: string) =>
+      (await post('/signer', { ...signed('signing-secret'), teamId }).expect(200)).body;
+    expect(await from('T123')).toEqual({ signed: true, appId: 'A123' });
+    expect(await from('TELSEWHERE')).toEqual({ signed: false });
+  });
+
+  it('never matches a saved secret that is empty', async () => {
+    await scoped(() => register('A123', ''));
+    expect((await post('/signer', signed('')).expect(200)).body).toEqual({ signed: false });
+  });
+
+  it('answers for a tenant that can hold no app as for an unknown one', async () => {
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    resetTenantStrictCache();
+    try {
+      for (const tenantId of ['_', '__SYSTEM__', 'org-unknown']) {
+        const request = signed('signing-secret', { tenantId });
+        expect((await post('/signer', request).expect(200)).body).toEqual({ signed: false });
+        await post('/app', { tenantId, appId: 'A123' }).expect(404);
+      }
+    } finally {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      resetTenantStrictCache();
+    }
+  });
+
+  it('stamps the next event at once after a new secret cleared the last one', async () => {
+    await scoped(() => install());
+    const lastEventAt = async () => (await scoped(() => storage.list())).workspaces[0].lastEventAt;
+    const delivered = async () => {
+      await post('/resolve', query()).expect(200);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return lastEventAt();
+    };
+    expect(await delivered()).toBeDefined();
+    const revision = (await scoped(() => storage.app('A123')))!.revision;
+    await scoped(() => register('A123', 'next-secret', revision));
+    expect(await lastEventAt()).toBeUndefined();
+    expect(await delivered()).toBeDefined();
   });
 
   it('requires the service token before returning app secrets and fails closed when disabled', async () => {

@@ -243,7 +243,7 @@ test.describe('workspace editor and history motion', () => {
       await expect(authDialog).toBeVisible();
 
       const noneRadio = authDialog.getByRole('radio', { name: 'None', exact: true });
-      const apiKeyRadio = authDialog.getByRole('radio', { name: 'API Key', exact: true });
+      const apiKeyRadio = authDialog.getByRole('radio', { name: 'API key', exact: true });
       const oauthRadio = authDialog.getByRole('radio', { name: 'OAuth', exact: true });
 
       const assertNoHeightAnimOrClip = async () => {

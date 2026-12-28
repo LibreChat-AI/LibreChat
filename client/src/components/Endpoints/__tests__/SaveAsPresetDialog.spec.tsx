@@ -78,7 +78,7 @@ describe('SaveAsPresetDialog', () => {
   it('shows the localized preset name placeholder when the name field is cleared', async () => {
     const { user } = renderDialog({ ...basePreset, title: '' });
 
-    const input = screen.getByRole('textbox', { name: 'Preset Name' });
+    const input = screen.getByRole('textbox', { name: 'Preset name' });
     expect(input).toHaveValue('');
     expect(input).toHaveAttribute('placeholder', 'Set a custom name for the preset');
     expect(input.getAttribute('placeholder')).not.toContain('something needs to go here');
@@ -100,7 +100,7 @@ describe('SaveAsPresetDialog', () => {
     const onOpenChange = jest.fn();
     const { showToast, user } = renderDialog(basePreset, onOpenChange);
 
-    const input = screen.getByRole('textbox', { name: 'Preset Name' });
+    const input = screen.getByRole('textbox', { name: 'Preset name' });
     await user.clear(input);
     await user.type(input, 'Research Preset');
 

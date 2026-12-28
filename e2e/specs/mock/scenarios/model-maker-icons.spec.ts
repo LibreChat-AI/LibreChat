@@ -12,15 +12,22 @@ import {
 async function selectModel(page: Page, endpoint: string, model: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: endpoint }).click();
+  await page.getByRole('treeitem', { name: endpoint }).click();
   /** On mobile the option's accessible name also carries its pin button. */
   const option = page.getByRole('option', { name: new RegExp(`^${escapeRegExp(model)}( Pin)?$`) });
   await expect(option).toBeVisible({ timeout: 10000 });
   await option.click();
 }
 
+/** The trigger's own name says which model is chosen, so its icon is hidden from assistive tech. */
 const triggerArt = (page: Page, label: string) =>
-  modelSelectorTrigger(page).getByRole('img', { name: label });
+  modelSelectorTrigger(page).getByRole('img', { name: label, includeHidden: true });
+
+/** The reply's own icon. Its heading already names the author, so the icon is hidden too. */
+const replyArt = (page: Page, label: string) =>
+  messagesView(page)
+    .getByRole('group', { name: 'Message 2' })
+    .getByRole('img', { name: label, includeHidden: true });
 
 test('A Gemini model on a gateway endpoint shows the Gemini mark @scenario:a-hosted-gemini-model-shows-the-gemini-mark', async ({
   page,
@@ -30,10 +37,10 @@ test('A Gemini model on a gateway endpoint shows the Gemini mark @scenario:a-hos
   await expect(triggerArt(page, 'Gemini')).toBeVisible();
 
   await sendMessageAndWaitForCompletion(page, `Maker icon ${Date.now()}`);
-  await expect(messagesView(page).getByRole('img', { name: 'Gemini' }).first()).toBeVisible();
+  await expect(replyArt(page, 'Gemini')).toBeVisible();
 
   await page.reload();
-  await expect(messagesView(page).getByRole('img', { name: 'Gemini' }).first()).toBeVisible({
+  await expect(replyArt(page, 'Gemini')).toBeVisible({
     timeout: 15000,
   });
   await expect(triggerArt(page, 'Gemini')).toBeVisible();
@@ -46,14 +53,14 @@ test('A model with no known maker keeps the endpoint icon @scenario:a-model-with
   await expect(triggerArt(page, 'Custom')).toBeVisible();
 
   await sendMessageAndWaitForCompletion(page, `Host icon ${Date.now()}`);
-  await expect(messagesView(page).getByRole('img', { name: 'Custom' }).first()).toBeVisible();
+  await expect(replyArt(page, 'Custom')).toBeVisible();
 });
 
 /** Opens an endpoint's model list without choosing a model. */
 async function openModelList(page: Page, endpoint: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: endpoint }).click();
+  await page.getByRole('treeitem', { name: endpoint }).click();
 }
 
 test('Each row of a gateway model list shows its own maker @scenario:model-list-rows-show-each-model-maker', async ({

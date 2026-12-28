@@ -1,7 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { CacheKeys, Time, ViolationTypes } from 'librechat-data-provider';
-import { standardCache, cacheConfig, instrumentIORedisClient, ioredisClient } from '~/cache';
-import { isEnabled, math, withKeyLock } from '~/utils';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { RunTrigger, Subject } from '~/agents/authority/trigger';
+import type { RunSlotResult, RunSlots } from '~/agents/limits/slots';
+import type { ReadWaitSettings } from '~/agents/triggers/wait';
+import { cacheConfig, instrumentIORedisClient, ioredisClient } from '~/cache';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { getSafeErrorMetadata, isEnabled, math } from '~/utils';
+import { readChatTurnOrigin } from '~/agents/chat/origin';
+import { createRunSlots } from '~/agents/limits/slots';
+import { fromOutside } from '~/agents/triggers/wait';
+import { keepLease } from '~/agents/limits/lease';
 
 const { USE_REDIS } = cacheConfig;
 
@@ -9,71 +19,80 @@ const LIMIT_CONCURRENT_MESSAGES = process.env.LIMIT_CONCURRENT_MESSAGES;
 const CONCURRENT_MESSAGE_MAX = math(process.env.CONCURRENT_MESSAGE_MAX, 2);
 const CONCURRENT_VIOLATION_SCORE = math(process.env.CONCURRENT_VIOLATION_SCORE, 1);
 
-/**
- * Lua script for atomic check-and-increment.
- * Increments the key, sets TTL, and if over limit decrements back.
- * Returns positive count if allowed, negative count if rejected.
- * Single round-trip, fully atomic — eliminates the INCR/check/DECR race window.
- */
-const CHECK_AND_INCREMENT_SCRIPT = `
-local key = KEYS[1]
-local limit = tonumber(ARGV[1])
-local ttl = tonumber(ARGV[2])
-local current = redis.call('INCR', key)
-redis.call('EXPIRE', key, ttl)
-if current > limit then
-  redis.call('DECR', key)
-  return -current
-end
-return current
-`;
+/** The most runs outside events may have going at once, for one person and for the deployment. */
+const EVENT_RUNS_PER_USER_DEFAULT = 2;
+const EVENT_RUNS_DEFAULT = 20;
+const EVENT_RUNS = 'event_runs:';
+const ALL_EVENT_RUNS = `${EVENT_RUNS}all`;
 
 /**
- * Lua script for atomic decrement-and-cleanup.
- * Decrements the key and deletes it if the count reaches zero or below.
- * Eliminates the DECR-then-DEL race window.
+ * How long a slot outlives its last renewal, which bounds how long a server that died keeps its
+ * users waiting. A live run renews its slot, so the limit holds however long the run lasts.
  */
-const DECREMENT_SCRIPT = `
-local key = KEYS[1]
-local current = redis.call('DECR', key)
-if current <= 0 then
-  redis.call('DEL', key)
-  return 0
-end
-return current
-`;
+const LEASE_MS = Time.ONE_MINUTE;
 
-/** Lazily initialized cache for pending requests (used only for in-memory fallback) */
-let pendingReqCache: ReturnType<typeof standardCache> | null = null;
+const onError = (error: unknown) =>
+  logger.error('[concurrency] Slot store failed', getSafeErrorMetadata(error));
+
+/** The request whose run holds the slot. */
+export interface PendingRequest {
+  user?: { id?: string };
+}
+
+/** A set of slots a run takes one of. */
+interface Pool {
+  owner: string;
+  limit: number;
+}
+
+interface Hold {
+  owner: string;
+  id: string;
+  holder: string;
+  stop: () => Promise<boolean>;
+}
+
+let slots: RunSlots | undefined;
+const holds = new WeakMap<PendingRequest, Hold[]>();
+const freedListeners = new Set<PlaceFreedListener>();
+let readSettings: ReadWaitSettings = async () => undefined;
 
 /**
- * Get or create the pending requests cache for in-memory fallback.
- * Uses lazy initialization to avoid creating cache before app is ready.
+ * Reads the limits on event runs from the deployment's config, each time anew, and answers the
+ * reader, so that the queue of waiting runs goes by the same ones.
  */
-function getPendingReqCache(): ReturnType<typeof standardCache> | null {
-  if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
-    return null;
-  }
-  if (!pendingReqCache) {
-    pendingReqCache = standardCache(CacheKeys.PENDING_REQ);
-  }
-  return pendingReqCache;
+export function bindEventRunSettings(
+  getAppConfig: (options: { baseOnly: true }) => Promise<Pick<AppConfig, 'endpoints'> | undefined>,
+): ReadWaitSettings {
+  readSettings = async () =>
+    (await getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events?.runs;
+  return readSettings;
 }
 
 /**
- * Build the cache key for a user's pending requests.
- * Note: ioredisClient already has keyPrefix applied, so we only add namespace:userId
+ * Hears whose event run gave its place back. When it was one of the deployment's as well, anyone's
+ * run may have it, and `mayStart` says whether that person has a place of their own left.
  */
-function buildKey(userId: string): string {
-  const namespace = CacheKeys.PENDING_REQ;
-  return `${namespace}:${userId}`;
+export type PlaceFreedListener = (
+  userId: string,
+  mayStart?: (userId: string) => Promise<boolean>,
+) => void;
+
+/** Tells `listener` of each place an event's run gives back, once it is free, until unsubscribed. */
+export function onPlaceFreed(listener: PlaceFreedListener): () => void {
+  freedListeners.add(listener);
+  return () => void freedListeners.delete(listener);
 }
 
-/**
- * Build the cache key for in-memory fallback (Keyv).
- */
-function buildMemoryKey(userId: string): string {
-  return `:${userId}`;
+/** Shared across replicas with Redis, otherwise kept in this process. */
+function getSlots(): RunSlots {
+  slots ??= createRunSlots({
+    redisClient:
+      USE_REDIS && ioredisClient
+        ? instrumentIORedisClient(ioredisClient, CacheKeys.PENDING_REQ)
+        : null,
+  });
+  return slots;
 }
 
 export interface PendingRequestResult {
@@ -89,150 +108,183 @@ export interface ViolationInfo {
   score: number;
 }
 
+/** The source of the events that start runs under a subject of each kind. */
+const EVENT_SOURCES: { [kind in Subject['kind']]?: string } = {
+  key: 'remote_api_key',
+  subscription: SUBSCRIPTION_SOURCE,
+};
+
 /**
- * Check if a user can make a new concurrent request and increment the counter if allowed.
- * This is designed for resumable streams where the HTTP response lifecycle doesn't match
- * the actual request processing lifecycle.
- *
- * When Redis is available, uses atomic INCR to prevent race conditions.
- * Falls back to per-key serialized get/set for in-memory cache.
- *
- * @param userId - The user's ID
- * @returns Object with `allowed` (boolean), `pendingRequests` (current count), and `limit`
+ * Whether an outside event started the run: the one the trigger host sends now or, for a paused
+ * run a person resumes, the one its job recorded. A turn that reports background work is not.
  */
-export async function checkAndIncrementPendingRequest(
-  userId: string,
+function startedByEvent(req: PendingRequest, resumed?: RunTrigger): boolean {
+  if (resumed) {
+    const { subject, delivery, origin } = resumed;
+    if (origin != null) return false;
+    const type = subject && EVENT_SOURCES[subject.kind];
+    return fromOutside({ type: delivery?.event.type, source: { type } });
+  }
+  const turn = readChatTurnOrigin(req);
+  if (turn?.kind !== 'event') return false;
+  const { agentTrigger, agentEventDelivery, agentEvent } = turn.delivery ?? {};
+  const named = (agentTrigger ?? agentEventDelivery) as { event?: unknown } | undefined;
+  return fromOutside(named ? named.event : agentEvent);
+}
+
+/** @param admitted the run had a place before, so it gets one whatever the limit says */
+async function take(
+  req: PendingRequest,
+  { owner, limit }: Pool,
+  admitted = false,
 ): Promise<PendingRequestResult> {
-  const limit = Math.max(CONCURRENT_MESSAGE_MAX, 1);
-
-  if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
-    return { allowed: true, pendingRequests: 0, limit };
+  const id = randomUUID();
+  const holder = randomUUID();
+  let result: RunSlotResult = { ok: true, held: limit };
+  if (admitted) await getSlots().adopt(owner, id, holder, LEASE_MS);
+  else result = await getSlots().acquire(owner, id, holder, limit, LEASE_MS);
+  if (!result.ok) {
+    /** With Redis the reported count includes the refused request. */
+    const pendingRequests = USE_REDIS && ioredisClient ? result.held + 1 : result.held;
+    return { allowed: false, pendingRequests, limit };
   }
-
-  if (!userId) {
-    logger.warn('[concurrency] checkAndIncrementPendingRequest called without userId');
-    return { allowed: true, pendingRequests: 0, limit };
-  }
-
-  // Use atomic Lua script when Redis is available to prevent race conditions.
-  // A single EVAL round-trip atomically increments, checks, and decrements if over-limit.
-  if (USE_REDIS && ioredisClient) {
-    const key = buildKey(userId);
-    const redisClient = instrumentIORedisClient(ioredisClient, CacheKeys.PENDING_REQ);
-    try {
-      const result = (await redisClient.eval(
-        CHECK_AND_INCREMENT_SCRIPT,
-        1,
-        key,
-        limit,
-        60,
-      )) as number;
-
-      if (result < 0) {
-        // Negative return means over-limit (absolute value is the count before decrement)
-        const count = -result;
-        logger.debug(`[concurrency] User ${userId} exceeded concurrent limit: ${count}/${limit}`);
-        return { allowed: false, pendingRequests: count, limit };
-      }
-
-      logger.debug(`[concurrency] User ${userId} incremented pending requests: ${result}/${limit}`);
-      return { allowed: true, pendingRequests: result, limit };
-    } catch (error) {
-      logger.error('[concurrency] Redis atomic increment failed:', error);
-      // On Redis error, allow the request to proceed (fail-open)
-      return { allowed: true, pendingRequests: 0, limit };
-    }
-  }
-
-  // Fallback: non-atomic in-memory cache (race condition possible but acceptable for in-memory)
-  const cache = getPendingReqCache();
-  if (!cache) {
-    return { allowed: true, pendingRequests: 0, limit };
-  }
-
-  const key = buildMemoryKey(userId);
-  return withKeyLock(`pending:${key}`, async () => {
-    const pendingRequests = +((await cache.get(key)) ?? 0);
-
-    if (pendingRequests >= limit) {
-      logger.debug(
-        `[concurrency] User ${userId} exceeded concurrent limit: ${pendingRequests}/${limit}`,
-      );
-      return { allowed: false, pendingRequests, limit };
-    }
-
-    await cache.set(key, pendingRequests + 1, Time.ONE_MINUTE);
-    logger.debug(
-      `[concurrency] User ${userId} incremented pending requests: ${pendingRequests + 1}/${limit}`,
-    );
-
-    return { allowed: true, pendingRequests: pendingRequests + 1, limit };
+  /** Weak, so a run that ended without freeing its slot stops renewing it. */
+  const run = new WeakRef(req);
+  const stop = keepLease({
+    slots: getSlots(),
+    owner,
+    id,
+    holder,
+    leaseMs: LEASE_MS,
+    onError,
+    alive: () => run.deref() !== undefined,
   });
+  holds.set(req, [...(holds.get(req) ?? []), { owner, id, holder, stop }]);
+  return { allowed: true, pendingRequests: result.held, limit };
+}
+
+/** Gives back every place the request's run holds, and says of whose. */
+async function giveBack(req: PendingRequest): Promise<string[]> {
+  const freed = await Promise.all(
+    (holds.get(req) ?? []).map(async ({ owner, id, holder, stop }) => {
+      if (!(await stop())) return [];
+      await getSlots().release(owner, id, holder).catch(onError);
+      return [owner];
+    }),
+  );
+  return freed.flat();
+}
+
+/** What an event's run takes a place of: its owner's and the deployment's. */
+async function eventPools(userId: string): Promise<[Pool, Pool]> {
+  const { concurrentPerUser = EVENT_RUNS_PER_USER_DEFAULT, concurrent = EVENT_RUNS_DEFAULT } =
+    (await readSettings()) ?? {};
+  return [
+    { owner: `${EVENT_RUNS}user:${userId}`, limit: concurrentPerUser },
+    { owner: ALL_EVENT_RUNS, limit: concurrent },
+  ];
+}
+
+/** Whether one more event run of the person's stays within their own limit. */
+async function mayStart(userId: string): Promise<boolean> {
+  const [{ owner, limit }] = await eventPools(userId);
+  return limit <= 0 || (await getSlots().count(owner)) < limit;
 }
 
 /**
- * Decrement the pending request counter for a user.
- * Should be called when a generation job completes, errors, or is aborted.
- *
- * This function handles errors internally and will never throw - it's a cleanup
- * operation that should not interrupt the main flow if cache operations fail.
- *
- * When Redis is available, uses atomic DECR to prevent race conditions.
- * Falls back to per-key serialized get/set for in-memory cache.
- *
- * @param userId - The user's ID
+ * Takes a place for an event's run, of its owner's and of the deployment's, or neither. A run its
+ * owner lets go on after a pause is never refused: the events that wait took its place meanwhile,
+ * and the owner would have to wait until none is left. Its place counts, so the next event waits.
  */
-export async function decrementPendingRequest(userId: string): Promise<void> {
+async function takeEventPlace(
+  req: PendingRequest,
+  userId: string,
+  resumed: boolean,
+): Promise<PendingRequestResult> {
+  let pools: Pool[];
   try {
-    if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
-      return;
-    }
-
-    if (!userId) {
-      logger.warn('[concurrency] decrementPendingRequest called without userId');
-      return;
-    }
-
-    // Use atomic Lua script to decrement and clean up zero/negative keys in one round-trip
-    if (USE_REDIS && ioredisClient) {
-      const key = buildKey(userId);
-      const redisClient = instrumentIORedisClient(ioredisClient, CacheKeys.PENDING_REQ);
-      try {
-        const newCount = (await redisClient.eval(DECREMENT_SCRIPT, 1, key)) as number;
-        if (newCount === 0) {
-          logger.debug(`[concurrency] User ${userId} pending requests cleared`);
-        } else {
-          logger.debug(`[concurrency] User ${userId} decremented pending requests: ${newCount}`);
-        }
-      } catch (error) {
-        logger.error('[concurrency] Redis atomic decrement failed:', error);
-      }
-      return;
-    }
-
-    // Fallback: non-atomic in-memory cache
-    const cache = getPendingReqCache();
-    if (!cache) {
-      return;
-    }
-
-    const key = buildMemoryKey(userId);
-    await withKeyLock(`pending:${key}`, async () => {
-      const currentReq = +((await cache.get(key)) ?? 0);
-
-      if (currentReq >= 1) {
-        await cache.set(key, currentReq - 1, Time.ONE_MINUTE);
-        logger.debug(
-          `[concurrency] User ${userId} decremented pending requests: ${currentReq - 1}`,
-        );
-      } else {
-        await cache.delete(key);
-        logger.debug(`[concurrency] User ${userId} pending requests cleared (was ${currentReq})`);
-      }
-    });
+    pools = await eventPools(userId);
   } catch (error) {
-    logger.error('[concurrency] Error decrementing pending request:', error);
+    onError(error);
+    return { allowed: resumed, pendingRequests: 0, limit: EVENT_RUNS_PER_USER_DEFAULT };
   }
+  let result: PendingRequestResult = { allowed: true, pendingRequests: 0, limit: pools[0].limit };
+  for (const pool of pools) {
+    if (pool.limit <= 0) continue;
+    try {
+      result = await take(req, pool, resumed);
+    } catch (error) {
+      // The event's run waits and is tried again, so an outage never lets them all run at once.
+      onError(error);
+      result = { allowed: resumed, pendingRequests: 0, limit: pool.limit };
+    }
+    if (!result.allowed) {
+      // No place freed for anyone: telling so would wake this same run again at once.
+      await giveBack(req);
+      logger.debug(`[concurrency] No free place for an event run of user ${userId}`);
+      return result;
+    }
+  }
+  return result;
+}
+
+/**
+ * Takes one of the user's concurrent-run slots for this request's run. The run outlives the HTTP
+ * response, so the slot is renewed until `decrementPendingRequest` frees it for the same request.
+ * A failing store lets the request proceed.
+ *
+ * A run an outside event started takes a place of its own kind instead, so it never keeps its
+ * owner from chatting. That limit holds whether or not the one on messages is on.
+ *
+ * @param resumed the trigger the job of a paused run recorded, when a person resumes it
+ */
+export async function checkAndIncrementPendingRequest(
+  req: PendingRequest,
+  resumed?: RunTrigger,
+): Promise<PendingRequestResult> {
+  const limit = Math.max(CONCURRENT_MESSAGE_MAX, 1);
+  const unlimited = { allowed: true, pendingRequests: 0, limit };
+  const userId = req.user?.id;
+  if (userId && startedByEvent(req, resumed)) {
+    return takeEventPlace(req, userId, resumed != null);
+  }
+
+  if (!isEnabled(LIMIT_CONCURRENT_MESSAGES)) {
+    return unlimited;
+  }
+
+  if (!userId) {
+    logger.warn('[concurrency] checkAndIncrementPendingRequest called without a user');
+    return unlimited;
+  }
+
+  try {
+    /** Apart from the slots of API runs, which have their own limit. */
+    const result = await take(req, { owner: `${CacheKeys.PENDING_REQ}:${userId}`, limit });
+    if (!result.allowed) {
+      logger.debug(
+        `[concurrency] User ${userId} exceeded concurrent limit: ${result.pendingRequests}/${limit}`,
+      );
+    }
+    return result;
+  } catch (error) {
+    onError(error);
+    return unlimited;
+  }
+}
+
+/**
+ * Frees the slots this request's run holds, when the run completes, fails, is stopped or pauses.
+ * A request that holds none, or freed them before, changes nothing. Never throws.
+ */
+export async function decrementPendingRequest(req?: PendingRequest): Promise<void> {
+  if (!req) return;
+  const freed = await giveBack(req);
+  const userId = req.user?.id;
+  /** Nothing waits for a place to chat in. */
+  if (!userId || !freed.some((owner) => owner.startsWith(EVENT_RUNS))) return;
+  const open = freed.includes(ALL_EVENT_RUNS) ? mayStart : undefined;
+  freedListeners.forEach((listener) => listener(userId, open));
 }
 
 /**

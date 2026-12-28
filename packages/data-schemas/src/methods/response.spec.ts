@@ -78,6 +78,16 @@ it('creates correctness indexes with autoIndex disabled and deduplicates concurr
     expect(results.filter((result) => result.ok && !result.replayed)).toHaveLength(1);
   }));
 
+it('tells how far a response is to its owner only', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const state = await storage.readState(owner, 'resp_one');
+    expect(state).toMatchObject({ status: 'queued', updatedAt: expect.any(Date) });
+    expect(state).not.toHaveProperty('requestJSON');
+    expect(await storage.readState({ ...owner, userId: 'other' }, 'resp_one')).toBeNull();
+    expect(await storage.readState(owner, 'resp_two')).toBeNull();
+  }));
+
 it('expires private reads and mutations immediately while retaining only cleanup identity', () =>
   scoped(async () => {
     const expiredAt = new Date(Date.now() + 60_000);
@@ -534,6 +544,26 @@ it('retains a valid private visible-token seed and rejects fractional, negative 
     expect((await storage.read(owner, 'resp_one'))?.review?.visibleOutputTokens).toBe(13);
   }));
 
+it('lists only undecided pauses past their deadline, through the status index', async () => {
+  await scoped(pause);
+  const list = (before: number) =>
+    runAsSystem(() => storage.listExpiredReviews(undefined, 10, before));
+  expect((await list(review.expiresAt - 1)).responses).toEqual([]);
+  expect((await list(review.expiresAt)).responses).toEqual([{ ...owner, responseId: 'resp_one' }]);
+  await expect(scoped(() => storage.listExpiredReviews(undefined, 10, 1000))).rejects.toThrow(
+    'system context',
+  );
+  const plan = await mongoose.models.StoredResponse.collection
+    .find({ status: 'requires_action', 'review.expiresAt': { $lte: 1000 } })
+    .sort({ _id: 1 })
+    .explain('queryPlanner');
+  expect(JSON.stringify(plan)).toContain('status_1__id_1');
+  // A decision that was saved in time belongs to the queue.
+  const saved = await scoped(() => storage.reserveResume(owner, 'resp_one', resume(), 100));
+  expect(saved.ok).toBe(true);
+  expect((await list(review.expiresAt)).responses).toEqual([]);
+});
+
 it('persists one immutable resume decision under concurrent equivalent retries', () =>
   scoped(async () => {
     await pause();
@@ -959,6 +989,34 @@ it('stages the admitted provider terminal receipt without requiring another revi
         .ok,
     ).toBe(true);
     expect((await storage.finishTerminal(owner, 'resp_one', 5, current)).ok).toBe(true);
+  }));
+
+it('lets a stop end a response whose approved segment is not admitted yet', () =>
+  scoped(async () => {
+    await pause();
+    await storage.reserveResume(owner, 'resp_one', resume(), 100);
+    await storage.requestCancellation(owner, 'resp_one', 101);
+    const stopped: ResponseTerminalReceipt = {
+      ...outcome,
+      providerExecutionId: 'provider-two',
+      status: 'cancelled',
+    };
+    const stage = async (receipt: ResponseTerminalReceipt) =>
+      storage.stageTerminal(owner, 'resp_one', await executionGuard('resp_one'), receipt);
+
+    expect(await stage({ ...stopped, providerExecutionId: 'provider-three' })).toEqual({
+      ok: false,
+      code: 'response_conflict',
+    });
+    const staged = await stage(stopped);
+    if (!staged.ok) throw new Error('Stop was not staged');
+    expect(
+      await storage.admitResume(owner, 'resp_one', 'intent-one', 10, 'provider-two', '{}', 102),
+    ).toEqual({ ok: false, code: 'response_conflict' });
+    expect(
+      (await storage.finishTerminal(owner, 'resp_one', staged.record.revision, stopped)).ok,
+    ).toBe(true);
+    expect(await storage.read(owner, 'resp_one')).toMatchObject({ status: 'cancelled' });
   }));
 
 it('keeps a paused response behind resume admission even with its latest revision', () =>

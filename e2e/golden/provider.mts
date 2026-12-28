@@ -7,6 +7,11 @@ import { MODELS } from './config.mts';
 /** Text with this word is refused where moderation is on. */
 export const FORBIDDEN = 'forbidden';
 
+/** What an action reads, at the provider's address (`Setup.stored`). */
+export const STOCK = '/stock';
+/** The same, at an address that sends its reader on to `Provider.moved`. */
+export const MOVED = '/moved';
+
 export interface ToolUse {
   name: string;
   args: Record<string, unknown>;
@@ -17,6 +22,8 @@ export interface Turn {
   text?: string[];
   reasoning?: string;
   tools?: ToolUse[];
+  /** End with this finish reason instead of the usual one. */
+  finish?: string;
   /** Answer with an HTTP error and no output. */
   refuse?: { status: number; message: string };
   /** Drop the connection once the text is sent. */
@@ -53,6 +60,10 @@ export interface Attempt {
  */
 export class Provider {
   attempts: Attempt[] = [];
+  /** The temperature of each attempt. It is no part of a recording. */
+  temperatures: unknown[] = [];
+  /** What each request was signed with, a model's or an action's. No part of a recording. */
+  bearers: (string | undefined)[] = [];
   /** Requests for which the case wrote no turn. */
   unscripted: string[] = [];
   /**
@@ -60,6 +71,8 @@ export class Provider {
    * follows the run: what a late reader is told about finished steps depends on how late it is.
    */
   followed: Gate | undefined;
+  /** Where `MOVED` leads. */
+  moved = '';
   private turns = new Map<string, Turn[]>();
   /** Answers given per model, which number the tokens and ids each one carries. */
   private served = new Map<string, number>();
@@ -99,6 +112,8 @@ export class Provider {
 
   clear(): void {
     this.attempts = [];
+    this.temperatures = [];
+    this.bearers = [];
     this.unscripted = [];
     this.followed = undefined;
     this.served.clear();
@@ -106,6 +121,16 @@ export class Provider {
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    this.bearers.push(req.headers.authorization);
+    if (req.method === 'GET' && req.url === `${STOCK}?item=tea`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ left: 3 }));
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith(`${MOVED}?`)) {
+      res.writeHead(302, { Location: this.moved }).end();
+      return;
+    }
     const body = await readJson(req);
     if (req.url?.endsWith('/moderations')) {
       const flagged = JSON.stringify(at(body, 'input')).includes(FORBIDDEN);
@@ -128,6 +153,7 @@ export class Provider {
       outcome: 'answered',
     };
     this.attempts.push(attempt);
+    this.temperatures.push(body.temperature);
     this.timeline.add('provider', model);
 
     const turn = this.turns.get(model)?.shift();
@@ -162,7 +188,7 @@ export class Provider {
       type: 'function',
       function: { name: tool.name, arguments: JSON.stringify(tool.args) },
     }));
-    const finish = calls.length > 0 ? 'tool_calls' : 'stop';
+    const finish = turn.finish ?? (calls.length > 0 ? 'tool_calls' : 'stop');
 
     res.on('close', () => {
       if (!res.writableFinished && attempt.outcome === 'answered') {

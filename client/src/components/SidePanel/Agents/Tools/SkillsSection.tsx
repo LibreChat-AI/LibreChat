@@ -256,7 +256,8 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                 type="button"
                 onClick={onAdd}
                 aria-label={localize('com_ui_skills_add_row')}
-                className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
+                data-return-focus
+                className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-focus-control flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
               >
                 <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               </button>
@@ -313,7 +314,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                 aria-controls="skills-all-list"
                 className={cn(
                   ROW,
-                  'hover:bg-surface-secondary focus-visible:ring-ring-primary w-full text-start transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                  'hover:bg-surface-secondary focus-visible:ring-focus-control w-full text-start transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
                 )}
               >
                 <ChevronRight
@@ -341,7 +342,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                           ROW,
                           // `transition-none` beats the global `all` transition, so
                           // the highlight lands on the frame the pointer enters.
-                          'hover:bg-surface-secondary focus-visible:ring-ring-primary w-full text-start transition-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                          'hover:bg-surface-secondary focus-visible:ring-focus-control w-full text-start transition-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
                         )}
                       >
                         <SkillIcon item={item} />
@@ -381,7 +382,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                         onClick={() => onInfo(item)}
                         className={cn(
                           workspace ? PAGE_ROW : ROW,
-                          'focus-visible:ring-ring-primary min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                          'focus-visible:ring-focus-control min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
                         )}
                       >
                         <SkillIcon item={item} />
@@ -399,7 +400,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                         data-skill-remove=""
                         onClick={() => onRemove(item)}
                         aria-label={localize('com_ui_skills_remove', { name: item.name })}
-                        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-ring-primary me-2 flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus:outline-hidden focus-visible:ring-2"
+                        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-focus-control me-2 flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus:outline-hidden focus-visible:ring-2"
                       >
                         <X className="size-3.5" aria-hidden="true" />
                       </button>

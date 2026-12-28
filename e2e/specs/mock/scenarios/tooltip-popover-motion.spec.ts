@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { accountButton, reachableInSidebar } from './ui-scale.helpers';
 import { NEW_CHAT_PATH, modelSelectorTrigger } from '../helpers';
+import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -83,6 +83,16 @@ function expectOriginMatches(result: Awaited<ReturnType<typeof readOriginMatch>>
   const [ex, ey] = parseOrigin(result.expected);
   expect(ax).toBeCloseTo(ex, 1);
   expect(ay).toBeCloseTo(ey, 1);
+}
+
+/**
+ * Close the open model menu with Escape. Focusing its button also opens the button's tooltip, and
+ * until focus moves into the menu that tooltip can take the Escape and leave the menu open.
+ */
+async function closeModelMenu(page: Page, menu: Locator) {
+  await expect(menu.getByRole('combobox')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
 }
 
 test.describe('tooltip and popover motion, positioning, and reduced motion', () => {
@@ -280,8 +290,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     const modelOrigin = await readOriginMatch(modelMenu, '--popover-transform-origin');
     expectOriginMatches(modelOrigin);
     expect(modelOrigin.transitionTimingFunction).toBe(`${EASE_OUT}, ${EASE_OUT}`);
-    await page.keyboard.press('Escape');
-    await expect(modelMenu).toBeHidden();
+    await closeModelMenu(page, modelMenu);
 
     // 2. Account Menu (.popover-ui) + Help Submenu (.popover-ui.popover-from-left)
     const acctBtn = await accountButton(page);
@@ -323,8 +332,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await page.keyboard.press('Enter');
       await expect(modelMenu).toBeVisible();
       await expect(modelMenu).toHaveCSS('transition-duration', '0s');
-      await page.keyboard.press('Escape');
-      await expect(modelMenu).toBeHidden();
+      await closeModelMenu(page, modelMenu);
     }
 
     // 4. Reduced motion disables transitions on both .animate-popover and .popover-ui.
@@ -340,8 +348,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       (el) => document.getAnimations().filter((a) => a.effect?.target === el).length,
     );
     expect(rmModelAnims).toBe(0);
-    await page.keyboard.press('Escape');
-    await expect(modelMenu).toBeHidden();
+    await closeModelMenu(page, modelMenu);
 
     // 5. RTL flips Help submenu to the left side with trigger-relative right-edge origin.
     if (!isMobile) {

@@ -112,7 +112,10 @@ export type ChatSubmissionContract = {
   /** Submits a user turn (or an edit, continue or compaction of one). AI SDK: `sendMessage`. */
   ask: TAskFunction;
   /** Re-runs the response to a message on the current branch. AI SDK: `regenerate`. */
-  regenerate: (target: RegenerateTarget, options?: { addedConvo?: TConversation | null }) => void;
+  regenerate: (
+    target: RegenerateTarget,
+    options?: { addedConvo?: TConversation | null },
+  ) => false | void;
   /**
    * Whether a turn is in flight for this pane. AI SDK: `status`, collapsed to
    * `submitted | streaming` (true) versus `ready | error` (false).

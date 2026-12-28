@@ -12,12 +12,14 @@ import { matchSorter } from 'match-sorter';
 import { Search, ChevronDown } from 'lucide-react';
 import { SelectRenderer } from '@ariakit/react-components/select/select-renderer';
 import type { OptionWithIcon } from '~/common';
-import { usePopoverZIndex } from './OriginalDialog';
+import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import useRemScale from '~/hooks/useRemScale';
+import useTopLayer from '~/hooks/useTopLayer';
 import { fieldControl } from './Field';
 import { useLocalize } from '~/hooks';
 import './AnimatePopover.css';
+import './Dropdown.css';
 import { JSX } from 'react/jsx-runtime';
 import { cn, pxToRem, resolveSide } from '~/utils';
 
@@ -160,6 +162,9 @@ function ControlCombobox({
   });
   /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
   useHeldEscape(select);
+  /** In a dialog the list is shown above it, not cut to the box it sits in. */
+  const inDialog = useDialogDepth() > 0;
+  useTopLayer(select, inDialog);
 
   const selectOpen = select.useState('open');
   const selectAnchor = select.useState('anchorElement');
@@ -175,10 +180,23 @@ function ControlCombobox({
   }, [selectOpen]);
 
   const matches = useMemo(() => {
-    const filteredItems = matchSorter(items, searchValue, {
-      keys: ['value', 'label'],
-      baseSort: (a, b) => (a.index < b.index ? -1 : 1),
-    });
+    // Nonempty strings all tie on the first key for an empty query. An empty
+    // key can rank higher even beyond the cap, so check the entire list.
+    const tied =
+      searchValue === '' &&
+      items.findIndex(
+        (item) =>
+          typeof item?.value !== 'string' ||
+          item.value === '' ||
+          typeof item.label !== 'string' ||
+          item.label === '',
+      ) === -1;
+    const filteredItems = tied
+      ? items
+      : matchSorter(items, searchValue, {
+          keys: ['value', 'label'],
+          baseSort: (a, b) => (a.index < b.index ? -1 : 1),
+        });
     const mapped = filteredItems.map(getItem);
     if (unsearchedLimit != null && searchValue.trim() === '') {
       const capped = mapped.slice(0, unsearchedLimit);
@@ -290,6 +308,8 @@ function ControlCombobox({
         gutter={gutter}
         portal={portal}
         portalElement={portalElement}
+        fixed={inDialog}
+        wrapperProps={inDialog ? { className: 'popover-raised' } : undefined}
         className={cn(
           'bg-surface-secondary rounded-theme-menu-panel overflow-hidden border shadow-lg',
           popoverEdge === 'medium' ? 'border-border-medium' : 'border-border-light',

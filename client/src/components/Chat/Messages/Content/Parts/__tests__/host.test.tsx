@@ -21,6 +21,7 @@ jest.mock('react-i18next', () => ({
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 jest.mock('~/hooks/Messages/useSmoothStreaming', () => () => false);
 jest.mock('~/components/Chat/Messages/Content/Markdown', () => ({

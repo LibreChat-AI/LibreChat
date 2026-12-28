@@ -1,6 +1,9 @@
+import fs from 'node:fs';
 import tls from 'node:tls';
+import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { closeContext, expect, test, unroute } from './fixtures';
+import { unguardedRoutes } from '../../setup/routes';
 import { GIT_HOST_URL } from './git.helpers';
 
 const CONFIG_PATH = '/api/config';
@@ -105,6 +108,45 @@ test.describe('route removal', () => {
 
     expect(await inFlight).toEqual({ answeredBy: 'handler' });
     expect(await readConfig(page)).not.toHaveProperty('answeredBy');
+  });
+});
+
+test.describe('specs that fetch in a route handler', () => {
+  test('every one of them uses the fixtures', () => {
+    const { file, project } = test.info();
+    /** This file spells the broken forms out in the test below. */
+    const unguarded = unguardedRoutes(project.testDir).filter(
+      (line) => !line.startsWith(path.basename(file)),
+    );
+    expect(unguarded).toEqual([]);
+  });
+
+  test('a spec that does without them is named, also when only its helper fetches', () => {
+    const dir = test.info().outputPath('specs');
+    const own = "import { expect, test } from '@playwright/test';\n";
+    const shared = "import { expect, test } from './fixtures';\n";
+    const handler = 'export const answer = (route) => route.fetch();\n';
+    const files = {
+      'fixtures.ts': '/** `route.fetch()` */\n',
+      'mocks.ts': handler,
+      'direct.spec.ts': own + handler,
+      'indirect.spec.ts': `${own}import { answer } from './mocks';\n`,
+      'unrouted.spec.ts': `${shared}${handler}await page.unroute('**');\n`,
+      'closed.spec.ts': `${shared}${handler}const other = await browser.newContext();\nawait other.close();\n`,
+      'guarded.spec.ts': shared + handler,
+      'plain.spec.ts': `${own}await page.unroute('**');\n`,
+    };
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [name, source] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, name), source);
+    }
+
+    expect(unguardedRoutes(dir).map((line) => line.split(' ')[0])).toEqual([
+      'closed.spec.ts',
+      'direct.spec.ts',
+      'indirect.spec.ts',
+      'unrouted.spec.ts',
+    ]);
   });
 });
 

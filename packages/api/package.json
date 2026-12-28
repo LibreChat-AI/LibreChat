@@ -1,6 +1,6 @@
 {
   "name": "@librechat/api",
-  "version": "1.7.56",
+  "version": "1.7.57",
   "type": "commonjs",
   "description": "MCP services for LibreChat",
   "main": "dist/index.cjs",
@@ -29,12 +29,20 @@
         "types": "./dist/credentials.d.cts",
         "default": "./dist/credentials.cjs"
       }
+    },
+    "./cli": {
+      "require": {
+        "types": "./dist/cli.d.cts",
+        "default": "./dist/cli.cjs"
+      }
     }
   },
   "scripts": {
     "clean": "rimraf dist",
     "build": "npm run clean && tsdown && npm run openapi:copy",
     "build:dev": "npm run clean && tsdown && npm run openapi:copy",
+    "build:documents": "tsdown --config documents/tsdown.config.mjs",
+    "test:documents": "node --test documents/worker.test.mts",
     "build:watch": "npm run openapi:copy && tsdown --watch",
     "typecheck": "node ../../scripts/typecheck.mts",
     "build:watch:prod": "npm run openapi:copy && tsdown --watch",
@@ -72,7 +80,10 @@
   "devDependencies": {
     "@babel/preset-env": "^7.29.5",
     "@babel/preset-typescript": "^7.21.0",
-    "@langchain/langgraph": "^1.4.5",
+    "@langchain/langgraph": "1.7.10",
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@types/bun": "^1.2.15",
     "@types/express": "^5.0.0",
     "@types/express-session": "^1.18.2",
@@ -82,7 +93,7 @@
     "@types/multer": "^1.4.13",
     "@types/node": "^24.12.4",
     "@types/node-fetch": "^2.6.13",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/sanitize-html": "^2.16.2",
     "@types/supertest": "^7.2.0",
     "@types/yauzl": "^2.10.3",
     "@typescript/native": "npm:typescript@^7.1.2",
@@ -103,6 +114,7 @@
     "ts-node": "^10.9.2",
     "tsdown": "^0.22.2",
     "winston": "^3.17.0",
+    "ws": "^8.23.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yauzl": "^3.2.1",
     "zod-openapi": "^6.0.2"
@@ -111,7 +123,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "peerDependencies": {
-    "@anthropic-ai/vertex-sdk": "^0.16.0",
+    "@anthropic-ai/vertex-sdk": "0.19.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1013.0",
     "@aws-sdk/client-cloudfront": "^3.1042.0",
     "@aws-sdk/client-s3": "^3.980.0",
@@ -120,9 +132,11 @@
     "@aws-sdk/s3-request-presigner": "^3.758.0",
     "@azure/identity": "^4.14.0",
     "@azure/storage-blob": "^12.30.0",
+    "@contentauth/c2pa-wasm": "0.15.5",
     "@keyv/redis": "5.1.6",
-    "@librechat/agents": "^4.2.33",
+    "@librechat/agents": "^4.2.43",
     "@librechat/data-schemas": "*",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/core": "^2.9.0",
@@ -133,7 +147,7 @@
     "@opentelemetry/instrumentation-mongoose": "^0.67.0",
     "@opentelemetry/instrumentation-undici": "^0.18.0",
     "@opentelemetry/resources": "^2.6.1",
-    "@opentelemetry/sdk-node": "^0.218.0",
+    "@opentelemetry/sdk-node": "^0.223.2",
     "@opentelemetry/semantic-conventions": "^1.39.0",
     "@opentelemetry/winston-transport": "^0.28.0",
     "@redis/client": "5.10.0",
@@ -150,7 +164,8 @@
     "firebase": "^11.0.2",
     "form-data": "^4.0.4",
     "get-stream": "^6.0.1",
-    "google-auth-library": "^9.15.1",
+    "google-auth-library": "^10.9.1",
+    "http-proxy-agent": "^7.0.2",
     "https-proxy-agent": "^7.0.6",
     "ioredis": "^5.3.2",
     "js-yaml": "^4.3.2",
@@ -181,11 +196,13 @@
     "zod-to-json-schema": "^3.25.1"
   },
   "dependencies": {
-    "@langchain/langgraph-checkpoint": "^1.1.2",
+    "@a2a-js/sdk": "^1.3.0",
+    "@langchain/langgraph-checkpoint": "^1.2.3",
     "@simplewebauthn/server": "^13.3.2",
     "acorn": "^8.15.0",
     "cluster-key-slot": "^1.1.2",
     "croner": "^10.0.1",
+    "cross-spawn": "^7.0.6",
     "emf-converter": "4.8.7",
     "express-rate-limit": "^8.5.1",
     "helmet": "^8.3.0",
@@ -196,6 +213,6 @@
     "@librechat/code": "file:../../vendor/code",
     "saxes": "^6.0.0",
     "tldts": "^6.1.86",
-    "ws": "^8.23.0"
+    "yaml": "^2.9.1"
   }
 }

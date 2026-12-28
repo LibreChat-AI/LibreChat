@@ -1,4 +1,4 @@
-import { replaceArtifactContent } from './update';
+import { findAllArtifacts, replaceArtifactContent } from './update';
 
 const artifactText = [
   ':::artifact{identifier="example" type="text/markdown" title="Example"}',
@@ -32,6 +32,19 @@ describe('replaceArtifactContent', () => {
     );
 
     expect(result).toContain('UPDATED\n```\n\n:::');
+  });
+
+  it('keeps every byte outside the edited artifact when two share a text', () => {
+    const block = (body: string) => `:::artifact{identifier="x"}\n\`\`\`md\n${body}\n\n\`\`\`\n:::`;
+    const text = `${block('FIRST')}\n\nbetween\n\n${block('SECOND')}`;
+    const [first, second] = findAllArtifacts({ text });
+
+    expect(replaceArtifactContent(text, second, 'SECOND\n', 'CHANGED\n')).toBe(
+      `${block('FIRST')}\n\nbetween\n\n:::artifact{identifier="x"}\n\`\`\`md\nCHANGED\n\`\`\`\n:::`,
+    );
+    expect(replaceArtifactContent(text, first, 'FIRST\n', 'CHANGED\n')).toBe(
+      `:::artifact{identifier="x"}\n\`\`\`md\nCHANGED\n\`\`\`\n:::\n\nbetween\n\n${block('SECOND')}`,
+    );
   });
 
   it('handles long whitespace near-misses without backtracking', () => {

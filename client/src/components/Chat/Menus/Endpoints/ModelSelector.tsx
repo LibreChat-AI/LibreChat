@@ -1,7 +1,6 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { useIsFetching } from '@tanstack/react-query';
-import { Skeleton, TooltipAnchor } from '@librechat/client';
+import { Button, Skeleton, TooltipAnchor } from '@librechat/client';
 import { Constants, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
@@ -11,10 +10,10 @@ import {
   renderCustomGroups,
 } from './components';
 import { ModelSelectorChatProvider, useModelSelectorChatContext } from './ModelSelectorChatContext';
+import { useAnyFetching, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from './bounds';
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
-import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { useLocale } from '~/Providers/LocaleContext';
@@ -117,24 +116,31 @@ export function ModelSelectorContent({
     }
   }, [field, resolving, hasSelection, selectedDisplayValue, selectedIcon]);
 
+  /** The open popover takes its name from the trigger, which it finds by id. */
+  const triggerId = useId();
   /** Label first, then the value shown in the trigger, so it reads "Model, gpt-4o". */
   const valueId = field ? `${field.id}-value` : undefined;
   const labelledBy = field?.labelledBy ? `${field.labelledBy} ${valueId}` : undefined;
+  /** Starts with the text on the button, so it can be found by voice and says what is active. */
+  const selectLabel = localize('com_ui_select_model');
+  const label =
+    showSkeleton || !selectedDisplayValue || selectedDisplayValue === selectLabel
+      ? selectLabel
+      : `${selectedDisplayValue}, ${selectLabel}`;
   const button = (
-    <button
+    <Button
+      size="sm"
+      variant="header-action"
       ref={buttonRef}
-      id={field?.id}
+      id={field?.id ?? triggerId}
       type={field ? 'button' : undefined}
       data-testid={field ? 'model-field-button' : 'model-selector-button'}
       aria-busy={showSkeleton || undefined}
       aria-keyshortcuts={field ? undefined : modelSelectorAriaKey}
       aria-describedby={field?.describedBy}
-      className={cn(
-        'border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control flex h-9 w-full max-w-full items-center gap-2 border px-3 py-2 text-sm',
-        !field && 'justify-start',
-      )}
+      className="h-9 w-full max-w-full justify-start"
       aria-labelledby={labelledBy}
-      aria-label={labelledBy ? undefined : localize('com_ui_select_model')}
+      aria-label={labelledBy ? undefined : label}
     >
       {showSkeleton ? (
         <>
@@ -149,7 +155,10 @@ export function ModelSelectorContent({
       ) : (
         <>
           {selectedIcon && React.isValidElement(selectedIcon) && (
-            <div className="flex size-5 shrink-0 items-center justify-center overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="flex size-5 shrink-0 items-center justify-center overflow-hidden"
+            >
               {selectedIcon}
             </div>
           )}
@@ -158,18 +167,14 @@ export function ModelSelectorContent({
           </span>
         </>
       )}
-    </button>
+    </Button>
   );
   /** A form field is named by the label beside it, so a hint over it would only repeat
    *  that label; the chat header has no label and keeps the hint and its shortcut. */
   const trigger = field ? (
     button
   ) : (
-    <TooltipAnchor
-      aria-label={localize('com_ui_select_model')}
-      description={modelSelectorHint}
-      render={button}
-    />
+    <TooltipAnchor aria-label={label} description={modelSelectorHint} render={button} />
   );
 
   return (
@@ -194,6 +199,7 @@ export function ModelSelectorContent({
           });
         }}
         onSearch={(value) => setSearchValue(value)}
+        listRole={searchResults ? 'listbox' : 'tree'}
         combobox={<input id={field ? `${field.id}-search` : 'model-search'} placeholder=" " />}
         comboboxLabel={localize('com_endpoint_search_models')}
         trigger={trigger}
@@ -235,21 +241,19 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     agent_id: chatAgentId,
   } = useModelSelectorChatContext();
   const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
-  const rolesFetching = useIsFetching({ queryKey: [QueryKeys.roles] }) > 0;
+  const rolesFetching = useAnyFetching({ queryKey: [QueryKeys.roles] });
   /** A refetch of a loaded catalog has nothing left to settle, and neither has another endpoint's. */
-  const modelsFetching =
-    useIsFetching({
-      queryKey: [QueryKeys.models, ...(selectedValues.endpoint ? [selectedValues.endpoint] : [])],
-      predicate: (query) => query.state.data === undefined,
-    }) > 0;
+  const modelsFetching = useAnyFetching({
+    queryKey: [QueryKeys.models, ...(selectedValues.endpoint ? [selectedValues.endpoint] : [])],
+    predicate: (query) => query.state.data === undefined,
+  });
   const isConcreteRoute =
     routeConversationId != null &&
     routeConversationId !== '' &&
     routeConversationId !== Constants.NEW_CONVO;
-  const convoFetching =
-    useIsFetching({
-      queryKey: [QueryKeys.conversation, routeConversationId ?? ''],
-    }) > 0;
+  const convoFetching = useAnyFetching({
+    queryKey: [QueryKeys.conversation, routeConversationId ?? ''],
+  });
   const chatSelection = useMemo(() => {
     let resolvedChatModel = chatModel || '';
     if (isAgentsEndpoint(chatEndpoint) && chatAgentId) {

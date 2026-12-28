@@ -37,6 +37,17 @@ async function defaultsFor(owner: string): Promise<string[]> {
   return docs.map((doc) => doc.presetId as string).sort();
 }
 
+it('rejects when MongoDB cannot persist the preset', async () => {
+  const Preset = mongoose.models.Preset;
+  await Preset.init();
+  await methods.savePreset(user, { presetId: 'original', title: 'Original' });
+  await methods.savePreset(user, { presetId: 'existing', title: 'Existing' });
+
+  await expect(
+    methods.savePreset(user, { presetId: 'original', newPresetId: 'existing' }),
+  ).rejects.toMatchObject({ code: 11000 });
+});
+
 describe('savePreset default handling', () => {
   it('demotes every other default of the same user, leaving other users untouched', async () => {
     await mongoose.models.Preset.create([
@@ -78,6 +89,92 @@ describe('savePreset default handling', () => {
     });
 
     expect(await defaultsFor(user)).toEqual(['a']);
+  });
+
+  it('keeps the current default on a failed save, moves it on a good save, and lets the newer save win when an older save finishes last', async () => {
+    const Preset = mongoose.models.Preset;
+    await Preset.init();
+    await methods.savePreset(user, {
+      presetId: 'a',
+      title: 'A',
+      endpoint: 'openAI',
+      defaultPreset: true,
+    });
+    await methods.savePreset(user, { presetId: 'b', title: 'B', endpoint: 'openAI' });
+    await methods.savePreset(user, { presetId: 'c', title: 'C', endpoint: 'openAI' });
+
+    await expect(
+      methods.savePreset(user, {
+        presetId: 'b',
+        newPresetId: 'c',
+        title: 'B',
+        endpoint: 'openAI',
+        defaultPreset: true,
+      }),
+    ).rejects.toMatchObject({ code: 11000 });
+
+    expect(await defaultsFor(user)).toEqual(['a']);
+
+    await Preset.updateOne(
+      { user, presetId: 'a' },
+      { $set: { updatedAt: new Date(Date.now() - 1000) } },
+      { timestamps: false },
+    );
+    await methods.savePreset(user, {
+      presetId: 'b',
+      title: 'B',
+      endpoint: 'openAI',
+      defaultPreset: true,
+    });
+    expect(await defaultsFor(user)).toEqual(['b']);
+
+    await Preset.deleteMany({});
+    await methods.savePreset(user, { presetId: 'older', title: 'Older', endpoint: 'openAI' });
+    await methods.savePreset(user, { presetId: 'newer', title: 'Newer', endpoint: 'openAI' });
+
+    const originalUpdateMany = Preset.updateMany.bind(Preset) as (...args: unknown[]) => unknown;
+    let firstEntered!: () => void;
+    const olderDemoteEntered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    let releaseOlderDemote!: () => void;
+    const holdOlderDemote = new Promise<void>((resolve) => {
+      releaseOlderDemote = resolve;
+    });
+    let updateCalls = 0;
+    const spy = jest.spyOn(Preset, 'updateMany').mockImplementation(((...args: unknown[]) => {
+      updateCalls += 1;
+      if (updateCalls === 1) {
+        firstEntered();
+        return holdOlderDemote.then(() => originalUpdateMany(...args));
+      }
+      return originalUpdateMany(...args);
+    }) as never);
+
+    try {
+      const olderSave = methods.savePreset(user, {
+        presetId: 'older',
+        title: 'Older',
+        endpoint: 'openAI',
+        defaultPreset: true,
+      });
+      await olderDemoteEntered;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      await methods.savePreset(user, {
+        presetId: 'newer',
+        title: 'Newer',
+        endpoint: 'openAI',
+        defaultPreset: true,
+      });
+
+      releaseOlderDemote();
+      await olderSave;
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await defaultsFor(user)).toEqual(['newer']);
   });
 });
 

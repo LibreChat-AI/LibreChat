@@ -1,11 +1,10 @@
+import { Providers } from '@librechat/agents';
 import {
   FileSources,
   VisionModes,
   ImageDetail,
   ContentTypes,
   EModelEndpoint,
-  mergeFileConfig,
-  getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
@@ -18,7 +17,7 @@ import {
   outboundRequestBudget,
   configuredRequestBudget,
 } from '~/utils/timeouts';
-import { getFileStream, skipMissingAttachment } from './utils';
+import { getFileStream, skipMissingAttachment, getConfiguredFileSizeLimit } from './utils';
 import { validateImage } from '~/files/validation';
 import { sniffImageMimeType } from '~/files/mime';
 import { runGuardedEncode } from './memoryGuard';
@@ -190,15 +189,15 @@ export async function encodeAndFormatImages(
 
   const detail = params.imageDetail ?? req.body.imageDetail ?? ImageDetail.auto;
   const formattedImages = await Promise.all(promises);
-  let configuredFileSizeLimit: number | undefined;
-  if (req.config?.fileConfig) {
-    const fileConfig = mergeFileConfig(req.config.fileConfig);
-    const endpointConfig = getEndpointFileConfig({
-      fileConfig,
-      endpoint: effectiveEndpoint,
-    });
-    configuredFileSizeLimit = endpointConfig?.fileSizeLimit;
-  }
+  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, {
+    provider: provider as Providers,
+    endpoint: effectiveEndpoint,
+  });
+  /** The Google endpoint may be served by Vertex AI, which takes larger files. */
+  const limitsProvider =
+    provider === Providers.VERTEXAI && effectiveEndpoint === EModelEndpoint.google
+      ? provider
+      : (effectiveEndpoint ?? '');
 
   for (const [file, imageContent] of formattedImages) {
     if (missingFiles.has(file)) {
@@ -232,7 +231,7 @@ export async function encodeAndFormatImages(
         const validation = await validateImage(
           imageBuffer,
           imageBuffer.length,
-          effectiveEndpoint ?? '',
+          limitsProvider,
           configuredFileSizeLimit,
         );
         if (!validation.isValid) {

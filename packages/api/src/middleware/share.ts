@@ -18,6 +18,8 @@ import type { NextFunction, Response } from 'express';
 import type { IRole } from '@librechat/data-schemas';
 import type { CapabilityUser, HasCapabilityFn } from './capabilities';
 import type { RequestBody, ServerRequest } from '~/types/http';
+import type { FixedOwner } from '~/acl/owner';
+import { changesOwner } from '~/acl/owner';
 
 type ShareResourcePermissions = Partial<Record<Permissions, boolean>>;
 
@@ -39,6 +41,7 @@ type ShareRequest = ServerRequest & {
   };
   sharePermissionContext?: SharePermissionCache;
   shareListingGates?: ListingGates;
+  fixedOwner?: FixedOwner;
 };
 
 /** A role permission bit that allows one kind of share. */
@@ -222,16 +225,18 @@ export function createSharePolicyMiddleware({
     const updates = Array.isArray(body.updated) ? body.updated : [];
     const removals = Array.isArray(body.removed) ? body.removed : [];
     const owner = listing.ownerId?.toString();
-    const touchesOwner = (list: ListingPrincipal[], keep: boolean) =>
-      owner != null &&
-      list.some(
-        (entry) =>
-          entry?.type === PrincipalType.USER &&
-          String(entry.id) === owner &&
-          !(keep && entry.accessRoleId === AccessRoleIds.LISTING_OWNER),
-      );
-    if (touchesOwner(updates, true) || touchesOwner(removals, false)) {
-      return badRequest(res, 'The listing owner permissions cannot be changed');
+    if (owner != null) {
+      const refusal = {
+        error: 'Bad Request',
+        code: ListingErrorCodes.FORBIDDEN,
+        message: 'The listing owner permissions cannot be changed',
+      };
+      const keepRole = AccessRoleIds.LISTING_OWNER;
+      if (changesOwner(updates, owner, keepRole) || changesOwner(removals, owner)) {
+        res.status(400).json(refusal);
+        return true;
+      }
+      req.fixedOwner = { id: owner, keepRole, refusal };
     }
     if (!grantsAccess(req.body)) {
       return false;

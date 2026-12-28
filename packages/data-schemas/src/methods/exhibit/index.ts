@@ -13,18 +13,24 @@ import type {
 } from '~/types/exhibit';
 import type { ExhibitCollectMethods, ExhibitDeps } from './collect';
 import type { ExhibitPublishMethods } from './publish';
+import type { ExhibitConsentMethods } from './consent';
+import type { ExhibitMarkupMethods } from './markup';
 import type { ExhibitReportMethods } from './report';
 import type { ExhibitServeMethods } from './serve';
+import type { ExhibitNoteMethods } from './note';
 import type { ExhibitLinkMethods } from './link';
 import type { ExhibitReadMethods } from './read';
 import { countLabelled, createExhibitReadMethods, visibleArtifact } from './read';
 import { parseDescription, parseLabel, parseTitle } from './manifest';
 import { createExhibitPublishMethods } from './publish';
 import { createExhibitCollectMethods } from './collect';
+import { createExhibitConsentMethods } from './consent';
+import { createExhibitMarkupMethods } from './markup';
 import { createExhibitReportMethods } from './report';
+import { audienceOf, isOnlyKeeper } from './audience';
 import { createExhibitServeMethods } from './serve';
+import { createExhibitNoteMethods } from './note';
 import { createExhibitLinkMethods } from './link';
-import { audienceOf } from './audience';
 
 export interface ExhibitMethods
   extends ExhibitReadMethods,
@@ -32,9 +38,17 @@ export interface ExhibitMethods
     ExhibitCollectMethods,
     ExhibitServeMethods,
     ExhibitReportMethods,
+    ExhibitConsentMethods,
+    ExhibitMarkupMethods,
+    ExhibitNoteMethods,
     ExhibitLinkMethods {
   /** How widely an artifact is shared. Takes the database id, which its grants are stored under. */
   getArtifactAudience: (id: string) => Promise<ArtifactAudience>;
+  /**
+   * Whether only this person decides what an MCP server does that a user has made. Takes the
+   * database id. A server from the marketplace has nobody who can change it, so it is no one's.
+   */
+  isOnlyMCPServerKeeper: (serverId: string, userId: string) => Promise<boolean>;
   updateArtifact: (input: UpdateArtifactInput) => Promise<ArtifactResult<LeanArtifact>>;
   /** Repeating a call changes nothing, so this needs no expected revision. */
   setArtifactArchived: (artifactId: string, archived: boolean) => Promise<LeanArtifact | null>;
@@ -52,6 +66,10 @@ export function createExhibitMethods(
 
   async function getArtifactAudience(id: string): Promise<ArtifactAudience> {
     return audienceOf(await deps.findEntriesByResource(ResourceType.ARTIFACT, id));
+  }
+
+  async function isOnlyMCPServerKeeper(serverId: string, userId: string): Promise<boolean> {
+    return isOnlyKeeper(await deps.findEntriesByResource(ResourceType.MCPSERVER, serverId), userId);
   }
 
   async function updateArtifact(input: UpdateArtifactInput): Promise<ArtifactResult<LeanArtifact>> {
@@ -136,9 +154,13 @@ export function createExhibitMethods(
     ...createExhibitCollectMethods(mongoose, deps),
     ...createExhibitServeMethods(reads),
     ...createExhibitReportMethods(mongoose),
+    ...createExhibitConsentMethods(mongoose),
+    ...createExhibitMarkupMethods(mongoose),
+    ...createExhibitNoteMethods(mongoose),
     ...createExhibitLinkMethods(mongoose, reads),
     updateArtifact,
     getArtifactAudience,
+    isOnlyMCPServerKeeper,
     setArtifactArchived,
     labelArtifactVersion,
   };

@@ -67,10 +67,10 @@ describe('HTTPS avatar proxy routing', () => {
     });
   }
 
-  it.each(['ENOTFOUND', 'EAI_AGAIN'])('uses hostname CONNECT after %s', async (code) => {
+  it.each(['ENOTFOUND', 'EAI_AGAIN'])('opens no tunnel after %s', async (code) => {
     failLookup(code);
-    await expect(download()).rejects.toThrow('Status: 403');
-    expect(targets).toEqual(['graph.microsoft.com:443']);
+    await expect(download()).rejects.toMatchObject({ code });
+    expect(targets).toEqual([]);
   });
 
   it.each(['unset', 'bypassed'])('propagates DNS failure when the proxy is %s', async (mode) => {

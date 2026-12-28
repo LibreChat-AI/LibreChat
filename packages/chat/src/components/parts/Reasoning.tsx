@@ -256,14 +256,11 @@ const Reasoning: NamedExoticComponent<ReasoningProps> = memo((props: ReasoningPr
           role="group"
           aria-label={label}
           aria-hidden={!isExpanded || undefined}
-          className="part-expand"
+          className={classes('part-expand', nextType !== ContentTypes.THINK && 'pb-4')}
           data-expanded={isExpanded ? 'true' : 'false'}
           onTransitionEnd={handleTransitionEnd}
         >
-          <div
-            className={classes('overflow-hidden', nextType !== ContentTypes.THINK && 'pb-4')}
-            ref={expandRef}
-          >
+          <div className="overflow-hidden" ref={expandRef}>
             {shouldRenderBody && (
               <div className="relative">
                 <ThinkingContent

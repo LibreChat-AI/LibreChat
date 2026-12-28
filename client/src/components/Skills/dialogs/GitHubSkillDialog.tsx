@@ -134,8 +134,15 @@ export default function GitHubSkillDialog({
           </form>
         }
         selection={
-          <Button type="submit" form={id} disabled={!source.trim() || mutation.isLoading}>
-            {mutation.isLoading && <Spinner className="icon-sm" />}
+          <Button
+            type="submit"
+            variant="submit"
+            form={id}
+            disabled={!source.trim() || mutation.isLoading}
+          >
+            {mutation.isLoading && (
+              <Spinner className="icon-sm" aria-label={localize('com_ui_submitting')} />
+            )}
             {localize('com_ui_skill_github_install')}
           </Button>
         }

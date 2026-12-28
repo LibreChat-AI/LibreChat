@@ -55,7 +55,8 @@ other mutations. It returns `{ "id": "...", "deleted": true, "cleanupComplete": 
 complete cleanup. If cleanup is still pending, it returns `cleanupComplete: false`. The Skill is
 hidden immediately, and the background sweeper retries durable cleanup after transient failures.
 Physical finalization requires `skillDeletion.finalizationEnabled: true` after older Skill writers
-have drained; without it, deletion stays pending.
+have drained; without it, deletion stays pending and the response adds `cleanupDeferred: true`, which
+means cleanup is turned off rather than failed.
 Cleanup reads file metadata and upload intents in cursor batches bounded by
 `skillDeletion.batchSize` (default 100), settling each batch before fetching the next.
 File content is not loaded, and failed provider deletions retain their persisted references for retry.

@@ -33,6 +33,14 @@ import { evictAuthUserDocsForUsers } from '~/utils/eviction';
 import { signPayload } from '~/crypto';
 import logger from '~/config/winston';
 
+/** The user document is still there, so a deletion fence held for it can be released. */
+export class UserNotDeletedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserNotDeletedError';
+  }
+}
+
 /** Default JWT session expiry: 15 minutes in milliseconds */
 export const DEFAULT_SESSION_EXPIRY: number = 1000 * 60 * 15;
 /** Minimum age before an explicitly offline operator may recover an abandoned deletion fence. */
@@ -44,6 +52,71 @@ const MAX_SUBAGENT_ADMISSION_FENCES = 32;
 const TWO_FACTOR_ENROLLMENT_PROVIDERS = [null, 'local', 'ldap'];
 const TWO_FACTOR_ENROLLMENT_PROJECTION =
   '+totpSecret +backupCodes +pendingTotpSecret +pendingBackupCodes +twoFactorAcknowledgementNonceHash +twoFactorFinalizationNonceHash';
+
+type UserSearchResult = {
+  _id: mongoose.Types.ObjectId;
+  id: string;
+  name?: string;
+  username?: string;
+  email: string;
+  emailVerified: boolean;
+  password?: string;
+  avatar?: string;
+  provider: string;
+  role?: string;
+  googleId?: string;
+  facebookId?: string;
+  openidId?: string;
+  samlId?: string;
+  ldapId?: string;
+  githubId?: string;
+  discordId?: string;
+  appleId?: string;
+  plugins?: string[];
+  openidIssuer?: string;
+  twoFactorEnabled?: boolean;
+  totpSecret?: string;
+  totpLastStep?: number;
+  backupCodes?: Array<{
+    codeHash: string;
+    used: boolean;
+    usedAt?: Date | null;
+  }>;
+  pendingTotpSecret?: string;
+  pendingBackupCodes?: Array<{
+    codeHash: string;
+    used: boolean;
+    usedAt?: Date | null;
+  }>;
+  twoFactorAcknowledgementNonceHash?: string | null;
+  twoFactorFinalizationNonceHash?: string | null;
+  refreshToken?: Array<{
+    refreshToken: string;
+  }>;
+  expiresAt?: Date;
+  termsAccepted?: boolean;
+  personalization?: {
+    memories?: boolean;
+    statefulCodeEnvironment?: import('librechat-data-provider').StatefulCodeEnvironment;
+  };
+  favorites?: import('librechat-data-provider').TUserFavorite[];
+  skillStates?: Record<string, boolean>;
+  createdAt?: Date;
+  updatedAt?: Date;
+  idOnTheSource?: string | null;
+  tenantId?: string;
+  federatedTokens?: import('~/types').OIDCTokens;
+  openidTokens?: import('~/types').OIDCTokens;
+  $locals: Record<string, unknown>;
+  $op: 'save' | 'validate' | 'remove' | null;
+  $where: Record<string, unknown>;
+  baseModelName?: string;
+  collection: mongoose.Collection;
+  db: mongoose.Connection;
+  errors?: mongoose.Error.ValidationError;
+  isNew: boolean;
+  schema: mongoose.Schema;
+};
 
 interface UserMethodDeps {
   getChannelStorageConfig?: () => Promise<Partial<ChannelStorageConfig>>;
@@ -107,6 +180,7 @@ export function createUserMethods(
   ) => Promise<IUser | null>;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
+  consumeTOTPStep: (userId: string, totpSecret: string, step: number) => Promise<boolean>;
   claimSamlIdentity: (
     userId: string,
     samlId: string,
@@ -127,71 +201,7 @@ export function createUserMethods(
     searchPattern: string;
     limit?: number;
     fieldsToSelect?: string | string[] | null;
-  }) => Promise<
-    {
-      _id: mongoose.Types.ObjectId;
-      id: string;
-      name?: string;
-      username?: string;
-      email: string;
-      emailVerified: boolean;
-      password?: string;
-      avatar?: string;
-      provider: string;
-      role?: string;
-      googleId?: string;
-      facebookId?: string;
-      openidId?: string;
-      samlId?: string;
-      ldapId?: string;
-      githubId?: string;
-      discordId?: string;
-      appleId?: string;
-      plugins?: string[];
-      openidIssuer?: string;
-      twoFactorEnabled?: boolean;
-      totpSecret?: string;
-      backupCodes?: Array<{
-        codeHash: string;
-        used: boolean;
-        usedAt?: Date | null;
-      }>;
-      pendingTotpSecret?: string;
-      pendingBackupCodes?: Array<{
-        codeHash: string;
-        used: boolean;
-        usedAt?: Date | null;
-      }>;
-      twoFactorAcknowledgementNonceHash?: string | null;
-      twoFactorFinalizationNonceHash?: string | null;
-      refreshToken?: Array<{
-        refreshToken: string;
-      }>;
-      expiresAt?: Date;
-      termsAccepted?: boolean;
-      personalization?: {
-        memories?: boolean;
-        statefulCodeEnvironment?: import('librechat-data-provider').StatefulCodeEnvironment;
-      };
-      favorites?: import('librechat-data-provider').TUserFavorite[];
-      skillStates?: Record<string, boolean>;
-      createdAt?: Date;
-      updatedAt?: Date;
-      idOnTheSource?: string | null;
-      tenantId?: string;
-      federatedTokens?: import('~/types').OIDCTokens;
-      openidTokens?: import('~/types').OIDCTokens;
-      $locals: Record<string, unknown>;
-      $op: 'save' | 'validate' | 'remove' | null;
-      $where: Record<string, unknown>;
-      baseModelName?: string;
-      collection: mongoose.Collection;
-      db: mongoose.Connection;
-      errors?: mongoose.Error.ValidationError;
-      isNew: boolean;
-      schema: mongoose.Schema;
-    }[]
-  >;
+  }) => Promise<UserSearchResult[]>;
   getUserById: (userId: string, fieldsToSelect?: string | string[] | null) => Promise<IUser | null>;
   generateToken: (user: IUser, expiresIn?: number) => Promise<string>;
   beginAgentTriggerUserDeletion: (
@@ -556,6 +566,30 @@ export function createUserMethods(
     return true;
   }
 
+  /**
+   * Accepts an authenticator code's time step only when it is later than the last accepted one, so
+   * each code counts once. The stored secret is matched too: a step belongs to its own secret.
+   */
+  async function consumeTOTPStep(
+    userId: string,
+    totpSecret: string,
+    step: number,
+  ): Promise<boolean> {
+    const result = await mongoose.models.User.updateOne(
+      {
+        _id: userId,
+        totpSecret,
+        $or: [{ totpLastStep: null }, { totpLastStep: { $lt: step } }],
+      },
+      { $set: { totpLastStep: step } },
+    );
+    if (result.modifiedCount !== 1) {
+      return false;
+    }
+    await invalidateAuthUserDocCache(userId);
+    return true;
+  }
+
   /** Both branches keep the provider identity guard, including when an edit races login. */
   async function updateProviderUser(
     userId: string,
@@ -723,7 +757,8 @@ export function createUserMethods(
   }
 
   /**
-   * Delete a user by their unique ID.
+   * Delete a user by their unique ID. A failure before the removal is sent throws
+   * `UserNotDeletedError`; any other failure may have removed the user.
    */
   async function deleteUserById(
     userId: string,
@@ -735,6 +770,7 @@ export function createUserMethods(
       }
       validateDeletionAttemptId(fence.attemptId);
     }
+    let sent = false;
     try {
       const User = mongoose.models.User;
       const owner = await User.findById(userId).select('tenantId').lean<Pick<IUser, 'tenantId'>>();
@@ -758,6 +794,7 @@ export function createUserMethods(
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
       /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
+      sent = true;
       const deleted = await User.findOneAndDelete(
         {
           _id: userId,
@@ -773,15 +810,30 @@ export function createUserMethods(
       if (deleted == null) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
+      /* The user is gone and a repeat cannot find it, so this cannot fail the request. */
+      try {
+        await mongoose.models.UserTextKey?.deleteMany({ userId });
+      } catch {
+        logger.error(
+          '[deleteUserById] The text keys of a deleted user stayed in `usertextkeys`. They open nothing without the messages and can be deleted by hand.',
+          { userId },
+        );
+      }
       await invalidateAuthUserDocCache(userId);
-      await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
-        before: favoritedAgentIds(deleted.favorites),
-        after: new Set(),
-      });
+      /* Nor can this. */
+      try {
+        await adjustAgentFavoriteCounts(mongoose.models.Agent, deleted.tenantId, {
+          before: favoritedAgentIds(deleted.favorites),
+          after: new Set(),
+        });
+      } catch (error) {
+        logger.error('[deleteUserById] Failed to update agent favorite counts', error);
+      }
       return { deletedCount: 1, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      throw new Error('Error deleting user: ' + errorMessage);
+      const message = 'Error deleting user: ' + errorMessage;
+      throw sent ? new Error(message) : new UserNotDeletedError(message);
     }
   }
 
@@ -1108,71 +1160,7 @@ export function createUserMethods(
     searchPattern: string;
     limit?: number;
     fieldsToSelect?: string | string[] | null;
-  }): Promise<
-    {
-      _id: mongoose.Types.ObjectId;
-      id: string;
-      name?: string;
-      username?: string;
-      email: string;
-      emailVerified: boolean;
-      password?: string;
-      avatar?: string;
-      provider: string;
-      role?: string;
-      googleId?: string;
-      facebookId?: string;
-      openidId?: string;
-      samlId?: string;
-      ldapId?: string;
-      githubId?: string;
-      discordId?: string;
-      appleId?: string;
-      plugins?: string[];
-      openidIssuer?: string;
-      twoFactorEnabled?: boolean;
-      totpSecret?: string;
-      backupCodes?: Array<{
-        codeHash: string;
-        used: boolean;
-        usedAt?: Date | null;
-      }>;
-      pendingTotpSecret?: string;
-      pendingBackupCodes?: Array<{
-        codeHash: string;
-        used: boolean;
-        usedAt?: Date | null;
-      }>;
-      twoFactorAcknowledgementNonceHash?: string | null;
-      twoFactorFinalizationNonceHash?: string | null;
-      refreshToken?: Array<{
-        refreshToken: string;
-      }>;
-      expiresAt?: Date;
-      termsAccepted?: boolean;
-      personalization?: {
-        memories?: boolean;
-        statefulCodeEnvironment?: import('librechat-data-provider').StatefulCodeEnvironment;
-      };
-      favorites?: import('librechat-data-provider').TUserFavorite[];
-      skillStates?: Record<string, boolean>;
-      createdAt?: Date;
-      updatedAt?: Date;
-      idOnTheSource?: string | null;
-      tenantId?: string;
-      federatedTokens?: import('~/types').OIDCTokens;
-      openidTokens?: import('~/types').OIDCTokens;
-      $locals: Record<string, unknown>;
-      $op: 'save' | 'validate' | 'remove' | null;
-      $where: Record<string, unknown>;
-      baseModelName?: string;
-      collection: mongoose.Collection;
-      db: mongoose.Connection;
-      errors?: mongoose.Error.ValidationError;
-      isNew: boolean;
-      schema: mongoose.Schema;
-    }[]
-  > {
+  }): Promise<UserSearchResult[]> {
     if (!searchPattern || searchPattern.trim().length === 0) {
       return [];
     }
@@ -1291,6 +1279,7 @@ export function createUserMethods(
     updateUser,
     awaitAuthUserDocEviction,
     consumeBackupCode,
+    consumeTOTPStep,
     updateProviderUser,
     claimSamlIdentity,
     updateTwoFactorEnrollment,

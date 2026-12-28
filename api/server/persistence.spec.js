@@ -1,9 +1,13 @@
 const { readFileSync } = require('node:fs');
 const { resolve, dirname } = require('node:path');
 const { runInNewContext } = require('node:vm');
-const { runStartupCleanup } = require('@librechat/api');
+const { runFailureShutdown, __resetShutdownStateForTests } = require('@librechat/api');
 
 describe.each(['index', 'experimental'])('%s entrypoint lifecycle wiring', (entrypoint) => {
+  afterEach(() => {
+    __resetShutdownStateForTests();
+  });
+
   it.each([false, true])(
     'retains the original startup error and cleans up (persistence failure: %s)',
     async (failFavorites) => {
@@ -35,7 +39,7 @@ describe.each(['index', 'experimental'])('%s entrypoint lifecycle wiring', (entr
           waitForKeyvRedisClient: async () => {},
           createMetrics: () => ({}),
           registerShutdownTask: (name, fn) => tasks.set(name, fn),
-          runStartupCleanup,
+          runFailureShutdown,
         },
         {
           get(target, key) {

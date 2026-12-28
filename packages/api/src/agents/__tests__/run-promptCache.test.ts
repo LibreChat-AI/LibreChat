@@ -67,6 +67,7 @@ import { Run } from '@librechat/agents';
 const CANONICAL_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const CACHE_MARKERS = [
   'promptCacheKeyEnabled',
+  'promptCacheBreakpointAllowed',
   'promptCacheScope',
   'promptCacheScopeId',
   'promptCacheStableInstructions',
@@ -264,16 +265,32 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
       });
       contributeContext(agent, ContextPartKeys.skills, 'Skills');
       const [input] = await captureRun({ agent, user: 'user-a', stableContext });
+      expect(input.clientOptions).not.toHaveProperty('promptCacheBreakpoint');
       expect(
         [input.conversation_instructions, input.additional_instructions].filter(Boolean).join('\n'),
       ).toBe('Date\nSkills');
     },
   );
 
-  it.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
-    'keeps the same keyed instructions through the skill catalog on %s',
-    async (endpoint) => {
+  it('respects a breakpoint drop even when the stable key is enabled', async () => {
+    const agent = makeAgent({
+      model_parameters: realOpenAIModelParameters({ dropParams: ['prompt_cache_breakpoint'] }),
+    });
+    const [input] = await captureRun({ agent, user: 'user-a', stableContext: true });
+    expect(cacheKey(input)).toMatch(/^librechat:/);
+    expect(input.clientOptions).not.toHaveProperty('promptCacheBreakpoint');
+  });
+
+  it.each([
+    [EModelEndpoint.openAI, undefined, true],
+    [EModelEndpoint.azureOpenAI, 'standard', true],
+    [EModelEndpoint.azureOpenAI, 'provisioned', false],
+    [EModelEndpoint.azureOpenAI, undefined, false],
+  ] as const)(
+    'keeps the keyed catalog stable on %s (%s) with marker=%s',
+    async (endpoint, deploymentType, marked) => {
       const azure = endpoint === EModelEndpoint.azureOpenAI;
+      const options = azure ? undefined : { ttl: '12h', mode: 'implicit' };
       const catalog = 'Use the support skill for account questions. '.repeat(160);
       const { Run: SDKRun } =
         jest.requireActual<typeof import('@librechat/agents')>('@librechat/agents');
@@ -285,6 +302,7 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
           {
             promptCacheKeyEnabled: true,
             modelOptions: { model: 'gpt-5.6', useResponsesApi: true },
+            addParams: options && { prompt_cache_options: options },
             azure: azure && {
               azureOpenAIApiInstanceName: 'offline',
               azureOpenAIApiDeploymentName: 'production',
@@ -294,7 +312,13 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
           },
           endpoint,
         );
-        let body: { prompt_cache_key: string; input: { content: string }[] } | undefined;
+        let body:
+          | {
+              prompt_cache_key: string;
+              prompt_cache_options?: typeof options;
+              input: { content: string | { text: string }[] }[];
+            }
+          | undefined;
         const agent = makeAgent({
           endpoint,
           instructions: 'Support agent',
@@ -316,7 +340,15 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
         const messages = [new HumanMessage(`Question ${turn}`)];
         jest.mocked(Run.create).mockImplementationOnce(SDKRun.create.bind(SDKRun));
         const run = await createRun({
-          appConfig: { endpoints: { agents: { promptCache: { stableContext: true } } } } as never,
+          appConfig: {
+            endpoints: {
+              agents: { promptCache: { stableContext: true } },
+              azureOpenAI: {
+                modelGroupMap: { 'gpt-5.6': { group: 'test' } },
+                groupMap: { test: { models: { 'gpt-5.6': { deploymentType } } } },
+              },
+            },
+          } as never,
           agents: [agent] as never,
           user: { id: 'user-a' } as IUser,
           conversationId: turn,
@@ -329,8 +361,20 @@ describe('GPT-5.6 Responses prefix without a turn ledger', () => {
           run.processStream({ messages }, { configurable: { thread_id: turn }, version: 'v2' }),
         ).rejects.toThrow();
         if (!body) throw new Error('Missing Responses request');
-        expect(body.input[0].content).toContain(
-          `Support agent\n\n${catalog.trim()}\n\nDate ${turn}\n\nRetrieved ${turn}`,
+        const stable = `Support agent\n\n${catalog.trim()}`;
+        const tail = `\n\nDate ${turn}\n\nRetrieved ${turn}`;
+        expect(body.prompt_cache_options).toEqual(options);
+        expect(body.input[0].content).toEqual(
+          marked
+            ? [
+                {
+                  type: 'input_text',
+                  text: expect.stringContaining(stable),
+                  prompt_cache_breakpoint: { mode: 'explicit' },
+                },
+                { type: 'input_text', text: expect.stringContaining(tail) },
+              ]
+            : expect.stringContaining(stable + tail),
         );
         expect(JSON.stringify(body.input[body.input.length - 1])).toContain(`Question ${turn}`);
         return body.prompt_cache_key;

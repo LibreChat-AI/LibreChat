@@ -27,9 +27,9 @@ import { detachProjectChats, unshareProjectChat, unshareProjects } from './proje
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { isValidObjectIdString } from '~/utils/objectId';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
+import { createIndexGate } from '~/utils/gate';
 import { escapeRegExp } from '~/utils/string';
 import { holdFiles } from './fileHolds';
 import logger from '~/config/winston';
@@ -329,20 +329,11 @@ export function createChatProjectMethods(
   > = createChatProjectAccessMethods(mongoose),
   acl: Pick<AclEntryMethods, 'deleteAclEntries'> = createAclEntryMethods(mongoose),
 ): ChatProjectMethods {
-  let slotIndex: Promise<void> | null = null;
   /** The cap is only atomic with the slot index in place, and `MONGO_AUTO_INDEX=false` never
    *  builds it, so a capped create builds it first (once per process). */
-  function ensureSlotIndex(): Promise<void> {
-    if (!slotIndex) {
-      slotIndex = createIndexesWithRetry(
-        mongoose.models.ChatProject as Model<IChatProjectDocument>,
-      ).catch((error) => {
-        slotIndex = null;
-        throw error;
-      });
-    }
-    return slotIndex;
-  }
+  const ensureSlotIndex = createIndexGate(
+    () => mongoose.models.ChatProject as Model<IChatProjectDocument>,
+  );
 
   async function createChatProject(
     user: string,

@@ -425,11 +425,11 @@ test('code block and diagram controls stay clickable beneath the message navigat
 
     const zoomIn = page.getByRole('button', { name: 'Zoom in' }).first();
     await expect(zoomIn).toBeAttached({ timeout: 20_000 });
-    const diagram = page.getByRole('button', { name: 'Show Code' }).first();
+    const diagram = page.getByRole('button', { name: 'Show code' }).first();
     const diagramBox = diagram.locator(
       'xpath=ancestor::div[contains(@class,"rounded-lg") and contains(@class,"border")][1]',
     );
-    await expectClearOfRail(page, 'Show Code', diagram, diagramBox);
+    await expectClearOfRail(page, 'Show code', diagram, diagramBox);
     await expectClearOfRail(
       page,
       'diagram Copy',
@@ -865,6 +865,10 @@ test('user bubbles and tool rows stay level with the message column, and clear t
   page,
 }) => {
   test.setTimeout(150_000);
+  const lane = (agentId: string, answer: string) =>
+    [call(`${agentId}-call`, 'bash_tool', { command: 'echo lane' }, 'lane'), text(answer)].map(
+      (part) => ({ ...part, groupId: 1, agentId }),
+    );
   await page.goto('/');
   for (const [index, layout] of COLUMN_LAYOUTS.entries()) {
     await page.setViewportSize({ width: layout.width, height: 900 });
@@ -873,8 +877,8 @@ test('user bubbles and tool rows stay level with the message column, and clear t
       firstReply: {
         text: '',
         content: [
-          { type: 'text', text: 'Lane one answered.', groupId: 1, agentId: 'agent_lane_one' },
-          { type: 'text', text: 'Lane two answered.', groupId: 1, agentId: 'agent_lane_two' },
+          ...lane('agent_lane_one', 'Lane one answered.'),
+          ...lane('agent_lane_two', 'Lane two answered.'),
         ],
       },
       secondPrompt: { text: LONG_PROMPT },
@@ -893,7 +897,9 @@ test('user bubbles and tool rows stay level with the message column, and clear t
     const rail = await edges(page.locator(RAIL), 'rail');
     const column = await edges(page.getByText('After the command.'), 'reply text');
     const bubble = await edges(prompt.getByTestId('message-body'), 'user bubble');
-    const tool = page.getByRole('button', { name: /^Ran command/ }).first();
+    const tool = row(page, 'After the command.')
+      .getByRole('button', { name: /^Ran command/ })
+      .first();
     const toolRow = await edges(tool, 'tool row');
     const chevron = await edges(tool.locator('svg').last(), 'tool row chevron');
     const actions = await edges(
@@ -906,6 +912,16 @@ test('user bubbles and tool rows stay level with the message column, and clear t
       .last();
     const branch = await edges(laneBranch, 'lane Branch');
     const laneHeader = await edges(laneBranch.locator('xpath=..'), 'lane header');
+
+    /* Another lane stands between the first one and the rail, so its rows never give way. */
+    const firstLane = page.locator('[data-fold-column]').first();
+    const firstBranch = firstLane.getByRole('button', { name: 'Create branch from this response' });
+    const firstHeader = await edges(firstBranch.locator('xpath=..'), 'first lane header');
+    const firstCall = firstLane.getByRole('button', { name: /^Ran command/ });
+    const firstEnds = {
+      Branch: await edges(firstBranch, 'first lane Branch'),
+      'tool row chevron': await edges(firstCall.locator('svg').last(), 'first lane chevron'),
+    };
 
     /* A control left at the column's end would sit within 8px of the rail's box. */
     const reaches = column.right > rail.left - 8;
@@ -943,6 +959,16 @@ test('user bubbles and tool rows stay level with the message column, and clear t
         .soft(flush(actions.right, bubble.right), `${at}: user turn actions end with the bubble`)
         .toBe(true);
     }
+
+    for (const [name, { right }] of Object.entries(firstEnds)) {
+      expect
+        .soft(flush(right, firstHeader.right), `${at}: first lane ${name} ends at the lane's end`)
+        .toBe(true);
+    }
+
+    const headers = page.locator('[data-fold-column] > :first-child');
+    const heights = await headers.evaluateAll((all) => all.map((el) => el.clientHeight));
+    expect.soft(new Set(heights).size, `${at}: lane headers are level, ${heights}`).toBe(1);
 
     if (layout.lanes != null) {
       const lanesReach = laneHeader.right > rail.left - 8;

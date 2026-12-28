@@ -13,10 +13,48 @@ import {
   MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH,
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
-import { agentFadingContextDefinition } from './fading';
+import { agentA2AContextDefinition, agentFadingContextDefinition } from './fading';
 import { conversationPreset } from './defaults';
 import { contextEntrySchema } from './context';
 import { IConversation } from '~/types';
+
+/** The SDK signs the evidence, so what is read back must be exactly what was stored: without
+ *  `minimize: false` Mongoose drops empty objects, such as the arguments of a call without any. */
+const eventActorSuspensionSchema = new Schema(
+  {
+    suspension: { type: Schema.Types.Mixed, required: true },
+    kind: {
+      type: String,
+      enum: ['human_decision', 'internal_completion'],
+      default: 'human_decision',
+    },
+    appliedAction: {
+      type: {
+        toolName: { type: String, required: true },
+        toolCallId: { type: String, default: undefined },
+      },
+      _id: false,
+      default: undefined,
+    },
+    handlingGenerationCreatedAt: { type: Number, min: 0, default: undefined },
+    actionId: { type: String, required: true },
+    jobCreatedAt: { type: Number, required: true },
+    status: {
+      type: String,
+      enum: ['pending', 'claimed', 'pending_owned', 'claimed_owned', 'closed'],
+      required: true,
+    },
+    resumeAttemptId: { type: String, default: undefined },
+    outcome: {
+      type: String,
+      enum: ['committed', 'stale', 'settled', 'cancelled'],
+      default: undefined,
+    },
+    closedAt: { type: Date, default: undefined },
+    observedAt: { type: Date, required: true },
+  },
+  { _id: false, minimize: false },
+);
 
 const convoSchema: Schema<IConversation> = new Schema(
   {
@@ -258,6 +296,7 @@ const convoSchema: Schema<IConversation> = new Schema(
               default: undefined,
             },
             ...agentFadingContextDefinition,
+            a2a: agentA2AContextDefinition,
           },
           _id: false,
           default: undefined,
@@ -422,39 +461,7 @@ const convoSchema: Schema<IConversation> = new Schema(
      * opaque/Mixed so its exact versioned JSON shape survives round trips;
      * mirrored host fields provide bounded CAS predicates. */
     agentEventActorSuspension: {
-      type: {
-        suspension: { type: Schema.Types.Mixed, required: true },
-        kind: {
-          type: String,
-          enum: ['human_decision', 'internal_completion'],
-          default: 'human_decision',
-        },
-        appliedAction: {
-          type: {
-            toolName: { type: String, required: true },
-            toolCallId: { type: String, default: undefined },
-          },
-          _id: false,
-          default: undefined,
-        },
-        handlingGenerationCreatedAt: { type: Number, min: 0, default: undefined },
-        actionId: { type: String, required: true },
-        jobCreatedAt: { type: Number, required: true },
-        status: {
-          type: String,
-          enum: ['pending', 'claimed', 'pending_owned', 'claimed_owned', 'closed'],
-          required: true,
-        },
-        resumeAttemptId: { type: String, default: undefined },
-        outcome: {
-          type: String,
-          enum: ['committed', 'stale', 'settled', 'cancelled'],
-          default: undefined,
-        },
-        closedAt: { type: Date, default: undefined },
-        observedAt: { type: Date, required: true },
-      },
-      _id: false,
+      type: eventActorSuspensionSchema,
       default: undefined,
       select: false,
     },

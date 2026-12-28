@@ -1,4 +1,4 @@
-import type { ArtifactGuideArgs } from './schema';
+import type { ArtifactGuideArgs, PageExtras } from './schema';
 
 /** The variables are those `buildHostStyleVariables` in the client sends to every page. */
 const HTML = `Files: the entry is index.html. Split large pages into files (app.js, style.css, data.json) and refer to them with relative paths. fetch('data.json') works for files of the artifact.
@@ -63,4 +63,38 @@ const TOPICS: Readonly<Record<ArtifactGuideArgs['topic'], string>> = {
   diagram: DIAGRAM,
 };
 
-export const artifactGuide = ({ topic }: ArtifactGuideArgs): string => TOPICS[topic];
+/** The functions are those of `shim.js`, and the codes those of `TLiveCode`. */
+const LIVE = `Live data: with live, a page reads current data through MCP tools, with the access of whoever looks at it. Nothing is stored in the artifact, so two people can see different data.
+
+Declare each call in live and use its name in the page:
+const answer = await librechat.call('sales', { region: 'EU' });
+if (answer.ok) draw(answer.data); else explain(answer.code);
+answer.data is the structured result of the tool if it gives one, otherwise its text, parsed when that is JSON.
+librechat.watch('sales', { region: 'EU' }, (answer) => draw(answer)) calls listener now and again after each refresh, and returns a function that ends it. A third argument { fresh: true } of call skips results from a moment ago; use it only for a button. In React call it in useEffect and end it in the cleanup, and write window.librechat.
+
+Look at a real result of the tool before you write the page: call it yourself with the same arguments, and read its fields from what it returns.
+
+The page can send only what params allows, and nothing else of the call can change. Prefer enum with few values. Ask the tool for a summary, not for thousands of rows: a result over 256 KB is refused with too_large.
+
+The page must work without data. Before the person has agreed every call waits, so draw the layout first and show that data is loading. Handle every code: declined (the person did not agree), needs_connection (they have to sign in to the server; LibreChat offers it below the page), not_allowed, off (live data does not work here, for example in Firefox, Safari or on a public link), busy, timeout and failed (offer a button to try again), too_large, invalid_params. Say in words what is missing, and never show made-up numbers in place of it. Say when the data was read.
+
+Rules for the scripts of such a page of kind html: only classic script files, loaded with <script src="app.js"></script>. No script text in the HTML, no onclick or other code in attributes, no type="module". Links work only if their address is written out in the files.
+
+LibreChat asks each viewer before the first call and shows them every call with its arguments. Tell the person what you declared. You do not see the data that the page shows, so do not claim that it is right.`;
+
+/** The element is the one that `shim.js` defines. */
+const EMBEDS = `Other artifacts in a page: declare each in embeds, and put it where it belongs by its name:
+<librechat-artifact name="sales"></librechat-artifact>
+It fills the width and is 320 pixels high. Give it another height with CSS: librechat-artifact { height: 480px }. In React write the same element. Give each a heading of your own that says what it is, because a viewer who may not open it sees only a short line there.
+
+Every kind of artifact can be shown. It runs apart from the page: neither can read the other, and an artifact inside a page shows none of its own.
+
+Who may open the page may not be able to open what is in it. Tell the person to share those artifacts as well. On a public link an artifact is shown only if it has a public link of its own.
+
+On a page with live data, an artifact of kind html inside it runs only script files, no script text in its HTML. If an artifact reads live data itself, it does so inside the page only with live: true in its entry, and each viewer is asked for it separately. The whole page then follows the rules of a live page.`;
+
+export function artifactGuide({ topic }: ArtifactGuideArgs, has?: PageExtras): string {
+  const isPage = topic === 'html' || topic === 'react';
+  const extras = isPage ? [has?.live && LIVE, has?.embeds && EMBEDS] : [];
+  return [TOPICS[topic], ...extras].filter(Boolean).join('\n\n');
+}

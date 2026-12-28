@@ -116,6 +116,39 @@ test('preserves legacy insert-only slots and replaces special writes with timest
   expect(row).toMatchObject({ upserted_at: expect.any(Date), lc_parent_thread: 'root' });
 });
 
+test.each([true, false])(
+  'new writes renew the time of their own checkpoint and of its earlier writes, legacy=%s',
+  async (legacy) => {
+    const stored = legacy ? { ...key, owner: undefined } : key;
+    const write = {
+      taskId: 'finished',
+      index: 0,
+      channel: 'value',
+      value: { type: 'opaque', bytes: Uint8Array.of(1) },
+    };
+    for (const checkpointId of ['001', '002']) {
+      await repository.saveWrites({ ...stored, checkpointId }, [write], { replace: false });
+      await repository.save(stored, payload(checkpointId), {});
+    }
+    const old = new Date('2020-01-01T00:00:00Z');
+    const collections = ['cp', 'writes'].map((name) => mongoose.connection.db!.collection(name));
+    for (const collection of collections) {
+      await collection.updateMany({}, { $set: { upserted_at: old } });
+    }
+    await repository.saveWrites(
+      { ...key, checkpointId: '002', ...(legacy && { legacyCheckpointId: '002' }) },
+      [{ ...write, taskId: 'answered' }],
+      { replace: false },
+    );
+    for (const collection of collections) {
+      const rows = await collection.find().toArray();
+      for (const row of rows) {
+        expect(row.upserted_at > old).toBe(row.checkpoint_id === '002');
+      }
+    }
+  },
+);
+
 test('generation deletion escapes metacharacters and keeps replacement generations', async () => {
   const legacy = { ...key, owner: undefined };
   await repository.save(legacy, payload('001'), {});

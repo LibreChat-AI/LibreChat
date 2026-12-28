@@ -388,7 +388,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       await expect(page.getByRole('tooltip')).toHaveCount(0);
 
       // Action trigger stays focusable and opens the menu
-      const menuTrigger = longRow.getByRole('button', { name: 'Conversation Menu Options' });
+      const menuTrigger = longRow.getByRole('button', { name: 'Conversation menu options' });
       await longRow.hover();
       await menuTrigger.focus();
       await expect(menuTrigger).toBeFocused();

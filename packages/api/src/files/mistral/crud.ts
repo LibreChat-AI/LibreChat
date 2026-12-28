@@ -32,6 +32,7 @@ import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
 import { applyAxiosProxyConfig, getProxyUrlForUrl } from '~/utils/proxy';
 import { logAxiosError, createAxiosInstance } from '~/utils/axios';
 import { hasActiveFilePolicy } from '~/protection/files';
+import { REFUSED_ADDRESS } from '~/endpoints/address';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { readFileAsBuffer } from '~/utils/files';
 import { loadServiceKey } from '~/utils/key';
@@ -358,6 +359,13 @@ async function resolveConfigValue(
   return authValues[envVarName]?.value || defaultValue || '';
 }
 
+/** Rejects while the merge leaves the OCR settings unavailable (`~/app/destinations`). */
+function assertOCRAvailable(context: OCRContext): void {
+  if (context.req.config?.ocr?.baseURL === REFUSED_ADDRESS) {
+    throw new Error('OCR is not available. An administrator needs to review its settings.');
+  }
+}
+
 /**
  * Loads authentication configuration from OCR config.
  *
@@ -522,6 +530,7 @@ function createOCRError(error: unknown, baseMessage: string, contentProtected: b
  *                       along with the `filename` and `bytes` properties.
  */
 export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRUploadResult> => {
+  assertOCRAvailable(context);
   let mistralFileId: string | undefined;
   let apiKey: string | undefined;
   let baseURL: string | undefined;
@@ -628,6 +637,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
 export const uploadAzureMistralOCR = async (
   context: OCRContext,
 ): Promise<MistralOCRUploadResult> => {
+  assertOCRAvailable(context);
   const contentProtected = hasActiveFilePolicy(context.req.config?.filters);
   try {
     const { apiKey, baseURL } = await loadAuthConfig(context);
@@ -887,6 +897,7 @@ async function performGoogleVertexOCR({
 export const uploadGoogleVertexMistralOCR = async (
   context: OCRContext,
 ): Promise<MistralOCRUploadResult> => {
+  assertOCRAvailable(context);
   const contentProtected = hasActiveFilePolicy(context.req.config?.filters);
   try {
     const timeout = getOutboundTimeoutMs(context.req.config, 'ocrMs');

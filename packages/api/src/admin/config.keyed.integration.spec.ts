@@ -258,7 +258,10 @@ describe('hiding librechat.yaml custom endpoints by key', () => {
         {
           op: 'upsertEntry',
           fieldPath: 'endpoints.custom',
-          entry: endpoint('My Endpoint', { apiKey: '${MY_ENDPOINT_KEY}' }),
+          entry: endpoint('My Endpoint', {
+            apiKey: '${MY_ENDPOINT_KEY}',
+            baseURL: 'https://my.example.com/v1',
+          }),
         },
       ],
     });

@@ -383,6 +383,33 @@ export function resolveAttachedCodeApprovalMode(
   return resolved;
 }
 
+/**
+ * The approval mode of a run whose person is not there to correct it: the one stored on their
+ * conversation, or `ask` where a machine of the run no longer permits that one. `asksOnly` is for a
+ * run that someone else may have started: a stored `ask` still holds, a wider mode does not count.
+ */
+export function resolveStoredCodeApprovalMode({
+  stored,
+  agents,
+  approvalsEnabled,
+  asksOnly = false,
+}: {
+  stored: unknown;
+  agents: readonly (CodeEnvironmentPolicyAgent | null | undefined)[];
+  approvalsEnabled: boolean;
+  asksOnly?: boolean;
+}): CodeApprovalMode | undefined {
+  if (!isCodeApprovalMode(stored) || (asksOnly && stored !== 'ask')) return undefined;
+  const policies = collectAttachedCodeApprovalPolicies(agents);
+  try {
+    resolveAttachedCodeApprovalMode(stored, policies, approvalsEnabled);
+    return stored;
+  } catch (error) {
+    if (!(error instanceof CodeApprovalModeError)) throw error;
+    return 'ask';
+  }
+}
+
 /** A conversation's stored approval mode, and when its owner last chose it outside a turn. */
 export interface StoredCodeApprovalModeChange {
   mode?: CodeApprovalMode;

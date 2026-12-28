@@ -58,7 +58,7 @@ const randomSuffix = () => `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
 
 async function uploadProviderFile(page: Page, fixture: UploadFixture) {
   await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const uploadOption = page.getByRole('button', { name: 'Upload to Provider', exact: true });
+  const uploadOption = page.getByRole('button', { name: 'Upload to provider', exact: true });
   await expect(uploadOption).toBeVisible();
 
   const fileChooserPromise = page.waitForEvent('filechooser');
@@ -204,7 +204,7 @@ test.describe('shared links', () => {
     /** The share URL is rendered into a read-only <input>, so assert on its value. */
     const sharedLinkInput = page.getByTestId('shared-link-url');
     await expect(sharedLinkInput).toHaveValue(/\/share\//);
-    await expect(page.getByRole('button', { name: 'Manage Access' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Manage access' })).toBeVisible();
     const sharedLinkUrl = (await sharedLinkInput.inputValue()).trim();
     if (!sharedLinkUrl) {
       throw new Error('Expected shared-link URL to be rendered after creating a link');
@@ -358,9 +358,9 @@ test.describe('shared links', () => {
     await page.getByRole('button', { name: 'Chat options' }).click();
     await page.getByTestId('share-conversation-menu-item').click();
     await expect(shareDialog).toBeVisible();
-    await shareDialog.getByRole('button', { name: 'Delete Link' }).click();
+    await shareDialog.getByRole('button', { name: 'Delete link' }).click();
 
-    const deleteDialog = page.getByRole('alertdialog', { name: 'Delete Shared Link' });
+    const deleteDialog = page.getByRole('alertdialog', { name: 'Delete shared link' });
     await expect(deleteDialog).toBeVisible();
     const [deleteResponse] = await Promise.all([
       page.waitForResponse(
@@ -370,7 +370,7 @@ test.describe('shared links', () => {
           res.status() === 200,
         { timeout: 30000 },
       ),
-      deleteDialog.getByRole('button', { name: 'Delete Link' }).click(),
+      deleteDialog.getByRole('button', { name: 'Delete link' }).click(),
     ]);
     expect(deleteResponse.ok()).toBeTruthy();
     await expect(deleteDialog).toBeHidden();

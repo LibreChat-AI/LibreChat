@@ -244,7 +244,7 @@ describe('Artifacts fullscreen preview', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Enter full screen' }));
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Change Version' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Change version' }));
     const versionMenu = await screen.findByRole('menu');
     const fullscreenPortal = screen.getByTestId('artifact-fullscreen-portal');
 
@@ -255,7 +255,7 @@ describe('Artifacts fullscreen preview', () => {
   });
 
   it.each([
-    { label: 'Change Version', artifacts: [primaryArtifact, secondaryArtifact], screenX: 1 },
+    { label: 'Change version', artifacts: [primaryArtifact, secondaryArtifact], screenX: 1 },
     { label: 'Copy', artifacts: [primaryArtifact], screenX: 2 },
   ])(
     'keeps the $label tooltip inside the fullscreen container',

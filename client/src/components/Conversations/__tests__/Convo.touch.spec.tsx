@@ -94,7 +94,9 @@ jest.mock('../ConversationEndpointIcon', () => ({
 
 jest.mock('../ConvoLink', () => ({
   __esModule: true,
-  default: ({ title }: { title: string }) => <span>{title}</span>,
+  default: ({ title, href }: { title: string; href: string }) => (
+    <span data-href={href}>{title}</span>
+  ),
 }));
 
 jest.mock('../RenameForm', () => ({
@@ -445,6 +447,7 @@ describe('Conversation row activation', () => {
       fireEvent.click(screen.getByText(conversation.title!), { ctrlKey: true });
 
       expect(open).toHaveBeenCalledWith(`${window.location.origin}/chat/c/convo-1`, '_blank');
+      expect(screen.getByText(conversation.title!)).toHaveAttribute('data-href', '/chat/c/convo-1');
     } finally {
       base.remove();
     }

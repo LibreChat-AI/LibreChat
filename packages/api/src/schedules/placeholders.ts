@@ -1,4 +1,4 @@
-import { PLACEHOLDER, SCHEDULE_PLACEHOLDERS } from 'librechat-data-provider';
+import { lateMs, PLACEHOLDER, SCHEDULE_PLACEHOLDERS } from 'librechat-data-provider';
 import type { SchedulePlaceholder } from 'librechat-data-provider';
 
 const KNOWN = new Set<string>(SCHEDULE_PLACEHOLDERS);
@@ -35,19 +35,35 @@ function values(at: Date, timezone: string, name: string): Record<SchedulePlaceh
   };
 }
 
+/** Tells a late run when it was meant, so that it can judge what is still worth doing. */
+function lateNote(at: Date, startedAt: Date, timezone: string): string {
+  const late = lateMs(at, startedAt);
+  if (late === 0) return '';
+  const minutes = Math.round(late / 60_000);
+  const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];
+  const span = [hours > 0 && `${hours} h`, rest > 0 && `${rest} min`].filter(Boolean).join(' ');
+  const { date, time } = values(at, timezone, '');
+  return `\n\n[This run was planned for ${date} ${time} (${timezone}) and starts ${span} late.]`;
+}
+
 /**
  * A schedule's prompt with its placeholders filled in for one occurrence. Only the fields
  * `SCHEDULE_PLACEHOLDERS` names are replaced; any other name stays as written, so a prompt
  * that already holds double braces is sent as it was. Values are inserted as text, never
- * read for placeholders again.
+ * read for placeholders again. With `startedAt`, a run that starts late is told so.
  */
 export function renderSchedulePrompt(
   prompt: string,
-  occurrence: { at: Date; timezone: string; name: string },
+  occurrence: { at: Date; timezone: string; name: string; startedAt?: Date },
 ): string {
-  if (!prompt.includes('{{')) return prompt;
-  const filled = values(occurrence.at, occurrence.timezone, occurrence.name);
-  return prompt.replace(new RegExp(PLACEHOLDER.source, 'g'), (whole: string, field: string) =>
-    KNOWN.has(field) ? filled[field as SchedulePlaceholder] : whole,
+  const { at, timezone, startedAt } = occurrence;
+  const note = startedAt ? lateNote(at, startedAt, timezone) : '';
+  if (!prompt.includes('{{')) return prompt + note;
+  const filled = values(at, timezone, occurrence.name);
+  const text = prompt.replace(
+    new RegExp(PLACEHOLDER.source, 'g'),
+    (whole: string, field: string) =>
+      KNOWN.has(field) ? filled[field as SchedulePlaceholder] : whole,
   );
+  return text + note;
 }

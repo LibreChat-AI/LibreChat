@@ -2152,16 +2152,17 @@ export function createOpenIDSessionRefreshService(
       if (bound) {
         return bound(options);
       }
-      if (!isOIDCRefreshApplicable(user)) {
+      /** Nothing to renew: such a request carries its own bearer, if any, whatever is configured. */
+      if (!req?.session || !isOIDCRefreshApplicable(user)) {
         return null;
       }
-      if (!req?.session?.openidTokens) {
-        const authorization = req?.headers?.authorization;
+      if (!req.session.openidTokens) {
+        const authorization = req.headers?.authorization;
         const bearerToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
         const carriesCurrentUpstreamBearer = Boolean(
           bearerToken && bearerToken === user?.federatedTokens?.access_token,
         );
-        if (req?.session && !carriesCurrentUpstreamBearer) {
+        if (!carriesCurrentUpstreamBearer) {
           throw createOpenIDRefreshOwnershipError('OpenID session tokens are no longer available');
         }
         logger.debug(
@@ -2173,7 +2174,7 @@ export function createOpenIDSessionRefreshService(
         identityContext ??
         createAuthIdentityContext({
           user,
-          requestUser: req?.user,
+          requestUser: req.user,
         });
       return refreshOpenIDSession(req, res, user, tokenPreference, resolvedIdentityContext, {
         forceRefresh: options.forceRefresh,

@@ -1,3 +1,4 @@
+export { guardStoredRequest } from './address';
 export * from './anthropic';
 export * from './bedrock';
 export * from './config';

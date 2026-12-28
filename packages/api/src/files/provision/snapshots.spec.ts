@@ -634,11 +634,13 @@ describe('generated-file snapshots in the code environment', () => {
     const limited = await turn();
     expect(limited.uploads.map(({ status }) => status)).toEqual([429]);
     expect(limited.error).toMatchObject({
-      name: 'CodeApiRateLimitError',
       code: 'CODE_API_RATE_LIMITED',
-      retryAfterMs: 219_000,
-      message:
-        'Code API rate limit reached while uploading 30 file(s) to the code environment (retry in 219s).',
+      cause: {
+        name: 'CodeApiRateLimitError',
+        retryAfterMs: 219_000,
+        message:
+          'Code API rate limit reached while uploading 30 file(s) to the code environment (retry in 219s).',
+      },
     });
     expect(limited.error).not.toBeInstanceOf(FileProvisionOutcomeUnknownError);
     expect(

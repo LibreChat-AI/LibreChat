@@ -2,8 +2,8 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { dataService, QueryKeys, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type {
   EventActivityPage,
   Subscription,
@@ -16,6 +16,12 @@ import type { ReactNode } from 'react';
 import { AuthContext } from '~/hooks/AuthContext';
 import FixedRunReview from '../fixed/Review';
 import Activity from '../Activity';
+
+/** The page's frame is real; only the chat it hosts for prompt previews is left out. */
+jest.mock('~/components/Workspace/Host', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 jest.mock('react-i18next', () => ({
   Trans: ({ children }: { children?: ReactNode }) => children ?? null,
@@ -38,7 +44,6 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_all_automations: 'All automations',
       com_ui_automations_filter_result: 'Filter by result',
       com_ui_automations_all_results: 'All results',
-      com_ui_automations_result_succeeded: 'Succeeded',
       com_ui_automations_result_failed: 'Failed',
       com_ui_automations_result_skipped: 'Skipped',
       com_ui_automations_open_chat: 'Open chat',
@@ -51,10 +56,9 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_activity_empty_description:
         'Runs from your schedules and event triggers will appear here.',
       com_ui_automations_activity_none_match: 'No activity matches these filters.',
-      com_ui_automations_error: 'This could not be loaded.',
+      com_ui_automations_activity_error: "Couldn't load your automation runs",
       com_ui_events_activity_more: 'Show older',
       com_ui_events_activity_run_success: 'Ran',
-      com_ui_events_activity_run_error: 'Run failed',
       com_ui_events_type_github_issue_opened: 'An issue is opened on GitHub',
       com_ui_events_activity_by: `by ${values?.[0] ?? ''}`,
       com_ui_clear_search: 'Clear search',
@@ -224,12 +228,21 @@ function renderActivity(options?: {
   initialEntry?: string;
   canSchedules?: boolean;
   canEvents?: boolean;
+  rolePending?: boolean;
+  roleFailed?: boolean;
 }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const jotaiStore = createStore();
-  const auth = makeAuth(options);
+  const unread = options?.rolePending === true || options?.roleFailed === true;
+  const auth = { ...makeAuth(options), ...(unread && { roles: {} }) };
+  if (options?.roleFailed) {
+    const query = queryClient
+      .getQueryCache()
+      .build(queryClient, { queryKey: [QueryKeys.roles, 'USER'] });
+    query.setState({ status: 'error', error: new Error('down') });
+  }
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <RecoilRoot>
       <QueryClientProvider client={queryClient}>
@@ -246,6 +259,7 @@ function renderActivity(options?: {
   return render(
     <Routes>
       <Route path="/automations" element={<Activity />} />
+      <Route path="/workspace/automations" element={<p data-testid="automations-section" />} />
       <Route path="/c/chat-fixed" element={<FixedRunReview conversationId="chat-fixed" />} />
     </Routes>,
     { wrapper: Wrapper },
@@ -282,6 +296,28 @@ describe('Automations Activity page', () => {
       ],
       has_more: false,
     } as never);
+  });
+
+  it('sends a person with no right to automations to the section, not to an empty list', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    renderActivity({ canSchedules: false, canEvents: false });
+    expect(await screen.findByTestId('automations-section')).toBeInTheDocument();
+  });
+
+  it('turns nobody away while their rights are still loading', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    renderActivity({ rolePending: true });
+    await waitFor(() => expect(service.getAgentEventSetupAccess).toHaveBeenCalled());
+    expect(screen.queryByTestId('automations-section')).toBeNull();
+    expect(screen.queryByText('No activity yet')).toBeNull();
+  });
+
+  it('says a failed role read, not that there is no activity', async () => {
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
+    renderActivity({ roleFailed: true });
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('No activity yet')).toBeNull();
+    expect(screen.queryByTestId('automations-section')).toBeNull();
   });
 
   it('links the selected fixed occurrence and reissues on a fresh chat load', async () => {
@@ -440,8 +476,8 @@ describe('Automations Activity page', () => {
   it('shows Mine/Everyone scope for managers, isolates tenant queries, and ignores Everyone for non-managers', async () => {
     const manager = renderActivity({ initialEntry: '/automations?scope=everyone' });
 
-    const everyoneRadio = await screen.findByRole('radio', { name: 'Everyone' });
-    expect(everyoneRadio).toBeChecked();
+    const everyoneTab = await screen.findByRole('tab', { name: 'Everyone' });
+    expect(everyoneTab).toHaveAttribute('aria-selected', 'true');
     await waitFor(() => expect(service.getAgentEventSetupActivity).toHaveBeenCalledWith(undefined));
     expect(service.getSchedules).not.toHaveBeenCalled();
     expect(service.getScheduleRunHistory).not.toHaveBeenCalled();
@@ -449,7 +485,7 @@ describe('Automations Activity page', () => {
     expect(service.getAgentEventActivity).not.toHaveBeenCalled();
     expect(await within(screen.getByRole('table')).findByText(/acme\/app#9/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Mine' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Mine' }));
     expect(
       await within(screen.getByRole('table')).findByText('Morning briefing'),
     ).toBeInTheDocument();
@@ -463,7 +499,7 @@ describe('Automations Activity page', () => {
 
     const table = await screen.findByRole('table');
     expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'Everyone' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Everyone' })).not.toBeInTheDocument();
     expect(service.getAgentEventActivity).toHaveBeenCalledWith(undefined);
     expect(service.getAgentEventSetupActivity).not.toHaveBeenCalled();
   });
@@ -480,7 +516,9 @@ describe('Automations Activity page', () => {
     service.getAgentEventActivity.mockRejectedValueOnce(new Error('events failed'));
     renderActivity();
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't load your automation runs",
+    );
     expect(service.getScheduleRunHistory).toHaveBeenCalledTimes(1);
     expect(service.getAgentEventActivity).toHaveBeenCalledTimes(1);
 
@@ -504,6 +542,92 @@ describe('Automations Activity page', () => {
     }
   });
 
+  it.each(['desktop', 'phone'])('gives no start time to what still waits on %s', async (size) => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: size === 'phone' && query.includes('max-width'),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+    const at = '2020-01-01T08:00:00Z';
+    service.getSchedules.mockResolvedValue({
+      schedules: [{ ...sampleSchedule, nextRunAt: at, waiting: true }],
+      limits: { maxPerUser: 10 },
+    } as never);
+    const [event] = firstEventPage.activity;
+    service.getAgentEventActivity.mockResolvedValue({
+      activity: [
+        { ...event, receivedAt: at },
+        { ...event, id: 'evt-waits', receivedAt: at, run: undefined },
+      ],
+    });
+    try {
+      renderActivity();
+      const table = await screen.findByRole('table');
+      await waitFor(() => expect(within(table).getAllByText(/result_waiting/)).toHaveLength(2));
+      for (const waiting of within(table).getAllByText(/result_waiting/)) {
+        expect(waiting.closest('tr')).not.toHaveTextContent(/ago/);
+      }
+      // The schedule's earlier run and the event that started one.
+      expect(within(table).getAllByText(/ago/)).toHaveLength(2);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('offers the filters in one menu on a phone and keeps the choices on desktop', async () => {
+    const original = window.matchMedia;
+    let phone = true;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return phone && query.includes('max-width');
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderActivity();
+      fireEvent.click(await screen.findByRole('button', { name: 'com_marketplace_filters' }));
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Morning briefing' }));
+      expect(screen.getByRole('menuitemradio', { name: 'Morning briefing' })).toBeChecked();
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Skipped' }));
+      expect(screen.getByRole('button', { name: 'com_ui_filters_active' })).toBeInTheDocument();
+
+      act(() => {
+        phone = false;
+        listeners.forEach((listener) => listener());
+      });
+      expect(await screen.findByTestId('activity-filter-automation')).toHaveTextContent(
+        'Morning briefing',
+      );
+      expect(screen.getByTestId('activity-filter-result')).toHaveTextContent('Skipped');
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('offers no filter by automation on a phone while every run is shown', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderActivity({ initialEntry: '/automations?scope=everyone' });
+      await screen.findByRole('tab', { name: 'Everyone' });
+      fireEvent.click(screen.getByRole('button', { name: 'com_marketplace_filters' }));
+      expect(await screen.findByRole('menuitemradio', { name: 'All results' })).toBeChecked();
+      expect(screen.queryByRole('menuitemradio', { name: 'Morning briefing' })).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('forces Everyone scope for manager-only users even when ?scope=mine is requested', async () => {
     renderActivity({
       initialEntry: '/automations?scope=mine',
@@ -519,13 +643,62 @@ describe('Automations Activity page', () => {
     expect(service.getAgentEventActivity).not.toHaveBeenCalled();
   });
 
+  it('does not ask a refused feed again by itself beside runs that may answer later', async () => {
+    jest.useFakeTimers();
+    service.getScheduleRunHistory.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500 },
+    });
+    service.getAgentEventActivity.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403 },
+    });
+    renderActivity();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(service.getAgentEventActivity).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
+  it('keeps asking by itself after a refusal left behind in the other scope', async () => {
+    jest.useFakeTimers();
+    service.getAgentEventSubscriptions.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403 },
+    });
+    service.getAgentEventSetupActivity.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500 },
+    });
+    renderActivity();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Everyone' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(service.getAgentEventSetupActivity.mock.calls.length).toBeGreaterThan(1);
+    jest.useRealTimers();
+  });
+
   it('surfaces inline error and refetches subscriptions when subscription lookup fails', async () => {
     service.getAgentEventSubscriptions
       .mockRejectedValueOnce(new Error('subscriptions failed'))
       .mockResolvedValueOnce({ subscriptions: [sampleSubscription] } as never);
     renderActivity();
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't load your automation runs",
+    );
     expect(within(screen.getByRole('table')).getByText('Morning briefing')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -572,7 +745,9 @@ describe('Automations Activity page', () => {
     expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't load your automation runs",
+    );
     expect(within(table).getByText('Morning briefing')).toBeInTheDocument();
     expect(service.getScheduleRunHistory).toHaveBeenCalledWith({ before: 'cursor-1' });
 

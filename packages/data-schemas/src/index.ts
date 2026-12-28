@@ -13,7 +13,9 @@ export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
 export { isArtifactCursor } from './methods/exhibit/read';
-export { isSafeArtifactPath } from './methods/exhibit/manifest';
+export { deriveUsageKey } from './methods/usage';
+export { getSettledSearchUploads } from './methods/fileStorage';
+export { hasLiveEmbed, isSafeArtifactPath, NO_ARTIFACT_CALLS } from './methods/exhibit/manifest';
 export { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_BUNDLE_ENTRY } from './schema/exhibit';
 export {
   createSearchSourceStorage,
@@ -53,6 +55,13 @@ export {
   ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
+export { slackShareKey, isSlackShareHeld, SlackBotSharingError } from './methods/slackBotAccess';
+export type {
+  SlackBotShare,
+  SlackBotSharing,
+  BotSharingUpdate,
+  SlackBotShareJoin,
+} from './methods/slackBotAccess';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
 export {
@@ -81,6 +90,7 @@ export type { SlackRouteStorage } from './methods/slackRoute';
 export type { SlackRouteRecord } from './models/slackRoute';
 export type {
   SlackWorkspaceStorage,
+  SlackInstallerGrant,
   SlackWorkspaceMetadata,
   SlackWorkspaceInstallResult,
 } from './methods/slackWorkspace';
@@ -93,18 +103,30 @@ export type {
 export type { FixedScheduleClaim } from './methods/fixedSchedule';
 export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
+export { createResponseTasks } from './methods/responseTasks';
+export type {
+  ResponseTasks,
+  ResponseTaskOwner,
+  ResponseTaskFilter,
+  ResponseTaskCursor,
+} from './methods/responseTasks';
+export { A2A_TASK_PREFIX } from './models/response';
 export {
   createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
-export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export type {
+  OwnedRunGrant,
+  RunGrantExtension,
+  SubscriptionGrantStorage,
+} from './methods/runGrant';
 export {
   fixedOccurrenceToken,
   withFixedScheduleWriter,
   FixedScheduleConflict,
 } from './methods/fixedSchedule';
-export { createTriggerRuns } from './methods/triggerRun';
+export { createTriggerRuns, stoppedByPerson } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
 export type {
@@ -149,6 +171,7 @@ export type {
   SubscriptionDraft,
   SubscriptionPatch,
   SubscriptionWrite,
+  SubscriptionRenewal,
 } from './methods/subscription';
 export { createWatches } from './methods/watch';
 export type {
@@ -208,6 +231,7 @@ export {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
   RoleConflictError,
   RoleDeletionError,
+  UserNotDeletedError,
   REFRESH_TOKEN_ROTATED,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   DEFAULT_SESSION_EXPIRY,
@@ -223,6 +247,7 @@ export {
   validateSkillName,
   validateSkillBody,
   validateRelativePath,
+  PACKAGE_PATH_CHARS,
   inferSkillFileCategory,
   filterExistingSkillIds,
   validateSkillFrontmatter,
@@ -266,6 +291,7 @@ export {
   createMCPAuthorityCredentialRevision,
   createMCPAuthorityDatabaseSourceRevision,
   digestMCPAuthorityValue,
+  defaultAgentCategories,
 } from './methods';
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
 export {
@@ -273,6 +299,7 @@ export {
   MAX_EXCLUDED_FILES,
   MAX_AGENT_EVENT_ACTOR_DISCOVERED_TOOLS,
   MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH,
+  MAX_A2A_ID_LENGTH,
   MAX_AGENT_EVENT_ACTOR_SKILLS,
   MAX_AGENT_EVENT_ACTOR_SUMMARY_LENGTH,
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
@@ -318,13 +345,14 @@ export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
 export {
   DETACHED_LOG,
+  FINDING_LOG,
   getProtectedTelemetryScope,
   withProtectedTelemetryScope,
 } from './config/protectedLogs';
 export type { DetachedLogSource } from './config/protectedLogs';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
-export { jsonTruncateFormat, redactMessage } from './config/parsers';
+export { jsonTruncateFormat, redactKeys, redactMessage } from './config/parsers';
 export {
   tenantStorage,
   getTenantId,
@@ -339,6 +367,7 @@ export {
   isReservedTenantId,
 } from './config/tenantContext';
 export type { TenantContext, KeySpend } from './config/tenantContext';
+export { isTenantIsolationStrict, resetTenantStrictCache } from './tenant/policy';
 export {
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,
@@ -350,6 +379,8 @@ export {
   warnOnMissingSearchTokens,
   backfillAgentFavoriteCounts,
   migrateAgentMCPGrants,
+  formatAgentMCPGrantReport,
+  warnOnUnmigratedAgentMCPGrants,
   migrateAzureBlobURLs,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
@@ -399,6 +430,14 @@ export type { SlackWorkspaceIdentityMigrationResult } from './migrations/slackWo
 export { SLACK_WORKSPACE_IDENTITY_INDEX } from './models/channelIdentity';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
+export { CodeUploadRecoveryError, recoverStuckCodeUploads } from './migrations/codeUploads';
+export type {
+  CodeUploadClassification,
+  CodeUploadRecoveryOptions,
+  CodeUploadRecoveryResult,
+  CodeUploadRecoveryTenantSummary,
+  StuckCodeUploadRecord,
+} from './migrations/codeUploads';
 
 export type {
   ConversationMetadata,
@@ -465,3 +504,5 @@ export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer
 export { createDiscordWebhookPause } from './methods/discord/pause';
 
 export type { DiscordDirectAdmission } from './methods/discord/consent';
+
+export type { SlackBotPermissionEntry } from './methods/aclEntry';

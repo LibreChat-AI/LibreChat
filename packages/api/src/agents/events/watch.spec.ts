@@ -8,6 +8,7 @@ import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { AgentTriggerDispatchContext } from '~/agents/triggers/dispatch';
 import type { App, Repository, Reply } from './github/app';
 import type { PullRequestFetch } from '~/pulls/shared';
+import type { LocateQuestion } from './locate';
 import type { ServerRequest } from '~/types';
 import type { WatchToolDeps } from './watch';
 import {
@@ -20,8 +21,16 @@ import {
   createWatchContinueResolver,
   CLAIM_PENDING_MS,
 } from './watch';
-import { gitHubWatching, parsePullRequest, pullRequestLabel } from './github/watch';
+import {
+  gitHubWatching,
+  gitHubItemLabel,
+  parseGitHubItem,
+  parsePullRequest,
+  pullRequestLabel,
+} from './github/watch';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { createRunSecrets } from '~/agents/host/secret';
+import { withRunTicket } from '~/agents/host/context';
 import { GitHubError, createApp } from './github/app';
 import { createProviders } from './providers';
 import { itemKey } from './item';
@@ -82,7 +91,11 @@ function refer(client: App | null, host = 'github.com'): WatchToolDeps['refer'] 
   return async (input) => {
     const reference = pullRequestLabel(input, host);
     if (reference == null) return null;
-    return client == null ? { reference } : { reference, watch: gitHubWatching(client) };
+    return {
+      reference,
+      provider: 'github',
+      ...(client != null && { watch: gitHubWatching(client) }),
+    };
   };
 }
 
@@ -103,7 +116,7 @@ function deps(overrides: Partial<WatchToolDeps> = {}): WatchToolDeps {
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
 }, DB_SETUP_TIMEOUT_MS);
 
@@ -268,6 +281,37 @@ describe('watchPullRequest', () => {
   });
 });
 
+describe('what GitHub items can be followed', () => {
+  it('reads an issue as well as a pull request, but `watch` takes pull requests alone', () => {
+    const issue = 'https://github.com/example-org/widgets/issues/7';
+    expect(parseGitHubItem(issue)).toEqual({
+      repo: 'example-org/widgets',
+      number: 7,
+      kind: 'issue',
+    });
+    expect(parsePullRequest(issue)).toBeNull();
+    expect(gitHubItemLabel(issue)).toBe('example-org/widgets#7');
+    expect(pullRequestLabel(issue)).toBeNull();
+    expect(parseGitHubItem('example-org/widgets#7')).toEqual({
+      repo: 'example-org/widgets',
+      number: 7,
+    });
+    expect(parseGitHubItem('https://github.com/example-org/widgets/wiki/7')).toBeNull();
+  });
+
+  it('keeps an issue apart from a pull request, with its own page', async () => {
+    const watching = gitHubWatching(app({ 'example-org/widgets': found() }));
+    expect(await watching.find('4400', 'example-org/widgets#7', 'issue')).toEqual({
+      ok: true,
+      value: {
+        item: `github:issue:${REPO_ID}#7`,
+        label: 'Example-Org/Widgets#7',
+        url: 'https://github.com/Example-Org/Widgets/issues/7',
+      },
+    });
+  });
+});
+
 describe('watchPullRequest through GitHub', () => {
   const KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
     .privateKey.export({ type: 'pkcs1', format: 'pem' })
@@ -414,6 +458,13 @@ describe('createWatchToolHost', () => {
     expect(list).toHaveBeenCalledWith(OWNER, AGENT);
   });
 
+  it('leaves a subscription the agent made to `subscribe`', async () => {
+    const list = jest.fn(async () => [subscription({ madeBy: 'agent' })]);
+    const { resolve } = host({ subscriptions: { list } });
+    expect(await resolve({ user, agentId: AGENT, conversationId: CONVO })).toBeUndefined();
+    expect(list).toHaveBeenCalled();
+  });
+
   it('watches only through a connection shared with the owner', async () => {
     const client = app({ 'example-org/widgets': found() });
     const connection = { id: 'conn_1', status: 'active', installation: '4400', resourceId: 'r1' };
@@ -435,6 +486,67 @@ describe('createWatchToolHost', () => {
     usable.mockResolvedValue(true);
     const watching = await run?.tools[0].invoke({ pullRequest: 'example-org/widgets#42' });
     expect(JSON.parse(String(watching))).toMatchObject({ status: 'watching' });
+  });
+
+  describe('for a run in another process', () => {
+    const connection = { id: 'conn_1', status: 'active', installation: '4400' };
+    const web = (overrides: Record<string, unknown> = {}) =>
+      host({
+        connections: { get: jest.fn(async () => connection) },
+        providers: {
+          refer: async (input: string) => refer(app({ 'example-org/widgets': found() }))(input),
+        },
+        ...overrides,
+      });
+    const item = 'https://github.com/example-org/widgets/pull/42';
+
+    it('follows what the web process finds, without asking a provider itself', async () => {
+      const providers = { refer: jest.fn() };
+      const { resolve } = host({ providers });
+      const { locate } = web().resolve;
+      const find = jest.fn((question: LocateQuestion) => locate({ id: OWNER }, question));
+      const secrets = { ...createRunSecrets(jest.fn()), find };
+      const run = await withRunTicket(
+        'ticket',
+        () => resolve({ user, agentId: AGENT, conversationId: CONVO }),
+        { secrets },
+      );
+      const [watch, unwatch] = run?.tools ?? [];
+      const watching = JSON.parse(String(await watch.invoke({ pullRequest: item })));
+      expect(watching).toMatchObject({ status: 'watching', renewed: false });
+      expect(await watches.list(OWNER, CONVO)).toMatchObject([
+        { subscription: 'sub_1', connection: 'conn_1', label: 'Example-Org/Widgets#42' },
+      ]);
+      const stopped = JSON.parse(String(await unwatch.invoke({ pullRequest: item })));
+      expect(stopped).toEqual({ status: 'stopped', pullRequest: 'Example-Org/Widgets#42' });
+      expect(find.mock.calls).toEqual([[{ item, agentId: AGENT }], [{ item }]]);
+      expect(providers.refer).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['does not allow following', { watch: false }],
+      ['is off', { enabled: false }],
+      ["is another tenant's", { tenantId: 'tenant-b' }],
+      ["is another agent's", { agentId: 'agent_other' }],
+    ])('finds nothing through a subscription that %s', async (_name, overrides) => {
+      const get = jest.fn(async () => connection);
+      const { resolve } = web({
+        subscriptions: { list: async () => [subscription(overrides)] },
+        connections: { get },
+      });
+      const located = await resolve.locate({ id: OWNER }, { item, agentId: AGENT });
+      expect(located).toEqual({ ok: false, reason: 'not_accessible' });
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it('finds nothing through a connection the person may not use, or with events off', async () => {
+      const question = { item, agentId: AGENT };
+      const refused = { ok: false, reason: 'not_accessible' };
+      const unusable = web({ usable: async () => false }).resolve;
+      await expect(unusable.locate({ id: OWNER }, question)).resolves.toEqual(refused);
+      const off = web({ getAppConfig: async () => ({}) }).resolve;
+      await expect(off.locate({ id: OWNER }, question)).resolves.toEqual(refused);
+    });
   });
 
   it("offers nothing when the only subscriptions are another tenant's or do not allow it", async () => {
@@ -491,6 +603,7 @@ describe('createWatchContinueResolver', () => {
       subscriptions: { get: jest.fn(async () => subscription()) },
       getMessages: jest.fn(async () => [{ messageId: 'reply_9' }]),
       getGenerationJob: jest.fn(async () => null),
+      giveUp: jest.fn(async () => {}),
       ...overrides,
     });
 
@@ -522,6 +635,119 @@ describe('createWatchContinueResolver', () => {
       })(queued, context),
     ).rejects.toMatchObject({ code: 'WATCH_STALE', retryable: false });
     expect(getGenerationJob).not.toHaveBeenCalled();
+  });
+
+  describe('of the subscribe tool', () => {
+    const made = async (overrides: Partial<Parameters<Watches['add']>[1]> = {}) => {
+      const added = await watches.add(
+        OWNER,
+        {
+          conversationId: CONVO,
+          agentId: AGENT,
+          subscription: 'sub_1',
+          connection: 'conn_1',
+          item: 'github:pr:700100#42',
+          label: 'example-org/widgets#42',
+          madeBy: 'agent',
+          ...overrides,
+        },
+        { max: 5, ttlMs: 60_000 },
+      );
+      if (!added.ok) throw new Error('watch was not added');
+      return added.value;
+    };
+    const held = async () => (await watches.list(OWNER, CONVO))[0].held;
+
+    it('asks about the person each time, and gives the agent its own instructions', async () => {
+      const watch = await made({ instructions: 'Fix what the review asks for.' });
+      const allowed = jest.fn(async () => ({ ok: true }) as const);
+      expect(await resolver({ people: { allowed } })(envelope(watch), context)).toEqual({
+        status: 'ready',
+        input: 'Fix what the review asks for.',
+        parentMessageId: 'reply_9',
+      });
+      expect(allowed).toHaveBeenCalledWith(OWNER, 'github:pr:700100#42');
+    });
+
+    it.each([
+      ['hidden', 'access_lost', 'WATCH_ACCESS_LOST'],
+      ['unlinked', 'account_unlinked', 'WATCH_ACCOUNT_UNLINKED'],
+      ['unset', 'account_unset', 'WATCH_ACCOUNT_UNSET'],
+    ] as const)('drops the event and says why when the item is %s', async (code, reason, put) => {
+      const watch = await made();
+      const getMessages = jest.fn(async () => [{ messageId: 'reply_9' }]);
+      const giveUp = jest.fn(async () => {});
+      const no = { allowed: async () => ({ ok: false, code }) as const };
+      const resolve = resolver({ people: no, getMessages, giveUp });
+      const sent = envelope(watch);
+      expect(await resolve(sent, context)).toEqual({ status: 'settled' });
+      expect(giveUp).toHaveBeenCalledWith(sent, { code: put, status: 403 });
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(await held()).toBe(reason);
+      const yes = { allowed: async () => ({ ok: true }) as const };
+      expect(await resolver({ people: yes })(envelope(watch), context)).toMatchObject({
+        status: 'ready',
+      });
+      expect(await held()).toBeUndefined();
+    });
+
+    it('retries while the person cannot be asked about, and never lets the event through', async () => {
+      const watch = await made();
+      const people = { allowed: async () => ({ ok: false, code: 'unavailable' }) as const };
+      await expect(resolver({ people })(envelope(watch), context)).rejects.toMatchObject({
+        code: 'WATCH_UNAVAILABLE',
+        retryable: true,
+      });
+      expect(await held()).toBeUndefined();
+    });
+
+    it.each([
+      ['asking about the person fails', { allowed: jest.fn().mockRejectedValue(new Error('db')) }],
+      ['a no cannot be kept', { allowed: async () => ({ ok: false, code: 'hidden' }) as const }],
+    ])('retries when %s', async (_label, people) => {
+      const watch = await made();
+      const hold = jest.fn().mockRejectedValue(new Error('db'));
+      const getMessages = jest.fn();
+      const failing = resolver({ people, getMessages, watches: { ...watches, hold } });
+      await expect(failing(envelope(watch), context)).rejects.toMatchObject({
+        code: 'WATCH_UNAVAILABLE',
+        retryable: true,
+      });
+      expect(getMessages).not.toHaveBeenCalled();
+    });
+
+    it('lets an allowed event through when the pause it ends cannot be cleared', async () => {
+      const watch = await made();
+      await watches.hold(watch.id, OWNER, 'access_lost');
+      const hold = jest.fn().mockRejectedValue(new Error('db'));
+      const people = { allowed: async () => ({ ok: true }) as const };
+      const resolve = resolver({ people, watches: { ...watches, hold } });
+      expect(await resolve(envelope(watch), context)).toMatchObject({ status: 'ready' });
+      expect(hold).toHaveBeenCalledWith(watch.id, OWNER, null);
+    });
+
+    it('retries an event it cannot put on record, rather than leave it waiting', async () => {
+      const watch = await made();
+      const people = { allowed: async () => ({ ok: false, code: 'hidden' }) as const };
+      const giveUp = jest.fn().mockRejectedValue(new Error('db'));
+      await expect(resolver({ people, giveUp })(envelope(watch), context)).rejects.toMatchObject({
+        code: 'WATCH_UNAVAILABLE',
+        retryable: true,
+      });
+    });
+
+    it('lets nothing through where nobody can be asked', async () => {
+      const watch = await made();
+      expect(await resolver()(envelope(watch), context)).toEqual({ status: 'settled' });
+      expect(await held()).toBe('account_unset');
+    });
+
+    it('asks about nobody for a watch made any other way', async () => {
+      const allowed = jest.fn();
+      const watch = await stored();
+      await resolver({ people: { allowed } })(envelope(watch), context);
+      expect(allowed).not.toHaveBeenCalled();
+    });
   });
 
   it('leaves other sources to their own adapters', async () => {
@@ -679,6 +905,61 @@ describe('createWatchContinueResolver', () => {
       expect(await watches.get(watch.id, OWNER)).not.toBeNull();
     });
 
+    it('waits as long as the start itself waits for a free place', async () => {
+      const watch = await claimed();
+      const later = () => Date.parse(watch.createdAt) + 5 * CLAIM_PENDING_MS;
+      const getLast = async () => ({ status: 'pending' as const });
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], now: later, getLast })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'WATCH_CONVERSATION_PENDING', deferWithoutAttempt: true });
+      expect(await watches.get(watch.id, OWNER)).not.toBeNull();
+    });
+
+    it('goes by the latest start of the run it comes after, and looks less often while that waits', async () => {
+      const watch = await claimed();
+      const startBy = new Date();
+      const getLast = async () => ({ status: 'pending' as const, startBy, parked: true as const });
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], getLast })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'WATCH_CONVERSATION_PENDING', startBy, retryAfter: '30' });
+    });
+
+    it('is given up as soon as its start is, though the source of that is still to be told', async () => {
+      const watch = await claimed();
+      const lastError = { code: 'START_NO_CAPACITY', retryable: false } as never;
+      const getLast = async () => ({ status: 'pending' as const, lastError });
+      await expect(
+        resolver({ subscriptions: grouped, getMessages: async () => [], getLast })(
+          envelope(watch),
+          context,
+        ),
+      ).rejects.toMatchObject({ code: 'START_EXPIRED' });
+    });
+
+    it('is given up with its start, every turn queued behind it alike', async () => {
+      const watch = await claimed();
+      const settledAt = new Date();
+      const getLast = async () => ({
+        status: 'dead' as const,
+        settledAt,
+        lastError: { code: 'START_NO_CAPACITY' },
+      });
+      const next = resolver({ subscriptions: grouped, getMessages: async () => [], getLast });
+      for (let turn = 0; turn < 2; turn += 1) {
+        await expect(next(envelope(watch), context)).rejects.toMatchObject({
+          code: 'START_EXPIRED',
+          retryable: false,
+        });
+      }
+      expect(await watches.get(watch.id, OWNER)).toBeNull();
+    });
+
     it('gives the claim up once that turn ended without starting it, so the next event starts one', async () => {
       const watch = await claimed();
       const later = () => Date.parse(watch.createdAt) + CLAIM_PENDING_MS;
@@ -785,6 +1066,26 @@ describe('createWatchHandlers', () => {
     const bad = response();
     await handlers.list(request({ query: {} }), bad.api as never);
     expect(bad.res).toMatchObject({ statusCode: 400, body: { code: 'watch_invalid' } });
+  });
+
+  it("lists what one trigger's owner follows under it, and why it waits", async () => {
+    const watch = await stored();
+    await stored(OTHER);
+    const handlers = createWatchHandlers({
+      subscriptions: live,
+      watches: {
+        ...watches,
+        under: async (...args) =>
+          (await watches.under(...args)).map((entry) => ({ ...entry, held: 'access_lost' })),
+      },
+    });
+    const list = async (subscriptionId: string) => {
+      const ok = response();
+      await handlers.list(request({ query: { subscription: subscriptionId } }), ok.api as never);
+      return (ok.res.body as { watches: ListedWatch[] }).watches;
+    };
+    expect(await list('sub_1')).toMatchObject([{ id: watch.id, paused: 'access_lost' }]);
+    expect(await list('sub_2')).toEqual([]);
   });
 
   it("removes the caller's watch and answers another's as not found", async () => {

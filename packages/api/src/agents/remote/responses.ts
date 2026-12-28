@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { callerMay } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
@@ -21,8 +22,9 @@ import type { ClientToolHandoff } from '../responses/clientTools';
 import type { RemoteFailureAgent } from '../failures/remote';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
+import type { SubagentBuffers } from '../aggregation';
+import type { RemoteRun, RemoteRunStep } from './run';
 import type { Response } from '../responses/types';
-import type { RemoteRunStep } from './run';
 import {
   inspectContent,
   extractSkillContent,
@@ -52,10 +54,32 @@ import {
   extractResponseInputFileContent,
 } from '../responses/service';
 import {
+  responseCauses,
+  responseRatings,
+  responseSummary,
+  responseSubagents,
+  responseSignatures,
+  responseUsageRecord,
+  responseContextMeta,
+} from '../responses/types';
+import {
+  createRemoteRun,
+  createRemoteRater,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
+  createRemoteMeter,
+} from './run';
+import {
+  buildResponse,
   emitResponseCreated,
   createResponseTracker,
   emitResponseInProgress,
 } from '../responses/handlers';
+import {
+  UNTITLED_RESPONSE,
+  bindStoredClientResults,
+  loadForegroundResponseHistory,
+} from '../responses/foreground';
 import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
@@ -65,8 +89,8 @@ import {
   handleResponseReasoningFailure,
 } from '../responses/prompt';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
-import { bindStoredClientResults, loadForegroundResponseHistory } from '../responses/foreground';
-import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
+import { injectSkillPrimes, extractManualSkills, buildSkillPrimeContentParts } from '../skills';
+import { DEFAULT_RESPONSE_SETTINGS, readResponseSettings } from '../responses/settings';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
 import { applyRemoteAgentContext, prepareRemoteResponsePrompt } from './prompt';
@@ -75,23 +99,27 @@ import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
+import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
-import { stripActivityLabelParts } from '../activityLabels/wiring';
-import { injectSkillPrimes, extractManualSkills } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
+import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
 import { announceReply } from '~/conversations/announce';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { copySubagentBuffers } from '../aggregation';
 import { getTransactionsConfig } from '~/app/config';
+import { answersWithConfiguredModel } from '../sdk';
+import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
+import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -128,7 +156,6 @@ export interface RemoteResponseHelpers {
   buildAggregatedResponse: typeof buildAggregatedResponse;
   createClientToolHandoff: typeof createClientToolHandoff;
   createRemoteToolOptions: typeof createRemoteToolOptions;
-  stripActivityLabelParts: typeof stripActivityLabelParts;
   buildInitialToolSessions: typeof buildInitialToolSessions;
   createResponseAggregator: typeof createResponseAggregator;
   createToolExecuteHandler: typeof createToolExecuteHandler;
@@ -258,7 +285,7 @@ function refuseSubmittedContent(
     return {
       status: 400,
       message: isLegacyFilter
-        ? `Message contains a ${contentFinding.label}. Remove it and try again.`
+        ? `Message contains ${withArticle(contentFinding.label)}. Remove it and try again.`
         : blockResponse.message,
       code: isLegacyFilter ? 'message_filter_pii_block' : blockResponse.error,
     };
@@ -322,7 +349,6 @@ export async function runRemoteResponse(
     buildAggregatedResponse,
     createClientToolHandoff,
     createRemoteToolOptions,
-    stripActivityLabelParts,
     buildInitialToolSessions,
     createResponseAggregator,
     createToolExecuteHandler,
@@ -352,6 +378,8 @@ export async function runRemoteResponse(
     return output.error(400, 'previous_response_id must be a string', 'invalid_request');
   }
   const agentId = request.model;
+  /** Whether a later turn sees the conversation of this one, and with it when that started. */
+  const keepsConversation = request.store === true || request.previous_response_id != null;
   const manualSkills = helpers.extractManualSkills(request);
   const legacyPii = getMessageFilterPii(appConfig);
   const filterConfig = { filters: appConfig?.filters, messageFilter: { pii: legacyPii } };
@@ -369,9 +397,11 @@ export async function runRemoteResponse(
   }
 
   let failureAgents: readonly RemoteFailureAgent[] = [];
+  let hasVideo = false;
   const responseRuntime = output.createRuntime({
     generateResponseId: helpers.generateResponseId,
-    describeFailure: (error) => failure.describe(error, failureAgents),
+    describeFailure: (error) => failure.describe(error, failureAgents, hasVideo),
+    failureReason: (error) => failure.reason(error),
   });
   const { responseId, background } = responseRuntime;
   const executionContext = helpers.createRemoteExecutionContext({
@@ -395,8 +425,11 @@ export async function runRemoteResponse(
     `${LOG_PREFIX} Request ${responseId} started for agent ${agentId}, stream: ${request.stream === true}`,
   );
 
-  const { conversationId, parentMessageId: previousMessageId } =
-    await responseRuntime.resolveContinuation(envelope);
+  const {
+    conversationId,
+    parentMessageId: previousMessageId,
+    ownBranch,
+  } = await responseRuntime.resolveContinuation(envelope);
   const turn = createResponseTurn({
     runtime: responseRuntime,
     context,
@@ -407,8 +440,9 @@ export async function runRemoteResponse(
   let artifactWritesCovered = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
   let runFileTurn: RemoteRunFileTurn | undefined;
+  let isSpent: RemoteRun['isSpent'] | undefined;
   /** Set once the caller's stream is open. From then on a failure is told there. */
-  let failStream: Parameters<RemoteResponsesOutput['executionError']>[2];
+  let failStream: Parameters<RemoteResponsesOutput['executionError']>[3];
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -442,7 +476,12 @@ export async function runRemoteResponse(
     handleExecutionError: (error, signal) =>
       handleResponseReasoningFailure(error, output.error, () => {
         failure.log(error, signal);
-        return output.executionError(error, failure.describe(error, failureAgents), failStream);
+        return output.executionError(
+          error,
+          failure.describe(error, failureAgents, hasVideo),
+          isSpent?.() === true,
+          failStream,
+        );
       }),
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -454,6 +493,7 @@ export async function runRemoteResponse(
             request.previous_response_id == null
               ? undefined
               : { conversationId, rejectSubagentThread: true },
+          startedAt: responseRuntime.acceptedAt ?? (keepsConversation ? receivedAt : undefined),
           logPrefix: LOG_PREFIX,
         },
         services,
@@ -479,6 +519,26 @@ export async function runRemoteResponse(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const isResume = turn.hooks.resume != null;
+
+      if (!callerMay(agent, 'instructions')) {
+        context.instructions = undefined;
+      }
+
+      // What the caller may not change, or the model does not take, stays the agent's own, which
+      // the answer reports.
+      const { temperature, top_p, presence_penalty, frequency_penalty } = request;
+      const modelParameters = await services.resolveParameters({
+        agent,
+        caller: {
+          top_p,
+          temperature,
+          presence_penalty,
+          frequency_penalty,
+          max_tokens: request.max_output_tokens,
+          effort: request.reasoning?.effort,
+        },
+      });
 
       const previousMessages = request.previous_response_id
         ? await loadForegroundResponseHistory(
@@ -486,10 +546,15 @@ export async function runRemoteResponse(
               conversationId,
               userId: principal.userId,
               previousResponseId: previousMessageId,
+              ownBranch,
             },
             { getMessages: deps.db.getMessages },
           )
         : [];
+      const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, {
+        instructions: request.instructions,
+        messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
+      });
       const submitted = bindStoredClientResults(inputMessages, previousMessages, previousMessageId);
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
@@ -513,7 +578,8 @@ export async function runRemoteResponse(
 
       const setup = await helpers.setUpRemoteAgentRun(
         {
-          isResume: turn.hooks.resume != null,
+          isResume,
+          modelParameters,
           agent,
           runtime,
           envelope,
@@ -535,7 +601,7 @@ export async function runRemoteResponse(
       );
       const {
         primaryConfig,
-        memoryAvailable,
+        readMemories,
         accessibleSkillIds,
         modelBoundAgents,
         agentToolContexts,
@@ -545,6 +611,9 @@ export async function runRemoteResponse(
         resolveEndpointTokenConfig,
       } = setup;
       failureAgents = modelBoundAgents;
+      context.settings = answersWithConfiguredModel(agent, appConfig?.endpoints?.agents)
+        ? readResponseSettings(primaryConfig.model_parameters)
+        : DEFAULT_RESPONSE_SETTINGS;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -563,7 +632,11 @@ export async function runRemoteResponse(
       });
 
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
-      const earlierSkills = await services.primeSkills({
+      // The stored messages end before this turn, so a resumed one adds those it called itself.
+      const { skillNames, resolvedSkills } = collectTurnSkills(primaryConfig);
+      const primedSkills = await services.primeSkills({
+        resolvedSkills,
+        skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
         accessibleSkillIds,
@@ -574,7 +647,7 @@ export async function runRemoteResponse(
       });
       const initialSessions = helpers.buildInitialToolSessions({
         agents: runAgents,
-        skillSessions: earlierSkills.initialSessions,
+        skillSessions: primedSkills.initialSessions,
       });
 
       const mcpManager = deps.getMCPManager();
@@ -585,10 +658,7 @@ export async function runRemoteResponse(
         applyRemoteAgentContext,
         {
           runAgents: modelBoundAgents,
-          userId: principal.userId,
-          memoryAvailable,
-          getUserMemories: deps.db.getUserMemories,
-          getFormattedMemories: deps.db.getFormattedMemories,
+          readMemories,
           mcpManager,
           configServers,
           user: services.user,
@@ -596,7 +666,6 @@ export async function runRemoteResponse(
         },
         {
           buildAgentScopedContext: services.buildScopedContext,
-          buildInlineMemoryContext: services.buildMemory,
           applyContextToAgent: helpers.applyContextToAgent,
         },
       );
@@ -636,8 +705,17 @@ export async function runRemoteResponse(
           modelBoundAgents,
           previousMessages,
           submitted,
-          skills: earlierSkills.skills,
+          skills: primedSkills.skills,
           input: request.input,
+          instructions: request.instructions,
+          ...(keepsConversation && {
+            clock: {
+              config: appConfig,
+              turnStartedAt: runtime.turnStartedAt,
+              conversationCreatedAt: runtime.conversationCreatedAt,
+              body: runtime.requestBody,
+            },
+          }),
           chain: inputChain.messages,
           store: request.store,
           background,
@@ -647,20 +725,23 @@ export async function runRemoteResponse(
           logger,
         },
         {
-          files: services.files({
-            signal: execution.signal,
-            principal,
+          files: {
+            ...services.files({
+              signal: execution.signal,
+              principal,
+              primaryConfig,
+              recipients: runAgents,
+              getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
+              getStrategyFunctions: deps.getStrategyFunctions,
+              getFileCipher: () => createPrivateTextCipher(deps.getTextKey() ?? ''),
+              selectSdkFiles: sdkFiles?.selectFiles,
+              selectRunFiles: runFileTurn?.selectFiles,
+            }),
             primaryConfig,
-            recipients: runAgents,
-            getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
-            getStrategyFunctions: deps.getStrategyFunctions,
-            getFileCipher: () => createPrivateTextCipher(deps.getKey() ?? ''),
-            selectSdkFiles: sdkFiles?.selectFiles,
-            selectRunFiles: runFileTurn?.selectFiles,
-          }),
+            getOwnedFileContents: deps.db.getOwnedFileContents,
+          },
           buildRunToolSet: helpers.buildRunToolSet,
           formatResponseMessages,
-          stripActivityLabelParts: helpers.stripActivityLabelParts,
           stripUnusableSummaryParts: helpers.stripUnusableSummaryParts,
           injectSkillPrimes: helpers.injectSkillPrimes,
           collectModelBoundAgentFiles,
@@ -668,11 +749,13 @@ export async function runRemoteResponse(
           reportLocatorTraversalFailure,
         },
       );
+      hasVideo = prompt.hasVideo;
 
       const {
         formattedMessages,
         initialSummary,
         indexTokenCountMap,
+        compactionSemanticIndex,
         modelBoundFiles,
         storedMessages,
         inputChainMessages,
@@ -681,7 +764,7 @@ export async function runRemoteResponse(
         principal,
         primaryConfig,
         runAgents,
-        key: deps.getKey(),
+        key: deps.getTextKey(),
         request,
         previousMessages,
         appConfig: { ...filterConfig, endpoints: appConfig?.endpoints },
@@ -689,6 +772,7 @@ export async function runRemoteResponse(
       });
 
       const aggregator = isStreaming ? null : helpers.createResponseAggregator();
+      const tracker = helpers.createResponseTracker();
       responseRuntime.seedAggregator(aggregator);
 
       const turnInput = {
@@ -696,22 +780,45 @@ export async function runRemoteResponse(
         request: services.turn,
         conversationId,
         agentId,
+        keyId: services.keyId,
         agent,
         codeEnvironmentDecision,
         messages: inputChainMessages,
         parentMessageId,
+        ...(primaryConfig.manualSkillPrimes?.length && {
+          skillCards: buildSkillPrimeContentParts(primaryConfig.manualSkillPrimes, {
+            runId: responseId,
+          }),
+        }),
         fileWrites: artifactPromises,
       };
+      const resolveTitle = (candidate: string) =>
+        helpers.resolveConversationTitle({
+          filters: appConfig?.filters,
+          candidate,
+          fallback: SAFE_CONVERSATION_TITLE,
+        });
+      /** Only the turn that starts a conversation names it. A resumed run's was named when it
+       *  paused. */
+      const starts = request.previous_response_id == null && turn.hooks.resume == null;
+      const title = starts
+        ? services.prepareTitle?.({
+            responseId,
+            conversationId,
+            parentMessageId,
+            agent: primaryConfig,
+            messages: inputMessages,
+            fallback: resolveTitle(agent.name || UNTITLED_RESPONSE),
+          })
+        : undefined;
       const turnStorage: Parameters<typeof turn.stage>[1] = {
         saveConvo: deps.db.saveConvo,
         saveMessage: deps.db.saveMessage,
         announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
-        resolveTitle: (_request, candidate) =>
-          helpers.resolveConversationTitle({
-            filters: appConfig?.filters,
-            candidate,
-            fallback: SAFE_CONVERSATION_TITLE,
-          }),
+        resolveTitle: (_request, candidate) => {
+          if (!starts) return null;
+          return title ? SAFE_CONVERSATION_TITLE : resolveTitle(candidate);
+        },
         traceFields: helpers.getLangfuseTraceMessageFields,
       };
       turn.open(
@@ -719,11 +826,25 @@ export async function runRemoteResponse(
           ...turnInput,
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
+          written: () => {
+            const usage = (aggregator ?? tracker).readUsage?.();
+            return {
+              ...(aggregator
+                ? helpers.buildAggregatedResponse(context, aggregator)
+                : buildResponse(context, tracker)),
+              ...(usage && { [responseUsageRecord]: usage }),
+            };
+          },
         },
-        turnStorage,
+        {
+          ...turnStorage,
+          /** A stopped run generates no title, so its conversation gets the agent's name. */
+          resolveTitle: (_request, candidate) => (starts ? resolveTitle(candidate) : null),
+        },
       );
 
       const collectedUsage: UsageMetadata[] = [];
+      const meter = createRemoteMeter(request, setup, services, deps);
       const snapshotAccounting = createResponseAccountingSnapshot({
         collectedUsage,
         emittedUsage: [],
@@ -738,10 +859,17 @@ export async function runRemoteResponse(
         },
       });
 
+      /** A conversation that nobody goes on with would start a sandbox of its own for each request,
+       *  even if the model runs no code. */
+      if (keepsConversation) {
+        services.prewarmCode({ conversationId, agents: runAgents });
+      }
+
       const step: RemoteRunStep = {
         runId: responseId,
         agent,
         setup,
+        runtime,
         execution,
         principal,
         executionContext,
@@ -764,6 +892,7 @@ export async function runRemoteResponse(
         toolEndCallback: ReturnType<RemoteResponsesOutput['toolEnd']>,
         openAttachments: () => RunFileInputs['emitAttachment'],
         onDeferral: Parameters<ClientToolHandoff['wrapToolExecute']>[1],
+        subagents: SubagentBuffers,
       ) => {
         runFiles = runFileTurn?.bind({
           contexts: agentToolContexts,
@@ -777,6 +906,8 @@ export async function runRemoteResponse(
           services,
           deps,
         );
+        const toolHandler = helpers.createToolExecuteHandler(toolExecuteOptions);
+        responseRuntime.keepAuthoredSkills(toolHandler);
         const handlers = reasonState.wrapHandlers({
           on_message_delta: source.on_message_delta,
           on_reasoning_delta: source.on_reasoning_delta,
@@ -788,7 +919,9 @@ export async function runRemoteResponse(
               const usage = getModelEndUsage(data?.output);
               if (usage) {
                 const agentContext = graph?.getAgentContext?.(metadata);
-                collectedUsage.push(deps.contextualizeModelUsage(usage, metadata, agentContext));
+                const used = deps.contextualizeModelUsage(usage, metadata, agentContext);
+                collectedUsage.push(used);
+                meter?.add(used, { output: data?.output, runId: responseId });
               }
             },
           },
@@ -800,20 +933,19 @@ export async function runRemoteResponse(
           on_custom_event: ignored,
           /** The deferral answer is emitted as the call's `function_call_output`,
            *  so a caller can tell an answered call from one handed back to it. */
-          on_tool_execute: clientTools.wrapToolExecute(
-            helpers.createToolExecuteHandler(toolExecuteOptions),
-            onDeferral,
-          ),
+          on_tool_execute: clientTools.wrapToolExecute(toolHandler, onDeferral),
           on_agent_log: deps.agentLogHandler,
           ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
         });
-        const { run, execute } = await helpers.createRemoteRun(
+        const { run, execute, ...answer } = await helpers.createRemoteRun(
           {
             ...step,
             runFiles,
-            messages: formattedMessages,
+            messages: responseRuntime.graphMessages(formattedMessages),
+            history: previousMessages,
             indexTokenCountMap,
             initialSummary,
+            compactionSemanticIndex,
             initialSessions,
             handlers,
             modelCallbacks: createApiModelCallbacks({
@@ -826,42 +958,76 @@ export async function runRemoteResponse(
             collectedUsage,
             options: {
               ...(await responseRuntime.graphOptions(runAgents)),
-              messages: responseRuntime.graphMessages(formattedMessages),
+              a2aTurn,
               clientToolNames: clientTools.clientToolNames,
             },
             sdkFiles: sdkFiles?.session,
             processRun: responseRuntime.processRun,
             settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+            ...(request.store === true && { rater: createRemoteRater(step, services, deps) }),
             preview: responseRuntime.answerPreview?.(execution),
+            ...(request.store === true && { subagents }),
+            meter,
+            contextMeta:
+              responseRuntime.pausedContextMeta() ??
+              previousMessages[previousMessages.length - 1]?.contextMeta,
           },
           services,
         );
-        await execute();
-        return run;
+        isSpent = answer.isSpent;
+        (aggregator ?? tracker).readUsage = answer.readUsage;
+        const ending = await execute();
+        return {
+          run,
+          ending,
+          causes: answer.readCauses(),
+          ratings: answer.readRatings(),
+          signatures: answer.readSignatures(),
+          summary: answer.readSummary(),
+          contextMeta: answer.readContextMeta(),
+        };
       };
 
       /** Stores the turn and hands its answer to the host, which publishes it on settlement. */
       const stage = (
-        run: Awaited<ReturnType<typeof runGraph>>,
+        {
+          run,
+          causes,
+          ratings,
+          summary,
+          signatures,
+          contextMeta,
+        }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
-        { usage, mcpServerNames }: ResponseTracker | ResponseAggregator,
+        { usage, mcpServerNames, subagents, readUsage }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
-      ) =>
-        turn.stage(
+      ) => {
+        const usageRecord = readUsage?.();
+        return turn.stage(
           {
             ...turnInput,
             run,
             execution,
-            response,
+            response: {
+              ...response,
+              ...(causes.size > 0 && { [responseCauses]: causes }),
+              ...(ratings.size > 0 && { [responseRatings]: ratings }),
+              ...(summary && { [responseSummary]: summary }),
+              ...(contextMeta && { [responseContextMeta]: contextMeta }),
+              ...(signatures && { [responseSignatures]: signatures }),
+              ...(usageRecord && { [responseUsageRecord]: usageRecord }),
+              ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),
+            },
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
+            onStored: (stored) => title?.start(run, stored),
           },
           turnStorage,
         );
+      };
 
       if (aggregator == null) {
-        const tracker = helpers.createResponseTracker();
         output.beginStream();
 
         const handlerConfig: StreamHandlerConfig = {
@@ -887,19 +1053,22 @@ export async function runRemoteResponse(
           emitClientToolDeferral,
         } = helpers.createResponsesEventHandlers(handlerConfig);
         failStream = fail;
-        const run = await runGraph(
+        const graph = await runGraph(
           handlers,
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
           () => output.streamAttachments({ tracker, runId: responseId, conversationId }),
           emitClientToolDeferral,
+          tracker.subagents,
         );
 
-        const response = prepareStreamResponse(
+        const whole = prepareStreamResponse(
           helpers.buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
+          graph.ending && 'incomplete',
         );
+        const response = graph.ending ? incompleteResponse(whole, graph.ending) : whole;
         reasonState.append(response, handlerConfig);
-        await stage(run, response, tracker, output.transport({ finalize: finalizeStream, fail }));
+        await stage(graph, response, tracker, output.transport({ finalize: finalizeStream, fail }));
 
         // Register artifact writes before the host drains and publishes the terminal response.
         if (artifactPromises.length > 0) {
@@ -914,7 +1083,7 @@ export async function runRemoteResponse(
         defaultAgentId: primaryConfig.id,
         clientToolNames: clientTools.clientToolNames,
       });
-      const run = await runGraph(
+      const graph = await runGraph(
         handlers,
         output.toolEnd({
           artifactPromises,
@@ -923,6 +1092,7 @@ export async function runRemoteResponse(
         }),
         () => output.attachments(responseRuntime.toolContext(execution)),
         (callId, answer) => aggregator.toolOutputs.set(callId, answer),
+        aggregator.subagents,
       );
 
       if (artifactPromises.length > 0) {
@@ -930,14 +1100,15 @@ export async function runRemoteResponse(
         artifactWritesCovered = true;
       }
 
-      const response = helpers.buildAggregatedResponse(
+      const whole = helpers.buildAggregatedResponse(
         context,
         aggregator,
         helpers.buildResponsesUsage(collectedUsage),
         snapshotAccounting(),
       );
+      const response = graph.ending ? incompleteResponse(whole, graph.ending) : whole;
       reasonState.append(response);
-      await stage(run, response, aggregator, output.transport());
+      await stage(graph, response, aggregator, output.transport());
 
       logger.debug(
         `${LOG_PREFIX} Request ${responseId} completed in ${Date.now() - receivedAt}ms (non-streaming)`,

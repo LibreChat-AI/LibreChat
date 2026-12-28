@@ -3,7 +3,9 @@
  * client undici builds itself, so only a request that goes through a proxy shows which timeouts
  * that client carries.
  */
-import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { connect, createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo, Server, Socket } from 'node:net';
 import { MCPConnection } from '~/mcp/connection';
 
@@ -85,4 +87,80 @@ describe('MCP proxy CONNECT tunnel', () => {
 
     expect(outcome).toBe('UND_ERR_HEADERS_TIMEOUT');
   });
+});
+
+describe('MCP requests through a SOCKS proxy', () => {
+  const url = 'http://mcp.example.com/mcp';
+  const sockets = new Set<Socket>();
+  const servers: Server[] = [];
+  let conn: MCPConnection | undefined;
+
+  async function listen(server: Server): Promise<number> {
+    servers.push(server);
+    server.on('connection', (socket: Socket) => sockets.add(socket));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return (server.address() as AddressInfo).port;
+  }
+
+  /** A server that answers a GET with headers and one chunk, then goes quiet, and ignores a POST. */
+  async function connection(): Promise<PrivateConnection['createFetchFunction']> {
+    const target = await listen(
+      createHttpServer((request, response) => {
+        if (request.method !== 'GET') return;
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.write(': open\n\n');
+      }),
+    );
+    const proxy = await listen(
+      createServer((client) => {
+        client.on('error', () => undefined);
+        client.once('data', () => {
+          client.write(Buffer.from([5, 0]));
+          client.once('data', () => {
+            const upstream = connect(target, '127.0.0.1', () => {
+              client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+              client.pipe(upstream).pipe(client);
+            });
+            upstream.on('error', () => client.destroy());
+          });
+        });
+      }),
+    );
+    conn = new MCPConnection({
+      serverName: 'socks-timeouts',
+      serverConfig: { type: 'streamable-http', url, proxy: `socks5://127.0.0.1:${proxy}` },
+      useSSRFProtection: false,
+    });
+    return (conn as unknown as PrivateConnection).createFetchFunction.bind(conn);
+  }
+
+  afterEach(async () => {
+    const { agents = [] } = (conn ?? {}) as Partial<PrivateConnection>;
+    await Promise.all(agents.map((agent) => agent.destroy()));
+    conn?.removeAllListeners();
+    conn = undefined;
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+    await Promise.all(
+      servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+    );
+  });
+
+  it('gives up on a request with no answer at the server timeout', async () => {
+    const customFetch = (await connection())(() => null, 500);
+
+    const outcome = await settle(customFetch(url, { method: 'POST', body: '{}' }), 5_000);
+
+    expect(outcome).toBe('UND_ERR_HEADERS_TIMEOUT');
+  }, 20_000);
+
+  it('gives up on a quiet event stream at its read timeout', async () => {
+    const customFetch = (await connection())(() => null, 30_000, 500);
+    const response = (await customFetch(url)) as { text: () => Promise<string> };
+
+    const outcome = await settle(response.text(), 5_000);
+
+    expect(outcome).toBe('UND_ERR_BODY_TIMEOUT');
+  }, 20_000);
 });

@@ -1,4 +1,5 @@
 import { ResourceType } from 'librechat-data-provider';
+import type { IRole } from '@librechat/data-schemas';
 import type { RemoteAgentHelpers, RemoteAgentPorts, RemoteAgentWiring } from './express';
 import type { RemoteAgentServices } from './ports';
 import { PreflightError, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
@@ -71,7 +72,13 @@ function createPorts(helpers?: RemoteAgentHelpers) {
   const getAgentWithVersionCount = jest.fn(
     async (_filter: { id: string }): Promise<unknown> => null,
   );
-  const getRoleByName = jest.fn(async () => null);
+  const getRoleByName = jest.fn(async (): Promise<IRole | null> => null);
+  const getFormattedMemories = jest.fn(async () => ({
+    withKeys: 'likes blue',
+    withoutKeys: 'likes blue',
+    totalTokens: 2,
+    memoryTokenMap: {},
+  }));
   const filterFilesByAgentAccess = jest.fn(async () => []);
   const getRunFileCandidates = jest.fn(async () => []);
   const createRunFiles = jest.fn();
@@ -83,6 +90,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
       getAgent,
       getAgentWithVersionCount,
       getRoleByName,
+      getFormattedMemories,
       getAgentApiKeyById: jest.fn(async () => null),
       getRunFileCandidates,
     },
@@ -95,6 +103,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
     getAgent,
     getAgentWithVersionCount,
     getRoleByName,
+    getFormattedMemories,
     filterFilesByAgentAccess,
     getRunFileCandidates,
     createRunFiles,
@@ -221,7 +230,11 @@ describe('createRemoteAgentPorts', () => {
       sequence_number: 4,
       message_id: 'resp_1',
       conversation_id: 'conversation-1',
-      attachment: { file_id: 'chart', url: '/files/chart.csv', tool_call_id: 'call_1' },
+      attachment: {
+        file_id: 'chart',
+        url: '/api/agents/v1/files/chart/content',
+        tool_call_id: 'call_1',
+      },
     });
   });
 
@@ -236,7 +249,6 @@ describe('createRemoteAgentPorts', () => {
       discoverRemoteHandoffs: note,
       resolveRemoteSubagents: note,
       buildAgentScopedContext: note,
-      buildInlineMemoryContext: note,
       primeInvokedSkillsForProfiles: note,
     } as unknown as RemoteAgentHelpers;
     const http = createHttp();
@@ -247,26 +259,21 @@ describe('createRemoteAgentPorts', () => {
     void services.discoverConnectedAgents(any, any);
     void services.resolveSubagents(any, any);
     void services.buildScopedContext(any);
-    void services.buildMemory(any);
     void services.primeSkills(any);
     given.push(services.files(any).req, services.turn);
     await services.applyContext(async (params) => note(params), any);
 
-    expect(given).toHaveLength(10);
+    expect(given).toHaveLength(9);
     for (const req of given) expect(req).toBe(http.req);
   });
 
   it('shares role grants and memories with every reader of the request', async () => {
     const http = createHttp();
     Object.assign(http.req.user, { role: 'USER' });
-    const { ports, getRoleByName } = createPorts();
+    Object.assign(http.req, { config: { memory: { personalize: true } } });
+    const { ports, getRoleByName, getFormattedMemories } = createPorts();
+    getRoleByName.mockResolvedValue({ permissions: { MEMORIES: { USE: true } } } as IRole);
     const { services } = ports.chat(envelope, http);
-    const getFormattedMemories = jest.fn(async () => ({
-      withKeys: 'likes blue',
-      withoutKeys: 'likes blue',
-      totalTokens: 2,
-      memoryTokenMap: {},
-    }));
 
     const grants = await services.resolveToolRoleGrants();
     const reads = getRoleByName.mock.calls.length;
@@ -274,14 +281,10 @@ describe('createRemoteAgentPorts', () => {
     await expect(resolveToolRoleGrants({ req: http.req, getRoleByName })).resolves.toBe(grants);
     expect(getRoleByName).toHaveBeenCalledTimes(reads);
 
-    const memory = await services.buildMemory({
-      agent: { id: 'agent-1', memoryToolsRegistered: true },
-      userId: 'user-1',
-      memoryAvailable: true,
-      getUserMemories: jest.fn(),
-      getFormattedMemories,
-    });
-    expect(memory).toContain('likes blue');
+    const readMemories = services.openMemories({ primary: { id: 'agent-1' }, withheld: false });
+    const agent = { id: 'agent-1', memoryToolsRegistered: true };
+    const { context } = await readMemories(agent);
+    expect(context).toContain('likes blue');
     await getRequestMemories({ req: http.req, userId: 'user-1', getFormattedMemories });
     expect(getFormattedMemories).toHaveBeenCalledTimes(1);
   });
@@ -382,6 +385,29 @@ describe('createRemoteAgentPorts', () => {
     expect(http.res.off).toHaveBeenCalledWith('close', close);
   });
 
+  it.each(['chat', 'responses'] as const)(
+    'tells the client of a failed %s run not to repeat it once it has used its model',
+    (protocol) => {
+      const fail = (spent: boolean) => {
+        const http = createHttp();
+        Object.assign(http.res, { setHeader: jest.fn() });
+        Object.assign(http.req, { config: {} });
+        const { ports } = createPorts();
+        const { output } =
+          protocol === 'chat'
+            ? ports.chat(envelope, http)
+            : ports.responses(
+                { ...envelope, protocol: 'responses', payload: { model: 'agent-1', input: 'Hi' } },
+                http,
+              );
+        output.executionError(new Error('The provider is down'), 'The run failed', spent);
+        return jest.mocked(http.res.setHeader).mock.calls;
+      };
+      expect(fail(true)).toEqual([['x-should-retry', 'false']]);
+      expect(fail(false)).toEqual([]);
+    },
+  );
+
   describe('a Responses run that fails in its open stream', () => {
     const responses: Parameters<RemoteAgentPorts['responses']>[0] = {
       ...envelope,
@@ -394,7 +420,7 @@ describe('createRemoteAgentPorts', () => {
       Object.assign(http.res, { headersSent: true });
       Object.assign(http.req, { config });
       const fail = jest.fn();
-      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, fail);
+      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, true, fail);
       expect(http.res.json).not.toHaveBeenCalled();
       expect(fail).toHaveBeenCalledTimes(1);
       return fail.mock.calls[0][0];

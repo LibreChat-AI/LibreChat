@@ -1,5 +1,6 @@
 import { v4 } from 'uuid';
 import { resolveComposerConversationId } from './drafts';
+import { canWriteAccountStorage } from './storageOwner';
 
 export const FILE_SEARCH_CHOICE_PREFIX = 'file-search-choice:';
 type FileSearchChoice = { revision: string | null; enabled: boolean };
@@ -31,7 +32,7 @@ export function getFileSearchChoice(conversationId: string): FileSearchChoice | 
 export function transferFileSearchChoice(sourceId: string, targetId: string): boolean | undefined {
   const source = readFileSearchChoice(sourceId);
   const target = readFileSearchChoice(targetId);
-  if (!target && source) {
+  if (!target && source && canWriteAccountStorage()) {
     try {
       localStorage.setItem(`${FILE_SEARCH_CHOICE_PREFIX}${targetId}`, JSON.stringify(source));
     } catch {
@@ -42,6 +43,9 @@ export function transferFileSearchChoice(sourceId: string, targetId: string): bo
 }
 
 function writeFileSearchChoice(conversationId: string, choice: FileSearchChoice): void {
+  if (!canWriteAccountStorage()) {
+    return;
+  }
   try {
     localStorage.setItem(`${FILE_SEARCH_CHOICE_PREFIX}${conversationId}`, JSON.stringify(choice));
     unavailableStorage.delete(conversationId);

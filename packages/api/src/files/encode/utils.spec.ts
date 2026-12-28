@@ -237,10 +237,16 @@ describe('getConfiguredFileSizeLimit', () => {
     expect(getConfiguredFileSizeLimit(reqWith(undefined), params)).toBeUndefined();
   });
 
-  it('reports the inherited default as a limit unless only an explicit one is asked for', () => {
+  it("reports no limit on a provider's own endpoint when the operator set none", () => {
     const req = reqWith({ endpoints: { default: { fileLimit: 3 } } });
-    expect(getConfiguredFileSizeLimit(req, params)).toBe(512 * 1024 * 1024);
-    expect(getConfiguredFileSizeLimit(req, { ...params, explicit: true })).toBeUndefined();
+    expect(getConfiguredFileSizeLimit(req, params)).toBeUndefined();
+  });
+
+  it('gives a custom endpoint the inherited default unless only an explicit one is asked for', () => {
+    const req = reqWith({ endpoints: { default: { fileLimit: 3 } } });
+    const custom = { provider: Providers.OPENAI, endpoint: 'MyGateway' };
+    expect(getConfiguredFileSizeLimit(req, custom)).toBe(512 * 1024 * 1024);
+    expect(getConfiguredFileSizeLimit(req, { ...custom, explicit: true })).toBeUndefined();
   });
 
   it.each([

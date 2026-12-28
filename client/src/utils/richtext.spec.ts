@@ -1,6 +1,11 @@
 import { apiBaseUrl } from 'librechat-data-provider';
 import { markdownToHtml } from './richtext';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/sub',
+}));
+
 describe('markdownToHtml', () => {
   it('returns an empty string for empty markdown', () => {
     expect(markdownToHtml('')).toBe('');
@@ -110,16 +115,29 @@ describe('markdownToHtml', () => {
     );
   });
 
-  it('leaves an approximate tilde out of the subscript pairing', () => {
+  it('leaves approximate and numeric-range tildes unstruck while keeping double-tilde strikethrough', () => {
     expect(markdownToHtml('about ~50% of the time')).toBe('<p>about ∼50% of the time</p>');
+    expect(markdownToHtml('20~60 and 30~50, H~2~O, ~~gone~~')).toBe(
+      '<p>20∼60 and 30∼50, H<sub>2</sub>O, <s>gone</s></p>',
+    );
+    expect(markdownToHtml('20~60 and **50~150**')).toBe('<p>20∼60 and <strong>50∼150</strong></p>');
   });
 
   it('absolutizes relative links and images so they survive the paste', () => {
     expect(markdownToHtml('[file](/api/files/code/download/abc)')).toBe(
-      `<p><a href="${new URL('/api/files/code/download/abc', document.baseURI).href}">file</a></p>`,
+      `<p><a href="${new URL('/sub/api/files/code/download/abc', document.baseURI).href}">file</a></p>`,
     );
     expect(markdownToHtml('![chart](/images/chart.png)')).toBe(
-      `<p><img src="${new URL('/images/chart.png', document.baseURI).href}" alt="chart" /></p>`,
+      `<p><img src="${new URL('/sub/images/chart.png', document.baseURI).href}" alt="chart" /></p>`,
+    );
+    expect(markdownToHtml('[chat](/c/new)')).toContain(
+      `href="${new URL('/sub/c/new', document.baseURI).href}"`,
+    );
+    expect(markdownToHtml('[other](/other-app/)')).toContain(
+      `href="${new URL('/other-app/', document.baseURI).href}"`,
+    );
+    expect(markdownToHtml('[ping](/api/ping)')).toContain(
+      `href="${new URL('/api/ping', document.baseURI).href}"`,
     );
   });
 

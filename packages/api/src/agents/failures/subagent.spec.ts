@@ -1,15 +1,25 @@
 import { logger } from '@librechat/data-schemas';
-import { SubagentResolutionError } from '@librechat/agents';
+import {
+  GraphEvents,
+  SubagentResolutionError,
+  getSubagentResolutionFailureMessage,
+} from '@librechat/agents';
 import type { SubagentResolutionDiagnostic } from '@librechat/agents';
 import {
   describeErrorCauses,
   describeStackFrames,
+  redactSubagentFailures,
   findMCPAuthenticationFailure,
   reportSubagentResolutionFailure,
 } from './subagent';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
+import { createMCPLoad } from '~/agents/authority/readiness';
+import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { asMCPLoadError } from '~/agents/remote/mcp';
+import { getMCPRequestContext } from '~/mcp/request';
 
 const SECRET = 'provider-secret-value';
 
@@ -130,7 +140,7 @@ describe('findMCPAuthenticationFailure', () => {
 });
 
 describe('reportSubagentResolutionFailure', () => {
-  it('logs the underlying cause and the MCP server, and keeps the SDK classification', () => {
+  it('logs the underlying cause and the MCP server, and names the cause', () => {
     const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     const error = new Error(`Initialization failed: ${SECRET}`, {
       cause: new ReauthenticationRequiredError('clickhouse-docs', 'expired'),
@@ -138,7 +148,7 @@ describe('reportSubagentResolutionFailure', () => {
 
     const cause = reportSubagentResolutionFailure(diagnostic(), error);
 
-    expect(cause).toBeUndefined();
+    expect(cause).toBe('authentication_required');
     expect(warn).toHaveBeenCalledWith(
       '[subagents] Subagent could not start: an MCP server it uses needs re-authentication',
       {
@@ -198,5 +208,145 @@ describe('reportSubagentResolutionFailure', () => {
       frames: expect.any(Array),
     });
     warn.mockRestore();
+  });
+
+  describe('what the parent agent is told', () => {
+    const child = 'pr-reviewer';
+    const missing = () =>
+      Object.assign(new Error(`Agent "${SECRET}" has no MCP tools`, { cause: new Error(SECRET) }), {
+        code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+      });
+
+    beforeEach(() => {
+      jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    /** The refusal the tool loader throws, after each agent's load ended without its server. */
+    function refuse(...loads: Array<[agentId: string, server: string, signIn: boolean]>): unknown {
+      const req = {};
+      const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+      for (const [agentId, server, signIn] of loads) {
+        createMCPLoad(context).end(agentId, [{ server, listed: false }], signIn ? [server] : []);
+      }
+      return asMCPLoadError(req, missing());
+    }
+
+    it('asks for a sign-in when a server of the subagent needs one', () => {
+      const cause = reportSubagentResolutionFailure(diagnostic(), refuse([child, 'github', true]));
+
+      expect(cause).toBe('authentication_required');
+      expect(getSubagentResolutionFailureMessage('authentication_required')).toBe(
+        'Subagent error: Required tool authentication is incomplete. Complete the sign-in prompt before retrying.',
+      );
+    });
+
+    it('reports missing tools when only another agent of the request needs a sign-in', () => {
+      const error = refuse(['parent', 'github', true], [child, 'search', false]);
+
+      expect(reportSubagentResolutionFailure(diagnostic(), error)).toBe('tools_unavailable');
+      expect(getSubagentResolutionFailureMessage('tools_unavailable')).toBe(
+        'Subagent error: Required tools are unavailable. Retry later.',
+      );
+    });
+
+    it.each([
+      ['missing tools with no server recorded', missing(), 'tools_unavailable'],
+      [
+        'a rejected credential',
+        new MCPAuthenticationRejectedError('github', false),
+        'authentication_required',
+      ],
+      [
+        'a rejection after the connection refreshed',
+        new MCPAuthenticationRejectedError('github', true),
+        'tools_unavailable',
+      ],
+      ['a refresh outage', new MCPAuthenticationRefreshError(), 'tools_unavailable'],
+      [
+        'an expired OpenID session',
+        new OpenIDReauthRequiredError(SECRET),
+        'authentication_required',
+      ],
+      [
+        'a missing upstream token',
+        new OboTokenResolutionError('missing_upstream_token', SECRET),
+        'authentication_required',
+      ],
+      [
+        'a failed token exchange that may pass',
+        new OboTokenResolutionError('exchange_failed', SECRET, true),
+        'tools_unavailable',
+      ],
+      ['a failure outside MCP', new Error(SECRET), undefined],
+      [
+        'a look-alike code',
+        Object.assign(new Error(SECRET), { code: 'MCP_AUTHENTICATION_REJECTED' }),
+        undefined,
+      ],
+    ])('classifies %s', (_label, error, expected) => {
+      expect(reportSubagentResolutionFailure(diagnostic(), error)).toBe(expected);
+    });
+
+    it('says nothing about a sign-in when the subagent was cancelled', () => {
+      expect(
+        reportSubagentResolutionFailure(
+          diagnostic({ aborted: true }),
+          new MCPAuthenticationRejectedError('github', false),
+        ),
+      ).toBeUndefined();
+    });
+  });
+});
+
+describe('redactSubagentFailures', () => {
+  const said = '401 Invalid key AIzaMADEUP-0000000000000';
+  const safe = '401 Invalid key AIza[REDACTED]';
+
+  async function relay(event: string, data: object): Promise<unknown> {
+    const received: unknown[] = [];
+    const handlers = redactSubagentFailures({
+      [event]: {
+        handle: (_name, seen) => {
+          received.push(seen);
+        },
+      },
+    });
+    await handlers?.[event].handle(event, data as never);
+    return received[0];
+  }
+
+  it('removes keys from the update that ends a failed subagent', async () => {
+    const seen = await relay(GraphEvents.ON_SUBAGENT_UPDATE, {
+      phase: 'error',
+      label: `Subagent "reader" errored: ${said}`,
+      data: { message: said },
+    });
+
+    expect(seen).toEqual({
+      phase: 'error',
+      label: `Subagent "reader" errored: ${safe}`,
+      data: { message: safe },
+    });
+  });
+
+  it("removes keys from a nested subagent's result as the child's update carries it", async () => {
+    const step = (output: string) => ({
+      phase: 'run_step_completed',
+      data: { result: { id: 'step', tool_call: { output } } },
+    });
+
+    expect(await relay(GraphEvents.ON_SUBAGENT_UPDATE, step(`Subagent error: ${said}`))).toEqual(
+      step(`Subagent error: ${safe}`),
+    );
+  });
+
+  it('removes keys from the result the parent keeps, and leaves other results alone', async () => {
+    const step = (output: string) => ({ result: { id: 'step', tool_call: { output } } });
+
+    expect(await relay(GraphEvents.ON_RUN_STEP_COMPLETED, step(`Subagent error: ${said}`))).toEqual(
+      step(`Subagent error: ${safe}`),
+    );
+    expect(await relay(GraphEvents.ON_RUN_STEP_COMPLETED, step(said))).toEqual(step(said));
   });
 });

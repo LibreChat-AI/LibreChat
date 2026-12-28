@@ -108,6 +108,8 @@ export type ChatSettings = {
   setIsTemporary: Dispatch<SetStateAction<boolean>>;
   /** Reads the ephemeral agent (tool toggles) staged for a conversation, `null` when none. */
   getEphemeralAgent: (conversationId: string) => TEphemeralAgent | null;
+  /** A hook, stable across renders: a conversation's ephemeral agent and its setter in the host store. */
+  useEphemeralAgentState: (conversationId: string) => EphemeralAgentState;
   /** The conversation open in the added (multi-convo) pane, `null` when there is none. */
   addedConversation: TConversation | null;
   config: ChatConfig;
@@ -121,6 +123,12 @@ export type ChatSettings = {
   /** A hook, stable across renders: a pane's conversation and its setter, for the chat that
    *  renders into that pane. Mounting it registers the pane with the app's pane list. */
   usePaneConversationState: (index: string | number) => PaneConversationState;
+};
+
+/** The ephemeral agent (tool toggles and MCP selection) staged for a conversation, and its setter. */
+export type EphemeralAgentState = {
+  ephemeralAgent: TEphemeralAgent | null;
+  setEphemeralAgent: Dispatch<SetStateAction<TEphemeralAgent | null>>;
 };
 
 /** The conversation a chat pane shows, and the setter that replaces or updates it. */

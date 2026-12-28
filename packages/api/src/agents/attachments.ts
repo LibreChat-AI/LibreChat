@@ -4,6 +4,7 @@ import {
   FileSources,
   EModelEndpoint,
   mergeFileConfig,
+  hasModelReadableText,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { FileRecord, IMongoFile } from '@librechat/data-schemas';
@@ -26,6 +27,7 @@ type AttachmentTelemetryFile = FileWithId & {
   source?: string | null;
   type?: string | null;
   text?: string | null;
+  textFormat?: IMongoFile['textFormat'] | null;
   context?: string | null;
   embedded?: boolean | null;
   llmDeliveryPath?: string | null;
@@ -66,10 +68,10 @@ export function isModelBoundAttachmentFile(
   }
   const source = file.source ?? FileSources.local;
   if (source === FileSources.text) {
-    return typeof file.text === 'string' && file.text.length > 0;
+    return hasModelReadableText(file);
   }
   if (file.llmDeliveryPath === 'text') {
-    return typeof file.text === 'string' && file.text.length > 0;
+    return hasModelReadableText(file);
   }
   if (file.llmDeliveryPath === 'none') {
     return false;
@@ -262,7 +264,8 @@ export function collectAgentAttachmentStats(
     if (!file) {
       continue;
     }
-    const extractedTextChars = typeof file.text === 'string' ? file.text.length : 0;
+    const extractedTextChars =
+      hasModelReadableText(file) && typeof file.text === 'string' ? file.text.length : 0;
     if (file.file_id && seenFileIds.has(file.file_id)) {
       if (options.countRepeatedExtractedText === true) {
         stats.extractedTextChars += extractedTextChars;

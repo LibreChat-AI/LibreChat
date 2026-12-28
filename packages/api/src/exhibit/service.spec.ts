@@ -33,6 +33,7 @@ import type {
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
 import type { ArtifactBuilder } from './builder';
+import type { ViewLinks } from './origin';
 import { createArtifactService, exhibitCapabilities } from './service';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
@@ -58,6 +59,7 @@ let grantPermission: jest.Mock<
 >;
 
 const managers = new Set<string>();
+const linked = new Set<string>();
 /** The program of the Code API, reduced to a script that holds its sources. */
 const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactBuilder['build']>>(
   async (_caller, { files }) => ({
@@ -73,6 +75,10 @@ const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactB
   }),
 );
 const errors = jest.fn();
+const links = jest.fn<ReturnType<ViewLinks>, Parameters<ViewLinks>>(({ artifactId, version }) => ({
+  url: `https://view.example/${artifactId}/${version}`,
+  expiresAt: new Date('2027-01-01'),
+}));
 const onDisk = (filepath: string) => path.join(root, filepath.replace('/uploads/', ''));
 
 /** The local file strategy, reduced to what a store needs, on a real directory. */
@@ -113,7 +119,7 @@ beforeAll(async () => {
   logger.silent = true;
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'exhibit-'));
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   config = await AppService({ config: {} });
@@ -133,13 +139,14 @@ beforeAll(async () => {
     }),
     check: createArtifactAccess({ db, hasCapability }),
     builder: { build },
+    links: {
+      among: async (_config, asked) =>
+        new Set(asked.map(({ artifactId }) => artifactId).filter((id) => linked.has(id))),
+    },
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
-    links: ({ artifactId, version }) => ({
-      url: `https://view.example/${artifactId}/${version}`,
-      expiresAt: new Date('2027-01-01'),
-    }),
+    links,
     service,
   });
 
@@ -174,6 +181,11 @@ beforeAll(async () => {
   router.get('/:id/versions/:number/view', on(handlers.view));
   router.patch('/:id/versions/:number', on(handlers.label));
   router.post('/:id/versions/:number/report', on(handlers.report));
+  router.post('/:id/versions/:number/markup', on(handlers.markup));
+  router.post('/:id/versions/:number/notes', on(handlers.keepNotes));
+  router.get('/:id/notes', on(handlers.listNotes));
+  router.put('/:id/note-names', on(handlers.nameNotes));
+  router.delete('/:id/notes/:noteId', on(handlers.removeNote));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
   app = express();
   app.use(express.json({ limit: '3mb' }));
@@ -190,12 +202,13 @@ beforeEach(async () => {
   settings = {};
   filters = undefined;
   managers.clear();
+  linked.clear();
   jest.clearAllMocks();
   await mongoose.connection.dropDatabase();
   await db.seedDefaultRoles();
 });
 
-type Method = 'get' | 'post' | 'patch' | 'delete';
+type Method = 'get' | 'post' | 'patch' | 'delete' | 'put';
 const newUser = () => new mongoose.Types.ObjectId().toString();
 const call = (user: string, method: Method, url = '', body?: object, tenant?: string) => {
   const sent = request(app)[method](`/a${url}`).set('x-user', user);
@@ -219,6 +232,52 @@ async function create(user: string, body: object = page(), tenant?: string) {
 }
 
 describe('what a signed-in client is told', () => {
+  it('hears of drawing only where that is on', () => {
+    const told = (exhibits: object) =>
+      exhibitCapabilities({ ...config, exhibits: exhibitsConfigSchema.parse(exhibits) })
+        .exhibitsMarkup;
+    expect(told({ enabled: true })).toBeUndefined();
+    expect(told({ enabled: true, markup: { enabled: true } })).toBe(true);
+    expect(told({ enabled: false, markup: { enabled: true } })).toBeUndefined();
+  });
+
+  it('hears of kept notes only where drawing is on as well', () => {
+    const told = (markup: object) =>
+      exhibitCapabilities({
+        ...config,
+        exhibits: exhibitsConfigSchema.parse({ enabled: true, markup }),
+      }).exhibitsNotes;
+    expect(told({ enabled: true })).toBeUndefined();
+    expect(told({ keep: true })).toBeUndefined();
+    expect(told({ enabled: true, keep: true })).toBe(true);
+  });
+
+  it('has limits for kept notes that a deployment can raise only so far', () => {
+    const { markup } = exhibitsConfigSchema.shape;
+    expect(markup.parse(undefined)).toMatchObject({ maxNotes: 500, maxNotesPerPerson: 100 });
+    expect(markup.parse({ keep: true })).toMatchObject({ maxNotes: 500, maxNotesPerPerson: 100 });
+    const isTaken = (limits: object) => markup.safeParse(limits).success;
+    expect(isTaken({ maxNotes: 2_000, maxNotesPerPerson: 500 })).toBe(true);
+    expect([isTaken({ maxNotes: 2_001 }), isTaken({ maxNotesPerPerson: 501 })]).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('has what the browser goes by for live data, only while that is on', () => {
+    const told = (live: object) =>
+      exhibitCapabilities({
+        ...config,
+        exhibits: exhibitsConfigSchema.parse({ enabled: true, live }),
+      }).exhibitsLive;
+    expect(told({ enabled: false, cacheSeconds: 5 })).toBeUndefined();
+    expect(told({ enabled: true })).toEqual({ cacheSeconds: 60, minRefreshSeconds: 60 });
+    expect(told({ enabled: true, cacheSeconds: 0, minRefreshSeconds: 30 })).toEqual({
+      cacheSeconds: 0,
+      minRefreshSeconds: 30,
+    });
+  });
+
   it('gives the largest file in bytes with the library, and nothing without it', () => {
     const on = (settings: object): AppConfig => ({
       ...config,
@@ -393,6 +452,18 @@ describe('lists', () => {
     ]);
   });
 
+  it('says which ones have a public link, only to whoever may share them', async () => {
+    const [owner, reader] = [newUser(), newUser()];
+    const [first, second] = [await create(owner), await create(owner)];
+    await grant(reader, first.artifact._id, AccessRoleIds.ARTIFACT_EDITOR);
+    linked.add(first.artifact.artifactId);
+    const mine = await call(owner, 'get');
+    expect(mine.body.data).toEqual([second.artifact, { ...first.artifact, isLinked: true }]);
+    const shared = await call(reader, 'get', '?scope=all');
+    expect(shared.body.data).toHaveLength(1);
+    expect(JSON.stringify(shared.body)).not.toContain('isLinked');
+  });
+
   it('finds part of a title, taken literally, only in what the person may see', async () => {
     const [user, other] = [newUser(), newUser()];
     for (const title of ['Budget 2026', 'budget (draft)', 'Plan']) {
@@ -489,8 +560,33 @@ const report = {
   failedRequests: [],
   violations: [],
 };
+const drawing = {
+  size: [800, 600],
+  marks: [{ type: 'box', box: [20, 140, 900, 240], element: { name: 'h1#top', text: 'Hi' } }],
+};
+
+const kept = {
+  isNamed: true,
+  size: [800, 600],
+  marks: [
+    { type: 'pin', points: [[500, 250]], scroll: 96, note: 'Bigger' },
+    {
+      type: 'box',
+      points: [
+        [0, 0],
+        [1000, 40],
+      ],
+      scroll: 0,
+      isInPart: true,
+    },
+  ],
+};
 
 describe('access', () => {
+  beforeEach(() => {
+    settings = { markup: { enabled: true, keep: true } };
+  });
+
   const routes: [string, Method, string, object?][] = [
     ['get', 'get', ''],
     ['versions', 'get', '/versions'],
@@ -499,6 +595,10 @@ describe('access', () => {
     ['view', 'get', '/versions/1/view'],
     ['newest', 'get', '/versions/live/view'],
     ['report', 'post', '/versions/1/report', report],
+    ['markup', 'post', '/versions/1/markup', drawing],
+    ['notes', 'get', '/notes'],
+    ['keep', 'post', '/versions/1/notes', kept],
+    ['names', 'put', '/note-names', { isNamed: true }],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
     ['label', 'patch', '/versions/1', { label: 'Final' }],
@@ -508,21 +608,24 @@ describe('access', () => {
   ];
   const all = (status: number) => Object.fromEntries(routes.map(([name]) => [name, status]));
   const looks = { view: 200, newest: 200 };
-  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204, ...looks };
+  const saves = { report: 204, markup: 201 };
+  const seen = { get: 200, versions: 200, version: 200, file: 200, notes: 200 };
+  const reads = { ...seen, ...saves, ...looks };
   const life = { archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([
     ['nobody', null, all(404)],
     ['a viewer', AccessRoleIds.ARTIFACT_VIEWER, { ...all(403), ...reads }],
+    ['a commenter', AccessRoleIds.ARTIFACT_COMMENTER, { ...all(403), ...reads, keep: 201 }],
     [
       'an editor',
       AccessRoleIds.ARTIFACT_EDITOR,
-      { ...all(403), ...reads, rename: 200, publish: 201, label: 200 },
+      { ...all(403), ...reads, keep: 201, rename: 200, publish: 201, label: 200 },
     ],
     [
       'an owner',
       AccessRoleIds.ARTIFACT_OWNER,
-      { ...reads, ...life, rename: 200, publish: 201, label: 200 },
+      { ...reads, ...life, keep: 201, names: 200, rename: 200, publish: 201, label: 200 },
     ],
     ['a manager', 'manager', { ...all(404), ...life, get: 200 }],
   ])('gives %s exactly their routes', async (_name, role, expected) => {
@@ -857,12 +960,12 @@ describe('limits', () => {
   });
 });
 
-describe('content filters', () => {
-  const secret = 'zebra-4711';
-  const rule = {
-    pii: { customPatterns: [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }] },
-  };
+const secret = 'zebra-4711';
+const rule = {
+  pii: { customPatterns: [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }] },
+};
 
+describe('content filters', () => {
   it('applies the rules for files to everything a user stores', async () => {
     const user = newUser();
     const { url } = await create(user);
@@ -1496,5 +1599,609 @@ describe('artifacts that are built', () => {
     settings = { react: { enabled: true }, maxPerUser: 0 };
     expect((await call(newUser(), 'post', '', react())).status).toBe(403);
     expect(build).not.toHaveBeenCalled();
+  });
+});
+
+describe('artifacts that a page shows', () => {
+  const shop = text('index.html', '<a href="https://example.com/shop">Shop</a>');
+  const publish = (user: string, url: string, body: object) =>
+    call(user, 'post', `${url}/versions`, body);
+  const served = async (url: string, version: number) =>
+    db.getServedArtifact({ artifactId: url.slice(1), version });
+  let user: string;
+  let artifact: string;
+
+  beforeEach(async () => {
+    settings = { embeds: { enabled: true }, live: { enabled: true } };
+    user = newUser();
+    artifact = (await create(user)).artifact.artifactId;
+  });
+
+  it('stay with a version until they are changed, and go along into a copy', async () => {
+    const embeds = { sales: { artifact, version: 1 }, news: { artifact, version: 'newest' } };
+    const { version, url } = await create(user, { ...page(), embeds });
+    expect(version.embeds).toEqual(embeds);
+    expect(version.live).toBeUndefined();
+    const second = await publish(user, url, { baseVersion: 1, files: [shop] });
+    expect(second.body.version.embeds).toEqual(embeds);
+    const fewer = { news: embeds.news };
+    const third = await publish(user, url, { baseVersion: 2, embeds: fewer });
+    expect(third.body.version.embeds).toEqual(fewer);
+    const none = await publish(user, url, { baseVersion: 3, embeds: null });
+    expect(none.body.version.embeds).toBeUndefined();
+    const back = await publish(user, url, { baseVersion: 4, from: 1 });
+    expect(back.body.version.embeds).toEqual(embeds);
+    const { data } = (await call(user, 'get', `${url}/versions`)).body;
+    expect(JSON.stringify(data)).not.toContain(artifact);
+    const copied = await call(user, 'post', `${url}/copy`, { version: 1 });
+    expect(copied.body.version.embeds).toEqual(embeds);
+  });
+
+  it('make the page a live one for as long as one of them may be live', async () => {
+    const live = { sales: { artifact, version: 1, live: true } };
+    const { version, url } = await create(user, { ...page([shop]), embeds: live });
+    expect(version).toMatchObject({ embeds: live, live: { calls: {} } });
+    expect((await served(url, 1))?.live?.links).toEqual(['https://example.com/shop']);
+    const kept = await publish(user, url, { baseVersion: 1, live: null });
+    expect(kept.body.version.live).toEqual({ calls: {} });
+    const still = { sales: { artifact, version: 1 } };
+    const changed = await publish(user, url, { baseVersion: 2, embeds: still });
+    expect(changed.body.version.live).toBeUndefined();
+    expect((await served(url, 3))?.live).toBeUndefined();
+
+    settings = { embeds: { enabled: true } };
+    const refused = { error: { code: 'live_disabled' } };
+    expect((await call(user, 'post', '', { ...page(), embeds: live })).body).toEqual(refused);
+    expect((await publish(user, url, { baseVersion: 3, embeds: live })).body).toEqual(refused);
+    /** Also where the page has one already, which itself may stay. */
+    const more = { ...live, second: live.sales };
+    const from = { baseVersion: 3, from: 1 };
+    expect((await publish(user, url, { ...from, embeds: more })).body).toEqual(refused);
+    expect((await publish(user, url, { ...from, embeds: live })).status).toBe(201);
+  });
+
+  it('are ones that the author can open, but only those that change are looked at', async () => {
+    const other = newUser();
+    const { artifactId } = (await create(other)).artifact;
+    const resource = String((await db.getArtifact(artifactId))?._id);
+    const embeds = { sales: { artifact: artifactId, version: 1 } };
+    const refusedFor = (name: string) => ({
+      error: {
+        code: 'invalid_embeds',
+        errors: [
+          {
+            code: 'invalid_embed',
+            message: `embeds.${name}: there is no such artifact or version, or you may not open it`,
+          },
+        ],
+      },
+    });
+    const ways = [
+      embeds.sales,
+      { artifact, version: 9 },
+      { artifact: `artifact_${'x'.repeat(21)}`, version: 'newest' },
+    ];
+    for (const sales of ways) {
+      const refused = await call(user, 'post', '', { ...page(), embeds: { sales } });
+      expect([refused.status, refused.body]).toEqual([400, refusedFor('sales')]);
+    }
+    await grant(user, resource, AccessRoleIds.ARTIFACT_VIEWER);
+    const { url } = await create(user, { ...page(), embeds });
+    await db.deleteAclEntries({ resourceType: ResourceType.ARTIFACT, resourceId: resource });
+    const more = { ...embeds, own: { artifact, version: 1 } };
+    expect((await publish(user, url, { baseVersion: 1, embeds: more })).status).toBe(201);
+    const moved = { sales: { ...embeds.sales, version: 'newest' } };
+    const refused = await publish(user, url, { baseVersion: 2, embeds: moved });
+    expect(refused.body).toEqual(refusedFor('sales'));
+  });
+
+  it('are off unless they are switched on, and stay with versions that have some', async () => {
+    const embeds = { sales: { artifact, version: 1 } };
+    const { url } = await create(user, { ...page(), embeds });
+    settings = {};
+    const refused = await call(user, 'post', '', { ...page(), embeds });
+    expect([refused.status, refused.body]).toEqual([403, { error: { code: 'embeds_disabled' } }]);
+    const edited = await publish(user, url, { baseVersion: 1, files: [shop] });
+    expect(edited.body.version.embeds).toEqual(embeds);
+    expect((await publish(user, url, { baseVersion: 2, embeds: null })).status).toBe(201);
+  });
+
+  it('are refused with the place of each mistake', async () => {
+    settings = { embeds: { enabled: true, maxPerPage: 2 } };
+    const one = { artifact, version: 1 };
+    const document = { title: 'Text', kind: 'document', files: [text('a.md')] };
+    const wrong: [object, unknown, string][] = [
+      [page(), { sales: { artifact: 'https://example.com', version: 1 } }, 'embeds.sales.artifact'],
+      [page(), { sales: { artifact, version: 0 } }, 'embeds.sales.version'],
+      [page(), { sales: { artifact } }, 'embeds.sales.version'],
+      [page(), { sales: { ...one, url: 'x' } }, 'embeds.sales'],
+      [page(), { '../view': one }, 'embeds.../view'],
+      [page(), 'sales', 'embeds'],
+      [page(), { a: one, b: one, c: one }, 'more than 2'],
+      [document, { sales: one }, 'html or react'],
+    ];
+    for (const [body, embeds, message] of wrong) {
+      const refused = await call(user, 'post', '', { ...body, embeds });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toMatchObject({
+        code: 'invalid_embeds',
+        errors: [{ code: 'invalid_embed', message: expect.stringContaining(message) }],
+      });
+    }
+  });
+});
+
+describe('live artifacts', () => {
+  const live = {
+    calls: {
+      sales: {
+        server: 'warehouse',
+        tool: 'run_report',
+        arguments: { 'report.name': 'sales' },
+        params: { region: { type: 'enum', values: ['EU', 'US'] } },
+      },
+    },
+  };
+  const linked = (url: string) => `<a href="${url}">Shop</a>`;
+  const shop = text('index.html', linked('https://example.com/shop'));
+  const liveUrl = (url: string) => `${url}/versions`;
+  /** What the server of the artifact pages gets. */
+  const servedLive = async (url: string, version: number) => {
+    const served = await db.getServedArtifact({ artifactId: url.slice(1), version });
+    return served?.live && { links: served.live.links };
+  };
+
+  beforeEach(() => {
+    settings = { live: { enabled: true }, react: { enabled: true } };
+  });
+
+  it('keeps the calls with a version, and finds the links in its files', async () => {
+    const user = newUser();
+    const { version, url } = await create(user, { ...page([shop]), live });
+    expect(version.live).toEqual(live);
+    expect((await call(user, 'get', url)).body.version.live).toEqual(live);
+    expect(await servedLive(url, 1)).toEqual({ links: ['https://example.com/shop'] });
+    await call(user, 'get', `${url}/versions/1/view`);
+    expect(links.mock.lastCall?.[0]).toMatchObject({ version: 1, live: true });
+  });
+
+  it('hands them on to the next version, with the links of all its files', async () => {
+    const user = newUser();
+    const large = text('big.js', `// https://example.com/big\n${'x'.repeat(70 * KB)}`);
+    const { url } = await create(user, { ...page([shop, large]), live });
+    const second = await call(user, 'post', liveUrl(url), {
+      baseVersion: 1,
+      files: [text('index.html', linked('https://example.com/new'))],
+    });
+    expect(second.body.version.live).toEqual(live);
+    expect(await servedLive(url, 2)).toEqual({
+      links: ['https://example.com/big', 'https://example.com/new'],
+    });
+  });
+
+  it('changes or drops them only with a new version, and brings them back with an old one', async () => {
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    const [other] = Object.values(live.calls);
+    const changed = { calls: { other } };
+    const publish = (body: object) => call(user, 'post', liveUrl(url), body);
+    expect((await publish({ baseVersion: 1, live: changed })).body.version.live).toEqual(changed);
+    expect((await publish({ baseVersion: 2, live: null })).body.version.live).toBeUndefined();
+    expect(await servedLive(url, 3)).toBeUndefined();
+    await call(user, 'get', `${url}/versions/3/view`);
+    expect(links.mock.lastCall?.[0]).not.toHaveProperty('live');
+    expect((await publish({ baseVersion: 3, from: 1 })).body.version.live).toEqual(live);
+    expect((await call(user, 'get', `${url}/versions/1`)).body.version.live).toEqual(live);
+    const { data } = (await call(user, 'get', `${url}/versions`)).body;
+    expect(data).toHaveLength(4);
+    expect(JSON.stringify(data)).not.toContain('warehouse');
+  });
+
+  it('keeps a drawing on it without the words of the page', async () => {
+    settings = { ...settings, markup: { enabled: true } };
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    const saved = await call(user, 'post', `${url}/versions/1/markup`, drawing);
+    const found = await db.getArtifactMarkup({ markupId: saved.body.markupId, user });
+    expect(found?.marks).toEqual([{ ...drawing.marks[0], element: { name: 'h1' } }]);
+  });
+
+  it('takes them along into a copy', async () => {
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    const copied = await call(user, 'post', `${url}/copy`, { version: 1 });
+    expect(copied.body.version.live).toEqual(live);
+    expect(await servedLive(`/${copied.body.artifact.artifactId}`, 1)).toEqual({
+      links: ['https://example.com/shop'],
+    });
+  });
+
+  it('looks for links in the sources of a page that is built, and builds it once', async () => {
+    const user = newUser();
+    const app = text('App.tsx', linked('https://example.com/shop'));
+    const { url } = await create(user, { title: 'Sales', kind: 'react', files: [app], live });
+    const links = ['https://example.com/shop'];
+    expect(await servedLive(url, 1)).toEqual({ links });
+    const files = [text('lib.ts', 'export {}')];
+    expect((await call(user, 'post', liveUrl(url), { baseVersion: 1, files })).status).toBe(201);
+    expect(await servedLive(url, 2)).toEqual({ links });
+    expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  it('is off unless it is switched on, and stays with versions that have calls', async () => {
+    const user = newUser();
+    const { url } = await create(user, { ...page([shop]), live });
+    settings = {};
+    const refused = { error: { code: 'live_disabled' } };
+    const created = await call(user, 'post', '', { ...page(), live });
+    expect([created.status, created.body]).toEqual([403, refused]);
+    const changed = await call(user, 'post', liveUrl(url), { baseVersion: 1, live });
+    expect([changed.status, changed.body]).toEqual([403, refused]);
+    const edited = await call(user, 'post', liveUrl(url), { baseVersion: 1, files: [shop] });
+    expect(edited.body.version.live).toEqual(live);
+    expect(await servedLive(url, 2)).toBeDefined();
+  });
+
+  it('is for pages only, and says what is wrong with a call', async () => {
+    const user = newUser();
+    const document = { title: 'Text', kind: 'document', files: [text('a.md')], live };
+    const wrong = { ...page(), live: { calls: { sales: { server: 'warehouse' } } } };
+    for (const [body, message] of [
+      [document, 'html or react'],
+      [wrong, 'live.calls.sales.tool'],
+    ] as const) {
+      const refused = await call(user, 'post', '', body);
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toMatchObject({
+        code: 'invalid_live',
+        errors: [{ code: 'invalid_call', message: expect.stringContaining(message) }],
+      });
+    }
+    expect(await mongoose.models.Artifact.countDocuments()).toBe(0);
+  });
+
+  it('keeps no words of the page in a report', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user, { ...page([shop]), live });
+    const report = {
+      renderId: 'one',
+      status: 'errors',
+      errors: [{ message: 'balance-4711' }],
+      failedRequests: [],
+      violations: [],
+    };
+    expect((await call(user, 'post', `${url}/versions/1/report`, report)).status).toBe(204);
+    const key = { artifactId: artifact.artifactId, number: 1, user, ask: 'one' };
+    const { report: kept } = await db.getArtifactAnswer(key);
+    expect(kept).toMatchObject({ status: 'errors', errors: [{ message: expect.any(String) }] });
+    expect(JSON.stringify(kept)).not.toContain('4711');
+  });
+
+  it('lets the content filters read the calls', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const calls = { sales: { ...live.calls.sales, arguments: { note: secret } } };
+    filters = { files: rule };
+    for (const [target, body] of [
+      ['', page()],
+      [liveUrl(url), { baseVersion: 1 }],
+    ] as const) {
+      const refused = await call(user, 'post', target, { ...body, live: { calls } });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toBe('content_filter_block');
+    }
+  });
+});
+
+describe('a drawing', () => {
+  const draw = (user: string, url: string, body: object = drawing, number = 1) =>
+    call(user, 'post', `${url}/versions/${number}/markup`, body);
+
+  it('is kept for whoever drew it, and only for this artifact', async () => {
+    settings = { markup: { enabled: true } };
+    const user = newUser();
+    const { url, artifact } = await create(user);
+    const { status, body } = await draw(user, url);
+    expect(status).toBe(201);
+    expect(body).toEqual({ markupId: expect.stringMatching(/^mk_[0-9a-f]{16}$/) });
+    const as = (id: string) => ({
+      user: { id, role: SystemRoles.USER, idOnTheSource: null },
+      config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+    });
+    const { artifactId } = artifact;
+    expect(await service.findMarkup(as(user), artifactId, body.markupId)).toMatchObject({
+      number: 1,
+      size: drawing.size,
+      marks: drawing.marks,
+    });
+    expect(await service.findMarkup(as(user), 'another', body.markupId)).toBeNull();
+    expect(await service.findMarkup(as(newUser()), artifactId, body.markupId)).toBeNull();
+    settings = {};
+    expect(await service.findMarkup(as(user), artifactId, body.markupId)).toBeNull();
+  });
+
+  it('is refused where drawing is off, and says nothing of what cannot be seen', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const refused = await draw(user, url);
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ error: { code: 'markup_disabled' } });
+    expect((await draw(newUser(), url)).body).toEqual(notFound);
+    settings = { markup: { enabled: true } };
+    expect((await draw(user, url, drawing, 9)).body).toEqual({
+      error: { code: 'version_not_found' },
+    });
+    expect((await draw(user, url, { size: [1, 1], marks: [] })).status).toBe(400);
+  });
+
+  it('ends when the deployment says so', async () => {
+    settings = { markup: { enabled: true, retentionDays: 2 } };
+    const user = newUser();
+    const { url } = await create(user);
+    await draw(user, url);
+    const row = await mongoose.models.ArtifactMarkup.findOne();
+    const days = (row.endsAt.getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(1.9);
+    expect(days).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('kept notes', () => {
+  beforeEach(() => {
+    settings = { markup: { enabled: true, keep: true } };
+  });
+
+  const keep = (user: string, url: string, body: object = kept, number = 1) =>
+    call(user, 'post', `${url}/versions/${number}/notes`, body);
+  const list = async (user: string, url: string) =>
+    (await call(user, 'get', `${url}/notes`)).body.notes;
+
+  async function named(name: string): Promise<string> {
+    const id = newUser();
+    await mongoose.models.User.create({ _id: id, name, email: `${id}@example.com` });
+    return id;
+  }
+
+  it('are read by everybody with a grant, with the name of who wrote them', async () => {
+    const [owner, commenter, viewer] = [await named('Olga'), await named('Carl'), newUser()];
+    const { url, artifact } = await create(owner);
+    await grant(commenter, artifact._id, AccessRoleIds.ARTIFACT_COMMENTER);
+    await grant(viewer, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    expect(artifact).not.toHaveProperty('isNoted');
+    const { status, body } = await keep(commenter, url);
+    expect(status).toBe(201);
+    const about = {
+      size: kept.size,
+      version: 1,
+      author: 'Carl',
+      noteId: expect.stringMatching(/^nt_[0-9a-f]{16}$/),
+      createdAt: expect.any(String),
+    };
+    const notes = kept.marks.map((mark) => ({ ...mark, ...about, isOwn: true }));
+    expect(body).toEqual({ notes });
+    const others = notes.map((note) => ({ ...note, isOwn: false }));
+    expect(await list(viewer, url)).toEqual(others);
+    expect(JSON.stringify(await list(viewer, url))).not.toContain(commenter);
+    expect((await call(viewer, 'get', url)).body.artifact.isNoted).toBe(true);
+    /** Who only manages artifacts is told nothing about the content. */
+    const manager = newUser();
+    managers.add(manager);
+    expect((await call(manager, 'get', url)).body.artifact).not.toHaveProperty('isNoted');
+  });
+
+  it('have no depth where they do not scroll with the page', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const pin = { ...kept.marks[0], isFixed: true };
+    const marks = [pin, { ...pin, isInPart: true }];
+    const { status, body } = await keep(user, url, { ...kept, marks });
+    expect(status).toBe(201);
+    expect(body.notes).toMatchObject([
+      { isFixed: true, scroll: 0 },
+      { isFixed: true, isInPart: true, scroll: 96 },
+    ]);
+  });
+
+  it('can be deleted by their author and by editors, also after the right to comment ended', async () => {
+    const [owner, author, other] = [newUser(), newUser(), newUser()];
+    const { url, artifact } = await create(owner);
+    await grant(author, artifact._id, AccessRoleIds.ARTIFACT_COMMENTER);
+    await grant(other, artifact._id, AccessRoleIds.ARTIFACT_COMMENTER);
+    const [{ noteId }, { noteId: second }] = (await keep(author, url)).body.notes;
+    const remove = (user: string, id: string) => call(user, 'delete', `${url}/notes/${id}`);
+    const refused = await remove(other, noteId);
+    expect([refused.status, refused.body]).toEqual([404, { error: { code: 'note_not_found' } }]);
+    expect((await remove(newUser(), noteId)).body).toEqual(notFound);
+    await mongoose.models.AclEntry.updateOne(
+      { principalId: new mongoose.Types.ObjectId(author) },
+      { permBits: 1 },
+    );
+    expect((await keep(author, url)).body).toEqual(forbidden);
+    expect((await remove(author, noteId)).status).toBe(204);
+    expect((await remove(author, noteId)).status).toBe(404);
+    expect((await remove(owner, second)).status).toBe(204);
+    expect((await call(owner, 'get', url)).body.artifact).not.toHaveProperty('isNoted');
+  });
+
+  it('are neither kept, read nor deleted where that is off, and come back with it', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const [{ noteId }] = (await keep(user, url)).body.notes;
+    for (const markup of [{ enabled: true }, { enabled: false, keep: true }]) {
+      settings = { markup };
+      const answers = await Promise.all([
+        keep(user, url),
+        call(user, 'get', `${url}/notes`),
+        call(user, 'delete', `${url}/notes/${noteId}`),
+      ]);
+      for (const { status, body } of answers) {
+        expect([status, body]).toEqual([403, { error: { code: 'markup_disabled' } }]);
+      }
+      expect((await call(newUser(), 'get', `${url}/notes`)).body).toEqual(notFound);
+    }
+    settings = { markup: { enabled: true, keep: true } };
+    expect(await list(user, url)).toHaveLength(2);
+  });
+
+  describe('without names', () => {
+    const name = (user: string, url: string, isNamed: boolean) =>
+      call(user, 'put', `${url}/note-names`, { isNamed });
+    const unnamed = { ...kept, isNamed: false };
+    type Shown = { author?: string; reader?: number; isUnnamed?: true; createdAt: string };
+    const who = async (user: string, url: string) =>
+      (await list(user, url)).map(({ author, reader, isUnnamed }: Shown) =>
+        isUnnamed ? (reader ?? 'somebody') : author,
+      );
+
+    async function shared() {
+      const people = await Promise.all(['Olga', 'Edda', 'Carl', 'Vera'].map(named));
+      const [owner, editor, commenter, viewer] = people;
+      const { url, artifact } = await create(owner);
+      await grant(editor, artifact._id, AccessRoleIds.ARTIFACT_EDITOR);
+      await grant(commenter, artifact._id, AccessRoleIds.ARTIFACT_COMMENTER);
+      await grant(viewer, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+      return { url, owner, editor, commenter, viewer, people };
+    }
+
+    it('tell nobody who wrote them, or at what time, the owner included', async () => {
+      const { url, owner, editor, commenter, people } = await shared();
+      expect((await name(owner, url, false)).body.hidesNames).toBe(true);
+      const answers = [
+        await keep(commenter, url, unnamed),
+        await keep(editor, url, unnamed),
+        ...(await Promise.all(people.map((person) => call(person, 'get', `${url}/notes`)))),
+      ];
+      for (const { status, body } of answers) {
+        expect(status).toBeLessThan(300);
+        const said = JSON.stringify(body);
+        for (const secret of [...people, 'Olga', 'Edda', 'Carl', 'Vera']) {
+          expect(said).not.toContain(secret);
+        }
+        for (const { createdAt } of body.notes) {
+          expect(createdAt).toMatch(/^\d{4}-\d\d-\d\d$/);
+        }
+      }
+      expect(await who(owner, url)).toEqual([1, 1, 2, 2]);
+      const own = (await list(commenter, url)).map(({ isOwn }: { isOwn: boolean }) => isOwn);
+      expect(own).toEqual([true, true, false, false]);
+    });
+
+    it('stay so when names are shown again, and hide the names of older ones without a number', async () => {
+      const { url, owner, commenter, viewer } = await shared();
+      await keep(commenter, url);
+      expect(await who(viewer, url)).toEqual(['Carl', 'Carl']);
+      await name(owner, url, false);
+      await keep(commenter, url, unnamed);
+      expect(await who(viewer, url)).toEqual(['somebody', 'somebody', 1, 1]);
+      for (const isNamed of [true, false, true]) {
+        expect((await name(owner, url, isNamed)).status).toBe(200);
+      }
+      expect(await who(viewer, url)).toEqual(['Carl', 'Carl', 1, 1]);
+      expect((await call(viewer, 'get', url)).body.artifact).not.toHaveProperty('hidesNames');
+    });
+
+    it('are not kept in another way than their author was told', async () => {
+      const { url, owner, commenter } = await shared();
+      const changed = [409, { error: { code: 'names_changed' } }];
+      const early = await keep(commenter, url, unnamed);
+      expect([early.status, early.body]).toEqual(changed);
+      await name(owner, url, false);
+      const late = await keep(commenter, url);
+      expect([late.status, late.body]).toEqual(changed);
+      expect(await list(owner, url)).toEqual([]);
+      const { isNamed: _isNamed, ...untold } = kept;
+      expect((await keep(commenter, url, untold)).status).toBe(400);
+    });
+
+    it('are for whoever may share the artifact to decide, while notes are on', async () => {
+      const { url, owner, editor, commenter } = await shared();
+      for (const person of [editor, commenter]) {
+        expect((await name(person, url, false)).body).toEqual(forbidden);
+      }
+      expect((await name(newUser(), url, false)).body).toEqual(notFound);
+      expect((await call(owner, 'put', `${url}/note-names`, { isNamed: 'no' })).status).toBe(400);
+      settings = { markup: { enabled: true } };
+      expect((await name(owner, url, false)).status).toBe(403);
+    });
+  });
+
+  it('take nothing that a page could have written', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const [pin] = kept.marks;
+    const last = await keep(user, url, { ...kept, marks: [{ ...pin, scroll: 32_760 }] });
+    expect(last.status).toBe(201);
+    await call(user, 'delete', `${url}/notes/${last.body.notes[0].noteId}`);
+    const wrong: object[] = [
+      { ...pin, element: { name: 'h1', text: 'Hi' } },
+      { ...pin, points: [['PRIVATE', 1]] },
+      { ...pin, points: [[500.5, 250]] },
+      { ...pin, points: [[500, 250, 1]] },
+      {
+        ...pin,
+        points: [
+          [500, 250],
+          [1, 1],
+        ],
+      },
+      { ...pin, scroll: 97 },
+      { ...pin, scroll: -8 },
+      { ...pin, scroll: 32_768 },
+      { ...pin, scroll: 'PRIVATE' },
+      { ...pin, isInPart: 'PRIVATE' },
+      { ...pin, isFixed: 'PRIVATE' },
+      { ...pin, type: 'pen' },
+      { ...pin, note: 'x'.repeat(501) },
+    ];
+    for (const mark of wrong) {
+      const { status, body } = await keep(user, url, { ...kept, marks: [mark] });
+      expect([status, body]).toEqual([400, { error: { code: 'invalid_request' } }]);
+    }
+    expect((await keep(user, url, { ...kept, page: 'PRIVATE' })).status).toBe(400);
+    expect((await keep(user, url, { ...kept, marks: [] })).status).toBe(400);
+    expect(await list(user, url)).toEqual([]);
+  });
+
+  it('keep the words of a person without signs that hide or turn them', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    const marks = ['a\u202eb\nc', ' \u0000 '].map((note) => ({ ...kept.marks[0], note }));
+    const { notes } = (await keep(user, url, { ...kept, marks })).body;
+    expect(notes.map(({ note }: { note?: string }) => note)).toEqual(['a b c', undefined]);
+  });
+
+  it('are refused by the content filters before they are stored', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    filters = { files: rule };
+    const refused = await keep(user, url, {
+      ...kept,
+      marks: [{ ...kept.marks[0], note: secret }],
+    });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toBe('content_filter_block');
+    expect(await list(user, url)).toEqual([]);
+  });
+
+  it('stay with their version, and do not come along into a copy', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    await keep(user, url);
+    expect((await keep(user, url, kept, 9)).body).toEqual({ error: { code: 'version_not_found' } });
+    await call(user, 'post', `${url}/versions`, { baseVersion: 1, files: [text('b.css')] });
+    const { notes } = (await keep(user, url, kept, 2)).body;
+    expect(notes.map(({ version }: { version: number }) => version)).toEqual([1, 1, 2, 2]);
+    const { artifact } = (await call(user, 'post', `${url}/copy`, { version: 1 })).body;
+    expect(artifact).not.toHaveProperty('isNoted');
+    expect(await list(user, `/${artifact.artifactId}`)).toEqual([]);
+  });
+
+  it('say that the artifact is full', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    settings = { markup: { enabled: true, keep: true, maxNotesPerPerson: 2 } };
+    expect((await keep(user, url)).status).toBe(201);
+    const refused = await keep(user, url);
+    expect([refused.status, refused.body]).toEqual([409, { error: { code: 'notes_full' } }]);
   });
 });

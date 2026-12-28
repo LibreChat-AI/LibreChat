@@ -3108,6 +3108,26 @@ describe('createRolePermissionsUpdateHandler', () => {
     ]);
   });
 
+  it('leaves the lookups alone when a scope that was already on is sent again', async () => {
+    const { deps, handler } = setup(
+      mockRole({
+        name: 'USER',
+        permissions: {
+          PROMPTS: { SHARE: true, SHARE_GROUPS: true },
+          PEOPLE_PICKER: { VIEW_USERS: false, VIEW_GROUPS: false, VIEW_ROLES: false },
+        },
+      } as Partial<IRole>),
+    );
+    const { req, res, status } = createSendReqRes({ SHARE: false, SHARE_GROUPS: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(deps.setRolePermissions.mock.calls.map(([, type, flags]) => [type, flags])).toEqual([
+      ['PROMPTS', { SHARE: false, SHARE_GROUPS: true }],
+    ]);
+  });
+
   it('carries a legacy top-level picker into the lookup write', async () => {
     const { deps, handler } = setup(
       mockRole({

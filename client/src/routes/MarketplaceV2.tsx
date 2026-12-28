@@ -3,10 +3,12 @@ import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import MarketplaceV1, { MarketplaceHostProvider } from './Marketplace';
 import { useGetStartupConfig, useGetRole } from '~/data-provider';
+import { TableSkeletons } from '~/components/Workspace/Skeletons';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import Marketplace from '~/components/Marketplace/Marketplace';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import WorkspaceShell from '~/components/Workspace/Shell';
 import { SidePanelGroup } from '~/components/SidePanel';
 import Review from '~/components/Marketplace/Review';
 import Detail from '~/components/Marketplace/Detail';
@@ -22,7 +24,7 @@ function Shell({
   trigger = true,
 }: {
   children: React.ReactNode;
-  /** Pages with their own heading put the sidebar trigger beside it instead. */
+  /** A page with a heading of its own puts the sidebar trigger beside it instead. */
   trigger?: boolean;
 }) {
   const small = useDrawerViewport();
@@ -101,8 +103,7 @@ export default function MarketplaceRoute() {
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6">
           <Skeleton className="h-7 w-48" />
           <Skeleton className="h-9 w-full" />
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
+          <TableSkeletons listing />
         </div>
       </div>
     );
@@ -126,5 +127,18 @@ export default function MarketplaceRoute() {
     const search = next.toString();
     return <Navigate to={`${MARKETPLACE_PATH}${search ? `?${search}` : ''}`} replace />;
   }
-  return <Shell trigger={false}>{slug ? <Detail /> : <Marketplace />}</Shell>;
+  if (slug) {
+    return (
+      <Shell trigger={false}>
+        <Detail />
+      </Shell>
+    );
+  }
+  return (
+    <MarketplaceHostProvider>
+      <WorkspaceShell section="marketplace" title={localize('com_marketplace_title')}>
+        <Marketplace />
+      </WorkspaceShell>
+    </MarketplaceHostProvider>
+  );
 }

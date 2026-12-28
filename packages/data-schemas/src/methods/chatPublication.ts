@@ -1,9 +1,11 @@
 import type { Types } from 'mongoose';
+import type { IndexedModel } from '~/utils/retry';
 import { getTenantId, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
 import { repairResponsePublications } from './responseRepair';
 import { startStorageRepair } from '~/utils/storageRepair';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 import logger from '~/config/winston';
 
 export interface ChatPublication {
@@ -45,6 +47,14 @@ export interface ChatPublicationMethods {
   repairChatPublications(limit: number): Promise<void>;
   startChatPublicationRecovery(): () => Promise<void>;
 }
+const pendingChats = (mongoose: typeof import('mongoose')) =>
+  mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
+
+export const publicationRepairIndex = (mongoose: typeof import('mongoose')): IndexedModel =>
+  collectionIndex('chatpublicationrepairs.checkAfter', () => pendingChats(mongoose), {
+    checkAfter: 1,
+  });
+
 export function createChatPublicationMethods(
   mongoose: typeof import('mongoose'),
 ): ChatPublicationMethods {
@@ -59,18 +69,9 @@ export function createChatPublicationMethods(
       chatPublishedTickets?: string[];
       chatMembershipRevision?: number;
     }>('conversations');
-  const pending = () => mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
-  let ready: Promise<unknown> | undefined;
-  function ensureIndex() {
-    ready ??= buildIndexWithRetry(
-      () => pending().createIndex({ checkAfter: 1 }),
-      'chatpublicationrepairs.checkAfter',
-    ).catch((error) => {
-      ready = undefined;
-      throw error;
-    });
-    return ready;
-  }
+  const pending = () => pendingChats(mongoose);
+  /** The index only speeds up the repair scan, so no reservation or repair is refused for it. */
+  const ensureIndex = createOptionalIndexGate(() => publicationRepairIndex(mongoose));
   async function revoke(user: string, publication: ChatPublication, tenantId: string | null) {
     const scope = {
       _id: new mongoose.Types.ObjectId(publication.target),

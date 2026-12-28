@@ -1,6 +1,8 @@
 const {
   createChannelHandlers,
   verifySlackChannelToken,
+  createSlackAppCheck,
+  decryptCredential,
   createChannelRunHandlers,
   createChannelProvenance,
   createChannelExecutionAdapter,
@@ -15,6 +17,7 @@ const {
   createChannelArtifactReader,
   createChannelArtifactService,
   createChannelInboundFileService,
+  createOwnedFileWriter,
   createChannelCleanupRuntime,
   createChannelSummaryService,
   createChannelSummaryTraceResolver,
@@ -36,7 +39,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const backgroundSignIn = require('./BackgroundSignIn');
 const readSlackProfile = require('./SlackProfile');
 const db = require('~/models');
-const { storage, authority, responseCredentials, policy } = require('./ChannelAuthority');
+const { storage, text, authority, responseCredentials, policy } = require('./ChannelAuthority');
 const { channelName, permalink } = require('./SlackWorkspaceAdmin');
 const {
   readBackgroundResponse,
@@ -100,7 +103,11 @@ const inboundFiles = createChannelInboundFileService({
   getConfig: policy.runConfig,
   getAgent: (id) => db.getAgent({ id }),
   getStrategyFunctions,
-  createFile: db.createFile,
+  createFile: createOwnedFileWriter({
+    createFile: db.createFile,
+    isOwnerActive: db.isAgentTriggerPrincipalActive,
+    removeRecord: db.deleteFile,
+  }),
   deleteFile: db.deleteFile,
   findFileById: db.findFileById,
 });
@@ -112,11 +119,13 @@ const runs = createChannelRunHandlers({
   inboundFiles,
   assistantContext,
   storage,
+  text,
   guard: handlers.service,
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   getLeaseMs: async () => (await getChannelConfig()).leaseMs,
   resolvePrincipal: authority.resolvePrincipal,
   requireSignIn: backgroundSignIn.requireInChannel,
+  readSlackProfile,
   advance: execution.advance,
   summarize: summary.summarize,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,
@@ -145,6 +154,13 @@ const home = createSlackChannelHomeHandlers({
 const cleanup = createChannelCleanupRuntime({
   storage,
   channels: db,
+  checkApps: createSlackAppCheck({
+    channels: db,
+    decrypt: decryptCredential,
+    verify: verifySlackChannelToken,
+    onError: (error) =>
+      logger.warn('[Channels] Slack app check failed', getSafeErrorMetadata(error)),
+  }),
   resolvePrincipal: authority.resolvePrincipal,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,
   deleteApiKey: db.deleteAgentApiKey,

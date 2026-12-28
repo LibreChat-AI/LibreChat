@@ -29,7 +29,7 @@ const createdKey = {
 
 function openManageDialog() {
   const utils = render(<ApiKeys />);
-  fireEvent.click(utils.getByRole('button', { name: 'Agent API Keys' }));
+  fireEvent.click(utils.getByRole('button', { name: 'Agent API keys' }));
   return utils;
 }
 
@@ -52,8 +52,8 @@ describe('ApiKeys', () => {
   it('renders a manage trigger without opening the dialog', () => {
     const { getByText, getByRole, queryByRole } = render(<ApiKeys />);
     expect(getByText('Manage')).toBeInTheDocument();
-    expect(getByRole('button', { name: 'Agent API Keys' })).toBeInTheDocument();
-    expect(queryByRole('heading', { name: 'Agent API Keys' })).not.toBeInTheDocument();
+    expect(getByRole('button', { name: 'Agent API keys' })).toBeInTheDocument();
+    expect(queryByRole('heading', { name: 'Agent API keys' })).not.toBeInTheDocument();
   });
 
   it('opens the management dialog with the empty state', () => {
@@ -73,16 +73,16 @@ describe('ApiKeys', () => {
 
   it('opens the create dialog from within the management dialog', () => {
     const { getAllByRole, getByRole } = openManageDialog();
-    fireEvent.click(getAllByRole('button', { name: 'Create API Key' })[0]);
-    expect(getByRole('heading', { name: 'Create API Key' })).toBeInTheDocument();
+    fireEvent.click(getAllByRole('button', { name: 'Create API key' })[0]);
+    expect(getByRole('heading', { name: 'Create API key' })).toBeInTheDocument();
   });
 
   it('walks through create -> reveal -> close', async () => {
     const { getAllByRole, getByRole, getByLabelText, getByDisplayValue, queryByRole } =
       openManageDialog();
-    fireEvent.click(getAllByRole('button', { name: 'Create API Key' })[0]);
+    fireEvent.click(getAllByRole('button', { name: 'Create API key' })[0]);
 
-    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'CI key' } });
+    fireEvent.change(getByLabelText('Key name'), { target: { value: 'CI key' } });
     fireEvent.click(getByRole('button', { name: 'Create' }));
 
     await waitFor(() =>
@@ -102,7 +102,7 @@ describe('ApiKeys', () => {
     const mutateAsync = jest.fn();
     mockCreate.mockReturnValue({ mutateAsync, isLoading: false });
     const { getAllByRole, getByRole } = openManageDialog();
-    fireEvent.click(getAllByRole('button', { name: 'Create API Key' })[0]);
+    fireEvent.click(getAllByRole('button', { name: 'Create API key' })[0]);
     fireEvent.click(getByRole('button', { name: 'Cancel' }));
     expect(mutateAsync).not.toHaveBeenCalled();
   });
@@ -111,7 +111,7 @@ describe('ApiKeys', () => {
     const { getByRole, getAllByRole } = openManageDialog();
     const dialog = getByRole('dialog');
     expect(dialog).toHaveClass('grid-cols-1');
-    const footerCreateButton = getAllByRole('button', { name: 'Create API Key' }).slice(-1)[0];
+    const footerCreateButton = getAllByRole('button', { name: 'Create API key' }).slice(-1)[0];
     expect(footerCreateButton).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
     expect(footerCreateButton.parentElement).toHaveClass('flex-wrap', 'min-w-0');
   });

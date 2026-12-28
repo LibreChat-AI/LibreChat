@@ -107,6 +107,7 @@ export const LangSelector = ({
     { value: 'bs', label: localize('com_nav_lang_bosnian') },
     { value: 'da-DK', label: localize('com_nav_lang_danish') },
     { value: 'de-DE', label: localize('com_nav_lang_german') },
+    { value: 'el', label: localize('com_nav_lang_greek') },
     { value: 'es-ES', label: localize('com_nav_lang_spanish') },
     { value: 'ca-ES', label: localize('com_nav_lang_catalan') },
     { value: 'et-EE', label: localize('com_nav_lang_estonian') },

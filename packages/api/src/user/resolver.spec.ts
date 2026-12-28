@@ -17,6 +17,7 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
     invalidateCachedTools: jest.fn().mockResolvedValue(undefined),
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
+    getFileDeleter: jest.fn(),
     deleteSharedLinks: jest.fn(),
     deleteSubscriptions: jest.fn(),
     withdrawTokenConnections: jest.fn(),
@@ -47,6 +48,21 @@ describe('createErasureResolver', () => {
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
     expect(result.deps.deleteSharedLinks).toBe(deps.deleteSharedLinks);
     expect(result.deps.withdrawTokenConnections).toBe(deps.withdrawTokenConnections);
+  });
+
+  it('removes the avatar through the strategy the caller falls back to', async () => {
+    const deleteFile = jest.fn();
+    const getFileDeleter = jest.fn(() => deleteFile);
+    const { deps } = createDeps({ fallbackFileStrategy: 'firebase', getFileDeleter });
+    const { deps: erasure } = await createErasureResolver(deps)({
+      ...target,
+      profile: { avatar: 'https://storage.example.com/images/user-1/avatar-1.png' },
+    });
+
+    await erasure.deleteAvatar?.();
+
+    expect(getFileDeleter).toHaveBeenCalledWith('firebase');
+    expect(deleteFile).toHaveBeenCalled();
   });
 
   it('passes the loaded external identity so principal resolution does not re-read the user', async () => {

@@ -158,6 +158,8 @@ function makeDeps(abort?: Partial<AbortResult>): {
       getPrivateMessageTexts: jest.fn(async () => []),
     },
     getConvo: jest.fn(async () => null),
+    runs: { abort: jest.fn(async () => true) },
+    settleEvent: jest.fn(async () => true),
     restoreEventProject: jest.fn(),
     saveConvo: jest.fn(async (_ctx: unknown, convo: unknown) => {
       calls.convos.push(convo);
@@ -200,11 +202,88 @@ describe('canStopGeneration', () => {
 });
 
 describe('stopGeneration', () => {
+  describe('for a run that failed and nobody stopped', () => {
+    const failure = { notice: 'notice', error: 'gone' };
+    const transform = (deps: StopGenerationDeps, created: boolean, content: object[]) =>
+      jest
+        .mocked(deps.jobs.abortJob)
+        .mock.calls[0][1]?.transformAbortContent?.(
+          content as Parameters<
+            NonNullable<
+              NonNullable<Parameters<typeof deps.jobs.abortJob>[1]>['transformAbortContent']
+            >
+          >[0],
+          makeJobData({ createdEventEmitted: created }),
+        );
+
+    it('closes the answer with the notice, and leaves nothing of a run that showed nothing', async () => {
+      const { deps } = makeDeps();
+      await stopGeneration(input({ failure }), deps);
+      const text = { type: 'text', text: 'partial' };
+      const error = { type: 'error', error: 'notice' };
+      expect(deps.jobs.abortJob).toHaveBeenCalledWith(
+        'convo-1',
+        expect.objectContaining({ failed: true }),
+      );
+      expect(transform(deps, true, [text])).toEqual([text, error]);
+      expect(transform(deps, true, [])).toEqual([error]);
+      expect(transform(deps, false, [])).toEqual([]);
+    });
+
+    it('records a scheduled run as failed', async () => {
+      const { deps } = makeDeps();
+      const metadata = {
+        userId: 'user-1',
+        conversationId: 'convo-1',
+        scheduleId: 'schedule',
+        scheduledFor: '2026-01-01T00:00:00.000Z',
+      };
+      await stopGeneration(input({ job: makeJob({ metadata }), failure }), deps);
+      expect(deps.schedules.acknowledgeScheduledStopPersistence).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settle: { status: 'error', error: 'gone', conversationId: 'convo-1' },
+        }),
+      );
+    });
+  });
+
   it("refuses another user's generation without touching the job", async () => {
     const { deps } = makeDeps();
     const result = await stopGeneration(input({ user: { id: 'intruder' } }), deps);
     expect(result).toEqual({ ok: false, error: { code: 'unauthorized' } });
     expect(deps.jobs.abortJob).not.toHaveBeenCalled();
+  });
+
+  it('stops an event run also when the mark that a person did cannot be written', async () => {
+    const { deps } = makeDeps();
+    const trigger = {
+      subject: { kind: 'subscription', id: 'sub-1' },
+      delivery: { key: 'd1', event: { id: 'e1', type: 'demo', occurredAt: CREATED } },
+    };
+    const job = makeJob({
+      metadata: { userId: 'user-1', conversationId: 'convo-1', trigger },
+    } as Partial<GenerationJob>);
+    jest.mocked(deps.runs.abort).mockRejectedValueOnce(new Error('store down'));
+    await expect(stopGeneration(input({ job }), deps)).resolves.toMatchObject({ ok: true });
+    expect(deps.runs.abort).toHaveBeenCalledWith(trigger, 'stop');
+  });
+
+  it('ends the run of an event that waited for approval, which no turn is left to do', async () => {
+    const trigger = {
+      subject: { kind: 'subscription', id: 'sub-1' },
+      delivery: { key: 'd1', event: { id: 'e1', type: 'demo', occurredAt: CREATED } },
+    };
+    const metadata = { userId: 'user-1', conversationId: 'convo-1', trigger };
+    const stopAt = async (status: string) => {
+      const { deps } = makeDeps();
+      const job = makeJob({ status, metadata } as Partial<GenerationJob>);
+      await expect(stopGeneration(input({ job }), deps)).resolves.toMatchObject({ ok: true });
+      return jest.mocked(deps.settleEvent).mock.calls;
+    };
+    expect(await stopAt('running')).toEqual([]);
+    const [[run]] = await stopAt('requires_action');
+    expect(run).toMatchObject({ status: 'interrupted', jobCreatedAt: CREATED });
+    expect(run.executionContext?.source).toMatchObject({ subject: trigger.subject });
   });
 
   it('refuses a replaced epoch before any side effect', async () => {

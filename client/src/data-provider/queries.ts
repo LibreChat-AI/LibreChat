@@ -479,7 +479,8 @@ export const useGetPromptGroup = (
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
-      refetchOnMount: false,
+      /* A refusal or failure is asked about again: it may no longer hold. */
+      refetchOnMount: (query) => query.state.status === 'error',
       retry: false,
       ...config,
       enabled: config?.enabled !== undefined ? config.enabled : true,

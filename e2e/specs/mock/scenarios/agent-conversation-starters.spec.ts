@@ -75,7 +75,7 @@ const addStarter = async (form: Locator, text: string) => {
   await draft.fill(text);
   await draft.press('Enter');
   await expect(
-    form.getByRole('textbox', { name: /^Conversation Starters \d+$/ }).last(),
+    form.getByRole('textbox', { name: /^Conversation starters \d+$/ }).last(),
   ).toHaveValue(text);
 };
 
@@ -90,7 +90,7 @@ test.describe('agent conversation starters', () => {
 
     try {
       let form = await openAgentBuilder(page);
-      const createNew = form.getByRole('button', { name: 'Create New Agent' });
+      const createNew = form.getByRole('button', { name: 'Create new agent' });
       if (await createNew.isVisible().catch(() => false)) {
         await createNew.click();
       }
@@ -177,7 +177,7 @@ test.describe('agent conversation starters', () => {
       for (const starter of stored) {
         await form.getByRole('button', { name: `Delete: ${starter}`, exact: true }).click();
       }
-      await expect(form.getByRole('textbox', { name: /^Conversation Starters \d+$/ })).toHaveCount(
+      await expect(form.getByRole('textbox', { name: /^Conversation starters \d+$/ })).toHaveCount(
         0,
       );
       await saveAgent(form, agentId);
@@ -212,11 +212,11 @@ test.describe('agent conversation starters', () => {
       let form = await selectAgentInBuilder(page, name);
       await form.getByPlaceholder(DRAFT_PLACEHOLDER).fill('Half-typed for the first agent');
 
-      await form.getByRole('button', { name: 'Create New Agent' }).click();
+      await form.getByRole('button', { name: 'Create new agent' }).click();
       form = builderForm(page);
       await expect(form.getByRole('button', { name: 'Create', exact: true })).toBeVisible();
       await expect(form.getByPlaceholder(DRAFT_PLACEHOLDER)).toHaveValue('');
-      await expect(form.getByRole('textbox', { name: /^Conversation Starters \d+$/ })).toHaveCount(
+      await expect(form.getByRole('textbox', { name: /^Conversation starters \d+$/ })).toHaveCount(
         0,
       );
     } finally {
@@ -264,7 +264,7 @@ test.describe('agent conversation starters', () => {
       agentId = agent.id;
 
       const form = await selectAgentInBuilder(page, name);
-      const rows = form.getByRole('textbox', { name: /^Conversation Starters \d+$/ });
+      const rows = form.getByRole('textbox', { name: /^Conversation starters \d+$/ });
       await expect(
         form.getByPlaceholder('Max number of conversation starters reached'),
       ).toBeDisabled();
@@ -307,7 +307,7 @@ test.describe('agent conversation starters', () => {
       });
 
       const form = await selectAgentInBuilder(page, name);
-      const rows = form.getByRole('textbox', { name: /^Conversation Starters \d+$/ });
+      const rows = form.getByRole('textbox', { name: /^Conversation starters \d+$/ });
       await addStarter(form, 'Sent with the save');
 
       const saved = page.waitForResponse(

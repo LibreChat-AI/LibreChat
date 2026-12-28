@@ -1,5 +1,8 @@
 import type { DocumentBlock } from '~/types';
+import type { UsageRecord } from '../meter';
+import { hasNothingToSend, invokesSkill, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { describeInvalidParameter } from '../remote/ranges';
 /**
  * Open Responses API Service
  *
@@ -22,6 +25,7 @@ import type {
   InputContent,
   ModelContent,
   InputItem,
+  ItemStatus,
   Response,
   ResponseAccounting,
   ResponseError,
@@ -29,7 +33,9 @@ import type {
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
+import type { SubagentBuffers } from '../aggregation';
 import type { TextContentFragment } from '~/protection/types';
+import { DEFAULT_RESPONSE_SETTINGS } from './settings';
 import {
   writeDone,
   writeEvent,
@@ -129,6 +135,8 @@ export function validateResponseRequest(
   options: {
     deferStoredToolOutputs?: boolean;
     toolSchemaLimits?: Partial<ResponsesToolSchemaLimits>;
+    /** The agent asked for, which decides what a system message of the caller is. */
+    agent?: Parameters<typeof hasNothingToSend>[1];
   } = {},
 ): RequestValidationResult {
   if (!body || typeof body !== 'object') {
@@ -181,22 +189,18 @@ export function validateResponseRequest(
         'Stored Responses require document URLs without query strings, credentials or fragments.',
     };
   }
-  if (request.temperature != null) {
-    const temp = request.temperature;
-    if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
-      return { valid: false, error: 'temperature must be a number between 0 and 2' };
-    }
-  }
-
-  if (request.max_output_tokens != null) {
-    if (
-      typeof request.max_output_tokens !== 'number' ||
-      !Number.isInteger(request.max_output_tokens) ||
-      request.max_output_tokens < 1
-    ) {
-      return { valid: false, error: 'max_output_tokens must be a positive integer or null' };
-    }
-  }
+  const { reasoning } = request;
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_output_tokens'],
+    effort: {
+      name: 'reasoning.effort',
+      value:
+        reasoning != null && typeof reasoning === 'object'
+          ? Reflect.get(reasoning, 'effort')
+          : undefined,
+    },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
 
   if (
     request.previous_response_id !== undefined &&
@@ -226,6 +230,18 @@ export function validateResponseRequest(
     if (toolExchangeError !== undefined) {
       return { valid: false, error: toolExchangeError };
     }
+  }
+
+  /** An earlier response brings its conversation, so only a first turn can be judged here. */
+  if (
+    !request.previous_response_id &&
+    !invokesSkill(request) &&
+    hasNothingToSend(
+      convertInputToMessages(request.input as ResponseRequest['input']),
+      options.agent,
+    )
+  ) {
+    return { valid: false, error: NOTHING_TO_SEND_MESSAGE };
   }
 
   return { valid: true, request: request as unknown as ResponseRequest };
@@ -908,7 +924,12 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   handlers: Record<string, { handle: (event: string, data: unknown, metadata?: unknown) => void }>;
   state: StreamState;
   finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
-  prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
+  /** `openItems`: how the items that are still open end, `completed` when left out. */
+  prepareStreamResponse: (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ) => Response;
   failStream: (failure: ResponseStreamFailure) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
@@ -1077,9 +1098,22 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   };
 
   /**
+   * End the calls that a run left without a result when it ended early. The response leaves them
+   * out, so a caller that was told of one has to hear that it is over. Their arguments may be cut
+   * off and are never announced as done.
+   */
+  const closeUnfinishedCalls = (): void => {
+    for (const [callId, { status }] of config.tracker.functionCalls) {
+      if (status !== 'in_progress') continue;
+      state.completedToolCalls.add(callId);
+      emitFunctionCallItemDone(config, callId, 'incomplete');
+    }
+  };
+
+  /**
    * Close any open content streams
    */
-  const closeOpenStreams = (): void => {
+  const closeOpenStreams = (status?: ItemStatus): void => {
     // Close message content if open
     if (state.messageContentStarted) {
       for (const [index, part] of config.tracker.currentMessage!.content.entries()) {
@@ -1095,7 +1129,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close message item if open
     if (state.messageStarted) {
-      emitMessageItemDone(config);
+      emitMessageItemDone(config, status);
       state.messageStarted = false;
     }
 
@@ -1108,7 +1142,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
     // Close reasoning item if open
     if (state.reasoningStarted) {
-      emitReasoningItemDone(config);
+      emitReasoningItemDone(config, status);
       state.reasoningStarted = false;
     }
   };
@@ -1323,11 +1357,16 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   /**
    * Finalize the stream - close open items and emit completed
    */
-  const prepareStreamResponse = (usage?: Usage, accounting?: ResponseAccounting): Response => {
-    closeOpenStreams();
+  const prepareStreamResponse = (
+    usage?: Usage,
+    accounting?: ResponseAccounting,
+    openItems?: ItemStatus,
+  ): Response => {
+    closeOpenStreams(openItems);
     for (const [callId, output] of pendingClientToolDeferrals ?? []) {
       deliverClientToolDeferral(callId, output);
     }
+    if (openItems === 'incomplete') closeUnfinishedCalls();
     // A later step can announce a sibling before its arguments or deferral
     // are settled. Only terminate handoffs after the run has completed.
     closeOpenClientToolCalls();
@@ -1386,6 +1425,10 @@ export interface ResponseAggregator {
   toolOutputs: Map<string, string>;
   /** Server-resolved MCP server names by call_id for canonical persistence */
   mcpServerNames: Map<string, string>;
+  /** What the run's subagents did, by the call_id that started each, for canonical persistence */
+  subagents: SubagentBuffers;
+  /** The context and the cost of the run so far, for canonical persistence */
+  readUsage?: () => UsageRecord | undefined;
   usage: {
     inputTokens: number;
     outputTokens: number;
@@ -1408,6 +1451,7 @@ export function createResponseAggregator(): ResponseAggregator {
     toolCalls: new Map(),
     toolOutputs: new Map(),
     mcpServerNames: new Map(),
+    subagents: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,
@@ -1515,12 +1559,8 @@ export function buildAggregatedResponse(
     truncation: 'disabled',
     parallel_tool_calls: true,
     text: { format: { type: 'text' } },
-    temperature: 1,
-    top_p: 1,
-    presence_penalty: 0,
-    frequency_penalty: 0,
+    ...(context.settings ?? DEFAULT_RESPONSE_SETTINGS),
     top_logprobs: 0,
-    reasoning: null,
     user: null,
     usage: usageOverride ?? {
       input_tokens: aggregator.usage.inputTokens,
@@ -1529,7 +1569,6 @@ export function buildAggregatedResponse(
       input_tokens_details: { cached_tokens: aggregator.usage.cachedTokens },
       output_tokens_details: { reasoning_tokens: aggregator.usage.reasoningTokens },
     },
-    max_output_tokens: null,
     max_tool_calls: null,
     store: context.stored === true,
     background: false,

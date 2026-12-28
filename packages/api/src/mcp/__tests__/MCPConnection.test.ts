@@ -10,12 +10,14 @@
  * 2. Protected methods with test subclass - changes public API for testing
  * 3. Integration tests - tested separately in the full MCP test suite
  */
-import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
   extractSSEErrorMessage,
   isOAuthAuthenticationError,
   isStandaloneSseConflict,
+  markSseOpenRejection,
+  isSseOpenFailure,
 } from '~/mcp/errors';
+import { httpError } from './helpers/httpError';
 
 describe('MCPConnection Error Detection', () => {
   /**
@@ -431,7 +433,7 @@ describe('extractSSEErrorMessage', () => {
 
   describe('status carried on code rather than in the message', () => {
     it('should classify a 409 standalone SSE stream conflict as transient', () => {
-      const error = new StreamableHTTPError(409, 'Failed to open SSE stream: Conflict');
+      const error = httpError(409, 'Failed to open SSE stream: Conflict');
       const result = extractSSEErrorMessage(error);
 
       expect(result.code).toBe(409);
@@ -440,7 +442,7 @@ describe('extractSSEErrorMessage', () => {
     });
 
     it('should classify a 5xx as transient when the message carries no digits', () => {
-      const error = new StreamableHTTPError(503, 'Failed to open SSE stream: Service Unavailable');
+      const error = httpError(503, 'Failed to open SSE stream: Service Unavailable');
       const result = extractSSEErrorMessage(error);
 
       expect(result.code).toBe(503);
@@ -449,7 +451,7 @@ describe('extractSSEErrorMessage', () => {
     });
 
     it('should keep other 4xx non-transient when the message carries no digits', () => {
-      const error = new StreamableHTTPError(403, 'Failed to open SSE stream: Forbidden');
+      const error = httpError(403, 'Failed to open SSE stream: Forbidden');
       const result = extractSSEErrorMessage(error);
 
       expect(result.code).toBe(403);
@@ -468,19 +470,19 @@ describe('extractSSEErrorMessage', () => {
 
 describe('isStandaloneSseConflict', () => {
   it('should detect the SDK 409 raised when opening the standalone SSE stream', () => {
-    const error = new StreamableHTTPError(409, 'Failed to open SSE stream: Conflict');
+    const error = httpError(409, 'Failed to open SSE stream: Conflict');
 
     expect(isStandaloneSseConflict(error)).toBe(true);
   });
 
   it('should not match a 409 raised for anything other than the SSE stream', () => {
-    const error = new StreamableHTTPError(409, 'Failed to send message');
+    const error = httpError(409, 'Failed to send message');
 
     expect(isStandaloneSseConflict(error)).toBe(false);
   });
 
   it('should not match other statuses on the SSE stream', () => {
-    const error = new StreamableHTTPError(500, 'Failed to open SSE stream: Internal Server Error');
+    const error = httpError(500, 'Failed to open SSE stream: Internal Server Error');
 
     expect(isStandaloneSseConflict(error)).toBe(false);
   });
@@ -494,6 +496,48 @@ describe('isStandaloneSseConflict', () => {
   it('should not match non-error values', () => {
     expect(isStandaloneSseConflict(undefined)).toBe(false);
     expect(isStandaloneSseConflict('Conflict')).toBe(false);
+  });
+});
+
+describe('isSseOpenFailure', () => {
+  it('should detect a status the SDK reports as a failure to open the stream', () => {
+    const error = httpError(503, 'Failed to open SSE stream: Service Unavailable');
+
+    expect(isSseOpenFailure(error)).toBe(true);
+  });
+
+  it('should detect a rejected stream request once it has been marked', () => {
+    const error = new TypeError('fetch failed');
+
+    expect(isSseOpenFailure(error)).toBe(false);
+    markSseOpenRejection(error);
+    expect(isSseOpenFailure(error)).toBe(true);
+  });
+
+  it('should not match an unmarked rejection with the same message', () => {
+    markSseOpenRejection(new TypeError('fetch failed'));
+
+    expect(isSseOpenFailure(new TypeError('fetch failed'))).toBe(false);
+  });
+
+  it('should not match a failed POST', () => {
+    const error = httpError(503, 'Error POSTing to endpoint: Service Unavailable');
+
+    expect(isSseOpenFailure(error)).toBe(false);
+  });
+
+  it('should not match a look-alike error from another transport', () => {
+    const error = Object.assign(new Error('Failed to open SSE stream'), { code: 503 });
+
+    expect(isSseOpenFailure(error)).toBe(false);
+  });
+
+  it('should ignore non-object values', () => {
+    markSseOpenRejection('fetch failed');
+    markSseOpenRejection(undefined);
+
+    expect(isSseOpenFailure('fetch failed')).toBe(false);
+    expect(isSseOpenFailure(undefined)).toBe(false);
   });
 });
 

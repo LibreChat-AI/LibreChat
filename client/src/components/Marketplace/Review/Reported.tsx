@@ -22,12 +22,16 @@ import {
   useListingReportsQuery,
   useReportedListingsQuery,
 } from '~/data-provider/Marketplace/review';
+import { TableSkeletons } from '~/components/Workspace/Skeletons';
 import PageError, { usePageRetry } from '../PageError';
 import { ContentBody, Disclosure } from './Content';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { KINDS, REASON_LABELS } from '../meta';
 import { CardMeta } from '../Publish/Steps';
 import { MUTED, Title } from '../Listings';
 import ModerationActions from './Actions';
+import useRetryDelays from '../delays';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
 import Retry from '../Retry';
@@ -199,16 +203,26 @@ export default function Reported() {
   const localize = useLocalize();
   const query = useReportedListingsQuery(true);
   const paging = usePageRetry(query);
+  const loadError = useLoadFailure(query);
+  const delays = useRetryDelays();
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
 
+  if (loadError && items.length === 0) {
+    return (
+      <LoadError
+        title={localize('com_marketplace_reported_error')}
+        failure={loadError}
+        retryDelaysMs={delays}
+      />
+    );
+  }
   if (query.isLoading) {
     return (
-      <div className="flex flex-col gap-2" aria-busy="true">
+      <div aria-busy="true">
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-12 w-full" />
-        <Skeleton className="h-12 w-full" />
+        <TableSkeletons count={3} />
       </div>
     );
   }

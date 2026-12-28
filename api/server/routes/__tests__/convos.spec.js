@@ -103,6 +103,7 @@ describe('Convos Routes', () => {
         req.user.tenantId = tenantId;
       }
       req.config = {
+        config: { conversationImports: { maxNodes: 5000 } },
         messageFilter: {
           pii: {
             starterPatterns: ['sk_prefix'],
@@ -357,7 +358,7 @@ describe('Convos Routes', () => {
   describe('POST /import', () => {
     const { importConversations } = require('~/server/utils/import');
 
-    it('passes source-aware filters into conversation import', async () => {
+    it('passes source-aware filters and configured limits into conversation import', async () => {
       importConversations.mockResolvedValue();
 
       const response = await request(app).post('/api/convos/import');
@@ -368,6 +369,7 @@ describe('Convos Routes', () => {
         requestUserId: 'test-user-123',
         userRole: 'USER',
         interfaceConfig: undefined,
+        limits: { maxNodes: 5000 },
         filters: {
           messages: {
             pii: {
@@ -1029,6 +1031,38 @@ describe('Convos Routes', () => {
       );
       expect(subagentThreadStore.withOwnerDeletionFence.mock.calls[0][3]).toEqual(
         expect.any(Function),
+      );
+    });
+
+    it('cleans up tool calls and shared links when DELETE / clears all conversations', async () => {
+      const executionOrder = [];
+      deleteConvos.mockImplementation(async () => {
+        executionOrder.push('deleteConvos');
+        return { deletedCount: 2, conversationIds: ['a', 'b'] };
+      });
+      deleteToolCalls.mockImplementation(async () => {
+        executionOrder.push('deleteToolCalls');
+        return { deletedCount: 3 };
+      });
+      deleteAllSharedLinksWithCleanup.mockImplementation(async () => {
+        executionOrder.push('deleteAllSharedLinksWithCleanup');
+        return { deletedCount: 1 };
+      });
+
+      const response = await request(app)
+        .delete('/api/convos')
+        .send({ arg: { source: 'clear' } });
+
+      expect(response.status).toBe(201);
+      expect(deleteToolCalls).toHaveBeenCalledWith('test-user-123');
+      expect(deleteAllSharedLinksWithCleanup).toHaveBeenCalledWith('test-user-123');
+      expect(executionOrder.slice(-2)).toEqual([
+        'deleteToolCalls',
+        'deleteAllSharedLinksWithCleanup',
+      ]);
+      expect(executionOrder.indexOf('deleteConvos')).toBeGreaterThanOrEqual(0);
+      expect(executionOrder.lastIndexOf('deleteConvos')).toBeLessThan(
+        executionOrder.indexOf('deleteToolCalls'),
       );
     });
 

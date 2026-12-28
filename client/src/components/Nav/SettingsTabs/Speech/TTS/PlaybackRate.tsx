@@ -31,7 +31,12 @@ export default function PlaybackRate() {
       <InputNumber
         value={value}
         disabled={!textToSpeech}
-        onChange={(next) => setPlaybackRate(next ? next[0] : 0)}
+        onChange={(next) => {
+          /* Empty field: storing a stand-in would overwrite what is being typed. */
+          if (next !== null) {
+            setPlaybackRate(Number(next));
+          }
+        }}
         min={0.1}
         max={2}
         aria-labelledby="playback-rate-label"

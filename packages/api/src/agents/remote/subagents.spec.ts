@@ -29,10 +29,7 @@ async function select(apiKeyMCPStrict: boolean, onMCPLoad?: jest.Mock) {
     {
       req,
       getRunContext: () => ({
-        userId: 'owner',
-        memoryAvailable: false,
-        getUserMemories: jest.fn(),
-        getFormattedMemories: jest.fn(),
+        readMemories: async () => ({ contents: [] }),
         mcpManager: {} as MCPManager,
       }),
       onMCPLoad,
@@ -40,7 +37,6 @@ async function select(apiKeyMCPStrict: boolean, onMCPLoad?: jest.Mock) {
     {} as RemoteSubagentsDeps<object>,
     {
       buildAgentScopedContext: async () => new Map(),
-      buildInlineMemoryContext: async () => '',
       applyContextToAgent,
     },
   );

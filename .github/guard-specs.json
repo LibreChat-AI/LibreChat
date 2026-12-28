@@ -5,8 +5,16 @@
       "api/server/controllers/UserController.js",
       "packages/api/src/user/erasure.ts"
     ],
-    "api/server/experimental.spec.js": ["api/server/experimental.js", "api/server/index.js"],
-    "api/server/index.spec.js": ["api/server/index.js", "api/server/experimental.js"],
+    "api/server/experimental.spec.js": [
+      "api/server/experimental.js",
+      "api/server/index.js",
+      "api/server/services/runtime.js"
+    ],
+    "api/server/index.spec.js": [
+      "api/server/index.js",
+      "api/server/experimental.js",
+      "api/server/services/runtime.js"
+    ],
     "api/server/middleware/accessResources/canAccessResource.model.spec.js": [
       "formal/authz/vectors/"
     ],
@@ -20,7 +28,11 @@
       "packages/api/src/",
       "packages/data-provider/src/"
     ],
-    "api/server/shutdown.wiring.spec.js": ["api/server/index.js", "api/server/experimental.js"],
+    "api/server/shutdown.wiring.spec.js": [
+      "api/server/index.js",
+      "api/server/experimental.js",
+      "api/server/services/runtime.js"
+    ],
     "api/server/utils/import/importers.spec.js": ["api/server/utils/import/__data__/"],
     "client/src/Providers/__tests__/bootDirection.spec.ts": ["client/index.html"],
     "client/src/Providers/__tests__/bootScript.spec.tsx": ["client/index.html"],
@@ -61,6 +73,7 @@
       "package-lock.json"
     ],
     "client/src/utils/__tests__/mcpSandbox.spec.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/documents/worker.test.mts": ["packages/api/src/files/documents/"],
     "packages/api/src/acl/bits.test.ts": [
       "api/",
       "packages/api/src/",
@@ -72,13 +85,18 @@
       "packages/api/src/langfuse/utils.ts",
       "packages/api/src/web/web.ts"
     ],
+    "packages/api/src/agents/checkpoints/versions.integration.spec.ts": [
+      "packages/api/src/agents/checkpoints/fixtures/"
+    ],
     "packages/api/src/agents/events/boundary.spec.ts": [
       "packages/api/src/admin/connections.ts",
       "packages/api/src/agents/events/"
     ],
+    "packages/api/src/agents/host/secrets.spec.ts": [".env.example"],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
     "packages/api/src/code/agent.spec.ts": ["api/", "packages/api/src/"],
+    "packages/api/src/code/operator/edit.spec.ts": ["librechat.example.yaml"],
     "packages/api/src/code/setup/bridge.spec.ts": ["vendor/code/"],
     "packages/api/src/exhibit/boundary.spec.ts": ["packages/api/src/exhibit/"],
     "packages/api/src/exhibit/origin/mount.spec.ts": ["client/public/exhibit/"],
@@ -97,6 +115,7 @@
       "packages/data-schemas/src/postgres/searchOwners.sql"
     ],
     "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
+    "packages/api/src/stream/__tests__/creators.spec.ts": ["api/", "packages/api/src/"],
     "packages/client/src/components/AnimatedTabs.spec.tsx": [
       "packages/client/src/components/AnimatedTabs.css"
     ],
@@ -174,7 +193,9 @@
     ]
   },
   "exempt": {
+    "packages/api/src/mcp/__tests__/revisions.integration.test.ts": "Reads only the logs its test servers write under os.tmpdir(); the repository path is the program it starts.",
     "packages/api/src/code/environment.live.spec.ts": "Skips unless LIBRECHAT_CODE_TEST_PACKAGE is set, and then reads only the temp directory it creates.",
-    "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command."
+    "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command.",
+    "packages/api/src/agents/hooks/portable.spec.ts": "Reads only files it writes under os.tmpdir(); process.cwd() appears inside the handlers it writes there."
   }
 }

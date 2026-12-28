@@ -1,12 +1,15 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Button, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import { Clock, Ellipsis, Pause, Pencil, Play, ShieldCheck, Trash, Zap } from 'lucide-react';
+import { Button, Chip, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import type { ButtonHTMLAttributes } from 'react';
 import type { AutomationItem } from './items';
+import {
+  scheduleMCPErrorMessage,
+  scheduleRunErrorMessage,
+} from '~/components/SidePanel/Schedules/errors';
 import { useRunScheduleNowMutation, useUpdateScheduleMutation } from '~/data-provider';
-import { scheduleMCPErrorMessage } from '~/components/SidePanel/Schedules/errors';
 import { eventErrorMessage } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { statusDot } from '~/components/SidePanel/Agents/ChannelStatus';
@@ -16,6 +19,7 @@ import { useLiveAnnouncer } from '~/Providers';
 import DeleteDialog from './DeleteDialog';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+import Fix from './Fix';
 
 interface RowProps {
   item: AutomationItem;
@@ -25,6 +29,8 @@ interface RowProps {
   onOpen: (opener: HTMLButtonElement | null) => void;
   onDeleted: () => void;
   onError: (message: string | null) => void;
+  /** Called with a server the owner acts on from here. */
+  onActed: (server: string) => void;
 }
 
 /** Reserve the menu button's space so the status stays put on hover and focus. */
@@ -36,6 +42,7 @@ export default function Row({
   onOpen,
   onDeleted,
   onError,
+  onActed,
 }: RowProps) {
   const localize = useLocalize();
   const statusId = useId();
@@ -132,7 +139,7 @@ export default function Row({
         announcePolite({ message });
       },
       onError: (error) => {
-        const message = scheduleMCPErrorMessage(error, localize) ?? localize('com_ui_error');
+        const message = scheduleRunErrorMessage(error, localize);
         onError(message);
         announceAssertive({ message });
       },
@@ -159,6 +166,8 @@ export default function Row({
         icon: <Pencil aria-hidden="true" />,
         onClick: () => onOpen(rowButtonRef.current),
       });
+    }
+    if (canWrite && item.finished !== true) {
       entries.push({
         id: `automation-toggle-${item.id}`,
         label: localize(
@@ -186,7 +195,8 @@ export default function Row({
         id: `automation-run-${item.id}`,
         label: localize('com_ui_schedule_run_now'),
         icon: <Zap aria-hidden="true" />,
-        disabled: running,
+        /* The due run is about to start or be skipped; another would come on top of it. */
+        disabled: running || item.schedule?.mcpWait != null,
         onClick: runNow,
       });
     }
@@ -207,11 +217,13 @@ export default function Row({
     item.id,
     item.enabled,
     item.kind,
+    item.finished,
     item.subscription,
     canWrite,
     canDelete,
     toggling,
     running,
+    item.schedule?.mcpWait,
     localize,
     onOpen,
     toggle,
@@ -223,19 +235,9 @@ export default function Row({
   );
   const scheduled = item.kind === 'schedule';
   const renderStatus = () => {
+    if (item.note != null) return null;
     if (item.attention != null) {
-      return (
-        <span
-          className={cn(
-            'rounded-full px-2 py-0.5 font-medium',
-            item.attention.tone === 'error'
-              ? 'bg-status-error-subtle text-status-error'
-              : 'bg-status-warning-subtle text-status-warning',
-          )}
-        >
-          {item.attention.label}
-        </span>
-      );
+      return <Chip tone={item.attention.tone}>{item.attention.label}</Chip>;
     }
     if (scheduled && !item.next) {
       return null;
@@ -291,17 +293,33 @@ export default function Row({
             >
               {item.name}
             </span>
-            <span dir="auto" className="text-text-secondary truncate text-xs font-normal">
-              {item.when} · {agentName}
+            <span
+              dir="auto"
+              className={cn(
+                'truncate text-xs font-normal',
+                item.note != null && item.attention != null && item.missing?.back !== true
+                  ? 'text-text-warning'
+                  : 'text-text-secondary',
+              )}
+            >
+              {item.note ?? [item.when, agentName].filter(Boolean).join(' · ')}
             </span>
           </span>
         </span>
       </Button>
-      <span className="me-2 flex max-w-28 shrink-0 items-center gap-1">
+      <span className="me-2 flex max-w-40 shrink-0 items-center gap-1">
         <span id={statusId} className="truncate text-xs">
-          {scheduled && <span className="sr-only">{state} </span>}
+          {scheduled && item.finished !== true && <span className="sr-only">{state} </span>}
           {renderStatus()}
         </span>
+        {canWrite && item.schedule != null && item.missing?.step != null && (
+          <Fix
+            schedule={item.schedule}
+            missing={item.missing}
+            step={item.missing.step}
+            onActed={onActed}
+          />
+        )}
         {hasMenu && (
           <span className="shrink-0">
             <DropdownPopup
@@ -337,6 +355,7 @@ export default function Row({
         id={item.id}
         name={item.name}
         agentId={item.agentId}
+        followed={item.subscription?.madeBy === 'agent'}
         triggerRef={deleteItemRef}
         onOpenChange={setDeleting}
         onDeleted={() => {

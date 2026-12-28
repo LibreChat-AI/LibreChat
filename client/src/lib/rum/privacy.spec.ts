@@ -96,9 +96,7 @@ it('sanitizes URL attributes and CSS in the complete DOM snapshot', () => {
                 style: `background:url('/image.png?token=${secret}')`,
                 srcdoc: secret,
               },
-              childNodes: [
-                { type: 3, id: 3, isStyle: true, textContent: `a { background: url('${url}') }` },
-              ],
+              childNodes: [{ type: 3, id: 3, textContent: `a { background: url('${url}') }` }],
             },
           ],
         },
@@ -126,12 +124,33 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
         ],
         removes: [],
         texts: [],
-        attributes: [{ id: 3, attributes: { href: url, src: null } }],
+        attributes: [
+          { id: 3, attributes: { href: url, src: null } },
+          { id: 4, attributes: { rr_src: `/frame?token=${secret}` } },
+        ],
       },
     },
     '/c/new',
   );
   expect(JSON.stringify(event)).not.toContain(secret);
+  expect(event).toMatchObject({
+    data: { attributes: [{ id: 3 }, { attributes: { rr_src: '/frame' } }] },
+  });
+});
+
+it('sanitizes the CSS of constructed stylesheets', () => {
+  const rule = `a { background: url('${url}') }`;
+  const styles = [{ styleId: 1, rules: [{ rule, index: 0 }] }];
+  const changes: Extract<Parameters<typeof sanitizeReplayEvent>[0], { type: 3 }>['data'][] = [
+    { source: 8, styleId: 1, replace: rule },
+    { source: 8, styleId: 1, replaceSync: rule },
+    { source: 15, id: 1, styleIds: [1], styles },
+  ];
+  for (const data of changes) {
+    const event = JSON.stringify(sanitizeReplayEvent({ type: 3, timestamp: 1, data }, '/c/new'));
+    expect(event).not.toContain(secret);
+    expect(event).toContain('https://librechat.example/c/new');
+  }
 });
 
 it("removes the id of an artifact's public link from addresses", () => {
@@ -148,6 +167,8 @@ it("removes the id of an artifact's public link from addresses", () => {
     note: 'opened https://chat.example.com/share/artifact/redacted',
   });
   expect(sanitizeTelemetryUrl(`/share/artifact/${linkId}`)).toBe('/share/artifact/redacted');
+  /** What an open page sends to ask whether it may go on holds the signed addresses. */
+  expect(isCredentialRequest({ 'http.url': `/api/share/artifact/${linkId}/check` })).toBe(true);
 });
 
 it('removes the signed token from the address of an artifact', () => {
@@ -389,6 +410,8 @@ it.each([
   '/api/mcp/oauth/tokens/flow-123',
   '/api/mcp/server-123/oauth/bind',
   '/api/mcp/server-123/oauth/callback',
+  '/api/mcp/server-123/auth-values',
+  '/librechat/api/mcp/server-123/auth-values/',
   '/api/mcp/servers',
   '/api/mcp/servers/server-123',
   '/api/agents/actions/agent-123',
@@ -449,6 +472,12 @@ it.each([
   '/api/artifacts/artifact-123/versions/2/view',
   '/api/artifacts/artifact-123/versions/2/report',
   '/chat/api/artifacts/artifact-123/versions/2/report/',
+  '/api/artifacts/artifact-123/versions/2/calls',
+  '/chat/api/artifacts/artifact-123/versions/2/consent/',
+  '/api/artifacts/embeds',
+  '/chat/api/artifacts/embeds/',
+  '/chat/api/share/share_1/artifacts/embeds',
+  '/chat/api/share/share_1/artifacts/artifact-123/versions/2/check/',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',
@@ -492,7 +521,6 @@ it.each([
   '/api/user/settings/favorites',
   '/api/mcp/tools',
   '/api/mcp/resources/read',
-  '/api/mcp/server-123/auth-values',
   '/api/mcp/server-123/reinitialize',
   '/api/admin/users',
   '/api/admin/roles',
@@ -629,9 +657,17 @@ it('removes the signed address a visitor of a public link is answered with', () 
       'http.method': 'GET',
       'http.response.body': JSON.stringify({ title: 'Plan', kind: 'html', url, expiresAt: null }),
     };
-    const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
-    expect(sanitized).not.toContain(secret);
-    expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
+    const exchange = {
+      'http.url': `${source['http.url']}/embeds`,
+      'http.method': 'POST',
+      'http.request.body': JSON.stringify({ ticket: secret }),
+      'http.response.body': JSON.stringify({ isShown: true, title: 'Plan', url }),
+    };
+    for (const one of [source, exchange]) {
+      const sanitized = JSON.stringify(sanitizeSpanAttributes(one));
+      expect(sanitized).not.toContain(secret);
+      expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
+    }
   }
 });
 

@@ -7,7 +7,8 @@ import { Case, Harness } from './harness.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
-const setup = { redis: true };
+/* The delay puts every approval between the saved pause and the end of the run that paused. */
+const setup = { redis: true, drainMs: 500 };
 const harness = new Harness(setup);
 let other: { server: Server; client: Client } | undefined;
 before(

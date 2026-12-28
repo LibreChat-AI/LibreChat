@@ -143,7 +143,11 @@ const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error }
           size="auth"
           className="w-full"
         >
-          {isSubmitting ? <Spinner /> : localize('com_auth_continue')}
+          {isSubmitting ? (
+            <Spinner aria-label={localize('com_ui_submitting')} />
+          ) : (
+            localize('com_auth_continue')
+          )}
         </Button>
       </div>
     </form>

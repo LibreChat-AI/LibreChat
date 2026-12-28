@@ -161,8 +161,8 @@ describe('reduced-motion and utility keyframe hygiene', () => {
   });
 
   it('keeps style.css utility animations crisp and disables them under reduced motion', () => {
-    expect(styleCss).toContain(
-      '.animate-fadeIn {\n  animation: fadeIn 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;\n}',
+    expect(styleCss).toMatch(
+      /\.animate-fadeIn \{\s*animation: fadeIn 200ms cubic-bezier\(0\.23, 1, 0\.32, 1\) forwards;\s*\}/,
     );
     expect(styleCss).toMatch(
       /@media \(prefers-reduced-motion: reduce\) \{\s*\.animate-gradient-x,\s*\.animate-fadeIn \{\s*animation: none;\s*\}\s*\}/,

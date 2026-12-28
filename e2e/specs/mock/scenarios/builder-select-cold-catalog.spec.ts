@@ -59,7 +59,7 @@ test.describe('builder select on a cold agents catalog', () => {
       await page.getByRole('option', { name: agent.name! }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(agent.name!);
       expect(agentsMapRequested, 'the agents catalog must still be cold').toBe(false);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       const input = page.getByRole('textbox', { name: 'Message input' });
       await expect(input).toHaveAttribute('placeholder', `Message ${agent.name}`);

@@ -45,10 +45,7 @@ it('offers no handoff agent or subagent tools in the background', async () => {
     ...http,
     agentToolContexts: new Map([['root', {}]]),
     getRunContext: () => ({
-      userId: 'user-1',
-      memoryAvailable: false,
-      getUserMemories: jest.fn(),
-      getFormattedMemories: jest.fn(),
+      readMemories: async () => ({ contents: [] }),
       mcpManager: {} as MCPManager,
     }),
   } as unknown as RemoteSubagentsParams<object>;

@@ -17,6 +17,7 @@ jest.mock('@librechat/chat/dist/components/clickhouse/Content.cjs', () => ({
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 jest.mock('~/components/Messages/Content/Error/register', () => ({}));
 jest.mock('../toolCallSlots', () => ({}));

@@ -1,35 +1,39 @@
 import { isIP } from 'node:net';
 import { EventEmitter } from 'events';
+import { isDeepStrictEqual } from 'node:util';
 import { logger } from '@librechat/data-schemas';
 import { MCP_UI_EXTENSION_ID } from 'librechat-data-provider';
-import { fetch as undiciFetch, Agent, ProxyAgent } from 'undici';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/websocket.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { fetch as undiciFetch, Agent, Response as UndiciResponse } from 'undici';
 import {
-  StdioClientTransport,
-  getDefaultEnvironment,
-} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {
-  ResourceListChangedNotificationSchema,
-  ToolListChangedNotificationSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+  Client,
+  SSEClientTransport,
+  StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client';
+import type {
+  Transport,
+  RequestOptions,
+  ClientCapabilities,
+  ServerCapabilities,
+} from '@modelcontextprotocol/client';
 import type {
   RequestInit as UndiciRequestInit,
   RequestInfo as UndiciRequestInfo,
-  Response as UndiciResponse,
   Dispatcher,
 } from 'undici';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
+import type { MCPMethod, MCPRequest, MCPResult } from './requests';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPRequestScopeRunner } from './signal';
+import type { HeaderParameter } from './parameters';
 import type { MCPOAuthTokens } from './oauth/types';
+import type { MCPServerProxy } from './proxy';
 import type { CycleState } from './cycles';
 import type * as t from './types';
 import {
+  toMCPError,
+  getHttpStatus,
   extractSSEErrorMessage,
   isOAuthAuthenticationError,
   isMCPTransportAuthenticationError,
@@ -37,9 +41,23 @@ import {
   isStandaloneSseConflict,
   isAuthorizationRequired,
   isMCPServerRefusal,
+  isRevisionUnanswered,
+  isHeaderMismatch,
   isMCPInitializationError,
   MCPOAuthDeferredError,
+  isSignInChallenge,
+  markSseOpenRejection,
+  isSseOpenFailure,
 } from './errors';
+import {
+  getServerProxy,
+  getProxyConnect,
+  isUncheckedName,
+  createProxyAgent,
+  assertProxyAllowed,
+  usesCheckedAddress,
+  reportUnresolvedTarget,
+} from './proxy';
 import {
   withMCPRequestSignal,
   getMCPDispatchSignal,
@@ -48,30 +66,44 @@ import {
   captureMCPRequestScope,
 } from './signal';
 import {
+  isSSRFTarget,
+  resolveHostnameSSRF,
+  createSSRFSafeDispatcher,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import {
   createMCPAppSSEEventGuard,
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
-import { createSSRFSafeUndiciConnect, isSSRFTarget, resolveHostnameSSRF } from '~/auth';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { readHeaderParameters, toParameterHeaders } from './parameters';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
+import { isStdioOptions, readProgramParameters } from './program';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
+import { RESULTS, NEW_RESULTS, isToolCall } from './requests';
+import { DispatchedWebSocketTransport } from './websocket';
 import { isOAuthServer, isToolAllowed } from './utils';
+import { DEFAULT_MAX_TOOL_TIMEOUT } from './deadline';
+import { normalizeExpiresAt } from '~/flow/manager';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
 import { countCycle, releaseCycle } from './cycles';
 import { isOwnedAbortError } from '~/utils/errors';
 import { mediaTypeEssence } from '~/utils/headers';
+import { getAuthorizationHeader } from './openid';
 import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
+import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
-type ManagedDispatcher = Agent | ProxyAgent;
+type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
 type ParsedIP = { version: 4 | 6; bits: 32 | 128; value: bigint };
 type MCPTool = MCPListToolsResult['tools'][number];
 
@@ -105,20 +137,14 @@ function getToolsListBudgetExceededReason(
 }
 
 type MCPProxyConfig =
-  | {
-      type: 'explicit';
-      proxyUrl: string;
-    }
+  | ({ type: 'explicit' } & MCPServerProxy)
   | {
       type: 'env';
+      proxyUrl?: undefined;
       httpProxy?: string;
       httpsProxy?: string;
       noProxy?: string;
     };
-
-function isStdioOptions(options: t.MCPOptions): options is t.StdioOptions {
-  return 'command' in options;
-}
 
 function isWebSocketOptions(options: t.MCPOptions): options is t.WebSocketOptions {
   if ('url' in options) {
@@ -176,6 +202,14 @@ const MAX_REDIRECTS = 5;
  * SDK's own same-origin follower cannot re-issue a request it declined.
  */
 const SDK_REDIRECT_POLICY = 'follow' as const;
+
+const METHOD_HEADER = 'mcp-method';
+const LISTEN_METHOD = 'subscriptions/listen';
+const PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
+  METHOD_HEADER,
+  'mcp-name',
+  'mcp-protocol-version',
+]);
 const DEFAULT_MCP_STREAMABLE_HTTP_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MCP_STREAMABLE_HTTP_MAX_LINE_BYTES = 5 * 1024 * 1024;
 
@@ -371,12 +405,30 @@ function getMCPStreamableHTTPResponseLimits(
   };
 }
 
+/**
+ * Lets go of an answer in which nothing counts but its status and headers. The SDK reads it to its
+ * end, so a server that keeps one open would hold up the connection until a timeout.
+ */
+async function dropUnusedBody(
+  response: UndiciResponse,
+  { method, requestIds }: { method: string; requestIds: JSONRPCRequestId[] },
+): Promise<UndiciResponse> {
+  const isStream = method === 'GET' && response.ok;
+  const isAnswer = method === 'POST' && (!response.ok || requestIds.length > 0);
+  if (!response.body || isStream || isAnswer) return response;
+  await response.body.cancel().catch(() => undefined);
+  const { status, statusText, headers } = response;
+  return new UndiciResponse(null, { status, statusText, headers });
+}
+
 async function guardMCPStreamableHTTPResponse(
   response: UndiciResponse,
   context: {
     logPrefix: string;
     method: string;
     url: string;
+    /** Stays open for whatever the server has to tell, instead of answering one request. */
+    isStream: boolean;
     requestIds?: JSONRPCRequestId[];
     appProfile?: boolean;
     operationLimits?: TMCPAppOperationLimits;
@@ -385,7 +437,7 @@ async function guardMCPStreamableHTTPResponse(
 ): Promise<UndiciResponse> {
   const contentType = response.headers.get('content-type') ?? '';
   const isEventStream = mediaTypeEssence(contentType) === 'text/event-stream';
-  if (context.method === 'GET') {
+  if (context.isStream) {
     if (!context.appProfile) return response;
     if (isEventStream && response.ok) {
       return guardMCPAppSSEEvents(
@@ -657,6 +709,19 @@ function normalizeInitHeaders(init: UndiciRequestInit | undefined): Record<strin
   return init.headers as Record<string, string>;
 }
 
+/**
+ * Since revision 2026-07-28 the headers of a request repeat its body, and a server refuses one in
+ * which they differ. So a value from the settings may not take their place.
+ */
+function getProtocolHeaders(headers: Record<string, string>): Record<string, string> {
+  if (headers[METHOD_HEADER] == null) return {};
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]) => PROTOCOL_HEADERS.has(name) || name.startsWith('mcp-param-'),
+    ),
+  );
+}
+
 function buildFetchInit(
   init: UndiciRequestInit | undefined,
   dispatcher: Dispatcher,
@@ -674,7 +739,9 @@ function buildFetchInit(
     return { ...init, redirect: 'manual', dispatcher };
   }
   const initHeaders = normalizeInitHeaders(init);
-  const headers = hasRuntimeHeaders ? { ...initHeaders, ...requestHeaders } : initHeaders;
+  const headers = hasRuntimeHeaders
+    ? { ...initHeaders, ...requestHeaders, ...getProtocolHeaders(initHeaders) }
+    : initHeaders;
   return {
     ...init,
     redirect: 'manual',
@@ -701,11 +768,10 @@ function getTrimmedEnv(...keys: string[]): string | undefined {
   return undefined;
 }
 
-function getMCPProxyConfig(options: t.MCPOptions): MCPProxyConfig | undefined {
-  const configuredProxy =
-    'proxy' in options && typeof options.proxy === 'string' ? options.proxy.trim() : '';
+function getMCPProxyConfig(options: t.ParsedServerConfig): MCPProxyConfig | undefined {
+  const configuredProxy = getServerProxy(options);
   if (configuredProxy) {
-    return { type: 'explicit', proxyUrl: configuredProxy };
+    return { type: 'explicit', ...configuredProxy };
   }
 
   const libreChatProxy = process.env.PROXY?.trim() ?? '';
@@ -957,12 +1023,25 @@ function createMCPDispatcher(options: {
   bodyTimeout: number;
   headersTimeout: number;
   proxyUrl?: string;
+  proxyConnect?: ReturnType<typeof createSSRFSafeUndiciConnect>;
+  /** Gives the proxy an address checked here against `allowedAddresses`, not the host name. */
+  checkedAddress?: boolean;
+  allowedAddresses?: string[] | null;
   keepAliveTimeout?: number;
   keepAliveMaxTimeout?: number;
   connect?: ReturnType<typeof createSSRFSafeUndiciConnect>;
 }): ManagedDispatcher {
-  const { bodyTimeout, headersTimeout, proxyUrl, keepAliveTimeout, keepAliveMaxTimeout, connect } =
-    options;
+  const {
+    bodyTimeout,
+    headersTimeout,
+    proxyUrl,
+    proxyConnect,
+    checkedAddress,
+    allowedAddresses,
+    keepAliveTimeout,
+    keepAliveMaxTimeout,
+    connect,
+  } = options;
 
   const baseOptions = {
     bodyTimeout,
@@ -972,11 +1051,19 @@ function createMCPDispatcher(options: {
   };
 
   if (proxyUrl) {
-    return new ProxyAgent({
-      uri: proxyUrl,
-      ...baseOptions,
-      ...getTunnelOptions(baseOptions),
-    });
+    if (checkedAddress) {
+      return createSSRFSafeProxyAgent(
+        proxyUrl,
+        allowedAddresses,
+        { ...baseOptions, ...(proxyConnect != null ? { proxyTls: proxyConnect } : {}) },
+        null,
+        reportUnresolvedTarget,
+      );
+    }
+    return createProxyAgent(
+      { uri: proxyUrl, ...baseOptions, ...getTunnelOptions(baseOptions) },
+      proxyConnect,
+    );
   }
 
   return new Agent({
@@ -1001,15 +1088,17 @@ async function assertProxiedRequestTargetAllowed(
   if (isAddressAllowed(targetUrl.hostname, allowedAddresses, port)) {
     return;
   }
-  if (!parseIPLiteral(targetUrl.hostname)) {
+  const isLiteral = parseIPLiteral(targetUrl.hostname) != null;
+  if (isUncheckedName(proxyUrl, targetUrl, allowedAddresses)) {
     throw new Error(
       `SSRF protection: proxied MCP request target "${targetUrl.hostname}" must be an IP literal or an explicitly allowed host`,
     );
   }
 
+  /** The dispatcher looks a name up when it opens the tunnel, and checks that answer. */
   const isBlockedTarget =
     isSSRFTarget(targetUrl.hostname, allowedAddresses, port) ||
-    (await resolveHostnameSSRF(targetUrl.hostname, allowedAddresses, port));
+    (isLiteral && (await resolveHostnameSSRF(targetUrl.hostname, allowedAddresses, port)));
 
   if (!isBlockedTarget) {
     return;
@@ -1091,14 +1180,19 @@ interface MCPConnectionParams {
   operationLimits?: TMCPAppOperationLimits;
   /** Where this connection's cycles count. Unset: with the server, as for app-level connections. */
   cycles?: t.CycleCounter;
+  /** Where the program of this server runs. Unset: in this process. */
+  startProgram?: (server: StdioServerParameters) => Transport;
 }
 
 /** Result of an MCP `tools/list` request: one page of tools plus an optional pagination cursor. */
-type MCPListToolsResult = Awaited<ReturnType<Client['listTools']>>;
+type MCPListToolsResult = MCPResult<'tools/list'>;
 
 export interface MCPToolsSnapshot {
   tools: MCPListToolsResult['tools'];
   complete: boolean;
+  /** Set when no tool of the server says whether it reads or changes something. Counts the ones
+   * that the filter leaves out, and is unset for a list that a budget has cut. */
+  silent?: true;
   /** Authentication rejection observed by this exact catalog read. */
   authenticationError?: unknown;
   /** What ended this read on a connection that never gave a full list. Unset when the caller
@@ -1118,9 +1212,20 @@ function requireToolsSnapshot(snapshot: MCPToolsSnapshot): MCPToolsSnapshot {
 }
 
 export class MCPConnection extends EventEmitter {
-  public client: Client;
+  private client: Client;
+  /** What the server said of itself. The SDK's client forgets it as soon as it is closed. */
+  private server?: { capabilities?: ServerCapabilities; instructions?: string };
   private options: t.MCPOptions;
   private transport: Transport | null = null; // Make this nullable
+  /** Whether the server is asked for protocol revision 2026-07-28 before the old greeting. */
+  private readonly asksRevision: boolean;
+  /** `new` is 2026-07-28: no greeting, no session, and changes only on a stream we ask for. */
+  private revision: 'asking' | 'old' | 'new' = 'old';
+  /** Asking a program may mean to start it twice, so one that turned out old is not asked again. */
+  private isOldProgram = false;
+  private listener?: ChangeListener;
+  /** The arguments that go into headers too, by tool. Only tools that ask for it are in it. */
+  private headerParameters = new Map<string, HeaderParameter[]>();
   private connectionState: t.ConnectionState = 'disconnected';
   /** Set by the first full tool list: its reader keeps that catalog when a later read fails. */
   private hasListedTools = false;
@@ -1129,12 +1234,15 @@ export class MCPConnection extends EventEmitter {
   public readonly serverName: string;
   public readonly capabilityProfile: MCPClientCapabilityProfile;
   private readonly operationLimits?: TMCPAppOperationLimits;
+  private readonly startProgram: (server: StdioServerParameters) => Transport;
   private shouldStopReconnecting = false;
   private isReconnecting = false;
   private isInitializing = false;
   private reconnectAttempts = 0;
   /** Set once per transport, so only the first of a conflict's repeat reports escalates. */
   private reportedStandaloneSseConflict = false;
+  /** Set once per transport, so an SSE stream that keeps failing to open warns only once. */
+  private reportedSseOpenFailure = false;
   private agents: Dispatcher[] = [];
   private readonly userId?: string;
   private lastConnectionCheckAt: number = 0;
@@ -1170,6 +1278,7 @@ export class MCPConnection extends EventEmitter {
     epoch: number;
     generation: number;
     tools: MCPListToolsResult['tools'];
+    silent?: true;
     publicationRevision?: string;
   } | null = null;
 
@@ -1177,6 +1286,8 @@ export class MCPConnection extends EventEmitter {
   private isDisposed = false;
   iconPath?: string;
   timeout?: number;
+  /** Longest time (ms) of one tool call that reports progress; never below `timeout`. */
+  readonly maxTimeout: number;
   sseReadTimeout?: number;
   url?: string;
 
@@ -1317,6 +1428,8 @@ export class MCPConnection extends EventEmitter {
     this.resolveRequestHeaders = params.resolveRequestHeaders;
     if (this.resolveRequestHeaders) this.requestAuthorizationController = new AbortController();
     this.serverName = params.serverName;
+    this.startProgram =
+      params.startProgram ?? ((server): Transport => new StdioClientTransport(server));
     this.capabilityProfile = params.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;
@@ -1328,6 +1441,10 @@ export class MCPConnection extends EventEmitter {
     this.proxyConfig = getMCPProxyConfig(params.serverConfig);
     this.iconPath = params.serverConfig.iconPath;
     this.timeout = params.serverConfig.timeout;
+    this.maxTimeout = Math.max(
+      params.serverConfig.maxTimeout ?? DEFAULT_MAX_TOOL_TIMEOUT,
+      this.timeout ?? DEFAULT_TIMEOUT,
+    );
     this.sseReadTimeout = params.serverConfig.sseReadTimeout;
     this.createdAt = Date.now(); // Record creation timestamp for staleness detection
     if (params.oauthTokens) {
@@ -1337,15 +1454,33 @@ export class MCPConnection extends EventEmitter {
       this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE
         ? { extensions: { [MCP_UI_EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } }
         : {};
+    this.asksRevision =
+      this.options.protocol === 'auto' &&
+      (isStdioOptions(this.options) || isStreamableHTTPOptions(this.options));
     this.client = new Client(
       {
         name: '@librechat/api-client',
         version: '1.2.3',
       },
-      { capabilities },
+      {
+        capabilities,
+        /** Only a person may answer a question of the server, never the client by itself. */
+        inputRequired: { autoFulfill: false },
+        ...(this.asksRevision && {
+          versionNegotiation: {
+            mode: 'auto',
+            /** Leaves the old greeting as much time as the question took. */
+            probe: { timeoutMs: this.connectTimeout / 2 },
+          },
+        }),
+      },
     );
 
     this.setupEventListeners();
+  }
+
+  private get connectTimeout(): number {
+    return this.options.initTimeout ?? DEFAULT_INIT_TIMEOUT;
   }
 
   /** Optional include/exclude tool filter configured for this server. */
@@ -1422,20 +1557,24 @@ export class MCPConnection extends EventEmitter {
      * cache dispatchers by the target URL's proxy decision and connect policy.
      */
     const getRequestDispatcher = (
-      isGetRequest: boolean,
+      isStreamRequest: boolean,
       targetUrlString: string,
       dispatcherAllowedAddresses: string[] | null | undefined,
       forceSafeDirectConnect = false,
     ): ManagedDispatcher => {
       const bodyTimeout =
-        isGetRequest && sseBodyTimeout != null ? sseBodyTimeout : effectiveTimeout;
+        isStreamRequest && sseBodyTimeout != null ? sseBodyTimeout : effectiveTimeout;
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
+      const checkedAddress =
+        useSSRFProtection &&
+        usesCheckedAddress(proxyUrl, targetUrlString, dispatcherAllowedAddresses);
+      const connectPolicy = needsSSRFConnect ? targetPort : 'open';
       const key = [
         bodyTimeout,
         proxyUrl ?? 'direct',
-        needsSSRFConnect ? targetPort : 'open',
+        checkedAddress ? 'checked' : connectPolicy,
         forceSafeDirectConnect ? 'redirect' : 'configured',
       ].join(':');
       const existingAgent = requestDispatchers.get(key);
@@ -1450,6 +1589,9 @@ export class MCPConnection extends EventEmitter {
         bodyTimeout,
         headersTimeout: effectiveTimeout,
         proxyUrl,
+        proxyConnect: getProxyConnect(proxyConfig, allowedAddresses),
+        checkedAddress,
+        allowedAddresses: dispatcherAllowedAddresses,
         ...(connect != null ? { connect } : {}),
       });
       requestDispatchers.set(key, agent);
@@ -1481,6 +1623,7 @@ export class MCPConnection extends EventEmitter {
       const { urlString, resolvedInit } = await resolveFetchInput(input, init);
 
       const isGet = (resolvedInit?.method ?? 'GET').toUpperCase() === 'GET';
+      const isStream = isGet || normalizeInitHeaders(resolvedInit)[METHOD_HEADER] === LISTEN_METHOD;
       const requestHeaders = getHeaders();
       const reauthorize =
         authorizeHeaders && (resolvedInit?.method ?? 'GET').toUpperCase() !== 'DELETE';
@@ -1505,11 +1648,12 @@ export class MCPConnection extends EventEmitter {
       let forceRedirectSSRFConnect = false;
       let currentInit = buildFetchInit(
         resolvedInit,
-        getRequestDispatcher(isGet, currentUrlString, currentAllowedAddresses),
+        getRequestDispatcher(isStream, currentUrlString, currentAllowedAddresses),
         requestHeaders,
       );
       const originalOrigin = new URL(currentUrlString).origin;
       for (let redirects = 0; ; redirects++) {
+        assertProxyAllowed(proxyConfig, allowedAddresses);
         await assertProxiedRequestTargetAllowed(
           currentUrlString,
           proxyConfig,
@@ -1524,7 +1668,7 @@ export class MCPConnection extends EventEmitter {
             currentInit = buildFetchInit(
               currentInit,
               getRequestDispatcher(
-                isGet,
+                isStream,
                 currentUrlString,
                 currentAllowedAddresses,
                 forceRedirectSSRFConnect,
@@ -1535,7 +1679,15 @@ export class MCPConnection extends EventEmitter {
         }
         // No await may separate this cutoff from network admission.
         if (reauthorize) assertDispatch?.(admissionSignal);
-        const response = await undiciFetch(currentUrlString, currentInit);
+        const response = await undiciFetch(currentUrlString, currentInit).catch((error) => {
+          /**
+           * Streamable HTTP issues `GET` only to open or resume an SSE stream, so this is a
+           * stream that never opened. `transport.onerror` receives it exactly as it does a
+           * failed `POST`; marking it here is what lets the two be told apart.
+           */
+          if (guardStreamableHTTPResponses && isGet) markSseOpenRejection(error);
+          throw error;
+        });
         if (
           (rejectDirectBearerAuthentication || (reportRejection && reauthorize)) &&
           (response.status === 401 || response.status === 403)
@@ -1550,27 +1702,24 @@ export class MCPConnection extends EventEmitter {
           logPrefix,
           method: (currentInit?.method ?? 'GET').toUpperCase(),
           url: currentUrlString,
+          isStream: isGet || (isStream && response.ok),
           requestIds: getJSONRPCRequestIds(currentInit?.body),
           appProfile: thisAppProfile,
           operationLimits: appOperationLimits,
         };
 
+        const location = response.headers.get('location');
         // A redirected tool request is another dispatch, not proof the first was inert.
         if (
+          !location ||
           !isMethodPreservingRedirect ||
           redirects >= MAX_REDIRECTS ||
           (reauthorize && containsToolInvocation(currentInit.body))
         ) {
+          const answer = await dropUnusedBody(response, responseContext);
           return guardStreamableHTTPResponses
-            ? guardMCPStreamableHTTPResponse(response, responseContext)
-            : response;
-        }
-
-        const location = response.headers.get('location');
-        if (!location) {
-          return guardStreamableHTTPResponses
-            ? guardMCPStreamableHTTPResponse(response, responseContext)
-            : response;
+            ? guardMCPStreamableHTTPResponse(answer, responseContext)
+            : answer;
         }
 
         const targetUrl = new URL(location, currentUrlString);
@@ -1622,7 +1771,7 @@ export class MCPConnection extends EventEmitter {
           currentInit = {
             ...currentInit,
             dispatcher: getRequestDispatcher(
-              isGet,
+              isStream,
               targetUrl.href,
               currentAllowedAddresses,
               forceRedirectSSRFConnect,
@@ -1632,7 +1781,7 @@ export class MCPConnection extends EventEmitter {
           currentInit = {
             ...currentInit,
             dispatcher: getRequestDispatcher(
-              isGet,
+              isStream,
               targetUrl.href,
               currentAllowedAddresses,
               forceRedirectSSRFConnect,
@@ -1723,8 +1872,25 @@ export class MCPConnection extends EventEmitter {
     return withMCPRequestSignal(signal, request, this.resolveRequestHeaders != null);
   }
 
-  private emitError(_error: unknown, errorContext: string): void {
-    logger.error(`${this.getLogPrefix()} ${errorContext}`);
+  /**
+   * A missing or expired sign-in is a normal state of a server that offers one. A server that
+   * refuses a configured key or a token which is still valid may be set up wrong, so that stays a
+   * fault.
+   */
+  private getSignInLogLevel<T extends 'warn' | 'error'>(error: unknown, fault: T): 'info' | T {
+    const offersSignIn = this.usesOAuth() || ('obo' in this.options && this.options.obo != null);
+    if (!offersSignIn || !isSignInChallenge(error)) {
+      return fault;
+    }
+    if (this.oauthTokens == null) {
+      return getAuthorizationHeader(this.options) ? fault : 'info';
+    }
+    const expiry = this.oauthTokens.expires_at;
+    return expiry != null && normalizeExpiresAt(expiry) <= Date.now() ? 'info' : fault;
+  }
+
+  private emitError(error: unknown, errorContext: string): void {
+    logger[this.getSignInLogLevel(error, 'error')](`${this.getLogPrefix()} ${errorContext}`);
   }
 
   private async constructTransport(options: t.MCPOptions): Promise<Transport> {
@@ -1750,13 +1916,8 @@ export class MCPConnection extends EventEmitter {
           if (!isStdioOptions(options)) {
             throw new Error('Invalid options for stdio transport.');
           }
-          return new StdioClientTransport({
-            command: options.command,
-            args: options.args,
-            // workaround bug of mcp sdk that can't pass env:
-            // https://github.com/modelcontextprotocol/typescript-sdk/issues/216
-            env: { ...getDefaultEnvironment(), ...(options.env ?? {}) },
-            ...(options.cwd !== undefined && { cwd: options.cwd }),
+          return this.startProgram({
+            ...readProgramParameters(options),
             ...(this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
               maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
             }),
@@ -1773,27 +1934,25 @@ export class MCPConnection extends EventEmitter {
           }
           this.url = options.url;
           /**
-           * SSRF pre-check: always validate resolved IPs for WebSocket, regardless
-           * of allowlist configuration. Allowlisting a domain grants trust to that
-           * name, not to whatever IP it resolves to at runtime (DNS rebinding).
+           * Always validate resolved IPs for WebSocket, regardless of allowlist
+           * configuration. Allowlisting a domain grants trust to that name, not to
+           * whatever IP it resolves to at runtime (DNS rebinding).
            *
-           * Note: WebSocketClientTransport does its own DNS resolution, creating a
-           * small TOCTOU window. This is an SDK limitation — the transport accepts
-           * only a URL with no custom DNS lookup hook.
+           * This check covers IP literals, which need no lookup, and names a blocked
+           * host early. The dispatcher repeats it on the address the socket uses.
            */
           const wsUrl = new URL(options.url);
           const wsHostname = wsUrl.hostname;
-          const isSSRF = await resolveHostnameSSRF(
-            wsHostname,
-            this.allowedAddresses,
-            getUrlPort(wsUrl),
-          );
+          const wsPort = getUrlPort(wsUrl);
+          const isSSRF = await resolveHostnameSSRF(wsHostname, this.allowedAddresses, wsPort);
           if (isSSRF) {
             throw new Error(
               `SSRF protection: WebSocket host "${wsHostname}" resolved to a private/reserved IP address`,
             );
           }
-          return new WebSocketClientTransport(new URL(options.url));
+          const agent = createSSRFSafeDispatcher(this.allowedAddresses);
+          this.agents.push(agent);
+          return new DispatchedWebSocketTransport(wsUrl, agent);
         }
 
         case 'sse': {
@@ -1820,7 +1979,11 @@ export class MCPConnection extends EventEmitter {
           const getSSEDispatcher = (targetUrlString: string): ManagedDispatcher => {
             const proxyUrl = getProxyUrlForRequest(this.proxyConfig, targetUrlString);
             const targetPort = getUrlPort(targetUrlString);
-            const key = `${proxyUrl ?? 'direct'}:${this.useSSRFProtection && !proxyUrl ? targetPort : 'open'}`;
+            const checkedAddress =
+              this.useSSRFProtection &&
+              usesCheckedAddress(proxyUrl, targetUrlString, this.allowedAddresses);
+            const connectPolicy = this.useSSRFProtection && !proxyUrl ? targetPort : 'open';
+            const key = `${proxyUrl ?? 'direct'}:${checkedAddress ? 'checked' : connectPolicy}`;
             const existingAgent = sseAgents.get(key);
             if (existingAgent) {
               return existingAgent;
@@ -1836,6 +1999,9 @@ export class MCPConnection extends EventEmitter {
               keepAliveTimeout: sseTimeout,
               keepAliveMaxTimeout: sseTimeout * 2,
               proxyUrl,
+              proxyConnect: getProxyConnect(this.proxyConfig, this.allowedAddresses),
+              checkedAddress,
+              allowedAddresses: this.allowedAddresses,
               ...(connect != null ? { connect } : {}),
             });
             sseAgents.set(key, agent);
@@ -1861,6 +2027,7 @@ export class MCPConnection extends EventEmitter {
                     url as UndiciRequestInfo,
                     init as UndiciRequestInit,
                   );
+                  assertProxyAllowed(this.proxyConfig, this.allowedAddresses);
                   await assertProxiedRequestTargetAllowed(
                     urlString,
                     this.proxyConfig,
@@ -1920,6 +2087,7 @@ export class MCPConnection extends EventEmitter {
                     ? guardMCPStreamableHTTPResponse(response, {
                         logPrefix: this.getLogPrefix(),
                         method: 'GET',
+                        isStream: true,
                         url: urlString,
                         appProfile: true,
                         operationLimits: this.operationLimits,
@@ -2027,7 +2195,7 @@ export class MCPConnection extends EventEmitter {
         this.shouldStopReconnecting = false;
         this.reconnectAttempts = 0;
         if (isReconnect) {
-          if (this.client.getServerCapabilities()?.tools != null) {
+          if (this.getServerCapabilities()?.tools != null) {
             this.toolListChangeGeneration++;
           } else {
             this.handledToolListChangeGeneration = this.toolListChangeGeneration;
@@ -2037,6 +2205,7 @@ export class MCPConnection extends EventEmitter {
         if (this.handledToolListChangeGeneration < this.toolListChangeGeneration) {
           this.startToolListRefresh();
         }
+        this.listenForChanges();
         /**
          * // FOR DEBUGGING
          * // this.client.setRequestHandler(PingRequestSchema, async (request, extra) => {
@@ -2054,6 +2223,7 @@ export class MCPConnection extends EventEmitter {
         this.toolListRefreshEpoch++;
         this.toolListRefreshSuspended = true;
         this.clearToolListRefreshRetry();
+        this.stopListening();
       }
 
       if (state === 'error' && !this.isReconnecting && !this.isInitializing) {
@@ -2141,7 +2311,7 @@ export class MCPConnection extends EventEmitter {
   }
 
   private subscribeToResources(): void {
-    this.client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => {
+    this.client.setNotificationHandler('notifications/resources/list_changed', async () => {
       this.emit('resourcesChanged');
     });
   }
@@ -2154,13 +2324,55 @@ export class MCPConnection extends EventEmitter {
    * server that adds a tool mid-session was invisible until a restart (#7117).
    */
   private subscribeToToolListChanges(): void {
-    this.client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    this.client.setNotificationHandler('notifications/tools/list_changed', async () => {
       logger.debug(`${this.getLogPrefix()} Server reported a changed tool list`);
-      // Stamps the MCP Apps per-tool metadata caches (resourceUri, visibility) as stale; createdAt
-      // alone cannot see a list change on a still-live connection.
-      this.toolListVersion += 1;
-      await this.refreshToolList();
+      await this.readChangedTools();
     });
+  }
+
+  private async readChangedTools(): Promise<void> {
+    // Stamps the MCP Apps per-tool metadata caches (resourceUri, visibility) as stale; createdAt
+    // alone cannot see a list change on a still-live connection.
+    this.toolListVersion += 1;
+    await this.refreshToolList();
+  }
+
+  /**
+   * Since revision 2026-07-28 a server reports a changed list only on a stream that was asked for.
+   * The notices arrive at the same handlers as before.
+   */
+  private listenForChanges(): void {
+    const capabilities = this.getServerCapabilities();
+    const tools = capabilities?.tools?.listChanged === true;
+    const resources = capabilities?.resources?.listChanged === true;
+    if (this.revision !== 'new' || (!tools && !resources)) return;
+
+    this.listener = new ChangeListener(
+      () =>
+        this.client.listen({
+          ...(tools && { toolsListChanged: true }),
+          ...(resources && { resourcesListChanged: true }),
+        }),
+      () => {
+        if (resources) this.emit('resourcesChanged');
+        if (!tools) return;
+        this.readChangedTools().catch(() => {
+          logger.debug(`${this.getLogPrefix()} Tool list could not be read after a lost stream`);
+        });
+      },
+    );
+    this.startListening();
+  }
+
+  /** The stream belongs to the connection, not to the call or the trace that happened to open it. */
+  private startListening(): void {
+    const { listener } = this;
+    if (listener) outsideMCPRequestScope(() => runOutsideTracing(() => listener.start()));
+  }
+
+  private stopListening(): void {
+    this.listener?.stop();
+    this.listener = undefined;
   }
 
   /** Queues a live tool-list refresh through the same coalescing path used by notifications. */
@@ -2238,7 +2450,7 @@ export class MCPConnection extends EventEmitter {
     while (this.handledToolListChangeGeneration < this.toolListChangeGeneration) {
       const targetGeneration = this.toolListChangeGeneration;
       const snapshot: MCPToolsSnapshot =
-        this.client.getServerCapabilities()?.tools == null
+        this.getServerCapabilities()?.tools == null
           ? { tools: [], complete: true, ...(await this.reserveToolsPublicationRevision()) }
           : await this.readToolsSnapshot(undefined, signal);
       if (signal?.aborted) {
@@ -2285,6 +2497,7 @@ export class MCPConnection extends EventEmitter {
         epoch: refreshEpoch,
         generation: targetGeneration,
         tools: snapshot.tools,
+        ...(snapshot.silent && { silent: snapshot.silent }),
         publicationRevision: snapshot.publicationRevision,
       };
       this.dispatchToolsChanged(snapshot.tools, snapshot.publicationRevision);
@@ -2338,28 +2551,40 @@ export class MCPConnection extends EventEmitter {
           await this.closeAgents();
         }
 
-        this.transport = await runOutsideTracing(() => this.constructTransport(this.options));
-        rejectedCredentialSetId = this.getOAuthCredentialSetId();
-        /** `dispose()` can land while the transport is still being constructed — it finds nothing
-         *  to close and returns, so without this check the attempt would go on to connect and
-         *  leave a live connection on a disposed object. Ownership of teardown is ours here. */
-        if (await this.abandonIfDisposed()) {
+        const open = async (asks: boolean): Promise<boolean> => {
+          this.transport = await runOutsideTracing(() => this.constructTransport(this.options));
+          rejectedCredentialSetId = this.getOAuthCredentialSetId();
+          /** `dispose()` can land while the transport is still being constructed — it finds nothing
+           *  to close and returns, so without this check the attempt would go on to connect and
+           *  leave a live connection on a disposed object. Ownership of teardown is ours here. */
+          if (await this.abandonIfDisposed()) {
+            return false;
+          }
+          this.patchTransportSend();
+
+          const { connectTimeout } = this;
+          await runOutsideTracing(() =>
+            withTimeout(
+              this.openClient(this.transport!, asks),
+              connectTimeout,
+              `Connection timeout after ${connectTimeout}ms`,
+            ),
+          );
+          return !(await this.abandonIfDisposed());
+        };
+
+        const asks = this.asksRevision && !this.isOldProgram;
+        const isOpen = await open(asks).catch(async (error) => {
+          if (!this.mayBeOld(error)) throw error;
+          logger.debug(`${this.getLogPrefix()} No answer about the revision; greeting the old way`);
+          await this.closeAgents();
+          this.emit('connectionChange', 'connecting');
+          return open(false);
+        });
+        if (!isOpen) {
           return;
         }
-        this.patchTransportSend();
-
-        const connectTimeout = this.options.initTimeout ?? DEFAULT_INIT_TIMEOUT;
-        await runOutsideTracing(() =>
-          withTimeout(
-            this.client.connect(this.transport!),
-            connectTimeout,
-            `Connection timeout after ${connectTimeout}ms`,
-          ),
-        );
-
-        if (await this.abandonIfDisposed()) {
-          return;
-        }
+        this.isOldProgram = this.revision === 'old' && isStdioOptions(this.options);
         this.setupTransportOnMessageHandler();
         this.connectionState = 'connected';
         this.emit('connectionChange', 'connected');
@@ -2411,7 +2636,9 @@ export class MCPConnection extends EventEmitter {
             ? isMCPTransportAuthenticationError(error)
             : isOAuthAuthenticationError(error)
         ) {
-          logger.warn(`${this.getLogPrefix()} OAuth authentication required`);
+          logger[this.getSignInLogLevel(error, 'warn')](
+            `${this.getLogPrefix()} OAuth authentication required`,
+          );
           this.oauthRequired = true;
           const serverUrl = this.url;
           logger.debug(`${this.getLogPrefix()} OAuth server URL state`, {
@@ -2482,9 +2709,11 @@ export class MCPConnection extends EventEmitter {
           } catch (handlingError) {
             // OAuth failed or timed out
             this.oauthRequired = false;
-            logger[handlingError instanceof MCPOAuthDeferredError ? 'warn' : 'error'](
-              `${this.getLogPrefix()} OAuth handling failed`,
-            );
+            logger[
+              handlingError instanceof MCPOAuthDeferredError
+                ? this.getSignInLogLevel(error, 'warn')
+                : 'error'
+            ](`${this.getLogPrefix()} OAuth handling failed`);
             // Re-throw the original authentication error
             throw error;
           }
@@ -2529,13 +2758,46 @@ export class MCPConnection extends EventEmitter {
     return true;
   }
 
+  /**
+   * An older server need not say that it does not know the question for the revision: some fail with
+   * a 500, some stay silent, and some programs end. Nothing else was sent yet, so it is safe to
+   * greet such a server the way it knows. A refused sign-in or a dead address stays what it is.
+   */
+  private mayBeOld(error: unknown): boolean {
+    return (
+      this.revision === 'asking' &&
+      !this.isDisposed &&
+      this.requestAuthorization.error === undefined &&
+      isRevisionUnanswered(error)
+    );
+  }
+
+  private async openClient(transport: Transport, asks: boolean): Promise<void> {
+    this.revision = asks ? 'asking' : 'old';
+    this.headerParameters.clear();
+    try {
+      await this.client.connect(transport, asks ? undefined : { prior: { kind: 'legacy' } });
+    } catch (error) {
+      throw toMCPError(error);
+    }
+    if (this.client.getProtocolEra() === 'modern') {
+      this.revision = 'new';
+      /** The server has just answered what the health check asks. */
+      this.lastConnectionCheckAt = Date.now();
+    }
+    this.server = {
+      capabilities: this.client.getServerCapabilities(),
+      instructions: this.client.getInstructions(),
+    };
+  }
+
   private patchTransportSend(): void {
     if (!this.transport) {
       return;
     }
 
     const originalSend = this.transport.send.bind(this.transport);
-    this.transport.send = async (msg) => {
+    this.transport.send = async (msg, options) => {
       const method = 'method' in msg ? msg.method : undefined;
       const id = 'id' in msg ? msg.id : undefined;
       if (
@@ -2552,9 +2814,10 @@ export class MCPConnection extends EventEmitter {
         const cancelledId = msg.params.requestId;
         if (typeof cancelledId === 'string' || typeof cancelledId === 'number') {
           const scope = this.sdkRequestScopes.get(cancelledId);
-          if (scope) return scope(() => originalSend(msg));
+          if (scope) return scope(() => originalSend(msg, options));
         }
       }
+      if (method === 'initialize') this.revision = 'old';
       if (method === 'tools/call') {
         await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
       }
@@ -2563,8 +2826,8 @@ export class MCPConnection extends EventEmitter {
       );
       // Only initialization opens an autonomous stream; cancellation retains its caller cutoff.
       return method === 'notifications/initialized'
-        ? outsideMCPRequestScope(() => originalSend(msg))
-        : originalSend(msg);
+        ? outsideMCPRequestScope(() => originalSend(msg, options))
+        : originalSend(msg, options);
     };
   }
 
@@ -2574,17 +2837,18 @@ export class MCPConnection extends EventEmitter {
     }
 
     const sdkHandler = this.transport.onmessage;
-    this.transport.onmessage = (msg) => {
+    this.transport.onmessage = (msg, extra) => {
       const method = 'method' in msg ? msg.method : undefined;
       const id = 'id' in msg ? (msg as { id: string | number | null }).id : undefined;
       logger.debug(
         `${this.getLogPrefix()} Transport received: method=${method ?? 'response'} id=${id ?? 'none'}`,
       );
-      sdkHandler(msg);
+      sdkHandler(msg, extra);
     };
   }
 
   async connect(): Promise<void> {
+    let reason: unknown;
     try {
       /**
        * Persistent connections preserve cycle tracking across reconnects so the
@@ -2595,10 +2859,14 @@ export class MCPConnection extends EventEmitter {
       await this.disconnect(this.ephemeralConnection);
       await this.connectClient();
       if (!(await this.isConnected())) {
+        reason = isSignInChallenge(this.lastConnectionCheckError)
+          ? this.lastConnectionCheckError
+          : undefined;
         throw new Error('Connection not established');
       }
     } catch (error) {
-      logger[isAuthorizationRequired(error) ? 'warn' : 'error'](
+      reason ??= error;
+      logger[isAuthorizationRequired(reason) ? this.getSignInLogLevel(reason, 'warn') : 'error'](
         `${this.getLogPrefix()} Connection failed`,
       );
       throw error;
@@ -2607,11 +2875,13 @@ export class MCPConnection extends EventEmitter {
 
   private setupTransportErrorHandlers(transport: Transport): void {
     this.reportedStandaloneSseConflict = false;
+    this.reportedSseOpenFailure = false;
     const transportCredentialSetId = this.oauthTokens?.credential_set_id ?? null;
     this.transportCredentialSetId = transportCredentialSetId;
     this.transportApprovalEpoch = this.currentApprovalEpoch;
 
-    transport.onerror = (error) => {
+    transport.onerror = (cause) => {
+      const error = toMCPError(cause);
       if (this.resolveRequestHeaders && isOwnedAbortError(error, getMCPDispatchSignal())) {
         logger.debug(`${this.getLogPrefix()} Request cancelled before dispatch`);
         return;
@@ -2678,6 +2948,7 @@ export class MCPConnection extends EventEmitter {
         isTransient,
       } = extractSSEErrorMessage(error);
 
+      let sessionLost = false;
       if (errorCode === 400 || errorCode === 404 || errorCode === 405 || errorCode === 406) {
         const hasSession =
           'sessionId' in transport &&
@@ -2692,6 +2963,7 @@ export class MCPConnection extends EventEmitter {
         }
 
         if (hasSession) {
+          sessionLost = true;
           logger.warn(
             `${this.getLogPrefix()} ${errorCode} with active session — session lost, triggering reconnection.`,
           );
@@ -2704,11 +2976,49 @@ export class MCPConnection extends EventEmitter {
           ? isMCPTransportAuthenticationError(error)
           : isOAuthAuthenticationError(error)
       ) {
-        logger.warn(`${this.getLogPrefix()} OAuth authentication error detected`);
+        logger[this.getSignInLogLevel(error, 'warn')](
+          `${this.getLogPrefix()} OAuth authentication error detected`,
+        );
         this.lastConnectionCheckError = error;
         this.lastConnectionCheckCredentialSetId = transportCredentialSetId;
         this.connectionState = 'error';
         this.emit('oauthError', error);
+        return;
+      }
+
+      /**
+       * Without a session there is nothing to build anew: a failed request fails alone, and the
+       * other calls on this connection must not be cut off for it. While the server is asked for
+       * its revision, `connect` itself decides what a refusal means.
+       */
+      if (this.revision !== 'old' && transport instanceof StreamableHTTPClientTransport) {
+        logger.debug(`${this.getLogPrefix()} Request failed`, { code: errorCode, isTransient });
+        return;
+      }
+
+      /**
+       * A stream that could not be opened leaves the session where it was: requests and their
+       * responses travel over `POST`, and nothing here says the server dropped the session.
+       * Rebuilding would close the transport under every call in flight to chase a stream the
+       * next session is no likelier to get — a gateway that cannot carry it fails each one the
+       * same way, on a loop.
+       *
+       * A stream that had been open is the SDK's to reopen; once it gives up, its "Maximum
+       * reconnection attempts" announcement still falls through to the rebuild below.
+       */
+      if (!sessionLost && isSseOpenFailure(error)) {
+        if (this.reportedSseOpenFailure) {
+          logger.debug(`${this.getLogPrefix()} SSE stream still could not be opened`);
+          return;
+        }
+
+        this.reportedSseOpenFailure = true;
+        logger.warn(
+          `${this.getLogPrefix()} SSE stream could not be opened; keeping the session. Requests ` +
+            `are unaffected, but server-initiated messages are not delivered. A gateway in front ` +
+            `of the server should pass the stream through or answer 405.`,
+          { code: errorCode, isTransient },
+        );
         return;
       }
 
@@ -2803,6 +3113,7 @@ export class MCPConnection extends EventEmitter {
     this.suspendedToolListSnapshot = undefined;
     this.toolListRefreshSuspended = true;
     this.clearToolListRefreshRetry();
+    this.stopListening();
     try {
       if (this.transport) {
         await this.terminateStreamableSession();
@@ -2839,7 +3150,7 @@ export class MCPConnection extends EventEmitter {
 
   async fetchResources(): Promise<t.MCPResource[]> {
     try {
-      const { resources } = await this.client.listResources();
+      const { resources } = await this.request({ method: 'resources/list', params: undefined });
       return resources;
     } catch (error) {
       this.emitError(error, 'Failed to fetch resources');
@@ -2903,6 +3214,7 @@ export class MCPConnection extends EventEmitter {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     let totalBytes = 0;
+    let hinted = false;
     const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => {
       this.hasListedTools ||= complete;
       return {
@@ -2960,6 +3272,8 @@ export class MCPConnection extends EventEmitter {
       }
 
       for (const tool of result.tools) {
+        const { readOnlyHint, destructiveHint } = tool.annotations ?? {};
+        hinted ||= readOnlyHint != null || destructiveHint != null;
         if (!isToolAllowed(tool.name, this.options.toolFilter)) {
           continue;
         }
@@ -2980,7 +3294,7 @@ export class MCPConnection extends EventEmitter {
 
       const { nextCursor } = result;
       if (nextCursor == null) {
-        return snapshot(true);
+        return { ...snapshot(true), ...(!hinted && { silent: true }) };
       }
 
       const nextPageBudget = getToolsListBudgetExceededReason(
@@ -3015,7 +3329,7 @@ export class MCPConnection extends EventEmitter {
     if (signal?.aborted === true || this.hasListedTools) {
       return false;
     }
-    return this.client.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);
+    return this.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);
   }
 
   /**
@@ -3104,6 +3418,7 @@ export class MCPConnection extends EventEmitter {
       return {
         tools: published.tools,
         complete: true,
+        ...(published.silent && { silent: published.silent }),
         publicationRevision: published.publicationRevision,
       };
     }
@@ -3168,27 +3483,98 @@ export class MCPConnection extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<MCPListToolsResult> {
     try {
-      return await this.withRequestSignal(signal, (requestSignal) =>
-        this.client.listTools(cursor != null ? { cursor } : undefined, {
-          timeout: timeoutMs,
-          maxTotalTimeout: timeoutMs,
-          signal: requestSignal,
-        }),
+      const page = await this.withRequestSignal(signal, (requestSignal) =>
+        this.request(
+          { method: 'tools/list', params: cursor != null ? { cursor } : undefined },
+          { timeout: timeoutMs, maxTotalTimeout: timeoutMs, signal: requestSignal },
+        ),
       );
+      return this.sendsParameterHeaders
+        ? { ...page, tools: page.tools.filter((tool) => this.noteHeaderParameters(tool)) }
+        : page;
     } catch (error) {
       this.emitError(error, 'Failed to fetch tools');
       throw error;
     }
   }
 
+  private get sendsParameterHeaders(): boolean {
+    return this.revision === 'new' && this.transport instanceof StreamableHTTPClientTransport;
+  }
+
+  /** Whether the tool can be called the way it asks for. */
+  private noteHeaderParameters({ name, inputSchema }: MCPTool): boolean {
+    const parameters = readHeaderParameters(inputSchema);
+    if (!parameters) {
+      logger.warn(
+        `${this.getLogPrefix()} Tool "${name}" is left out: its "x-mcp-header" marks are invalid`,
+      );
+      return false;
+    }
+    if (parameters.length > 0) this.headerParameters.set(name, parameters);
+    else this.headerParameters.delete(name);
+    return true;
+  }
+
   async fetchPrompts(): Promise<t.MCPPrompt[]> {
     try {
-      const { prompts } = await this.client.listPrompts();
+      const { prompts } = await this.request({ method: 'prompts/list', params: undefined });
       return prompts;
     } catch (error) {
       this.emitError(error, 'Failed to fetch prompts');
       return [];
     }
+  }
+
+  /**
+   * Sends one request to the server and reads its answer. Lists go through here too: the client's
+   * own `listTools()` and its like read every page by themselves, past the limits set here.
+   */
+  async request<M extends MCPMethod>(
+    request: MCPRequest<M>,
+    options?: RequestOptions,
+  ): Promise<MCPResult<M>> {
+    options?.signal?.throwIfAborted();
+    const send = async (headers?: Record<string, string>): Promise<MCPResult<M>> => {
+      try {
+        return await this.client.request(
+          request,
+          (this.revision === 'new' ? NEW_RESULTS : RESULTS)[request.method],
+          headers ? { ...options, headers: { ...options?.headers, ...headers } } : options,
+        );
+      } catch (error) {
+        throw toMCPError(error);
+      }
+    };
+    if (!this.sendsParameterHeaders || !isToolCall(request)) return send();
+
+    const { name, arguments: args } = request.params;
+    const readHeaders = () => toParameterHeaders(this.headerParameters.get(name) ?? [], args);
+    const headers = readHeaders();
+    try {
+      return await send(headers);
+    } catch (error) {
+      if (!isHeaderMismatch(error)) throw error;
+      /**
+       * The server refused the call for its headers, so the tool did not run. That is how a
+       * connection learns of them which never read the list, or an older one.
+       */
+      await this.fetchToolsSnapshot(undefined, options?.signal);
+      const wanted = readHeaders();
+      if (isDeepStrictEqual(wanted, headers)) throw error;
+      options?.signal?.throwIfAborted();
+      return send(wanted);
+    }
+  }
+
+  /** What the server said it can do when the connection was last opened. */
+  getServerCapabilities(): ServerCapabilities | undefined {
+    return this.client.getServerCapabilities() ?? this.server?.capabilities;
+  }
+
+  /** The server's own instructions, as given when the connection was last opened. */
+  getInstructions(): string | undefined {
+    return this.client.getInstructions() ?? this.server?.instructions;
   }
 
   /**
@@ -3221,10 +3607,30 @@ export class MCPConnection extends EventEmitter {
       return false;
     };
 
+    if (this.revision === 'new') {
+      try {
+        await this.withRequestSignal(signal, (requestSignal) =>
+          this.client.discover({ signal: requestSignal }),
+        );
+      } catch (cause) {
+        if (probeAborted()) return abandonProbe();
+        const error = toMCPError(cause);
+        this.lastConnectionCheckError = error;
+        this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
+        logger[this.getSignInLogLevel(error, 'error')](
+          `${this.getLogPrefix()} Health check failed`,
+        );
+        return false;
+      }
+      /** Somebody uses the connection, so a stream that was given up is worth another try. */
+      this.startListening();
+      return this.connectionState === 'connected';
+    }
+
     try {
       // Try ping first as it's the lightest check
       await this.withRequestSignal(signal, (requestSignal) =>
-        this.client.ping({ signal: requestSignal }),
+        this.request({ method: 'ping', params: undefined }, { signal: requestSignal }),
       );
       return this.connectionState === 'connected';
     } catch (error) {
@@ -3243,7 +3649,7 @@ export class MCPConnection extends EventEmitter {
       if (!pingUnsupported) {
         this.lastConnectionCheckError = error;
         this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
-        logger.error(`${this.getLogPrefix()} Ping failed`);
+        logger[this.getSignInLogLevel(error, 'error')](`${this.getLogPrefix()} Ping failed`);
         return false;
       }
 
@@ -3255,22 +3661,25 @@ export class MCPConnection extends EventEmitter {
       try {
         probeCredentialSetId = this.getOAuthCredentialSetId();
         // Get server capabilities to verify connection is truly active
-        const capabilities = this.client.getServerCapabilities();
+        const capabilities = this.getServerCapabilities();
 
         // If we have capabilities, try calling a supported method to verify connection
         if (capabilities?.tools) {
           await this.withRequestSignal(signal, (requestSignal) =>
-            this.client.listTools(undefined, { signal: requestSignal }),
+            this.request({ method: 'tools/list', params: undefined }, { signal: requestSignal }),
           );
           return this.connectionState === 'connected';
         } else if (capabilities?.resources) {
           await this.withRequestSignal(signal, (requestSignal) =>
-            this.client.listResources(undefined, { signal: requestSignal }),
+            this.request(
+              { method: 'resources/list', params: undefined },
+              { signal: requestSignal },
+            ),
           );
           return this.connectionState === 'connected';
         } else if (capabilities?.prompts) {
           await this.withRequestSignal(signal, (requestSignal) =>
-            this.client.listPrompts(undefined, { signal: requestSignal }),
+            this.request({ method: 'prompts/list', params: undefined }, { signal: requestSignal }),
           );
           return this.connectionState === 'connected';
         } else {
@@ -3287,7 +3696,9 @@ export class MCPConnection extends EventEmitter {
         // If capability check fails, the connection is likely broken
         this.lastConnectionCheckError = capabilityError;
         this.lastConnectionCheckCredentialSetId = probeCredentialSetId;
-        logger.error(`${this.getLogPrefix()} Connection verification failed`);
+        logger[this.getSignInLogLevel(capabilityError, 'error')](
+          `${this.getLogPrefix()} Connection verification failed`,
+        );
         return false;
       }
     }
@@ -3354,12 +3765,8 @@ export class MCPConnection extends EventEmitter {
       return false;
     }
 
-    // Check for error code
-    if ('code' in error) {
-      const code = (error as { code?: number }).code;
-      if (code === 429) {
-        return true;
-      }
+    if (getHttpStatus(error) === 429 || ('code' in error && error.code === 429)) {
+      return true;
     }
 
     // Check message for rate limit indicators

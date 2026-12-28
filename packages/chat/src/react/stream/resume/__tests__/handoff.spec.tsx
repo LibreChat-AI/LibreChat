@@ -602,4 +602,118 @@ describe('new-chat replacement generation handoff', () => {
     expect(ctx.hook.result.current.submission).toBeNull();
     expect(ctx.connections).toHaveLength(0);
   });
+
+  it('reports resuming while reload status check is in flight or active, then clears when idle or failed', async () => {
+    const jotaiStore = createStore();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let resolveStatus!: (value: StreamStatusResponse) => void;
+    let rejectStatus!: (error: Error) => void;
+    let statusPromise = new Promise<StreamStatusResponse>((resolve, reject) => {
+      resolveStatus = resolve;
+      rejectStatus = reject;
+    });
+    const fetchStatus = jest.fn(() => statusPromise);
+    const messageCache: ChatMessageCache = {
+      read: () => [],
+      write: () => undefined,
+      subscribe: () => () => undefined,
+      revision: () => 0,
+      refetchMessages: () => undefined,
+      refetchActiveJobs: () => undefined,
+      refetchStreamStatus: () => undefined,
+      invalidateMessages: () => undefined,
+      messagesUpdatedAt: () => Date.now(),
+      reloadMessages: async () => [],
+      readQueuedTurns: () => undefined,
+    };
+    const chatHost = { useMessageCache: () => messageCache } as unknown as ChatHost;
+    const steerHost = {
+      useFileMap: () => undefined,
+      useFetchStreamStatus: () => fetchStatus,
+      useSettings: () => ({}),
+      useQueuedTurns: () => undefined,
+    } as unknown as SteerHost;
+    const streamHost = {
+      useResumeSettings: () => ({
+        configLoaded: true,
+        conversation: { conversationId: SAVED_ID, endpoint: 'agents' } as TConversation,
+      }),
+      useStreamStatus: (id: string | undefined, enabled: boolean) =>
+        useQuery({
+          queryKey: ['streamStatus', id],
+          queryFn: () => fetchStatus(),
+          enabled: Boolean(id) && enabled,
+          retry: false,
+        }),
+      useQueuedTurnReceipts: () => ({ data: undefined, dataUpdatedAt: 0 }),
+      useActiveJobs: () => ({ data: { activeJobIds: [] }, dataUpdatedAt: 0 }),
+      extendActiveJobsGrace: () => undefined,
+    } as unknown as StreamHost;
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <Provider store={jotaiStore}>
+          <ChatHostProvider host={chatHost}>
+            <SteerHostProvider host={steerHost}>
+              <StreamHostProvider host={streamHost}>{children}</StreamHostProvider>
+            </SteerHostProvider>
+          </ChatHostProvider>
+        </Provider>
+      </QueryClientProvider>
+    );
+
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string }) => useResumeOnLoad(id, () => [], 0, true),
+      { initialProps: { id: SAVED_ID }, wrapper },
+    );
+
+    expect(result.current).toBe(true);
+
+    await act(async () => {
+      resolveStatus({ active: false });
+      await statusPromise;
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+
+    statusPromise = new Promise<StreamStatusResponse>((resolve, reject) => {
+      resolveStatus = resolve;
+      rejectStatus = reject;
+    });
+    rerender({ id: 'convo-saved-2' });
+    expect(result.current).toBe(true);
+
+    await act(async () => {
+      rejectStatus(new Error('network down'));
+      await statusPromise.catch(() => undefined);
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+
+    // Active run attached on reload, then cleared via reconcile/404 while cached status still says active.
+    statusPromise = new Promise<StreamStatusResponse>((resolve, reject) => {
+      resolveStatus = resolve;
+      rejectStatus = reject;
+    });
+    rerender({ id: 'convo-saved-3' });
+    expect(result.current).toBe(true);
+
+    await act(async () => {
+      resolveStatus({
+        active: true,
+        status: 'running',
+        streamId: 'convo-saved-3',
+        createdAt: 4000,
+        generationProtocolVersion: 2,
+      });
+      await statusPromise;
+    });
+    await waitFor(() => expect(jotaiStore.get(submissionByIndex(0))).not.toBeNull());
+    expect(result.current).toBe(true);
+
+    // Simulate reconcile/404 clearing submission and epoch without rewriting cached streamStatus.
+    act(() => {
+      jotaiStore.set(submissionByIndex(0), null);
+      jotaiStore.set(activeGenerationCreatedAtByConvoId('convo-saved-3'), null);
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+  });
 });

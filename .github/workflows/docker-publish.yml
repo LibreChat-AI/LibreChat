@@ -71,8 +71,11 @@ jobs:
           ref: ${{ inputs.checkout_ref || github.sha }}
 
       # No QEMU: the runner is already the target architecture.
+      # Skip builder teardown on ephemeral GitHub-hosted runners.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          cleanup: false
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -117,7 +120,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           target: ${{ matrix.image.target }}
           cache-from: type=registry,ref=${{ env.GHCR_IMAGE }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ env.GHCR_IMAGE }}:buildcache-${{ matrix.arch }},mode=max
+          cache-to: type=registry,ref=${{ env.GHCR_IMAGE }}:buildcache-${{ matrix.arch }},mode=max,compression=zstd,oci-mediatypes=true
           outputs: type=image,"name=${{ env.GHCR_IMAGE }},docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image.image_name }}",push-by-digest=true,name-canonical=true,push=true
           build-args: |
             BUILD_COMMIT=${{ env.BUILD_COMMIT }}
@@ -156,31 +159,17 @@ jobs:
           overwrite: true
 
   merge:
-    name: Merge manifests (${{ matrix.image.image_name }})
+    name: Merge manifests
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ${{ fromJSON(inputs.images) }}
 
     steps:
-      # Registry names must be lowercase, and the repository owner is not guaranteed to be.
-      - name: Resolve GHCR image name
-        env:
-          IMAGE_NAME: ${{ matrix.image.image_name }}
-        run: printf 'GHCR_IMAGE=ghcr.io/%s/%s\n' "${GITHUB_REPOSITORY_OWNER,,}" "$IMAGE_NAME" >> "$GITHUB_ENV"
-
       - name: Download digests
         uses: actions/download-artifact@v7
         with:
-          pattern: digests-${{ matrix.image.image_name }}-arch-*
-          merge-multiple: true
+          pattern: digests-*-arch-*
           path: /tmp/digests
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -196,25 +185,26 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # The digests are identical across registries (manifests are content-addressed),
-      # so the same set sources both manifest lists.
+      # so the same set sources both manifest lists. Consolidating into one job avoids
+      # queueing N separate runners and runs imagetools directly without Buildx setup.
       - name: Create manifest lists and push
-        working-directory: /tmp/digests
         env:
-          DOCKERHUB_IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image.image_name }}
-          EXPECTED_ARCHES: ${{ join(fromJSON(inputs.arches), ' ') }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          IMAGES_JSON: ${{ inputs.images }}
+          ARCHES_JSON: ${{ inputs.arches }}
           TAG_SUFFIXES: ${{ inputs.tag_suffixes }}
         run: |
           set -euo pipefail
           shopt -s nullglob
 
-          # One digest per architecture. Assert the exact count: too few would
-          # publish a manifest missing an architecture, too many means the artifact
-          # glob crossed images (#15446). The old guard only rejected an empty
-          # directory, which is why four digests sailed through.
-          expected=$(wc -w <<< "$EXPECTED_ARCHES")
-          digests=(*)
-          if [ "${#digests[@]}" -ne "$expected" ]; then
-            echo "Expected $expected platform digests ($EXPECTED_ARCHES), found ${#digests[@]}: ${digests[*]}" >&2
+          mapfile -t image_names < <(jq -r '.[].image_name' <<< "$IMAGES_JSON")
+          mapfile -t arches < <(jq -r '.[]' <<< "$ARCHES_JSON")
+          if [ "${#image_names[@]}" -eq 0 ]; then
+            echo "No images supplied; refusing to merge empty image list." >&2
+            exit 1
+          fi
+          if [ "${#arches[@]}" -eq 0 ]; then
+            echo "No architectures supplied; refusing to merge empty arch list." >&2
             exit 1
           fi
 
@@ -228,17 +218,45 @@ jobs:
             exit 1
           fi
 
-          echo "Merging ${#digests[@]} digests into $(( ${#tag_args[@]} / 2 )) tag(s) per registry"
-          for image in "$GHCR_IMAGE" "$DOCKERHUB_IMAGE"; do
-            docker buildx imagetools create \
-              "${tag_args[@]/IMAGE:/${image}:}" \
-              "${digests[@]/#/${image}@sha256:}"
+          # Registry names must be lowercase, and the repository owner is not guaranteed to be.
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for image_name in "${image_names[@]}"; do
+            # Resolve each architecture from its exact artifact directory so prefix-sharing
+            # image names (for example librechat and librechat-api, #15446) can never mix.
+            digests=()
+            for arch in "${arches[@]}"; do
+              dir="/tmp/digests/digests-${image_name}-arch-${arch}"
+              if [ ! -d "$dir" ]; then
+                echo "Missing digest artifact directory for ${image_name} (${arch}): ${dir}" >&2
+                exit 1
+              fi
+              arch_digests=("$dir"/*)
+              if [ "${#arch_digests[@]}" -ne 1 ]; then
+                echo "Expected 1 platform digest in ${dir}, found ${#arch_digests[@]}: ${arch_digests[*]}" >&2
+                exit 1
+              fi
+              digests+=("$(basename "${arch_digests[0]}")")
+            done
+
+            ghcr_image="ghcr.io/${owner}/${image_name}"
+            dockerhub_image="docker.io/${DOCKERHUB_USERNAME}/${image_name}"
+            echo "Merging ${#digests[@]} digests for ${image_name} into $(( ${#tag_args[@]} / 2 )) tag(s) per registry"
+            for image in "$ghcr_image" "$dockerhub_image"; do
+              docker buildx imagetools create \
+                "${tag_args[@]/IMAGE:/${image}:}" \
+                "${digests[@]/#/${image}@sha256:}"
+            done
           done
 
-      - name: Inspect image
+      - name: Inspect images
         env:
+          IMAGES_JSON: ${{ inputs.images }}
           TAG_SUFFIXES: ${{ inputs.tag_suffixes }}
         run: |
           set -euo pipefail
           first_tag=$(grep -m1 -v '^[[:space:]]*$' <<< "$TAG_SUFFIXES")
-          docker buildx imagetools inspect "${GHCR_IMAGE}:${first_tag}"
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          mapfile -t image_names < <(jq -r '.[].image_name' <<< "$IMAGES_JSON")
+          for image_name in "${image_names[@]}"; do
+            docker buildx imagetools inspect "ghcr.io/${owner}/${image_name}:${first_tag}"
+          done

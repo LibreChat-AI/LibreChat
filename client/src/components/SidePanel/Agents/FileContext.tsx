@@ -26,6 +26,7 @@ function FileContext({
   const localize = useLocalize();
   const headingId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const [files, setFiles] = useState<Map<string, ExtendedFile>>(new Map());
   const fileHandlingState = useMemo(() => ({ files, setFiles, conversation: null }), [files]);
   const [isPopoverActive, setIsPopoverActive] = useState(false);
@@ -79,12 +80,12 @@ function FileContext({
     {
       label: localize('com_files_upload_local_machine'),
       onClick: handleLocalFileClick,
-      icon: <Folder className="icon-md" />,
+      icon: <Folder className="size-4" />,
     },
     {
       label: localize('com_files_upload_sharepoint'),
       onClick: () => setIsSharePointDialogOpen(true),
-      icon: <SharePointIcon className="icon-md" />,
+      icon: <SharePointIcon className="size-4" />,
     },
   ];
 
@@ -99,6 +100,7 @@ function FileContext({
       setIsOpen={setIsPopoverActive}
       trigger={
         <Ariakit.MenuButton
+          ref={addButtonRef}
           disabled={disabledUploadButton}
           aria-label={addLabel}
           render={<Button variant="section-add" />}
@@ -186,6 +188,7 @@ function FileContext({
         onOpenChange={setIsSharePointDialogOpen}
         onFilesSelected={(sharePointFiles) => void handleSharePointFiles(sharePointFiles)}
         maxSelectionCount={endpointFileConfig?.fileLimit}
+        returnFocusRef={addButtonRef}
       />
     </Wrapper>
   );

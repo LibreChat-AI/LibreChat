@@ -142,6 +142,35 @@ modes, across thirty-six memory shards and ten Redis shards. A nightly whose hea
 has a green push run on `dev` runs the Redis shards alone, because that push run passed the same
 memory shards; a manual dispatch always runs both.
 
+### Agent runs in a process of their own
+
+`npm run e2e:hosted` runs `specs/hosted` against two processes, a web process and one that executes
+agent runs (`endpoints.agents.host`, see [docs/agent-host.md](../docs/agent-host.md)). It needs
+Redis (`REDIS_URI`, `redis://127.0.0.1:6379` by default). `setup/start-server-hosted.js` gives each
+process its own MongoDB login, keeps the web process's secrets from the other one, and serves a
+small control address with which a spec stops, kills and starts either of them. So the specs share
+one start and run one after the other. The logs of both processes are in
+`specs/.test-results/hosted`.
+
+In CI this is the `web and run process` job. On a pull request it only runs when agent runs, the
+two processes or the test itself changed.
+
+### Finding the merge that broke `dev`
+
+Merges to `dev` run the pull request profile at most once an hour, on the newest commit, so one run
+can cover several merges. The summary of its `dev window` job lists every merge since the last green
+run. To narrow a red run down, run the failing spec locally on the commits in that list, or let CI
+test one of them. A manual run takes a branch, not a commit, so give the commit one:
+
+```sh
+git push origin <sha>:refs/heads/check/<sha>
+gh workflow run playwright-mock.yml --ref check/<sha> -f coverage=pr
+git push origin --delete check/<sha>   # once the run is done
+```
+
+A manual run of `dev` itself (`--ref dev -f coverage=pr`) starts at once, so a fix does not have to
+wait for the hour to end.
+
 The mock config runs one worker unless you pass `--workers`:
 
 ```sh
@@ -223,6 +252,10 @@ handler in the middle of one throws `Route is already handled!` and fails the te
 first adds a route that matches nothing, which keeps the page intercepting: handlers already
 running answer their requests, and later requests reach the server.
 
+`fixtures.spec.ts` fails and names the spec when one that fetches in a route handler, its own or a
+helper's, takes Playwright's own `test`, calls `page.unroute()`, or closes a context it opened with
+`context.close()` (`e2e/setup/routes.ts`).
+
 ## Harness servers and idle connections
 
 Playwright sends `route.fetch()`, the `request` fixture and `page.request` through one keep-alive
@@ -276,11 +309,18 @@ holds the chat cases to the recordings made in memory, and `unattended.test.mts`
 scheduled runs that wait for their owner. `forged.test.mts` repeats chat cases with the fields only
 the server may send, and holds them to the same recordings. The `standalone*.test.mts` files hold the
 background cases to the recordings made on a replica set.
-For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
 `files.test.mts` has no recordings. It checks which files of earlier turns an agent's code gets, with
 `setup/fake-code-server.js` as the code service. `scope.test.mts` has none either: it checks that an
 agent runs only the tools it was given, MCP and built-in alike, at each way of starting it.
+
+`boundary.test.mts` has no recordings. Its model asks for whatever it likes, as if something it read
+had told it to, and the run stays within what the agent was given and what the person it runs for may
+do: no other tool, no address that is not allowed, no change without an approval, nothing of the
+agent's author, and nothing of another tenant. `ways.mts` starts the same run in every way there is,
+so a new way in is one more entry there and one more line in `STARTS`.
+
+For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
 - what the caller got: the status and the body, or every event in order;
 - what the provider was asked, and which headers each MCP tool call carried;
@@ -289,6 +329,13 @@ agent runs only the tools it was given, MCP and built-in alike, at each way of s
 It also checks in every case, even while recording, that each provider attempt that reported usage
 has exactly one usage record. Ids, times and durations are replaced in `normalize.mts`, and only
 there.
+
+`npm run e2e:golden:host` runs the same files with API runs in a process of their own
+(`endpoints.agents.host`) and holds them to the same recordings. It needs Redis. It also fails when
+such a run looks for a header or a field on its request that was not handed over. `host.test.mts`
+ends that process in the middle of a run. Redis also makes the stored rows of some runs note which
+run may write to them; `recordings/redis.json` holds how many rows of each case do. Refresh it with
+`GOLDEN_UPDATE=true npm run e2e:golden:host`, which leaves the other recordings alone.
 
 When a change is meant to alter a run, refresh the recordings and review their diff as part of the
 change:
@@ -306,12 +353,17 @@ server's home with its log.
 `first.mts` compares how long a chat run takes to start on two builds: until the model receives its
 request, and until the browser receives the first text. It runs both servers side by side on one
 database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
+The scripted model ends its answer only once the browser has the first text, as a real model spreads
+its answer: when all of it arrives at once, the first text can wait for the end of the run.
 One server process can be a few percent faster than another of the same build, so the runs are
 spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds.
 
 Where a build sits matters too. A server from the checkout that also runs the comparison is about
-1 ms slower than one from another folder, whichever code it has. So both builds are installed the
-same way in folders of their own, and they trade places and start order from round to round:
+1 ms slower than one from another folder, whichever code it has. So does which server is warmed up
+and measured first: of two identical builds, the second was 0.8 ms faster with the plain agent at
+5 ms per query and 1.2 ms slower with the tool, the subagent and the file at no delay. So both
+builds are installed the same way in folders of their own, and they trade places, start order and
+who leads from round to round (`golden/seats.mts`):
 
 ```bash
 node e2e/golden/first.mts --calibrate --builds ../builds
@@ -342,7 +394,8 @@ per query with the plain agent:
 | 50356429464 | 20     | −1.49% to +1.03%       | −1.35% to +1.15%            |
 | 50355547112 | 20     | −1.58% to +1.04%       | −1.79% to +1.05%            |
 
-The last two ran with both builds trading places.
+The last two ran with both builds trading places. In all of them the build before still led every
+round.
 
 At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
 would turn away most runs of identical builds. With no delay, identical builds differed by up to

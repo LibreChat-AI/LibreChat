@@ -72,6 +72,8 @@ export interface Settle {
    * run that generation is, whichever request or replica the turn ran on.
    */
   jobCreatedAt?: number;
+  /** Settle only while the run is still `started`/`running`, never overwriting a paused or ended run. */
+  onlyStarted?: boolean;
 }
 
 /**

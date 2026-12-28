@@ -1,3 +1,4 @@
+import { PermissionBits } from 'librechat-data-provider';
 import type {
   ArtifactVersionSummary,
   LeanArtifactVersion,
@@ -10,6 +11,8 @@ import type {
   TArtifactDetail,
   TArtifact,
 } from 'librechat-data-provider';
+import { readEmbeds } from './embed/declare';
+import { readCalls } from './live/declare';
 
 export function toArtifact(artifact: LeanArtifact, permissions: number): TArtifact {
   const { artifactId, title, description, kind, currentVersion, revision, archivedAt } = artifact;
@@ -21,6 +24,10 @@ export function toArtifact(artifact: LeanArtifact, permissions: number): TArtifa
     kind,
     author: artifact.author.toString(),
     currentVersion,
+    /** Says something about the content, which who only manages artifacts is not told. */
+    ...(artifact.isLive && (permissions & PermissionBits.VIEW) !== 0 && { isLive: true }),
+    ...(artifact.notedAt && (permissions & PermissionBits.VIEW) !== 0 && { isNoted: true }),
+    ...(artifact.hidesNames && (permissions & PermissionBits.VIEW) !== 0 && { hidesNames: true }),
     revision,
     permissions,
     ...(archivedAt && { archivedAt: archivedAt.toISOString() }),
@@ -48,6 +55,8 @@ export function toVersion(version: LeanArtifactVersion): TArtifactVersion {
     files: version.files
       .filter(({ built }) => !built)
       .map(({ path, size, sha256 }) => ({ path, size, sha256 })),
+    ...(version.live && { live: readCalls(version.live.calls) }),
+    ...(version.embeds && { embeds: readEmbeds(version.embeds) }),
   };
 }
 

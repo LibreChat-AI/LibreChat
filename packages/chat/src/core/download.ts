@@ -1,4 +1,4 @@
-import { FileSources } from 'librechat-data-provider';
+import { FileSources, resolveSandboxFilename } from 'librechat-data-provider';
 
 const blobDownloadFilenames = new Map<string, string>();
 
@@ -9,10 +9,11 @@ export function getDownloadFilename(
   fileName: string,
   fileId?: string,
   fileSource?: string | null,
+  fileType?: string | null,
 ): string {
   const filename = fileName || fileId || 'download';
   if (fileSource !== FileSources.text || filename.toLowerCase().endsWith('.txt')) {
-    return filename;
+    return resolveSandboxFilename(filename, fileType);
   }
   return `${filename}.txt`;
 }

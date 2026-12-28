@@ -8,6 +8,7 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
 const { migrateSlackWorkspaceIdentities } = require('@librechat/data-schemas');
+const { exitWhenFlushed } = require('./helpers');
 
 (async () => {
   try {
@@ -23,5 +24,6 @@ const { migrateSlackWorkspaceIdentities } = require('@librechat/data-schemas');
     process.exitCode = 1;
   } finally {
     await mongoose.disconnect();
+    await exitWhenFlushed();
   }
 })();

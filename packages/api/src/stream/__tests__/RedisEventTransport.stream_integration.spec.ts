@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import type { Redis, Cluster } from 'ioredis';
+import { waitUntil } from '~/cache/__tests__/outage.helper';
 import { createMockPublisher } from './helpers/publisher';
 
 logger.silent = true;
@@ -70,23 +71,23 @@ describe('RedisEventTransport Integration Tests', () => {
       let doneEvent: unknown = null;
 
       // Subscribe
-      const { unsubscribe } = transport.subscribe(streamId, {
+      const { unsubscribe, ready } = transport.subscribe(streamId, {
         onChunk: (event) => receivedChunks.push(event),
         onDone: (event) => {
           doneEvent = event;
         },
       });
 
-      // Wait for subscription to be established (increased for CI)
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      // Redis drops events published before the subscription is active
+      await ready;
 
       // Emit events (emitChunk/emitDone are async for ordered delivery)
       await transport.emitChunk(streamId, { type: 'text', text: 'Hello' });
       await transport.emitChunk(streamId, { type: 'text', text: ' World' });
       await transport.emitDone(streamId, { finished: true });
 
-      // Wait for events to propagate (increased for CI)
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      // Events arrive in order, so the done event is the last one
+      await waitUntil(() => doneEvent !== null);
 
       expect(receivedChunks.length).toBe(2);
       expect(doneEvent).toEqual({ finished: true });
@@ -411,13 +412,13 @@ describe('RedisEventTransport Integration Tests', () => {
       });
 
       // Wait for subscription
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await sub2.ready;
 
       // Emit from transport 1 (producer on different instance)
       await transport1.emitChunk(streamId, { data: 'from-instance-1' });
 
       // Wait for cross-instance delivery
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => instance2Chunks.length > 0);
 
       // Transport 2 should receive the event
       expect(instance2Chunks.length).toBe(1);
@@ -455,11 +456,11 @@ describe('RedisEventTransport Integration Tests', () => {
         onChunk: (event) => subscriber2Chunks.push(event),
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await Promise.all([sub1.ready, sub2.ready]);
 
       await transport.emitChunk(streamId, { data: 'broadcast' });
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => subscriber1Chunks.length > 0 && subscriber2Chunks.length > 0);
 
       // Both should receive
       expect(subscriber1Chunks.length).toBe(1);
@@ -490,11 +491,11 @@ describe('RedisEventTransport Integration Tests', () => {
       const streamId = `payload-fidelity-${Date.now()}`;
       const received: unknown[] = [];
 
-      transport.subscribe(streamId, {
+      const { ready } = transport.subscribe(streamId, {
         onChunk: (event) => received.push(event),
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await ready;
 
       const payloads: unknown[] = [
         { empty: [], nestedEmpty: { inner: [] } },
@@ -508,7 +509,7 @@ describe('RedisEventTransport Integration Tests', () => {
         await transport.emitChunk(streamId, payload);
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => received.length >= payloads.length);
 
       expect(received).toEqual(payloads);
 
@@ -532,8 +533,8 @@ describe('RedisEventTransport Integration Tests', () => {
        *  the same way, so both sides land on the same prefixed key. */
       const seqKey = `stream:{${streamId}}:seq`;
 
-      transport.subscribe(streamId, { onChunk: () => {} });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const { ready } = transport.subscribe(streamId, { onChunk: () => {} });
+      await ready;
 
       await transport.emitChunk(streamId, { index: 0 });
       /** First INCR arms the safety TTL. */
@@ -600,11 +601,11 @@ describe('RedisEventTransport Integration Tests', () => {
       const streamId = `order-test-${Date.now()}`;
       const receivedEvents: number[] = [];
 
-      transport.subscribe(streamId, {
+      const { ready } = transport.subscribe(streamId, {
         onChunk: (event) => receivedEvents.push((event as { index: number }).index),
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await ready;
 
       // Emit 20 events rapidly with await - they should arrive in order
       for (let i = 0; i < 20; i++) {
@@ -612,7 +613,7 @@ describe('RedisEventTransport Integration Tests', () => {
       }
 
       // Wait for all events to propagate
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => receivedEvents.length >= 20);
 
       // Verify all events arrived in correct order
       expect(receivedEvents.length).toBe(20);
@@ -638,7 +639,7 @@ describe('RedisEventTransport Integration Tests', () => {
       const streamId = `tool-delta-order-${Date.now()}`;
       const receivedArgs: string[] = [];
 
-      transport.subscribe(streamId, {
+      const { ready } = transport.subscribe(streamId, {
         onChunk: (event) => {
           const data = event as {
             event: string;
@@ -650,7 +651,7 @@ describe('RedisEventTransport Integration Tests', () => {
         },
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await ready;
 
       // Simulate streaming tool call arguments like: {"code": "# First line\n..."
       const argChunks = ['{"code"', ': "', '# First', ' line', '\\n', '..."', '}'];
@@ -668,7 +669,7 @@ describe('RedisEventTransport Integration Tests', () => {
         });
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => receivedArgs.length >= argChunks.length);
 
       // Verify chunks arrived in correct order - this was the bug we fixed
       expect(receivedArgs).toEqual(argChunks);
@@ -695,14 +696,14 @@ describe('RedisEventTransport Integration Tests', () => {
       const stream1Events: number[] = [];
       const stream2Events: number[] = [];
 
-      transport.subscribe(streamId1, {
+      const sub1 = transport.subscribe(streamId1, {
         onChunk: (event) => stream1Events.push((event as { index: number }).index),
       });
-      transport.subscribe(streamId2, {
+      const sub2 = transport.subscribe(streamId2, {
         onChunk: (event) => stream2Events.push((event as { index: number }).index),
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await Promise.all([sub1.ready, sub2.ready]);
 
       // Interleave events from both streams
       for (let i = 0; i < 10; i++) {
@@ -710,7 +711,7 @@ describe('RedisEventTransport Integration Tests', () => {
         await transport.emitChunk(streamId2, { index: i * 10 });
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => stream1Events.length >= 10 && stream2Events.length >= 10);
 
       // Each stream should have its own ordered events
       expect(stream1Events).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
@@ -1091,18 +1092,18 @@ describe('RedisEventTransport Integration Tests', () => {
       const streamId = `error-${Date.now()}`;
       let receivedError: string | null = null;
 
-      transport.subscribe(streamId, {
+      const { ready } = transport.subscribe(streamId, {
         onChunk: () => {},
         onError: (err) => {
           receivedError = err;
         },
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await ready;
 
       await transport.emitError(streamId, 'Test error message');
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => receivedError !== null);
 
       expect(receivedError).toBe('Test error message');
 
@@ -1131,14 +1132,11 @@ describe('RedisEventTransport Integration Tests', () => {
         abortReceived = true;
       });
 
-      // Wait for subscription to be established
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
       // Emit abort
       transport.emitAbort(streamId);
 
       // Wait for signal to propagate
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => abortReceived);
 
       expect(abortReceived).toBe(true);
 
@@ -1166,18 +1164,15 @@ describe('RedisEventTransport Integration Tests', () => {
       let instance1AbortReceived = false;
 
       // Instance 1 registers abort callback (simulates server running generation)
-      transport1.onAbort(streamId, () => {
+      await transport1.onAbort(streamId, () => {
         instance1AbortReceived = true;
       });
-
-      // Wait for subscription
-      await new Promise((resolve) => setTimeout(resolve, 100));
 
       // Instance 2 emits abort (simulates server receiving abort request)
       transport2.emitAbort(streamId);
 
       // Wait for cross-instance delivery
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => instance1AbortReceived);
 
       // Instance 1 should receive abort signal
       expect(instance1AbortReceived).toBe(true);
@@ -1315,11 +1310,9 @@ describe('RedisEventTransport Integration Tests', () => {
         callback2Called = true;
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
       transport.emitAbort(streamId);
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => callback1Called && callback2Called);
 
       expect(callback1Called).toBe(true);
       expect(callback2Called).toBe(true);
@@ -1618,20 +1611,20 @@ describe('RedisEventTransport Integration Tests', () => {
       const receivedChunks: unknown[] = [];
       let doneEvent: unknown = null;
 
-      transport.subscribe(streamId, {
+      const { ready } = transport.subscribe(streamId, {
         onChunk: (event) => receivedChunks.push(event),
         onDone: (event) => {
           doneEvent = event;
         },
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await ready;
 
       // These should NOT throw
       await transport.emitChunk(streamId, { text: 'hello' });
       await transport.emitDone(streamId, { finished: true });
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await waitUntil(() => doneEvent !== null);
 
       expect(receivedChunks.length).toBe(1);
       expect(doneEvent).toEqual({ finished: true });
@@ -1669,7 +1662,7 @@ describe('RedisEventTransport Integration Tests', () => {
         });
         transport2.emitPreempt(streamId, { op: 'clear', createdAt: 1234, steerIds: ['steer-a'] });
 
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await waitUntil(() => received.length >= 2);
 
         /**
          * Payload fidelity and delivery, NOT ordering: two publishes from the
@@ -1725,7 +1718,7 @@ describe('RedisEventTransport Integration Tests', () => {
         unsubscribeOld();
         transport2.emitPreempt(streamId, { op: 'arm', createdAt: 99, steerIds: ['steer-live'] });
 
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await waitUntil(() => newGeneration.length > 0);
 
         expect(oldGeneration).toEqual([]);
         expect(newGeneration).toEqual(['steer-live']);

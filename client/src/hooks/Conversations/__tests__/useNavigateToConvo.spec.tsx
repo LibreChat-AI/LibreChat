@@ -574,6 +574,16 @@ describe('useNavigateToConvo', () => {
       /** Cleared before the route moved, so the target mounts a fresh query. */
       expect(queryClient.getQueryData([QueryKeys.messages, B])).toBeUndefined();
     });
+
+    it('leaves the record to the route when the fetch fails for another reason', async () => {
+      renderHarness();
+      click('go-b');
+      await settle(B, { status: 503 });
+
+      expect(currentPath()).toBe(`/c/${B}`);
+      /** The row has no saved settings, so it must not become the open chat. */
+      expect(currentConvo()).toBeNull();
+    });
   });
 
   describe('when a later navigation supersedes an in-flight one', () => {

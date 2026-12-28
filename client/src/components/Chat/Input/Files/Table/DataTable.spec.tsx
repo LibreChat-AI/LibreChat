@@ -11,6 +11,7 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
+    apiBaseUrl: () => '/prefix',
     dataService: {
       ...actual.dataService,
       getFileDownload: jest.fn(),
@@ -331,6 +332,17 @@ describe('File library DataTable', () => {
     expect(screen.queryAllByRole('menu', { hidden: true })).toHaveLength(0);
   });
 
+  it.each(['', '/prefix'])('offers downloads for code outputs stored under "%s"', async (base) => {
+    const user = userEvent.setup();
+    const [file] = makeFiles(1);
+    file.source = FileSources.execute_code;
+    file.filepath = `${base}/api/files/code/download/session-2/file-2?execution_profile=stateful`;
+    renderTable({ data: [file], total: 1 });
+
+    await user.click(screen.getByRole('button', { name: /com_files_action_for.*Document 000/ }));
+    expect(await screen.findByRole('menuitem', { name: 'com_ui_download' })).toBeVisible();
+  });
+
   it('defers download queries until a row menu opens and runs download when clicked', async () => {
     const user = userEvent.setup();
     const files = makeFiles(3);
@@ -391,6 +403,52 @@ describe('File library DataTable', () => {
     }
     expect(details.tagName).toBe('BUTTON');
     expect(remove.tagName).toBe('BUTTON');
+  });
+
+  it('says whether File Search holds each file, in the row when wide and in Details when narrow', async () => {
+    const user = userEvent.setup();
+    const matchMedia = window.matchMedia;
+    const setWidth = (width: number) => {
+      window.matchMedia = ((query: string) => ({
+        matches: query.startsWith('(min-width')
+          ? width >= parseInt(query.slice(12), 10)
+          : width <= parseInt(query.slice(12), 10),
+        media: query,
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      })) as unknown as typeof window.matchMedia;
+    };
+    const [indexed, unrecorded] = makeFiles(2);
+    const legacy: Partial<TFile> = { ...unrecorded };
+    delete legacy.embedded;
+    const data = [{ ...indexed, embedded: true }, legacy as TFile];
+
+    try {
+      setWidth(1280);
+      const wide = renderTable({ data });
+      expect(
+        screen.getByRole('columnheader', { name: 'com_ui_tool_name_file_search' }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('com_files_indexed')).toBeInTheDocument();
+      expect(screen.getByText('com_files_not_indexed')).toBeInTheDocument();
+      wide.unmount();
+
+      setWidth(390);
+      renderTable({ data });
+      expect(screen.queryByText('com_files_indexed')).not.toBeInTheDocument();
+      expect(screen.queryByText('com_files_not_indexed')).not.toBeInTheDocument();
+      await user.click(
+        screen.getByRole('button', {
+          name: `com_files_action_for:{"action":"com_files_actions","name":"${indexed.filename}"}`,
+        }),
+      );
+      await user.click(await screen.findByRole('menuitem', { name: 'com_ui_details' }));
+      expect(await screen.findByRole('dialog')).toHaveTextContent(
+        'com_ui_tool_name_file_searchcom_files_indexed',
+      );
+    } finally {
+      window.matchMedia = matchMedia;
+    }
   });
 
   it('distinguishes an empty file library from a search with no results', () => {

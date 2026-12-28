@@ -3,7 +3,7 @@ import type { Timeline } from './timeline.mts';
 import { at, parse } from './json.mts';
 
 /** The app refuses requests that do not look like a browser's on its own routes. */
-const BROWSER =
+export const BROWSER =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
 export interface Reply {

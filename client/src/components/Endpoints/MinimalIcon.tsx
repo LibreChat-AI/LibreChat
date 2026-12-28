@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
 import { Feather } from 'lucide-react';
-import { EModelEndpoint, alternateName } from 'librechat-data-provider';
+import { getProviderName } from '@librechat/chat';
+import { EModelEndpoint } from 'librechat-data-provider';
 import { pxToRem, ProviderIcon, useImageLoad, getProviderIconDef } from '@librechat/client';
 import type { IconProps } from '~/common';
 import { useProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint';
+import useLocalize from '~/hooks/useLocalize';
 import { cn } from '~/utils';
 
 /** The art stays at `icon-sm` and never outgrows the wrapper it sits in. */
@@ -20,6 +22,7 @@ const MinimalIcon: React.FC<IconProps> = (props) => {
     chatGptLabel,
     endpointsConfig,
   } = props;
+  const localize = useLocalize();
   const endpoint = typeof props.endpoint === 'string' ? props.endpoint : '';
   const { provider, imageURL } = useProviderIcon({ endpoint, iconURL, endpointsConfig });
   const fallbackProvider = useMemo(
@@ -56,7 +59,7 @@ const MinimalIcon: React.FC<IconProps> = (props) => {
   if (endpoint === EModelEndpoint.agents) {
     return renderWrapper(
       <Feather className="icon-sm" aria-hidden="true" />,
-      modelLabel ?? alternateName[EModelEndpoint.agents],
+      modelLabel ?? getProviderName(EModelEndpoint.agents, localize),
     );
   }
 

@@ -135,7 +135,6 @@ const mockCanAuthorSkillFiles = jest.fn(
 );
 const mockGetSkillToolDeps = jest.fn(() => ({}));
 const mockBuildAgentScopedContext = jest.fn().mockResolvedValue(new Map());
-const mockBuildInlineMemoryContext = jest.fn().mockResolvedValue('');
 const mockApplyContextToAgent = jest.fn().mockResolvedValue(undefined);
 const mockResponsesUsage = {
   input_tokens: 125,
@@ -214,6 +213,9 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createToolValueReader: () => jest.fn(),
+  createAgentModelHandlers: (deps) =>
+    jest.requireActual('@librechat/api').createAgentModelHandlers(deps),
   createRemoteAgentPorts: (wiring) =>
     jest.requireActual('@librechat/api').createRemoteAgentPorts(wiring, require('@librechat/api')),
   createRemoteAgentExecutor: (deps) =>
@@ -240,7 +242,6 @@ jest.mock('@librechat/api', () => ({
       setUpSubagents: require('@librechat/api').setUpSubagents,
       context: {
         buildAgentScopedContext: (...given) => mockBuildAgentScopedContext(...given),
-        buildInlineMemoryContext: (...given) => mockBuildInlineMemoryContext(...given),
         applyContextToAgent: (...given) => mockApplyContextToAgent(...given),
       },
     }),
@@ -285,7 +286,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').prepareRemoteResponsePrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
-  ...jest.requireActual('../../../../../packages/api/src/agents/responses/persistence'),
+  ResponsePersistenceError: jest.requireActual('@librechat/api').ResponsePersistenceError,
   createResponseExecutionRuntime: (...args) =>
     jest.requireActual('@librechat/api').createResponseExecutionRuntime(...args),
   GenerationJobManager: jest.requireActual('@librechat/api').GenerationJobManager,
@@ -309,13 +310,14 @@ jest.mock('@librechat/api', () => ({
     runCode: true,
     fileSearch: true,
     webSearch: true,
+    skills: true,
   })),
   SAFE_CONVERSATION_TITLE: 'New Chat',
   resolveConversationTitle: (...args) => mockResolveConversationTitle(...args),
   /** Pass-through: the controller strips UI-only activity-label parts
    *  before SDK formatting; the mock must expose it like any other used
    *  export or the call throws before the assertions run. */
-  stripActivityLabelParts: jest.fn((payload) => payload),
+  collectSemanticIntentToolNames: jest.fn(() => new Set()),
   /** Pass-through by default; the history-strip test swaps in its own result
    *  to prove the formatter receives what this returns. */
   stripUnusableSummaryParts: jest.fn((payload) => payload),
@@ -367,7 +369,6 @@ jest.mock('@librechat/api', () => ({
   createMCPRuntimeRequestBody: (...args) =>
     jest.requireActual('@librechat/api').createMCPRuntimeRequestBody(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
-  buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
   scopeSkillIds: jest.fn().mockImplementation((ids) => ids),
   resolveAgentScopedSkillIds: jest
     .fn()
@@ -467,6 +468,7 @@ jest.mock('@librechat/api', () => ({
   handleResponseReasoningFailure: (...args) =>
     jest.requireActual('@librechat/api').handleResponseReasoningFailure(...args),
   createResponseTracker: jest.fn().mockReturnValue({
+    subagents: new Map(),
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
   setupStreamingResponse: jest.fn(),
@@ -494,6 +496,7 @@ jest.mock('@librechat/api', () => ({
   })),
   createApplicationBillingQuote: jest.fn(),
   createResponseAggregator: jest.fn().mockReturnValue({
+    subagents: new Map(),
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
   sendResponsesErrorResponse: jest.fn(),
@@ -642,6 +645,8 @@ jest.mock('~/server/services/Files/permissions', () => ({
   filterFilesByAgentAccess: jest.fn(),
 }));
 
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
+
 jest.mock('~/server/services/Endpoints/agents/skillDeps', () => ({
   getSkillToolDeps: mockGetSkillToolDeps,
   getSkillDbMethods: jest.fn(() => ({})),
@@ -709,6 +714,7 @@ jest.mock('~/models', () => ({
   getCacheMultiplier: mockGetCacheMultiplier,
   getConvoFiles: jest.fn().mockResolvedValue([]),
   getFormattedMemories: jest.fn().mockResolvedValue({ withKeys: '', withoutKeys: '' }),
+  getRoleByName: jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: true } } }),
   saveConvo: jest.fn().mockImplementation(async (_context, conversation) => ({ ...conversation })),
   getConvo: jest.fn().mockResolvedValue(null),
   readAdmittedConvoCodeEnvironmentDecision: jest.fn().mockResolvedValue(null),
@@ -1036,7 +1042,7 @@ describe('createResponse controller', () => {
       {},
       expect.anything(),
       undefined,
-      undefined,
+      expect.objectContaining({ compactionSemanticIndex: { intentToolNames: new Set() } }),
     );
   });
 
@@ -1179,7 +1185,7 @@ describe('createResponse controller', () => {
 
   it('includes persistent-memory guidance in an inline agent with no saved memories', async () => {
     const api = require('@librechat/api');
-    const { memoryInstructions, buildInlineMemoryContext } = jest.requireActual('@librechat/api');
+    const { memoryInstructions } = jest.requireActual('@librechat/api');
     const agent = {
       id: 'agent-123',
       model: 'claude-3',
@@ -1189,7 +1195,8 @@ describe('createResponse controller', () => {
       memoryToolsRegistered: true,
     };
     api.initializeAgent.mockResolvedValueOnce(agent);
-    mockBuildInlineMemoryContext.mockImplementationOnce(buildInlineMemoryContext);
+    req.config.memory = { personalize: true };
+    req.user.role = 'USER';
 
     await createResponse(req, res);
 
@@ -1290,9 +1297,6 @@ describe('createResponse controller', () => {
     );
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({ agent: memberConfig, agentId: 'agent-graph-member' }),
-    );
-    expect(mockBuildInlineMemoryContext).toHaveBeenCalledWith(
-      expect.objectContaining({ agent: memberConfig, memoryAvailable: true }),
     );
     const usageParams = mockRecordCollectedUsage.mock.calls[0][1];
     expect(usageParams.endpointTokenConfig).toBe(primaryConfig.endpointTokenConfig);
@@ -1436,7 +1440,7 @@ describe('createResponse controller', () => {
     });
     expect(api.primeInvokedSkillsForProfiles).not.toHaveBeenCalled();
     expect(mockBuildAgentScopedContext).not.toHaveBeenCalled();
-    expect(mockBuildInlineMemoryContext).not.toHaveBeenCalled();
+    expect(require('~/models').getFormattedMemories).not.toHaveBeenCalled();
     expect(api.setupStreamingResponse).not.toHaveBeenCalled();
     expect(api.createRun).not.toHaveBeenCalled();
   });
@@ -1538,9 +1542,8 @@ describe('createResponse controller', () => {
       });
       api.primeInvokedSkillsForProfiles.mockImplementationOnce(step('skills', {}));
       mockBuildAgentScopedContext.mockImplementationOnce(step('files', new Map()));
-      mockBuildInlineMemoryContext.mockImplementationOnce(
-        jest.requireActual('@librechat/api').buildInlineMemoryContext,
-      );
+      req.config.memory = { personalize: true };
+      req.user.role = 'USER';
       require('~/models').getFormattedMemories.mockImplementationOnce(
         step('memories', { withKeys: 'likes blue', withoutKeys: 'likes blue' }),
       );
@@ -1559,7 +1562,6 @@ describe('createResponse controller', () => {
       for (const [mock, value] of [
         [api.primeInvokedSkillsForProfiles, {}],
         [mockBuildAgentScopedContext, new Map()],
-        [mockBuildInlineMemoryContext, ''],
         [mockApplyContextToAgent, undefined],
         [getFormattedMemories, { withKeys: '', withoutKeys: '' }],
         [api.createRun, { processStream: jest.fn().mockResolvedValue(undefined) }],
@@ -1613,7 +1615,7 @@ describe('createResponse controller', () => {
 
       expect(steps).toEqual(['balance', 'skills', 'files', 'memories', 'stream', 'model']);
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
-        expect.objectContaining({ runContext: { memory: '', agentFiles: undefined } }),
+        expect.objectContaining({ runContext: { memory: undefined, agentFiles: undefined } }),
       );
       expect(require('@librechat/api').sendResponsesErrorResponse).not.toHaveBeenCalled();
     });
@@ -1671,7 +1673,6 @@ describe('createResponse controller', () => {
         prepareGrant: mockPrepareKeyGrant,
         ...require('~/server/services/MCP'),
         buildScopedContext: mockBuildAgentScopedContext,
-        buildMemory: mockBuildInlineMemoryContext,
         isGranted: mockIsGranted,
       };
       req.body.stream = stream;
@@ -2071,7 +2072,9 @@ describe('createResponse controller', () => {
 
     await createResponse(req, res);
 
-    expect(formatAgentMessages.mock.calls.at(-1)[0]).toEqual([{ role: 'user', content: 'Hello' }]);
+    expect(formatAgentMessages.mock.calls.at(-1)[0]).toEqual([
+      { role: 'user', content: 'Hello', messageId: 'mock-uuid-456' },
+    ]);
     const [{ agents }] = api.createRun.mock.calls.at(-1);
     expect(agents[0].instructions).toBe('You are a librarian.\n\nAnswer in German.');
   });

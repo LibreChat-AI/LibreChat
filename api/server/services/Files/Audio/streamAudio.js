@@ -13,39 +13,6 @@ function getRandomVoiceId(voiceIds) {
 }
 
 /**
- * @typedef {Object} VoiceSettings
- * @property {number} similarity_boost
- * @property {number} stability
- * @property {boolean} use_speaker_boost
- */
-
-/**
- * @typedef {Object} GenerateAudioBulk
- * @property {string} model_id
- * @property {string} text
- * @property {VoiceSettings} voice_settings
- */
-
-/**
- * @typedef {Object} TextToSpeechClient
- * @property {function(Object): Promise<stream.Readable>} generate
- */
-
-/**
- * @typedef {Object} AudioChunk
- * @property {string} audio
- * @property {boolean} isFinal
- * @property {Object} alignment
- * @property {number[]} alignment.char_start_times_ms
- * @property {number[]} alignment.chars_durations_ms
- * @property {string[]} alignment.chars
- * @property {Object} normalizedAlignment
- * @property {number[]} normalizedAlignment.char_start_times_ms
- * @property {number[]} normalizedAlignment.chars_durations_ms
- * @property {string[]} normalizedAlignment.chars
- */
-
-/**
  * @param {string} user
  * @param {string} messageId
  * @returns {() => Promise<{ text: string, isFinished: boolean }[] | string>}

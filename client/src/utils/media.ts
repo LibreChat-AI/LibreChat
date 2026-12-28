@@ -5,6 +5,7 @@ export {
   resolveSandboxLink,
   stripSandboxScheme,
   toAbsoluteFilePath,
+  toAbsoluteLinkPath,
   attachmentRenderKey,
   buildAttachmentsByName,
   buildConversationFilesIndex,

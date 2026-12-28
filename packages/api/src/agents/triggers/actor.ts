@@ -25,6 +25,7 @@ import type { AgentEventAppliedAction } from './types';
 import { getAgentCheckpointer, getApprovalTtlMs } from '../checkpointer';
 import { createOwnedActorCheckpoints } from '../checkpoints/actor';
 import { agentContextFingerprintsMatch } from '../compatibility';
+import { readActorKey } from '../host/keys';
 
 interface EventActorResult extends Record<string, EventActorEvent> {
   action: AgentEventAppliedAction & EventActorEvent;
@@ -137,37 +138,33 @@ export interface CancelAgentEventActorInput {
   claimedResumeAttemptId?: string;
 }
 
+/** Drops unset fields, as the job store does with its copy: the executor signs what a run waits for
+ *  and what was decided, and refuses a value that holds `undefined`. */
+function dropUnset(value: EventActorEvent): EventActorEvent {
+  return JSON.parse(JSON.stringify(value));
+}
+
 function bindInterruptToExpectedAction(
   interrupt: EventActorInterrupt,
   expectedAction: AgentTriggerExpectedAction | undefined,
 ): EventActorInterrupt {
+  if (interrupt.payload == null) return interrupt;
+  const payload = dropUnset(interrupt.payload);
   if (
     expectedAction == null ||
-    interrupt.payload == null ||
-    typeof interrupt.payload !== 'object' ||
-    Array.isArray(interrupt.payload)
+    payload == null ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload)
   ) {
-    return interrupt;
+    return { ...interrupt, payload };
   }
   return {
     ...interrupt,
     payload: {
-      ...interrupt.payload,
+      ...payload,
       _librechatEventActor: { expectedAction: expectedAction as unknown as EventActorEvent },
     },
   };
-}
-
-function getEventActorSigningKey(): Buffer {
-  const credentialsKey = process.env.CREDS_KEY;
-  if (typeof credentialsKey !== 'string' || credentialsKey.length === 0) {
-    throw new Error('CREDS_KEY is required for durable event actor execution');
-  }
-  return createHash('sha256')
-    .update('librechat:event-actor:suspension:v1')
-    .update('\0')
-    .update(credentialsKey)
-    .digest();
 }
 
 function toHead(actorThreadId: string, state: IAgentEventActorState | null): EventActorHead {
@@ -808,7 +805,7 @@ export async function executeAgentEventActor<T>(
   const executor = createEventActorExecutor(adapter, {
     maxDepth: 1,
     dormantCheckpointTtlMs: getApprovalTtlMs(input.checkpointer),
-    preparationSigningKey: getEventActorSigningKey(),
+    preparationSigningKey: readActorKey(),
   });
   let execution: EventActorExecutionResult<EventActorResult> = await executor.execute({
     actorThreadId: input.conversationId,
@@ -1239,12 +1236,12 @@ export async function resumeAgentEventActor<T>(
   const executor = createEventActorExecutor(adapter, {
     maxDepth: 1,
     dormantCheckpointTtlMs: getApprovalTtlMs(input.checkpointer),
-    preparationSigningKey: getEventActorSigningKey(),
+    preparationSigningKey: readActorKey(),
   });
   const resumed = await executor.resume({
     suspension: input.suspension,
     resumeAttemptId: input.resumeAttemptId,
-    value: input.resumeValue,
+    value: dropUnset(input.resumeValue),
     signal: input.signal,
   });
   const continuation = input.suspension.invocation.continuation;
@@ -1361,7 +1358,7 @@ export async function cancelAgentEventActor(
   const executor = createEventActorExecutor(adapter, {
     maxDepth: 1,
     dormantCheckpointTtlMs: getApprovalTtlMs(input.checkpointer),
-    preparationSigningKey: getEventActorSigningKey(),
+    preparationSigningKey: readActorKey(),
   });
   return executor.cancelSuspension({
     suspension: input.suspension,

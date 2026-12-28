@@ -107,7 +107,11 @@ function RequestPasswordReset() {
         size="auth"
         className="w-full"
       >
-        {isLoading ? <Spinner /> : localize('com_auth_send_link')}
+        {isLoading ? (
+          <Spinner aria-label={localize('com_ui_submitting')} />
+        ) : (
+          localize('com_auth_send_link')
+        )}
       </Button>
       <div className="mt-3">{back}</div>
     </form>

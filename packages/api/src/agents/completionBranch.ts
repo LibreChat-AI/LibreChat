@@ -36,6 +36,23 @@ export function completionParent(messages: Edge[], anchor: string): Target {
   return { status: 'unsafe' };
 }
 
+/** Whether another turn began since `seen`, the epoch read while the parent was idle. A turn saves
+ * its user message before its answer, so until it ends its branch looks unsafe to extend. */
+export async function turnBegan(
+  deps: {
+    getGenerationJob: (conversationId: string) => Promise<{ createdAt?: number } | null>;
+    getGenerationEpoch?: (conversationId: string) => Promise<number>;
+  },
+  conversationId: string,
+  seen: number | undefined,
+): Promise<boolean> {
+  const epoch =
+    deps.getGenerationEpoch == null
+      ? (await deps.getGenerationJob(conversationId))?.createdAt
+      : await deps.getGenerationEpoch(conversationId);
+  return epoch !== seen;
+}
+
 const DEFAULT_APPEND_MAX_TURNS = 16;
 
 export function isAutomaticCompletion(type?: string): boolean {

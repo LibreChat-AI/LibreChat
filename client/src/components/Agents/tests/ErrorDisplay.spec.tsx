@@ -31,7 +31,7 @@ const mockLocalize = jest.fn((key: string, options?: any) => {
     com_agents_error_network_title: 'Connection Problem',
     com_agents_error_network_suggestion: 'Check your internet connection and try again.',
     com_agents_error_not_found_title: 'Not Found',
-    com_agents_error_not_found_message: 'The requested content could not be found.',
+    com_agents_error_not_found_message: 'The requested content could not be found',
     com_agents_error_invalid_request: 'Invalid Request',
     com_agents_error_bad_request_suggestion: 'Please check your input and try again.',
     com_agents_error_server_title: 'Server Error',

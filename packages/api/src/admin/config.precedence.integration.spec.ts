@@ -383,6 +383,7 @@ describe('validation on the Base floor (W2-3)', () => {
           ({
             config: options?.tenantId === 'tenant-a' ? tenantYaml : {},
             mcpConfig: options?.tenantId === 'tenant-a' ? tenantYaml.mcpServers : undefined,
+            endpoints: options?.tenantId === 'tenant-a' ? tenantYaml.endpoints : undefined,
           }) as never,
       );
 
@@ -402,7 +403,7 @@ describe('validation on the Base floor (W2-3)', () => {
       const entry = {
         name: 'Second Region',
         apiKey: '${REGIONAL_KEY}',
-        baseURL: 'https://second.example.com/v1',
+        baseURL: 'https://regional.example.com/v1/second',
         models: { default: ['m'] },
       };
       const replace = (params: Record<string, string>) =>

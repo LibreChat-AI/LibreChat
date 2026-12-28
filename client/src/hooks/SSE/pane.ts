@@ -24,15 +24,31 @@ import type { EventHandlerParams } from '@librechat/chat/react';
 import { clearComposerDrafts, resolveRunEndTarget } from '~/utils';
 import { activeRunFamily } from './atoms';
 
-const replaceNewConversationUrl = (conversationId: string) => {
-  if (window.location.pathname !== `/c/${Constants.NEW_CONVO}`) {
+const basePathname = () => {
+  if (typeof document === 'undefined') {
+    return '';
+  }
+  const href = document.querySelector('base')?.getAttribute('href');
+  if (!href) {
+    return '';
+  }
+  try {
+    return new URL(href, window.location.origin).pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+};
+
+export const replaceNewConversationUrl = (conversationId: string) => {
+  const base = basePathname();
+  if (window.location.pathname !== `${base}/c/${Constants.NEW_CONVO}`) {
     return;
   }
 
   window.history.replaceState(
     window.history.state,
     '',
-    `/c/${conversationId}${window.location.search}`,
+    `${base}/c/${conversationId}${window.location.search}`,
   );
 };
 
@@ -164,7 +180,9 @@ export default function useResumablePane({
         ),
       settleFirstQueue: (submission, conversationId, generationCreatedAt, responseMessageId) => {
         const request = submission.clientRequestId ?? submission.userMessage.messageId;
-        if (settleFirstQueue(jotaiStore, request, conversationId) && conversationId) {
+        /* The reply's id, not the user message's: a repeated regenerate leaves only the reply. */
+        const replyId = submission.initialResponse?.messageId;
+        if (settleFirstQueue(jotaiStore, request, conversationId, replyId) && conversationId) {
           jotaiStore.set(detachedRunByConvoId(conversationId), {
             generationCreatedAt,
             clientRequestId: submission.clientRequestId,

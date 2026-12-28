@@ -94,6 +94,37 @@ describe('commitPasswordReset', () => {
     );
   });
 
+  it.each(['openid', 'saml', 'google', 'ldap'])(
+    'refuses to set a password on a %s account',
+    async (provider) => {
+      const deps = createDeps({
+        findResetToken: jest.fn().mockResolvedValue(typedToken()),
+        /** Returns only the selected fields, like the database read does. */
+        getUserById: jest.fn(async (_id: string, select: string) => {
+          const stored = account({ provider });
+          return select.split(' ').includes('provider')
+            ? stored
+            : { ...stored, provider: undefined };
+        }),
+      });
+
+      await expect(commitPasswordReset(deps, input)).resolves.toEqual({ ok: false });
+      expect(deps.updateUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['local', null, undefined])(
+    'sets a password on an account whose provider is %p',
+    async (provider) => {
+      const deps = createDeps({
+        findResetToken: jest.fn().mockResolvedValue(typedToken()),
+        getUserById: jest.fn().mockResolvedValue(account({ provider })),
+      });
+
+      await expect(commitPasswordReset(deps, input)).resolves.toMatchObject({ ok: true });
+    },
+  );
+
   it('leaves enrolled two-factor credentials untouched', async () => {
     const deps = createDeps({
       findResetToken: jest.fn().mockResolvedValue(typedToken()),

@@ -11,6 +11,9 @@ export const envVarRegex = /^\${(.+)}$/;
 const SENSITIVE_ENV_VARS = new Set([
   'JWT_SECRET',
   'JWT_REFRESH_SECRET',
+  'RAG_JWT_SECRET',
+  'AGENT_SIGNING_KEY',
+  'AGENT_HOST_TOKEN',
   'CREDS_KEY',
   'CREDS_IV',
   'MEILI_MASTER_KEY',

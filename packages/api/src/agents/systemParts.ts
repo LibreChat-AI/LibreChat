@@ -271,7 +271,13 @@ export function assembleSystemPrompt(
     stableContext = false,
     conversationBlock = false,
     staticFirst = false,
-  }: { stableContext?: boolean; conversationBlock?: boolean; staticFirst?: boolean } = {},
+    markStatic = false,
+  }: {
+    stableContext?: boolean;
+    conversationBlock?: boolean;
+    staticFirst?: boolean;
+    markStatic?: boolean;
+  } = {},
 ): {
   instructions: string;
   conversation_instructions: string;
@@ -302,11 +308,13 @@ export function assembleSystemPrompt(
     const fixed =
       assembleAdditionalInstructions(agent, (part) => part.kind === 'static')?.trim() ?? '';
     const rest = assembleAdditionalInstructions(agent, (part) => part.kind !== 'static') ?? '';
+    /** The SDK marks the end of instructions, before any dated context or retrieval. */
+    const tail = markStatic ? '' : fixed;
     return {
-      instructions,
-      conversation_instructions: conversation ? joinBlocks([fixed, conversation]) : '',
+      instructions: markStatic ? joinBlocks([instructions, fixed]) : instructions,
+      conversation_instructions: conversation ? joinBlocks([tail, conversation]) : '',
       additional_instructions: joinBlocks([
-        conversation ? '' : fixed,
+        conversation ? '' : tail,
         [rest, mapText(ContextPartKeys.runtimePrefix)].join('\n').trim(),
       ]),
     };

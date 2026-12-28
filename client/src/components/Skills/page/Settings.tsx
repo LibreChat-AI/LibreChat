@@ -38,10 +38,20 @@ export default function Settings({
 }) {
   const localize = useLocalize();
   const Wrapper = divided ? Rows : Stack;
-  const ids = { mode: useId(), always: useId(), available: useId(), category: useId() };
+  const ids = {
+    mode: useId(),
+    always: useId(),
+    available: useId(),
+    selected: useId(),
+    category: useId(),
+  };
   const { control } = useFormContext<SkillValues>();
   const { categories } = useCategories({ hasAccess: true });
-  const { isActive, toggle, isLoading, isError } = useSkillActiveState();
+  const { isActive, isDefaultActive, toggle, toggleSelected, isLoading, isError } =
+    useSkillActiveState();
+  const settled = !isLoading && !isError;
+  /** On nowhere until the user turns it on, apart from the agents whose creator selected it. */
+  const offByDefault = settled && skill != null && !isDefaultActive(skill);
 
   const items = useMemo(() => {
     const filed = categories.filter((category) => category.value !== '');
@@ -128,19 +138,35 @@ export default function Settings({
           <RowHead
             id={ids.available}
             label={localize('com_ui_skill_available')}
-            info={localize('com_ui_skill_available_hint')}
+            info={localize(
+              offByDefault ? 'com_ui_skill_available_shared_hint' : 'com_ui_skill_available_hint',
+            )}
           >
             {/* Yours alone, and saved the moment it flips: it is not part of the form, so a
               viewer who cannot edit the skill can still choose whether to use it. */}
             <Switch
               checked={isActive(skill)}
               onCheckedChange={() => toggle(skill)}
-              disabled={isLoading || isError}
+              disabled={!settled}
               aria-labelledby={ids.available}
             />
           </RowHead>
         )}
-        {/* Saved the moment it changes, like the row above, and only for the skill's author. */}
+        {/* Turned on for every agent, the skill has nothing left to allow here. */}
+        {offByDefault && !isActive(skill) && (
+          <RowHead
+            id={ids.selected}
+            label={localize('com_ui_skill_selected_agents')}
+            info={localize('com_ui_skill_selected_agents_info')}
+          >
+            <Switch
+              checked={isActive(skill, true)}
+              onCheckedChange={() => toggleSelected(skill)}
+              aria-labelledby={ids.selected}
+            />
+          </RowHead>
+        )}
+        {/* Saved the moment it changes, like the rows above, and only for the skill's author. */}
         {skill != null && !readOnly && <Learning skill={skill} portal={portal} />}
       </Wrapper>
     </Section>

@@ -14,6 +14,7 @@ jest.mock('~/hooks/Messages/useSmoothStreaming', () => ({
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 
 /** The package's parts read the localizer from the client package. */

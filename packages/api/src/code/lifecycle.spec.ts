@@ -17,6 +17,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 const leader = jest.mocked(isLeader);
+const getAppConfig = async (): Promise<AppConfig> => ({}) as AppConfig;
 
 describe('code environment lifecycle scheduler', () => {
   beforeEach(() => {
@@ -34,7 +35,7 @@ describe('code environment lifecycle scheduler', () => {
   test('runs reconciliation only on the elected API replica', async () => {
     leader.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig });
     await jest.advanceTimersByTimeAsync(0);
 
     expect(leader).toHaveBeenCalledTimes(1);
@@ -48,7 +49,7 @@ describe('code environment lifecycle scheduler', () => {
     leader.mockResolvedValue(false);
     const reconcile = jest.fn().mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(180_000);
 
     /** A follower reads no Mongo, so backing off would only slow a change of leader. */
@@ -65,7 +66,7 @@ describe('code environment lifecycle scheduler', () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
     expect(reconcile).toHaveBeenCalledTimes(1);
 
@@ -97,7 +98,7 @@ describe('code environment lifecycle scheduler', () => {
       .mockRejectedValueOnce(failure)
       .mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
 
     expect(error).toHaveBeenCalledWith(
@@ -112,7 +113,10 @@ describe('code environment lifecycle scheduler', () => {
     leader.mockResolvedValue(true);
     const reconcile = jest.fn().mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs: 600_000 }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler(
+      { mongoose, getAppConfig, idleCeilingMs: 600_000 },
+      { reconcile },
+    );
     await jest.advanceTimersByTimeAsync(0);
     await jest.advanceTimersByTimeAsync(120_000);
     await jest.advanceTimersByTimeAsync(240_000);
@@ -136,7 +140,10 @@ describe('code environment lifecycle scheduler', () => {
     leader.mockResolvedValue(true);
     const reconcile = jest.fn().mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs: 10_000 }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler(
+      { mongoose, getAppConfig, idleCeilingMs: 10_000 },
+      { reconcile },
+    );
     await jest.advanceTimersByTimeAsync(0);
     for (let pass = 2; pass <= 4; pass += 1) {
       await jest.advanceTimersByTimeAsync(60_000);
@@ -148,8 +155,8 @@ describe('code environment lifecycle scheduler', () => {
     leader.mockResolvedValue(true);
     const reconcile = jest.fn().mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
     expect(reconcile).toHaveBeenCalledTimes(1);
 
@@ -172,7 +179,7 @@ describe('code environment lifecycle scheduler', () => {
       )
       .mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
     expect(reconcile).toHaveBeenCalledTimes(1);
 
@@ -197,7 +204,7 @@ describe('code environment lifecycle scheduler', () => {
     expect(reconcile).toHaveBeenCalledTimes(1);
 
     jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(600_000);
     expect(reconcile).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
@@ -207,7 +214,7 @@ describe('code environment lifecycle scheduler', () => {
     leader.mockResolvedValue(true);
     const reconcile = jest.fn().mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
     expect(reconcile).toHaveBeenCalledTimes(1);
 
@@ -229,7 +236,7 @@ describe('code environment lifecycle scheduler', () => {
       })
       .mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
     expect(reconcile).toHaveBeenCalledTimes(1);
 
@@ -243,7 +250,7 @@ describe('code environment lifecycle scheduler', () => {
   test('answers a burst of producer hints with one scan per base interval', async () => {
     leader.mockResolvedValue(true);
     const reconcile = jest.fn().mockResolvedValue(true);
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
 
     /** A failed revocation every second for four minutes. */
@@ -267,7 +274,7 @@ describe('code environment lifecycle scheduler', () => {
       })
       .mockResolvedValue(true);
 
-    startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
     await jest.advanceTimersByTimeAsync(0);
     await jest.advanceTimersByTimeAsync(90_000);
     expect(reconcile).toHaveBeenCalledTimes(2);
@@ -283,6 +290,7 @@ describe('code environment lifecycle scheduler', () => {
     const environment = {
       _id: new Types.ObjectId(),
       environmentId: 'env-1',
+      controlPlaneId: 'self-service',
       baseURL: 'https://code.example.com',
       workerId: 'worker-1',
       workerPrincipal: { type: 'user', id: 'user-1' },
@@ -298,7 +306,23 @@ describe('code environment lifecycle scheduler', () => {
       return revokeUserCodeEnvironmentWorkers({
         mongoose: { models: { CodeEnvironment } } as unknown as typeof mongoose,
         userId: 'user-1',
-        appConfig: {} as AppConfig,
+        appConfig: {
+          endpoints: {
+            agents: {
+              statefulCodeSessions: {
+                environments: [
+                  {
+                    id: 'self-service',
+                    name: 'Self-service',
+                    type: 'attached',
+                    owner: 'deployment',
+                    baseURL: 'https://code.example.com',
+                  },
+                ],
+              },
+            },
+          },
+        } as AppConfig,
         readSecret: () => 'administrator-token',
         fetchImpl,
       });
@@ -307,7 +331,7 @@ describe('code environment lifecycle scheduler', () => {
     test('keeps a failed revocation inside the base interval of the next scan', async () => {
       leader.mockResolvedValue(true);
       const reconcile = jest.fn().mockResolvedValue(true);
-      startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+      startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
       await jest.advanceTimersByTimeAsync(0);
       expect(reconcile).toHaveBeenCalledTimes(1);
 
@@ -324,7 +348,7 @@ describe('code environment lifecycle scheduler', () => {
     test('leaves the idle back-off alone when every revocation succeeds', async () => {
       leader.mockResolvedValue(true);
       const reconcile = jest.fn().mockResolvedValue(true);
-      startCodeEnvironmentLifecycleReconciler({ mongoose }, { reconcile });
+      startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig }, { reconcile });
       await jest.advanceTimersByTimeAsync(0);
 
       await expect(

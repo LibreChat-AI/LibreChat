@@ -51,6 +51,10 @@ export interface GenerationJobMetadata {
   previewActivity?: ChannelRunActivity;
   /** Safe live tool-step names and states for native task_update/plan_update stream chunks. */
   previewTasks?: ChannelRunLiveTask[];
+  /** The messages of an A2A client that answered a question, so that a repeat answers no other. */
+  a2aAnswers?: string;
+  /** The ticket this run was handed over with, ended for it if its process dies. */
+  runTicketId?: string;
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;
@@ -202,6 +206,8 @@ export interface GenerationJobMetadata {
   terminalPersistenceStartedAt?: number;
   /** Set when the job is paused for human review (status === 'requires_action') */
   pendingAction?: Agents.PendingAction;
+  /** Server-only paused remote A2A tasks retained so Stop or expiry can cancel them. */
+  a2aPausedTasks?: Agents.PendingAction['a2aPausedTasks'];
   /** Accepted ask-user answer retained until this generation terminalizes. */
   resolvedAskUserQuestions?: ResolvedAskUserQuestion[];
 }

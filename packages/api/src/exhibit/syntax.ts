@@ -197,8 +197,12 @@ const UNCLOSED: Readonly<Record<string, string>> = {
  *
  * Uses the tokenizer without the tree builder, so memory does not grow with the number of
  * elements. Switching the tokenizer for elements with raw content is the caller's part then.
+ * `onElement` is told of every start tag, also inside of `svg` and `math`.
  */
-function readPage(source: string): { scripts: Script[]; faults: Fault[] } {
+function readPage(
+  source: string,
+  onElement?: (tag: Token.TagToken) => void,
+): { scripts: Script[]; faults: Fault[] } {
   const scripts: Script[] = [];
   const faults: Fault[] = [];
   let open: { name: string; offset: number } | undefined;
@@ -211,6 +215,7 @@ function readPage(source: string): { scripts: Script[]; faults: Fault[] } {
 
   const onStartTag = (token: Token.TagToken): void => {
     const { tagName: name, selfClosing, location, attrs } = token;
+    onElement?.(token);
     if (foreign > 0 && selfClosing) {
       return;
     }
@@ -341,6 +346,59 @@ function checkFile({ path, content }: DraftFile, budget: ScriptBudget): Verdict[
     default:
       return [];
   }
+}
+
+const BLOCKED = {
+  inline: 'A live page runs no script inside HTML. Move it to a .js file and load that with src',
+  module: 'A live page loads no modules. Use a classic script: no type="module", no import',
+  handler: 'A live page runs no code in attributes. Use addEventListener in a .js file',
+};
+/** Where an address can hold code instead. */
+const ADDRESSES: ReadonlySet<string> = new Set(['href', 'src', 'action', 'formaction']);
+
+function blockedReason({ tagName, attrs }: Token.TagToken): string | undefined {
+  const isCode = ({ name, value }: Token.Attribute): boolean =>
+    /^on./.test(name) || (ADDRESSES.has(name) && /^\s*javascript:/i.test(value));
+  if (attrs.some(isCode)) {
+    return BLOCKED.handler;
+  }
+  if (tagName !== 'script') {
+    return undefined;
+  }
+  const value = attrs.find(({ name }) => name === 'type')?.value ?? '';
+  const type = value.split(';')[0].trim().toLowerCase();
+  if (type === 'module' || type === 'importmap') {
+    return BLOCKED.module;
+  }
+  const hasFile = attrs.some(({ name }) => name === 'src' || name.endsWith('href'));
+  /** A script of a type that browsers do not run is data. */
+  return !hasFile && CLASSIC_TYPES.has(type) ? BLOCKED.inline : undefined;
+}
+
+/**
+ * Finds what the policy of a live page would not run, so that its author learns of it before anyone
+ * opens the page. Nothing depends on this list being complete: the policy is the protection.
+ */
+export function findBlockedScripts(files: readonly DraftFile[]): SyntaxFault[] {
+  const errors: SyntaxFault[] = [];
+  for (const { path, content } of files) {
+    const extension = EXTENSION.exec(path)?.[1].toLowerCase();
+    if (extension === 'mjs') {
+      errors.push({ path, line: 1, column: 1, message: BLOCKED.module });
+    }
+    if (extension !== 'html' && extension !== 'htm') {
+      continue;
+    }
+    const source = content.replace(BOM, '').replace(/\r\n/g, '\n');
+    const locate = createLocator(source);
+    readPage(source, (tag) => {
+      const message = blockedReason(tag);
+      if (message && errors.length < MAX_ERRORS) {
+        errors.push({ path, ...locate(tag.location?.startOffset ?? 0), message });
+      }
+    });
+  }
+  return errors.slice(0, MAX_ERRORS);
 }
 
 /**

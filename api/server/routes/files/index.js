@@ -11,7 +11,9 @@ const {
   isFileMetadataPath,
   restoreTenantContextFromReq,
   rejectNonStringUploadFields,
+  createSpeechOpenIDTokenRefresh,
 } = require('@librechat/api');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { avatar: agentAvatarRouter } = require('~/server/routes/agents/v1');
 const { createMulterInstance } = require('./multer');
 
@@ -33,6 +35,11 @@ const initialize = async () => {
     upload.single('audio'),
     rejectNonStringUploadFields,
     restoreTenantContextFromReq,
+    createSpeechOpenIDTokenRefresh({ createOpenIDSessionTokenProvider, target: 'stt' }),
+  );
+  router.use(
+    '/speech/tts',
+    createSpeechOpenIDTokenRefresh({ createOpenIDSessionTokenProvider, target: 'tts' }),
   );
 
   /* Important: speech route must be added before the upload limiters */

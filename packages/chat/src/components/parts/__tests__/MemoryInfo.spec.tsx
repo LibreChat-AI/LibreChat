@@ -34,7 +34,7 @@ describe('MemoryInfo', () => {
 
       render(<MemoryInfo memoryArtifacts={memoryArtifacts} />);
 
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
       expect(
         screen.getByText(
           'Memory storage already full - exceeded by 150 tokens. Delete existing memories before adding new ones.',
@@ -53,7 +53,7 @@ describe('MemoryInfo', () => {
 
       render(<MemoryInfo memoryArtifacts={memoryArtifacts} />);
 
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
       expect(
         screen.getByText(
           'Cannot save - would exceed limit by 50 tokens. Delete existing memories to make space.',
@@ -107,7 +107,7 @@ describe('MemoryInfo', () => {
       // Entries render without section headings; only the error section keeps one
       expect(screen.queryByText('Updated Memories')).not.toBeInTheDocument();
       expect(screen.queryByText('Deleted Memories')).not.toBeInTheDocument();
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
 
       // Check content
       expect(screen.getByText('memory1')).toBeInTheDocument();
@@ -132,7 +132,7 @@ describe('MemoryInfo', () => {
       render(<MemoryInfo memoryArtifacts={memoryArtifacts} />);
 
       // Only error section should be present
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
       expect(screen.queryByText('Updated Memories')).not.toBeInTheDocument();
       expect(screen.queryByText('Deleted Memories')).not.toBeInTheDocument();
     });
@@ -156,8 +156,8 @@ describe('MemoryInfo', () => {
       render(<MemoryInfo memoryArtifacts={memoryArtifacts} />);
 
       // Should render generic error message
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
-      expect(screen.getByText('Memory Error')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
+      expect(screen.getByText('Memory error')).toBeInTheDocument();
     });
 
     test('handles missing value in error artifact', () => {
@@ -171,8 +171,8 @@ describe('MemoryInfo', () => {
 
       render(<MemoryInfo memoryArtifacts={memoryArtifacts} />);
 
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
-      expect(screen.getByText('Memory Error')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
+      expect(screen.getByText('Memory error')).toBeInTheDocument();
     });
 
     test('handles unknown errorType gracefully', () => {
@@ -187,8 +187,8 @@ describe('MemoryInfo', () => {
       render(<MemoryInfo memoryArtifacts={memoryArtifacts} />);
 
       // Should show generic error message for unknown types
-      expect(screen.getByText('Memory Storage Full')).toBeInTheDocument();
-      expect(screen.getByText('Memory Error')).toBeInTheDocument();
+      expect(screen.getByText('Memory storage full')).toBeInTheDocument();
+      expect(screen.getByText('Memory error')).toBeInTheDocument();
     });
 
     test('returns null when no memories of any type exist', () => {

@@ -109,7 +109,9 @@ test.describe('agent events that start runs', () => {
     await expect(page.getByText(`E2E watch called for ${outside}`).first()).toBeVisible();
     await sendMessageAndWaitForCompletion(page, `Follow this one. E2E_WATCH:${item}`);
     await expect(page.getByText(`E2E watch called for ${item}`).first()).toBeVisible();
-    const follows = page.getByRole('list', { name: 'Pull requests this conversation follows' });
+    const follows = page.getByRole('list', {
+      name: 'Pull requests and issues this conversation follows',
+    });
     await expect(follows).toContainText(`Watching ${item}`);
     await expect(follows.getByRole('listitem')).toHaveCount(1);
     const conversations = await conversationIds(staged.userId);
@@ -408,7 +410,7 @@ test.describe('agent events that start runs', () => {
     /** Nothing has arrived, and the deployment can record a run: no notice about an upgrade. */
     expect((await listSubscriptions(request, token, staged.agent.id)).recorded).not.toBe(false);
     let editor = await openAgentEventEditor(page, staged.agent.name);
-    await expect(editor.getByText('No event has arrived yet.')).toBeVisible();
+    await expect(editor.getByText('No event has arrived yet')).toBeVisible();
     await expect(editor.getByText('Events cannot start runs on this deployment')).toHaveCount(0);
 
     /** An event that runs to the end. */
@@ -419,7 +421,7 @@ test.describe('agent events that start runs', () => {
     await settled(request, token, subscription.id, ['success']);
     await editor.getByRole('button', { name: 'Back to automations' }).click();
     editor = await openAgentEventEditor(page, staged.agent.name);
-    await expect(editor.getByTestId('event-last-run')).toContainText('Last run finished');
+    await expect(editor.getByTestId('event-last-run')).toContainText('Ran');
 
     /** An event whose subscription is turned off before it fires: refused, with the reason. */
     const held = await deliver(request, 'pull_request_review', review(44, 4401));
@@ -433,7 +435,7 @@ test.describe('agent events that start runs', () => {
     await editor.getByRole('button', { name: 'Back to automations' }).click();
     editor = await openAgentEventEditor(page, staged.agent.name);
     const line = editor.getByTestId('event-last-run');
-    await expect(line).toContainText('Last event did not start a run');
+    await expect(line).toContainText('Not run');
     await expect(
       editor.getByText(
         'The subscription was off or changed, or its tool access no longer matched it.',
@@ -481,7 +483,52 @@ test.describe('agent events that start runs', () => {
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(2);
     await expect(
-      page.getByRole('list', { name: 'Pull requests this conversation follows' }),
+      page.getByRole('list', { name: 'Pull requests and issues this conversation follows' }),
     ).toContainText(`Watching ${item}`);
+  });
+
+  test('a turn that ran without tools offers them in the chat, and the agent goes on with it @scenario:events-allow-tools-from-the-chat', async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    undo.push((api) => restoreRuntimeEvents(api, token));
+    await setRuntimeEvents(request, token);
+    const staged = await stage(request, token, 'Events no tools', ['web_search']);
+    undo.push(staged.cleanup);
+    const subscription = await subscribe(request, token, {
+      connection: staged.connection,
+      agentId: staged.agent.id,
+    });
+    const before = await conversationIds(staged.userId);
+    const reviewed = await deliver(request, 'pull_request_review', review(75, 7501));
+    expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    await drained(subscription.id);
+    await settled(request, token, subscription.id, ['success']);
+    const [started] = (await conversationIds(staged.userId)).filter((id) => !before.includes(id));
+
+    await page.goto(`/c/${encodeURIComponent(started)}`);
+    const turn = page.getByTestId('event-turn');
+    await expect(turn).toContainText('no tools are allowed for these runs');
+    await turn.getByRole('button', { name: 'Choose tools' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    /** Opening the dialog allows nothing. */
+    await expect(turn).toContainText('no tools are allowed for these runs');
+
+    await allowTools(request, token, subscription.id);
+    await turn.getByRole('button', { name: 'Choose tools' }).click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(turn).toContainText('Tools are allowed now.');
+    await turn.getByRole('button', { name: 'Continue now' }).click();
+    await expect(
+      page.getByText('You can use your tools now. Please continue with the event above.'),
+    ).toBeVisible();
+    await expect(turn).not.toContainText('Tools are allowed now.');
   });
 });

@@ -70,6 +70,10 @@ const OAuthOptionsBaseSchema = z.object({
     .optional(),
   /** Token exchange method */
   token_exchange_method: z.nativeEnum(TokenExchangeMethodEnum).optional(),
+  /** Token endpoint auth method to request when dynamically registering a client. */
+  registration_token_endpoint_auth_method: z
+    .enum(['none', 'client_secret_basic', 'client_secret_post'])
+    .optional(),
   /** Supported grant types (defaults to ['authorization_code', 'refresh_token']) */
   grant_types_supported: z.array(z.string()).optional(),
   /** Supported token endpoint authentication methods (defaults to ['client_secret_basic', 'client_secret_post']) */
@@ -138,6 +142,19 @@ const OAuthOptionsBaseSchema = z.object({
    * from user-managed servers.
    */
   send_resource_parameter: z.boolean().optional(),
+  /**
+   * Whether to omit the OIDC `prompt=consent` query parameter that `@modelcontextprotocol/sdk`
+   * appends to `/authorize` whenever `scope` includes `offline_access`.
+   *
+   * Default: `false`. Authorization servers such as Microsoft Entra ID reject forced user
+   * consent (`AADSTS90094`) in tenants where user consent is restricted even after an admin
+   * has already granted consent. Any `prompt` explicitly present on `authorization_url` is
+   * still preserved without duplication.
+   *
+   * This field is only accepted from trusted/admin MCP configuration and is rejected from
+   * user-managed servers.
+   */
+  skip_offline_access_consent_prompt: z.boolean().optional(),
   /** OAuth revocation endpoint (optional - can be auto-discovered) */
   revocation_endpoint: z
     .string()
@@ -175,6 +192,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   audience: true,
   forward_audience_on_refresh: true,
   send_resource_parameter: true,
+  skip_offline_access_consent_prompt: true,
   client_secretPreview: true,
 })
   .extend({
@@ -185,6 +203,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
     audience: z.never().optional(),
     forward_audience_on_refresh: z.never().optional(),
     send_resource_parameter: z.never().optional(),
+    skip_offline_access_consent_prompt: z.never().optional(),
   })
   .superRefine(validateOAuthClientCredentials);
 
@@ -299,7 +318,25 @@ const BaseOptionsSchema = z.object({
    */
   startup: z.boolean().optional(),
   iconPath: z.string().optional(),
+  /**
+   * Which revisions of the MCP protocol are used with a `streamable-http` or `stdio` server.
+   * - legacy (default): those before 2026-07-28
+   * - auto: the server is asked first. 2026-07-28 if it speaks that, otherwise as with `legacy`.
+   *   A `stdio` program may be started twice for the question.
+   */
+  protocol: z.enum(['legacy', 'auto']).optional(),
+  /** How long (ms) a request waits for an answer. A progress report starts it again. Default: 60_000. */
   timeout: z.number().int().nonnegative().optional(),
+  /**
+   * How long (ms) one tool call may take in total while the server keeps reporting progress.
+   * A value below `timeout` counts as `timeout`. Default: 600_000 (10 min).
+   */
+  maxTimeout: z
+    .number()
+    .int()
+    .positive()
+    .max(24 * 60 * 60_000)
+    .optional(),
   /** Timeout (ms) for the long-lived SSE GET stream body before undici aborts it. Default: 300_000 (5 min). */
   sseReadTimeout: z.number().int().positive().optional(),
   initTimeout: z.number().int().nonnegative().optional(),
@@ -443,10 +480,28 @@ const BaseOptionsSchema = z.object({
          * values (e.g. username, project key, base URL) to render as plain text.
          */
         sensitive: z.boolean().optional(),
+        /**
+         * When true the server keeps its tools while the variable is unset, for example to
+         * let a user replace a shared credential with their own. Defaults to required. Has no
+         * effect on a variable used in the URL's host or in `oauth`.
+         */
+        optional: z.boolean().optional(),
       }),
     )
     .optional(),
 });
+
+/**
+ * The protocol of an address. A failed `url()` check does not stop the `refine` after it, and the
+ * error `new URL` throws there carries the whole address, so one without it is thrown instead.
+ */
+const protocolOf = (value: string): string => {
+  try {
+    return new URL(value).protocol;
+  } catch {
+    throw new TypeError('Invalid URL');
+  }
+};
 
 const ProxyUrlSchema = z
   .string()
@@ -454,7 +509,7 @@ const ProxyUrlSchema = z
   .pipe(z.string().url())
   .refine(
     (val: string) => {
-      const protocol = new URL(val).protocol;
+      const protocol = protocolOf(val);
       return (
         protocol === 'http:' ||
         protocol === 'https:' ||
@@ -557,7 +612,7 @@ export const WebSocketOptionsSchema = BaseOptionsSchema.extend({
     .pipe(z.string().url())
     .refine(
       (val: string) => {
-        const protocol = new URL(val).protocol;
+        const protocol = protocolOf(val);
         return protocol === 'ws:' || protocol === 'wss:';
       },
       {
@@ -592,7 +647,7 @@ export const SSEOptionsSchema = BaseOptionsSchema.extend({
     .pipe(z.string().url())
     .refine(
       (val: string) => {
-        const protocol = new URL(val).protocol;
+        const protocol = protocolOf(val);
         return protocol !== 'ws:' && protocol !== 'wss:';
       },
       {
@@ -627,7 +682,7 @@ export const StreamableHTTPOptionsSchema = BaseOptionsSchema.extend({
     .pipe(z.string().url())
     .refine(
       (val: string) => {
-        const protocol = new URL(val).protocol;
+        const protocol = protocolOf(val);
         return protocol !== 'ws:' && protocol !== 'wss:';
       },
       {
@@ -653,7 +708,9 @@ export type MCPOptions = z.infer<typeof MCPOptionsSchema>;
 const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
   schema.omit({
     startup: true,
+    protocol: true,
     timeout: true,
+    maxTimeout: true,
     sseReadTimeout: true,
     initTimeout: true,
     oauthRefreshWaitTimeout: true,

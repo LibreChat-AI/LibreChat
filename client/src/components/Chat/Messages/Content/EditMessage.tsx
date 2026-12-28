@@ -8,6 +8,7 @@ import type { TEditProps } from '~/common';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
+import useReportLosses from '~/components/Update/useReportLosses';
 import { isSubmittableMessage } from '~/utils';
 import { useLocalize } from '~/hooks';
 import EditFiles from './EditFiles';
@@ -61,6 +62,7 @@ const EditMessage = ({
     },
   });
 
+  useReportLosses({ text: isDirty });
   const playground = usePlaygroundMessageEdit(
     conversationId,
     isDirty || filesRemoved,
@@ -93,11 +95,12 @@ const EditMessage = ({
         /** Pills on the edited user message stay visible after save-and-submit;
          *  carry the picks forward so the new turn primes the same skills
          *  instead of running unprimed. */
-        overrideManualSkills: message.manualSkills,
+        overrideManualSkills: message.manualSkills ?? [],
         /** Carry the edited user message's quoted excerpts forward so the new
          *  turn sends the same referenced context the pills still show. */
-        overrideQuotes: message.quotes,
+        overrideQuotes: message.quotes ?? [],
         overrideReasoning: message.reasoningOverride ?? null,
+        overrideImageEdit: message.imageEdit,
         addedConvo: getAddedConvo() || undefined,
       },
     );
@@ -134,8 +137,8 @@ const EditMessage = ({
         targetResponseMessageId: messageId,
         /** Replaying the parent user turn: keep its manual skills and quoted excerpts so
          *  the regenerated response is primed and given the same context as the first. */
-        overrideManualSkills: parentMessage.manualSkills,
-        overrideQuotes: parentMessage.quotes,
+        overrideManualSkills: parentMessage.manualSkills ?? [],
+        overrideQuotes: parentMessage.quotes ?? [],
         overrideReasoning: parentMessage.reasoningOverride ?? null,
         addedConvo: getAddedConvo() || undefined,
       },

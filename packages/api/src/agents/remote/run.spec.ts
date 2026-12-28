@@ -1,12 +1,15 @@
 import { createServer } from 'http';
-import { GraphEvents, StepTypes } from '@librechat/agents';
+import { StepEvents } from 'librechat-data-provider';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { GraphEvents, StepTypes, captureGeminiReplayParts } from '@librechat/agents';
 import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { CodeExecutionContext } from '../execution';
 import type { RemoteRunSetup } from './setup';
+import type { createRun } from '../run';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { createSubagentUsageSink, recordFallbackTokenUsage } from '../usage';
@@ -16,6 +19,7 @@ import { captureTrigger } from '../authority/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
+import { createUsageMeter } from '../meter';
 import { answerTasks } from './preview';
 
 type RunInput = { customHandlers: RemoteRunParams['handlers'] };
@@ -58,6 +62,7 @@ function createStep(
         return write;
       },
     },
+    runtime: { requestBody: {}, turnStartedAt: 1000 },
     executionContext: { unattended: true } as RemoteRunStep['executionContext'],
     conversationId: 'conversation-1',
     requestBody: { messageId: 'run-1' },
@@ -253,30 +258,126 @@ describe('createRemoteRun', () => {
     expect(settleUsage.mock.calls[1]).toEqual(['stopped', [], undefined]);
   });
 
-  it('leaves a resumed run without an estimate, since its prompt was charged before the pause', async () => {
-    const settleUsage = jest.fn<Promise<unknown>, Parameters<SettleUsage>>(async () => undefined);
-    const run = await createRemoteRun(
-      {
-        ...createStep(),
-        messages: [new HumanMessage('Hi')],
-        handlers: {},
-        collectedUsage: [],
-        options: { messages: [] },
-        processRun: async () => undefined,
-        settleUsage,
-      },
-      createServices(),
-      {
-        createRun: async () => ({}) as RemoteRun['run'],
-        createSafeUser,
-        getSafeErrorMetadata,
-        resolveRecursionLimit,
-        createSubagentUsageSink,
-        createCachedTokenCounter: async () => () => 7,
+  describe('when the provider reports no usage', () => {
+    const call = { id: 'call', name: 'search', args: '{"query":"all the words"}' };
+    const count = (...content: object[]) =>
+      countFormattedMessageTokens({ role: 'assistant', content } as never, 'o200k_base');
+
+    /** Runs one request to its end and returns what it was charged. */
+    async function charge({
+      text,
+      resumed = false,
+      stopped = false,
+      reported = [],
+    }: {
+      text?: string;
+      resumed?: boolean;
+      stopped?: boolean;
+      reported?: RemoteRunParams['collectedUsage'];
+    }) {
+      const controller = new AbortController();
+      const step = createStep({}, controller);
+      const services = createServices();
+      const spendTokens = jest.mocked(deps.db.spendTokens);
+      spendTokens.mockClear();
+      let handlers: RemoteRunParams['handlers'];
+      const run = await createRemoteRun(
+        {
+          ...step,
+          messages: resumed ? [] : [new HumanMessage('Hi')],
+          handlers: {},
+          collectedUsage: reported,
+          settleUsage: createRemoteUsageSettlement(step, services, deps, {
+            getBalanceConfig,
+            getSafeErrorMetadata,
+            recordCollectedUsage: jest.fn(async () => undefined),
+            getTransactionsConfig,
+            recordFallbackTokenUsage,
+          }),
+          processRun: async () => {
+            const emit = (event: string, data: object) =>
+              handlers?.[event].handle(event, data as never);
+            /** The approved call runs again on resume, without a step that announces it. */
+            if (resumed) {
+              const tool_call = { ...call, output: 'Nothing found', progress: 1 };
+              emit('on_run_step_completed', {
+                result: { id: '', index: 0, type: 'tool_call', tool_call },
+              });
+            }
+            if (text) {
+              emit('on_run_step', {
+                id: 'text',
+                index: 0,
+                stepDetails: { type: 'message_creation', message_creation: { message_id: 'm' } },
+              });
+              emit('on_message_delta', {
+                id: 'text',
+                delta: { content: [{ type: 'text', text }] },
+              });
+            }
+            if (stopped) {
+              controller.abort();
+              throw new Error('aborted');
+            }
+            return undefined;
+          },
+        },
+        services,
+        {
+          createRun: async (params) => {
+            handlers = params.customHandlers;
+            return {} as RemoteRun['run'];
+          },
+          createSafeUser,
+          getSafeErrorMetadata,
+          resolveRecursionLimit,
+          createSubagentUsageSink,
+          createCachedTokenCounter: async () => () => 7,
+        },
+      );
+      await run.execute().catch(() => undefined);
+      await Promise.all(step.tracked);
+      return spendTokens.mock.calls.map(([metadata, tokens]) => ({
+        context: metadata.context,
+        ...tokens,
+      }));
+    }
+
+    it.each([
+      ['completed or paused', false, 'message'],
+      ['stopped', true, 'abort'],
+    ])('charges a %s run once for its prompt and answer', async (_name, stopped, context) => {
+      expect(await charge({ text: 'The answer', stopped })).toEqual([
+        { context, promptTokens: 7, completionTokens: count({ type: 'text', text: 'The answer' }) },
+      ]);
+    });
+
+    it.each([
+      ['completed', false, 'message'],
+      ['stopped', true, 'abort'],
+    ])('charges a resumed and %s run for its new text only', async (_name, stopped, context) => {
+      expect(await charge({ text: 'After the pause', resumed: true, stopped })).toEqual([
+        {
+          context,
+          promptTokens: undefined,
+          completionTokens: count({ type: 'text', text: 'After the pause' }),
+        },
+      ]);
+    });
+
+    it.each([false, true])(
+      'charges a resumed run that wrote nothing no tokens',
+      async (stopped) => {
+        expect(await charge({ resumed: true, stopped })).toEqual([]);
       },
     );
-    await run.execute();
-    expect(settleUsage).toHaveBeenCalledWith('completed', [], undefined);
+
+    it.each([false, true])(
+      'leaves a run with reported usage alone (resumed: %s)',
+      async (resumed) => {
+        expect(await charge({ text: 'The answer', resumed, reported: usage })).toEqual([]);
+      },
+    );
   });
 
   it('keeps the caller and the grant of the run whatever its protocol adds', async () => {
@@ -392,6 +493,240 @@ describe('createRemoteRun', () => {
     }
   });
 
+  describe('answers to questions of earlier turns', () => {
+    const asked = (output: string, runStepStatus: string) => ({
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'call',
+            name: 'ask_user_question',
+            args: '{"question":"Which colour?"}',
+            output,
+            runStepStatus,
+          },
+        },
+      ],
+    });
+    const answered = asked('{"answer":"Blue"}', 'completed');
+    const start = async (params: Partial<RemoteRunParams>, services = createServices()) => {
+      const graph: { messages: BaseMessage[]; indexTokenCountMap?: object } = { messages: [] };
+      const processRun = jest.fn(async () => undefined);
+      const run = await createRemoteRun(
+        {
+          ...createStep({}),
+          messages: [new HumanMessage('Paint it')],
+          handlers: {},
+          collectedUsage: [],
+          settleUsage: async () => undefined,
+          processRun,
+          ...params,
+        },
+        services,
+        {
+          createRun: async ({ messages = [], indexTokenCountMap }) => {
+            Object.assign(graph, { messages, indexTokenCountMap });
+            return {} as RemoteRun['run'];
+          },
+          createSafeUser,
+          getSafeErrorMetadata,
+          resolveRecursionLimit,
+          createSubagentUsageSink,
+          createCachedTokenCounter: async () => () => 7,
+        },
+      );
+      await run.execute();
+      expect(processRun).toHaveBeenCalledWith(
+        expect.anything(),
+        { messages: graph.messages },
+        expect.anything(),
+        expect.anything(),
+      );
+      return graph;
+    };
+    const texts = (messages: BaseMessage[]) => messages.map(({ content }) => content);
+
+    it('go to the model before the new message, with a count of their own', async () => {
+      const summary = new AIMessage('Until now');
+      const messages = [summary, new HumanMessage('Paint it')];
+      const graph = await start({ history: [answered], messages, indexTokenCountMap: { 0: 3 } });
+
+      expect(texts(graph.messages)).toEqual([
+        'Until now',
+        expect.stringContaining('Q: Which colour?\nA: {"answer":"Blue"}'),
+        'Paint it',
+      ]);
+      expect(graph).toMatchObject({ indexTokenCountMap: { 0: 3, 2: 7 } });
+      expect(texts(messages)).toEqual(['Until now', 'Paint it']);
+    });
+
+    it('do not go again to a run that goes on after an approval', async () => {
+      const graph = await start({ history: [answered], messages: [] });
+      expect(graph.messages).toEqual([]);
+    });
+
+    it('leave out the error of a question that was never asked', async () => {
+      const failed = asked('Error: Expected string\n Please fix your mistakes.', 'failed');
+      const graph = await start({ history: [failed] });
+      expect(texts(graph.messages)).toEqual(['Paint it']);
+    });
+
+    it('stay out where an admin switched them off', async () => {
+      const services = createServices();
+      const agents = { askUserQuestion: { retainedAnswers: { enabled: false } } };
+      Object.assign(services, { appConfig: { endpoints: { agents } } });
+      const graph = await start({ history: [answered] }, services);
+      expect(texts(graph.messages)).toEqual(['Paint it']);
+    });
+  });
+
+  it('hands out the newest summary, and the signatures Gemini gave', async () => {
+    const forwarded = jest.fn();
+    let handlers: RemoteRunParams['handlers'];
+    const emit = (event: string, data: object) => handlers?.[event].handle(event, data as never);
+    const native = [{ text: 'Hi', thoughtSignature: 'signature' }];
+    const part = (text: string) => ({ type: 'summary', content: [{ type: 'text', text }] });
+    const run = await createRemoteRun(
+      {
+        ...createStep({}),
+        messages: [new HumanMessage('Hi')],
+        handlers: { on_summarize_complete: { handle: forwarded } },
+        collectedUsage: [],
+        settleUsage: async () => undefined,
+        processRun: async () => {
+          emit('on_summarize_complete', { id: 's1', summary: part('First') });
+          expect(run.readSummary()).toEqual({ part: part('First') });
+          const output = new AIMessage('Hi');
+          emit('on_chat_model_end', { output });
+          expect(run.readSignatures()).toBeUndefined();
+          captureGeminiReplayParts(output, native);
+          emit('on_chat_model_end', { output });
+          const call = { id: 'call', name: 'search', args: '{}' };
+          emit('on_run_step', {
+            id: 'tool',
+            index: 0,
+            stepDetails: { type: 'tool_calls', tool_calls: [call] },
+          });
+          emit('on_summarize_complete', { id: 's2', summary: part('Second') });
+          emit('on_summarize_complete', { id: 's3', error: 'The model failed' });
+          emit('on_summarize_complete', { id: 's4', summary: { type: 'summary' } });
+          return undefined;
+        },
+      },
+      createServices(),
+      {
+        createRun: async (params) => {
+          handlers = params.customHandlers;
+          return {} as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 7,
+      },
+    );
+    expect(run.readSummary()).toBeUndefined();
+    await run.execute();
+    expect(run.readSummary()).toEqual({ part: part('Second'), afterCallId: 'call' });
+    const signed = { type: 'text', length: 2, thoughtSignature: 'signature' };
+    expect(run.readSignatures()).toEqual({ turns: [[expect.objectContaining(signed)]] });
+    expect(forwarded).toHaveBeenCalledTimes(4);
+  });
+
+  it('hands out the context and the cost, with those of its subagents, if it has a meter', async () => {
+    const meter = createUsageMeter({ enabled: false });
+    const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
+    const start = async (metered?: ReturnType<typeof createUsageMeter>) => {
+      let params: Parameters<typeof createRun>[0] | undefined;
+      const run = await createRemoteRun(
+        {
+          ...createStep({}),
+          messages: [new HumanMessage('Hi')],
+          handlers: {},
+          collectedUsage: [],
+          settleUsage: async () => undefined,
+          meter: metered,
+          processRun: async () => {
+            const event = 'on_context_usage';
+            const shown = { runId: 'run', breakdown: { messageTokens: 7 }, contextBudget: 100 };
+            params?.customHandlers?.[event]?.handle(event, shown as never);
+            metered?.add(usage, { runId: 'run' });
+            await params?.subagentUsageSink?.({ usage, subagentAgentId: 'child' } as never);
+            return undefined;
+          },
+        },
+        createServices(),
+        {
+          createRun: async (input) => {
+            params = input;
+            return {} as RemoteRun['run'];
+          },
+          createSafeUser,
+          getSafeErrorMetadata,
+          resolveRecursionLimit,
+          createSubagentUsageSink,
+          createCachedTokenCounter: async () => () => 7,
+        },
+      );
+      await run.execute();
+      return { run, params };
+    };
+    const { run } = await start(meter);
+    expect(run.readUsage()).toEqual({
+      usage: { input: 20, output: 10, cacheWrite: 0, cacheRead: 0 },
+      contextUsage: expect.objectContaining({ runId: 'run', completedOutputTokens: 5 }),
+    });
+    const plain = await start();
+    expect(plain.run.readUsage()).toBeUndefined();
+    expect(plain.params?.customHandlers).not.toHaveProperty('on_context_usage');
+  });
+
+  it('rates only the first of two calls with the same id, whose result the answer keeps', async () => {
+    let input: Parameters<typeof createRun>[0] | undefined;
+    const rater = { rate: jest.fn(async () => undefined), finish: jest.fn() };
+    const run = await createRemoteRun(
+      {
+        ...createStep(),
+        rater,
+        messages: [new HumanMessage('Look both up')],
+        handlers: {},
+        collectedUsage: [],
+        settleUsage: jest.fn(async () => undefined),
+      },
+      createServices(),
+      {
+        createRun: async (params) => {
+          input = params;
+          return { processStream: async () => undefined } as unknown as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 1,
+      },
+    );
+    await run.execute();
+    const emit = (event: string, data: unknown) =>
+      input?.customHandlers?.[event]?.handle(event, data as never);
+    const call = { id: 'call_0', name: 'find', args: '{}' };
+    const rated = { ...call, output: 'Found it' };
+    ['first', 'second'].forEach((id, index) => {
+      const stepDetails = { type: StepTypes.TOOL_CALLS, tool_calls: [call] };
+      emit(GraphEvents.ON_RUN_STEP, { id, index, stepDetails });
+      const result = { id, index, type: 'tool_call', tool_call: { ...rated, progress: 1 } };
+      emit(GraphEvents.ON_RUN_STEP_COMPLETED, { result });
+    });
+    const show = jest.fn();
+    await input?.rater?.rate({ ...rated, stepId: 'second' }, show);
+    await input?.rater?.rate({ ...rated, stepId: 'first' }, show);
+    expect(rater.rate.mock.calls).toEqual([[{ ...rated, stepId: 'first' }, show]]);
+
+    emit(GraphEvents.ON_RUN_STEP_CLOSED, { id: 'second', status: 'completed', cause: 'failed' });
+    expect(run.readCauses().size).toBe(0);
+  });
+
   it('stamps failed ON_RUN_STEP_CLOSED status onto collected tool parts and updates preview tasks', async () => {
     let customHandlers: RemoteRunParams['handlers'] | undefined;
     const snapshots: Array<ReturnType<typeof answerTasks>> = [];
@@ -451,7 +786,14 @@ describe('createRemoteRun', () => {
     customHandlers?.[GraphEvents.ON_RUN_STEP_CLOSED]?.handle(GraphEvents.ON_RUN_STEP_CLOSED, {
       id: 'step-tool-1',
       status: 'failed',
+      cause: 'empty',
     } as never);
+    expect([...run.readCauses()]).toEqual([['tc-1', 'empty']]);
+    customHandlers?.[StepEvents.ON_TOOL_RATING]?.handle(StepEvents.ON_TOOL_RATING, {
+      id: 'step-other',
+      rating: { verdict: 'no' },
+    } as never);
+    expect(run.readRatings().size).toBe(0);
     expect(snapshots[snapshots.length - 1]).toEqual([
       { id: 'tc-1', name: 'query_logs', status: 'complete' },
       { id: 'tc-2', name: 'fetch_metrics', status: 'error' },
@@ -503,10 +845,10 @@ describe('createRemoteUsageSettlement', () => {
   });
 
   it.each([
-    ['stopped', 1],
-    ['failed', 0],
-    ['completed', 0],
-  ] as const)('estimates a %s run without a report %i times', async (outcome, times) => {
+    ['stopped', 1, 'abort'],
+    ['failed', 0, 'message'],
+    ['completed', 1, 'message'],
+  ] as const)('estimates a %s run without a report %i times', async (outcome, times, context) => {
     await settle(
       jest.fn(async () => undefined),
       recordFallbackTokenUsage,
@@ -515,9 +857,33 @@ describe('createRemoteUsageSettlement', () => {
     expect(deps.db.spendTokens).toHaveBeenCalledTimes(times);
     if (!times) return;
     expect(deps.db.spendTokens).toHaveBeenCalledWith(
-      expect.objectContaining({ context: 'abort', messageId: 'run-1', user: 'user-1' }),
+      expect.objectContaining({ context, messageId: 'run-1', user: 'user-1' }),
       { promptTokens: 40, completionTokens: 4 },
     );
+  });
+
+  it('charges nothing for a remote A2A agent, stopped or not, whatever was reported', async () => {
+    const card = 'https://agent.example/card.json';
+    const services = createServices();
+    const step = createStep();
+    Object.assign(services.appConfig?.endpoints?.agents ?? {}, {
+      sdkRuntimes: { travel: { a2a: { card }, roles: ['ADMIN'] } },
+    });
+    step.agent.sdk_runtime = { id: 'travel', protocolVersion: 1 };
+    const record = jest.fn(async () => undefined);
+    const settleUsage = createRemoteUsageSettlement(step, services, deps, {
+      getBalanceConfig,
+      getSafeErrorMetadata,
+      getTransactionsConfig,
+      recordCollectedUsage: record,
+      recordFallbackTokenUsage,
+    });
+    await settleUsage('stopped', [], estimate);
+    await settleUsage('completed', usage, estimate);
+    await settleUsage('completed', [], estimate);
+    delete step.agent.sdk_runtime;
+    expect(record).not.toHaveBeenCalled();
+    expect(deps.db.spendTokens).not.toHaveBeenCalled();
   });
 
   it('charges nothing for a run stopped before it began', async () => {
@@ -572,7 +938,7 @@ describe('createRemoteToolOptions', () => {
   it('loads the tools of the agent that called them, for the job of the run', async () => {
     const services = createServices();
     const child = {
-      agent: { ...agent, id: 'agent-2' },
+      agent: { ...agent, id: 'agent-2', actions: ['api---example---com_action_act-2'] },
       actionsEnabled: true,
       toolRegistry: new Map([['search', { name: 'search' }]]),
     } as RemoteToolContext;

@@ -8,6 +8,7 @@ import {
   useGetAgentCategoriesQuery,
 } from '~/data-provider';
 import SortDropdown, { SORT_OPTIONS, DEFAULT_SORT_OPTION } from './SortDropdown';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import MarketplaceAdminSettings from './MarketplaceAdminSettings';
 import { marketplacePath } from '~/components/Workspace/paths';
@@ -16,6 +17,7 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { SidePanelGroup } from '~/components/SidePanel';
 import MineFilterToggle from './MineFilterToggle';
+import { LoadError } from '~/components/ui';
 import CategoryTabs from './CategoryTabs';
 import SearchBar from './SearchBar';
 import AgentGrid from './AgentGrid';
@@ -51,6 +53,9 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
     refetchOnReconnect: false,
     refetchOnMount: false,
   });
+  const categoriesError = useLoadFailure(categoriesQuery);
+  const categoriesStale = useStaleFailure(categoriesQuery);
+  const categoriesFailure = categoriesError ?? categoriesStale;
   const hasPromotedCategory = categoriesQuery.data?.some((item) => item.value === 'promoted');
   /* Turning the filter on from Top Picks navigates to the `all` category, because an authored
      agent is rarely promoted. A restored or shared `?mine=1` carries no path
@@ -158,12 +163,21 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pb-3">
               <div className="min-w-0 flex-1 basis-full lg:basis-0">
-                <CategoryTabs
-                  categories={categoriesQuery.data || []}
-                  activeTab={activeCategory}
-                  isLoading={categoriesQuery.isLoading}
-                  onChange={handleTabChange}
-                />
+                {categoriesFailure != null && (
+                  <LoadError
+                    beside
+                    title={localize('com_ui_categories_load_error')}
+                    failure={categoriesFailure}
+                  />
+                )}
+                {categoriesError == null && (
+                  <CategoryTabs
+                    categories={categoriesQuery.data || []}
+                    activeTab={activeCategory}
+                    isLoading={categoriesQuery.isLoading}
+                    onChange={handleTabChange}
+                  />
+                )}
               </div>
               <div className="ms-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1.5">
                 <MineFilterToggle checked={mine === 1} onCheckedChange={handleMineChange} />

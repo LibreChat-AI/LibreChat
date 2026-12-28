@@ -38,14 +38,17 @@ import {
   RowActionsProvider,
   resolveMessageActions,
 } from '../pane/actions';
+import ContentFilterNotice, { isContentFilteredMessage } from '../parts/ContentFilterNotice';
 import { RowsContext, SpotContext, usePanel, useThread, useWithin } from './context';
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
+import { shouldShowUnfinishedNotice } from '../../core/parts/unfinished';
 import { DisclosureReportContext } from '../../react/parts/disclosure';
 import { partAgentId, partToolCallId } from '../../core/parts/owners';
 import { ConversationFilesProvider } from '../../react/parts/media';
 import useClipboardCopy from '../../react/messages/clipboard';
+import { UnfinishedMessage } from '../messages/MessageBody';
 import { MessageToolbar } from '../messages/HoverButtons';
 import useAttachments from '../messages/useAttachments';
 import { useMessagePartsHost } from '../../react/host';
@@ -663,13 +666,26 @@ const Row = memo(function Row({
         hasParallelContent={hasParallelLanes(shown.content)}
         fullWidth={false}
         toolbar={toolbar}
-        notice={
+        notice={(() => {
           /* The row draws a user's files above the prompt; a reply's stored files follow its body,
              whether that is text or content parts. */
-          !message.isCreatedByUser && message.files?.length ? (
-            <StoredFiles files={message.files} />
-          ) : undefined
-        }
+          const showFiles = !message.isCreatedByUser && Boolean(message.files?.length);
+          const pending = isSubmitting || actions?.busy === true;
+          const showUnfinished =
+            shown.content != null && !editing && !pending && shouldShowUnfinishedNotice(shown);
+          const showFiltered =
+            shown.content != null && !pending && !showUnfinished && isContentFilteredMessage(shown);
+          if (!showFiles && !showUnfinished && !showFiltered) {
+            return undefined;
+          }
+          return (
+            <>
+              {showFiles && message.files && <StoredFiles files={message.files} />}
+              {showUnfinished && <UnfinishedMessage message={shown} />}
+              {showFiltered && <ContentFilterNotice message={shown} />}
+            </>
+          );
+        })()}
       />
     </DisclosureReportContext.Provider>
   );

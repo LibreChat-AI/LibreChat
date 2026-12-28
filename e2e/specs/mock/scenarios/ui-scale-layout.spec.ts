@@ -124,7 +124,7 @@ test.describe('UI scale layout', () => {
     const account = await accountButton(page);
     await account.click();
     await expect(visible(page, 'nav-settings')).toBeVisible();
-    const menu = page.getByRole('menu', { name: 'Account Settings' });
+    const menu = page.getByRole('menu', { name: 'Account settings' });
     const bounds = await box(menu);
     const viewport = page.viewportSize()!;
     /* The menu is portaled to the body, so a scale that fed layout through a

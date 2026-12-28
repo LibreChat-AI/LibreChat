@@ -293,6 +293,39 @@ describe('the run a delivery started', () => {
     await expect(methods.resumeAgentTriggerRun(key)).resolves.toBeUndefined();
   });
 
+  it('fences onlyStarted terminal reports by turn as well as generationCreatedAt', async () => {
+    const key = await admitted(started);
+    await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'paused', turn: 0, at: at(1) });
+    await expect(methods.resumeAgentTriggerRun(key)).resolves.toBe(1);
+    await expect(read(key)).resolves.toMatchObject({ run: { status: 'running', turn: 1 } });
+
+    // A stale lost-job report from turn 0 must not cancel the newer resumed turn 1 on the same generation.
+    await expect(
+      methods.recordAgentTriggerRun({
+        deliveryKey: key,
+        status: 'cancelled',
+        generationCreatedAt: started.generationCreatedAt,
+        turn: 0,
+        onlyStarted: true,
+        at: at(2),
+      }),
+    ).resolves.toBe(false);
+    await expect(read(key)).resolves.toMatchObject({ run: { status: 'running', turn: 1 } });
+
+    // A lost-job report for the current turn 1 settles the running row.
+    await expect(
+      methods.recordAgentTriggerRun({
+        deliveryKey: key,
+        status: 'cancelled',
+        generationCreatedAt: started.generationCreatedAt,
+        turn: 1,
+        onlyStarted: true,
+        at: at(3),
+      }),
+    ).resolves.toBe(true);
+    await expect(read(key)).resolves.toMatchObject({ run: { status: 'cancelled', turn: 1 } });
+  });
+
   it('starts no record from a report on a delivery no key posted', async () => {
     const key = await admitted();
     await Delivery.updateOne(

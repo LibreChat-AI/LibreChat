@@ -65,6 +65,7 @@ interface Workflow {
     issue_comment?: { types: string[] };
     merge_group?: { types: string[] };
     push?: { branches: string[]; paths: string[] };
+    schedule?: { cron: string }[];
     workflow_dispatch: { inputs: Record<string, { default: string }> };
   };
   concurrency?: { group: string; 'cancel-in-progress': boolean | string };
@@ -218,11 +219,9 @@ test('the merge decision waits on change risk only; mutation is advisory and run
   const upload = summary.steps.find(({ id }) => id === 'findings')!;
   assert.equal(upload.with?.path, 'coverage/changes/data-schemas/mutation/findings.json');
   assert.ok(summary.steps.every(({ run }) => !run || !run.includes('../')));
-  // After merge on dev, per data-schemas merge; or dispatched by `/quality mutation`.
-  assert.deepEqual(mutation.on.push, {
-    branches: ['dev'],
-    paths: ['packages/data-schemas/src/**'],
-  });
+  // Once a night, or dispatched by `/quality mutation`.
+  assert.deepEqual(Object.keys(mutation.on), ['schedule', 'workflow_dispatch']);
+  assert.deepEqual(mutation.on.schedule, [{ cron: '7 7 * * *' }]);
   assert.deepEqual(Object.keys(mutation.on.workflow_dispatch.inputs), [
     'base',
     'head',
@@ -243,12 +242,45 @@ test('the merge decision waits on change risk only; mutation is advisory and run
   );
   assert.equal(shards['timeout-minutes'], "${{ inputs.sample == 'on' && 45 || 240 }}");
   assert.match(shardRunner.run!, /--sample "\$QUALITY_MUTATION_SAMPLE"/u);
-  // A newer sample replaces an older one for the same PR; after-merge runs never cancel.
+  // One nightly run at a time, never cancelled; a newer sample replaces an older one for its PR.
+  assert.equal(
+    mutation.concurrency?.group,
+    "${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.pr != '0' && format('pr-{0}', inputs.pr) || github.run_id }}",
+  );
   assert.equal(
     mutation.concurrency?.['cancel-in-progress'],
     "${{ github.event_name == 'workflow_dispatch' && inputs.pr != '0' }}",
   );
-  assert.match(mutation.jobs.select.if!, /github\.repository == 'LibreChat-AI\/LibreChat'/u);
+  assert.equal(
+    mutation.jobs.select.if,
+    "github.event_name != 'schedule' || github.repository == 'LibreChat-AI/LibreChat'",
+  );
+});
+
+test('a nightly run takes its commits from dev, not from the scheduled revision', () => {
+  // On a schedule github.sha is main's commit, so only the chosen range may name the source.
+  const { steps, outputs } = mutation.jobs.select;
+  assert.equal(outputs?.base, '${{ steps.commits.outputs.base }}');
+  assert.equal(outputs?.head, '${{ steps.commits.outputs.head }}');
+  const nightly = steps.find(({ id }) => id === 'nightly')!;
+  assert.equal(nightly.if, "github.event_name == 'schedule'");
+  assert.equal(nightly.run, 'node scripts/quality/nightly.mts');
+  assert.deepEqual(steps.find(({ id }) => id === 'commits')?.env, {
+    QUALITY_BASE: '${{ steps.nightly.outputs.base || env.QUALITY_BASE }}',
+    QUALITY_HEAD: '${{ steps.nightly.outputs.head || env.QUALITY_HEAD }}',
+  });
+  assert.equal(checkouts(mutation.jobs.select)[0].with?.['fetch-depth'], 0);
+  assert.equal(shards.env?.QUALITY_HEAD, '${{ needs.select.outputs.head }}');
+  assert.deepEqual(mutation.env, {
+    QUALITY_BASE: '${{ inputs.base }}',
+    QUALITY_HEAD: '${{ inputs.head || github.sha }}',
+    QUALITY_PR: "${{ inputs.pr || '0' }}",
+  });
+  // The publisher records a night only when it had mutants.
+  assert.match(
+    mutation.jobs.publish.if!,
+    /github\.event_name == 'schedule' && needs\.select\.outputs\.hasMutations == 'true'/u,
+  );
 });
 
 test('PR updates retain PostgreSQL contracts without starting source quality reports', () => {

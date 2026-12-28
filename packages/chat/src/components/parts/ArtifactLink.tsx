@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo } from 'react';
+import { visible } from 'librechat-data-provider';
 import { cn, Button, useLocalize } from '@librechat/client';
 import { AppWindow, FileText, TriangleAlert, Workflow } from 'lucide-react';
 import type { StoredContentPart, TArtifactKind } from 'librechat-data-provider';
@@ -62,8 +63,10 @@ function Details({ version, kind, title }: LockedArtifact) {
   );
 }
 
+type StillRowProps = { note: string; live?: PublishedArtifact['live']; children: ReactNode };
+
 /** Not a button, and taller than one: its note says why the artifact cannot be opened here. */
-function StillRow({ note, children }: { note: string; children: ReactNode }) {
+function StillRow({ note, live, children }: StillRowProps) {
   return (
     <div
       className={cn(
@@ -73,8 +76,25 @@ function StillRow({ note, children }: { note: string; children: ReactNode }) {
     >
       {children}
       <span className="basis-full ps-8.5 text-xs">{note}</span>
+      <Reads live={live} className="basis-full" />
     </div>
   );
+}
+
+/** What an agent has let the page read. Whoever opens the page is asked, with all the details. */
+function Reads({ live, className }: Pick<PublishedArtifact, 'live'> & { className: string }) {
+  const localize = useLocalize();
+  return live ? (
+    <p className={cn('text-text-secondary ps-8.5 text-xs wrap-anywhere', className)}>
+      {localize('com_ui_exhibit_reads')}{' '}
+      {live.map(([server, tool], index) => (
+        <span key={`${server} ${tool}`}>
+          {index > 0 && ', '}
+          <bdi>{visible(tool)}</bdi> (<bdi>{visible(server)}</bdi>)
+        </span>
+      ))}
+    </p>
+  ) : null;
 }
 
 /** The row of an artifact that was not shared with the chat. */
@@ -96,6 +116,7 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   problems,
   isPending,
   isRead,
+  live,
   isSubmitting,
 }: ArtifactLinkProps) {
   const localize = useLocalize();
@@ -129,13 +150,18 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
     </>
   );
   if (!panel) {
-    return <StillRow note={localize('com_ui_exhibit_elsewhere')}>{content}</StillRow>;
+    return (
+      <StillRow note={localize('com_ui_exhibit_elsewhere')} live={live}>
+        {content}
+      </StillRow>
+    );
   }
-  return (
+  const row = (
     <div
       className={cn(
         TOOL_ROW_CLASSES,
-        'group/artifact text-text-secondary mb-3 text-sm',
+        'group/artifact text-text-secondary text-sm',
+        live ? 'mb-0.5' : 'mb-3',
         ARTIFACT_ROW_NAV_SPACING,
       )}
     >
@@ -159,6 +185,15 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
         </span>
       </Button>
     </div>
+  );
+  /** Below the row, whose height is fixed. */
+  return live ? (
+    <div>
+      {row}
+      <Reads live={live} className="mb-3 pe-3" />
+    </div>
+  ) : (
+    row
   );
 });
 

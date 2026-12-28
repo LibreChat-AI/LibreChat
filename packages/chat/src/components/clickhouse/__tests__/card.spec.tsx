@@ -3,7 +3,7 @@
  */
 import { useState } from 'react';
 import { ThemeProvider } from '@librechat/client';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { ClickHouseChartProps, ClickHouseQueryActionsProps } from '../types';
 import type { ClickHouseToolCardProps } from '../Card';
@@ -223,7 +223,7 @@ describe('the result', () => {
     expect(screen.getByText('Log')).toBeInTheDocument();
     expect(screen.getByText('Int64')).toBeInTheDocument();
     click('Collapse all');
-    expect(screen.queryByText('MergeTree')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('MergeTree')).not.toBeInTheDocument());
   });
 
   it('shows cells no text can be made of', async () => {

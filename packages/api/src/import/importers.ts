@@ -5,12 +5,19 @@ import type { ResolvedImportEndpoint } from '~/conversations/defaults';
 import type { ImportSummary } from '~/conversations/import';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import {
+  ConversationImportError,
   detectArrayImportFormat,
+  importDates,
   normalizeImportedTitle,
   runIsolatedConversationImports,
   toImportedDate,
 } from '~/conversations/import';
+import {
+  applyLibreChatImportEndpoint,
+  resolveLibreChatImportTarget,
+} from '~/conversations/defaults';
 import { buildChatGptConversation, linkChatGptCitations } from '~/conversations/chatgpt';
+import { extractLibreChatMessages } from './json';
 
 export interface LegacyImportBatch {
   conversations: unknown[];
@@ -39,6 +46,7 @@ export type ConversationImporter = (
 ) => Promise<ImportSummary>;
 
 export interface ConversationImportersLogger {
+  debug?(message: string): void;
   info(message: string): void;
   warn(message: string, meta?: SafeErrorMetadata): void;
   error(message: string, error?: unknown): void;
@@ -51,12 +59,22 @@ export interface ConversationImportersDeps {
     requestUserId: string;
     userRole?: string;
   }) => Promise<ResolvedImportEndpoint>;
-  importLibreChatConvo: (
+  importLibreChatConvo?: (
     jsonData: Record<string, unknown>,
     requestUserId: string,
     builderFactory?: LegacyBatchFactory,
     userRole?: string,
   ) => Promise<void>;
+  sanitizeImportedMessage?: (message: Record<string, unknown>) => Record<string, unknown>;
+  cloneMessagesWithTimestamps?: (
+    messages: Record<string, unknown>[],
+    importBatchBuilder: LegacyImportBatch,
+  ) => unknown;
+  getAllowedAgents?: (
+    viewer: { userId: string; role?: string; tenantId?: string },
+    ids: string[],
+  ) => Promise<ReadonlySet<string>>;
+  getTenantId?: () => string | undefined;
   logger: ConversationImportersLogger;
   createId?: () => string;
 }
@@ -131,6 +149,40 @@ function extractClaudeContent(msg: ClaudeMessage): {
   }
 
   return { textContent, thinkingContent };
+}
+
+function normalizeOptionalDate(value: unknown): Date | undefined {
+  if (!(value instanceof Date) && typeof value !== 'string' && typeof value !== 'number') {
+    return undefined;
+  }
+  if (value === '' || value === 0) {
+    return undefined;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : undefined;
+}
+
+export function normalizeLibreChatMessages(messages: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(messages)) {
+    throw new ConversationImportError('Invalid LibreChat file format', 400);
+  }
+  const normalized: Record<string, unknown>[] = [];
+  for (const message of messages) {
+    if (!isRecord(message)) {
+      throw new ConversationImportError('Invalid LibreChat file format', 400);
+    }
+    if ('updatedAt' in message) {
+      const parsed = normalizeOptionalDate(message.updatedAt);
+      if (parsed === undefined) {
+        const copy = { ...message };
+        delete copy.updatedAt;
+        normalized.push(copy);
+        continue;
+      }
+    }
+    normalized.push(message);
+  }
+  return normalized;
 }
 
 /**
@@ -403,13 +455,70 @@ export function createConversationImporters(deps: ConversationImportersDeps): {
     builderFactory: LegacyBatchFactory = deps.createImportBatchBuilder,
     userRole?: string,
   ): Promise<ImportSummary> {
-    await deps.importLibreChatConvo(
-      jsonData as Record<string, unknown>,
-      requestUserId,
-      builderFactory,
-      userRole,
-    );
-    return { imported: 1, failed: 0 };
+    if (deps.importLibreChatConvo) {
+      await deps.importLibreChatConvo(
+        jsonData as Record<string, unknown>,
+        requestUserId,
+        builderFactory,
+        userRole,
+      );
+      return { imported: 1, failed: 0 };
+    }
+    try {
+      const record = jsonData as Record<string, unknown>;
+      const importBatchBuilder = builderFactory(requestUserId);
+      const target = await resolveLibreChatImportTarget({
+        jsonData: record,
+        requestUserId,
+        userRole,
+        tenantId: deps.getTenantId?.(),
+        resolveImportEndpoint: deps.resolveImportEndpoint,
+        getAllowedAgents: deps.getAllowedAgents,
+      });
+
+      if (
+        target.options.tags != null &&
+        (!Array.isArray(target.options.tags) ||
+          target.options.tags.some((tag) => typeof tag !== 'string'))
+      ) {
+        throw new ConversationImportError('Invalid LibreChat file format', 400);
+      }
+
+      importBatchBuilder.startConversation(target.endpoint);
+
+      const messagesToImport = normalizeLibreChatMessages(extractLibreChatMessages(record));
+
+      const { createdAt, updatedAt } = importDates(
+        messagesToImport as Array<{ createdAt?: Date | string | number | null }>,
+      );
+      const sanitized = deps.sanitizeImportedMessage
+        ? messagesToImport.map(deps.sanitizeImportedMessage)
+        : messagesToImport;
+      const prepared = applyLibreChatImportEndpoint(sanitized, target);
+      if (deps.cloneMessagesWithTimestamps) {
+        deps.cloneMessagesWithTimestamps(prepared, importBatchBuilder);
+      } else {
+        for (const message of prepared) {
+          importBatchBuilder.saveMessage(message);
+        }
+      }
+      importBatchBuilder.finishConversation(
+        normalizeImportedTitle(record.title),
+        createdAt,
+        target.options,
+        target.defaultModel,
+        updatedAt,
+      );
+      await importBatchBuilder.saveBatch();
+      deps.logger.debug?.(`user: ${requestUserId} | Conversation "${record.title}" imported`);
+      return { imported: 1, failed: 0 };
+    } catch (error) {
+      deps.logger.error(
+        `user: ${requestUserId} | Error creating conversation from LibreChat file`,
+        error,
+      );
+      throw error;
+    }
   }
 
   function getImporter(jsonData: unknown): ConversationImporter {
@@ -423,7 +532,7 @@ export function createConversationImporters(deps: ConversationImportersDeps): {
         deps.logger.info('Importing ChatGPT conversation');
         return importChatGptConvo;
       }
-      throw new Error('Unsupported import type');
+      throw new ConversationImportError('Unsupported import type', 400);
     }
 
     if (isRecord(jsonData)) {
@@ -431,13 +540,17 @@ export function createConversationImporters(deps: ConversationImportersDeps): {
         deps.logger.info('Importing ChatbotUI conversation');
         return importChatBotUiConvo;
       }
-      if (jsonData.conversationId && (jsonData.messagesTree || jsonData.messages)) {
+      if (
+        typeof jsonData.conversationId === 'string' &&
+        jsonData.conversationId.length > 0 &&
+        Array.isArray(jsonData.messagesTree ?? jsonData.messages)
+      ) {
         deps.logger.info('Importing LibreChat conversation');
         return importLibreChat;
       }
     }
 
-    throw new Error('Unsupported import type');
+    throw new ConversationImportError('Unsupported import type', 400);
   }
 
   return { getImporter, processAssistantMessage, processConversation };

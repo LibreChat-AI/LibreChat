@@ -82,13 +82,13 @@ test.describe('composer palette', () => {
       palette(page).getByRole('columnheader', { name: 'Tools', exact: true }),
     ).toBeVisible();
     await expect(
-      palette(page).getByRole('button', { name: 'Upload to Provider', exact: true }),
+      palette(page).getByRole('button', { name: 'Upload to provider', exact: true }),
     ).toBeVisible();
     await expect(
-      palette(page).getByRole('button', { name: 'Run Code', exact: true }),
+      palette(page).getByRole('button', { name: 'Run code', exact: true }),
     ).toBeVisible();
     await expect(
-      palette(page).getByRole('button', { name: 'File Search', exact: true }),
+      palette(page).getByRole('button', { name: 'File search', exact: true }),
     ).toBeVisible();
 
     /* Skills and MCP sections depend on the permissions and catalog state supplied
@@ -111,7 +111,7 @@ test.describe('composer palette', () => {
     await expect(
       palette(page).getByRole('button', { name: 'Tools Options', exact: true }),
     ).toHaveCount(0);
-    await expect(page.getByRole('dialog', { name: 'Select Upload Type', exact: true })).toHaveCount(
+    await expect(page.getByRole('dialog', { name: 'Select upload type', exact: true })).toHaveCount(
       0,
     );
     await expect(page.getByRole('menu')).toHaveCount(0);
@@ -128,19 +128,19 @@ test.describe('composer palette', () => {
     const fullCatalogCount = await settledRowCount(page);
     expect(fullCatalogCount).toBeGreaterThan(3);
 
-    await paletteSearch(page).fill('Run Code');
+    await paletteSearch(page).fill('Run code');
     await expect(
-      palette(page).getByRole('button', { name: 'Run Code', exact: true }),
+      palette(page).getByRole('button', { name: 'Run code', exact: true }),
     ).toBeVisible();
     await expect(
-      palette(page).getByRole('button', { name: 'File Search', exact: true }),
+      palette(page).getByRole('button', { name: 'File search', exact: true }),
     ).toHaveCount(0);
     await expect.poll(() => rows.count()).toBeLessThan(fullCatalogCount);
 
     await paletteSearch(page).fill('');
     await expect.poll(() => rows.count()).toBe(fullCatalogCount);
     await expect(
-      palette(page).getByRole('button', { name: 'File Search', exact: true }),
+      palette(page).getByRole('button', { name: 'File search', exact: true }),
     ).toBeVisible();
   });
 
@@ -159,9 +159,9 @@ test.describe('composer palette', () => {
       await page.reload({ timeout: 10000 });
       await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
       await openPalette(page);
-      await paletteSearch(page).fill('Run Code');
+      await paletteSearch(page).fill('Run code');
 
-      const runCode = palette(page).getByRole('button', { name: 'Run Code', exact: true });
+      const runCode = palette(page).getByRole('button', { name: 'Run code', exact: true });
       await expect(runCode).toBeVisible();
       await page.keyboard.press('Control+d');
 
@@ -169,14 +169,14 @@ test.describe('composer palette', () => {
         palette(page).getByRole('button', { name: 'Remove from favorites', exact: true }),
       ).toBeVisible();
       await expect(
-        palette(page).getByRole('button', { name: 'Run Code, Favorites', exact: true }),
+        palette(page).getByRole('button', { name: 'Run code, Favorites', exact: true }),
       ).toBeVisible();
       await paletteSearch(page).fill('');
       await expect(
         palette(page).getByRole('columnheader', { name: FAVORITE_SECTION, exact: true }),
       ).toBeVisible();
       await expect(
-        palette(page).getByRole('button', { name: 'Run Code, Favorites', exact: true }),
+        palette(page).getByRole('button', { name: 'Run code, Favorites', exact: true }),
       ).toBeVisible();
 
       await page.reload({ timeout: 10000 });
@@ -186,7 +186,7 @@ test.describe('composer palette', () => {
         palette(page).getByRole('columnheader', { name: FAVORITE_SECTION, exact: true }),
       ).toBeVisible();
       await expect(
-        palette(page).getByRole('button', { name: 'Run Code, Favorites', exact: true }),
+        palette(page).getByRole('button', { name: 'Run code, Favorites', exact: true }),
       ).toBeVisible();
     } finally {
       await requestJson(page, { path: TOOL_FAVORITE_PATH, token, method: 'DELETE' });
@@ -223,11 +223,11 @@ test.describe('composer palette', () => {
 
     await expect(palette(page)).toBeVisible();
     await expect(paletteSearch(page)).toBeFocused();
-    // Search for the code capability: this lab exposes Run Code (the passing
+    // Search for the code capability: this lab exposes Run code (the passing
     // catalog scenarios use the same row), while "search" initially selected
     // Web Search and opened its provider configuration dialog.
     await page.keyboard.type('code');
-    const runCode = palette(page).getByRole('button', { name: 'Run Code', exact: true });
+    const runCode = palette(page).getByRole('button', { name: 'Run code', exact: true });
     await expect(runCode).toBeVisible();
     const initialActive = await paletteSearch(page).getAttribute('aria-activedescendant');
     await page.keyboard.press('ArrowDown');
@@ -237,7 +237,7 @@ test.describe('composer palette', () => {
 
     await expect(runCode).toHaveAttribute('aria-pressed', 'true');
     await expect(
-      page.getByTestId('composer-active-builtin').filter({ hasText: 'Run Code' }),
+      page.getByTestId('composer-active-builtin').filter({ hasText: 'Run code' }),
     ).toBeVisible();
 
     await page.keyboard.press('Escape');
@@ -273,7 +273,7 @@ test.describe('composer palette', () => {
     /* An upload destination is terminal: the pick itself closes the palette. */
     await openPalette(page);
     const upload = palette(page).getByRole('button', {
-      name: /^(From Local Computer|Upload to Provider)$/,
+      name: /^(From local computer|Upload to provider)$/,
     });
     await expect(upload).toBeVisible();
     const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
@@ -343,8 +343,8 @@ test.describe('composer palette on touch', () => {
       )
       .toBe(true);
 
-    await search.fill('Run Code');
-    await expect(panel.getByRole('button', { name: /^Run Code\b/ })).toBeInViewport();
+    await search.fill('Run code');
+    await expect(panel.getByRole('button', { name: /^Run code\b/ })).toBeInViewport();
     await expect(search).toBeFocused();
     await panel.getByRole('button', { name: 'Close', exact: true }).tap();
     await expect(panel).toBeHidden();

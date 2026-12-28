@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "allowJs": true,
     "target": "ES2024",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",

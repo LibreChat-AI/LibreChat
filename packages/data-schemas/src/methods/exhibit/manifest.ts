@@ -8,9 +8,11 @@ import type {
   ArtifactLimits,
   ArtifactResult,
   ArtifactOrigin,
+  ArtifactEmbed,
   ArtifactBundle,
   IArtifactFile,
   ArtifactKind,
+  ArtifactLive,
 } from '~/types/exhibit';
 import {
   ARTIFACT_LABEL_MAX_LENGTH,
@@ -24,6 +26,13 @@ const PATH_MAX_LENGTH = 500;
 /** Text up to this size is stored in the database. It decides where content lives, nothing visible. */
 export const INLINE_CONTENT_MAX_BYTES: number = 64 * 1024;
 
+/** The calls of a page that is live only because of an artifact inside it. */
+export const NO_ARTIFACT_CALLS = '{}';
+
+/** Whether one of these may make calls, which makes the page around it a live one as well. */
+export const hasLiveEmbed = (embeds: readonly ArtifactEmbed[] = []): boolean =>
+  embeds.some(({ live }) => live);
+
 export type AddedFile = Omit<IArtifactFile, 'blobId'> &
   ({ content: ArtifactContent } | Pick<ArtifactFileSource, 'load'>);
 
@@ -35,6 +44,8 @@ export interface Manifest {
   totalSize: number;
   /** What built the built files among these. Without it there are none. */
   toolchain?: string;
+  live?: ArtifactLive;
+  embeds?: ArtifactEmbed[];
 }
 
 type SourceInput = ArtifactFileInput | ArtifactFileSource;

@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint } from '../helpers';
+import { expect, test, unroute } from '../fixtures';
 
 /**
  * `interface.defaultPinnedTools: ['mcp']` pins an MCP Servers chip to the
@@ -103,7 +103,7 @@ test.describe('MCP Servers chip', () => {
     await expect(chip).toBeVisible({ timeout: 20000 });
 
     /* `defaultPinnedTools` only seeds the pin; the stored choice is the user's. */
-    await page.unroute('**/api/config');
+    await unroute(page, '**/api/config');
     await withDefaultPinnedTools(page, ['artifacts']);
     await openMockChat(page);
     await expect(chip).toBeVisible({ timeout: 20000 });

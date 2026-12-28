@@ -4,8 +4,9 @@ import {
   Constants,
   isActionTool,
   splitMCPToolKey,
-  buildServerNameAliases,
   AgentCapabilities,
+  isAgentToolResourceKey,
+  buildServerNameAliases,
 } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
@@ -19,6 +20,8 @@ const systemTools = new Set<string>([
   Tools.memory,
   AgentCapabilities.agent_builder,
   AgentCapabilities.artifact_tools,
+  AgentCapabilities.schedule,
+  AgentCapabilities.subscribe,
 ]);
 
 export interface AgentToolAuthorization {
@@ -51,6 +54,28 @@ export interface AgentToolAuthorizationDeps {
     role?: string,
   ) => Promise<Record<string, ParsedServerConfig>>;
   canUseServers: (user?: { id: string; role?: string }) => Promise<boolean>;
+}
+
+/** Runtime additions need direct access, even when an agent already conveys use of the server. */
+export function filterDirectMcpToolAttachments(
+  tools: string[],
+  configs: Record<string, ParsedServerConfig>,
+): string[] {
+  const serverNames = Object.keys(configs);
+  const aliases = buildServerNameAliases(serverNames);
+  const spellings = [...serverNames, ...aliases.keys()];
+  const shadowed = findShadowedServerNames(serverNames);
+  return tools.filter((tool) => {
+    const [, name] = splitMCPToolKey(tool, spellings);
+    if (!name) return false;
+    const server = Object.prototype.hasOwnProperty.call(configs, name) ? name : aliases.get(name);
+    return (
+      server != null &&
+      !shadowed.has(server) &&
+      Object.prototype.hasOwnProperty.call(configs, server) &&
+      configs[server].consumeOnly !== true
+    );
+  });
 }
 
 /** Resolve authorized tool keys and store only the identities resolved against the same registry. */
@@ -96,7 +121,14 @@ export async function authorizeAgentTools(
     const action = typeof tool === 'string' && isActionTool(tool);
     const mcp = tool?.includes(Constants.mcp_delimiter) && !action;
     if (!mcp) {
-      if (availableTools[tool] || systemTools.has(tool) || action) filtered.push(tool);
+      if (
+        Object.prototype.hasOwnProperty.call(availableTools, tool) ||
+        systemTools.has(tool) ||
+        /** Attaching a file records its resource name in `tools`; the name alone loads no tool. */
+        isAgentToolResourceKey(tool) ||
+        action
+      )
+        filtered.push(tool);
       continue;
     }
     if (!canUse) {

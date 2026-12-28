@@ -13,8 +13,12 @@ import { toRehypePlugins } from '../../react/parts/rehype';
 export const remarkSupersub: Pluggable = supersub as unknown as Pluggable;
 
 /** What every surface parses with: approximate tildes kept out of subscripts, sub and
- *  superscript, and GitHub's tables, strikethrough, task lists and autolinks. */
-export const BASE_REMARK: PluggableList = [remarkApproxTilde, remarkSupersub, remarkGfm];
+ *  superscript, and GitHub's tables, double-tilde strikethrough, task lists and autolinks. */
+export const BASE_REMARK: PluggableList = [
+  remarkApproxTilde,
+  remarkSupersub,
+  [remarkGfm, { singleTilde: false }],
+];
 
 /** The base plugins with math in its unambiguous delimiters: `$$`, `\(...\)` and `\[...\]`. */
 export const MATH_REMARK: PluggableList = [

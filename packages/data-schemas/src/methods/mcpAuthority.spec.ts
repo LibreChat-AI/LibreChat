@@ -1357,6 +1357,51 @@ describe('MCP authority proofs', () => {
     await expect(assertCurrent(proof)).resolves.toBeUndefined();
   });
 
+  test('rejects an agent that names the server without a grant for it', async () => {
+    const author = new mongoose.Types.ObjectId();
+    const agent = new mongoose.Types.ObjectId();
+    await inTenant(async () => {
+      await models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+      });
+      await models.User.create({
+        _id: author,
+        email: 'ungranted-agent-author@example.com',
+        role: USER_ROLE,
+        provider: 'local',
+      });
+      await models.AclEntry.create([
+        {
+          principalType: PrincipalType.USER,
+          principalId: author,
+          principalModel: PrincipalModel.USER,
+          resourceType: ResourceType.MCPSERVER,
+          resourceId: serverId,
+          permBits: PermissionBits.VIEW,
+          grantedBy: userId,
+        },
+        {
+          principalType: PrincipalType.PUBLIC,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent,
+          permBits: PermissionBits.VIEW,
+          grantedBy: userId,
+        },
+      ]);
+      await models.Agent.create({
+        _id: agent,
+        id: 'ungranted-proof-agent',
+        provider: 'openAI',
+        model: 'test-model',
+        author,
+        mcpServerNames: [SERVER_NAME],
+        mcpServerGrants: [],
+      });
+    });
+    await expect(resolve()).rejects.toEqual(expectReason('access_revoked'));
+  });
+
   test('rejects targeted Agent linkage revocation when Agent access was the only path', async () => {
     const agentObjectId = new mongoose.Types.ObjectId();
     const authorId = new mongoose.Types.ObjectId();

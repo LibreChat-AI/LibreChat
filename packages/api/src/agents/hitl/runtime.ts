@@ -16,7 +16,6 @@ import {
   failClosedHook,
 } from './hooks';
 import { isHITLEnabled, keepOnlyDenials, mapToolApprovalPolicy } from './policy';
-import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { EDIT_FILE_TOOL_NAME } from '../tools';
 import { normalizeEditArgs } from '../edits';
@@ -71,7 +70,9 @@ export function buildHITLRunWiring(
   mcpToolAliases: readonly MCPToolAlias[] = [],
   resolvedProgrammaticHooks?: readonly ResolvedToolApprovalHook[],
   nativeEditFileAgentIds: ReadonlySet<string> = new Set(),
-  sessionReview?: HookCallback<'PreToolUse'>,
+  /** Asks about calls the host words itself. It answers `{}` for every other tool, and runs
+   *  before the static policy, because the first question's reason is the one that is shown. */
+  review?: HookCallback<'PreToolUse'>,
   /** Calls the static policy can deny but never asks about, such as a sign-in tool's. */
   exempt?: (input: Parameters<HookCallback<'PreToolUse'>>[0]) => boolean,
 ): HITLRunWiring | undefined {
@@ -118,16 +119,7 @@ export function buildHITLRunWiring(
   const registeredAliases = new Set(
     aliases.map(({ name, aliasName }) => `${name}\u0000${aliasName}`),
   );
-  if (sessionReview) {
-    registry.register('PreToolUse', {
-      hooks: [
-        (input, signal) =>
-          input.toolName === SEND_MESSAGE || input.toolName === START_SESSION
-            ? sessionReview(input, signal)
-            : {},
-      ],
-    });
-  }
+  if (review) registry.register('PreToolUse', { hooks: [review] });
   // Static config-driven policy (mode/allow/deny/ask) — the baseline.
   registry.register('PreToolUse', {
     hooks: [

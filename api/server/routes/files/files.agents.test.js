@@ -509,6 +509,26 @@ describe('File Routes - Agent Files Endpoint', () => {
       },
     );
 
+    it.each(['application/json', 'text/event-stream'])(
+      'rejects a type Bedrock is never sent before persistence (accept=%s)',
+      async (accept) => {
+        const testApp = createAppWithUser(
+          otherUserId,
+          SystemRoles.USER,
+          { fileConfig: { endpoints: { bedrock: { legacyFileUploadUX: true } } } },
+          { originalname: 'plot.json', mimetype: 'application/json' },
+        );
+        const response = await request(testApp).post('/files').set('Accept', accept).send({
+          endpoint: 'bedrock',
+          file_id: uuidv4(),
+        });
+        expect(response.status).toBe(415);
+        expect(response.body.message).toBe('com_error_files_provider_type');
+        expect(processAgentFileUpload).not.toHaveBeenCalled();
+        expect(fs.unlink).toHaveBeenCalledWith('/tmp/test.txt');
+      },
+    );
+
     it('inspects the canonical sanitized filename used by upload processing', async () => {
       await createAgent({
         id: agentCustomId,

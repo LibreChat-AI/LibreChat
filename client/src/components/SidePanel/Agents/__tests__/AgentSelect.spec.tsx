@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryAccess } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useForm, useWatch, Controller, FormProvider } from 'react-hook-form';
 import type { UseMutationResult, QueryObserverResult } from '@tanstack/react-query';
@@ -160,6 +161,42 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('text_only')).toBe(textOnly);
   });
 
+  it.each([false, undefined])('loads what callers may change as %s', async (allowed) => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+    const other = { allow_parameter_overrides: true, allow_caller_instructions: true };
+    const switches = { allow_parameter_overrides: allowed, allow_caller_instructions: allowed };
+
+    render(
+      <Harness
+        agent={createAgent(switches)}
+        defaultValues={other}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+    expect(methods?.getValues('allow_parameter_overrides')).toBe(allowed);
+    expect(methods?.getValues('allow_caller_instructions')).toBe(allowed);
+  });
+
+  it.each([undefined, null, MemoryAccess.read])(
+    'does not carry "never" over to an agent with the memory choice %s',
+    async (access) => {
+      let methods: UseFormReturn<AgentForm> | undefined;
+
+      render(
+        <Harness
+          agent={createAgent({ memory_access: access })}
+          defaultValues={{ memory_access: MemoryAccess.none }}
+          onMethods={(m) => (methods = m)}
+        />,
+      );
+
+      await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+      expect(methods?.getValues('memory_access') ?? undefined).toBe(access ?? undefined);
+    },
+  );
+
   it('maps an agent with no link to Inline mode with a null prompt', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
 
@@ -211,6 +248,44 @@ describe('AgentSelect resetAgentForm', () => {
     expect(await screen.findByRole('textbox', { name: 'Instructions' })).toHaveValue(
       'Restored instructions',
     );
+  });
+
+  it('clears both stand-in model and provider for a remote agent that never chose a model', async () => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+
+    render(
+      <Harness
+        agent={createAgent({
+          provider: 'Fake Local LLM',
+          model: 'a2a-alpha',
+          sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+        })}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('sdk_runtime')?.id).toBe('a2a-alpha'));
+    expect(methods?.getValues('model')).toBe('');
+    expect(methods?.getValues('provider')).toBe('');
+  });
+
+  it('keeps a real stored model and provider on a remote agent', async () => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+
+    render(
+      <Harness
+        agent={createAgent({
+          provider: 'openai',
+          model: 'gpt-4o',
+          sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+        })}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('sdk_runtime')?.id).toBe('a2a-alpha'));
+    expect(methods?.getValues('model')).toBe('gpt-4o');
+    expect(methods?.getValues('provider')).toEqual({ label: 'openai', value: 'openai' });
   });
 });
 

@@ -1,5 +1,8 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { createStatefulCodeEnvironmentPolicyError } from '../errors';
+import {
+  CodeInterpreterSpreadsheetUnavailableError,
+  createStatefulCodeEnvironmentPolicyError,
+} from '../errors';
 import { AgentExecutionAdmissionError } from '../remote/lifecycle';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
@@ -18,6 +21,7 @@ describe('getHostErrorMessage', () => {
       'RUN_ALREADY_ADMITTED',
     ),
     createStatefulCodeEnvironmentPolicyError('cloud'),
+    new CodeInterpreterSpreadsheetUnavailableError(),
   ])('keeps what this host says: %s', (error) => {
     expect(getHostErrorMessage(error)).toBe(error.message);
   });

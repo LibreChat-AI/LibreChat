@@ -77,6 +77,45 @@ function readFade(page: Page, phase: string): Promise<FadeStyle> {
   );
 }
 
+type EndReports = { holding: boolean; batches: Array<{ size: () => number; send: () => void }> };
+
+/**
+ * Lets the test hold back what the browser reports about the thread's end and then hand it all
+ * over at once, oldest first, which is what a page too busy to take each report does.
+ */
+async function holdEndReports(page: Page) {
+  await page.addInitScript(() => {
+    const Observer = window.IntersectionObserver;
+    const reports: EndReports = { holding: false, batches: [] };
+    Object.assign(window, { endReports: reports });
+    window.IntersectionObserver = class extends Observer {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        const held: IntersectionObserverEntry[] = [];
+        super((entries, observer) => {
+          if (!reports.holding || entries[0]?.target.id !== 'messages-end') {
+            callback(entries, observer);
+            return;
+          }
+          if (held.length === 0) {
+            reports.batches.push({
+              size: () => held.length,
+              send: () => callback(held.splice(0), observer),
+            });
+          }
+          held.push(...entries);
+        }, options);
+      }
+    };
+  });
+}
+
+/** The fewest reports any observer of the thread's end is holding. */
+const heldReports = (page: Page) =>
+  page.evaluate(() => {
+    const { batches } = (window as unknown as { endReports: EndReports }).endReports;
+    return batches.length === 0 ? 0 : Math.min(...batches.map((batch) => batch.size()));
+  });
+
 async function openConversation(page: Page, conversationId: string) {
   await page.goto(`/c/${conversationId}`);
   const thread = page.locator(`[data-conversation-id="${conversationId}"]`);
@@ -144,5 +183,33 @@ test.describe('scroll control fade', () => {
     expect(await entering).toEqual({ property: 'opacity', duration: '0.15s', transform: 'none' });
     await expect(scrollControl(page)).toBeEnabled();
     await page.screenshot({ path: testInfo.outputPath('scroll-control-reduced-motion.png') });
+  });
+
+  test('the scroll control stays away when the end left and came back unreported @scenario:scroll-control-late-reports', async ({
+    page,
+  }, testInfo) => {
+    await holdEndReports(page);
+    const thread = await openConversation(page, conversationId);
+    const last = thread.getByText(`Turn ${TURNS} of the faded conversation`, { exact: true });
+    await expect(last).toBeInViewport();
+    await page.evaluate(() => {
+      (window as unknown as { endReports: EndReports }).endReports.holding = true;
+    });
+
+    await scrollUp(thread);
+    await expect.poll(() => heldReports(page)).toBe(1);
+    await last.scrollIntoViewIfNeeded();
+    await page.locator('#messages-end').evaluate((end) => end.scrollIntoView());
+    await expect.poll(() => heldReports(page)).toBe(2);
+    await page.evaluate(() => {
+      const reports = (window as unknown as { endReports: EndReports }).endReports;
+      reports.holding = false;
+      reports.batches.forEach((batch) => batch.send());
+    });
+
+    /** Past the control's 150ms settle and 300ms entrance, so one that was coming has come. */
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: testInfo.outputPath('scroll-control-late-reports.png') });
+    await expect(scrollControl(page)).toBeHidden();
   });
 });

@@ -93,8 +93,10 @@ const slackPermalink = z.object({ ok: z.boolean(), permalink: z.string().optiona
 
 /** Whether a channel gateway is checking in, shared by every server through the cache. */
 export interface SlackGatewayPulse {
-  beat(): void;
+  /** `tenantAddresses`: this gateway reads callback addresses that name no app. */
+  beat(features?: { tenantAddresses?: boolean }): void;
   seen(): Promise<boolean>;
+  readsTenantAddresses(): Promise<boolean>;
 }
 
 export function createSlackGatewayPulse(
@@ -102,35 +104,44 @@ export function createSlackGatewayPulse(
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void,
   now: () => number = Date.now,
 ): SlackGatewayPulse {
-  let last = 0;
+  const last = new Map<string, number>();
+  const stamp = (key: string) => {
+    const at = now();
+    if (at - (last.get(key) ?? 0) < GATEWAY_BEAT_MS) return;
+    last.set(key, at);
+    cache.set(key, at, GATEWAY_STALE_MS).catch((error: unknown) => {
+      last.delete(key);
+      logError(getSafeErrorMetadata(error));
+    });
+  };
+  const fresh = async (key: string) => {
+    const at = await cache.get(key);
+    return typeof at === 'number' && now() - at < GATEWAY_STALE_MS;
+  };
   return {
-    beat() {
-      const at = now();
-      if (at - last < GATEWAY_BEAT_MS) return;
-      last = at;
-      cache.set('gateway', at, GATEWAY_STALE_MS).catch((error: unknown) => {
-        last = 0;
-        logError(getSafeErrorMetadata(error));
-      });
+    beat(features) {
+      stamp('gateway');
+      if (features?.tenantAddresses) stamp('gateway:tenant-addresses');
     },
-    async seen() {
-      const at = await cache.get('gateway');
-      return typeof at === 'number' && now() - at < GATEWAY_STALE_MS;
-    },
+    seen: () => fresh('gateway'),
+    readsTenantAddresses: () => fresh('gateway:tenant-addresses'),
   };
 }
 
-/** Stamps a team's last event without delaying the event, at most once per interval per process. */
+/**
+ * Stamps a team's last event without delaying the event, at most once per interval per process.
+ * A workspace with no stamp, as after a new signing secret, is stamped at once.
+ */
 export function createSlackEventMarker(
   storage: Pick<SlackWorkspaceStorage, 'markEvent'>,
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void,
   now: () => number = Date.now,
-): (workspaceId: string) => void {
+): (workspaceId: string, unstamped?: boolean) => void {
   const marked = new Map<string, number>();
-  return (workspaceId) => {
+  return (workspaceId, unstamped) => {
     const at = now();
     const key = `${getTenantId() ?? '_'}:${workspaceId}`;
-    if (at - (marked.get(key) ?? 0) < EVENT_MARK_MS) return;
+    if (!unstamped && at - (marked.get(key) ?? 0) < EVENT_MARK_MS) return;
     if (marked.size >= EVENT_MARKS) marked.clear();
     marked.set(key, at);
     storage.markEvent(workspaceId, new Date(at), EVENT_MARK_MS).catch((error: unknown) => {

@@ -52,7 +52,8 @@
         "data": {
           "aborted": true,
           "conversation": {
-            "conversationId": "<id:1>"
+            "conversationId": "<id:1>",
+            "title": "New Chat"
           },
           "earlyAbort": false,
           "final": true,
@@ -122,7 +123,6 @@
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isTemporary": false,
-        "maxContextTokens": 30400,
         "messages": ["<object:1>"],
         "resendFiles": true,
         "tags": [],

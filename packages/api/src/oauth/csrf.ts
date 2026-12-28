@@ -11,6 +11,8 @@ export const OAUTH_CSRF_MAX_AGE: number = 10 * 60 * 1000;
 export const OAUTH_SESSION_COOKIE = 'oauth_session';
 export const OAUTH_SESSION_MAX_AGE: number = 24 * 60 * 60 * 1000;
 export const OAUTH_SESSION_COOKIE_PATH = '/api';
+/** Who signed in where `oauth_session` could not be read. It refuses others and admits nobody. */
+export const OAUTH_SIGNED_IN_COOKIE = 'oauth_signed_in';
 
 /**
  * Determines if secure cookies should be used.
@@ -97,6 +99,7 @@ export function setSessionHintCookie(
     secure: shouldUseSecureCookie(),
     sameSite: 'strict',
   });
+  endOtherOAuthSignIns(res, userId.toString());
 }
 
 export interface LocalSessionCookieOptions extends SessionHintOwner {
@@ -127,6 +130,52 @@ export function clearSessionHintCookie(res: Response): void {
   res.clearCookie(SESSION_HINT_COOKIE);
 }
 
+/** Where a callback reads the shared `oauth_csrf` cookie. */
+const OAUTH_CSRF_PATHS = [
+  '/api/mcp',
+  '/api/actions',
+  '/api/integrations/oauth/callback',
+  '/api/pull-requests/oauth/callback',
+];
+
+function clearOAuthCsrfCookies(res: Response): void {
+  for (const path of OAUTH_CSRF_PATHS) {
+    res.clearCookie(OAUTH_CSRF_COOKIE, { path: getOAuthCookiePath(path) });
+  }
+}
+
+/** Signing out ends every OAuth sign-in this browser still has under way. */
+export function clearOAuthFlowCookies(res: Response): void {
+  const path = getOAuthCookiePath(OAUTH_SESSION_COOKIE_PATH);
+  res.clearCookie(OAUTH_SESSION_COOKIE, { path });
+  res.clearCookie(OAUTH_SIGNED_IN_COOKIE, { path });
+  clearOAuthCsrfCookies(res);
+}
+
+/**
+ * Sign-ins under way belong to the person `oauth_session` names, so another person signing in
+ * ends them. Only `/api` is sent that cookie: a sign-in answered elsewhere, as a provider's is,
+ * names the new person beside it instead. It never sets `oauth_session`: only the start of a
+ * sign-in does.
+ */
+export function endOtherOAuthSignIns(res: Response, userId: string): void {
+  const { req } = res;
+  if (!req) return;
+  if (req.originalUrl && !req.originalUrl.startsWith(`${OAUTH_SESSION_COOKIE_PATH}/`)) {
+    res.cookie(OAUTH_SIGNED_IN_COOKIE, generateOAuthCsrfToken(userId), oauthSessionOptions());
+    clearOAuthCsrfCookies(res);
+    return;
+  }
+  const named = req.cookies?.[OAUTH_SIGNED_IN_COOKIE];
+  /* A name without `oauth_session` has nothing under way: a start may be answering meanwhile.
+   * An empty value is a cookie all the same, one that names nobody. */
+  const another =
+    req.cookies?.[OAUTH_SESSION_COOKIE] != null
+      ? !validateOAuthSession(req, userId)
+      : named != null && !matchesOAuthCsrf(req, userId, OAUTH_SIGNED_IN_COOKIE);
+  if (another) clearOAuthFlowCookies(res);
+}
+
 /**
  * Drops every cookie of a signed-in session. Does nothing once the response was sent: its
  * headers cannot change any more, and the caller has deleted the sessions the cookies name.
@@ -139,6 +188,7 @@ export function dropSessionCookies(res: Response): void {
   res.clearCookie('openid_user_id');
   res.clearCookie(TOKEN_PROVIDER_COOKIE);
   clearSessionHintCookie(res);
+  clearOAuthFlowCookies(res);
 }
 
 export interface OpenIDMarkerCookieOptions {
@@ -283,37 +333,38 @@ export function matchesOAuthCsrf(
  */
 export function setOAuthSession(req: Request, res: Response, next: NextFunction): void {
   const user = (req as Request & { user?: { id?: string } }).user;
-  if (user?.id && !validateOAuthSession(req, user.id)) {
+  if (user?.id) {
     setOAuthSessionCookie(res, user.id);
   }
   next();
 }
 
-/** Sets a SameSite=Lax session cookie that binds the browser to the authenticated userId */
-export function setOAuthSessionCookie(res: Response, userId: string): void {
-  res.cookie(OAUTH_SESSION_COOKIE, generateOAuthCsrfToken(userId), {
+function oauthSessionOptions() {
+  return {
     httpOnly: true,
     secure: shouldUseSecureCookie(),
-    sameSite: 'lax',
+    sameSite: 'lax' as const,
     maxAge: OAUTH_SESSION_MAX_AGE,
     path: getOAuthCookiePath(OAUTH_SESSION_COOKIE_PATH),
-  });
+  };
 }
 
-/** Validates the session cookie against the expected userId using timing-safe comparison */
+/** Sets a SameSite=Lax session cookie that binds the browser to the authenticated userId */
+export function setOAuthSessionCookie(res: Response, userId: string): void {
+  res.cookie(OAUTH_SESSION_COOKIE, generateOAuthCsrfToken(userId), oauthSessionOptions());
+  if (res.req?.cookies?.[OAUTH_SIGNED_IN_COOKIE] != null) {
+    res.clearCookie(OAUTH_SIGNED_IN_COOKIE, {
+      path: getOAuthCookiePath(OAUTH_SESSION_COOKIE_PATH),
+    });
+  }
+}
+
+/** Whether `oauth_session` names the userId and nobody else has signed in since. */
 export function validateOAuthSession(req: Request, userId: string): boolean {
-  const cookie = (req.cookies as Record<string, string> | undefined)?.[OAUTH_SESSION_COOKIE];
-  if (typeof cookie !== 'string' || !cookie) {
+  const cookies = req.cookies as Record<string, string> | undefined;
+  const named = cookies?.[OAUTH_SIGNED_IN_COOKIE];
+  if (named != null && !matchesOAuthCsrf(req, userId, OAUTH_SIGNED_IN_COOKIE)) {
     return false;
   }
-  const expected = generateOAuthCsrfToken(userId);
-  if (cookie.length !== expected.length) {
-    return false;
-  }
-  const cookieBuffer = Buffer.from(cookie);
-  const expectedBuffer = Buffer.from(expected);
-  return (
-    cookieBuffer.length === expectedBuffer.length &&
-    crypto.timingSafeEqual(cookieBuffer, expectedBuffer)
-  );
+  return matchesOAuthCsrf(req, userId, OAUTH_SESSION_COOKIE);
 }

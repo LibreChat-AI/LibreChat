@@ -27,6 +27,7 @@ import {
   codeServerHttpAgent,
   codeServerHttpsAgent,
   getCodeApiUploadOptions,
+  disposeCodeApiUploadSource,
   isCodeApiPayloadTooLargeError,
   withCodeApiUploadRecovery,
 } from '~/utils';
@@ -257,7 +258,7 @@ export function createProvisionService({
     signal?.throwIfAborted();
     const stream = await getDownloadStream(req, resolveDownloadPath(file), { signal });
     if (signal?.aborted) {
-      stream.destroy(signal.reason instanceof Error ? signal.reason : undefined);
+      disposeCodeApiUploadSource(stream);
       signal.throwIfAborted();
     }
     return stream;

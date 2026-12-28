@@ -4,6 +4,7 @@ import {
   ACCOUNT,
   stage,
   review,
+  grantOf,
   deliver,
   subscribe,
   openEvents,
@@ -79,7 +80,7 @@ test.describe('agent events', () => {
     const reviews = 'A pull request review is submitted';
 
     const region = await openEvents(page, staged.agent.name);
-    await expect(region.getByText('This agent is not subscribed to any events.')).toBeVisible();
+    await expect(region.getByText('This agent is not subscribed to any events')).toBeVisible();
 
     /** Add: starts from Agent Builder's Automations section, opening the unified side-panel editor. */
     await page.getByTestId('agent-automations').getByTestId('automations-new').click();
@@ -108,6 +109,10 @@ test.describe('agent events', () => {
     await page.keyboard.press('Escape');
 
     await editor.getByLabel('Instructions').fill('Say what changed on this pull request.');
+    /** Every tool the agent has starts allowed. Left out here, to allow it in the dialog below. */
+    const tool = 'remember_fact on e2e-memory';
+    await expect(editor.getByRole('checkbox', { name: tool })).toBeChecked();
+    await editor.getByRole('checkbox', { name: tool }).uncheck();
     await editor.getByRole('button', { name: 'Create' }).click();
     await expect(editor).toBeHidden();
 
@@ -146,10 +151,10 @@ test.describe('agent events', () => {
       .analyze();
     expect(editScan.violations).toEqual([]);
 
-    /** Allow: the whole agent, in the tool access dialog. The warning clears. */
+    /** Allow: the agent's tool by name, in the tool access dialog. The warning clears. */
     await editor.getByRole('button', { name: 'Tool access' }).first().click();
     const access = page.getByRole('dialog', { name: 'Tool access' });
-    await access.getByRole('checkbox', { name: 'Run the whole agent' }).check();
+    await expect(access.getByRole('checkbox', { name: tool })).toBeChecked();
     await access.getByRole('button', { name: 'Confirm authorization' }).click();
     await expect(access.getByText('Tool access recorded.')).toBeVisible();
     await access.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -166,15 +171,18 @@ test.describe('agent events', () => {
         name: 'Let the agent follow pull requests it works on from its conversation',
       })
       .check();
+    await expect(editor.getByText(/^Saving allows these tools until/)).toBeVisible();
     await editor.getByRole('button', { name: 'Save' }).click();
     await expect
       .poll(async () => (await stored())[0])
       .toMatchObject({ watch: true, window: { ms: 6000 } });
-    /** A changed window is a changed subscription: the tools allowed before no longer apply. */
-    await expect(editor.getByText('Changed: allow tools again')).toBeVisible();
+    /** The owner's save renewed the access the form named, for the subscription as it now is. */
+    const [{ id }] = await stored();
+    await expect.poll(async () => (await grantOf(request, token, id)).state).toBe('active');
+    await expect(editor.getByText('Changed: allow tools again')).toBeHidden();
 
-    /** Off, from the editor's Active switch. */
-    await editor.getByRole('switch', { name: 'Active' }).click();
+    /** Off, from the editor's Enabled switch. */
+    await editor.getByRole('switch', { name: 'Enabled' }).click();
     await expect.poll(async () => (await stored())[0]?.enabled).toBe(false);
 
     /** Expand to full-page editor and verify accessibility there too. */
@@ -193,9 +201,7 @@ test.describe('agent events', () => {
 
     await page.goto('/c/new');
     const afterRemove = await openEvents(page, staged.agent.name);
-    await expect(
-      afterRemove.getByText('This agent is not subscribed to any events.'),
-    ).toBeVisible();
+    await expect(afterRemove.getByText('This agent is not subscribed to any events')).toBeVisible();
     expect(await stored()).toEqual([]);
   });
 });

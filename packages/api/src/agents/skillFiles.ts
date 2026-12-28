@@ -1,3 +1,4 @@
+import chunk from 'lodash/chunk';
 import { Readable } from 'stream';
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
@@ -10,9 +11,18 @@ import {
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
 import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
-import type { SkillInstructionLocation } from './skills';
+import type { SkillInstructionLocation, ResolvedSkillPrime } from './skills';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
+import {
+  createCodeApiRateLimitBudget,
+  disposeCodeApiUploadSource,
+  getCodeApiUploadOptions,
+  getSafeErrorMetadata,
+  isAbortError,
+  type CodeApiRateLimitBudget,
+  withCodeApiUploadRecovery,
+} from '~/utils';
 import {
   extractFileContent,
   extractSkillContent,
@@ -22,14 +32,6 @@ import {
   UninspectableFileError,
 } from '~/protection';
 import {
-  createCodeApiRateLimitBudget,
-  getCodeApiUploadOptions,
-  getSafeErrorMetadata,
-  isAbortError,
-  type CodeApiRateLimitBudget,
-  withCodeApiUploadRecovery,
-} from '~/utils';
-import {
   formatSkillInstructions,
   resolveSkillInstructionLocation,
   SKILL_FILE_PREFIX,
@@ -37,8 +39,11 @@ import {
 import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './codeFilesSession';
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
+import { keepsSkillReferences, selectCodeEnvSkillFiles } from '~/skills/codeEnv';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
 import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
+import { isDeploymentSkillFileSource } from '~/skills/deployment';
+import { CODE_UPLOAD_BATCH_MAX_FILES } from '~/files/code/batch';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
@@ -72,6 +77,7 @@ export interface PrimeSkillFilesParams {
      *  so codeapi's sessionKey scopes the cache per-revision. */
     version: number;
   };
+  /** The files to upload, already reduced by `selectCodeEnvSkillFiles`. */
   skillFiles: SkillFileRecord[];
   req: ServerRequest;
   /** Limits concurrent uploads. Every uploader of the process has to share one. */
@@ -184,36 +190,27 @@ function isCurrentSkillRef(
   return ref?.kind === 'skill' && ref.version === skillVersion;
 }
 
-function destroySkillUploadStream(stream: NodeJS.ReadableStream): void {
-  try {
-    if (
-      'destroy' in stream &&
-      typeof (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy === 'function'
-    ) {
-      (stream as NodeJS.ReadableStream & { destroy: () => void }).destroy();
-    }
-  } catch {
-    /* Preserve the run cancellation even if a provider stream rejects cleanup. */
-  }
-}
+/** One request's worth of a skill: `null` stands for SKILL.md, which comes from the skill body. */
+type SkillUploadGroup = Array<SkillFileRecord | null>;
 
-/** Opens SKILL.md and bundled-file streams for one upload attempt. Called
- *  per attempt — a failed upload consumes the streams, so a retry must
- *  re-acquire them. */
+/** Opens the streams of one upload group for one attempt. Called per attempt:
+ *  a failed upload consumes the streams, so a retry must re-acquire them. */
 async function collectSkillUploadFiles(
   params: PrimeSkillFilesParams,
+  group: SkillUploadGroup,
   inspectedBuffers: ReadonlyMap<SkillFileRecord, Buffer>,
 ): Promise<SkillUploadFiles> {
-  const { skill, skillFiles, req, getStrategyFunctions, signal } = params;
+  const { skill, req, getStrategyFunctions, signal } = params;
+  const skillFiles = group.filter((file) => file != null);
   signal?.throwIfAborted();
   const filesToUpload: SkillUploadFiles = [];
 
-  // SKILL.md from the skill body
-  const bodyBuffer = Buffer.from(skill.body, 'utf-8');
-  filesToUpload.push({
-    stream: Readable.from(bodyBuffer),
-    filename: `${SKILL_FILE_PREFIX}${skill.name}/SKILL.md`,
-  });
+  if (skillFiles.length < group.length) {
+    filesToUpload.push({
+      stream: Readable.from(Buffer.from(skill.body, 'utf-8')),
+      filename: `${SKILL_FILE_PREFIX}${skill.name}/SKILL.md`,
+    });
+  }
 
   // Bundled files from storage (parallel stream acquisition)
   const streamResults = await Promise.allSettled(
@@ -234,8 +231,11 @@ async function collectSkillUploadFiles(
         return null;
       }
       const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file), { signal });
+      /* Nothing reads this until every sibling has opened, and a stream that fails before
+       * then with no listener ends the process. */
+      stream.on('error', () => undefined);
       if (signal?.aborted) {
-        destroySkillUploadStream(stream);
+        disposeCodeApiUploadSource(stream);
         signal.throwIfAborted();
       }
       return { stream, filename: `${SKILL_FILE_PREFIX}${skill.name}/${file.relativePath}` };
@@ -245,26 +245,42 @@ async function collectSkillUploadFiles(
    * member. A partial skill upload can look successful while leaving required
    * files unavailable to the sandbox. */
   if (signal?.aborted) {
-    for (const file of filesToUpload) {
-      destroySkillUploadStream(file.stream);
-    }
+    disposeCodeApiUploadSource(filesToUpload);
     for (const result of streamResults) {
-      if (result.status === 'fulfilled' && result.value) {
-        destroySkillUploadStream(result.value.stream);
+      if (result.status === 'fulfilled') {
+        disposeCodeApiUploadSource(result.value);
       }
     }
     signal.throwIfAborted();
   }
+  let complete = true;
   for (const [index, result] of streamResults.entries()) {
-    if (result.status === 'fulfilled' && result.value) {
-      filesToUpload.push(result.value);
-    } else if (result.status === 'rejected') {
+    /* An upload handed a stream that has already failed would wait for an end that never comes. */
+    const failure =
+      result.status === 'rejected'
+        ? result.reason
+        : (result.value?.stream as Partial<Readable> | undefined)?.errored;
+    if (result.status === 'fulfilled' && !failure) {
+      if (result.value) {
+        filesToUpload.push(result.value);
+      }
+    } else {
+      /* A deployment skill's files are registered at boot, so one removed since is skipped. */
+      if (!isDeploymentSkillFileSource(skillFiles[index].source)) {
+        complete = false;
+      }
       /* The path belongs in the message: the default console format drops metadata. */
       logger.error(
         `[primeSkillFiles] Failed to get stream for "${skillFiles[index].relativePath}":`,
-        getSafeErrorMetadata(result.reason),
+        getSafeErrorMetadata(failure),
       );
     }
+  }
+
+  /* A file that fails to open leaves nothing to upload, so the skill counts as not loaded. */
+  if (!complete) {
+    disposeCodeApiUploadSource(filesToUpload);
+    return [];
   }
 
   return filesToUpload;
@@ -411,8 +427,9 @@ export async function primeSkillFiles(
     ? getCodeExecutionRouteKey(params.codeExecutionContext)
     : 'default';
   /* A flight may share cancellation only with callers from the same run.
-   * Cross-run sharing would let one user's Stop abort another live request. */
-  const flightKey = `${executionRouteKey}:${params.skill._id}:v:${params.skill.version}:run:${getSignalScope(params.signal)}`;
+   * Cross-run sharing would let one user's Stop abort another live request.
+   * The file count tells apart callers whose settings select different files. */
+  const flightKey = `${executionRouteKey}:${params.skill._id}:v:${params.skill.version}:files:${params.skillFiles.length}:run:${getSignalScope(params.signal)}`;
   const inflight = inflightPrimes.get(flightKey);
   if (inflight) {
     return inflight;
@@ -572,79 +589,93 @@ async function executePrimeSkillFiles(
   const entityId = skill._id.toString();
   try {
     const uploadOptions = getCodeApiUploadOptions(req, executionRouteKey);
-    const uploaded = await withCodeApiUploadRecovery({
-      registry: uploadRegistry,
-      scope: uploadOptions.scope,
-      concurrency: uploadOptions.concurrency,
-      label: `priming skill "${skill.name}"`,
-      budget: rateLimitBudget ?? createCodeApiRateLimitBudget(uploadOptions.retryWaitMs),
-      signal,
-      onWait: (waitMs) =>
-        logger.warn(
-          `[primeSkillFiles] Rate-limited priming skill "${skill.name}"; retrying in ${waitMs}ms`,
-        ),
-      openSource: () => collectSkillUploadFiles(params, inspectedBuffers),
-      upload: async (filesToUpload) => {
-        if (filesToUpload.length === 0) {
-          return null;
-        }
-        const result = await batchUploadCodeEnvFiles({
-          req,
-          files: filesToUpload,
-          /* Resource identity for codeapi's sessionKey: skill files share
-           * cross-user-within-tenant under `<tenant>:skill:<id>:v:<version>`.
-           * Bumping `skill.version` on edit naturally invalidates the prior
-           * cache entry under the new version's sessionKey. */
-          kind: 'skill',
-          id: entityId,
-          version: skill.version,
-          /* Skill files are infrastructure: SKILL.md + bundled scripts/schemas/
-           * docs that the agent reads but should never edit. Tag the upload as
-           * read-only so codeapi seals the inputs (chmod 444 in-sandbox) and
-           * walker echoes the original refs as `inherited: true` even if some
-           * sandboxed code path mutates bytes on disk. Without this, modified
-           * skill files surface as ghost generated artifacts the user has no
-           * authority to download. */
-          read_only: true,
-          codeApiBaseUrl: codeExecutionContext?.baseUrl,
-          executionProfile: codeExecutionContext?.executionProfile,
-          bridgeWorkerId: codeExecutionContext?.bridgeWorkerId,
-          signal,
-        });
-        return { filesToUpload, result };
-      },
-    });
-    if (uploaded == null) {
-      return null;
-    }
-    const { filesToUpload, result } = uploaded;
-    // Exclude SKILL.md from the returned files array — it is uploaded to disk
-    // for bash access but has no codeEnvRef (cannot be cached). Omitting it
-    // here keeps the fresh-upload and cache-hit code paths consistent.
-    const files: PrimeSkillFilesResult['files'] = result.files
-      .filter((f) => !f.filename.endsWith('/SKILL.md'))
-      .map((f) => ({
-        id: f.fileId,
-        /* `resource_id` is the skill `_id` (the entity codeapi scopes
-         * the sessionKey on). Distinct from `id` (the per-file storage
-         * uuid) — both are required on the request. */
-        resource_id: entityId,
-        storage_session_id: result.storage_session_id,
-        name: f.filename,
-        kind: 'skill',
-        version: skill.version,
-      }));
-
-    // Treat partial upload failures as a priming failure — missing bundled
-    // files cause follow-up bash/read calls to fail at runtime with missing paths.
-    const expectedCount = filesToUpload.filter((f) => !f.filename.endsWith('/SKILL.md')).length;
-    if (files.length < expectedCount) {
-      logger.error('[primeSkillFiles] Partial upload failure', {
-        expectedCount,
-        uploadedCount: files.length,
+    const budget = rateLimitBudget ?? createCodeApiRateLimitBudget(uploadOptions.retryWaitMs);
+    const uploadGroup = (group: SkillUploadGroup) =>
+      withCodeApiUploadRecovery({
+        registry: uploadRegistry,
+        scope: uploadOptions.scope,
+        concurrency: uploadOptions.concurrency,
+        label: `priming skill "${skill.name}"`,
+        budget,
+        signal,
+        onWait: (waitMs) =>
+          logger.warn(
+            `[primeSkillFiles] Rate-limited priming skill "${skill.name}"; retrying in ${waitMs}ms`,
+          ),
+        openSource: () => collectSkillUploadFiles(params, group, inspectedBuffers),
+        upload: async (filesToUpload) => {
+          if (filesToUpload.length === 0) {
+            return null;
+          }
+          const result = await batchUploadCodeEnvFiles({
+            req,
+            files: filesToUpload,
+            /* Resource identity for codeapi's sessionKey: skill files share
+             * cross-user-within-tenant under `<tenant>:skill:<id>:v:<version>`.
+             * Bumping `skill.version` on edit naturally invalidates the prior
+             * cache entry under the new version's sessionKey. */
+            kind: 'skill',
+            id: entityId,
+            version: skill.version,
+            /* Skill files are infrastructure: SKILL.md + bundled scripts/schemas/
+             * docs that the agent reads but should never edit. Tag the upload as
+             * read-only so codeapi seals the inputs (chmod 444 in-sandbox) and
+             * walker echoes the original refs as `inherited: true` even if some
+             * sandboxed code path mutates bytes on disk. Without this, modified
+             * skill files surface as ghost generated artifacts the user has no
+             * authority to download. */
+            read_only: true,
+            codeApiBaseUrl: codeExecutionContext?.baseUrl,
+            executionProfile: codeExecutionContext?.executionProfile,
+            bridgeWorkerId: codeExecutionContext?.bridgeWorkerId,
+            signal,
+          });
+          return { filesToUpload, result };
+        },
       });
-      return null;
+
+    /* One group at a time. Each lands in a storage session of its own, which every file names. */
+    let storageSessionId = '';
+    const uploaded: Array<{ storage_session_id: string; fileId: string; filename: string }> = [];
+    for (const group of chunk<SkillFileRecord | null>(
+      [null, ...skillFiles],
+      CODE_UPLOAD_BATCH_MAX_FILES,
+    )) {
+      const outcome = await uploadGroup(group);
+      if (outcome == null) {
+        return null;
+      }
+      const { filesToUpload, result } = outcome;
+      storageSessionId ||= result.storage_session_id;
+      // Exclude SKILL.md from the returned files array: it is uploaded to disk
+      // for bash access but has no codeEnvRef (cannot be cached). Omitting it
+      // here keeps the fresh-upload and cache-hit code paths consistent.
+      const bundled = result.files.filter((f) => !f.filename.endsWith('/SKILL.md'));
+      // Treat partial upload failures as a priming failure: missing bundled
+      // files cause follow-up bash/read calls to fail at runtime with missing paths.
+      const expectedCount = filesToUpload.filter((f) => !f.filename.endsWith('/SKILL.md')).length;
+      if (bundled.length < expectedCount) {
+        logger.error('[primeSkillFiles] Partial upload failure', {
+          expectedCount,
+          uploadedCount: bundled.length,
+        });
+        return null;
+      }
+      for (const file of bundled) {
+        uploaded.push({ ...file, storage_session_id: result.storage_session_id });
+      }
     }
+    const files: PrimeSkillFilesResult['files'] = uploaded.map((f) => ({
+      id: f.fileId,
+      /* `resource_id` is the skill `_id` (the entity codeapi scopes
+       * the sessionKey on). Distinct from `id` (the per-file storage
+       * uuid): both are required on the request. */
+      resource_id: entityId,
+      storage_session_id: f.storage_session_id,
+      name: f.filename,
+      kind: 'skill',
+      version: skill.version,
+    }));
 
     /**
      * Persist codeEnvRefs on skill files. Awaited (not fire-and-forget)
@@ -666,26 +697,24 @@ async function executePrimeSkillFiles(
        * so strip the `skills/{skillName}/` prefix rather than just the first
        * segment. */
       const sandboxPrefix = `${SKILL_FILE_PREFIX}${skill.name}/`;
-      const updates = result.files
-        .filter((f) => !f.filename.endsWith('/SKILL.md'))
-        .map((f) => {
-          const ref: CodeEnvRef = {
-            kind: 'skill',
-            id: entityId,
-            storage_session_id: result.storage_session_id,
-            file_id: f.fileId,
-            version: skill.version,
-            executionProfile,
-            ...(executionRouteKey !== executionProfile ? { executionRouteKey } : {}),
-          };
-          return {
-            skillId: skill._id,
-            relativePath: f.filename.startsWith(sandboxPrefix)
-              ? f.filename.slice(sandboxPrefix.length)
-              : f.filename.slice(f.filename.indexOf('/') + 1),
-            codeEnvRef: ref,
-          };
-        });
+      const updates = uploaded.map((f) => {
+        const ref: CodeEnvRef = {
+          kind: 'skill',
+          id: entityId,
+          storage_session_id: f.storage_session_id,
+          file_id: f.fileId,
+          version: skill.version,
+          executionProfile,
+          ...(executionRouteKey !== executionProfile ? { executionRouteKey } : {}),
+        };
+        return {
+          skillId: skill._id,
+          relativePath: f.filename.startsWith(sandboxPrefix)
+            ? f.filename.slice(sandboxPrefix.length)
+            : f.filename.slice(f.filename.indexOf('/') + 1),
+          codeEnvRef: ref,
+        };
+      });
       if (updates.length > 0) {
         try {
           await updateSkillFileCodeEnvIds(updates);
@@ -698,7 +727,7 @@ async function executePrimeSkillFiles(
       }
     }
 
-    return { storage_session_id: result.storage_session_id, files };
+    return { storage_session_id: storageSessionId, files };
   } catch (error) {
     if (isAbortError(error)) {
       throw error;
@@ -706,6 +735,40 @@ async function executePrimeSkillFiles(
     logger.error('[primeSkillFiles] Batch upload failed', getSafeErrorMetadata(error));
     return null;
   }
+}
+
+/** A skill the current turn already loaded, as plain data. */
+export interface TurnSkill {
+  id: string;
+  name: string;
+  body: string;
+  /** Absent, like `fileCount`, when the listing the skill came from does not say. */
+  version?: number;
+  fileCount?: number;
+  frontmatter?: Record<string, unknown>;
+  source?: string;
+  author?: string;
+  learning?: SkillLearningMode;
+}
+
+/** A prime as the turn's initialization resolved it, with the id its storage gave it. */
+type ResolvedTurnPrime = Omit<TurnSkill, 'id'> & Pick<ResolvedSkillPrime, '_id'>;
+
+/**
+ * The skills a turn loads itself, by `$` selection or `always-apply`. They leave no `skill` call
+ * in the history, so priming has to be told about them.
+ */
+export function collectTurnSkills({
+  manualSkillPrimes,
+  alwaysApplySkillPrimes,
+}: {
+  manualSkillPrimes?: ResolvedTurnPrime[];
+  alwaysApplySkillPrimes?: ResolvedTurnPrime[];
+}): { skillNames: string[]; resolvedSkills: TurnSkill[] } {
+  const resolvedSkills = [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])].map(
+    ({ _id, ...skill }) => ({ ...skill, id: _id.toString() }),
+  );
+  return { skillNames: resolvedSkills.map((skill) => skill.name), resolvedSkills };
 }
 
 export interface PrimeInvokedSkillsDeps {
@@ -717,6 +780,9 @@ export interface PrimeInvokedSkillsDeps {
   payload?: Array<Partial<{ role: string; content: unknown }>>;
   /** Explicit durable names used by a validated event-actor preflight. */
   skillNames?: readonly string[];
+  /** Skills this turn already loaded. A name among them uses that record without a second read,
+   *  so its files match the instructions even when a newer skill has the same name. */
+  resolvedSkills?: readonly TurnSkill[];
   accessibleSkillIds: Types.ObjectId[];
   /** `execute_code` capability flag for the run. When false, the batch-upload
    *  path is skipped entirely — skill bodies still reconstruct for history
@@ -750,6 +816,93 @@ export interface PrimeInvokedSkillsDeps {
   /** Explicit code-file root used when formatting skill bodies across multi-profile priming. */
   skillInstructionLocation?: SkillInstructionLocation;
   rateLimitBudget?: CodeApiRateLimitBudget;
+}
+
+/** What placing the skill files of a run's subagents needs. */
+export type SkillFilePrimerDeps = Omit<
+  PrimeSkillFilesParams,
+  'skill' | 'skillFiles' | 'codeExecutionContext' | 'rateLimitBudget' | 'signal'
+> &
+  Pick<PrimeInvokedSkillsDeps, 'getSkillByName' | 'listSkillFiles'>;
+
+/** An agent with its always-apply skills, on the machine it was given. */
+export interface SkillFileAgent {
+  codeEnvAvailable?: boolean;
+  codeExecutionContext?: PrimeSkillFilesParams['codeExecutionContext'];
+  alwaysApplySkillPrimes?: ResolvedSkillPrime[];
+}
+
+/**
+ * Puts the bundled files of a subagent's always-apply skills where its code runs, and gives them
+ * back. Make one per run: its subagents share each upload, whichever of their calls needs it first.
+ * So the signal has to be one that ends them all, not the one of a single call. A failed upload
+ * gives no files, as for the main agent; a failed read of the skill or its file list throws.
+ */
+export function createSkillFilePrimer(
+  deps: SkillFilePrimerDeps,
+): (agent: SkillFileAgent, signal?: AbortSignal) => Promise<CodeEnvFile[]> {
+  const uploads = new Map<string, Promise<CodeEnvFile[] | null>>();
+
+  return async (
+    { codeEnvAvailable, codeExecutionContext, alwaysApplySkillPrimes = [] },
+    signal,
+  ) => {
+    if (codeEnvAvailable !== true || !codeExecutionContext) {
+      return [];
+    }
+    const routeKey = getCodeExecutionRouteKey(codeExecutionContext);
+    const rateLimitBudget = createCodeApiRateLimitBudget(
+      deps.req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    );
+    const upload = async ({
+      version,
+      fileCount,
+      ...prime
+    }: ResolvedSkillPrime): Promise<CodeEnvFile[] | null> => {
+      const skill =
+        version != null && fileCount != null
+          ? { ...prime, version, fileCount }
+          : await deps.getSkillByName(prime.name, [prime._id]);
+      if (!skill?.fileCount) {
+        return null;
+      }
+      const skillFiles = selectCodeEnvSkillFiles(
+        skill,
+        await deps.listSkillFiles(skill._id),
+        deps.req.config,
+      );
+      if (skillFiles.length === 0) {
+        return [];
+      }
+      const result = await primeSkillFiles({
+        ...deps,
+        skill,
+        signal,
+        skillFiles,
+        rateLimitBudget,
+        codeExecutionContext,
+      });
+      return (
+        result?.files.map((file) => ({ ...file, kind: 'skill', version: skill.version })) ?? null
+      );
+    };
+    const results = await Promise.all(
+      alwaysApplySkillPrimes.map(async (prime) => {
+        const key = `${routeKey}:${prime._id}:v:${prime.version}`;
+        const pending = uploads.get(key) ?? upload(prime);
+        uploads.set(key, pending);
+        try {
+          const files = await pending;
+          if (!files) uploads.delete(key);
+          return files ?? [];
+        } catch (error) {
+          uploads.delete(key);
+          throw error;
+        }
+      }),
+    );
+    return results.flat();
+  };
 }
 
 export interface PrimeInvokedSkillsResult {
@@ -795,11 +948,23 @@ export async function primeInvokedSkills(
   }
 
   const skills = new Map<string, string>();
+  const accessible = new Map(deps.accessibleSkillIds.map((id) => [id.toString(), id]));
+  const loaded = new Map<string, TurnSkill>();
+  for (const skill of deps.resolvedSkills ?? []) {
+    if (!loaded.has(skill.name) && accessible.has(skill.id)) {
+      loaded.set(skill.name, skill);
+    }
+  }
 
-  // Phase 1: Resolve all skills in parallel (DB lookups)
+  // Phase 1: Resolve all skills in parallel (DB lookups, except for those already loaded)
   const resolveResults = await Promise.allSettled(
     Array.from(invokedSkills).map(async (skillName) => {
-      const skill = await deps.getSkillByName(skillName, deps.accessibleSkillIds);
+      const known = loaded.get(skillName);
+      if (known?.version != null && known.fileCount != null) {
+        return { ...known, _id: known.id, version: known.version, fileCount: known.fileCount };
+      }
+      const id = known && accessible.get(known.id);
+      const skill = await deps.getSkillByName(skillName, id ? [id] : deps.accessibleSkillIds);
       return skill ?? undefined;
     }),
   );
@@ -808,7 +973,7 @@ export async function primeInvokedSkills(
     body: string;
     name: string;
     frontmatter?: Record<string, unknown>;
-    _id: Types.ObjectId;
+    _id: Types.ObjectId | string;
     version: number;
     fileCount: number;
   }> = [];
@@ -822,7 +987,13 @@ export async function primeInvokedSkills(
         skill: r.value,
         authoring: deps.skillAuthoringAvailable === true,
       });
-      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation, { guidance }));
+      skills.set(
+        r.value.name,
+        formatSkillInstructions(r.value, instructionLocation, {
+          guidance,
+          storedReferences: keepsSkillReferences(r.value, deps.req.config),
+        }),
+      );
       resolvedSkills.push(r.value);
       /** History primes resolve by name, so the gate checks the record that actually ran. */
       noteSkillUsed(deps.req, r.value);
@@ -845,12 +1016,17 @@ export async function primeInvokedSkills(
     const inspectStoredMetadata = shouldInspectStoredSkillFileMetadata(deps.req);
     const inspectStoredSkillFileContent = shouldInspectStoredSkillFileContent(deps.req);
     // Parallel file list lookups (R2 fix)
-    const fileListResults = await Promise.all(
+    const fileLists = await Promise.all(
       skillsWithFiles.map(async (skill) => ({
         skill,
-        files: await deps.listSkillFiles(skill._id),
+        files: selectCodeEnvSkillFiles(
+          skill,
+          await deps.listSkillFiles(skill._id),
+          deps.req.config,
+        ),
       })),
     );
+    const fileListResults = fileLists.filter(({ files }) => files.length > 0);
 
     if (inspectStoredMetadata && !inspectStoredSkillFileContent) {
       for (const { files } of fileListResults) {

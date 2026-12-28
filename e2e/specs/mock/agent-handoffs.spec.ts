@@ -81,7 +81,7 @@ async function openOrchestration(page: Page, form: Locator) {
   } else {
     await form.getByRole('button', { name: 'Add tools' }).click();
     await page
-      .getByRole('dialog', { name: 'Tool Library', exact: true })
+      .getByRole('dialog', { name: 'Tool library', exact: true })
       .getByRole('listitem')
       .filter({ hasText: 'Handoffs' })
       .getByRole('button', { name: 'Configure', exact: true })
@@ -97,7 +97,7 @@ async function closeOrchestration(page: Page) {
   await page.getByTestId('item-dialog').getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByTestId('item-dialog')).toBeHidden();
   const marketplace = page.getByRole('dialog', {
-    name: 'Tool Library',
+    name: 'Tool library',
     exact: true,
     includeHidden: true,
   });
@@ -108,7 +108,7 @@ async function closeOrchestration(page: Page) {
 
 async function startNewAgent(page: Page): Promise<Locator> {
   let form = await openAgentBuilder(page);
-  const createNewButton = form.getByRole('button', { name: 'Create New Agent' });
+  const createNewButton = form.getByRole('button', { name: 'Create new agent' });
   if (await createNewButton.isVisible().catch(() => false)) {
     await createNewButton.click();
     form = page.getByRole('form', { name: 'Agent configuration form' });
@@ -172,7 +172,7 @@ async function selectAgentForChat(page: Page, agentName: string): Promise<void> 
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
   /** On narrow viewports the builder drawer stays open over the composer. */
   await closeMobileDrawer(page);
   await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
@@ -285,7 +285,7 @@ test.describe('agent handoffs', () => {
       ).toHaveValue(HANDOFF_PROMPT_KEY);
 
       await closeOrchestration(page);
-      await reopenedForm.getByRole('button', { name: 'Select Agent' }).click();
+      await reopenedForm.getByRole('button', { name: 'Select agent' }).click();
       await closeMobileDrawer(page);
       await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
 
@@ -521,8 +521,8 @@ test.describe('agent handoffs', () => {
 
       await closeOrchestration(page);
       await editForm.getByRole('button', { name: 'Version', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Version History' })).toBeVisible();
-      const history = page.getByRole('list', { name: 'Version History' });
+      await expect(page.getByRole('heading', { name: 'Version history' })).toBeVisible();
+      const history = page.getByRole('list', { name: 'Version history' });
       const versionItems = history.getByRole('listitem');
       await expect(versionItems).toHaveCount(2);
       await expect(versionItems.first()).toHaveAttribute('aria-current', 'true');
@@ -633,8 +633,8 @@ test.describe('agent handoffs', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: targetName }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(targetName);
-      await form.getByRole('button', { name: 'Delete Agent' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Delete Agent' });
+      await form.getByRole('button', { name: 'Delete agent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Delete agent' });
       await expect(dialog).toBeVisible();
       const [deleteResponse] = await Promise.all([
         page.waitForResponse(

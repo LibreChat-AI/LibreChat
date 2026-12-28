@@ -26,7 +26,6 @@ import {
   FileUpload,
   InfoHoverCard,
   OGDialog,
-  Skeleton,
   TooltipAnchor,
   labelVariants,
   useToastContext,
@@ -73,6 +72,7 @@ import FileGrid from '~/components/Chat/Input/Composer/Files';
 import { getResponseErrorCode } from '~/utils/errors';
 import ProjectFileDialog from './ProjectFileDialog';
 import { formatProjectCount } from './format';
+import { FilesSkeleton } from './Skeletons';
 import { formatFileSize } from '~/utils';
 
 type ProjectResourcesProps = {
@@ -184,20 +184,6 @@ function FileKindIcon({
   return <FileGlyph className={className} aria-hidden="true" />;
 }
 
-const FilesSkeleton = () => (
-  <div className="flex flex-col gap-2" role="status" aria-busy="true">
-    {[0, 1, 2].map((index) => (
-      <div key={index} className="flex items-center gap-3 py-1.5" aria-hidden="true">
-        <Skeleton className="size-4 shrink-0 rounded" />
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <Skeleton className="h-3.5 w-32 rounded" />
-          <Skeleton className="h-3 w-24 rounded" />
-        </div>
-      </div>
-    ))}
-  </div>
-);
-
 export default function ProjectResources({
   project,
   canEdit = true,
@@ -228,7 +214,6 @@ export default function ProjectResources({
   const canUploadFromDevice = fileSearchEnabled && canUseFileSearch;
   const { showToast } = useToastContext();
   const inputRef = useRef<HTMLInputElement>(null);
-  const pickerMenuRef = useRef<HTMLButtonElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   /** The Add files button, or the heading while a full project keeps that button disabled. */
@@ -621,7 +606,6 @@ export default function ProjectResources({
                   icon: <Link2 className="text-text-secondary size-4" aria-hidden="true" />,
                   onClick: () => setIsPickerOpen(true),
                   hideOnClick: false,
-                  ref: pickerMenuRef,
                   render: (props) => <button {...props} />,
                 },
               ]}
@@ -885,7 +869,8 @@ export default function ProjectResources({
             setIsFileMenuOpen(false);
           }
         }}
-        triggerRef={pickerMenuRef}
+        /* The menu closes with the picker, so its item cannot take focus back. */
+        triggerRef={addButtonRef}
       >
         {isPickerOpen ? (
           <CatalogContent

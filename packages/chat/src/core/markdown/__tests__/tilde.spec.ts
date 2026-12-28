@@ -39,8 +39,11 @@ describe('normalizeApproxTildes', () => {
     expect(normalizeApproxTildes('the term a ~2~ here')).toBe('the term a ~2~ here');
   });
 
-  test('does not match a tilde attached to a preceding number', () => {
-    expect(normalizeApproxTildes('range 5~10 items')).toBe('range 5~10 items');
+  test('neutralizes numeric range tildes while preserving closed-number subscripts', () => {
+    expect(normalizeApproxTildes('range 5~10 items and 20~30 items')).toBe(
+      `range 5${T}10 items and 20${T}30 items`,
+    );
+    expect(normalizeApproxTildes('base 10~2~ value')).toBe('base 10~2~ value');
   });
 });
 

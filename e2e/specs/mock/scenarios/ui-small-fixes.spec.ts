@@ -39,7 +39,8 @@ const sampleFiles: TFile[] = [
 ];
 
 async function mockFileLibrary(page: Page, records: TFile[]) {
-  await page.route('**/api/files*', (route) => {
+  /** `*` in a glob stops at a slash, so it would leave the trash to the real server. */
+  await page.route(/\/api\/files(?:\/trash)?(?:\?|$)/, (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/files/trash') {
       return route.fulfill({ json: { files: [], nextCursor: null, total: 0 } });
@@ -130,10 +131,12 @@ test('file library row menu keeps trigger highlight while open and aligns items 
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
   await page.mouse.move(4, 4);
 
-  // Wait for Button's transition-colors (150ms) to finish settling on touch viewports.
-  await expect
-    .poll(() => trigger.evaluate((el) => getComputedStyle(el).backgroundColor))
-    .not.toBe(closedBg);
+  // The first frame of Button's transition-colors has the new color, still fully transparent.
+  await expect(async () => {
+    const bg = await trigger.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg).not.toBe(closedBg);
+    expect(bg).not.toMatch(/rgba\(\d+,\s*\d+,\s*\d+,\s*0\)/);
+  }).toPass();
 
   const openMetrics = await trigger.evaluate((el) => {
     const menuId = el.getAttribute('aria-controls');
@@ -237,7 +240,7 @@ test('file library empty Trash and Files states center cleanly with no top space
   expect(emptyBgHover).toBe(emptyBgBefore);
 
   await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
-  await expect(dialog.getByText('Trash is empty.')).toBeVisible({ timeout: 15000 });
+  await expect(dialog.getByText('Trash is empty')).toBeVisible({ timeout: 15000 });
 
   const trashSection = dialog.locator('#my-files-trash-list');
   const trashBgBefore = await trashSection.evaluate((el) => getComputedStyle(el).backgroundColor);

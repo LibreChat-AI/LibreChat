@@ -1,4 +1,4 @@
-import { AuthType, EModelEndpoint } from 'librechat-data-provider';
+import { AuthType, ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
 
 const mockValidateEndpointURL = jest.fn();
@@ -91,7 +91,7 @@ describe('initializeOpenAI – SSRF guard wiring', () => {
       undefined,
     );
     expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
-      'sk-test',
+      'sk-user-key',
       expect.objectContaining({
         reverseProxyUrl: 'https://user-proxy.example.com/v1',
         baseURLIsUserProvided: true,
@@ -283,6 +283,107 @@ describe('initializeOpenAI – user-provided credentials', () => {
       'sk-user-key',
       expect.any(Object),
       EModelEndpoint.openAI,
+    );
+  });
+});
+
+describe('initializeOpenAI, key and address pairing', () => {
+  const userURL = 'https://user-proxy.example.com/v1';
+  const azureKey = JSON.stringify({
+    azureOpenAIApiKey: 'az-user-key',
+    azureOpenAIApiInstanceName: 'user-instance',
+    azureOpenAIApiDeploymentName: 'deployment',
+    azureOpenAIApiVersion: '2024-10-21',
+  });
+  const run = async (params: BaseInitializeParams) => {
+    try {
+      return await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+  };
+
+  beforeEach(() => {
+    (getAzureCredentials as jest.Mock).mockReturnValue({
+      azureOpenAIApiKey: 'server-key',
+      azureOpenAIApiInstanceName: 'server-instance',
+    });
+  });
+
+  afterEach(() => {
+    (getAzureCredentials as jest.Mock).mockReset();
+    jest.clearAllMocks();
+  });
+
+  it.each([
+    [EModelEndpoint.openAI, 'OPENAI_API_KEY', 'OPENAI_REVERSE_PROXY'],
+    [EModelEndpoint.azureOpenAI, 'AZURE_API_KEY', 'AZURE_OPENAI_BASEURL'],
+  ])('asks for a key when only the %s address is stored', async (endpoint, key, url) => {
+    const params = createParams({ [key]: 'server-key', [url]: AuthType.USER_PROVIDED });
+    params.endpoint = endpoint;
+    (params.db.getUserKeyValues as jest.Mock).mockResolvedValue({ baseURL: userURL });
+
+    await expect(run(params)).rejects.toThrow(ErrorTypes.NO_USER_KEY);
+    expect(mockGetOpenAIConfig).not.toHaveBeenCalled();
+  });
+
+  it('uses the stored Azure key with the stored address', async () => {
+    const params = createParams({
+      AZURE_API_KEY: 'server-key',
+      AZURE_OPENAI_BASEURL: AuthType.USER_PROVIDED,
+    });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    (params.db.getUserKeyValues as jest.Mock).mockResolvedValue({
+      apiKey: azureKey,
+      baseURL: userURL,
+    });
+
+    await run(params);
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'az-user-key',
+      expect.objectContaining({
+        reverseProxyUrl: userURL,
+        baseURLIsUserProvided: true,
+        azure: expect.objectContaining({ azureOpenAIApiInstanceName: 'user-instance' }),
+      }),
+      EModelEndpoint.azureOpenAI,
+    );
+  });
+
+  it('keeps a mapped Azure group without a base URL on its own instance', async () => {
+    const params = createParams({
+      AZURE_API_KEY: 'server-key',
+      AZURE_OPENAI_BASEURL: AuthType.USER_PROVIDED,
+    });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    params.model_parameters = { model: 'gpt-4o' };
+    const azureOpenAI = {
+      modelGroupMap: { 'gpt-4o': { group: 'mapped' } },
+      groupMap: {
+        mapped: {
+          apiKey: 'group-key',
+          instanceName: 'group-instance',
+          deploymentName: 'deployment',
+          version: '2024-10-21',
+          models: { 'gpt-4o': true },
+        },
+      },
+    };
+    params.req.config = {
+      endpoints: { azureOpenAI },
+      config: { endpoints: { azureOpenAI: { groups: [] } } },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    await run(params);
+    expect(params.db.getUserKeyValues).not.toHaveBeenCalled();
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'group-key',
+      expect.objectContaining({
+        reverseProxyUrl: undefined,
+        baseURLIsUserProvided: false,
+        azure: expect.objectContaining({ azureOpenAIApiInstanceName: 'group-instance' }),
+      }),
+      EModelEndpoint.azureOpenAI,
     );
   });
 });

@@ -2,6 +2,7 @@ import { ErrorTypes, ViolationTypes, resolveModelCatalogKey } from 'librechat-da
 import type { TEndpointsConfig, TModelsConfig } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { createBlockedAddressError, isEndpointBlocked } from '~/endpoints/address';
 import { isEndpointWithheld } from '~/endpoints/config/availability';
 import { handleError } from '~/utils/events';
 
@@ -61,6 +62,11 @@ export function createValidateModel(
     if (isEndpointWithheld(req.config, catalogKey, availableModels)) {
       const type = ErrorTypes.ENDPOINT_MODELS_NOT_LOADED;
       return handleError(res, { text: JSON.stringify({ type, info: endpoint }) });
+    }
+
+    /** Nor is one whose stored address the server refuses: it has no models to list. */
+    if (await isEndpointBlocked(req.config, catalogKey)) {
+      return handleError(res, { text: createBlockedAddressError().message });
     }
 
     const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};

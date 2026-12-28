@@ -13,11 +13,12 @@ import StackedToolIcons from '~/components/Chat/Messages/Content/ToolOutput/Stac
 import { useConversationTraceRecordQuery } from '~/data-provider';
 import { useTraceFormat, recordDurationText } from './format';
 import { formatCost, formatTokens } from '~/utils/tokens';
+import { useAuthContext, useLocalize } from '~/hooks';
 import { appearanceOf, STATUS_LABEL } from './kinds';
 import { cn, renderAgentAvatar } from '~/utils';
+import { insertUserName } from '~/utils/name';
 import Conversation from './Conversation';
 import { formatJSON } from '~/utils/json';
-import { useLocalize } from '~/hooks';
 
 type Field = { label: TranslationKeys; value: ReactNode };
 type ToolFor = (name: string) => Pick<RecordPresentation, 'title' | 'caption'>;
@@ -180,7 +181,9 @@ function toContent(value?: string, previewed = false): TTraceContent | undefined
 /** The saved agent a record ran: who it is, its id to copy, and a chat with it one click away. */
 function AgentCard({ agent, agentId }: { agent: RecordPresentation['agent']; agentId: string }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   const [copied, setCopied] = useState(false);
+  const description = insertUserName(agent?.description ?? '', user?.name);
   const copyId = () => {
     copy(agentId);
     setCopied(true);
@@ -188,9 +191,7 @@ function AgentCard({ agent, agentId }: { agent: RecordPresentation['agent']; age
   };
   return (
     <section className="flex flex-col gap-3">
-      {agent?.description != null && agent.description !== '' && (
-        <p className="text-text-secondary text-sm">{agent.description}</p>
-      )}
+      {description !== '' && <p className="text-text-secondary text-sm">{description}</p>}
       {agent == null && (
         <p className="text-text-secondary text-sm">{localize('com_ui_trace_agent_unavailable')}</p>
       )}

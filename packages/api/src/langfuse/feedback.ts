@@ -6,6 +6,7 @@ import type { LangfuseScoreDestination } from './destinations';
 import type { TraceMask } from './mask';
 import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
 import { protectsChatTelemetry } from '~/protection/telemetry';
+import { runDirectoryOperation } from '~/acl/directory';
 import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getScoreDestinations } from './destinations';
@@ -290,12 +291,35 @@ type BrowserFeedbackMessage = Pick<
   | 'langfuseCentralTraceExportEnabled'
 > & { feedback?: LangfuseFeedback | IMessage['feedback'] | null };
 
-/** Best-effort export of saved feedback; neither policy denial nor sink failure changes the local write. */
+/** Bounds one export, so a stalled dependency cannot hold back the exports queued behind it. */
+const EXPORT_TIMEOUT_MS = 10_000;
+
+const queued = new Map<string, Promise<void>>();
+
+/** Runs the tasks of one key one after another, in the order they were asked for. */
+function inOrder(key: string, task: () => Promise<void>): Promise<void> {
+  const run = (queued.get(key) ?? Promise.resolve()).then(task);
+  const settle = () => {
+    if (queued.get(key) === tail) queued.delete(key);
+  };
+  const tail: Promise<void> = run.then(settle, settle);
+  queued.set(key, tail);
+  return run;
+}
+
+/**
+ * Best-effort export of saved feedback; neither policy denial nor sink failure changes the local
+ * write. Exports of one message run in order and each sends the feedback stored at that moment.
+ */
 export async function exportBrowserFeedback(
   req: { user?: AppConfigUserLike | null; config?: AppConfig },
   message: BrowserFeedbackMessage,
   read: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>,
-  retentionDeadline?: Date,
+  retentionDeadline: Date | undefined,
+  getMessage: (filter: {
+    user: string;
+    messageId: string;
+  }) => Promise<Pick<BrowserFeedbackMessage, 'feedback'> | null>,
 ): Promise<void> {
   const user = req.user;
   const {
@@ -345,37 +369,53 @@ export async function exportBrowserFeedback(
     ) {
       return;
     }
-    // The ordinary config middleware can fall back; only a strict read can permit export.
-    const appConfig = await resolveStrictAppConfig(
-      (options) => read({ ...options, skipRuntimeAugmentation: true }),
-      user,
-    );
-    if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
-      return;
-    }
-    await sendFeedbackScore({
-      traceId,
-      sampled,
-      destinationIds,
-      centralTraceExportEnabled,
-      isTemporary: temporary,
-      appConfig,
-      assertActive: () => {
-        if (expired()) throw new Error('Feedback source expired');
-      },
-      feedback: feedback?.data,
-      metadata: {
-        messageId: message.messageId,
-        parentMessageId: message.parentMessageId,
-        conversationId: message.conversationId,
-        sessionId: message.conversationId,
-        userId: user.id,
-        tenantId,
-        endpoint: message.endpoint,
-        sender: message.sender,
-        isCreatedByUser: message.isCreatedByUser,
-        tokenCount: message.tokenCount,
-      },
+    const userId = user.id;
+    await inOrder(`${tenantId ?? ''}:${userId}:${message.messageId}`, () => {
+      const signal = AbortSignal.timeout(EXPORT_TIMEOUT_MS);
+      return runDirectoryOperation(signal, async () => {
+        // The ordinary config middleware can fall back; only a strict read can permit export.
+        const appConfig = await resolveStrictAppConfig(
+          (options) => read({ ...options, skipRuntimeAugmentation: true }),
+          user,
+        );
+        if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
+          return;
+        }
+        const stored = await getMessage({ user: userId, messageId: message.messageId });
+        /** A message that is gone has nothing left to rate, though its score can still be removed. */
+        if (!stored && feedback) {
+          return;
+        }
+        const current = stored?.feedback == null ? null : feedbackSchema.safeParse(stored.feedback);
+        if (current?.success === false) {
+          return;
+        }
+        await sendFeedbackScore({
+          signal,
+          traceId,
+          sampled,
+          destinationIds,
+          centralTraceExportEnabled,
+          isTemporary: temporary,
+          appConfig,
+          assertActive: () => {
+            if (expired()) throw new Error('Feedback source expired');
+          },
+          feedback: current?.data,
+          metadata: {
+            messageId: message.messageId,
+            parentMessageId: message.parentMessageId,
+            conversationId: message.conversationId,
+            sessionId: message.conversationId,
+            userId,
+            tenantId,
+            endpoint: message.endpoint,
+            sender: message.sender,
+            isCreatedByUser: message.isCreatedByUser,
+            tokenCount: message.tokenCount,
+          },
+        });
+      });
     });
   } catch (error) {
     logger.warn('[langfuse] Browser feedback export failed', getSafeErrorMetadata(error));

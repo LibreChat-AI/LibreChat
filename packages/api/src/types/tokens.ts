@@ -1,7 +1,6 @@
+/** `prompt` and `completion` are absent when a fetched price list states no usable price. */
 export interface TokenConfig {
   [key: string]: number;
-  prompt: number;
-  completion: number;
 }
 
 /** An endpoint's config object mapping model keys to their respective prompt, completion rates, and context limit */

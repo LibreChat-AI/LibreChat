@@ -26,6 +26,7 @@ const artifact = new mongoose.Types.ObjectId().toString();
 const operations: ArtifactOperation[] = [
   'metadata',
   'content',
+  'comment',
   'edit',
   'archive',
   'delete',
@@ -76,6 +77,7 @@ async function outcomes(): Promise<Record<string, string>> {
 const viewer = {
   metadata: 'ok',
   content: 'ok',
+  comment: 'forbidden',
   edit: 'forbidden',
   archive: 'forbidden',
   delete: 'forbidden',
@@ -91,11 +93,29 @@ describe('createArtifactAccess', () => {
 
   it.each([
     [AccessRoleIds.ARTIFACT_VIEWER, viewer],
-    [AccessRoleIds.ARTIFACT_EDITOR, { ...viewer, edit: 'ok' }],
+    [AccessRoleIds.ARTIFACT_COMMENTER, { ...viewer, comment: 'ok' }],
+    [AccessRoleIds.ARTIFACT_EDITOR, { ...viewer, comment: 'ok', edit: 'ok' }],
     [AccessRoleIds.ARTIFACT_OWNER, all('ok')],
   ])('gives %s its operations and no more', async (role, expected) => {
     await grant(role);
     expect(await outcomes()).toEqual(expected);
+  });
+
+  /** The numbers are written out: databases have them from before there was a right to comment. */
+  it.each([
+    [1, 'forbidden'],
+    [3, 'ok'],
+    [15, 'ok'],
+  ])('takes a grant that was stored as %i for the right to comment: %s', async (bits, expected) => {
+    await db.grantPermission(
+      PrincipalType.USER,
+      user.id,
+      ResourceType.ARTIFACT,
+      artifact,
+      bits,
+      user.id,
+    );
+    expect((await outcomes()).comment).toBe(expected);
   });
 
   it('counts grants to a group, to a role and to everyone', async () => {
@@ -116,6 +136,13 @@ describe('createArtifactAccess', () => {
     }
   });
 
+  it('adds the right to comment that a group has to the view of a person', async () => {
+    const group = await db.createGroup({ name: 'Team', source: 'local', memberIds: [user.id] });
+    await grant(AccessRoleIds.ARTIFACT_VIEWER);
+    await grant(AccessRoleIds.ARTIFACT_COMMENTER, PrincipalType.GROUP, group._id.toString());
+    expect(await outcomes()).toEqual({ ...viewer, comment: 'ok' });
+  });
+
   it('returns the bits the caller holds', async () => {
     await grant(AccessRoleIds.ARTIFACT_EDITOR);
     expect(await check(user, artifact, 'content')).toEqual({
@@ -129,6 +156,7 @@ describe('createArtifactAccess', () => {
     expect(await outcomes()).toEqual({
       metadata: 'ok',
       content: 'not_found',
+      comment: 'not_found',
       edit: 'not_found',
       archive: 'ok',
       delete: 'ok',

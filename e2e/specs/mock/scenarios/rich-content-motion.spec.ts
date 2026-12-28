@@ -14,8 +14,8 @@ import {
   deleteConversations,
   deleteMessagesByConversation,
 } from '../db';
+import { expect, test, unroute } from '../fixtures';
 import { getE2EUser } from '../../../setup/user';
-import { expect, test } from '../fixtures';
 
 const NO_PARENT = '00000000-0000-0000-0000-000000000000';
 const MATH_CHUNK = /\/assets\/math-katex\.[^/]+\.js$/;
@@ -226,7 +226,7 @@ test.describe('rich content carousel motion and lazy math stability', () => {
     }
 
     /* When legacy HTML is disabled by policy, no empty 360px carousel shell may mount. */
-    await page.unroute('**/api/config');
+    await unroute(page, '**/api/config');
     await setLegacyHtmlPolicy(page, false);
     const disabled = await seedCarouselConversation(4);
     try {

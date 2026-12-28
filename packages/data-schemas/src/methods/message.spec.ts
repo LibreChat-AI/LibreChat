@@ -10,6 +10,7 @@ import {
   Tools,
   MCP_APP_MIME_TYPE,
 } from 'librechat-data-provider';
+import type { ToolRating } from 'librechat-data-provider';
 import type { AppConfig, IMessage } from '..';
 import {
   createMessageMethods,
@@ -110,7 +111,7 @@ beforeAll(async () => {
   claimBackgroundToolResults = methods.claimBackgroundToolResults;
   releaseBackgroundToolResultClaims = methods.releaseBackgroundToolResultClaims;
 
-  await mongoose.connect(mongoUri);
+  await mongoose.connect(mongoUri, { autoIndex: false, autoCreate: false });
   await Message.createIndexes();
 });
 
@@ -120,6 +121,70 @@ afterAll(async () => {
 });
 
 const NO_PARENT: string = Constants.NO_PARENT;
+
+describe('appendPausedMessageError', () => {
+  const reason = 'Approval expired before a decision was made';
+  const user = 'paused-user';
+
+  const paused = async (extra: Record<string, unknown> = {}) => {
+    const messageId = uuidv4();
+    const conversationId = uuidv4();
+    await saveMessage(
+      { userId: user },
+      {
+        messageId,
+        conversationId,
+        isCreatedByUser: false,
+        unfinished: true,
+        content: [{ type: 'tool_call', tool_call: { id: 'ask-1', name: 'ask_user_question' } }],
+        ...extra,
+      },
+    );
+    return { user, conversationId, messageId, error: reason, endedAt: new Date(Date.now() + 1000) };
+  };
+  const types = async (messageId: string) => {
+    const stored = await Message.findOne({ messageId }).lean<IMessage>();
+    return (stored?.content as Array<{ type: string }>).map((part) => part.type);
+  };
+
+  it('adds the reason once however many servers save it at the same moment', async () => {
+    const append = createMessageMethods(mongoose).appendPausedMessageError;
+    const input = await paused();
+
+    const added = await Promise.all([append(input), append(input), append(input)]);
+
+    expect(added.filter(Boolean)).toHaveLength(1);
+    expect(await types(input.messageId)).toEqual(['tool_call', 'error']);
+    await expect(append(input)).resolves.toBe(false);
+  });
+
+  it('saves it again for a later pause on a reply an edited rerun carried the first into', async () => {
+    const append = createMessageMethods(mongoose).appendPausedMessageError;
+    const input = await paused({
+      content: [
+        { type: 'error', error: reason },
+        { type: 'tool_call', tool_call: { id: 'ask-2', name: 'ask_user_question' } },
+      ],
+    });
+
+    const added = await Promise.all([append(input), append(input)]);
+
+    expect(added.filter(Boolean)).toHaveLength(1);
+    expect(await types(input.messageId)).toEqual(['error', 'tool_call', 'error']);
+  });
+
+  it('leaves a finished reply, a rewritten one and another user reply as they are', async () => {
+    const append = createMessageMethods(mongoose).appendPausedMessageError;
+    const finished = await paused({ unfinished: false });
+    const rewritten = { ...(await paused()), endedAt: new Date(Date.now() - 60_000) };
+    const foreign = { ...(await paused()), user: 'someone-else' };
+
+    for (const input of [finished, rewritten, foreign]) {
+      await expect(append(input)).resolves.toBe(false);
+      expect(await types(input.messageId)).toEqual(['tool_call']);
+    }
+  });
+});
 
 describe('Message Operations', () => {
   it('admits only one concurrent artifact edit and returns its revision @scenario:atomic', async () => {
@@ -144,6 +209,22 @@ describe('Message Operations', () => {
     );
     expect(stored.artifactRevisions).toEqual({ 0: 1 });
     expect(stored.text).toBe(saves.find(Boolean)?.text);
+  });
+
+  it('keeps the selected image area of a user message', async () => {
+    const imageEdit = {
+      file_id: 'source',
+      shapes: [{ type: 'rect' as const, x: 0, y: 0, width: 0.5, height: 0.5 }],
+    };
+    const params = { messageId: uuidv4(), conversationId: uuidv4(), text: 'A', imageEdit };
+    await saveMessage({ userId: 'writer' }, params);
+
+    const [stored] = await getMessages(
+      { user: 'writer', messageId: params.messageId },
+      CLIENT_MESSAGE_SELECT,
+    );
+
+    expect(stored.imageEdit).toEqual(imageEdit);
   });
 
   it('constructs message methods before the host registers models', () => {
@@ -860,6 +941,22 @@ describe('Message Operations', () => {
     expect((await saveMessage(mockCtx, { ...mockMessageData, tokenCount: 1 }))?.error).toBe(true);
   });
 
+  it('records no failure for a note of a remote agent, or for what its last step returned', async () => {
+    const revised = { type: 'error', error: JSON.stringify({ type: 'a2a_answer_revised' }) };
+    const step = {
+      type: 'tool_call',
+      tool_call: { name: 'a2a_step', output: 'Error processing tool: timeout' },
+    };
+    for (const content of [[{ type: 'text', text: 'Done.' }, revised], [step]]) {
+      const saved = await saveMessage(mockCtx, {
+        ...mockMessageData,
+        isCreatedByUser: false,
+        content,
+      });
+      expect(saved?.error).toBe(false);
+    }
+  });
+
   describe('stopped compaction response', () => {
     it.each(['before write', 'after write', 'never'])(
       'saves a response only with its anchor when deletion occurs %s @scenario:abort-anchor',
@@ -1129,12 +1226,18 @@ describe('Message Operations', () => {
           createdAt,
           attachments: [appAttachment(0, 100_000)] as unknown as IMessage['attachments'],
         },
+        { ...mockMessageData, messageId: 'last', createdAt },
       ];
+      await methods.bulkSaveMessages([messages[0]], true);
       const created = await methods.bulkSaveMessages(messages, true);
-      expect(created).toMatchObject({ upsertedCount: 2, modifiedCount: 0 });
+      expect(created).toMatchObject({ upsertedCount: 2, modifiedCount: 1 });
+      const [row, last] = await Promise.all([
+        Message.findOne({ messageId: 'app' }).lean(),
+        Message.findOne({ messageId: 'last' }).lean(),
+      ]);
+      expect(created).toHaveProperty('upsertedIds', { 1: row?._id, 2: last?._id });
       const modified = await methods.bulkSaveMessages(messages, true);
-      expect(modified).toMatchObject({ upsertedCount: 0, modifiedCount: 2, matchedCount: 2 });
-      const row = await Message.findOne({ messageId: 'app' }).lean();
+      expect(modified).toMatchObject({ upsertedCount: 0, modifiedCount: 3, matchedCount: 3 });
       expect(row?.createdAt).toEqual(createdAt);
       expect(mongoose.mongo.BSON.calculateObjectSize(row!)).toBeLessThanOrEqual(80_000);
     });
@@ -1949,6 +2052,47 @@ describe('Message Operations', () => {
       );
       expect(logger.info).not.toHaveBeenCalled();
     });
+
+    it('adds to the stored attachments without replacing them when asked to append', async () => {
+      const conversationId = uuidv4();
+      const row = { messageId: 'answer', conversationId, user: 'user123', isCreatedByUser: false };
+      const kept = { type: 'image', file_id: 'kept' };
+      const download = { filename: 'report.csv', filepath: '/download/report.csv' };
+      const search = { type: 'web_search', toolCallId: 'call_2' };
+      await saveMessage(mockCtx, { ...row, attachments: [kept, download] });
+
+      await saveMessage(
+        mockCtx,
+        {
+          ...row,
+          text: 'resumed',
+          attachments: [download, { file_id: 'added' }, search],
+        },
+        { appendAttachments: true },
+      );
+
+      const stored = await Message.findOne({ messageId: 'answer' }).lean();
+      expect(stored?.text).toBe('resumed');
+      expect(stored?.attachments).toEqual([kept, download, { file_id: 'added' }, search]);
+    });
+
+    it('appends the unsaved-file notice of another tool call that names the same file', async () => {
+      const conversationId = uuidv4();
+      const row = { messageId: 'shared', conversationId, user: 'user123', isCreatedByUser: false };
+      const notice = { type: 'a2a_dropped_file', filename: 'report.pdf' };
+      const first = { ...notice, toolCallId: 'call_1' };
+      const second = { ...notice, toolCallId: 'call_2' };
+      await saveMessage(mockCtx, { ...row, attachments: [first] });
+
+      await saveMessage(
+        mockCtx,
+        { ...row, attachments: [first, second] },
+        { appendAttachments: true },
+      );
+
+      const stored = await Message.findOne({ messageId: 'shared' }).lean();
+      expect(stored?.attachments).toEqual([first, second]);
+    });
   });
 
   describe('bulkSaveMessages', () => {
@@ -2239,6 +2383,142 @@ describe('Message Operations', () => {
       await expect(
         updateMessage(mockCtx.userId, { messageId: 'nonexistent', text: 'Test' }),
       ).rejects.toThrow('Message not found or user not authorized.');
+    });
+  });
+
+  describe('addToolRating', () => {
+    const rating: ToolRating = { verdict: 'no', probability: 0.2, reason: 'cut_off' };
+    const add = (toolCallId: string, stepId?: string, userId = 'user123') =>
+      createMessageMethods(mongoose).addToolRating({
+        rating,
+        userId,
+        stepId,
+        toolCallId,
+        messageId: 'msg123',
+        conversationId: String(mockMessageData.conversationId),
+      });
+    const call = (id: string, stepId?: string, earlier?: ToolRating) => ({
+      type: 'tool_call',
+      tool_call: { id, ...(stepId && { stepId }), ...(earlier && { rating: earlier }) },
+    });
+    const ratings = async () => {
+      const stored = await Message.findOne({ messageId: 'msg123' }).lean<{
+        content: ReturnType<typeof call>[];
+      }>();
+      return stored?.content.map((part) => part.tool_call.rating);
+    };
+
+    it('rates only the call of the named step', async () => {
+      const content = [call('a', 's1'), call('a', 's2'), call('a')];
+      await saveMessage(mockCtx, { ...mockMessageData, content });
+      expect(await add('a', 's2')).toBe(true);
+      expect(await ratings()).toEqual([undefined, rating, undefined]);
+      expect(await add('a')).toBe(true);
+      expect(await ratings()).toEqual([undefined, rating, rating]);
+    });
+
+    it('leaves a paused reply open for the reason that it ended', async () => {
+      const methods = createMessageMethods(mongoose);
+      const messageId = 'msg123';
+      const conversationId = String(mockMessageData.conversationId);
+      const content = [call('a', 's1')];
+      await saveMessage(mockCtx, { ...mockMessageData, unfinished: true, content });
+      const { updatedAt } = await Message.findOne({ messageId }).orFail();
+      const endedAt = updatedAt ?? new Date();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(await add('a', 's1')).toBe(true);
+      const named = { messageId, conversationId, toolCallId: 'a', stepId: 's1' };
+      expect(await methods.acceptToolRating({ ...named, userId: 'user123' })).toBe(true);
+      const reason = { user: 'user123', conversationId, messageId, error: 'expired', endedAt };
+      expect(await methods.appendPausedMessageError(reason)).toBe(true);
+    });
+
+    it('is lost when the answer was written anew before it came', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 'old')] });
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 'new'), call('a')] });
+      await saveMessage(mockCtx, {
+        ...mockMessageData,
+        messageId: 'msg456',
+        content: [call('a', 'old')],
+      });
+      expect(await add('a', 'old')).toBe(false);
+      expect(await ratings()).toEqual([undefined, undefined]);
+      const other = await Message.findOne({ messageId: 'msg456' }).lean();
+      expect(JSON.stringify(other?.content)).not.toContain('rating');
+    });
+
+    it('keeps the first rating of a call', async () => {
+      const first: ToolRating = { verdict: 'yes', accepted: true };
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 's1', first)] });
+      expect(await add('a', 's1')).toBe(false);
+      expect(await ratings()).toEqual([first]);
+    });
+
+    it("changes nothing in another user's message, or before the message is stored", async () => {
+      expect(await add('a', 's1')).toBe(false);
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('a', 's1')] });
+      expect(await add('a', 's1', 'someone')).toBe(false);
+      expect(await ratings()).toEqual([undefined]);
+    });
+  });
+
+  describe('acceptToolRating', () => {
+    const accept = (
+      input: Partial<
+        Parameters<ReturnType<typeof createMessageMethods>['acceptToolRating']>[0]
+      > = {},
+    ) =>
+      createMessageMethods(mongoose).acceptToolRating({
+        userId: 'user123',
+        conversationId: String(mockMessageData.conversationId),
+        messageId: 'msg123',
+        toolCallId: 'call_1',
+        ...input,
+      });
+    const rating = { verdict: 'no', probability: 0.2, reason: 'cut_off' };
+    const call = (stepId?: string, rated = true) => ({
+      type: 'tool_call',
+      tool_call: {
+        id: 'call_1',
+        name: 'read_log',
+        ...(stepId && { stepId }),
+        ...(rated && { rating }),
+      },
+    });
+    const accepted = async () => {
+      const stored = await Message.findOne({ messageId: 'msg123' }).lean<{
+        content: ReturnType<typeof call>[];
+      }>();
+      return stored?.content.map((part) => part.tool_call.rating);
+    };
+
+    it('marks only the named call and keeps what the check said', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call('step_1'), call('step_2')] });
+      expect(await accept({ stepId: 'step_2' })).toBe(true);
+      expect(await accepted()).toEqual([rating, { ...rating, accepted: true }]);
+    });
+
+    it('finds a call without a step only when none is named', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call(), call('step_1')] });
+      expect(await accept({ stepId: 'step_9' })).toBe(false);
+      expect(await accept()).toBe(true);
+      expect(await accepted()).toEqual([{ ...rating, accepted: true }, rating]);
+    });
+
+    it.each([
+      ['another user', { userId: 'someone' }],
+      ['another conversation', { conversationId: uuidv4() }],
+      ['another call', { toolCallId: 'call_2' }],
+    ])('changes nothing for %s', async (_name, other) => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call()] });
+      expect(await accept(other)).toBe(false);
+      expect(await accepted()).toEqual([rating]);
+    });
+
+    it('never adds a rating to a call that has none', async () => {
+      await saveMessage(mockCtx, { ...mockMessageData, content: [call(undefined, false)] });
+      expect(await accept()).toBe(false);
+      expect(await accepted()).toEqual([undefined]);
     });
   });
 

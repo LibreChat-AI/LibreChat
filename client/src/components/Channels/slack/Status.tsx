@@ -3,12 +3,14 @@ import { MessageSquare } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Alert, Button, Spinner, TooltipAnchor, labelVariants } from '@librechat/client';
+import { Button, Spinner, TooltipAnchor, labelVariants } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
-import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import Refresh, { useRefresh } from '~/components/ui/Refresh';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { useSlackRoutes } from '../useSlackWorkspaces';
+import { ErrorCard } from '~/components/ui';
+import useNotify from '../useNotify';
 import { cn } from '~/utils';
 
 type Tone = 'success' | 'warning';
@@ -69,7 +71,9 @@ export default function Status({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const notify = useNotify();
   const { user } = useAuthContext();
+  const routes = useSlackRoutes(principalKey, workspace.workspaceId);
   const detail = useQuery(
     [QueryKeys.slackWorkspaces, principalKey, 'detail', workspace.workspaceId],
     () => dataService.getSlackWorkspace(workspace.workspaceId),
@@ -84,7 +88,19 @@ export default function Status({
   const test = useMutation({
     mutationKey: [MutationKeys.slackWorkspaceTest, principalKey, workspace.workspaceId],
     mutationFn: () => dataService.sendSlackWorkspaceTest(workspace.workspaceId),
+    onSuccess: () => notify.success('com_ui_slack_test_sent'),
+    onError: (error) => {
+      const key = channelErrorLabel(error, 'com_ui_slack_test_error');
+      /* A direct message reaches only an agent set for the whole workspace. */
+      notify.error(
+        key === 'com_ui_slack_test_not_linked' && !direct
+          ? 'com_ui_slack_test_not_linked_channel'
+          : key,
+      );
+    },
   });
+  const rows = routes.data?.pages.flatMap((page) => page.routes) ?? [];
+  const direct = rows.some((row) => !row.externalChannelId);
   const current = detail.data?.workspace ?? workspace;
   const gatewaySeen = detail.data?.gatewaySeen;
   const receiving = Boolean(current.lastEventAt);
@@ -93,8 +109,6 @@ export default function Status({
     setup.data && user
       ? `${setup.data.eventsBaseUrl}/${encodeURIComponent(user.tenantId || '_')}/${encodeURIComponent(current.appId)}`
       : undefined;
-  let testError: TranslationKeys | undefined;
-  if (test.isError) testError = channelErrorLabel(test.error, 'com_ui_slack_test_error');
 
   return (
     <section aria-labelledby={`${id}-status`} className="flex flex-col gap-2">
@@ -118,7 +132,12 @@ export default function Status({
           }
         />
       </div>
-      {refresh.failed && <Alert variant="error">{localize('com_ui_slack_workspaces_error')}</Alert>}
+      {refresh.failed && (
+        <ErrorCard
+          message={localize('com_ui_slack_workspaces_load_error')}
+          action={{ label: localize('com_ui_retry'), disabled: refresh.busy, onClick: refresh.run }}
+        />
+      )}
       <ul className="flex flex-col gap-1">
         {gatewaySeen !== undefined && (
           <Row
@@ -145,11 +164,13 @@ export default function Status({
           )}
         />
       </ul>
-      <div className="flex flex-col items-start gap-2 pt-1">
+      {/* With no agent answering anywhere, the bot sends no link and there is nothing to test. */}
+      {rows.length > 0 && (
         <Button
           type="button"
           variant="outline"
           size="sm"
+          className="self-start"
           disabled={test.isLoading}
           aria-busy={test.isLoading}
           onClick={() => test.mutate()}
@@ -161,13 +182,7 @@ export default function Status({
           )}
           {localize('com_ui_slack_test_dm')}
         </Button>
-        {test.isSuccess && (
-          <Alert variant="success" role="status">
-            {localize('com_ui_slack_test_sent')}
-          </Alert>
-        )}
-        {testError && <Alert variant="error">{localize(testError)}</Alert>}
-      </div>
+      )}
     </section>
   );
 }

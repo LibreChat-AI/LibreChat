@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { accountButton, openSettings } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * Shared selection and toggle primitives (`AnimatedTabs`, `Radio`, `ExpandingToggle`, `Badge`)
@@ -351,7 +351,7 @@ test('Radio animates without transition-all or width/height CSS transitions acro
     .filter({ visible: true })
     .first()
     .click();
-  const keyDialog = page.getByRole('dialog', { name: 'Create API Key' });
+  const keyDialog = page.getByRole('dialog', { name: 'Create API key' });
   const expiryGroup = keyDialog.getByRole('radiogroup', { name: 'Expiration' });
   await expect(expiryGroup).toBeVisible({ timeout: 15000 });
   const neverRadio = expiryGroup.getByRole('radio', { name: 'Never', exact: true });

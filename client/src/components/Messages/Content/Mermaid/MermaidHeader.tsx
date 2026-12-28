@@ -25,7 +25,7 @@ interface MermaidHeaderProps {
 }
 
 const iconBtnClass =
-  'flex items-center justify-center rounded-lg p-1.5 text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-subtle';
+  'flex items-center justify-center rounded-lg p-1.5 text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:ring-focus-control focus-visible:outline-hidden focus-visible:ring-2';
 
 const MermaidHeader: React.FC<MermaidHeaderProps> = memo(
   ({

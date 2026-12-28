@@ -9,8 +9,9 @@
  * Coverage:
  *  - IPv4: 0.0.0.0/8, 10/8, 100.64/10 (CGNAT), 127/8, 169.254/16,
  *    172.16/12, 192.0.0/24 (RFC 5736), 192.168/16, 198.18/15 (benchmarking),
- *    224/3 (multicast/reserved).
- *  - IPv6: ::1, ::, fc00::/7 (unique-local), fe80::/10 (link-local).
+ *    224/3 (multicast/reserved), and 168.63.129.16 (Azure platform services).
+ *  - IPv6: ::1, ::, fc00::/7 (unique-local), fe80::/10 (link-local),
+ *    fec0::/10 (site-local), ff00::/8 (multicast).
  *  - 4-in-6 mappings: IPv4-mapped (::ffff:0:0/96), compatible (::/96), and
  *    translated (::ffff:0:0:0/96), in dotted or hex form.
  *  - Embedded private IPv4 in 6to4 (2002::/16), NAT64 (64:ff9b::/96), and
@@ -19,7 +20,7 @@
  */
 
 /** Checks if IPv4 octets fall within private, reserved, or non-routable ranges */
-export function isPrivateIPv4(a: number, b: number, c: number): boolean {
+export function isPrivateIPv4(a: number, b: number, c: number, d: number): boolean {
   if (a === 0) {
     return true;
   }
@@ -47,6 +48,10 @@ export function isPrivateIPv4(a: number, b: number, c: number): boolean {
   if (a === 198 && (b === 18 || b === 19)) {
     return true;
   }
+  // One public-looking address that Azure routes to the host platform from every VM.
+  if (a === 168 && b === 63 && c === 129 && d === 16) {
+    return true;
+  }
   if (a >= 224) {
     return true;
   }
@@ -62,8 +67,8 @@ function isIPv6UniqueLocal(ipv6: string): boolean {
   return ipv6.startsWith('fc') || ipv6.startsWith('fd');
 }
 
-/** Checks if a pre-normalized (lowercase, bracket-stripped) IPv6 address falls within fe80::/10 */
-function isIPv6LinkLocal(ipv6: string): boolean {
+/** Checks a pre-normalized IPv6 address against fe80::/10, fec0::/10 and ff00::/8 */
+function isIPv6LocalScope(ipv6: string): boolean {
   if (!ipv6.includes(':')) {
     return false;
   }
@@ -73,7 +78,8 @@ function isIPv6LinkLocal(ipv6: string): boolean {
   }
   const hextet = parseInt(firstHextet, 16);
   // /10 mask (0xffc0) preserves top 10 bits: fe80 = 1111_1110_10xx_xxxx
-  return (hextet & 0xffc0) === 0xfe80;
+  const scope = hextet & 0xffc0;
+  return scope === 0xfe80 || scope === 0xfec0 || (hextet & 0xff00) === 0xff00;
 }
 
 /** Classifies transition addresses using the word positions of a URL-normalized IPv6 literal. */
@@ -90,12 +96,12 @@ function isPrivateTransition(ipv6: string): boolean {
   if (
     (fifth === 0 || fifth === 0x0200) &&
     sixth === 0x5efe &&
-    isPrivateIPv4(high >> 8, high & 0xff, low >> 8)
+    isPrivateIPv4(high >> 8, high & 0xff, low >> 8, low & 0xff)
   ) {
     return true;
   }
   if (first === 0x2002) {
-    return isPrivateIPv4(second >> 8, second & 0xff, third >> 8);
+    return isPrivateIPv4(second >> 8, second & 0xff, third >> 8, third & 0xff);
   }
   if (first === 0x64 && second === 0xff9b) {
     if (third === 1) {
@@ -103,12 +109,12 @@ function isPrivateTransition(ipv6: string): boolean {
       return true;
     }
     if (third === 0 && fourth === 0 && fifth === 0 && sixth === 0) {
-      return isPrivateIPv4(high >> 8, high & 0xff, low >> 8);
+      return isPrivateIPv4(high >> 8, high & 0xff, low >> 8, low & 0xff);
     }
   }
   if (first === 0x2001 && second === 0) {
     // RFC 4380 complements the client's embedded IPv4 address.
-    return isPrivateIPv4((~high >> 8) & 0xff, ~high & 0xff, (~low >> 8) & 0xff);
+    return isPrivateIPv4((~high >> 8) & 0xff, ~high & 0xff, (~low >> 8) & 0xff, ~low & 0xff);
   }
   return false;
 }
@@ -127,8 +133,8 @@ export function isPrivateIP(ip: string): boolean {
     /^::ffff:(?:0:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/,
   );
   if (mappedMatch) {
-    const [, a, b, c] = mappedMatch.map(Number);
-    return isPrivateIPv4(a, b, c);
+    const [, a, b, c, d] = mappedMatch.map(Number);
+    return isPrivateIPv4(a, b, c, d);
   }
 
   // DNS can return expanded or dotted-tail IPv6 instead of URL-normalized hosts.
@@ -148,20 +154,20 @@ export function isPrivateIP(ip: string): boolean {
   if (hexMappedMatch) {
     const hi = parseInt(hexMappedMatch[1], 16);
     const lo = parseInt(hexMappedMatch[2], 16);
-    return isPrivateIPv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
+    return isPrivateIPv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff);
   }
 
   const ipv4Match = normalized.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
-    const [, a, b, c] = ipv4Match.map(Number);
-    return isPrivateIPv4(a, b, c);
+    const [, a, b, c, d] = ipv4Match.map(Number);
+    return isPrivateIPv4(a, b, c, d);
   }
 
   if (
     normalized === '::1' ||
     normalized === '::' ||
     isIPv6UniqueLocal(normalized) ||
-    isIPv6LinkLocal(normalized) // fe80::/10 — spans 0xfe80–0xfebf; bitwise check required
+    isIPv6LocalScope(normalized)
   ) {
     return true;
   }

@@ -121,10 +121,14 @@ export function orderMessageLineage<T extends LineageMessage>(messages: readonly
 }
 
 const toDate = (value: LineageSource['createdAt']): Date => {
-  if (!value) {
+  if (!(value instanceof Date) && typeof value !== 'string' && typeof value !== 'number') {
     return new Date();
   }
-  return value instanceof Date ? value : new Date(value);
+  if (value === '' || value === 0) {
+    return new Date();
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : new Date();
 };
 
 /**
@@ -167,6 +171,166 @@ export function cloneLineage<T extends LineageSource>(
   orderMessageLineage(entries);
 
   return { entries, idMapping };
+}
+
+/**
+ * The messages the target's tree starts with: the first messages of the chat or, when a message
+ * above the target is missing, the messages left under that missing parent. A parent loop has no
+ * top, so its members start the tree together. The first message listed under an id wins.
+ */
+function getLineageRoots<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: readonly T[],
+  target: T,
+): T[] {
+  const messagesById = new Map<string, T>();
+  for (const message of messages) {
+    if (!messagesById.has(message.messageId)) {
+      messagesById.set(message.messageId, message);
+    }
+  }
+
+  const path = new Set<T>();
+  let top = target;
+  let current: T | undefined = target;
+  while (current != null && !path.has(current)) {
+    path.add(current);
+    top = current;
+    current = messagesById.get(current.parentMessageId || Constants.NO_PARENT);
+  }
+
+  if (current != null) {
+    const walked = [...path];
+    const loop = new Set(walked.slice(walked.indexOf(current)));
+    return messages.filter((message) => loop.has(message));
+  }
+
+  const above = top.parentMessageId || Constants.NO_PARENT;
+  return messages.filter((message) => (message.parentMessageId || Constants.NO_PARENT) === above);
+}
+
+function childrenByParent<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: readonly T[],
+): Map<T['parentMessageId'], T[]> {
+  const children = new Map<T['parentMessageId'], T[]>();
+  for (const message of messages) {
+    const siblings = children.get(message.parentMessageId);
+    if (siblings) {
+      siblings.push(message);
+    } else {
+      children.set(message.parentMessageId, [message]);
+    }
+  }
+  return children;
+}
+
+/** The target's tree, level by level, down to and including the target's level. */
+export function getMessagesUpToTargetLevel<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: T[],
+  targetMessageId: string,
+): T[] {
+  if (messages.length === 1 && messages[0]?.messageId === targetMessageId) {
+    return messages;
+  }
+
+  const target = messages.find((message) => message.messageId === targetMessageId);
+  if (!target) {
+    logger.error('Target message not found.');
+    return [];
+  }
+
+  const children = childrenByParent(messages);
+  let level = getLineageRoots(messages, target);
+  const results = new Set(level);
+  if (level.some((message) => message.messageId === targetMessageId)) {
+    return Array.from(results);
+  }
+
+  const visited = new Set<string>();
+  let found = false;
+  while (!found && level.length > 0) {
+    const next: T[] = [];
+    for (const node of level) {
+      if (visited.has(node.messageId)) {
+        logger.warn('Cycle detected in message tree');
+        continue;
+      }
+      visited.add(node.messageId);
+      for (const child of children.get(node.messageId) ?? []) {
+        if (visited.has(child.messageId)) {
+          logger.warn('Cycle detected in message tree');
+          continue;
+        }
+        next.push(child);
+        results.add(child);
+        found = found || child.messageId === targetMessageId;
+      }
+    }
+    level = next;
+  }
+
+  return Array.from(results);
+}
+
+/**
+ * The messages of the target's tree at the target's level and below. Those at the target's level
+ * become first messages.
+ */
+export function splitAtTargetLevel<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: readonly T[],
+  targetMessageId: string,
+): T[] {
+  const target = messages.find((message) => message.messageId === targetMessageId);
+  if (!target) {
+    logger.error('Target message not found.');
+    return [];
+  }
+
+  const children = childrenByParent(messages);
+  let level = getLineageRoots(messages, target);
+  const levels = new Map<string, number>(level.map((message) => [message.messageId, 0]));
+  for (let depth = 1; level.length > 0; depth++) {
+    const next: T[] = [];
+    for (const node of level) {
+      for (const child of children.get(node.messageId) ?? []) {
+        if (levels.has(child.messageId)) {
+          continue;
+        }
+        next.push(child);
+        levels.set(child.messageId, depth);
+      }
+    }
+    level = next;
+  }
+
+  const targetLevel = levels.get(targetMessageId);
+  if (targetLevel === undefined) {
+    logger.error('Target level not found.');
+    return [];
+  }
+
+  return messages.flatMap((message) => {
+    const depth = levels.get(message.messageId);
+    if (depth === undefined || depth < targetLevel) {
+      return [];
+    }
+    return depth === targetLevel
+      ? [{ ...message, parentMessageId: Constants.NO_PARENT }]
+      : [message];
+  });
+}
+
+/** Whether both messages exist and descend from different trees of the history. */
+export function inSeparateTrees<T extends Omit<LineageSource, 'createdAt'>>(
+  messages: readonly T[],
+  firstId: string,
+  secondId: string,
+): boolean {
+  const first = messages.find((message) => message.messageId === firstId);
+  const second = messages.find((message) => message.messageId === secondId);
+  if (first == null || second == null) {
+    return false;
+  }
+  return !getLineageRoots(messages, second).includes(getLineageRoots(messages, first)[0]);
 }
 
 /**

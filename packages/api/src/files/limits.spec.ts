@@ -1,0 +1,130 @@
+import { Types } from 'mongoose';
+import { Readable } from 'stream';
+import { Providers } from '@librechat/agents';
+import { VisionModes } from 'librechat-data-provider';
+import type { IMongoFile } from '@librechat/data-schemas';
+import type { ServerRequest, StrategyFunctions } from '~/types';
+import { encodeAndFormatDocuments } from './encode/document';
+import { encodeAndFormatImages } from './encode/image';
+import { createValidPdf } from './encode/pdf.fixture';
+
+const MB = 1024 * 1024;
+
+/** A `fileConfig` section that says nothing about sizes. */
+const unrelated = { endpoints: { default: { fileLimit: 5 } } };
+
+function reqWith(fileConfig?: object): ServerRequest {
+  return { body: {}, config: { fileConfig } } as unknown as ServerRequest;
+}
+
+function createFile(type: string, filename: string, bytes: number): IMongoFile {
+  return {
+    _id: new Types.ObjectId(),
+    user: new Types.ObjectId(),
+    file_id: `file-${filename}`,
+    filename,
+    filepath: `/uploads/${filename}`,
+    source: 's3',
+    type,
+    bytes,
+    height: 10,
+    width: 10,
+    object: 'file',
+    usage: 0,
+  } as IMongoFile;
+}
+
+const strategyFor = (content: Buffer) => () =>
+  ({ getDownloadStream: async () => Readable.from([content]) }) as unknown as StrategyFunctions;
+
+function padded(header: Buffer, bytes: number): Buffer {
+  const buffer = Buffer.alloc(bytes, 32);
+  header.copy(buffer);
+  return buffer;
+}
+
+/** Over the 50 MB OpenAI takes per file. */
+const pdf = padded(createValidPdf(1), 51 * MB);
+/** Over the 10 MB of base64 Anthropic takes per image. */
+const png = padded(Buffer.from('89504e470d0a1a0a', 'hex'), 8 * MB);
+
+function sendPdf(provider: Providers, endpoint: string, fileConfig?: object, content = pdf) {
+  return encodeAndFormatDocuments(
+    reqWith(fileConfig),
+    [createFile('application/pdf', 'report.pdf', content.length)],
+    { provider, endpoint },
+    strategyFor(content),
+  );
+}
+
+function sendImage(fileConfig?: object) {
+  return encodeAndFormatImages(
+    reqWith(fileConfig),
+    [createFile('image/png', 'scan.png', png.length)],
+    { provider: Providers.ANTHROPIC, endpoint: Providers.ANTHROPIC },
+    {
+      getStrategyFunctions: strategyFor(png),
+      httpClient: { get: jest.fn() },
+    },
+    VisionModes.agents,
+  );
+}
+
+describe('provider attachment limits alongside fileConfig', () => {
+  it.each([
+    ['no fileConfig', undefined],
+    ['a fileConfig without a fileSizeLimit', unrelated],
+    ['a fileSizeLimit for another endpoint', { endpoints: { google: { fileSizeLimit: 200 } } }],
+  ])("applies the provider's own limit with %s", async (_name, fileConfig) => {
+    await expect(sendPdf(Providers.OPENAI, 'openAI', fileConfig)).rejects.toThrow(
+      'PDF file size (51MB) exceeds the 50MB limit',
+    );
+    await expect(sendImage(fileConfig)).rejects.toThrow(
+      'Image file size (8.0MB) exceeds the 7.5MB limit',
+    );
+  });
+
+  it.each([
+    ['its own endpoint', 'openAI', 'anthropic', 100],
+    ['the default endpoint', 'default', 'default', 100],
+    ['the built-in default value', 'openAI', 'anthropic', 512],
+  ])('lets a higher fileSizeLimit on %s win', async (_name, openAI, anthropic, fileSizeLimit) => {
+    await expect(
+      sendPdf(Providers.OPENAI, 'openAI', { endpoints: { [openAI]: { fileSizeLimit } } }),
+    ).resolves.toHaveProperty('documents.length', 1);
+    await expect(
+      sendImage({ endpoints: { [anthropic]: { fileSizeLimit } } }),
+    ).resolves.toHaveProperty('image_urls.length', 1);
+  });
+
+  it('holds Anthropic on Vertex AI to its smaller request', async () => {
+    const content = padded(createValidPdf(1), 40 * MB);
+    const onVertex = {
+      body: {},
+      config: { endpoints: { anthropic: { vertexConfig: { enabled: true } } } },
+    } as unknown as ServerRequest;
+
+    await expect(
+      sendPdf(Providers.ANTHROPIC, 'anthropic', unrelated, content),
+    ).resolves.toHaveProperty('documents.length', 1);
+    await expect(
+      encodeAndFormatDocuments(
+        onVertex,
+        [createFile('application/pdf', 'report.pdf', content.length)],
+        { provider: Providers.ANTHROPIC, endpoint: 'anthropic' },
+        strategyFor(content),
+      ),
+    ).rejects.toThrow('PDF file size (40MB) exceeds the 32MB limit');
+  });
+
+  it('leaves a custom endpoint, whose real limit is unknown, as it was', async () => {
+    await expect(sendPdf(Providers.OPENAI, 'Gateway', unrelated)).resolves.toHaveProperty(
+      'documents.length',
+      1,
+    );
+    const small = padded(createValidPdf(1), 11 * MB);
+    await expect(sendPdf(Providers.OPENAI, 'Gateway', undefined, small)).rejects.toThrow(
+      'PDF file size (11MB) exceeds the 10MB limit',
+    );
+  });
+});

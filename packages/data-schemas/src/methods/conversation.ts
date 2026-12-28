@@ -84,6 +84,7 @@ import { fixedScheduleClaim } from './fixedSchedule';
 import { missingDefaults } from '~/utils/defaults';
 import { chatPlaceholder } from './responseTicket';
 import { durableWrite } from '~/utils/durability';
+import { dropMarkup } from './exhibit/markup';
 import logger from '~/config/winston';
 
 const CHAT_PUBLICATION_FIELDS = [
@@ -209,6 +210,8 @@ function validateAgentEventActorSuspension(
     throw new RangeError('Event actor suspension exceeds maximum payload size');
   }
 }
+
+type ReplyDates = Pick<IConversation, 'lastResponseAt' | 'updatedAt'>;
 
 type ConversationUpdateResult = {
   value:
@@ -445,7 +448,7 @@ type ConversationProjection = {
 };
 
 export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
-  getConvoFiles(conversationId: string): Promise<string[]>;
+  getConvoFiles(conversationId: string, user?: string): Promise<string[]>;
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
@@ -459,7 +462,8 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
       preserveUpdatedAt?: boolean;
-      titleSource?: 'manual' | 'generated';
+      /** `initial` names only the conversation this save creates; a stored one keeps its title. */
+      titleSource?: 'manual' | 'generated' | 'initial';
       /** Same-tenant persisted agent already resolved by the request layer. */
       initialAgentId?: string | null;
       /** `_id`s of messages this save just wrote. When present, they are appended with
@@ -894,6 +898,7 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     user: string,
     filter: QueryFilter<IConversation>,
     options?: {
+      beforeWave?: (conversationIds: string[]) => Promise<void>;
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       allowEmpty?: boolean;
     },
@@ -962,12 +967,17 @@ export function createConversationMethods(
     filter: QueryFilter<IConversation>,
     responseMessageId: string,
     projection?: Record<string, 0 | 1>,
+    seed?: ReplyDates,
   ): Promise<{ stamp: Date; conversation: Partial<IConversation> } | null> {
     const replyFilter = { ...filter, isTemporary: { $ne: true } };
     for (;;) {
-      const current = await Conversation.findOne(replyFilter)
-        .select({ lastResponseAt: 1, updatedAt: 1 })
-        .lean<Pick<IConversation, 'lastResponseAt' | 'updatedAt'> | null>();
+      // A missed comparison invalidates the saved dates. Every retry reads the winner.
+      const current =
+        seed ??
+        (await Conversation.findOne(replyFilter)
+          .select({ lastResponseAt: 1, updatedAt: 1 })
+          .lean<ReplyDates | null>());
+      seed = undefined;
       if (!current) {
         return null;
       }
@@ -2688,13 +2698,16 @@ export function createConversationMethods(
 
   /**
    * Searches for a conversation by conversationId and returns associated file ids.
+   * With `user`, none for a conversation that is not theirs.
    */
-  async function getConvoFiles(conversationId: string): Promise<string[]> {
+  async function getConvoFiles(conversationId: string, user?: string): Promise<string[]> {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return (
-        (await Conversation.findOne({ conversationId }, 'files').lean<IConversation>())?.files ?? []
-      );
+      const conversation = await Conversation.findOne(
+        user == null ? { conversationId } : { conversationId, user },
+        'files',
+      ).lean<IConversation>();
+      return conversation?.files ?? [];
     } catch (error) {
       logger.error('[getConvoFiles] Error getting conversation files', error);
       throw new Error('Error getting conversation files');
@@ -3018,7 +3031,11 @@ export function createConversationMethods(
         canUpsert && initialSession?.conversationId === (newConversationId ?? conversationId)
           ? initialSession.title
           : undefined;
-      if (titleOnInsert) {
+      const initialTitle =
+        canUpsert && metadata?.titleSource === 'initial' && typeof update.title === 'string'
+          ? update.title
+          : undefined;
+      if (titleOnInsert || metadata?.titleSource === 'initial') {
         delete update.title;
         delete unsetFields.title;
       }
@@ -3058,6 +3075,7 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(initialTitle && { title: initialTitle }),
           ...(titleOnInsert && {
             title: titleOnInsert,
             titleSetByUser: true,
@@ -3459,6 +3477,13 @@ export function createConversationMethods(
                 lastSeenAt: 1,
                 updatedAt: 1,
               },
+              // The stamp runs outside the save session and cannot assume its writes are visible.
+              deps?.saveSession
+                ? undefined
+                : {
+                    lastResponseAt: conversation.lastResponseAt,
+                    updatedAt: conversation.updatedAt,
+                  },
             );
             if (stamped) {
               /* The caller hands this document to the client as the turn's conversation, and the
@@ -4448,7 +4473,7 @@ export function createConversationMethods(
       return result;
     } catch (error) {
       logger.error('[bulkSaveConvos] Error saving conversations in bulk', error);
-      throw new Error('Failed to save conversations in bulk.');
+      throw Object.assign(new Error('Failed to save conversations in bulk.'), { cause: error });
     }
   }
 
@@ -5014,6 +5039,23 @@ export function createConversationMethods(
     }
   }
 
+  /** The chats a deletion filter names, whether or not they still exist: all with messages for `{}`. */
+  async function namedConversationIds(
+    user: string,
+    filter: QueryFilter<IConversation>,
+  ): Promise<string[]> {
+    const named = filter.conversationId as string | { $in?: string[] } | undefined;
+    if (typeof named === 'string') return [named];
+    if (named?.$in) return named.$in;
+    if (Object.keys(filter).length > 0) return [];
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const chats = await Message.aggregate<{ _id: string }>([
+      { $match: { user } },
+      { $group: { _id: '$conversationId' } },
+    ]);
+    return chats.map((chat) => chat._id);
+  }
+
   /**
    * Deletes conversations and their associated messages for a given user and filter.
    */
@@ -5021,6 +5063,11 @@ export function createConversationMethods(
     user: string,
     filter: QueryFilter<IConversation>,
     options?: {
+      /**
+       * Runs for each wave while everything it owns still exists, its queued turns included, and
+       * for the chats an earlier attempt left messages of after it removed their rows.
+       */
+      beforeWave?: (conversationIds: string[]) => Promise<void>;
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       /** Idempotent destructive-recovery mode. An empty selection is success, while
        * query, cascade, reconciliation, and deletion failures still propagate. */
@@ -5052,6 +5099,11 @@ export function createConversationMethods(
       let conversations = await Conversation.find(userFilter)
         .select('conversationId tenantId chatProjectId tags')
         .lean<DeletionConversation[]>();
+      if (options?.beforeWave) {
+        const rows = new Set(conversations.map((conversation) => conversation.conversationId));
+        const left = (await namedConversationIds(user, filter)).filter((id) => !rows.has(id));
+        if (left.length > 0) await options.beforeWave(left);
+      }
       const recoveryConversationIds: string[] = [];
       const recoveryResponseScopes: DeletionConversation[] = [];
       const responseGroups = (wave: DeletionConversation[]) => {
@@ -5138,6 +5190,49 @@ export function createConversationMethods(
       let pending = conversations;
       let acknowledged = true;
       let deletedCount = 0;
+      /**
+       * Deletes a wave and releases the bookmarks of the chats this call removed. Another delete
+       * can take some of the wave first, and a single total cannot say which, so chats with the
+       * same bookmarks are deleted together: each bookmark then loses exactly the number removed.
+       * A failure is returned with the chats already gone, so the caller can finish those first.
+       */
+      const deleteWave = async (wave: DeletionConversation[]) => {
+        const groups = new Map<string, { tags: string[]; ids: string[] }>();
+        for (const { conversationId, tags } of wave) {
+          if (!tags?.length) continue;
+          const unique = [...new Set(tags)].sort();
+          const key = JSON.stringify(unique);
+          const group = groups.get(key) ?? { tags: unique, ids: [] };
+          group.ids.push(conversationId);
+          groups.set(key, group);
+        }
+        const total = { acknowledged: true, deletedCount: 0 };
+        const gone = new Set<string>();
+        /* Deleted by id alone, so none of a command's chats is left once it succeeds. */
+        const remove = async (ids: string[]): Promise<number> => {
+          const result = await Conversation.deleteMany({ user, conversationId: { $in: ids } });
+          total.acknowledged &&= result.acknowledged;
+          total.deletedCount += result.deletedCount;
+          for (const id of ids) gone.add(id);
+          return result.deletedCount;
+        };
+        try {
+          for (const { tags, ids } of groups.values()) {
+            const removed = await remove(ids);
+            await decrementTagCounts(
+              mongoose,
+              user,
+              tags.flatMap((tag) => new Array<string>(removed).fill(tag)),
+            );
+          }
+          const rest = wave.filter(({ conversationId }) => !gone.has(conversationId));
+          if (rest.length > 0) await remove(rest.map(({ conversationId }) => conversationId));
+          return { ...total, removed: wave, failed: false as const };
+        } catch (error) {
+          const removed = wave.filter(({ conversationId }) => gone.has(conversationId));
+          return { ...total, removed, failed: true as const, error };
+        }
+      };
       const reconcileDeletedWave = async (
         wave: DeletionConversation[],
         waveDeletedCount: number,
@@ -5149,17 +5244,9 @@ export function createConversationMethods(
         /**
          * Commit derived metadata while the deleted documents are still available in
          * memory. Descendant discovery can fail after this point; deferring the
-         * reconciliation until the whole walk completes would make the root's tags and
-         * project impossible to recover on a later retry.
+         * reconciliation until the whole walk completes would make the root's project
+         * impossible to recover on a later retry.
          */
-        const tagDecrements: string[] = [];
-        for (const conversation of wave) {
-          for (const tag of new Set(conversation.tags ?? [])) {
-            tagDecrements.push(tag);
-          }
-        }
-        await decrementTagCounts(mongoose, user, tagDecrements);
-
         const waveProjectIds = new Set(
           wave
             .map((conversation) => conversation.chatProjectId)
@@ -5173,12 +5260,14 @@ export function createConversationMethods(
           }
         }
       };
+      let failure: { error: unknown } | undefined;
       while (pending.length > 0) {
         const wave = pending.filter((conversation) => !seen.has(conversation.conversationId));
         if (wave.length === 0) {
           break;
         }
         const waveIds = wave.map((conversation) => conversation.conversationId);
+        await options?.beforeWave?.(waveIds);
         await closeResponses(wave);
         await deps?.deleteAgentQueuedTurns?.(
           user,
@@ -5197,14 +5286,15 @@ export function createConversationMethods(
         );
         // Like subagent content, response erasure is an irreversible part of deletion intent.
         await eraseResponses(wave);
-        const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
+        const result = await deleteWave(wave);
+        const removedIds = result.removed.map((conversation) => conversation.conversationId);
         if (result.deletedCount > 0) {
           /** A deleted conversation can be continued by nothing, so its watches end with it. A
            * watch left behind by a failure here refuses its next event and expires on its own. */
           try {
             await mongoose.models.AgentEventWatch?.deleteMany({
               user,
-              conversationId: { $in: waveIds },
+              conversationId: { $in: removedIds },
             });
           } catch (error) {
             logger.error('[deleteConvos] Watch removal deferred to expiry', error);
@@ -5213,22 +5303,23 @@ export function createConversationMethods(
            * pre-delete hook or the conversation delete itself fails, so a
            * retained conversation cannot lose a receipt-only completion. */
           try {
-            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, waveIds);
+            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, removedIds);
           } catch (error) {
             logger.error('[deleteConvos] Receipt erasure deferred to durable cleanup', error);
           }
         }
         acknowledged &&= result.acknowledged;
         deletedCount += result.deletedCount;
-        await reconcileDeletedWave(wave, result.deletedCount);
-        for (const conversation of wave) {
+        await reconcileDeletedWave(result.removed, result.deletedCount);
+        for (const conversation of result.removed) {
           seen.add(conversation.conversationId);
           deletedConversations.push(conversation);
         }
+        if (result.failed) failure ??= result;
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
-            'subagentThread.parentConversationId': { $in: waveIds },
+            'subagentThread.parentConversationId': { $in: removedIds },
           })
             .select('conversationId tenantId chatProjectId tags')
             .lean<DeletionConversation[]>(),
@@ -5287,6 +5378,14 @@ export function createConversationMethods(
       } catch {
         logger.warn('[deleteConvos] Remembered approval cleanup failed.');
       }
+
+      try {
+        await dropMarkup(mongoose, user, conversationIds);
+      } catch (error) {
+        logger.error('[deleteConvos] Artifact drawings deferred to the sweep', error);
+      }
+
+      if (failure) throw failure.error;
 
       // conversationIds lets callers run sibling cleanup that lives in higher layers
       // (e.g. pruning the conversations' durable agent checkpoints) without re-querying

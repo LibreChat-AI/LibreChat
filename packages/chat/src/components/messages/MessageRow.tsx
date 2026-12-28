@@ -230,7 +230,12 @@ export default function MessageRow({
                 {children}
               </div>
             )}
-            <div className={cn('w-full', isUserSide && ['flex justify-end', NAV_CLEARANCE.pad])}>
+            <div
+              className={cn(
+                'w-full print:hidden',
+                isUserSide && ['flex justify-end', NAV_CLEARANCE.pad],
+              )}
+            >
               <RowReachProvider reach={reach}>{footer}</RowReachProvider>
             </div>
           </div>

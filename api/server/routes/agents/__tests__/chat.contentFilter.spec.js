@@ -16,6 +16,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createImageAreaGate: jest.requireActual('@librechat/api').createImageAreaGate,
   bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
   createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
@@ -30,6 +31,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: mockCreateMessageFilterPii,
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
   createOpenIDTokenRefresh: jest.fn(() => (_req, _res, next) => next()),
+  createQueuedSessionMiddleware: jest.fn(() => (_req, _res, next) => next()),
   skipAgentCheck: jest.fn(),
   createChatResumeContext: jest.requireActual('@librechat/api').createChatResumeContext,
   GenerationJobManager: {
@@ -38,6 +40,7 @@ jest.mock('@librechat/api', () => ({
   getSafeErrorMetadata: mockGetSafeErrorMetadata,
 }));
 
+jest.mock('~/server/services/Agents/host', () => ({ runSignIn: { client: jest.fn() } }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
 }));

@@ -1,4 +1,8 @@
+import type { LCToolRegistry } from '@librechat/agents';
 import type { ArtifactService, ArtifactCaller, ArtifactCall } from '../service';
+import type { MCPAgentTools } from '~/mcp/apps/scope';
+import type { LiveService } from '../live/service';
+import type { LiveSession } from '../live/servers';
 import type { ArtifactChannel } from './display';
 import type { DraftChecker } from '../checker';
 import { getContentFilterError } from '~/middleware/contentFilter';
@@ -6,9 +10,22 @@ import { formatError, formatFailure } from './format';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface ArtifactToolDeps {
-  service: Pick<ArtifactService, 'create' | 'copy' | 'publish' | 'open' | 'list' | 'findReport'>;
+  service: Pick<
+    ArtifactService,
+    'create' | 'copy' | 'publish' | 'open' | 'list' | 'findReport' | 'findMarkup'
+  >;
   checker: Pick<DraftChecker, 'run'>;
   logger: { error: (...args: unknown[]) => void };
+  /** Where people open LibreChat, with its path. Without it results name no address. */
+  appUrl?: string;
+}
+
+/** What a run needs to declare calls: the person it is for, and what its agent may use itself. */
+export interface LiveAuthor {
+  session: LiveSession;
+  agent: MCPAgentTools;
+  registry?: LCToolRegistry;
+  review: LiveService['review'];
 }
 
 /** One tool call: always on behalf of the person in the chat, never of an agent's author. */
@@ -18,6 +35,8 @@ export interface ArtifactToolRun {
   signal?: AbortSignal;
   /** Only in a run that a client can follow. */
   channel?: ArtifactChannel;
+  /** Only where live artifacts are on. */
+  live?: LiveAuthor;
 }
 
 const UNKNOWN_OUTCOME =

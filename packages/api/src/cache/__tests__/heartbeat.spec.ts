@@ -162,6 +162,25 @@ describe('startRedisHeartbeat on a cluster', () => {
     expect((dead.destroy.mock.calls[0][0] as Error).message).toContain('10.0.0.2:6379');
   });
 
+  it.each([
+    ['its subscription connection stops answering', 'ready', () => new Promise(() => undefined)],
+    ['it never becomes ready after connecting', 'connect', () => Promise.resolve(0)],
+  ])('restarts a subscriber cluster when %s', async (_case, status, unsubscribe) => {
+    const node = fakeNode('10.0.0.1', true);
+    const stop = startRedisHeartbeat({
+      client: { ...fakeCluster([node]), status, unsubscribe },
+      subscriber: true,
+      intervalMs: 10,
+      timeoutMs: 40,
+      connectTimeoutMs: 40,
+      label: 'cluster',
+    });
+
+    await waitFor(() => node.destroy.mock.calls.length >= 1);
+    stop();
+    expect((node.destroy.mock.calls[0][0] as Error).message).toContain('cluster heartbeat');
+  });
+
   it('skips nodes that are not ready', async () => {
     const ready = fakeNode('10.0.0.1', true);
     const reconnecting = fakeNode('10.0.0.2', false, 'reconnecting');

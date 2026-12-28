@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { v4 as uuid } from 'uuid';
 import { useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, ListingErrorCodes } from 'librechat-data-provider';
+import { QueryKeys, isListingKind, ListingErrorCodes } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -20,7 +20,8 @@ import {
   useUpdateListingInstallMutation,
 } from '~/data-provider';
 import { Payload, Section, Disclosure } from './Review/Content';
-import { errorCode, errorKey } from './meta';
+import Denied, { lacking, useMayCreate } from './Rights';
+import { errorCode, errorKey, KINDS } from './meta';
 import Dependencies from './Dependencies';
 import Capabilities from './Capabilities';
 import { useLocalize } from '~/hooks';
@@ -124,11 +125,27 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const stalled = waiting && status.isError;
   /** An attempt known to have failed, the only case that offers to run it again. */
   const failed = failure != null || result?.state === 'failed' || missing || gone;
+  const { may, readAt } = useMayCreate();
+  /** The code this attempt ended with; an earlier row's code no longer counts once it has one. */
+  const ended = failure ?? result?.error?.code;
+  /** The server refused this attempt for the role's rights: running it again cannot help. */
+  const refused = ended === ListingErrorCodes.KIND_FORBIDDEN;
+  const [refusedAt, setRefusedAt] = useState(0);
+  /** Until the role is read again, the refusal is the newest word on it. */
+  const barred = refused && (refusedAt === 0 || readAt < refusedAt);
+  const unmet = intent === 'uninstall' ? [] : lacking(may, listing.kind, status.data?.requirements);
+  /** The alert names the refused kind, so the note below keeps to the other missing rights. */
+  const denied = refused ? unmet.filter((kind) => kind !== listing.kind) : unmet;
+  const reason: TranslationKeys =
+    intent === 'uninstall' ? 'com_marketplace_no_delete_copy' : KINDS[listing.kind].denied;
   /** A requirement the server confirmed as unavailable; a failed status read confirms nothing. */
-  const blocked =
-    intent !== 'uninstall' &&
-    !status.isError &&
-    (status.data?.requirements ?? []).some((item) => item.state === 'unavailable');
+  const missed =
+    intent === 'uninstall' || status.isError
+      ? []
+      : (status.data?.requirements ?? []).filter((item) => item.state === 'unavailable');
+  const blocked = missed.length > 0;
+  /** Unavailable for another reason than the role's rights, so checking again can help. */
+  const broken = missed.some((item) => !isListingKind(item.kind) || may(item.kind));
   const incomplete =
     intent !== 'uninstall' &&
     version?.requires.some(
@@ -138,7 +155,37 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
         ),
     );
   const retryPreview = !blocked && incomplete && !status.isFetching;
+  /* Cancelling an unfinished install removes what it made, so there is no copy to choose over. */
+  const removable = listing.kind !== 'mcpServer' && status.data?.state !== 'pending';
   const copyKind = listing.kind !== 'mcpServer';
+  const allowed = may(listing.kind);
+  const [wasAllowed, setWasAllowed] = useState(allowed);
+  /** Deleting a copy takes the same right as creating one; uninstalling and keeping it does not. */
+  const deletable = allowed && !barred;
+  const deleting = removable && deleteCopy && deletable;
+
+  /* A right given back after a refusal clears it, so the action is offered again. */
+  if (allowed !== wasAllowed) {
+    setWasAllowed(allowed);
+    if (allowed && refused) {
+      setFailure(undefined);
+      setStarted(null);
+    }
+  }
+
+  /* The box is never left ticked behind a disabled control, to come back ticked with the right. */
+  useEffect(() => {
+    if (!deletable) {
+      setDeleteCopy(false);
+    }
+  }, [deletable]);
+
+  useEffect(() => {
+    setRefusedAt(refused ? Date.now() : 0);
+    if (refused) {
+      void queryClient.invalidateQueries([QueryKeys.roles]);
+    }
+  }, [refused, queryClient]);
 
   /* A reopened dialog starts clean, unless an attempt is still running. The state is kept through
      the close animation so the content does not change while it fades. */
@@ -182,7 +229,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     setFailure(undefined);
     try {
       if (intent === 'uninstall') {
-        const asked = copyKind && deleteCopy;
+        const asked = deleting;
         const outcome = await uninstall.mutateAsync({
           id: listing.id,
           kind: listing.kind,
@@ -277,10 +324,11 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     label = localize('com_marketplace_cancel_install');
   } else if (intent === 'uninstall' && copyKind) {
     label = localize(
-      deleteCopy ? 'com_marketplace_uninstall_delete' : 'com_marketplace_uninstall_keep',
+      deleting ? 'com_marketplace_uninstall_delete' : 'com_marketplace_uninstall_keep',
     );
   }
-  const action = failed ? localize(RETRY[intent]) : label;
+  /** A retry is offered only where running the action again can work. */
+  const action = failed && !refused && denied.length === 0 ? localize(RETRY[intent]) : label;
   const working = !stalled && (waiting || (busy && intent !== 'uninstall'));
 
   let doneKey: TranslationKeys = 'com_marketplace_done';
@@ -304,26 +352,32 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     </div>
   ) : (
     <div className="flex flex-col gap-5">
-      {failed && (
-        <Alert variant="error">{localize(errorKey(failure || result?.error?.code))}</Alert>
-      )}
+      {failed && <Alert variant="error">{localize(refused ? reason : errorKey(ended))}</Alert>}
       {unavailable && !failed && (
         <Alert variant="error">{localize('com_marketplace_error_removed')}</Alert>
       )}
       {intent === 'uninstall' ? (
         <>
-          {copyKind && (
-            <div className="flex items-center gap-2">
-              <Checkbox
-                id={copyId}
-                aria-labelledby={`${copyId}-label`}
-                checked={deleteCopy}
-                onCheckedChange={(value) => setDeleteCopy(value === true)}
-              />
-              <Label id={`${copyId}-label`} htmlFor={copyId}>
-                {localize('com_marketplace_delete_copy')}
-              </Label>
-              <InfoHoverCard icon="info" text={localize('com_marketplace_uninstall_copy')} />
+          {removable && (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id={copyId}
+                  aria-labelledby={`${copyId}-label`}
+                  checked={deleting}
+                  disabled={!deletable}
+                  onCheckedChange={(value) => setDeleteCopy(value === true)}
+                />
+                <Label id={`${copyId}-label`} htmlFor={copyId}>
+                  {localize('com_marketplace_delete_copy')}
+                </Label>
+                <InfoHoverCard icon="info" text={localize('com_marketplace_uninstall_copy')} />
+              </div>
+              {!allowed && !refused && (
+                <p role="note" className="text-text-secondary text-sm">
+                  {localize('com_marketplace_no_delete_copy')}
+                </p>
+              )}
             </div>
           )}
         </>
@@ -351,12 +405,12 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
                   requires={version?.requires ?? []}
                   requirements={status.data?.requirements}
                 />
-                {(blocked || retryPreview) && (
+                {(broken || retryPreview) && (
                   <Alert variant="warning">
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
                       <span>
                         {localize(
-                          blocked ? 'com_marketplace_blocked' : 'com_marketplace_status_unread',
+                          broken ? 'com_marketplace_blocked' : 'com_marketplace_status_unread',
                         )}
                       </span>
                       <Retry
@@ -383,6 +437,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
               </div>
             </Disclosure>
           )}
+          <Denied kinds={denied} />
         </>
       )}
     </div>
@@ -417,7 +472,14 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   let selection = (
     <Button
       variant={variant}
-      disabled={busy || blocked || incomplete || (intent !== 'uninstall' && version == null)}
+      disabled={
+        busy ||
+        blocked ||
+        incomplete ||
+        unmet.length > 0 ||
+        (barred && intent !== 'uninstall') ||
+        (intent !== 'uninstall' && version == null)
+      }
       onClick={run}
     >
       {action}

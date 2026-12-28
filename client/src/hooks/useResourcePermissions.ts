@@ -12,7 +12,11 @@ import type { ResourceType } from 'librechat-data-provider';
  * @returns Object with hasPermission function and loading state
  */
 export const useResourcePermissions = (resourceType: ResourceType, resourceId: string) => {
-  const { data, isLoading } = useGetEffectivePermissionsQuery(resourceType, resourceId);
+  /* With no resource yet the query is off, which `isLoading` reports as loading for good. */
+  const { data, isInitialLoading: isLoading } = useGetEffectivePermissionsQuery(
+    resourceType,
+    resourceId,
+  );
 
   const hasPermission = (requiredPermission: number): boolean => {
     return data ? hasPermissions(data.permissionBits, requiredPermission) : false;

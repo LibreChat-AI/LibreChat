@@ -249,6 +249,18 @@ describe('useQueuedTurnReveal', () => {
     );
   });
 
+  it('records the message sent after a stop as the next user turn, and not one from before it', () => {
+    const stopped = completedEnd({ outcome: 'aborted' });
+    const { result, current } = setup();
+    act(() => result.current(serverRow(), stopped));
+    expect(current()).toBeNull();
+    act(() => result.current(serverRow({ afterStop: true }), stopped));
+    expect(current()).toMatchObject({
+      clientRequestId: 'client-request-1',
+      parentMessageId: RESPONSE_ID,
+    });
+  });
+
   it('reveals once per boundary however often the drain re-observes it', () => {
     const { result, current } = setup();
 

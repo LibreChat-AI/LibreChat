@@ -53,6 +53,8 @@ async function reservePorts(count: number): Promise<number[]> {
 export async function startRedis(cluster: boolean, { readyTimeoutMs = 5000 } = {}) {
   let upstreamPort = 0;
   const sockets = new Set<Socket>();
+  const subscriberSockets = new Set<Socket>();
+  const mutedSockets = new WeakSet<Socket>();
   let blocked = false;
   let dropReplies = false;
   let interruptSubscription = false;
@@ -68,6 +70,7 @@ export async function startRedis(cluster: boolean, { readyTimeoutMs = 5000 } = {
       connection.on('error', () => connection.destroy());
       connection.on('close', () => {
         sockets.delete(connection);
+        subscriberSockets.delete(socket);
         socket.destroy();
         upstream.destroy();
       });
@@ -78,6 +81,9 @@ export async function startRedis(cluster: boolean, { readyTimeoutMs = 5000 } = {
     upstream.on('data', (chunk: Buffer) => {
       const reply = replyTail + chunk.toString('latin1');
       replyTail = reply.slice(-subscribeReply.length);
+      if (reply.includes(subscribeReply)) {
+        subscriberSockets.add(socket);
+      }
       if (interruptSubscription && reply.includes(subscribeReply)) {
         interruptSubscription = false;
         interruptedSubscriptions++;
@@ -85,7 +91,7 @@ export async function startRedis(cluster: boolean, { readyTimeoutMs = 5000 } = {
         upstream.destroy();
         return;
       }
-      if (!dropReplies) {
+      if (!dropReplies && !mutedSockets.has(socket)) {
         socket.write(chunk);
       }
     });
@@ -252,6 +258,13 @@ export async function startRedis(cluster: boolean, { readyTimeoutMs = 5000 } = {
       admin,
       dropReplies: () => {
         dropReplies = true;
+      },
+      /** Silences the sockets that carry subscriptions without closing them; new ones answer. */
+      muteSubscribers: () => {
+        for (const socket of subscriberSockets) {
+          mutedSockets.add(socket);
+        }
+        return subscriberSockets.size;
       },
       interruptNextSubscription: () => {
         interruptSubscription = true;

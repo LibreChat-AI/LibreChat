@@ -16,7 +16,7 @@ test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: fa
 async function openToolLibrary(page: Page) {
   const form = await openAgentBuilder(page);
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  const library = page.getByRole('dialog', { name: 'Tool library' });
   await expect(library).toBeVisible();
   return library;
 }
@@ -34,10 +34,10 @@ test('an empty Skills panel shows the shared empty state @scenario:skills-panel-
   await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
   await page.getByRole('button', { name: 'Skills', exact: true }).first().click();
 
-  const panel = page.getByRole('complementary', { name: 'Control Panel' });
+  const panel = page.getByRole('complementary', { name: 'Control panel' });
   await expect(panel.getByText('No skills yet', { exact: true })).toBeVisible();
   await expect(
-    panel.getByText('Add a skill to give your agent reusable instructions.'),
+    panel.getByText('Add a skill to give your agent reusable instructions'),
   ).toBeVisible();
 });
 
@@ -65,7 +65,7 @@ test('the Memory tool offers where memories are kept as two cards @scenario:memo
     .filter({ has: page.getByRole('button', { name: /^Memory/ }) });
   await card.hover();
   await card.getByRole('button', { name: /^(Configure|Tool details)$/ }).click();
-  const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool Library' }).last();
+  const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool library' }).last();
   await expect(dialog).toBeVisible();
 
   const scope = dialog.getByRole('radiogroup');
@@ -113,5 +113,5 @@ test('resetting model parameters announces success without spinning the sidebar 
     button.getAnimations({ subtree: true }).some((effect) => !(effect instanceof CSSTransition)),
   );
   expect(moving).toBe(false);
-  await expect(page.getByText('Model Parameters have been reset.', { exact: true })).toBeAttached();
+  await expect(page.getByText('Model parameters have been reset.', { exact: true })).toBeAttached();
 });

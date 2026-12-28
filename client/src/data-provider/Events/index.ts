@@ -282,6 +282,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
     });
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
+    // A choice is checked against the offer it was made from: one turned down needs a new offer.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionOffer]);
     // And so is the list's read of every grant's state, which a new or deleted one changes too.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrants]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.
@@ -317,22 +319,52 @@ export function useEventGrant(id: string, enabled = true) {
   );
 }
 
+/** What a new subscription of this agent could be allowed. Idle until an agent is chosen. */
+export function useEventOffer(agentId: string, enabled = true) {
+  return useQuery<RunGrantView>(
+    [QueryKeys.agentEventSubscriptionOffer, agentId],
+    () => dataService.getAgentEventSubscriptionOffer(agentId),
+    {
+      enabled: enabled && agentId !== '',
+      retry: false,
+      // The list under the owner's hands changes only when a create was turned down for it.
+      cacheTime: 0,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+}
+
+/** How a grant stands, and when it was given and ends while it is in force. */
+export interface GrantStanding {
+  state: RunGrantView['state'];
+  endsAt?: number;
+  givenAt?: number;
+}
+
 /**
  * The state of the grant every subscription the caller owns holds, by subscription id, read in
  * one request so a list can group the ones that need attention before it renders. Empty while
  * disabled, loading or failed; a subscription whose grant could not be read is absent.
  */
-export function useEventGrantStates(enabled = true): Map<string, RunGrantView['state']> {
+export function useEventGrantStates(enabled = true): Map<string, GrantStanding> {
   const query = useQuery<SubscriptionGrantStates>(
     [QueryKeys.agentEventSubscriptionGrants],
     () => dataService.getAgentEventSubscriptionGrants(),
     { enabled, retry: false, refetchOnWindowFocus: true },
   );
-  const states = query.data?.states;
-  return useMemo(
-    () => new Map(enabled && states != null ? Object.entries(states) : []),
-    [enabled, states],
-  );
+  const grants = query.data;
+  return useMemo(() => {
+    const standings = new Map<string, GrantStanding>();
+    if (!enabled || grants == null) return standings;
+    for (const [id, state] of Object.entries(grants.states))
+      standings.set(id, {
+        state,
+        endsAt: grants.ends?.[id],
+        givenAt: grants.given?.[id],
+      });
+    return standings;
+  }, [enabled, grants]);
 }
 
 export function useEventGrantMutations(id: string) {
@@ -357,12 +389,21 @@ export function useEventGrantMutations(id: string) {
   return { confirm, revoke };
 }
 
-/** The pull requests a conversation follows. Read again on focus, since a run may add one. */
+/** The pull requests and issues a conversation follows. Read again on focus, since a run may add one. */
 export function useEventWatches(conversationId?: string, enabled = true) {
   return useQuery<ListedWatch[]>(
     [QueryKeys.agentEventWatches, conversationId],
     () => dataService.getAgentEventWatches(conversationId ?? '').then((res) => res.watches),
     { enabled: enabled && Boolean(conversationId), retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+/** What chats follow under one trigger, the latest first. */
+export function useFollowedItems(subscription: string) {
+  return useQuery<ListedWatch[]>(
+    [QueryKeys.agentEventWatches, 'subscription', subscription],
+    () => dataService.getAgentEventSubscriptionWatches(subscription).then((res) => res.watches),
+    { retry: false, refetchOnWindowFocus: true },
   );
 }
 
@@ -373,7 +414,11 @@ export function useStopWatch(conversationId?: string) {
     (id: string) => dataService.deleteAgentEventWatch(id),
     {
       onSettled: () => {
-        void queryClient.invalidateQueries([QueryKeys.agentEventWatches, conversationId]);
+        void queryClient.invalidateQueries(
+          conversationId == null
+            ? [QueryKeys.agentEventWatches]
+            : [QueryKeys.agentEventWatches, conversationId],
+        );
       },
     },
   );

@@ -25,6 +25,8 @@ export interface ScheduleLimits {
     /** From then on a never-authorized schedule can no longer use MCP tools. */
     requireAfterMs?: number;
     declaredServers?: readonly string[];
+    /** Grants are left to run out rather than renewed when their owner signs in. */
+    renewOnSignIn?: false;
   };
   maxPerUser: number;
   minIntervalMinutes: number;
@@ -32,8 +34,13 @@ export interface ScheduleLimits {
   /** Maximum claimed occurrences concurrently passing readiness admission per replica. */
   admissionConcurrency: number;
   fireConcurrency: number;
+  /** How late an automatic occurrence may start while it waits for a place, then it is missed. */
+  startWithinMinutes: number;
   /** Maximum MCP readiness probes active during one schedule admission. */
   mcpPreflightConcurrency: number;
+  /** How long an automatic run waits for a server that cannot be reached, before it runs
+   *  without it. Unset or 0, it does not wait. */
+  mcpWaitMinutes?: number;
   /** Maximum wall-clock time for one unattended MCP readiness admission. */
   mcpPreflightTimeoutMs: number;
   /** Every schedule must be filed under a chat project. A pinned `projectId`
@@ -43,6 +50,9 @@ export interface ScheduleLimits {
    *  stores, at write time and at fire time alike — the pin is a policy about where
    *  scheduled runs land, and a stored id from before the pin must not outrank it. */
   projectId?: string;
+  /** How long after its moment a one-time schedule may still run, and how long a finished
+   *  schedule is kept. */
+  once: { lateMinutes: number; keepDays: number };
   /** Run history pages in Automations: runs per page by default, and the most one may hold. */
   history?: { pageSize: number; maxPageSize: number };
 }
@@ -57,9 +67,12 @@ export const DEFAULT_SCHEDULE_LIMITS: ScheduleLimits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
+  mcpWaitMinutes: 5,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 5 * 60_000,
   requireProject: false,
+  once: { lateMinutes: 24 * 60, keepDays: 30 },
 };
 
 /**
@@ -215,7 +228,7 @@ export interface ScheduleEngineDeps {
   /** Loads the owning user (id, tenant, role, terms acceptance) or null when deleted/disabled. */
   getUserContext: (userId: string | Types.ObjectId) => Promise<ScheduleUserContext | null>;
   /** Whether the balance feature gates this user and they are out of credits. */
-  isOutOfBalance: (user: ScheduleUserContext) => Promise<boolean>;
+  isOutOfBalance: (user: ScheduleUserContext, agentId?: string) => Promise<boolean>;
   /** Live agent access for the owner: 'missing' (deleted) vs 'forbidden' (ACL revoked). */
   agentAccess: (
     agentId: string,
@@ -354,11 +367,17 @@ export interface FireResult {
   mcpPreflightUnavailable?: boolean;
   fired: boolean;
   conversationId?: string;
+  /** With `skipped: 'capacity'`: no schedule had a place, not only this owner's. */
+  deploymentFull?: boolean;
   skipped?:
     | 'overlap'
     | 'balance'
     | 'capacity'
     | 'duplicate'
+    /** A server could not be reached: the run stays due and checks again shortly. */
+    | 'server_wait'
+    /** The run would not go without a server, or its owner skipped it while it waited. */
+    | 'mcp'
     | 'superseded'
     | 'agent_deleted'
     | 'user_missing'

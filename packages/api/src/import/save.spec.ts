@@ -1,9 +1,11 @@
-import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import { createHash } from 'node:crypto';
+import { Constants, EModelEndpoint, conversationImportsSchema } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ImportWriter } from './save';
 import type { Archive } from './archive';
 import { buildChatGptConversation } from '~/conversations/chatgpt';
 import { createWriter } from './save';
+import { parse } from './archive';
 
 interface StubBatch {
   importDigest?: string;
@@ -348,5 +350,79 @@ describe('background import writer endpoint resolution and ChatGPT filtering', (
 
     expect(saved).toBe(false);
     expect(batches[0].messages).toHaveLength(0);
+  });
+
+  it('deduplicates repeat imports of a 5000-message recursive LibreChat export without overflowing JSON.stringify', async () => {
+    const parts = [
+      '{"conversationId":"convo-5000","endpoint":"openAI","title":"Huge Chat","recursive":true,"messages":[',
+    ];
+    for (let i = 0; i < 5000; i++) {
+      parts.push(
+        `{"messageId":"m-${i}","parentMessageId":"${i === 0 ? Constants.NO_PARENT : `m-${i - 1}`}","text":"msg ${i}","children":[`,
+      );
+    }
+    for (let i = 0; i < 5000; i++) {
+      parts.push(']}');
+    }
+    parts.push(']}');
+    const raw = Buffer.from(parts.join(''));
+    const limits = conversationImportsSchema.parse({});
+    const firstParsed = parse(raw, limits) as Record<string, unknown>;
+    const secondParsed = parse(raw, limits) as Record<string, unknown>;
+
+    const digests = new Set<string>();
+    const { deps } = makeDeps({
+      prepareConversationImport: async (_user, digest, write) => {
+        if (digests.has(digest)) {
+          return false;
+        }
+        digests.add(digest);
+        return write(async () => {});
+      },
+    });
+    const write = createWriter(deps, baseConfig, 'user-1', []);
+    expect(await write({ format: 'LibreChat', data: firstParsed }, makeArchive())).toBe(true);
+    expect(await write({ format: 'LibreChat', data: secondParsed }, makeArchive())).toBe(false);
+    expect(digests.size).toBe(1);
+
+    // Same 70-message recursive export produces the exact legacy JSON.stringify digest
+    // across both maxDepth=128 (deep iterative path) and maxDepth=256 (shallow path)
+    const parts70 = [
+      '{"conversationId":"convo-70","endpoint":"openAI","title":"Chat 70","recursive":true,"messages":[',
+    ];
+    for (let i = 0; i < 70; i++) {
+      parts70.push(
+        `{"messageId":"m-${i}","parentMessageId":"${i === 0 ? Constants.NO_PARENT : `m-${i - 1}`}","text":"msg ${i}","children":[`,
+      );
+    }
+    for (let i = 0; i < 70; i++) {
+      parts70.push(']}');
+    }
+    parts70.push(']}');
+    const raw70Text = parts70.join('');
+    const legacyDigest70 = createHash('sha256')
+      .update('LibreChat')
+      .update(JSON.stringify(JSON.parse(raw70Text)))
+      .digest('hex');
+    const raw70 = Buffer.from(raw70Text);
+    const deep70 = parse(raw70, { ...limits, maxDepth: 128 }) as Record<string, unknown>;
+    const shallow70 = parse(raw70, { ...limits, maxDepth: 256 }) as Record<string, unknown>;
+    expect(deep70.recursive).toBe(false);
+    expect(shallow70.recursive).toBe(true);
+    expect(await write({ format: 'LibreChat', data: deep70 }, makeArchive())).toBe(true);
+    expect(digests.has(legacyDigest70)).toBe(true);
+    expect(await write({ format: 'LibreChat', data: shallow70 }, makeArchive())).toBe(false);
+    expect(digests.size).toBe(2);
+
+    // Pre-existing legacy digest seeded from a shallow 10-message export is still recognized
+    const raw10 =
+      '{"conversationId":"convo-10","recursive":true,"messages":[{"messageId":"a","text":"hi","children":[]}]}';
+    const legacyDigest10 = createHash('sha256')
+      .update('LibreChat')
+      .update(JSON.stringify(JSON.parse(raw10)))
+      .digest('hex');
+    digests.add(legacyDigest10);
+    const parsed10 = parse(Buffer.from(raw10), limits) as Record<string, unknown>;
+    expect(await write({ format: 'LibreChat', data: parsed10 }, makeArchive())).toBe(false);
   });
 });

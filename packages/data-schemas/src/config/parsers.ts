@@ -1,6 +1,7 @@
 import { klona } from 'klona';
 import winston from 'winston';
 import type { TraverseContext } from '../utils/object-traverse';
+import { REQUEST_ERROR_PATTERNS, shortenErrorText } from '../utils/requestErrors';
 import { MAX_SPAN, findEmails, hasAtSign, maskEmails, maskSpans } from './email';
 import { appendLogContext } from './requestLogContext';
 import { SYSTEM_TENANT_ID } from './tenantContext';
@@ -47,22 +48,133 @@ const AXIOS_ONLY_HEAVY_KEYS = new Set<string>(['config', 'request']);
 const MAX_STRIP_DEPTH = 6;
 const PRESERVED_ERROR_PROPS = ['message', 'stack', 'name', 'code'] as const;
 
-const sensitiveKeys: RegExp[] = [
-  /\b(sk-)[a-zA-Z0-9_-]+/g, // OpenAI API key pattern
-  /\b(Bearer )[^\s"']+/g, // Header: Bearer token pattern
-  /\b(api-key:? )[^\s"']+/gi, // Header: API key pattern
-  /\b(api_key=)[^\s"'&]+/gi, // URL query param: API key pattern
-  /\b(key=)[^\s"'&]+/g, // URL query param: sensitive key pattern
-  /(\b(?:discord_service_token|access_token|appid|assertion|client_assertion|client_secret|code|code_verifier|credential|id_token|refresh_token|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature)\b"?\s*:\s*")(?:\\.|[^"\\])*/gi,
-  /\b((?:discord_service_token|access_token|appid|assertion|client_assertion|client_secret|code|code_verifier|credential|id_token|refresh_token|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature)=)[^\s"'&]+/gi,
-  /(\b)eyJ[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]+/g,
-  /\b((?:Proxy-)?Authorization:\s*)[^\r\n]+/gi,
-  /\b((?:Cookie|Set-Cookie):\s*)[^\r\n]+/gi,
+/** An ellipsis stands for part of a key only with more of the key behind it. Alone it is a cut. */
+const ELIDED = String.raw`(?:\.{3}|…)[A-Za-z0-9_-]`;
+/**
+ * Follows a key's prefix when the provider already shortened it: a mask soon after the prefix with
+ * the key's end behind it, or asterisks, which no cut writes, after only a little of the key.
+ */
+const SHORTENED = String.raw`(?![A-Za-z0-9_-]{0,12}\*{3}|[A-Za-z0-9_-]{0,16}${ELIDED}|[A-Za-z0-9_-]{0,64}\*{3,256}[A-Za-z0-9])`;
+/** The same for a whole value, which may open with its scheme and the key's own prefix. */
+const MASKED = String.raw`(?!(?:(?:Bearer|Basic|Token)[ \t]+)?(?:[A-Za-z0-9_.-]{0,16}\*{3}|[A-Za-z0-9_.-]{0,32}(?:\*{3,256}[A-Za-z0-9]|${ELIDED})))`;
+/** Where a text was cut: an ellipsis with nothing of the key behind it. */
+const CUT = String.raw`(?:\.{3}|…)(?![A-Za-z0-9_-])`;
+
+/** A key prefix, then as much of the key as there is, unless the provider shortened it. */
+function keyShape(prefix: string, key: string): RegExp {
+  return new RegExp(String.raw`\b(${prefix})${SHORTENED}${key}`, 'g');
+}
+
+/** What names a credential, then its value, unless the provider shortened it. */
+function namedValue(name: string, value: string, flags = 'gi'): RegExp {
+  return new RegExp(String.raw`${name}${MASKED}${value}`, flags);
+}
+
+/** Header and field names whose quoted value is a credential, in JSON, escaped or inspected. */
+const SECRET_NAMES =
+  'api[-_]?key|authorization|(?:aws[-_]?)?secret[-_]?access[-_]?key|(?:(?:aws|x-amz)[-_]?)?(?:session|security)[-_]?token|access[-_]?token|refresh[-_]?token|client[-_]?secret|subscription-key|helicone-auth|x-key';
+const QUOTED = String.raw`(?:\\*["'])?\s*[:=]\s*\\*["']`;
+
+/**
+ * Credentials recognized by their own shape or by what names them. These are safe to remove from
+ * text a person reads, so ordinary words, model names, request ids and numbers must not match.
+ */
+const credentialPatterns: RegExp[] = [
+  keyShape('sk-', '[a-zA-Z0-9_-]{8,}'), // OpenAI, Anthropic, OpenRouter, DeepSeek, LiteLLM
+  keyShape('AIza', '[A-Za-z0-9_-]{16,}'), // Google API keys
+  /** Google auth keys and OAuth access tokens, which have dots inside. */
+  keyShape(
+    String.raw`AQ\.|ya29\.`,
+    String.raw`(?=[A-Za-z0-9_.-]{16})[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*`,
+  ),
+  /** Groq, Cerebras, xAI, Perplexity, Hugging Face, Fireworks, Anyscale, ElevenLabs, Vercel, Jina. */
+  keyShape(
+    'gsk_|csk-|xai-|pplx-|hf_|fw_|esecret_|sk_(?:live_|test_)?|vck_|jina_',
+    '[A-Za-z0-9]{16,}',
+  ),
+  keyShape('nvapi-|tgp_v1_|tvly-', '[A-Za-z0-9_-]{16,}'), // NVIDIA, Together, Tavily
+  keyShape('fc-', String.raw`[0-9a-f]{32}\b`), // Firecrawl
+  keyShape('dapi', '[0-9a-f]{32}'), // Databricks
+  keyShape('AKIA|ASIA', String.raw`[0-9A-Z]{16}\b`), // AWS access key id
+  keyShape('ABSK', '[A-Za-z0-9+/=]{20,}'), // Bedrock API key
+  /** A key the text was cut in, too short now for its shape. Up to four characters stay. */
+  keyShape(
+    String.raw`sk-|AIza|AQ\.|ya29\.|nvapi-|tgp_v1_|tvly-`,
+    String.raw`[A-Za-z0-9_.-]{5,32}?(?=${CUT})`,
+  ),
+  keyShape(
+    'gsk_|csk-|xai-|pplx-|hf_|fw_|esecret_|sk_(?:live_|test_)?|vck_|jina_|fc-|dapi|AKIA|ASIA|ABSK',
+    String.raw`[A-Za-z0-9]{5,32}?(?=${CUT})`,
+  ),
+  /** A short word, or several, is a remark about the field. A long unbroken one is a credential. */
+  namedValue(
+    String.raw`(?<![A-Za-z0-9])((?:${SECRET_NAMES})${QUOTED})(?![A-Za-z]{0,15}\\*["']|[A-Za-z]{0,32}(?: [A-Za-z]+)+\\*["'])`,
+    String.raw`(?:[^"'\\\r\n]|\\+[^"'\\\r\n])+`,
+  ),
+  namedValue(
+    String.raw`(?<![A-Za-z0-9])((?:set-)?cookie${QUOTED})(?=[^"'\\\r\n;=]{1,256}=)`,
+    String.raw`[^"'\\\r\n]+`,
+  ),
+  /** A key with no prefix of its own, where the sentence says it is one. */
+  new RegExp(
+    String.raw`\b(api[ _-]?key(?: provided)?(?:\s*[:=]\s*|\s+)(?:\\*["'])?)(?=[A-Za-z]*\d)[A-Za-z0-9]{20,}(?![A-Za-z0-9_-]|\*{1,256}[A-Za-z0-9]|${ELIDED})`,
+    'gi',
+  ),
+  namedValue(
+    String.raw`\b(Bearer[ \t]+)(?=[^\s"'\\]{8})(?=[^\s"'\\]{20}|[^\s"'\\]{0,512}[0-9+/=])`,
+    String.raw`[^\s"'\\]+`,
+  ),
+  namedValue(
+    String.raw`\b(api-key(?::\s*|=| ))(?=[^\s"'\\]{8})(?=[^\s"'\\]{0,512}\d)`,
+    String.raw`[^\s"'\\]+`,
+  ),
+  namedValue(String.raw`\b((?:api_?)?key=)(?=[^\s"'&]{8})`, String.raw`[^\s"'&]+`),
+  namedValue(String.raw`([?&](?:api-?key|token|secret|password)=)`, String.raw`[^\s"'&]+`),
+  /(\b(?:discord_service_token|access_token|appid|assertion|client_assertion|client_secret|code_verifier|credential|id_token|refresh_token|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature)\b"?\s*:\s*")(?:\\.|[^"\\])*/gi,
+  /\b((?:discord_service_token|access_token|appid|assertion|client_assertion|client_secret|code_verifier|credential|id_token|refresh_token|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature)=)[^\s"'&]+/gi,
+  /** A JWT. Its parts are bounded so that a run of `eyJ` without dots is not read over and over. */
+  /(\b)eyJ[a-zA-Z0-9_-]{5,4096}\.[a-zA-Z0-9_-]{5,16384}\.[a-zA-Z0-9_-]+/g,
+  /** A header line, where what follows the name looks like a credential. */
+  namedValue(
+    String.raw`\b((?:Proxy-)?Authorization:[ \t]*)(?=(?:Bearer|Basic|Token|ApiKey|Digest)[ \t]+[^\s,;]{12}|AWS4-HMAC-SHA256|(?=[^\s,;]{8})[^\s,;]{0,512}\d)`,
+    String.raw`[^\r\n]+`,
+  ),
+  namedValue(String.raw`\b((?:Set-)?Cookie:[ \t]*)(?=[^\s;=]{1,256}=)`, String.raw`[^\r\n]+`),
   /(:\/\/)[^/\s:@]*:[^/\s@]+(?=@)/g,
+  ...REQUEST_ERROR_PATTERNS,
+];
+
+/** A log keeps less than a person reads: whatever follows these names goes, credential or not. */
+const sensitiveKeys: RegExp[] = [
+  ...credentialPatterns,
+  keyShape('sk-', '[a-zA-Z0-9_-]+'),
+  /(\b)eyJ[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]+/g,
+  namedValue(
+    String.raw`\b(Bearer )(?!(?:token|tokens|auth|authentication|authorization|scheme|credentials?|YOUR_[A-Z_]+)\b(?![-_]))`,
+    String.raw`[^\s"'\\]+`,
+    'g',
+  ),
+  namedValue(
+    String.raw`\b(api-key(?::\s*|=| ))(?!(?:header|is|was|in|for|provided|missing)\b(?![-_]))`,
+    String.raw`[^\s"'\\]+`,
+  ),
+  namedValue(String.raw`\b(api_?key=)`, String.raw`[^\s"'&]+`),
+  namedValue(String.raw`\b(key=)`, String.raw`[^\s"'&]+`, 'g'),
+  /** A whole header line, unless it is the placeholder a provider's instructions show. */
+  namedValue(
+    String.raw`\b((?:Proxy-)?Authorization:\s*)(?!\s|(?:(?:Bearer|Basic)\s+)?(?:YOUR_|<|\$))`,
+    String.raw`[^\r\n]+`,
+  ),
+  namedValue(String.raw`\b((?:Cookie|Set-Cookie):\s*)`, String.raw`[^\r\n]+`),
+  /** An OAuth code is a secret in a log, while a `code` a provider answers with names the error. */
+  /(\bcode\b"?\s*:\s*")(?:\\.|[^"\\])*/gi,
+  /\b(code=)[^\s"'&]+/gi,
 ];
 
 /** Set while redacting splat arguments at levels whose later format strips heavy error fields. */
 let skipHeavyErrorFields = false;
+/** Set for an error record: its whole text is an error. */
+let inErrorRecord = false;
 /** Objects being redacted on the current path, so a reference back to one becomes `[Circular]`. */
 const redactionPath = new Set<object>();
 
@@ -70,8 +182,27 @@ const sensitiveMetadataKey =
   /^(discord_service_token|authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|appid|access[-_]?token|refresh[-_]?token|id[-_]?token|token|secret|password|assertion|client[-_]?assertion|client[-_]?secret|code[-_]?verifier|credential|signature|connection[-_]?string)$/i;
 const errorStringProperties = new Set(['name', 'message', 'stack']);
 
+function applyRedactions(str: string, patterns: readonly RegExp[]): string {
+  return patterns.reduce((current, pattern) => current.replace(pattern, '$1[REDACTED]'), str);
+}
+
 function redactTokens(str: string): string {
-  return sensitiveKeys.reduce((current, pattern) => current.replace(pattern, '$1[REDACTED]'), str);
+  const redacted = applyRedactions(str, sensitiveKeys);
+  return inErrorRecord ? shortenErrorText(redacted) : redacted;
+}
+
+/**
+ * Removes keys, tokens, cookies and URI userinfo from text a person reads or a record keeps, such
+ * as a provider's explanation of a failure. Unlike `redactMessage`, which is for logs, addresses,
+ * links and error codes stay as written. Run it before the text is cut. It fails closed.
+ * @param str - The text to clean.
+ */
+function redactKeys(str: string): string {
+  try {
+    return typeof str === 'string' ? applyRedactions(str, credentialPatterns) : REDACTED_VALUE;
+  } catch {
+    return REDACTED_VALUE;
+  }
 }
 
 /**
@@ -646,11 +777,15 @@ type Transform = (info: winston.Logform.TransformableInfo) => winston.Logform.Tr
 function failClosed(transform: Transform): Transform {
   return (info) => {
     const budget = redactionNodeBudget;
+    const outer = inErrorRecord;
     try {
+      inErrorRecord = info.level === 'error';
       return transform(info);
     } catch {
       redactionNodeBudget = budget;
       return failedRecord(info);
+    } finally {
+      inErrorRecord = outer;
     }
   };
 }
@@ -1135,6 +1270,7 @@ const jsonTruncateFormat: winston.Logform.FormatWrap = winston.format(
 
 export {
   redactFormat,
+  redactKeys,
   redactMessage,
   redactLogString,
   debugTraverse,

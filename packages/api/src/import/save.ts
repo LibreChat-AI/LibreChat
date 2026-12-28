@@ -7,6 +7,7 @@ import type { AssetStorage } from './assets';
 import type { Archive } from './archive';
 import { pruneEmptyMessages } from '~/conversations/chatgpt';
 import { createAssets, collectAssets } from './assets';
+import { getPrecomputedImportDigest } from './json';
 import { convertThread } from './formats';
 
 interface Batch {
@@ -122,7 +123,9 @@ export function createWriter(
 
   return async (row, archive) => {
     const { data, format } = row;
-    const digest = createHash('sha256').update(format).update(JSON.stringify(data)).digest('hex');
+    const digest =
+      getPrecomputedImportDigest(data) ??
+      createHash('sha256').update(format).update(JSON.stringify(data)).digest('hex');
     return deps.prepareConversationImport(user, digest, (fence) =>
       write(row, archive, digest, fence),
     );

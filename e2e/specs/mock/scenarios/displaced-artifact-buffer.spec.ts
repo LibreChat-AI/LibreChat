@@ -136,7 +136,7 @@ test('a displaced edit is what its artifact exports @scenario:a-displaced-edit-d
   await expect(first).toBeVisible();
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    first.getByRole('button', { name: 'Download Artifact' }).click(),
+    first.getByRole('button', { name: 'Download artifact' }).click(),
   ]);
   const path = await download.path();
   const exported = readFileSync(path, 'utf8');

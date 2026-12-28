@@ -93,7 +93,6 @@ describe('attached workspace Bash contract', () => {
     );
     expect(ATTACHED_WORKSPACE_BASH_DESCRIPTION).toContain('global/system packages');
     expect(ATTACHED_WORKSPACE_BASH_DESCRIPTION).toContain('not the final one');
-    expect(ATTACHED_WORKSPACE_BASH_DESCRIPTION).toContain('scripts are not rewritten');
   });
 
   test('describes the read-only native sandbox filesystem only when the worker advertises it', () => {
@@ -758,6 +757,25 @@ describe('createAttachedWorkspaceBashTool', () => {
       ),
     ).toEqual([10_000, 80_000, 20_000]);
   });
+
+  test.each(['packages/api', 'workspace/packages/api'])(
+    'starts a command in the same folder for cwd %s',
+    async (cwd) => {
+      const fetchImpl: CodeBridgeFetch = jest.fn(async () => commandResponse());
+      const bashTool = createAttachedWorkspaceBashTool({
+        baseUrl: 'https://code.example.com/v1',
+        authHeaders: () => ({}),
+        workspaceId: 'project-a',
+        fetchImpl,
+      });
+
+      const output = await bashTool.invoke({ command: 'npm test', cwd });
+
+      const [, init] = (fetchImpl as jest.Mock).mock.calls[0];
+      expect(JSON.parse(String(init?.body))).toMatchObject({ cwd: 'packages/api' });
+      expect(output).toContain('[starting directory: "workspace/packages/api"]');
+    },
+  );
 
   describe('detached background commands', () => {
     const background = { configurable: { [BACKGROUND_TOOL_INVOCATION_CONFIG_KEY]: true } };

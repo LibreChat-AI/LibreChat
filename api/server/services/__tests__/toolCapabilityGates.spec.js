@@ -24,18 +24,23 @@ const CAPABILITY_PATTERN =
  */
 const CLASSIFIED = {
   // -- Gates: capability AND grant --------------------------------------------
-  /** 7 gates + 2 map entries + 2 warning-list entries. */
-  'api/server/services/ToolService.js': 11,
+  /** 6 gates + 2 map entries + 2 warning-list entries. */
+  'api/server/services/ToolService.js': 10,
+  /** The code route of a tool batch, paired with `PermissionTypes.RUN_CODE` via
+   *  `checkToolRolePermission`. */
+  'packages/api/src/agents/files/route.ts': 1,
   /** `codeEnvAvailable` and `fileSearchAvailable` for web chat, the OpenAI-compatible
    *  and the Responses routes, both paired after the startup batch from the one
    *  grant read that batch joins. */
   'packages/api/src/agents/prepare.ts': 2,
   /** `codeEnvAvailable` for the memory-agent initializer. */
   'api/server/controllers/agents/client.js': 1,
-  /** Upload processing: a consumer-map entry, the role-gated consumer checks,
-   *  and the code-environment/file-search branches. All consumer selection shares
-   *  the role grant resolved before routing. */
-  'api/server/services/Files/process.js': 4,
+  /** Upload processing: code-environment and file-search branches paired with
+   *  the role grants resolved by `resolveAgentUploadRouting`. */
+  'api/server/services/Files/process.js': 2,
+  /** Upload routing: consumer-capability map entries and the spreadsheet
+   *  Code Interpreter gate, all paired with `resolveToolRoleGrants`. */
+  'packages/api/src/files/upload/code.ts': 3,
   /** Agent-management upload purposes. */
   'api/server/routes/agents/management.js': 2,
   /** Two gates for the project file corpus (`addProjectFilesToFileSearch` and
@@ -58,6 +63,8 @@ const CLASSIFIED = {
   /** Config normalization only: strips stale `tool_options` when the capability
    *  is off. Execution is gated by the loaders, so this needs no grant. */
   'packages/api/src/agents/creates.ts': 1,
+  /** The admin's setup command: a name it writes to `capabilities` in librechat.yaml. */
+  'packages/api/src/code/operator/plan.ts': 1,
 };
 
 /** @returns {string[]} repo-relative files under `dir`, excluding tests. */
@@ -84,7 +91,7 @@ function collectReads() {
         .split('\n')
         .filter((line) => CAPABILITY_PATTERN.test(line));
       if (matches.length > 0) {
-        found[path.relative(REPO_ROOT, file)] = matches.length;
+        found[path.relative(REPO_ROOT, file).split(path.sep).join('/')] = matches.length;
       }
     }
   }

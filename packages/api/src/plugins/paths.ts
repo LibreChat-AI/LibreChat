@@ -10,6 +10,17 @@ export function isPluginRelativePath(value: string): boolean {
   return value.startsWith('./');
 }
 
+/** The number of symlinks one path may lead through, as on Linux. */
+const MAX_LINK_HOPS = 40;
+
+async function readlinkOrNull(target: string): Promise<string | null> {
+  try {
+    return await fs.promises.readlink(target);
+  } catch {
+    return null;
+  }
+}
+
 async function realpathOrNull(target: string): Promise<string | null> {
   try {
     return await fs.promises.realpath(target);
@@ -19,15 +30,14 @@ async function realpathOrNull(target: string): Promise<string | null> {
 }
 
 /**
- * Resolves `target` through any symlinked ancestors, tolerating a path whose
- * leaf does not exist yet. Containment must be judged against the realpath of
- * the deepest existing ancestor so a symlinked parent cannot smuggle a
- * not-yet-created child outside the plugin root.
+ * Resolves `target` through every symlink on the way, including one whose own
+ * target does not exist yet, so containment is judged against the place the path
+ * stands for. Returns `null` when the symlinks never end.
  */
-export async function realpathAllowingMissing(target: string): Promise<string> {
-  const absolute = path.resolve(target);
+async function resolveLinks(target: string): Promise<string | null> {
   const missingSegments: string[] = [];
-  let current = absolute;
+  let current = path.resolve(target);
+  let hops = 0;
 
   for (;;) {
     const real = await realpathOrNull(current);
@@ -39,11 +49,25 @@ export async function realpathAllowingMissing(target: string): Promise<string> {
     }
     const parent = path.dirname(current);
     if (parent === current) {
-      return absolute;
+      return path.join(current, ...missingSegments.reverse());
+    }
+    const link = await readlinkOrNull(current);
+    if (link !== null) {
+      hops += 1;
+      if (hops > MAX_LINK_HOPS) {
+        return null;
+      }
+      current = path.resolve((await realpathOrNull(parent)) ?? parent, link);
+      continue;
     }
     missingSegments.push(path.basename(current));
     current = parent;
   }
+}
+
+/** The resolved form of a path whose leaf may not exist yet. */
+export async function realpathAllowingMissing(target: string): Promise<string> {
+  return (await resolveLinks(target)) ?? path.resolve(target);
 }
 
 /** True when `target` is the root itself or sits beneath it. */
@@ -65,6 +89,6 @@ export async function resolveWithinRoot(
   realRoot: string,
   relativePath: string,
 ): Promise<string | null> {
-  const resolved = await realpathAllowingMissing(path.resolve(realRoot, relativePath));
-  return isWithinRoot(realRoot, resolved) ? resolved : null;
+  const resolved = await resolveLinks(path.resolve(realRoot, relativePath));
+  return resolved !== null && isWithinRoot(realRoot, resolved) ? resolved : null;
 }

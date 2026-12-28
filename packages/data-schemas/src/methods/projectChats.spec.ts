@@ -94,10 +94,10 @@ const texts = async (chat: ProjectChat) => (await read(chat))?.messages.map(({ t
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   methods = createMethods(mongoose);
-  await Promise.all([links().init(), files().init()]);
+  await Promise.all([links().createIndexes(), files().createIndexes()]);
 });
 
 afterAll(async () => {
@@ -573,7 +573,12 @@ describe('beside links', () => {
   it('is not opened as a link, not even with the id nobody is given', async () => {
     const { chatId } = await share();
     const shareId = (await links().findById(chatId).lean<ISharedLink>())?.shareId ?? '';
+    expect(shareId).not.toBe('');
     expect(await methods.findActiveSharedLink(shareId)).toBeNull();
+    expect(await methods.getSharedMessages(shareId)).toBeNull();
+    expect(await methods.getSharedForkSnapshot(shareId)).toBeNull();
+    expect((await methods.getSharedLinkFile(shareId, 'f-1')).file).toBeNull();
+    expect(await methods.backfillSharedLinkFiles(shareId)).toBeNull();
   });
 
   it.each(missing)('is not found by a link id of %p', async (shareId) => {

@@ -1,7 +1,7 @@
 import { Tools, replaceSpecialVars } from 'librechat-data-provider';
 import type { PromptCacheConfig } from '~/agents/promptCache';
 import type { PromptClock } from '~/agents/contextUpdates';
-import { getPromptTime, isStableContextEnabled } from '~/agents/promptCache';
+import { getPromptTime, isDatedByConversation } from '~/agents/promptCache';
 
 /** Builds the web search tool context with citation format instructions. */
 export function buildWebSearchContext(date?: string): string {
@@ -42,7 +42,7 @@ export function setWebSearchContext(
   dynamicToolContextMap: Record<string, string>,
 ): void {
   const now = getPromptTime(req?.config, req);
-  if (isStableContextEnabled(req?.config)) {
+  if (isDatedByConversation(req?.config, req)) {
     toolContextMap[Tools.web_search] = buildWebSearchContext();
     dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(now);
     return;

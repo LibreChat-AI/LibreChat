@@ -1,5 +1,4 @@
 import {
-  Alert,
   AlertDialog,
   AlertDialogCancel,
   AlertDialogContent,
@@ -21,7 +20,6 @@ interface DeleteChannelDialogProps {
   loading: boolean;
   disabled?: boolean;
   /** Already-localized text for a failed attempt, shown inside the dialog. */
-  error?: string;
   triggerRef?: RefObject<HTMLElement | null>;
   /** Defaults to the delete wording; the disable confirmation passes its own. */
   title?: TranslationKeys;
@@ -38,7 +36,6 @@ export default function DeleteChannelDialog({
   onConfirm,
   loading,
   disabled = false,
-  error,
   triggerRef,
   title = 'com_ui_channels_delete_title',
   description = 'com_ui_channels_delete_confirm',
@@ -70,7 +67,6 @@ export default function DeleteChannelDialog({
           <AlertDialogTitle>{localize(title)}</AlertDialogTitle>
           <AlertDialogDescription>{localize(description)}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && <Alert variant="error">{error}</Alert>}
         <AlertDialogFooter>
           <AlertDialogCancel asChild className="mt-0">
             <Button type="button" variant="outline" disabled={loading}>

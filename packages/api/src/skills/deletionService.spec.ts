@@ -259,7 +259,12 @@ it('marks deletion but cannot finalize until the writer-drain gate is enabled', 
   } as unknown as AppConfig);
 
   const pending = await h.service.deleteSkillById(h.skillId);
-  expect(pending).toMatchObject({ found: true, deleted: false, cleanupComplete: false });
+  expect(pending).toMatchObject({
+    found: true,
+    deleted: false,
+    cleanupComplete: false,
+    cleanupDeferred: true,
+  });
   expect(h.persistence.beginSkillDeletion).toHaveBeenCalledWith(h.skillId);
   expect(h.persistence.claimSkillDeletion).not.toHaveBeenCalled();
   expect(h.persistence.finalizeSkillDeletion).not.toHaveBeenCalled();
@@ -269,6 +274,7 @@ it('marks deletion but cannot finalize until the writer-drain gate is enabled', 
   } as unknown as AppConfig);
   const completed = await h.service.deleteSkillById(h.skillId);
   expect(completed.cleanupComplete).toBe(true);
+  expect(completed.cleanupDeferred).toBeUndefined();
   expect(h.persistence.finalizeSkillDeletion).toHaveBeenCalledTimes(1);
 });
 

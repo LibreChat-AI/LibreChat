@@ -4,7 +4,6 @@ import { ExternalLink, Plus } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import { dataService, MutationKeys, apiBaseUrl } from 'librechat-data-provider';
 import {
-  Alert,
   Button,
   OGDialog,
   OGDialogClose,
@@ -15,8 +14,17 @@ import type { DiscordGuildSummary } from 'librechat-data-provider';
 import { rememberInstall, installDestination, discordAuthorizeURL } from '~/utils/redirect';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { onInstallOutcome } from './settled';
 import { useLocalize } from '~/hooks';
+import useNotify from '../useNotify';
+import AddButton from '../AddButton';
 import Loading from '../Loading';
+
+/** The server's ask to sign in again before it starts an installation. */
+function reauthentication(error: unknown): { lifetimeMs: number } | undefined {
+  const failure = axios.isAxiosError(error) ? error.response?.data?.error : undefined;
+  return failure?.code === 'reauthenticate' ? failure : undefined;
+}
 
 /** "Connect a server" on a bot, or Reconnect on a server that was disconnected. It opens the
  *  bot's Discord authorization link in a dialog on top of the one it sits in. */
@@ -33,12 +41,13 @@ export default function Connect({
   onRefresh: () => void;
 }) {
   const localize = useLocalize();
+  const notify = useNotify();
   const { user } = useAuthContext();
   const { data: config } = useGetStartupConfig();
   const [open, setOpen] = useState(false);
-  const [storageFailed, setStorageFailed] = useState(false);
-  /** Set once the link opens in Discord, where the authorization still needs this flow. */
-  const handedOff = useRef(false);
+  /** Flows whose link opened in Discord. Each still needs to finish there, and is reported when
+   *  it does, whether or not its dialog is still open. */
+  const sent = useRef(new Set<string>());
   /** Bumped on every open and close, so a request answering after its dialog closed is cancelled. */
   const session = useRef(0);
   /** The flow whose link is shown, cancelled when the dialog goes away without opening it. */
@@ -47,8 +56,6 @@ export default function Connect({
     guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_connect_server',
   );
   const name = guild ? localize('com_ui_slack_reconnect_named', { 0: guild.name }) : undefined;
-  const variant = guild ? 'outline' : 'section-add';
-  const size = guild ? 'sm' : undefined;
   const input = { applicationId, ...(guild ? { installationId: guild.installationId } : {}) };
   const connect = useMutation({
     mutationKey: [MutationKeys.discordGuildInstall],
@@ -64,12 +71,19 @@ export default function Connect({
       flow.current = flowId;
       return { url: target, flowId };
     },
+    onMutate: () => ({ started: session.current }),
+    onError: (error, _, context) => {
+      /* A dialog the person closed has nothing left to report; a sign-in request stays in it. */
+      if (context?.started !== session.current || reauthentication(error)) return;
+      close();
+      notify.error('com_ui_discord_install_error');
+    },
   });
   const { reset, mutate } = connect;
   useEffect(
     () => () => {
       session.current++;
-      if (flow.current && !handedOff.current)
+      if (flow.current && !sent.current.has(flow.current))
         void dataService.cancelDiscordConnect(flow.current).catch(() => {});
     },
     [],
@@ -79,72 +93,76 @@ export default function Connect({
     window.addEventListener('focus', onRefresh);
     return () => window.removeEventListener('focus', onRefresh);
   }, [open, onRefresh]);
+  useEffect(
+    () =>
+      onInstallOutcome((outcome) => {
+        /* Only the tab that opened Discord reports it, and only for its own flow, so one result
+           makes one toast. A result page without a flow ID settles nothing here. */
+        if (outcome.applicationId !== applicationId) return;
+        if (!outcome.flowId || !sent.current.delete(outcome.flowId)) return;
+        /* The dialog showing this flow closes; one opened since for another flow stays. */
+        if (outcome.flowId === flow.current) {
+          flow.current = null;
+          session.current++;
+          setOpen(false);
+          reset();
+        }
+        onRefresh();
+        if (outcome.failure) notify.error(outcome.failure);
+        else notify.success('com_ui_discord_server_connected');
+      }),
+    [applicationId, reset, onRefresh, notify],
+  );
   const body = (
     <>
-      {!guild && <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />}
+      {!guild && <Plus className="size-4" aria-hidden="true" />}
       {label}
     </>
   );
+  /* A server's Reconnect is a row button; adding one is the quiet add button of every list. */
+  const Trigger = guild ? Button : AddButton;
+  const look = guild ? ({ size: 'sm', variant: 'outline' } as const) : {};
   if (disabled) {
     return (
-      <Button
-        type="button"
-        disabled
-        size={size}
-        variant={variant}
-        className="shrink-0"
-        aria-label={name}
-      >
+      <Trigger type="button" disabled {...look} aria-label={name}>
         {body}
-      </Button>
+      </Trigger>
     );
   }
-  const reauthentication = axios.isAxiosError(connect.error) && connect.error.response?.data?.error;
-  const reauthenticate = reauthentication?.code === 'reauthenticate';
+  const reauthenticate = reauthentication(connect.error);
   const signIn = () => {
     const destination = installDestination('?' + new URLSearchParams(input));
     if (
       user &&
       destination &&
-      rememberInstall(destination.path, user, Date.now() + reauthentication.lifetimeMs)
+      reauthenticate &&
+      rememberInstall(destination.path, user, Date.now() + reauthenticate.lifetimeMs)
     ) {
       window.location.assign((config?.serverDomain ?? apiBaseUrl()) + '/oauth/openid');
     } else {
-      setStorageFailed(true);
+      notify.error('com_ui_discord_install_error');
     }
   };
-  let failure: string | null = null;
-  if (connect.isError || storageFailed) {
-    failure = localize(
-      reauthenticate && !storageFailed
-        ? 'com_ui_discord_install_reauth'
-        : 'com_ui_discord_install_error',
-    );
+  function change(next: boolean) {
+    const flowId = flow.current ?? connect.data?.flowId;
+    if (!next && flowId && !sent.current.has(flowId))
+      void dataService.cancelDiscordConnect(flowId).catch(() => {});
+    flow.current = null;
+    session.current++;
+    setOpen(next);
+    reset();
+    if (next) mutate();
+    else onRefresh();
   }
-  let retry: 'com_auth_session_check_sign_in_again' | 'com_ui_retry' | null = null;
-  if (reauthenticate && !storageFailed) retry = 'com_auth_session_check_sign_in_again';
-  else if (connect.isError) retry = 'com_ui_retry';
+  function close() {
+    change(false);
+  }
   return (
-    <OGDialog
-      open={open}
-      onOpenChange={(next) => {
-        const flowId = connect.data?.flowId;
-        if (!next && flowId && !handedOff.current)
-          void dataService.cancelDiscordConnect(flowId).catch(() => {});
-        handedOff.current = false;
-        flow.current = null;
-        session.current++;
-        setOpen(next);
-        setStorageFailed(false);
-        reset();
-        if (next) mutate();
-        else onRefresh();
-      }}
-    >
+    <OGDialog open={open} onOpenChange={change}>
       <OGDialogTrigger asChild>
-        <Button type="button" size={size} variant={variant} className="shrink-0" aria-label={name}>
+        <Trigger type="button" {...look} aria-label={name}>
           {body}
-        </Button>
+        </Trigger>
       </OGDialogTrigger>
       <OGDialogTemplate
         className="max-w-md"
@@ -155,7 +173,16 @@ export default function Connect({
         main={
           <div className="flex flex-col gap-2">
             {connect.isLoading && <Loading label="com_ui_discord_opening" />}
-            {failure && <Alert variant="error">{failure}</Alert>}
+            {connect.data && (
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_discord_connect_waiting')}
+              </p>
+            )}
+            {reauthenticate && (
+              <p role="status" className="text-text-secondary text-sm">
+                {localize('com_ui_discord_install_reauth')}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <OGDialogClose asChild>
                 <Button type="button" variant="outline">
@@ -170,10 +197,10 @@ export default function Connect({
                     rel="noopener noreferrer"
                     // Any press counts, so a middle-click or a new tab from the menu does too.
                     onPointerDown={() => {
-                      handedOff.current = true;
+                      sent.current.add(connect.data.flowId);
                     }}
                     onClick={() => {
-                      handedOff.current = true;
+                      sent.current.add(connect.data.flowId);
                     }}
                   >
                     {localize('com_ui_discord_open_in_discord')}
@@ -181,13 +208,9 @@ export default function Connect({
                   </a>
                 </Button>
               )}
-              {retry && (
-                <Button
-                  type="button"
-                  variant="submit"
-                  onClick={reauthenticate && !storageFailed ? signIn : () => mutate()}
-                >
-                  {localize(retry)}
+              {reauthenticate && (
+                <Button type="button" variant="submit" onClick={signIn}>
+                  {localize('com_auth_session_check_sign_in_again')}
                 </Button>
               )}
             </div>

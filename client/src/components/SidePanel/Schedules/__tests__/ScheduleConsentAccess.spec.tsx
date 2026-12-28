@@ -34,6 +34,7 @@ jest.mock('~/data-provider', () => ({
   useCreateScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false, reset: jest.fn() }),
   useUpdateScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false, reset: jest.fn() }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useDecideScheduleWaitMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useScheduleMCPConsentMutations: () => ({
     confirm: { mutate: jest.fn(), isLoading: false },
@@ -94,6 +95,6 @@ it.each([false, true])(
     expect(
       screen.queryByRole('button', { name: 'com_ui_schedule_run_now' }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
   },
 );

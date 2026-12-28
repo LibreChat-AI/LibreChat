@@ -12,6 +12,7 @@ const {
   requirePlayground,
   sendHistoryReadError,
   handleMessageEdit,
+  createAcceptRatingHandler,
   GenerationJobManager,
   countTokens,
   exportBrowserFeedback,
@@ -134,6 +135,7 @@ router.post(
   createPrivateTextView({
     read: db.getPrivateMessageTexts,
     getKey: () => process.env.CREDS_KEY ?? '',
+    store: db,
   }),
 );
 
@@ -565,6 +567,12 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, (req, res) 
 );
 
 router.put(
+  '/:conversationId/:messageId/rating',
+  messageMutationMiddleware,
+  createAcceptRatingHandler({ acceptToolRating: db.acceptToolRating, retentionStore }),
+);
+
+router.put(
   '/:conversationId/:messageId/feedback',
   validateMessageReq,
   configMiddleware,
@@ -595,7 +603,13 @@ router.put(
         messageId,
       });
 
-      void exportBrowserFeedback(req, updatedMessage, getAppConfig, retentionDeadline);
+      void exportBrowserFeedback(
+        req,
+        updatedMessage,
+        getAppConfig,
+        retentionDeadline,
+        db.getMessage,
+      );
 
       res.json({
         messageId,

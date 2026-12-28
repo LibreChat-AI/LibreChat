@@ -150,7 +150,7 @@ test('later visible read wins over a delayed unread response, and stale seen can
     await page.keyboard.press('Escape');
     await openSidebar(page);
     await row
-      .getByRole('button', { name: `${title} conversation, Unread`, exact: true })
+      .getByRole('link', { name: `${title} conversation, Unread`, exact: true })
       .dispatchEvent('click');
     await expect(page).toHaveURL(new RegExp(`/c/${conversationId}$`));
     await expect(page.locator(`[id="${replyId}"]`)).toBeVisible();
@@ -166,7 +166,7 @@ test('later visible read wins over a delayed unread response, and stale seen can
     await expect(page.locator('#mobile-drawer')).toBeHidden();
     await openSidebar(page);
     await expect(
-      row.getByRole('button', { name: `${title} conversation`, exact: true }),
+      row.getByRole('link', { name: `${title} conversation`, exact: true }),
     ).toBeVisible();
     expect((await readState(conversationId))?.lastSeenAt?.getTime()).toBeGreaterThanOrEqual(
       initial!.lastResponseAt.getTime(),
@@ -416,6 +416,6 @@ for (const [outcome, scenario] of [
     }
     await page.goto('/c/new');
     await openSidebar(page);
-    await expect(row.getByRole('button', { name: / conversation$/ })).toBeVisible();
+    await expect(row.getByRole('link', { name: / conversation$/ })).toBeVisible();
   });
 }

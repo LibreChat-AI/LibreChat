@@ -31,6 +31,7 @@ import type { Spec } from './ActionsTable';
 import { ActionsTable, ActionsTableSkeleton, columns } from './ActionsTable';
 import ActionCallback from '~/components/SidePanel/Agents/ActionCallback';
 import { useUpdateAgentAction } from '~/data-provider';
+import { getActionErrorMessage } from './errors';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -41,6 +42,19 @@ const debouncedValidation = debounce(
   },
   800,
 );
+
+const readSpec = (spec: NonNullable<ValidationResult['spec']>) => {
+  const { functionSignatures, requestBuilders } = openapiToFunction(spec);
+  return {
+    specs: Object.entries(requestBuilders).map(([name, props]) => ({
+      name,
+      method: props.method,
+      path: props.path,
+      domain: props.domain,
+    })),
+    functions: functionSignatures.map((f) => f.toObjectTool()),
+  };
+};
 
 /** Placeholder rows shaped like the "Available actions" table (Name / Method / Path). */
 export default function ActionsInput({
@@ -81,6 +95,7 @@ export default function ActionsInput({
     if (!rawSpec) {
       return;
     }
+    debouncedValidation.cancel();
     setInputValue(rawSpec);
     setIsValidating(true);
     handleResult(validateAndParseOpenAPISpec(rawSpec));
@@ -91,19 +106,10 @@ export default function ActionsInput({
       return;
     }
 
-    const { functionSignatures, requestBuilders } = openapiToFunction(validationResult.spec);
-    const specs = Object.entries(requestBuilders).map(([name, props]) => {
-      return {
-        name,
-        method: props.method,
-        path: props.path,
-        domain: props.domain,
-      };
-    });
-
-    setData(specs);
+    const parsed = readSpec(validationResult.spec);
+    setData(parsed.specs);
     setValidationResult(null);
-    setFunctions(functionSignatures.map((f) => f.toObjectTool()));
+    setFunctions(parsed.functions);
     setIsValidating(false);
   }, [validationResult]);
 
@@ -122,7 +128,7 @@ export default function ActionsInput({
     },
     onError(error) {
       showToast({
-        message: (error as Error).message || localize('com_ui_update_action_error'),
+        message: getActionErrorMessage(error, localize),
         status: 'error',
       });
     },
@@ -135,18 +141,22 @@ export default function ActionsInput({
       return;
     }
 
-    if (!functions) {
+    /* What is sent is read from the text being sent: validation may not have reached it yet. */
+    debouncedValidation.cancel();
+    const result = validateAndParseOpenAPISpec(inputValue);
+    handleResult(result);
+    if (!result.status || !result.spec) {
       return;
     }
-
-    if (!data) {
+    const parsed = readSpec(result.spec);
+    if (!parsed.specs.length || !parsed.functions.length) {
       return;
     }
 
     let { metadata = {} } = action ?? {};
     const action_id = action?.action_id;
     metadata.raw_spec = inputValue;
-    const parsedUrl = new URL(data[0].domain);
+    const parsedUrl = new URL(parsed.specs[0].domain);
     if (!parsedUrl.hostname) {
       // alert user?
       return;
@@ -198,7 +208,7 @@ export default function ActionsInput({
     updateAgentAction.mutate({
       action_id,
       metadata,
-      functions,
+      functions: parsed.functions,
       agent_id: currentAgentId,
     });
   });
@@ -207,6 +217,7 @@ export default function ActionsInput({
     const newValue = event.target.value;
     setInputValue(newValue);
     if (!newValue) {
+      debouncedValidation.cancel();
       setData(null);
       setFunctions(null);
       setIsValidating(false);
@@ -218,7 +229,7 @@ export default function ActionsInput({
 
   const getButtonContent = () => {
     if (updateAgentAction.isLoading) {
-      return <Spinner className="icon-md" />;
+      return <Spinner className="size-4" />;
     }
 
     if (action?.action_id != null && action.action_id) {
@@ -278,7 +289,7 @@ export default function ActionsInput({
       </div>
       {(data || showSkeleton) && (
         <div className="mt-4 flex min-h-0 flex-1 flex-col">
-          <h3 className={cn(labelVariants(), 'mb-1 shrink-0 font-medium')}>
+          <h3 className={cn(labelVariants({ variant: 'field' }), 'mb-1 shrink-0')}>
             {localize('com_ui_available_actions')}
           </h3>
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -295,7 +306,7 @@ export default function ActionsInput({
           type="button"
           variant="submit"
           onClick={saveAction}
-          disabled={!functions || !functions.length}
+          disabled={!functions || !functions.length || updateAgentAction.isLoading}
           className="min-w-[6.25rem]"
         >
           {getButtonContent()}
@@ -305,9 +316,7 @@ export default function ActionsInput({
       <OGDialog open={isSchemaDialogOpen} onOpenChange={setIsSchemaDialogOpen}>
         <OGDialogContent className="flex h-[85vh] max-h-[85vh] w-11/12 max-w-5xl flex-col gap-3">
           <OGDialogHeader className="space-y-0 pe-10">
-            <OGDialogTitle className="text-start text-sm font-medium">
-              {localize('com_ui_schema')}
-            </OGDialogTitle>
+            <OGDialogTitle className="text-start">{localize('com_ui_schema')}</OGDialogTitle>
             <OGDialogDescription className="sr-only">
               {localize('com_ui_enter_openapi_schema')}
             </OGDialogDescription>

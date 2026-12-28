@@ -1,10 +1,10 @@
 import React, { useContext, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Lock, Mail } from 'lucide-react';
-import { loginPage } from 'librechat-data-provider';
 import { Turnstile } from '@marsidev/react-turnstile';
 import { useNavigate, useOutletContext, useLocation } from 'react-router-dom';
 import { useRegisterUserMutation } from 'librechat-data-provider/react-query';
+import { loginPage, REGISTRATION_NOT_READY_CODE } from 'librechat-data-provider';
 import { ThemeContext, FieldMessage, Spinner, Button, isDark } from '@librechat/client';
 import type { TRegisterUser, TError } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
@@ -55,8 +55,11 @@ const Registration: React.FC = () => {
     },
     onError: (error: unknown) => {
       setIsSubmitting(false);
-      if ((error as TError).response?.data?.message) {
-        setErrorMessage((error as TError).response?.data?.message ?? '');
+      const data = (error as TError).response?.data;
+      if (data?.code === REGISTRATION_NOT_READY_CODE) {
+        setErrorMessage(localize('com_auth_error_register_not_ready'));
+      } else if (data?.message) {
+        setErrorMessage(data.message);
       }
     },
   });
@@ -168,7 +171,7 @@ const Registration: React.FC = () => {
             message: localize('com_auth_username_max_length'),
           },
         })}
-        {renderInput('email', 'com_auth_email', 'email', {
+        {renderInput('email', 'com_auth_email_address', 'email', {
           required: localize('com_auth_email_required'),
           minLength: {
             value: 1,
@@ -225,7 +228,11 @@ const Registration: React.FC = () => {
           size="auth"
           className="mt-2 w-full"
         >
-          {isSubmitting ? <Spinner /> : localize('com_auth_create_account_submit')}
+          {isSubmitting ? (
+            <Spinner aria-label={localize('com_ui_submitting')} />
+          ) : (
+            localize('com_auth_create_account_submit')
+          )}
         </Button>
 
         {/* Under the button it is agreed to, and read before the account is

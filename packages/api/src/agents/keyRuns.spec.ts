@@ -242,6 +242,33 @@ describe('API key run records', () => {
     expect(run).toMatchObject({ state: 'failed', reason: 'run_failed' });
   });
 
+  it.each(['failed', 'cancelled'] as const)(
+    'records a run as its stored reply ended (%s), whatever its own signal says',
+    async (status) => {
+      const req = apiRequest();
+      const runId = `stored-${status}`;
+
+      await within(req, () =>
+        executeAgentRun({
+          envelope: envelope(),
+          runId,
+          conversationId: 'conversation-1',
+          isPrincipalActive: async () => true,
+          record: recorder.open(req, { runId, entry: 'responses', background: true }),
+          execute: async (execution) => {
+            /* A lost lease stops the run here although the stored reply says it failed. */
+            if (status === 'failed') execution.abort();
+            return 'done';
+          },
+          afterSettle: async () => status,
+        }),
+      );
+
+      const [run] = await models.AgentKeyRun.find({ runId }).lean();
+      expect(run).toMatchObject({ state: status });
+    },
+  );
+
   it('keeps the MCP servers a run went without, or was refused for, on its record', async () => {
     const skipped = { server: 'docs', status: 'mcp_unavailable' as const, skipped: true as const };
     const lax = apiRequest();

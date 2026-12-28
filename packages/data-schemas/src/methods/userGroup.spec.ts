@@ -1655,6 +1655,36 @@ describe('userGroup methods', () => {
     });
   });
 
+  describe('findGroupsByMemberId', () => {
+    it('returns only groups matching both memberId and source with _id and idOnTheSource', async () => {
+      const entraMember = await Group.create({
+        name: 'Entra Member',
+        source: 'entra',
+        idOnTheSource: 'entra-1',
+        memberIds: ['user-1', 'user-2'],
+      });
+      await Group.create([
+        {
+          name: 'Entra Other',
+          source: 'entra',
+          idOnTheSource: 'entra-2',
+          memberIds: ['user-2'],
+        },
+        {
+          name: 'Local Member',
+          source: 'local',
+          memberIds: ['user-1'],
+        },
+      ]);
+
+      const entraGroups = await methods.findGroupsByMemberId('user-1', 'entra');
+      expect(entraGroups).toEqual([{ _id: entraMember._id, idOnTheSource: 'entra-1' }]);
+
+      const empty = await methods.findGroupsByMemberId('', 'entra');
+      expect(empty).toEqual([]);
+    });
+  });
+
   describe('bulkUpdateGroups', () => {
     it('updates all groups matching the filter', async () => {
       await Group.create([

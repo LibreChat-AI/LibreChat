@@ -82,12 +82,12 @@ const actionSpec: OpenAPIV3.Document = {
 };
 
 /** Lists the MCP tool through a real SDK client/server pair. */
-async function listMCPTools(): Promise<Tool[]> {
+async function listMCPTools(tool: Tool): Promise<Tool[]> {
   const server = new Server(
     { name: MCP_SERVER, version: '1.0.0' },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [mcpTool] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }));
   const client = new Client({ name: 'librechat-test', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -102,8 +102,8 @@ async function listMCPTools(): Promise<Tool[]> {
 }
 
 /** The MCP tool as LibreChat's catalog and registry build it, deferred like a GitHub server. */
-async function buildMCPDefinition(deferred: boolean): Promise<LCTool> {
-  const catalog = formatMCPServerTools(MCP_SERVER, await listMCPTools());
+async function buildMCPDefinition(deferred: boolean, tool: Tool = mcpTool): Promise<LCTool> {
+  const catalog = formatMCPServerTools(MCP_SERVER, await listMCPTools(tool));
   const [[name, entry]] = Object.entries(catalog);
   const registry = buildToolRegistryFromAgentOptions(
     [
@@ -482,5 +482,70 @@ describe('createRun tool schema cap scope', () => {
       parent: capped,
       child: original,
     });
+  });
+});
+
+describe('createRun root combinators', () => {
+  /** One of two argument shapes, as an OpenAPI-derived MCP server declares it. */
+  const transcribe: Tool = {
+    name: 'create_transcription',
+    description: 'Transcribe audio',
+    inputSchema: {
+      type: 'object',
+      properties: { language: { type: 'string' } },
+      oneOf: [{ $ref: '#/$defs/Upload' }, { $ref: '#/$defs/Remote' }],
+      $defs: {
+        Upload: {
+          type: 'object',
+          properties: {
+            source: { const: 'file' },
+            file: { type: 'string' },
+            model: { type: 'string' },
+          },
+          required: ['source', 'file', 'model'],
+        },
+        Remote: {
+          type: 'object',
+          properties: {
+            source: { const: 'url' },
+            url: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            model: { type: 'string' },
+          },
+          required: ['source', 'url', 'model'],
+        },
+      },
+    },
+  };
+  const flat = {
+    type: 'object',
+    properties: {
+      language: { type: 'string' },
+      source: { anyOf: [{ enum: ['file'] }, { enum: ['url'] }] },
+      file: { type: 'string' },
+      model: { type: 'string' },
+      url: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    },
+    required: ['source', 'model'],
+  };
+
+  it.each([
+    ['Anthropic', Providers.ANTHROPIC, 'claude-sonnet-4-5'],
+    ['OpenAI', Providers.OPENAI, 'gpt-5.4'],
+    ['Bedrock', Providers.BEDROCK, MODEL],
+  ])('binds a plain root object for %s, deferred or not', async (_label, provider, model) => {
+    for (const deferred of [false, true]) {
+      const mcp = await buildMCPDefinition(deferred, transcribe);
+      const source = JSON.stringify(mcp.parameters);
+      const bound = await bindRun(
+        makeAgent([mcp], new Map([[mcp.name, mcp]]), { provider, model }),
+        [mcp.name],
+      );
+
+      expect(bound.children.size).toBeGreaterThan(0);
+      for (const tools of [bound.parent, ...bound.children.values()]) {
+        expect(boundSchemas(tools).get(mcp.name)).toEqual(flat);
+      }
+      expect(JSON.stringify(mcp.parameters)).toBe(source);
+    }
   });
 });

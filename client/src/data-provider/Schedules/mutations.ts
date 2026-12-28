@@ -5,10 +5,19 @@ import type {
   TSchedule,
   TCreateSchedule,
   TUpdateSchedule,
+  TDecideScheduleWait,
+  TSchedulesResponse,
   TScheduleRunNowResponse,
 } from 'librechat-data-provider';
-import type { UseMutationOptions } from '@tanstack/react-query';
+import type { QueryClient, UseMutationOptions } from '@tanstack/react-query';
 import { trackScheduledRun } from './admission';
+import { announceScheduleChange } from './tabs';
+
+/** The chat a schedule continues, as the list has it: before the change that was just made. */
+const listedTarget = (queryClient: QueryClient, id: string): string | undefined =>
+  queryClient
+    .getQueryData<TSchedulesResponse>([QueryKeys.schedules])
+    ?.schedules.find((schedule) => schedule.id === id)?.targetConversationId;
 
 export const useCreateScheduleMutation = (
   options?: UseMutationOptions<TSchedule, Error, TCreateSchedule>,
@@ -20,6 +29,7 @@ export const useCreateScheduleMutation = (
     {
       ...options,
       onSuccess: (...args) => {
+        announceScheduleChange(queryClient, [args[0].targetConversationId]);
         queryClient.invalidateQueries([QueryKeys.schedules]);
         options?.onSuccess?.(...args);
       },
@@ -38,6 +48,10 @@ export const useUpdateScheduleMutation = (
     {
       ...options,
       onSuccess: (...args) => {
+        announceScheduleChange(queryClient, [
+          args[0].targetConversationId,
+          listedTarget(queryClient, args[1].id),
+        ]);
         queryClient.invalidateQueries([QueryKeys.schedules]);
         // An edit ends the grant the schedule had, or replaces it: what it may use changed.
         queryClient.invalidateQueries([QueryKeys.scheduleMCPConsent, args[1].id]);
@@ -60,9 +74,25 @@ export const useDeleteScheduleMutation = (
       // already been disabled, marked deleting, and hidden from list reads.
       // Refresh on either outcome so the card cannot remain actionable in cache.
       onSettled: (...args) => {
+        announceScheduleChange(queryClient, [listedTarget(queryClient, args[2])]);
         queryClient.invalidateQueries([QueryKeys.schedules]);
         queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
         options?.onSettled?.(...args);
+      },
+    },
+  );
+};
+
+export const useDecideScheduleWaitMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation<TSchedule, Error, TDecideScheduleWait & { id: string }>(
+    [MutationKeys.decideScheduleWait],
+    ({ id, ...payload }) => dataService.decideScheduleWait(id, payload),
+    {
+      // A refusal says the run stopped waiting, so the list is behind then too.
+      onSettled: () => {
+        queryClient.invalidateQueries([QueryKeys.schedules]);
+        queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
       },
     },
   );
@@ -87,6 +117,10 @@ export const useRunScheduleNowMutation = (
       // before returning), so the card must refresh on those errors too rather than
       // wait for the polling interval.
       onSettled: (...args) => {
+        announceScheduleChange(queryClient, [
+          args[0]?.conversationId,
+          listedTarget(queryClient, args[2]),
+        ]);
         queryClient.invalidateQueries([QueryKeys.schedules]);
         queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
         options?.onSettled?.(...args);

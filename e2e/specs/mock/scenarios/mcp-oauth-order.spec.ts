@@ -14,7 +14,7 @@ import {
 } from '../helpers';
 
 const SERVERS = ['e2e-oauth', 'e2e-oauth-second'] as const;
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /^Sign-in to E2E OAuth( Second)?$/i;
 const SIGN_IN_TOOL_PREFIX = 'oauth_mcp_';
 
 type GenerationStatus = {
@@ -66,7 +66,7 @@ async function signInsFor(page: Page, servers: readonly string[]) {
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agentName }).click();
     await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-    await form.getByRole('button', { name: 'Select Agent' }).click();
+    await form.getByRole('button', { name: 'Select agent' }).click();
 
     const label = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
     const admission = await sendMessage(page, `Use both servers ${label}`);

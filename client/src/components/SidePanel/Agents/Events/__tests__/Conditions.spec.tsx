@@ -52,6 +52,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSubscriptions: jest.fn(),
     getAgentEventConnections: jest.fn(),
     createAgentEventSubscription: jest.fn(),
+    getAgentEventSubscriptionOffer: jest.fn(),
     updateAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
@@ -142,7 +143,11 @@ beforeEach(() => {
   jest.clearAllMocks();
   service.getAgentEventConnections.mockResolvedValue({ connections: [host] });
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [], rules: 20 });
-  service.getAgentEventSubscriptionGrant.mockResolvedValue({ state: 'active' } as RunGrantView);
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    state: 'active',
+    targets: [],
+    tools: { offered: [], allowed: [] },
+  } as Partial<RunGrantView> as RunGrantView);
   service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
   service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
 });

@@ -47,3 +47,17 @@ export function useDiscordApplications(enabled = true) {
   const principal = JSON.stringify([user?.tenantId ?? null, user?.id]);
   return { ...useDiscordApplicationsQuery(principal, enabled && !!user), principal };
 }
+
+/** Whether the stored apps are known to be in no server, which leaves Discord still to connect. */
+export function useDiscordServerless(principal: string, enabled: boolean): boolean {
+  const guilds = useInfiniteQuery(
+    [QueryKeys.discordGuilds, principal],
+    ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
+    { enabled, retry: false, cacheTime: 0, getNextPageParam: (page) => page.next },
+  );
+  return (
+    guilds.data !== undefined &&
+    !guilds.hasNextPage &&
+    !guilds.data.pages.some((page) => page.guilds.some((guild) => guild.state === 'active'))
+  );
+}

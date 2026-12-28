@@ -88,6 +88,7 @@ export default function ComposerFrame({
 
   return (
     <form
+      data-toast-clear=""
       dir={direction === 'auto' ? undefined : direction}
       onSubmit={onSubmit}
       className={cn(
