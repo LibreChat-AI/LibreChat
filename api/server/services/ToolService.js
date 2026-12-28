@@ -78,7 +78,6 @@ const {
   resolveCodeExecutionWorkspaceContext,
   requiresCodeExecutionCapabilities,
   resolveToolBatchRoute,
-  isRunFileCodeTool,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
@@ -1819,8 +1818,7 @@ async function loadToolsForExecution({
     isPTCRequested ||
     isCodeExecutionToolRequested ||
     isSkillToolRequested ||
-    isSandboxFileToolRequested ||
-    (runFileCodeExecutionContext != null && toolNames.some(isRunFileCodeTool))
+    isSandboxFileToolRequested
   ) {
     enabledCapabilities = await resolveAgentCapabilities(req, appConfig, agent?.id);
   }
