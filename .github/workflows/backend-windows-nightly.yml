@@ -28,6 +28,8 @@ on:
       - 'packages/api/src/images/authorization.spec.ts'
       - 'packages/api/src/mcp/__tests__/mcp.spec.ts'
       - 'packages/api/src/plugins/deployment.spec.ts'
+      - 'packages/api/src/plugins/runtime.spec.ts'
+      - 'packages/api/src/plugins/runtime.ts'
       - 'packages/api/src/storage/__tests__/local.test.ts'
       - 'packages/api/src/utils/key.test.ts'
 
@@ -80,5 +82,6 @@ jobs:
           src/images/authorization.spec.ts
           src/mcp/__tests__/mcp.spec.ts
           src/plugins/deployment.spec.ts
+          src/plugins/runtime.spec.ts
           src/storage/__tests__/local.test.ts
           src/utils/key.test.ts

@@ -2,6 +2,7 @@ import winston from 'winston';
 import {
   debugTraverse,
   jsonTruncateFormat,
+  redactKeys,
   redactFormat,
   redactMessage,
   stripHeavyErrorFields,
@@ -70,6 +71,75 @@ describe('redactMessage', () => {
     expect(redactMessage('https://example.test/?input=x&appid=secretvalue&limit=1')).toBe(
       'https://example.test/?input=x&appid=[REDACTED]&limit=1',
     );
+  });
+
+  it.each([
+    ['a Google API key', 'AIzaMADEUP-0000000000000'],
+    ['a Google auth key', 'AQ.MADEUP00000000000000000'],
+    ['a Groq key', 'gsk_MADEUP00000000000000'],
+    ['an xAI key', 'xai-MADEUP00000000000000'],
+    ['a Perplexity key', 'pplx-MADEUP00000000000000'],
+    ['a Hugging Face token', 'hf_MADEUP00000000000000'],
+    ['an NVIDIA key', 'nvapi-MADEUP_0000000000000'],
+    ['an AWS access key id', 'AKIAMADEUP0000000000'],
+    ['a key the sentence names', 'MADEUP00000000000000000000000000'],
+    ['a Google access token with dots', 'ya29.c.MADEUP00.MADEUP00000000'],
+  ])('removes %s', (_name, key) => {
+    const sentence = `Incorrect API key provided: ${key}.`;
+    for (const redact of [redactKeys, redactMessage]) {
+      expect(redact(sentence)).not.toContain(key);
+      expect(redact(sentence)).toContain('[REDACTED]');
+    }
+  });
+
+  it.each([
+    ['JSON', '{"headers":{"x-api-key":"MADEUPVALUE0000"}}'],
+    ['escaped JSON', '{\\"api-key\\":\\"MADEUPVALUE0000\\"}'],
+    ['an inspected object', "{ 'x-goog-api-key': 'MADEUPVALUE0000' }"],
+    ['a JSON authorization header', '{"Authorization":"Basic MADEUPVALUE0000"}'],
+    ['a prefixed field name', '{"openai_api_key":"MADEUPVALUE0000"}'],
+    ['a session token field', "{ sessionToken: 'MADEUPVALUE0000' }"],
+    ['a value of letters alone', '{"x-api-key":"MADEUPVALUEMADEUPVALUE"}'],
+    ['a value with a JSON escape', String.raw`{"x-api-key":"MADE\/MADEUPVALUE0000"}`],
+    ['a lowercase scheme', 'Invalid header: bearer  MADEUPVALUE0000'],
+    ['a key followed by an ellipsis', 'Bad key sk-MADEUP0000MADEUPVALUE0000...Retry'],
+  ])('removes a key header in %s', (_name, text) => {
+    expect(redactKeys(text)).not.toContain('MADEUPVALUE');
+  });
+
+  it.each([
+    'Bad key sk-MADEUP000000…',
+    'Bad key sk-MADEUP00000000...',
+    'Bad key sk-MADEUP000000000***',
+    'Bad key AIzaMADEUP0000…',
+    'Invalid header: Bearer MADEUP00000000000000000000000000…',
+    'Invalid request: api_key=MADEUP000000000000000000…',
+    'Authorization: Basic MADEUP000000000000000000…',
+    'Incorrect API key provided: MADEUP00000000000000000000000000…',
+    '{"x-api-key":"MADEUP000000000000000000…"}',
+  ])('removes what is left of a key in a cut text: %s', (text) => {
+    for (const redact of [redactKeys, redactMessage]) {
+      expect(redact(text)).not.toContain('MADEUP');
+    }
+  });
+
+  it.each([
+    'The model gpt-4o-mini does not exist (request id req_011CMADEUP0000, 429 requests).',
+    'Find your key at https://platform.example.test/account/api-keys or ask admin@example.test.',
+    'Incorrect API key provided: sk-proj-********************abcd.',
+    'Received API Key = sk-...abcd for xai-grok-4 and pplx-70b-chat.',
+    'You need a Bearer token in the api-key header.',
+    'Send it as Authorization: Bearer YOUR_KEY), or as the password field.',
+    'Invalid API key: please-check-your-configuration-2',
+    '{"error":{"code":"model_not_found","type":"invalid_request_error"}}',
+    'Authorization: missing header for gpt-4o (req_011CMADEUP0000)',
+    'Your api-key must be active; use Bearer followed by your token.',
+    'Invalid parameter key=model. Keys start with sk-proj or sk-ant.',
+    "Invalid value for 'api_key': 'must be a string'",
+    'Incorrect API key provided: sk-proj-abc123********.',
+    '{"x-goog-api-key":"AQ.Ab8***1234","Authorization":"Bearer sk-proj-****abcd"}',
+  ])('leaves readable text as written: %s', (text) => {
+    expect(redactKeys(text)).toBe(text);
   });
 
   it('masks email addresses in messages', () => {

@@ -31,6 +31,12 @@ jest.mock('@librechat/api', () => ({
   }),
   createAgentTriggerIngressHandlers: () => ({ enqueueEvent: jest.fn(), getEvent: jest.fn() }),
   createMessageFilterPii: () => mockStep('pii'),
+  createRemoteTextRedaction: () => ({
+    completions: mockStep('redact'),
+    responses: mockStep('redact'),
+    events: mockStep('redact'),
+    message: jest.fn(),
+  }),
   createContentFilter: () => (_req, _res, next) => next(),
   rejectImageArea: (_req, _res, next) => next(),
   createRunAdmission: (...args) => jest.requireActual('@librechat/api').createRunAdmission(...args),
@@ -191,6 +197,14 @@ describe('agent run route limits', () => {
     },
   );
 
+  it.each(Object.entries(paths))(
+    '%s replaces private details before anything else reads the request',
+    async (_run, path) => {
+      await post(path, { 'x-test-user': fresh('user') }).expect(200);
+      expect(mockOrder[0]).toBe('redact');
+    },
+  );
+
   it.each(Object.entries(paths))('%s limits each key across users', async (_run, path) => {
     const key = fresh('key');
     await post(path, { 'x-test-user': fresh('user'), 'x-test-key': key }).expect(200);
@@ -261,7 +275,9 @@ describe('agent run route limits', () => {
 
     it('passes the same checks in the same order as a response, after the agent is checked', async () => {
       await post(paths.response, { 'x-test-user': fresh('user') }).expect(200);
-      const response = mockOrder.filter((step) => step !== 'permission' && step !== 'response');
+      /* `read` replaces private details in the message itself. */
+      const apart = ['redact', 'permission', 'response'];
+      const response = mockOrder.filter((step) => !apart.includes(step));
       mockOrder = [];
 
       await post(path, { 'x-test-user': fresh('user'), 'x-test-key': fresh('key') }).expect(200);

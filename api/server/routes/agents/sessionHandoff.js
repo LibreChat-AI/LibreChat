@@ -76,6 +76,7 @@ module.exports = function sessionHandoff(readiness) {
     getLegacyPii: (req) => req.config?.messageFilter?.pii,
     getFilters: (req) => req.config?.filters,
     getKey: () => process.env.CREDS_KEY ?? '',
+    store: db,
   });
   const filters = createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,

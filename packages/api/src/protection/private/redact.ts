@@ -1,0 +1,98 @@
+import { logger } from '@librechat/data-schemas';
+import { PII_MARKER_TYPES } from 'librechat-data-provider';
+import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
+import type { TextContentFragment } from '../types';
+import type { PiiReplacement } from '../transform';
+import type { PrivateTextCipher } from './crypto';
+import type { UserTextKeyOptions } from './keys';
+import { ContentFilterError } from '../../middleware/contentFilter';
+import { getSafeErrorMetadata } from '../../utils/errors';
+import { createPiiTextTransformer } from '../transform';
+import { createUserTextCipher } from './crypto';
+import { inspectContent } from '../runtime';
+import { createUserTextKeys } from './keys';
+
+const plainMarker = new RegExp(`\\[(?:${PII_MARKER_TYPES})_\\d+\\]`, 'g');
+
+export interface TextPolicy {
+  readonly filters?: FiltersConfig;
+  readonly legacyPii?: MessageFilterPiiConfig;
+}
+
+/** Texts in which something has to be replaced. */
+export interface PrivateTexts {
+  readonly replacements: number;
+  /** The same texts, with the marker that `name` gives in place of each value that was found. */
+  write(name: (found: PiiReplacement) => string): string[];
+}
+
+/** A person's own text, as the rules for messages see it. */
+export const messageText = (text: string): TextContentFragment => ({
+  id: 'chat.text',
+  path: '/text',
+  text,
+  source: 'message',
+  field: 'text',
+  format: 'plain',
+  treatment: 'replaceable',
+  provenance: 'user',
+});
+
+export const replacesText = ({ filters }: TextPolicy): boolean =>
+  filters?.messages?.pii?.action === 'redact';
+
+/**
+ * Finds what `redact` replaces in the texts of one request, whichever way they came in. `undefined`
+ * where there is nothing. Throws where they may not go on: `messageFilter` blocks one of them, or
+ * they are over a limit. It is all of the texts or none.
+ */
+export function findPrivateTexts(
+  texts: readonly string[],
+  { filters, legacyPii }: TextPolicy,
+): PrivateTexts | undefined {
+  const rule = filters?.messages?.pii;
+  if (rule?.action !== 'redact') return undefined;
+  const fragments = texts.map(messageText);
+  const blocked = inspectContent(fragments, { legacyPii });
+  if (blocked != null) throw new ContentFilterError(blocked);
+  const session = createPiiTextTransformer(rule).createSession(texts);
+  const results = fragments.map((fragment) => session.transform(fragment));
+  const replacements = results.reduce((sum, result) => sum + result.replacements, 0);
+  if (replacements === 0) return undefined;
+  return {
+    replacements,
+    write: (name) =>
+      results.map(({ content }) =>
+        content.replace(plainMarker, (marker) => {
+          const found = session.replaced(marker);
+          return found ? name(found) : marker;
+        }),
+      ),
+  };
+}
+
+export interface WriterKey {
+  /** In base64, for the process that runs the turn. */
+  readonly key: string;
+  readonly cipher: PrivateTextCipher;
+}
+
+/** The own key of the person whose text is replaced, made with the first text that needs it. */
+export function createWriterKeys(
+  options: UserTextKeyOptions,
+): (userId: string) => Promise<WriterKey> {
+  const keys = createUserTextKeys(options);
+  return async (userId) => {
+    try {
+      if (!userId) throw new Error('Private text has no writer');
+      const key = await keys.ensure(userId);
+      return { key: key.toString('base64'), cipher: createUserTextCipher(key) };
+    } catch (error) {
+      logger.error(
+        '[private text] A message was refused for want of a key',
+        getSafeErrorMetadata(error),
+      );
+      throw error;
+    }
+  };
+}

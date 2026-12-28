@@ -22,8 +22,8 @@ import {
 } from './handover';
 import { DISCORD_EVENT_SOURCE, readChatTurnOrigin, restoreChatTurnOrigin } from '../chat/origin';
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
+import { createTextKey, createUserTextCipher } from '~/protection/private/crypto';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { digestToken, mintRunTicket, readRunTicket } from './ticket';
 import { createRunIntake, requireServiceToken } from './intake';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
@@ -187,12 +187,14 @@ describe('a chat turn on a host', () => {
       agentId: 'agent-1',
       anchor: 'anchor-1',
     };
+    const ownKey = createTextKey();
     const sealed = {
       userId: 'user-1',
       tenantId: 'tenant-1',
       revision: 'revision-1',
       text: 'Write to [EMAIL_1]',
-      envelope: createPrivateTextCipher(textKey).seal('Write to a@b.c', ['user-1']),
+      envelope: createUserTextCipher(ownKey).seal('Write to a@b.c', ['revision-1']),
+      key: ownKey.toString('base64'),
     };
     let seen: Record<string, unknown> = {};
     const url = await host((req, res) => {
@@ -461,6 +463,57 @@ describe('a chat turn on a host', () => {
     const known = { ...turn, origin: { kind: 'user' } };
     expect(parseRunHandover({ ...record, turn: known }).ok).toBe(true);
     expect(parseRunHandover({ ...record, protocol: 'responses', turn: known })).toEqual(invalid);
+  });
+
+  it('has a version of its own only with private text under a key of its writer', async () => {
+    const key = createTextKey().toString('base64');
+    const sealed = {
+      userId: 'user-1',
+      tenantId: '',
+      revision: 'revision-1',
+      text: 'Write to [EMAIL_1]',
+      envelope: 'v2:sealed',
+    };
+    const handedOver = async (privateText?: typeof sealed & { key?: string }) => {
+      const records: Record<string, unknown>[] = [];
+      const started = jest.fn();
+      const release = express();
+      /** The run process of a release that knows version 1 only. */
+      release.post('/*path', express.json(), (req, res) => {
+        records.push(req.body);
+        if (req.body.version !== 1) {
+          res.status(503).json({ error: { code: 'unsupported_run_handover' } });
+          return;
+        }
+        started();
+        res.json({});
+      });
+      const url = await listen(release);
+      const origin = await chatWeb({ url, token }, (req, _res, next) => {
+        restoreChatTurnOrigin(req, { kind: 'user' });
+        if (privateText) restorePrivateText(req, privateText, textKey);
+        next();
+      });
+      const response = await post(origin, { text: 'Hi' }, {}, turnPath);
+      expect(records).toHaveLength(1);
+      return { record: records[0], status: response.status, started: started.mock.calls.length };
+    };
+
+    const plain = await handedOver();
+    expect(plain).toMatchObject({ record: { version: 1 }, status: 200, started: 1 });
+    const shared = await handedOver(sealed);
+    expect(shared).toMatchObject({ record: { version: 1 }, status: 200, started: 1 });
+    const own = await handedOver({ ...sealed, key });
+    expect(own).toMatchObject({ record: { version: 2 }, status: 503, started: 0 });
+
+    const invalid = { ok: false, error: { code: 'invalid_run_handover' } };
+    expect(parseRunHandover(own.record).ok).toBe(true);
+    expect(parseRunHandover({ ...own.record, version: 1 })).toEqual(invalid);
+    expect(parseRunHandover({ ...shared.record, version: 2 })).toEqual(invalid);
+    expect(parseRunHandover({ ...plain.record, version: 2 })).toEqual(invalid);
+    const short = { ...sealed, key: key.slice(0, 40) };
+    const turn = { path: '/agents', origin: { kind: 'user' }, privateText: short };
+    expect(parseRunHandover({ ...own.record, turn })).toEqual(invalid);
   });
 
   it('asks the browser to wait and send it again when no host is there', async () => {
@@ -918,7 +971,7 @@ describe('what a host accepts', () => {
     [
       'an unknown version',
       `Bearer ${token}`,
-      { ...record, version: RUN_HANDOVER_VERSION + 1 },
+      { ...record, version: 1000 },
       503,
       'unsupported_run_handover',
     ],

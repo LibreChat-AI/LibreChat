@@ -1,6 +1,6 @@
 {
   "name": "@librechat/code",
-  "version": "0.1.0-librechat.ecd7facf",
+  "version": "0.1.0-librechat.75b2517e",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -16,7 +16,7 @@
   },
   "librechatUpstream": {
     "repository": "https://github.com/LibreChat-AI/code-interpreter",
-    "commit": "ecd7facf22a60526558471ffeda308c314ca6125",
+    "commit": "75b2517e4557ef1c61795f61f2fcfb373febf9cc",
     "path": "packages/code/src",
     "files": {
       "browser-enrollment-protocol.ts": "1ecf23023f7cf482eb140dc327b2400331f18d1c50f04ba037afca6186b97a99",
