@@ -41,7 +41,7 @@ export function createToolPreparation(signal?: AbortSignal): ToolPreparation {
     signal?.throwIfAborted();
     logger.warn(`[Tool preparation] ${reason}`, {
       ...getSafeErrorMetadata(error),
-      tools: names,
+      toolCount: names.length,
       errorName: error instanceof Error ? error.name : typeof error,
       cause: error instanceof Error && error.cause ? getSafeErrorMetadata(error.cause) : undefined,
     });

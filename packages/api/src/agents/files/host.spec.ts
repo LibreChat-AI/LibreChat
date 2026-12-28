@@ -386,17 +386,26 @@ async function codeCall(
 describe('run file execution host', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it.each(['unsupported', 'expired', 'database', 'provisioning'])(
-    'keeps unrelated tools available when a child cannot prepare files (%s)',
+  it.each(['unsupported', 'expired', 'timer', 'database', 'provisioning', 'unregistered child'])(
+    'limits file preparation failures to the authorized scope (%s)',
     async (failure) => {
-      const clock = jest.spyOn(Date, 'now');
+      if (failure === 'timer') jest.useFakeTimers();
+      const clock = failure === 'expired' ? jest.spyOn(Date, 'now') : undefined;
       const h = harness({ inputs: [file('input', { bytes: 2_000_000 })], setup: [] });
       await h.prepare();
       if (failure === 'unsupported') {
         h.req.config!.fileConfig = { endpoints: { openAI: { totalSizeLimit: 1 } } };
       } else if (failure === 'expired') {
         const expired = Date.now() + h.req.config!.endpoints!.agents!.fileSharing!.ttlMs + 1;
-        clock.mockReturnValue(expired);
+        clock!.mockReturnValue(expired);
+      } else if (failure === 'timer') {
+        try {
+          await jest.advanceTimersByTimeAsync(
+            h.req.config!.endpoints!.agents!.fileSharing!.ttlMs + 1,
+          );
+        } finally {
+          jest.useRealTimers();
+        }
       } else if (failure === 'database') {
         h.listPublications.mockRejectedValueOnce(new Error('/private/db'));
       }
@@ -410,12 +419,18 @@ describe('run file execution host', () => {
         provisionFiles: async () => {
           if (failure === 'provisioning') throw new Error('/private/storage');
         },
-        loadTools: async () => ({ loadedTools: [lookup] }),
+        loadTools: async () => {
+          if (!h.host.getContext('worker', identity())) throw new Error('Missing execution');
+          return { loadedTools: [lookup] };
+        },
       });
       const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
         void handler.handle('on_tool_execute', {
           agentId: 'worker',
-          executionContext: identity(),
+          executionContext:
+            failure === 'unregistered child'
+              ? { ...identity(), rootRunId: 'other-run' }
+              : identity(),
           signal: h.signal,
           toolCalls: [
             { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
@@ -426,6 +441,11 @@ describe('run file execution host', () => {
           reject,
         } as ToolExecuteBatchRequest & { executionContext: SubagentExecutionContext });
       });
+      if (failure === 'unregistered child') {
+        expect(results.map((result) => result.status)).toEqual(['error', 'error', 'error']);
+        expect(results[2].errorMessage).toMatch(/agent could not be verified/);
+        return;
+      }
       expect(results.map((result) => result.status)).toEqual(['error', 'error', 'success']);
       expect(results[0].errorMessage).toMatch(/files/i);
       expect(JSON.stringify(results)).not.toContain('/private');

@@ -1,6 +1,18 @@
 import type { HookCallback } from '@librechat/agents';
 import type { CodeExecutionContext } from '~/agents/execution';
 
+/** An unverified execution cannot load any tool, even one that uses no files. */
+export class RunFileAccessError extends Error {
+  readonly name = 'RunFileAccessError';
+}
+
+export class RunFileExpiredError extends Error {
+  readonly name = 'RunFileExpiredError';
+  constructor() {
+    super('This shared-file run has expired. Attach the file to a new turn.');
+  }
+}
+
 type MemberContext = Pick<CodeExecutionContext, 'environmentType'> | null | undefined;
 
 /** What the model is told, to pass on, about a subagent that a shared-file run cannot use. */

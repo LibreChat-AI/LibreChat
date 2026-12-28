@@ -15,6 +15,7 @@ import type { ToolExecuteOptions } from '../handlers';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { createToolExecuteHandler } from '../handlers';
+import { RunFileAccessError } from './members';
 
 const identity: SubagentExecutionContext = {
   rootRunId: 'run',
@@ -216,31 +217,33 @@ describe('shared-file event execution identity', () => {
   ])('refreshes publications before the %s file consumer loads', async (toolName) => {
     const test = setup(undefined, toolName);
     test.prepareTools.mockRejectedValueOnce(new Error('Publication refresh failed'));
-    await expect(test.execute()).rejects.toThrow('Publication refresh failed');
+    const [result] = await test.execute();
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toMatch(/files could not be prepared/);
     expect(test.prepareTools).toHaveBeenCalledWith('worker', identity, test.signal, 'refresh');
     expect(test.provisionFiles).not.toHaveBeenCalled();
     expect(test.loadTools).not.toHaveBeenCalled();
   });
 
-  it('refreshes a mixed batch before either unrelated or file-consuming tools load', async () => {
-    const test = setup();
+  it('loads only the independent tool when a publication refresh fails', async () => {
+    const test = setup(undefined, 'web_search');
     test.prepareTools.mockRejectedValueOnce(new Error('Publication refresh failed'));
-    await expect(
-      test.execute(identity, [
-        { id: 'search', name: 'web_search', args: { query: 'related work' } },
-        { id: 'files', name: 'file_search', args: { query: 'uploaded report' } },
-      ]),
-    ).rejects.toThrow('Publication refresh failed');
-    expect(test.prepareTools).toHaveBeenCalledWith('worker', identity, test.signal, 'refresh');
-    expect(test.loadTools).not.toHaveBeenCalled();
+    const results = await test.execute(identity, [
+      { id: 'search', name: 'web_search', args: { query: 'related work' } },
+      { id: 'files', name: 'file_search', args: { query: 'uploaded report' } },
+    ]);
+    expect(results.map((result) => result.status)).toEqual(['success', 'error']);
+    expect(results[1].errorMessage).toMatch(/files could not be prepared/);
   });
 
   it.each(['execute_code', 'calculator'])(
     'stops before loading or executing %s when the child grant is denied',
     async (toolName) => {
       const test = setup(undefined, toolName);
-      test.prepareTools.mockRejectedValueOnce(new Error('Execution grant denied'));
-      await expect(test.execute()).rejects.toThrow('Execution grant denied');
+      test.prepareTools.mockRejectedValueOnce(new RunFileAccessError('Execution grant denied'));
+      const [result] = await test.execute();
+      expect(result.status).toBe('error');
+      expect(result.errorMessage).toMatch(/agent could not be verified/);
       expect(test.provisionFiles).not.toHaveBeenCalled();
       expect(test.loadTools).not.toHaveBeenCalled();
       expect(test.invoke).not.toHaveBeenCalled();
@@ -302,7 +305,9 @@ describe('shared-file event execution identity', () => {
     'fails closed without a managed child sandbox (%j)',
     async (context) => {
       const test = setup(context);
-      await expect(test.execute()).rejects.toThrow('no isolated file workspace');
+      const [result] = await test.execute();
+      expect(result.status).toBe('error');
+      expect(result.errorMessage).toContain('no isolated file workspace');
       expect(test.invoke).not.toHaveBeenCalled();
       expect(test.toolEndCallback).not.toHaveBeenCalled();
     },
@@ -505,7 +510,9 @@ describe('files a tool call needs that did not arrive', () => {
     vectorDBFiles = [],
     signal,
     configurable,
+    loadTools,
   }: {
+    loadTools?: ToolExecuteOptions['loadTools'];
     upload: () => Promise<unknown>;
     embed?: () => Promise<unknown>;
     vectorDBFiles?: TFile[];
@@ -527,7 +534,7 @@ describe('files a tool call needs that did not arrive', () => {
       return loaded;
     });
     const handler = createToolExecuteHandler({
-      loadTools: async () => ({ loadedTools, configurable }),
+      loadTools: loadTools ?? (async () => ({ loadedTools, configurable })),
       provisionFiles: createProvisionFilesCallback({
         req: { user: { id: 'user-1' } } as never,
         fileStorage: {
@@ -681,6 +688,21 @@ describe('files a tool call needs that did not arrive', () => {
 
     expect(skill.errorMessage ?? '').not.toContain('This tool was not run');
     expect(sandbox.errorMessage).toContain('This tool was not run');
+  });
+
+  it('keeps filenames out of results when the loader cannot supply the output filter', async () => {
+    const { execute } = build({
+      upload: refuse,
+      loadTools: async () => {
+        throw new Error('Loader unavailable');
+      },
+    });
+    const results = await execute([
+      { id: 'code', name: 'execute_code', args: { code: '1' } },
+      { id: 'web', name: 'web_search', args: { query: 'example' } },
+    ]);
+    expect(results.map((result) => result.status)).toEqual(['error', 'error']);
+    expect(JSON.stringify(results)).not.toContain('report.csv');
   });
 
   it('screens the names of missing files through the tool output PII filter', async () => {

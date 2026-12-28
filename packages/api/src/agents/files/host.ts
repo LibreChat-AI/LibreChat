@@ -23,13 +23,13 @@ import {
   sortCodeFilesByDestinationPriority,
 } from '~/files/code/destinations';
 import { isCodeFileToolName, isCodeArtifactToolOutput, isRunFileCodeTool } from '~/agents/tools';
+import { isUnsharedMember, RunFileAccessError, UNSHARED_AGENT } from './members';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { addFileToResource, primeResources } from '~/agents/resources';
 import { mergeCodeFilesIntoContext } from '~/agents/codeFilesSession';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { resolveResendToolResources } from '~/agents/initialize';
-import { isUnsharedMember, UNSHARED_AGENT } from './members';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { getMCPFileArtifacts } from '~/mcp/fileTransfer';
 import { createToolPreparation } from '../preparation';
@@ -287,10 +287,11 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         // cannot restore a removed grant or replace a newer actor's queues.
         if (previous != null && revision <= previous.revision) return;
         const source = contexts.get(actor.agentId);
-        if (!source?.agent) throw new Error('The shared-file agent is no longer available.');
+        if (!source?.agent)
+          throw new RunFileAccessError('The shared-file agent is no longer available.');
         const isRoot = actor.executionId === session.actorFor(actor.agentId).executionId;
         if (!isRoot && isUnsharedMember(source.codeExecutionContext)) {
-          throw new Error(UNSHARED_AGENT);
+          throw new RunFileAccessError(UNSHARED_AGENT);
         }
         const screen = (candidates: TFile[], consumedBytes = 0): TFile[] => {
           const admitted = filterFilesByEndpointRuntimeConfig(req.config, {
@@ -658,7 +659,9 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
     executionContext?: SubagentExecutionContext,
   ): TContext | undefined {
     if (!session.isActive()) return contexts.get(agentId);
-    return executionContexts.get(JSON.stringify(session.actorFor(agentId, executionContext)));
+    return executionContexts.get(
+      JSON.stringify(session.actorFor(agentId, executionContext, 'tools')),
+    );
   }
 
   async function provision(

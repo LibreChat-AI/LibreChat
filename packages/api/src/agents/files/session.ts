@@ -16,6 +16,7 @@ import type { RunArtifactDescriptor } from '~/files/code/publication';
 import type { RunFileSnapshotStore } from './snapshots';
 import type { RunFileMessageEncoder } from './encode';
 import { createRunFileManifest, describeRunFiles } from './manifest';
+import { RunFileAccessError, RunFileExpiredError } from './members';
 
 export interface SharedRunArtifact {
   id: string;
@@ -160,7 +161,11 @@ export interface RunFileSession {
     signal: AbortSignal,
     mode?: RunFileReadMode,
   ) => Promise<void>;
-  actorFor: (agentId: string, context?: SubagentExecutionContext) => RunFileActor;
+  actorFor: (
+    agentId: string,
+    context?: SubagentExecutionContext,
+    purpose?: 'tools',
+  ) => RunFileActor;
   close: () => Promise<void>;
   isActive: () => boolean;
 }
@@ -176,7 +181,8 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
   const lifetime = new AbortController();
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let runSignal: AbortSignal | undefined;
-  let closing: Promise<void> | undefined;
+  let cleanup: Promise<void> | undefined;
+  let ended = false;
   const codeOperations = new Map<string, Promise<void>>();
   const codeSignals = new Map<string, AbortSignal>();
   const preparations = new Map<string, number>();
@@ -243,22 +249,35 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     });
     runSignal = signal;
     signal?.addEventListener('abort', endRun, { once: true });
-    expiryTimer = setTimeout(endRun, Math.max(0, deps.createdAt + deps.policy.ttlMs - Date.now()));
+    expiryTimer = setTimeout(expire, Math.max(0, deps.createdAt + deps.policy.ttlMs - Date.now()));
     expiryTimer.unref?.();
     if (signal?.aborted) endRun();
     return true;
   }
 
-  function actorFor(agentId: string, context?: SubagentExecutionContext): RunFileActor {
-    if (!scope || !manifest) throw new Error('Run file sharing is not active.');
-    lifetime.signal.throwIfAborted();
-    if (context == null) return { executionId: scope.runId, agentId };
-    const leaf = context.ancestry[context.ancestry.length - 1];
-    const registered = leaf && contexts.get(leaf.subagentRunId);
-    if (!registered || lineageKey(context) !== lineageKey(registered)) {
-      throw new Error('The child execution is not authorized for this shared-file run.');
+  function actorFor(
+    agentId: string,
+    context?: SubagentExecutionContext,
+    purpose?: 'tools',
+  ): RunFileActor {
+    if (!scope || !manifest) throw new RunFileAccessError('Run file sharing is not active.');
+    if (ended) throw new RunFileAccessError('This shared-file run has expired.');
+    if (purpose !== 'tools') lifetime.signal.throwIfAborted();
+    let executionId = scope.runId;
+    if (context != null) {
+      const leaf = context.ancestry[context.ancestry.length - 1];
+      const registered = leaf && contexts.get(leaf.subagentRunId);
+      if (!registered || lineageKey(context) !== lineageKey(registered)) {
+        throw new RunFileAccessError(
+          'The child execution is not authorized for this shared-file run.',
+        );
+      }
+      executionId = leaf.subagentRunId;
     }
-    return { executionId: leaf.subagentRunId, agentId };
+    if (purpose === 'tools' && !members.get(executionId)?.includes(agentId)) {
+      throw new RunFileAccessError('This agent execution cannot access the shared-file run.');
+    }
+    return { executionId, agentId };
   }
 
   function lineageKey(context: SubagentExecutionContext): string {
@@ -546,7 +565,8 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     mode: RunFileReadMode = 'refresh',
   ) {
     if (!manifest) return;
-    const actor = actorFor(agentId, context);
+    const actor = actorFor(agentId, context, 'tools');
+    lifetime.signal.throwIfAborted();
     const revision = nextPreparation(actor);
     await deps.prepareAgent({
       actor,
@@ -561,24 +581,31 @@ export function createRunFileSession(deps: RunFileSessionDeps): RunFileSession {
     void close();
   }
 
-  function close(): Promise<void> {
-    if (closing) return closing;
+  // File expiry releases snapshots immediately. The live graph still needs its registered
+  // identities to authorize independent tools until the run actually ends.
+  function expire(): Promise<void> {
+    if (cleanup) return cleanup;
     clearTimeout(expiryTimer);
-    runSignal?.removeEventListener('abort', endRun);
-    lifetime.abort(new Error('This shared-file run has expired. Attach the file to a new turn.'));
+    lifetime.abort(new RunFileExpiredError());
     codeOperations.clear();
     codeSignals.clear();
     manifest?.close();
     staged.clear();
-    contexts.clear();
-    members.clear();
     preparations.clear();
     resumedExecutions.clear();
-    closing = deps.snapshots.close().catch(() => {
+    cleanup = deps.snapshots.close().catch(() => {
       if (scope)
         deps.audit?.({ action: 'cleanup_failed', scope, executionId: scope.runId, fileIds: [] });
     });
-    return closing;
+    return cleanup;
+  }
+
+  function close(): Promise<void> {
+    ended = true;
+    runSignal?.removeEventListener('abort', endRun);
+    contexts.clear();
+    members.clear();
+    return expire();
   }
 
   return {

@@ -209,6 +209,7 @@ import { explainWorkspacePathRejection, toWorkspaceRelativePath } from '~/code/p
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
+import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -6128,25 +6129,25 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             calls.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
 
             const runFileSharingActive = runFiles?.isActive() === true;
-            if (runFileSharingActive && !agentId) {
-              runSignal?.throwIfAborted();
+            const files = createToolPreparation(runSignal);
+            const refuseBatch = (unavailable: ReadonlyMap<string, string>) => {
               resolve(
                 toolCalls.map((tc) =>
                   reportResult(
                     preloadedNameBlocks.get(tc) ??
                       errorResult(
                         tc,
-                        'The executing agent could not be verified. This tool was not run.',
+                        unavailable.get(tc.name) ??
+                          'The required files could not be prepared. This tool was not run.',
                       ),
                   ),
                 ),
               );
-              return;
-            }
-            const files = createToolPreparation(runSignal);
+            };
             let provisionedCodeFiles: CodeEnvFile[] | void = undefined;
             try {
-              if (runFileSharingActive && agentId) {
+              if (runFileSharingActive) {
+                if (!agentId) throw new RunFileAccessError('Missing executing agent');
                 await runFiles!.prepareTools(
                   agentId,
                   executionContext,
@@ -6162,6 +6163,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               );
             } catch (error) {
               runSignal?.throwIfAborted();
+              if (error instanceof RunFileAccessError) {
+                files.refuse(toolNames, error, 'The executing agent could not be verified.');
+                refuseBatch(files.unavailable);
+                return;
+              }
               if (error instanceof FilesUnavailableError) {
                 provisionedCodeFiles = error.files;
                 for (const name of toolNames) {
@@ -6174,7 +6180,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     (name) => isFileResourceToolName(name) || isRunFileCodeTool(name),
                   ),
                   error,
-                  'The required files could not be prepared.',
+                  error instanceof RunFileExpiredError
+                    ? 'The shared files expired. Attach them to a new turn.'
+                    : 'The required files could not be prepared.',
                 );
               }
             }
@@ -6232,6 +6240,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const requested = files.unavailable.size
               ? [...new Set(allowedToolCalls.map((tc) => tc.name))]
               : toolNames;
+            // Partial provisioning notes can contain filenames. Load the output filter even
+            // when no calls remain, and never return those notes without it.
+            if (requested.length === 0 && provisionedCodeFiles == null) {
+              refuseBatch(files.unavailable);
+              return;
+            }
             const batch = createToolPreparation(runSignal);
             const loaded = await batch.prepare(requested, () =>
               loadTools(
@@ -6245,17 +6259,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             );
             if (!loaded) {
               // No trusted agent context. Even host tools and stored skills must stay blocked.
-              resolve(
-                toolCalls.map((tc) =>
-                  reportResult(
-                    preloadedNameBlocks.get(tc) ??
-                      errorResult(
-                        tc,
-                        batch.unavailable.get(tc.name) ?? files.unavailable.get(tc.name)!,
-                      ),
-                  ),
-                ),
-              );
+              refuseBatch(batch.unavailable);
               return;
             }
             const {
@@ -6441,7 +6445,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 )
                   continue;
                 if (!runtimeSessionHint || codeExecutionContext?.environmentType === 'attached') {
-                  throw new Error('This child execution has no isolated file workspace.');
+                  if (!storedSkill(tc)) {
+                    const reason = 'This child execution has no isolated file workspace.';
+                    files.refuse([tc.name], new Error(reason), reason);
+                  }
+                  continue;
                 }
                 // SDK tool configs may still carry a parent's runtime hint. The
                 // host prepared this partition using the authorized child identity.
