@@ -225,6 +225,17 @@ describe('staticCache', () => {
     });
   });
 
+  it.each([true, false])(
+    'sandboxes uploaded documents with skipGzipScan=%s',
+    async (skipGzipScan) => {
+      app.use(staticCache(testDir, { skipGzipScan, sandbox: true }));
+
+      const response = await request(app).get('/index.html').expect(200);
+      expect(response.headers['content-security-policy']).toContain('sandbox');
+      expect(response.headers['x-content-type-options']).toBe('nosniff');
+    },
+  );
+
   describe('express-static-gzip behavior', () => {
     beforeEach(() => {
       process.env.NODE_ENV = 'production';
