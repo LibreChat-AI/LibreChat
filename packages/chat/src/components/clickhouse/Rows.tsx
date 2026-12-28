@@ -147,10 +147,8 @@ const NO_ROWS: ReadonlySet<number> = new Set();
 /** One closed row for each record, such as a service or a table. */
 export function Rows({ rows, header }: { rows: Row[]; header?: ReactNode }): ReactElement {
   const localize = useLocalize();
-  const [open, setOpen] = usePanelState<ReadonlySet<number>>(
-    `rows:${rows.length}:${rows[0] == null ? '' : (getRowLabel(rows[0]) ?? '')}`,
-    NO_ROWS,
-  );
+  /** One list per result, so its name does not change as rows arrive. */
+  const [open, setOpen] = usePanelState('rows', NO_ROWS);
   const allOpen = rows.length > 0 && open.size === rows.length;
 
   const toggle = (index: number) => {

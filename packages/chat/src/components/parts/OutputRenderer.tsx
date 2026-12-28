@@ -63,9 +63,10 @@ export default function OutputRenderer({
   }, [text, variant, terminal, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
-  /** A card can draw several outputs, so each error's panel is named by what it says. */
+  /** A card can draw several outputs, so each error's panel is named by how it starts, which a
+   *  preview and the full text loaded in its place share. */
   const [showErrorDetails, setShowErrorDetails] = usePanelChoice(
-    `error:${displayText.length}:${displayText.slice(0, 48)}`,
+    `error:${displayText.slice(0, 48)}`,
   );
   const [isCopied, setIsCopied] = useState(false);
   const outputRef = useRef<HTMLPreElement>(null);

@@ -8,6 +8,7 @@ import type { ReactElement } from 'react';
 import type { ClickHouseChartProps, ClickHouseQueryActionsProps } from '../types';
 import type { ClickHouseToolCardProps } from '../Card';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { ToolDisclosureKeyContext } from '../../../react/parts/disclosure';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { ClickHouseToolCard } from '../Card';
@@ -224,6 +225,22 @@ describe('the result', () => {
     expect(screen.getByText('Int64')).toBeInTheDocument();
     click('Collapse all');
     await waitFor(() => expect(screen.queryByText('MergeTree')).not.toBeInTheDocument());
+  });
+
+  it('keeps the rows a reader opened when the result grows', async () => {
+    const page = (names: string[]) => (
+      <ToolDisclosureKeyContext.Provider value="call">
+        <Page
+          functionName="list_tables"
+          args="{}"
+          output={JSON.stringify(names.map((name) => ({ name, engine: 'Log' })))}
+        />
+      </ToolDisclosureKeyContext.Provider>
+    );
+    const view = render(page(['sales']));
+    fireEvent.click(await screen.findByRole('button', { name: 'sales' }));
+    view.rerender(page(['sales', 'stores']));
+    expect(screen.getByRole('button', { name: 'sales' })).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('shows cells no text can be made of', async () => {
