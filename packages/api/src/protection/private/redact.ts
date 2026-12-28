@@ -71,6 +71,16 @@ export function findPrivateTexts(
   };
 }
 
+/** Without digits, so that no rule for numbers finds something in a marker. 64 bits of the digest. */
+const toLetters = (hex: string): string =>
+  Array.from(hex.slice(0, 16), (digit) => String.fromCharCode(97 + parseInt(digit, 16))).join('');
+
+/** The marker of a value: the same one for its writer, wherever and however often they write it. */
+export const markerOf =
+  (cipher: PrivateTextCipher) =>
+  ({ type, value }: PiiReplacement): string =>
+    `[${type}_1_${toLetters(cipher.revision(['value', type, value]))}]`;
+
 export interface WriterKey {
   /** In base64, for the process that runs the turn. */
   readonly key: string;

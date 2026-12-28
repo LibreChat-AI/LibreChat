@@ -8,6 +8,14 @@ export interface UserTextKeyOptions {
   getKey(): string;
 }
 
+/** The stored key of one person does not open. It stays as it is, and trying again changes nothing. */
+export class BrokenTextKey extends Error {
+  constructor() {
+    super('Private message encryption is unavailable.');
+    this.name = 'BrokenTextKey';
+  }
+}
+
 /** Each person's own key for their private text, sealed in the database. */
 export interface UserTextKeys {
   /** For sending: makes the key with the first text that needs it. Throws rather than replace one. */
@@ -61,7 +69,7 @@ export function createUserTextKeys({ store, getKey }: UserTextKeyOptions): UserT
           sealedKey: cipher.seal(createTextKey().toString('base64'), [sealedWith]),
         }));
       const key = unseal(userId, sealedKey, seal);
-      if (key == null) throw new Error('Private message encryption is unavailable.');
+      if (key == null) throw new BrokenTextKey();
       return key;
     },
     async find(userId) {

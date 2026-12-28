@@ -12,7 +12,7 @@ import { Chat } from './chat.mts';
  * A chat that began in the browser goes on through the Responses API. The model reads the earlier
  * messages as it does when the chat goes on in the browser: with their files and quotes.
  */
-const harness = setup({ replicated: true });
+const harness = setup({ replicated: true, labelled: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const timeout = 120_000;
@@ -144,3 +144,56 @@ for (const [name, { turn, reads }] of Object.entries(cases)) {
     assert.ok(text(body, 'id'));
   });
 }
+
+/** The hints that the model was given with its one request for a summary. */
+function hints(): string {
+  const found = harness.provider.attempts.flatMap(
+    ({ messages }) =>
+      text(messages.at(-1) as Json, 'content').match(
+        /<compaction-semantic-index>[^]*<\/compaction-semantic-index>/,
+      ) ?? [],
+  );
+  assert.equal(found.length, 1, 'one summary, with hints');
+  return found[0];
+}
+
+test('a summary of it knows what each tool call was for', { timeout }, async () => {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main', {
+    tools: ['echo_mcp_plain'],
+    tool_options: { echo_mcp_plain: { describe_intent: true } },
+  });
+  const call = { value: 'May', intent: 'Look up the sales of May' };
+  run.script(
+    'main',
+    { text: ['One'] },
+    { tools: [{ name: 'echo_mcp_plain', args: call }] },
+    { text: ['Two'] },
+    { text: ['Three'] },
+  );
+  const questions = [`Costs? ${'More words. '.repeat(1000)}`, 'Sales?', 'Staff?'];
+  let conversationId: string | undefined;
+  let reply: string | undefined;
+  for (const question of questions) {
+    const extra = conversationId && { conversationId, parentMessageId: reply };
+    const { started } = await chat.run(chat.turn(agent, question, extra || {}));
+    conversationId = started.conversation;
+    ({ reply } = await chat.last(conversationId));
+  }
+  await run.change(agent, { model_parameters: { maxContextTokens: 2800 } });
+  const turns = [{ text: ['A summary'] }, { text: ['Done'] }];
+
+  harness.provider.clear();
+  run.script('main', ...turns);
+  const next = ask('responses', agent, 'And now?', { store: true, previous_response_id: reply });
+  const { status, body } = await remote.post('responses', next);
+  assert.equal(status, 200, JSON.stringify(body));
+  const api = hints();
+  assert.match(api, /Look up the sales of May/);
+
+  harness.provider.clear();
+  run.script('main', ...turns);
+  await chat.run(chat.turn(agent, 'And now?', { conversationId, parentMessageId: reply }));
+  assert.equal(api, hints());
+});

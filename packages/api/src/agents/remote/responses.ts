@@ -103,7 +103,6 @@ import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
-import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createRemoteRunFailure } from '../failures/remote';
@@ -159,7 +158,6 @@ export interface RemoteResponseHelpers {
   buildAggregatedResponse: typeof buildAggregatedResponse;
   createClientToolHandoff: typeof createClientToolHandoff;
   createRemoteToolOptions: typeof createRemoteToolOptions;
-  stripActivityLabelParts: typeof stripActivityLabelParts;
   buildInitialToolSessions: typeof buildInitialToolSessions;
   createResponseAggregator: typeof createResponseAggregator;
   createToolExecuteHandler: typeof createToolExecuteHandler;
@@ -353,7 +351,6 @@ export async function runRemoteResponse(
     buildAggregatedResponse,
     createClientToolHandoff,
     createRemoteToolOptions,
-    stripActivityLabelParts,
     buildInitialToolSessions,
     createResponseAggregator,
     createToolExecuteHandler,
@@ -762,7 +759,6 @@ export async function runRemoteResponse(
           },
           buildRunToolSet: helpers.buildRunToolSet,
           formatResponseMessages,
-          stripActivityLabelParts: helpers.stripActivityLabelParts,
           stripUnusableSummaryParts: helpers.stripUnusableSummaryParts,
           injectSkillPrimes: helpers.injectSkillPrimes,
           collectModelBoundAgentFiles,
@@ -776,6 +772,7 @@ export async function runRemoteResponse(
         formattedMessages,
         initialSummary,
         indexTokenCountMap,
+        compactionSemanticIndex,
         modelBoundFiles,
         storedMessages,
         inputChainMessages,
@@ -965,6 +962,7 @@ export async function runRemoteResponse(
             history: previousMessages,
             indexTokenCountMap,
             initialSummary,
+            compactionSemanticIndex,
             initialSessions,
             handlers,
             modelCallbacks: createApiModelCallbacks({
