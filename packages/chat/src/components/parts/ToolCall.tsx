@@ -425,7 +425,7 @@ export default function ToolCall({
     if (title != null) {
       return ownSubtitle;
     }
-    const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
+    const errorLine = phase === 'failed' ? firstErrorLine(output, localize) : '';
     if (errorLine.length > 0) {
       return errorLine;
     }

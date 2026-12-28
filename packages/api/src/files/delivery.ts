@@ -19,7 +19,6 @@ export async function deliverImages({
   data,
   req,
   metadata,
-  ownership,
   artifactPromises,
   queueGeneratedFile,
   save,
@@ -32,7 +31,6 @@ export async function deliverImages({
   };
   req: SaveBase64ImageParams['req'];
   metadata: ToolEndCallbackMetadata & { provider?: string };
-  ownership: { agentId?: string; stepId?: string };
   artifactPromises: Promise<unknown>[];
   queueGeneratedFile?: (file: Promise<TFile>, metadata: ToolEndCallbackMetadata) => void;
   save: (url: string, params: SaveBase64ImageParams) => Promise<TFile>;
@@ -67,7 +65,6 @@ export async function deliverImages({
       if (!file?.file_id) return null;
       const attachment = {
         ...file,
-        ...ownership,
         toolCallId,
         messageId: metadata.run_id,
         conversationId: metadata.thread_id,

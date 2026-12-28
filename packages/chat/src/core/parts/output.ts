@@ -1,4 +1,8 @@
-import { hasToolCallErrorPrefix, stripToolCallErrorPrefix } from 'librechat-data-provider';
+import {
+  ImageDelivery,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
+} from 'librechat-data-provider';
 
 /** The feedback a call gets when its input fails schema validation: the SDK
  *  returns it to the model as a plain `Error:` block closed by this sentence,
@@ -114,13 +118,20 @@ export function hasRenderableOutput(raw?: string | null): boolean {
 }
 
 /** The opening line of an error, for a peek row that has one line to spend. */
-export function firstErrorLine(output: string | null | undefined): string {
+export function firstErrorLine(
+  output: string | null | undefined,
+  localize?: (key: 'com_ui_image_not_saved' | 'com_ui_image_partial_save') => string,
+): string {
   /** Only output that IS an error. A step the run closed as failed, or a
    *  task failed by its status attachment, can carry ordinary output, and
    *  showing that in red as the reason would misreport the failure. */
   if (!output || !isError(output)) {
     return '';
   }
+  if (localize && output.startsWith(ImageDelivery.failed))
+    return localize('com_ui_image_not_saved');
+  if (localize && output.startsWith(ImageDelivery.partial))
+    return localize('com_ui_image_partial_save');
   const cleaned = stripToolCallErrorPrefix(output)
     .replace(PROCESSING_PREFIX, '')
     .replace(GENERIC_ERROR_PREFIX, '')

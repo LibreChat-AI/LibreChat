@@ -984,7 +984,6 @@ function createToolEndCallback({
         artifactPromises,
         queueGeneratedFile,
         emit,
-        ownership: getAttachmentOwnership(metadata),
         save: saveBase64Image,
         createId: nanoid,
       });
@@ -1345,7 +1344,6 @@ function createResponsesToolEndCallback({
         artifactPromises,
         queueGeneratedFile,
         emit,
-        ownership: getAttachmentOwnership(metadata),
         save: saveBase64Image,
         createId: nanoid,
       });

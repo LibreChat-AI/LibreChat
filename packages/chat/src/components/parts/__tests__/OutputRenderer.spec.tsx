@@ -3,10 +3,11 @@
  */
 import React from 'react';
 import copy from 'copy-to-clipboard';
+import { ImageDelivery } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ToolContentPendingContext } from '../../../react/parts/disclosure';
+import { firstErrorLine, isError } from '../../../core/parts/output';
 import { initEnglish } from '../../../__fixtures__/i18n';
-import { isError } from '../../../core/parts/output';
 import OutputRenderer from '../OutputRenderer';
 
 jest.mock('../CopyButton', () => ({
@@ -37,6 +38,21 @@ beforeAll(initEnglish);
 describe('OutputRenderer', () => {
   beforeEach(() => {
     (copy as jest.Mock).mockClear();
+  });
+
+  it.each([
+    [
+      ImageDelivery.failed,
+      'com_ui_image_not_saved',
+      'No image was shown because it could not be saved',
+    ],
+    [ImageDelivery.partial, 'com_ui_image_partial_save', 'Some images could not be saved or shown'],
+  ])('localizes the row and detail for %s without model instructions', (prefix, key, detail) => {
+    const output = prefix + 'Do not retry the tool automatically.';
+    expect(firstErrorLine(output, (name) => name)).toBe(key);
+    render(<OutputRenderer text={output} />);
+    expect(screen.getByText(detail)).toBeVisible();
+    expect(screen.queryByText(/Do not retry/)).not.toBeInTheDocument();
   });
 
   it('pins the copy control to the top corner and keeps text clear of it', () => {

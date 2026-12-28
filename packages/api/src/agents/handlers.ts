@@ -9,6 +9,7 @@ import {
   AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
+  ImageDelivery,
   hasActivePiiFields,
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
@@ -7355,7 +7356,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  turn delivers it live in `check_background_task`. */
                     const pendingImage =
                       !harvestEnabled && hasPendingImage(result.artifact)
-                        ? 'The tool ran. Image delivery is unconfirmed at dispatch. Check the live poll result. Do not retry the tool automatically.'
+                        ? ImageDelivery.pending
                         : undefined;
                     if (
                       !(await persistDetachedTerminal({

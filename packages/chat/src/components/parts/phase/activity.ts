@@ -71,6 +71,8 @@ type LiveActivityKey =
   | 'com_ui_background_tasks_checked'
   | 'com_ui_background_tasks_checking'
   | 'com_ui_cancelled'
+  | 'com_ui_image_not_saved'
+  | 'com_ui_image_partial_save'
   | 'com_ui_failed'
   | 'com_ui_failed_subject'
   | 'com_ui_running'
@@ -552,7 +554,7 @@ export function getFailedLines(
       (meta.background != null || toolCall.backgrounded ? undefined : toolCall.runStepClosedAt);
     lines.push({
       text: subject ? localize('com_ui_failed_subject', { 0: subject }) : localize('com_ui_failed'),
-      detail: toolCall.name === A2A_STEP_TOOL ? '' : firstErrorLine(toolCall.output),
+      detail: toolCall.name === A2A_STEP_TOOL ? '' : firstErrorLine(toolCall.output, localize),
       iconName: meta.iconName,
       ...(failedAt != null && { failedAt }),
     });

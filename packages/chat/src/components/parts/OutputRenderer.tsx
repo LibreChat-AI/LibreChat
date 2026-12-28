@@ -1,5 +1,6 @@
 import { useRef, useState, useMemo, useCallback, useLayoutEffect } from 'react';
 import copy from 'copy-to-clipboard';
+import { ImageDelivery } from 'librechat-data-provider';
 import { cn, Button, useLocalize } from '@librechat/client';
 import type { UIEvent } from 'react';
 import type { OutputVariant } from '../../core/parts/output';
@@ -40,7 +41,27 @@ export default function OutputRenderer({
 }: OutputRendererProps): React.JSX.Element | null {
   const localize = useLocalize();
   const terminal = variant === 'terminal';
-  const extracted = useMemo(() => extractText(text, variant), [text, variant]);
+  const extracted = useMemo(() => {
+    if (variant === 'terminal') return extractText(text, variant);
+    if (text === ImageDelivery.pending) {
+      return {
+        text: localize('com_ui_image_save_pending'),
+        error: false,
+        rawError: '',
+        isJson: false,
+      };
+    }
+    const partial = text.startsWith(ImageDelivery.partial);
+    if (partial || text.startsWith(ImageDelivery.failed)) {
+      return {
+        text: localize(partial ? 'com_ui_image_save_partial' : 'com_ui_image_save_failed'),
+        error: true,
+        rawError: '',
+        isJson: false,
+      };
+    }
+    return extractText(text, variant);
+  }, [text, variant, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
   const [showErrorDetails, setShowErrorDetails] = useState(false);
