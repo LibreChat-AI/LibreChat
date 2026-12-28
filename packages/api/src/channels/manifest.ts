@@ -32,6 +32,7 @@ export function buildSlackChannelManifest(input: {
   gatewayUrl?: string;
   /** The gateway's setting: Slack's agent view and its scope and stop event come only with it. */
   nativeSessions?: boolean;
+  requireSlackLinkEmailMatch?: boolean;
 }): SlackChannelManifest {
   const sessions = input.nativeSessions ?? DEFAULT_CHANNEL_GATEWAY_POLICY.nativeSessions;
   const socket = (input.transport ?? DEFAULT_CHANNEL_GATEWAY_POLICY.transport) === 'socket_mode';
@@ -68,7 +69,7 @@ export function buildSlackChannelManifest(input: {
     },
     oauth_config: {
       scopes: {
-        bot: slackBotScopes(sessions),
+        bot: slackBotScopes(sessions, input.requireSlackLinkEmailMatch),
       },
     },
     settings: {
@@ -119,6 +120,7 @@ export function buildSlackWorkspaceManifest(input: {
   name?: string;
   redirectUri: string;
   nativeSessions?: boolean;
+  requireSlackLinkEmailMatch?: boolean;
   tenantId?: string;
   appId?: string;
   eventsBaseUrl?: string;
@@ -183,7 +185,7 @@ export function buildSlackWorkspaceManifest(input: {
     oauth_config: {
       redirect_urls: [redirectUri],
       scopes: {
-        bot: slackWorkspaceBotScopes(sessions),
+        bot: slackWorkspaceBotScopes(sessions, input.requireSlackLinkEmailMatch),
       },
     },
     settings: {

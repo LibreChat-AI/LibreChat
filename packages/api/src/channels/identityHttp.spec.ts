@@ -79,6 +79,7 @@ beforeEach(async () => {
       onError: jest.fn(),
     },
     storage: createChannelIdentityStorage(mongoose),
+    verifyLinkAccount: async () => true,
     channelIsCurrent: async (actor) => {
       const channel = await db.getAgentChannel(actor.channelId);
       return (

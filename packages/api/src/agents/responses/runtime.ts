@@ -199,6 +199,8 @@ export interface ResponseExecutionRuntime {
   /** Call with the run's own tool handler, not a wrapped one: the skills that the agent writes stay
    *  known to it after a pause. */
   keepAuthoredSkills: (handler: EventHandler) => void;
+  /** A resumed checkpoint needs the same history prefix as the run that paused. */
+  checkpointInstructions?: (present: boolean) => boolean | 'legacy';
   /** A rebuilt graph restores messages from its checkpoint, not from a fresh input turn. */
   graphMessages: <T>(messages: T[]) => T[];
   /** Publishes the answer so far on the run's job, for a channel that shows it while it is
@@ -345,6 +347,7 @@ export function createResponseExecutionRuntime(
   let rememberedTools: string[] = [];
   /** What the person decided about approvals, as the run started with it. */
   let choices: RunChoices = {};
+  let responseHadInstructions: boolean | 'legacy' | undefined;
   let responseParentMessageId: string | undefined;
   let prefix: Response | undefined;
   let toolHandler: EventHandler | undefined;
@@ -802,6 +805,9 @@ export function createResponseExecutionRuntime(
       if (typeof parent !== 'string' || parent.length === 0)
         throw new Error('Response resumed input identity unavailable');
       responseParentMessageId = parent;
+      const present = action.resumeContext?.responseHadInstructions;
+      // Before this flag the graph used a pointer even with instructions.
+      responseHadInstructions = typeof present === 'boolean' ? present : 'legacy';
       // The pause stored the reply, with the files the run had made by then.
       return { messages: [], parentMessageId: parent, lastStoredId: admission.record.responseId };
     },
@@ -1073,6 +1079,7 @@ export function createResponseExecutionRuntime(
                   discoveredToolNames: getRunDiscoveredTools(input.run),
                   authoredSkills: captureAuthoredSkills(toolHandler),
                   responseParentMessageId,
+                  responseHadInstructions,
                 },
                 heldCredits: readChatTurnState(request).heldCredits,
               },
@@ -1102,6 +1109,7 @@ export function createResponseExecutionRuntime(
       const authored = action?.resumeContext?.authoredSkills;
       if (Array.isArray(authored)) restoreAuthoredSkills(handler, authored);
     },
+    checkpointInstructions: (present) => (responseHadInstructions ??= present),
     graphMessages: (messages) => (admission?.resume ? [] : messages),
     async processRun(run, input, config, options) {
       if (!admission?.resume) {

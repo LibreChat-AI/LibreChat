@@ -391,7 +391,10 @@ describe('provisionLdapUser', () => {
 
   function ldapLogin(
     user: UserRecord | null,
-    values = { email: 'ldap@example.com', username: 'ldap' },
+    values: { email: string; username: string; generated?: boolean; ldapId?: string } = {
+      email: 'ldap@example.com',
+      username: 'ldap',
+    },
   ) {
     return provisionLdapUser({
       user,
@@ -408,6 +411,38 @@ describe('provisionLdapUser', () => {
       findBalanceByUser,
     });
   }
+
+  it('assigns separate addresses to concurrent directory users with the same username', async () => {
+    await User.create({ email: 'first@example.com' });
+    getAppConfig.mockResolvedValue(appConfigWith(['ldap.local'], startBalance));
+    const values = { username: 'Alex', email: 'Alex@ldap.local', generated: true };
+    const logins = await Promise.all(
+      ['one', 'two'].map((id) => ldapLogin(null, { ...values, ldapId: id })),
+    );
+    const users = await User.find({ provider: 'ldap' }).lean();
+    expect(users.map((user) => user.ldapId).sort()).toEqual(['one', 'two']);
+    expect(users.map((user) => user.email)).toEqual(
+      expect.arrayContaining([
+        'alex@ldap.local',
+        expect.stringMatching(/^[a-f0-9]{64}@ldap[.]local$/),
+      ]),
+    );
+    for (const login of logins) {
+      expect(login.user?.email).toBe(
+        users.find((user) => user.ldapId === login.user?.ldapId)?.email,
+      );
+    }
+    expect(await mongoose.models.Balance.countDocuments()).toBe(2);
+  });
+
+  it('recovers the same account on simultaneous first sign-ins without mail', async () => {
+    await User.create({ email: 'first@example.com' });
+    const values = { username: 'Alex', email: 'Alex@ldap.local', generated: true };
+    const [first, second] = await Promise.all([ldapLogin(null, values), ldapLogin(null, values)]);
+    expect(first.user?.email).toBe('alex@ldap.local');
+    expect(second.user?._id.toString()).toBe(first.user?._id.toString());
+    expect(await User.countDocuments({ ldapId })).toBe(1);
+  });
 
   it('creates the first LDAP user in an empty tenant as USER', async () => {
     const result = await tenantStorage.run({ tenantId: 'tenant-a' }, () => ldapLogin(null));
