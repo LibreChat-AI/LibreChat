@@ -1403,10 +1403,18 @@ const SKILL_FILE_TOOLS = new Set<string>([
   EDIT_FILE_TOOL_NAME,
 ]);
 
-/** A file tool pointed at stored skill files, which the host answers without the sandbox. */
-function readsSkillFile(tc: ToolCallRequest): boolean {
+/** Only explicit skills/ paths are independent of a sandbox that was available at startup. */
+function canUseSkillStorage(tc: ToolCallRequest, withoutCode: boolean): boolean {
+  if (tc.name === Constants.SKILL_TOOL) return withoutCode;
+  if (!SKILL_FILE_TOOLS.has(tc.name)) return false;
   const { path } = tc.args as { path?: unknown };
-  return typeof path === 'string' && isSkillFilePath(path);
+  if (typeof path !== 'string') return false;
+  if (isSkillFilePath(path)) return true;
+  if (!withoutCode || tc.name !== Constants.READ_FILE || path.startsWith('workspace/')) {
+    return false;
+  }
+  const slash = path.indexOf('/');
+  return slash > 0 && slash < path.length - 1;
 }
 
 function modelBoundContentFilterErrorMessage(
@@ -6186,13 +6194,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 );
               }
             }
-            const storedSkill = (tc: ToolCallRequest) =>
-              SKILL_FILE_TOOLS.has(tc.name) && readsSkillFile(tc);
+            // Keep potential skill calls until loadTools supplies the agent's startup flag.
             allowedToolCalls = allowedToolCalls.filter(
-              (tc) =>
-                !files.unavailable.has(tc.name) ||
-                storedSkill(tc) ||
-                tc.name === Constants.SKILL_TOOL,
+              (tc) => !files.unavailable.has(tc.name) || canUseSkillStorage(tc, true),
             );
             const codeProvisionNotice = getProvisionedCodeFileNotice(provisionedCodeFiles);
             const withCodeProvisionNotice = (
@@ -6284,15 +6288,16 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 `[ON_TOOL_EXECUTE] Tools not given to agent ${agentId ?? 'unknown'} (${TOOL_NOT_SELECTED}): ${[...refused].map((name) => `"${name}"`).join(', ')}`,
               );
             }
-            const instructionsOnly = (tc: ToolCallRequest) =>
-              tc.name === Constants.SKILL_TOOL && toolConfigurable?.codeEnvAvailable === false;
-            if (unavailable != null) {
+            const storedSkill = (tc: ToolCallRequest) =>
+              canUseSkillStorage(tc, toolConfigurable?.codeEnvAvailable === false);
+            if (unavailable != null || files.unavailable.size > 0) {
               allowedToolCalls = allowedToolCalls.filter((tc) => {
-                const message = unavailable.get(tc.name);
-                if (message == null || storedSkill(tc) || instructionsOnly(tc)) {
+                const message = unavailable?.get(tc.name);
+                if ((message == null && !files.unavailable.has(tc.name)) || storedSkill(tc)) {
                   return true;
                 }
-                preloadedNameBlocks.set(tc, errorResult(tc, message));
+                // Provisioning notes still go through the output filter below.
+                if (message != null) preloadedNameBlocks.set(tc, errorResult(tc, message));
                 return false;
               });
             }
@@ -7571,7 +7576,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   return reportResult(filteredName);
                 }
                 const unavailableFileNote = files.unavailable.get(tc.name);
-                if (unavailableFileNote != null && !storedSkill(tc) && !instructionsOnly(tc)) {
+                if (unavailableFileNote != null && !storedSkill(tc)) {
                   const unavailable = errorResult(tc, unavailableFileNote);
                   return reportResult(
                     filteredToolOutputResult(
