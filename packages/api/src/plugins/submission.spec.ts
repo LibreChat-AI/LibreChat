@@ -19,21 +19,25 @@ interface Program {
   code?: number;
   display?: string;
   once?: boolean;
+  /** Its first run does not end by itself. */
+  stuck?: boolean;
   onFailure?: string;
 }
 
-const SOURCE = (say: object | undefined, code: number) => `
+const SOURCE = (say: object | undefined, code: number, stuck: boolean) => `
 const fs = require('node:fs');
 const path = require('node:path');
 const input = fs.readFileSync(0, 'utf8');
-fs.appendFileSync(path.join(process.env.PLUGIN_DATA, 'seen.log'), input.trim() + '\\n');
+const log = path.join(process.env.PLUGIN_DATA, 'seen.log');
+if (${stuck} && !fs.existsSync(log)) setInterval(() => {}, 1000);
+fs.appendFileSync(log, input.trim() + '\\n');
 ${say ? `process.stdout.write(${JSON.stringify(JSON.stringify(say))});` : ''}
 process.exitCode = ${code};
 `;
 
 async function writePlugin(
   name: string,
-  { say, code = 0, display, once, onFailure }: Program,
+  { say, code = 0, display, once, stuck = false, onFailure }: Program,
 ): Promise<void> {
   const root = path.join(pluginsDir, name);
   const hooks = path.join(root, 'ai.librechat', 'hooks');
@@ -46,7 +50,7 @@ async function writePlugin(
       ...(display && { displayName: display }),
     }),
   );
-  await fs.promises.writeFile(path.join(root, 'hook.cjs'), SOURCE(say, code));
+  await fs.promises.writeFile(path.join(root, 'hook.cjs'), SOURCE(say, code, stuck));
   const command = 'node "${PLUGIN_ROOT}/hook.cjs"';
   const handler = {
     type: 'command',
@@ -75,11 +79,12 @@ async function load(): Promise<void> {
   });
 }
 
-const check = (prompt: string, sessionId = 'chat-1'): Promise<SubmissionVerdict> =>
-  checkPluginSubmission(
-    { prompt, sessionId, userId: 'user-1', canAsk: true },
-    AbortSignal.timeout(30_000),
-  );
+const check = (
+  prompt: string,
+  sessionId = 'chat-1',
+  signal = AbortSignal.timeout(30_000),
+): Promise<SubmissionVerdict> =>
+  checkPluginSubmission({ prompt, sessionId, userId: 'user-1', canAsk: true }, signal);
 
 /** Every input the programs were given, one per line. */
 async function seen(): Promise<Record<string, unknown>[]> {
@@ -177,6 +182,22 @@ describe('plugins that read messages', () => {
     await load();
     await expect(check('first')).resolves.toMatchObject({ ok: false });
     await expect(check('second')).resolves.toMatchObject({ ok: false });
+    expect(await seen()).toHaveLength(2);
+  });
+
+  it('that are asked once per chat are asked again when nobody waited for their answer', async () => {
+    await writePlugin('guard', { once: true, stuck: true });
+    await load();
+    const left = new AbortController();
+    const first = await expect(check('first', 'chat-1', left.signal)).rejects.toThrow();
+    while ((await seen().catch(() => [])).length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    left.abort();
+    await first;
+    await expect(check('second')).resolves.toMatchObject({ ok: true });
+    expect(await seen()).toHaveLength(2);
+    await expect(check('third')).resolves.toMatchObject({ ok: true });
     expect(await seen()).toHaveLength(2);
   });
 });

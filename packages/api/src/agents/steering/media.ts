@@ -185,11 +185,13 @@ export type SteerStampPayload = Array<{
 
 /** One pass over the payload for everything the stamp needs. Callers check
  *  `.length` for the zero-await fast path and hand the result to
- *  `stampSteerPartMedia`, so the history is never scanned twice. */
+ *  `stampSteerPartMedia`, so the history is never scanned twice.
+ *  What plugins added comes along only with `noted`, which has the content
+ *  rules it must pass: a copy for memory goes without it. */
 export function collectSteerStampTargets(
   payload: SteerStampPayload,
   resendFiles: boolean,
-  config?: Parameters<typeof filterPluginNotes>[1],
+  noted?: { config: Parameters<typeof filterPluginNotes>[1] },
 ): SteerStampTarget[] {
   const targets: SteerStampTarget[] = [];
   for (let index = 0; index < payload.length; index++) {
@@ -202,7 +204,7 @@ export function collectSteerStampTargets(
         continue;
       }
       const quotes = getReferencedQuotes(part.quotes);
-      const notes = filterPluginNotes(part.pluginContext, config);
+      const notes = noted ? filterPluginNotes(part.pluginContext, noted.config) : [];
       const encodeFiles = resendFiles && Array.isArray(part.files) && part.files.length > 0;
       if (encodeFiles || quotes != null || notes.length > 0) {
         targets.push({ message, part, index, quotes, notes, encodeFiles });

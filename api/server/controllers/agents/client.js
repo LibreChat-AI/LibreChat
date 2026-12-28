@@ -2553,11 +2553,9 @@ class AgentClient extends BaseClient {
      *  collected targets feed the stamp directly so the history is scanned
      *  once. */
     const resendSteerFiles = this.options.resendFiles === true;
-    const steerStampTargets = collectSteerStampTargets(
-      payload,
-      resendSteerFiles,
-      this.options.req?.config,
-    );
+    const steerStampTargets = collectSteerStampTargets(payload, resendSteerFiles, {
+      config: this.options.req?.config,
+    });
     if (steerStampTargets.length > 0) {
       const stamped = await stampSteerPartMedia({
         client: this,

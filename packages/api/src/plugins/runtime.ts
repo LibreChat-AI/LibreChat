@@ -315,14 +315,21 @@ export const checkPluginSubmission: SubmissionChecker = async (check, signal) =>
       ...(refused && { refusal: reason ?? stopReason ?? '' }),
     };
   };
-  const answers = await Promise.all(getExecutableHookPlugins(isSubmission).map(ask));
-  signal.throwIfAborted();
-  const { onGuardFailure } = getDeploymentPluginRegistry();
-  const verdict = judgeSubmission(answers, { canAsk, sendUnchecked, onGuardFailure });
-  if (!verdict.ok) {
-    /** The message comes again, and a hook that runs once has to be asked about that one too. */
-    const store = getPluginHookOnceStore();
-    await Promise.all(marks.map(async ([scope, key]) => store.release?.(scope, key)));
+  const asked = getExecutableHookPlugins(isSubmission).map(ask);
+  let admitted = false;
+  try {
+    const answers = await Promise.all(asked);
+    signal.throwIfAborted();
+    const { onGuardFailure } = getDeploymentPluginRegistry();
+    const verdict = judgeSubmission(answers, { canAsk, sendUnchecked, onGuardFailure });
+    admitted = verdict.ok;
+    return verdict;
+  } finally {
+    if (!admitted) {
+      /** The message may come again, and a hook that runs once has to be asked about it then. */
+      await Promise.allSettled(asked);
+      const store = getPluginHookOnceStore();
+      await Promise.all(marks.map(async ([scope, key]) => store.release?.(scope, key)));
+    }
   }
-  return verdict;
 };

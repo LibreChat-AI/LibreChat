@@ -1,4 +1,5 @@
 import { formatMessage } from '@librechat/agents';
+import { ContentTypes } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 import type { TMessage } from 'librechat-data-provider';
 import type { HistoryContextInput, HistoryLedger } from './contextUpdates';
@@ -55,6 +56,11 @@ export function addMessageExtras(
     memoryCopy: event.memoryCopy || notes.memoryCopy,
   };
 }
+
+/** Whether the steers of an answer carry what plugins added, which memory does not learn from. */
+const hasSteerNotes = (content: PromptRow['content']): boolean =>
+  Array.isArray(content) &&
+  content.some((part) => part?.type === ContentTypes.STEER && 'pluginContext' in part);
 
 function positiveCount(count: number): number {
   return Number.isFinite(count) && count > 0 ? count : 0;
@@ -142,7 +148,8 @@ export function createHistoryPrompt({
       const droppedSummary = dropUnusableSummaryParts(message);
       const droppedToolCalls = dropUnresolvedToolCallParts(message);
       const differs = hasFile || droppedSummary || droppedToolCalls || context != null;
-      needsMemory ||= hasFile || event.memoryCopy || context != null || isDeferred;
+      needsMemory ||=
+        hasFile || event.memoryCopy || context != null || isDeferred || hasSteerNotes(before);
 
       const db = positiveCount(Number(row.tokenCount));
       const recounted =

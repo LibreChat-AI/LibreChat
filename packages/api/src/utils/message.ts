@@ -229,6 +229,22 @@ export function stripProviderItems<T>(content: T): T {
   return (stripped ?? content) as T;
 }
 
+/** Message content from outside, without what only the server writes into its parts. */
+export function withoutServerParts<T>(content: T): T {
+  const stripped = stripProviderItems(content);
+  if (!Array.isArray(stripped) || !stripped.some(hasPluginNotes)) {
+    return stripped;
+  }
+  return stripped.map((part) => {
+    if (!hasPluginNotes(part)) return part;
+    const { pluginContext: _notes, ...rest } = part;
+    return rest;
+  }) as T;
+}
+
+const hasPluginNotes = (part: unknown): part is { pluginContext: unknown } =>
+  part != null && typeof part === 'object' && 'pluginContext' in part;
+
 /**
  * A reasoning delta without the signed blocks of the reasoning parts it carries, for the
  * client stream. The same object when it carries none.
@@ -451,7 +467,7 @@ export function withoutServerRecords<T extends object>(
     content?: unknown;
   };
   if (Array.isArray(rest.content)) {
-    rest.content = stripProviderItems(rest.content);
+    rest.content = withoutServerParts(rest.content);
   }
   return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
     T,
