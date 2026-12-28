@@ -234,6 +234,7 @@ import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
 import { isMcpImageToolName } from '~/files/watermark';
 import { createToolPreparation } from './preparation';
+import { MCPToolRateLimitError } from '~/mcp/errors';
 import { resolveDownloadPath } from '~/storage/path';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
@@ -1073,7 +1074,7 @@ function toolFailureResult(
     content: '',
     errorMessage,
   };
-  const kind = workspaceErrorKind(error);
+  const kind = error instanceof MCPToolRateLimitError ? error.errorKind : workspaceErrorKind(error);
   if (kind != null) result.errorKind = kind;
   const cause = workspaceCause(error);
   if (cause != null) result.cause = cause;

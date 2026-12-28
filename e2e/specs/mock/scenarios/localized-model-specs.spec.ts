@@ -1,7 +1,4 @@
-import { resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { NEW_CHAT_PATH } from '../helpers';
-import { inOneProject, repoRoot } from './lint.helpers';
 import { expect, test } from '../fixtures';
 
 const LOCALIZED_SPECS = [
@@ -114,39 +111,5 @@ test.describe('localized model specs', () => {
     await expect(
       page.getByText('Best for complex reasoning tasks', { exact: true }).first(),
     ).toBeVisible();
-  });
-
-  test('validates localized model spec schemas, handoffs, and senders on server packages @scenario:localized-model-spec-server-schema-and-senders', () => {
-    inOneProject();
-    test.setTimeout(120_000);
-    const jestBin = resolve(repoRoot, 'node_modules/.bin/jest');
-    const runs: Array<{ cwd: string; args: string[] }> = [
-      {
-        cwd: resolve(repoRoot, 'packages/data-provider'),
-        args: ['specs/config-schemas.spec.ts', 'specs/parsers.spec.ts', '--maxWorkers=1'],
-      },
-      {
-        cwd: resolve(repoRoot, 'packages/api'),
-        args: ['src/agents/sender.spec.ts', 'src/agents/specs.spec.ts', '--maxWorkers=1'],
-      },
-      {
-        cwd: resolve(repoRoot, 'packages/chat'),
-        args: ['src/core/__tests__/sender.spec.ts', '--maxWorkers=1'],
-      },
-    ];
-
-    for (const run of runs) {
-      const result = spawnSync(jestBin, run.args, {
-        cwd: run.cwd,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-        timeout: 90_000,
-      });
-      if (result.error || result.status !== 0) {
-        throw new Error(
-          `jest failed in ${run.cwd} (${result.error?.message ?? result.status}):\n${result.stdout ?? ''}${result.stderr ?? ''}`,
-        );
-      }
-    }
   });
 });

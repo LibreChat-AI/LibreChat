@@ -26,7 +26,7 @@ import { createToolPreparation } from '../preparation';
 /**
  * The code route of one batch of tool calls, under the per-agent rule of initialization. It covers
  * the executing agent, also across handoffs and subagents, and takes nothing from the model.
- * `shared` and `started` belong to a run that shares files.
+ * Only the session override (`shared`) depends on file sharing.
  */
 export async function resolveToolBatchRoute({
   req,
@@ -60,7 +60,7 @@ export async function resolveToolBatchRoute({
   codeExecutionEnabled: boolean;
   unavailable?: ReadonlyMap<string, string>;
 }> {
-  const executing = getRunFileAgent(agent ?? undefined, shared != null ? started : undefined);
+  const executing = getRunFileAgent(agent ?? undefined, started);
   let enabled = false;
   let denied = false;
   const { context, unavailable } = await resolveRunFileBatchRoute({
