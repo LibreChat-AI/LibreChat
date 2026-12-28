@@ -3,6 +3,10 @@ import { followsHook } from './continuation';
 
 const person = new HumanMessage('Fix the build');
 const answer = new AIMessage('Done');
+const steer = new HumanMessage({
+  content: 'Use the other branch.',
+  additional_kwargs: { role: 'user', source: 'steer' },
+});
 const tool = new ToolMessage({ content: 'ok', tool_call_id: 'call-1' });
 const hook = new HumanMessage({
   content: 'Run the tests first.',
@@ -23,6 +27,12 @@ describe('followsHook', () => {
       true,
     ],
     ['a hook asked beside a message of the person', [person, answer, person, hook], true],
+    [
+      'a person wrote while tools ran since a hook asked',
+      [person, answer, hook, answer, tool, hook, steer, answer, tool, answer],
+      false,
+    ],
+    ['a hook asked after a person wrote', [person, tool, steer, answer, hook, answer], true],
   ])('when %s: %#', (_case, messages, expected) => {
     expect(followsHook(messages)).toBe(expected);
   });

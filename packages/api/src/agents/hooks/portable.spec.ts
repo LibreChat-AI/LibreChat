@@ -3,6 +3,8 @@ import os from 'os';
 import path from 'path';
 import { logger } from '@librechat/data-schemas';
 import { HookRegistry, executeHooks } from '@librechat/agents';
+import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { HookInput } from '@librechat/agents';
 import type { PortableHookEvent, PortableHookHandler, PortableHooks } from './portable';
 import type { ContinuationMessage } from './continuation';
@@ -363,10 +365,13 @@ describe('registerPortableHooks', () => {
 });
 
 describe('the Stop hooks of all plugins', () => {
-  const stop = (count = 0, more: { stopReason?: string; left?: number } = {}): HookInput => ({
+  const stop = (
+    count = 0,
+    more: { stopReason?: string; left?: number; messages?: BaseMessage[] } = {},
+  ): HookInput => ({
     hook_event_name: 'Stop',
     runId: 'run-1',
-    messages: [],
+    messages: more.messages ?? [],
     stopHookActive: count > 0,
     stopReason: more.stopReason,
     continuationCount: count,
@@ -453,6 +458,19 @@ ${reason === null ? 'process.exitCode = 1;' : reason && `answer({ decision: 'con
     await fire(settled(false));
     await fire(stop(1));
     expect(seen()).toEqual([given(false), given(true), given(false)]);
+  });
+
+  it('are told that a person asked, who wrote to the agent at work', async () => {
+    const { seen, fire } = await run(['']);
+    const steer = new HumanMessage({
+      content: 'And this.',
+      additional_kwargs: { source: 'steer' },
+    });
+    const result = new ToolMessage({ content: 'ok', tool_call_id: 'call-1' });
+    await fire(settled(true));
+    await fire(stop(1, { messages: [result, steer, new AIMessage('Done')] }));
+    await fire(stop(1));
+    expect(seen()).toEqual([given(false), given(false)]);
   });
 
   it('read who asked from the messages after a pause, once', async () => {

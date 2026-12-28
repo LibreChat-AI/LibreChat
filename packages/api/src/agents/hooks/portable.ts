@@ -10,9 +10,9 @@ import type {
 import type { ContinuationMessage } from './continuation';
 import type { ProcessResult, Spawn } from './process';
 import type { GuardFailureRule } from './guard';
+import { findAsker, followsHook } from './continuation';
 import { describeExit, runProcess } from './process';
 import { spawnWindowsProgram } from './windows';
-import { followsHook } from './continuation';
 
 /** The events of Agent Plugins §7.3. A client that supports portable hooks supports all of them. */
 export const PORTABLE_HOOK_EVENTS = [
@@ -378,12 +378,17 @@ function registerStop(options: RegisterPortableHooksOptions): number {
   registry.register('Stop', {
     timeout: getPortableLimitMs(timeoutMs),
     hooks: [
-      async ({ stopReason, continuationCount, continuationBudgetRemaining }, signal) => {
+      async (stop, signal) => {
+        const { messages, stopReason, continuationCount, continuationBudgetRemaining } = stop;
         asked = false;
         if (stopReason != null) {
           return {};
         }
         continued ??= continuationCount > 0 && followsHook((await readEarlier?.()) ?? []);
+        /** §7.3.8: what a person asks for meanwhile is new work. */
+        if (findAsker(messages) === 'steer') {
+          continued = false;
+        }
         const input = { ...commonInput(options), continuation_active: continued };
         const results = await Promise.all(
           handlers.map(({ plugin, handler }) =>
