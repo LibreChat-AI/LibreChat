@@ -54,16 +54,34 @@ export function getSettledSearchUploads(
 export type FileClaimsQuery = { userId: string; tenantId?: string | null; fileIds: string[] };
 export type FileClaims = Pick<IMongoFile, 'file_id' | 'storageOperations'>;
 
-type DeleteState = { resumed: boolean; complete?: true; searchUploads?: FileSearchUpload[] };
-type DeleteRelease = FileStorageClaim & { retainDeletion: boolean; complete?: true };
+type DeleteState = {
+  updatedAt?: Date;
+  resumed: boolean;
+  complete?: true;
+  searchUploads?: FileSearchUpload[];
+};
+type DeleteRelease = FileStorageClaim & {
+  retainDeletion: boolean;
+  finished?: true;
+  complete?: true;
+};
 
-/** Claims never expire: elapsed time cannot fence an external storage operation. */
+/** MongoDB evaluates this in the same write that changes ownership. */
+export const deletionCutoff: { $subtract: [string, number] } = {
+  $subtract: ['$$NOW', 15 * 60_000],
+};
+const legacyCutoff = { $subtract: ['$$NOW', 24 * 3_600_000] };
+
+type ProvisionRelease = FileStorageClaim & { deletionToken?: string };
+
+/** Only another delete of the same file may overlap an interrupted delete. */
 export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   acquireFileProvision: (data: FileProvisionClaim) => Promise<boolean>;
   settleFileProvision: (data: FileStorageClaim) => Promise<boolean>;
-  releaseFileProvision: (data: FileStorageClaim) => Promise<boolean>;
+  releaseFileProvision: (data: ProvisionRelease) => Promise<boolean>;
   commitFileProvision: (data: FileProvisionCommit) => Promise<boolean>;
   acquireFileDeletion: (data: FileStorageDeleteClaim) => Promise<DeleteState | null>;
+  renewFileDeletion: (data: FileStorageClaim) => Promise<boolean>;
   releaseFileDeletion: (data: DeleteRelease) => Promise<boolean>;
   /** The files among these, all of one owner, that an upload still holds. */
   getClaimedFiles: (data: FileClaimsQuery) => Promise<FileClaims[]>;
@@ -106,9 +124,10 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   }
 
   /** Safe releases also discard unfinished snapshots when the last claimant leaves. */
-  async function releaseFileProvision(data: FileStorageClaim): Promise<boolean> {
+  async function releaseFileProvision(data: ProvisionRelease): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const scope = claimFilter(data);
+    if (data.deletionToken) scope['storageOperations.deleting'] = data.deletionToken;
     const disposable: QueryFilter<IMongoFile> = {
       context: FileContext.execute_code_snapshot,
       filepath: { $exists: false },
@@ -211,43 +230,119 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       ...(data.expiredAt != null
         ? { expiredAt: new Date(data.expiredAt), retentionHold: null }
         : {}),
-      'storageOperations.deleting': { $exists: false },
     };
-    const claim = (provisioning: QueryFilter<IMongoFile>) =>
+    const free = { 'storageOperations.deleting': { $exists: false } };
+    const idle = { 'storageOperations.provisioning.0': { $exists: false } };
+    const claim = (filter: QueryFilter<IMongoFile>, takeover = false) =>
       File.findOneAndUpdate(
-        { ...snapshot, ...provisioning },
+        { ...snapshot, ...filter },
         {
           $set: {
             'storageOperations.deleting': data.token,
             'storageOperations.deletionPending': true,
           },
-          $unset: { expiresAt: '' },
+          // Invalidate pre-upgrade deleters' content snapshots too. They do not check receipts.
+          $currentDate: {
+            'storageOperations.heartbeat': true,
+            ...(takeover && { updatedAt: true }),
+          },
+          $unset: {
+            expiresAt: '',
+            'storageOperations.observedToken': '',
+            'storageOperations.firstSeen': '',
+            'storageOperations.deletionReceipt': '',
+          },
         },
-        { returnDocument: 'before', timestamps: false },
+        { returnDocument: takeover ? 'after' : 'before', timestamps: false },
       )
-        .select({ 'storageOperations.deletionPending': 1, 'storageOperations.deletionComplete': 1 })
+        .select({
+          updatedAt: 1,
+          'storageOperations.deletionPending': 1,
+          'storageOperations.deletionComplete': 1,
+        })
         .lean();
     let searchUploads: FileSearchUpload[] = [];
-    let previous = await claim({ 'storageOperations.provisioning.0': { $exists: false } });
-    if (previous == null) {
+    let result = await claim({ ...free, ...idle });
+    let takeover = false;
+    if (!result) {
       const held = await File.findOne(snapshot).select({ storageOperations: 1 }).lean();
-      searchUploads =
-        getSettledSearchUploads(held?.storageOperations, data.searchSettledBefore) ?? [];
-      if (searchUploads.length === 0) return null;
-      // Matching the exact claims keeps out an upload that started after they were read.
-      previous = await claim({
-        'storageOperations.provisioning': { $eq: searchUploads.map(({ token }) => token) },
-      });
+      if (!held) return null;
+      const ops = held.storageOperations;
+      const settled = getSettledSearchUploads(ops, data.searchSettledBefore);
+      if (!settled) return null;
+      searchUploads = settled;
+      const provisioning = settled.length
+        ? { 'storageOperations.provisioning': { $eq: settled.map(({ token }) => token) } }
+        : idle;
+      if (!ops?.deleting) {
+        result = await claim({ ...free, ...provisioning });
+      } else {
+        const owner = { _id: held._id, 'storageOperations.deleting': ops.deleting };
+        if (!ops.heartbeat && (ops.observedToken !== ops.deleting || !ops.firstSeen)) {
+          // A legacy release may leave our observation behind for an entirely different token.
+          await File.updateOne(
+            {
+              ...snapshot,
+              ...owner,
+              'storageOperations.heartbeat': null,
+              $or: [
+                { 'storageOperations.observedToken': { $ne: ops.deleting } },
+                { 'storageOperations.firstSeen': null },
+              ],
+            },
+            {
+              $set: { 'storageOperations.observedToken': ops.deleting },
+              $currentDate: { 'storageOperations.firstSeen': true },
+            },
+            { timestamps: false },
+          );
+          return null;
+        }
+        const stale = ops.heartbeat
+          ? {
+              'storageOperations.heartbeat': ops.heartbeat,
+              $expr: { $lte: ['$storageOperations.heartbeat', deletionCutoff] },
+            }
+          : {
+              'storageOperations.heartbeat': null,
+              'storageOperations.observedToken': ops.deleting,
+              'storageOperations.firstSeen': ops.firstSeen,
+              $expr: { $lte: ['$storageOperations.firstSeen', legacyCutoff] },
+            };
+        takeover = true;
+        result = await claim(
+          {
+            ...owner,
+            ...provisioning,
+            ...stale,
+            // Older code outputs can point at a mutable sandbox path reused by another turn.
+            $or: [
+              { context: { $ne: FileContext.execute_code } },
+              { 'metadata.codeEnvRef': null, 'metadata.codeEnvRefs': { $in: [null, {}] } },
+            ],
+          },
+          true,
+        );
+      }
     }
-    if (previous == null) return null;
-    const resumed = previous.storageOperations?.deletionPending === true;
+    if (!result) return null;
+    const resumed = takeover || result.storageOperations?.deletionPending === true;
     return {
       resumed,
+      ...(takeover && { updatedAt: result.updatedAt }),
       ...(searchUploads.length > 0 && { searchUploads }),
-      ...(resumed && previous.storageOperations?.deletionComplete === true
-        ? { complete: true }
-        : {}),
+      ...(resumed && result.storageOperations?.deletionComplete === true ? { complete: true } : {}),
     };
+  }
+
+  async function renewFileDeletion(data: FileStorageClaim): Promise<boolean> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const result = await File.updateOne(
+      { ...claimFilter(data), 'storageOperations.deleting': data.token },
+      { $currentDate: { 'storageOperations.heartbeat': true } },
+      { timestamps: false },
+    );
+    return result.matchedCount === 1;
   }
 
   async function releaseFileDeletion(data: DeleteRelease): Promise<boolean> {
@@ -256,9 +351,13 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     const result = await File.updateOne(
       { ...claimFilter(data), 'storageOperations.deleting': data.token },
       {
-        ...(complete && { $set: { 'storageOperations.deletionComplete': true } }),
+        $set: {
+          ...(complete && { 'storageOperations.deletionComplete': true }),
+          ...(data.finished && { 'storageOperations.deletionReceipt': data.token }),
+        },
         $unset: {
           'storageOperations.deleting': '',
+          'storageOperations.heartbeat': '',
           ...(!data.retainDeletion && {
             'storageOperations.deletionPending': '',
             'storageOperations.deletionComplete': '',
@@ -274,6 +373,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
         ...claimFilter(data),
         'storageOperations.deleting': { $exists: false },
         ...(complete && { 'storageOperations.deletionComplete': true }),
+        ...(data.finished && { 'storageOperations.deletionReceipt': data.token }),
       })) != null
     );
   }
@@ -296,6 +396,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     releaseFileProvision,
     commitFileProvision,
     acquireFileDeletion,
+    renewFileDeletion,
     releaseFileDeletion,
     getClaimedFiles,
   };

@@ -22,6 +22,7 @@ const MISSING_STORAGE_CODES = new Set<string | number>([
 ]);
 
 type StorageFile = {
+  deletionToken?: string;
   file_id?: string;
   user?: { toString(): string };
   tenantId?: string;
@@ -215,6 +216,7 @@ export function createDeleteFileWithSecondaryStorage<
               userId: file.user?.toString() ?? req.user.id,
               tenantId: file.tenantId,
               updatedAt: file.updatedAt,
+              deletionToken: file.deletionToken,
               embeddedEntities: readEmbeddedEntities(file.metadata?.embeddedEntities),
               ownershipTrackingStart: req.config?.fileConfig?.vectorOwnershipTrackingStart,
             }))
@@ -271,6 +273,7 @@ export function createDeleteFileWithSecondaryStorage<
               userId: file.user?.toString() ?? req.user.id,
               tenantId: file.tenantId,
               updatedAt: file.updatedAt,
+              deletionToken: file.deletionToken,
               source,
               embedded: file.embedded,
               embeddedEntities: readEmbeddedEntities(file.metadata?.embeddedEntities),
@@ -325,6 +328,10 @@ export function createDeleteFileWithSecondaryStorage<
       file: { ...file, file_id: file.file_id },
       userId: req.user.id,
       storage: fileStorage,
+      onClaim(token, updatedAt) {
+        file.deletionToken = token;
+        if (updatedAt) file.updatedAt = updatedAt;
+      },
       rememberCompletion: source === FileSources.openai || source === FileSources.azure,
       searchSettledBefore: getSearchSettledBefore(req.config?.fileConfig?.vectorUploadSettleHours),
       operation: deleteStorage,

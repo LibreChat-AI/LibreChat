@@ -50,6 +50,7 @@ export type FileStorageDeleteClaim = FileStorageClaim & {
 
 /** Content snapshot whose primary and secondary storage cleanup must agree. */
 export type FileStorageCleanupParams = {
+  deletionToken?: string;
   file_id: string;
   userId: string;
   tenantId?: string | null;
@@ -78,6 +79,7 @@ export type DeleteFilesOptions = {
 };
 
 export type ClearFileCodeEnvRefsParams = {
+  deletionToken?: string;
   file_id: string;
   userId: string;
   tenantId?: string;
@@ -249,6 +251,10 @@ export interface IMongoFile extends Omit<Document, 'model'> {
     provisioning?: string[];
     searchUploads?: FileSearchUpload[];
     deleting?: string;
+    heartbeat?: Date;
+    observedToken?: string;
+    firstSeen?: Date;
+    deletionReceipt?: string;
     deletionPending?: boolean;
     deletionComplete?: boolean;
   };

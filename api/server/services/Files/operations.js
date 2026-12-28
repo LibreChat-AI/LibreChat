@@ -10,6 +10,7 @@ const getFileStorage = () =>
     releaseFileProvision: db.releaseFileProvision,
     commitFileProvision: db.commitFileProvision,
     acquireFileDeletion: db.acquireFileDeletion,
+    renewFileDeletion: db.renewFileDeletion,
     releaseFileDeletion: db.releaseFileDeletion,
   });
 
