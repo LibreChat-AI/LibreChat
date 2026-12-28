@@ -1,17 +1,23 @@
 import { useRef, useState } from 'react';
+import { ExternalLink } from 'lucide-react';
 import { Button, OGDialog, OGDialogTemplate } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
 
 /**
- * Asks before a link of an artifact opens, always and with the whole address: a script can click a
- * link by itself, and an address can carry what the artifact contains to another site.
+ * Asks before a link of an embedded frame opens, always and with the whole address: a script can
+ * ask by itself, and an address can carry what the frame contains to another site.
  */
 export default function LinkDialog({
   url,
+  description,
+  onApprove,
   onClose,
   onClosed,
 }: {
   url: string | null;
+  description?: string;
+  /** Called when the user confirms opening the link; defaults to `onClose`. */
+  onApprove?: () => void;
   onClose: () => void;
   /** The dialog is gone and focus has to go somewhere. */
   onClosed: () => void;
@@ -24,13 +30,14 @@ export default function LinkDialog({
   }
   const isOpen = url !== null;
   const address = useRef<HTMLParagraphElement>(null);
+  const confirm = onApprove ?? onClose;
   return (
     <OGDialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <OGDialogTemplate
         title={localize('com_ui_exhibit_link_title')}
-        description={localize('com_ui_exhibit_link_info')}
+        description={description ?? localize('com_ui_exhibit_link_info')}
         className="max-w-lg"
-        /* The artifact decides when this appears, so no button may take a key already on its way. */
+        /* The embedded frame decides when this appears, so no button may take a key already on its way. */
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           address.current?.focus();
@@ -55,9 +62,15 @@ export default function LinkDialog({
               href={target ?? undefined}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={onClose}
+              onClick={confirm}
+              onAuxClick={(event) => {
+                if (event.button === 1) {
+                  confirm();
+                }
+              }}
             >
               {localize('com_ui_open_link')}
+              <ExternalLink className="size-theme-icon shrink-0" aria-hidden="true" />
             </a>
           </Button>
         }
