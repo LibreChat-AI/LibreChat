@@ -105,11 +105,15 @@ export function createSlackGatewayPulse(
   now: () => number = Date.now,
 ): SlackGatewayPulse {
   const last = new Map<string, number>();
+  /* `gateway` and the kind's own entry share one time, so they also expire together. */
   const stamp = (key: string) => {
     const at = now();
     if (at - (last.get(key) ?? 0) < GATEWAY_BEAT_MS) return;
     last.set(key, at);
-    cache.set(key, at, GATEWAY_STALE_MS).catch((error: unknown) => {
+    Promise.all([
+      cache.set(key, at, GATEWAY_STALE_MS),
+      cache.set('gateway', at, GATEWAY_STALE_MS),
+    ]).catch((error: unknown) => {
       last.delete(key);
       logError(getSafeErrorMetadata(error));
     });
@@ -120,15 +124,15 @@ export function createSlackGatewayPulse(
   };
   return {
     beat(features) {
-      /* Servers of the release before write and read the first two keys: their names stay. */
-      stamp('gateway');
+      /* Servers of the release before write and read `gateway` and the addresses key. */
       stamp(features?.tenantAddresses ? 'gateway:tenant-addresses' : 'gateway:old');
     },
     async read() {
-      const [seen, addressed, outdated] = await Promise.all(
+      const [seen, addressed, old] = await Promise.all(
         ['gateway', 'gateway:tenant-addresses', 'gateway:old'].map(fresh),
       );
-      return { seen, addressed, outdated };
+      /* Such a server records an old gateway as `gateway` alone. */
+      return { seen, addressed, outdated: old || (seen && !addressed) };
     },
   };
 }

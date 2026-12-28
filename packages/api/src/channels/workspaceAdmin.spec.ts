@@ -311,6 +311,10 @@ it('shares its check-ins with a server that has not been updated yet', async () 
   await cache.set('gateway:tenant-addresses', Date.now());
   await expect(pulse.read()).resolves.toEqual({ seen: true, addressed: true, outdated: false });
   await cache.clear();
+  /* All such a server records of an old gateway. */
+  await cache.set('gateway', Date.now());
+  await expect(pulse.read()).resolves.toEqual({ seen: true, addressed: false, outdated: true });
+  await cache.clear();
   pulse.beat({ tenantAddresses: true });
   await new Promise(setImmediate);
   await expect(cache.get('gateway')).resolves.toEqual(expect.any(Number));
@@ -346,4 +350,11 @@ it('reads what the gateways that check in can do, judged by one clock', async ()
   expect(await read(0)).toEqual({ seen: true, addressed: true, outdated: false });
   expect(await read(119_999)).toEqual({ seen: true, addressed: true, outdated: false });
   expect(await read(1)).toEqual({ seen: false, addressed: false, outdated: false });
+  /* An updated gateway stops just after an old one: offline, and never read as old on the way. */
+  pulse.beat();
+  now += 10_000;
+  pulse.beat({ tenantAddresses: true });
+  now += 21_000;
+  pulse.beat({ tenantAddresses: true });
+  expect(await read(99_000)).toEqual({ seen: false, addressed: false, outdated: false });
 });
