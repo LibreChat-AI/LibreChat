@@ -547,7 +547,7 @@ test('an event that holds an address itself, and what its owner writes below it'
   const given = () => {
     const { messages } = harness.provider.attempts.at(-1) ?? assert.fail('The model was asked');
     const found = messages.find((one) => JSON.stringify(one).includes('Event data (JSON)'));
-    assert.match(JSON.stringify(found ?? messages), /\[EMAIL_1\]/);
+    assert.match(JSON.stringify(found ?? messages), /\[EMAIL_1_[a-p]{16}\]/);
     return found;
   };
   const first = given();
